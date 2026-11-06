@@ -31,7 +31,7 @@
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
 
 ### Phase 19 — fr-subagent
-**Status:** complete（实现+e2e+四关+lifecycle 五 spec 全绿；收口提交中）
+**Status:** complete（commit 61704bb：clippy 128 清零+跨 crate 五件+D31 grants 根修+manager 20 测+e2e 子 realm 隔离全链；测试逮出七处真 bug 根修；四关全绿 2108 测；lifecycle 五 spec 全绿；stamp 干跑记录）
 
 1. 勘察 ✓（dsh 7400 行全读+fr 缝位八锚+63 绑定面对账：61 实绑+2 ACP 场景 M3 队列 skip）
 2. 合同 ✓（subagent spec 21 枚绑真测+2 ACP 场景 M3 skip+Decision 行 7；bt spec Allowed += fr-subagent+37 枚绑真测；session spec fork 绑 adopt 测试+bind 脚本 WITHDRAW 陈旧项清除事故修复；lint×3 全 100%+plan/lint-knowledge 门绿）
