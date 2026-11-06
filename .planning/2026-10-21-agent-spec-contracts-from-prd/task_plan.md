@@ -25,10 +25,19 @@
 |  | （Q3A：permission-presets 竞窗排查随 18e 同期） | |
 | 18e | fiber_realm+竞窗排查（47-1A+Q3A） | complete（fiber_realm：lifecycle 33/34、stamp 33/34、四关全绿、commit 29a21b3；Q3A：竞窗排除=on_event 回复协议确定性缺陷，两壳修复+钉测、四关全绿待提交） |
 | 18f | M1 小账清零片（header_reason+孤儿批核对+abort 补偿集成场景；Q1A） | complete（dougong 0.6.1 修复发布+词表 declare 接线+两处真实装配缺口根修；e2e 8/8；stamp：headless 33/33、agent-loop 34/34、session 99/108（9 旧欠 skip）、builtin-tools 358/410（52 队列项 skip）、compaction 26/26） |
-| 19 | fr-subagent | in_progress（勘察+合同层完成，D1=B；实现进行中） |
-| 20 | fr-mcp | pending |
+| 19 | fr-subagent | complete（commit 61704bb+e78e2e3：clippy 128 清零+跨 crate 五件+D31 grants 根修+manager 20 测+e2e 子 realm 隔离全链；七处真 bug 根修；四关全绿 2108 测；lifecycle 五 spec 全绿；stamp 干跑+提交收官） |
+| 20 | fr-mcp | in_progress（勘察完成待 D1 裁决：双 crate vs 单 crate 双角色；合同/实现未动） |
 | 21 | fr-ptc | pending |
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
+
+### Phase 20 — fr-mcp
+**Status:** in_progress（勘察 ✓，findings「2026-11-06 — Phase 20 fr-mcp 开工勘察」）
+
+1. 勘察 ✓（dsh mcp-client 1209 行+mcp-resources 217 行全读+测试面 103 枚清单+dougong provide=(name,realm) 实证+fr 缝位十锚全绿；裁决点 D1 crate 形态待用户裁）
+2. 合同 ✓（D1=1A 裁决落 Decision+协议栈手搓/realm-keyed/每服务器一 slot/kebab 键/协议版本钉六派生行；Allowed 扩 fr-mcp-resources 等 8 路径；25 场景绑真测（23 需求+集成/e2e 两枚）+验证层级/替身元数据+lint-ack 二；lint Quality 100%≥0.7；contract 已读）
+3. 实现：fr-mcp-resources 全 crate 落（13 测）；fr-mcp 六模块落未编译（naming/config/protocol/connection/bridge_text/wire）；**阻塞=dougong-dylib apply 丢 config（lib.rs:1765），每服务器配置无通道须 dougong 修复裁决（18f 发布序判例）；尚余 plugin_shell/export+bundle 行 id: mcp-resources+host_boot+PRD 4.5 行+e2e**；下一会话首务=编译修零+dougong 配置通道
+4. 测试：单测族（命名/同步/投影/重连/dispose/指令/资源工具渲染）+e2e 真 stdio 假服务器进程全链
+5. 收口：四关 → lifecycle（mcp+prompt 若扩边）→ explain/stamp/提交
 
 ### Phase 19 — fr-subagent
 **Status:** complete（commit 61704bb：clippy 128 清零+跨 crate 五件+D31 grants 根修+manager 20 测+e2e 子 realm 隔离全链；测试逮出七处真 bug 根修；四关全绿 2108 测；lifecycle 五 spec 全绿；stamp 干跑记录）
@@ -67,7 +76,7 @@
 5. 收口：lifecycle（session/agent-loop/builtin-tools/headless[/compaction]）→ explain/stamp/提交
 
 ## Next Step
-**Phase 19 实现续：clippy 128 清→跨 crate → fr-subagent 全 crate（manager/runtime/provider/六工具/structured scoped 层）→ fr-system-prompt assemble 会话 id + fr-agent-loop CREATE 扩+prompt client → fr-headless children lane → fr-schema rail → 59 测试+e2e → 四关/lifecycle/收口。**
+**Phase 20 实现续（用户已裁 dougong 修配置通道）：dougong setup 增 config 形参（ABI 升版，abi→kernel→dylib→loader 发布序）→ fr 钉新版 → cargo check 双新 crate 修零 → fr-mcp plugin_shell/export（setup 收 config）→ bundle 行 id: mcp-resources+host_boot+PRD 4.5 行 → e2e → 四关/lifecycle/收口（render 身份/取消信号两缺口收口呈裁）。**
 
 ## Errors Encountered
 | Error | Attempt | Resolution |

@@ -2133,3 +2133,31 @@
 - **四关 workspace 全绿**：fmt OK/clippy -D warnings 0/2108 tests 0 败/doc -D warnings 0。
 - **lifecycle 五 spec 全绿**：subagent 21 实绑全过+2 ACP M3 skip（设计态）；bt 358/52（52=队列项，基线一致）；session 100/8（+1=fork 场景绑 adopt 转实）；headless 33/33；agent-loop 34/34。
 - 验证基线：workspace 2108 tests（2087→2108：manager 20+e2e 1）；host_boot 6/6（signals SIGTERM 映射在 subagent 在树下 exit 0）。
+
+## 2026-11-06 — Phase 20 fr-mcp 勘察完成（dsh 1426 行全读+dougong provide 实证+缝位十锚）
+
+- **dsh 实现面全读**：mcp-client 五件 1209 行（index/transport/connection/tools/server-context）+mcp-resources 三件 217 行（runtime/render/三工具）；测试面 103 枚清单落 findings（mcp-client 47+reconnect 27+protocol 5+server-context 2+tool-definition 1+load-path 1+mcp-resources 10+e2e）。
+- **dougong provide 语义实证**：槽位=(name, realm label)，同 realm 重名 duplicate_n；ctx.provide 为插件体运行时调用（service.rs:427-505）——描述符 provide 不实化不报错（单 crate 双角色的技术地基）；解析走 label_candidates 父链（:401-407）=dsh ScopedLayers 语义天然载体。
+- **dsh 装配事实**：base bundle `id: mcp-resources` 恒在行（:492-493）、无 mcp-client 行（每服务器实例纯用户 insert）；fr bundle 现有占位行 id: mcp（Q5B 时代），host_boot 钉 pending=[fr-mcp,fr-ptc]。
+- **fr 缝位十锚全绿**：tools register→ToolRegistration disposer+assert_supported_json_schema 复用；system-prompt section/order 面在；fr-wire 无 mcp 词汇（本切片新增）；attachment SAVE_IMAGE/subprocess SPAWN/fr-net Fetch/llm resolveModelInfo 全备；loader 同工件多槽位机制成立。
+- **裁决点 D1 呈裁中**：1A 双 crate（fr-mcp+fr-mcp-resources，dsh 两包 1:1，PRD 4.5 增行）vs 1B 单 crate 配置判别双角色（无 PRD 表改动，描述符 provide 声明与实化分离）。
+- 派生结论（非分叉）：协议栈手搓（rmcp=tokio 族与同步 require 架构冲突+ureq 唯一 HTTP 站点）；hub 注册表 realm-keyed from day one；每服务器一 loader slot=dsh 1:1 生命周期；协议版本实现期钉 SDK 2.2.0 LATEST。
+- task_plan 增 Phase 20 章节（五步法），队列表 19 行刷新 complete、20 行 in_progress。
+
+## 2026-11-07 — Phase 20 合同层启动：D1 裁决=1A 双 crate
+
+- 用户裁 D1=1A：fr-mcp + fr-mcp-resources 双 crate（dsh 两包 1:1）；bundle 行改 id: mcp-resources；PRD 4.5 增行；host_boot pending 落地后=[fr-ptc]。
+- 合同步进行中：mcp spec 23 场景绑真测（fr-mcp naming/config/protocol/connection/tools 五测族+fr-mcp-resources runtime/render/tools+集成 host_boot/headless_run e2e）+Decision 行落 D1/协议栈手搓/realm-keyed/每服务器一 slot/kebab 键/协议版本钉。
+
+## 2026-11-07 — Phase 20 合同层完成（lint 100%，25 场景全绑）
+
+- mcp spec：Decision 8 行（D1=1A+协议栈手搓+协议版本钉+realm-keyed+每服务器一 slot+kebab 键+图片准入消费面）；Allowed 8 路径（双 crate+fr-wire 词汇+bundle+host_boot+headless_run+PRD+本合同）；Forbidden 增两条（无 tokio/rmcp、connection 不得 provide）。
+- 25 场景绑真测：23 需求场景+「headless 装配 MCP 全链」（fr/mcp_stdio_tool_round_trips e2e）+「hub 行装载收口」（fr/mcp_hub_row_resolves_in_headless_assembly）；6 个 I/O 场景补层级/替身元数据；2 条 lint-ack 落账（output-mode/bdd-rule-grouping）；3 条 implicit-dep INFO=需求逐字错误串占位符，保留。
+- agent-spec lint Quality 100%（determinism/testability/coverage 全 100%）；agent-spec contract 已读（七步流第 3 步完成）。
+
+## 2026-11-07 — Phase 20 实现首日：hub 全 crate 落 + connection 大半 + 配置通道硬阻塞勘定
+
+- fr-wire 增 mcp_resources 全词汇（6 动词+2 事件+100 动态基）；workspace members += 双 crate。
+- fr-mcp-resources 全 crate：ResourceHub（realm-keyed 注册表+dup 逐字守卫+三工具首挂末卸+动态 method 对分配+waterfall 分发线程）+render blob 守卫+section 逐字+13 测（含并发/回滚/无应答 fail-closed/工具路由分配）。
+- fr-mcp：naming（64 帽+12hex 后缀钉测）/config（kebab serde+重连策略校验+钉测）/protocol（JSON-RPC+stdio 子进程+HTTP/SSE+握手分页取消超时+MockTransport 钉测）/connection（监督者线程状态机+两段式同步+桥接校验）/bridge_text（投影逐字+钉测）/wire。未编译。
+- **阻塞**：dougong-dylib apply 丢 config（lib.rs:1765）→ 每服务器配置无通道，需 dougong 修复裁决（18f 判例）。两处线层缺口记账（render 身份/取消信号）。

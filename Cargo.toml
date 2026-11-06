@@ -16,6 +16,8 @@ members = [
     "crates/fr-working-directory",
     "crates/fr-llm-openai",
     "crates/fr-llm-anthropic",
+    "crates/fr-mcp",
+    "crates/fr-mcp-resources",
     "crates/fr-agent-loop",
     "crates/fr-system-prompt",
     "crates/fr-tools",

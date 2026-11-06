@@ -875,4 +875,58 @@ pub mod subagents {
     pub const METHOD_STRUCTURED_TOOLS: u32 = 909;
 }
 
-// Rust guideline compliant 2026-11-03
+/// The `'mcp-resources'` service face (owner crate `fr-mcp-resources`).
+///
+/// The scoped MCP resource hub (the dsh `mcp-resources` twin):
+/// connection plugins announce their servers; the hub owns the three
+/// shared resource tools and the `mcp-resource-servers` prompt section.
+/// Resource requests route to the owning connection over the
+/// `EVENT_RESOURCES_REQUEST` waterfall bus event (the multi-instance
+/// routing judgment: same-artifact connection slots cannot offer
+/// per-instance services in one realm, so ownership routing rides the
+/// documented waterfall continuation instead of a callback service).
+pub mod mcp_resources {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "mcp-resources";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{server}` -> `{registered: true}`; a live duplicate fails with
+    /// the verbatim `mcp-client: serverName "X" is already in use...`
+    /// (the dsh active-server-name reservation, hub-registry carried).
+    pub const METHOD_REGISTER: u32 = 1;
+    /// `{server}` -> `{}`; the disposal replicates the dsh
+    /// active-server-name release.
+    pub const METHOD_UNREGISTER: u32 = 2;
+    /// The three resource tools' body endpoint: `{"call": WireExecution}`
+    /// answered with the `WireBodyReply` union; unknown servers fail
+    /// with the verbatim
+    /// `MCP resource server "X" is unavailable in this agent's scope`.
+    pub const METHOD_REQUEST: u32 = 3;
+    /// The `mcp-resource-servers` section text provider (one
+    /// `WireAssembleContext` in, one literal string out; the empty
+    /// string when no server is visible in the assembling scope).
+    pub const METHOD_SECTION_TEXT: u32 = 4;
+    /// The three resource tools' render endpoint:
+    /// `{"args": {"server": ...}, "value": ...}` -> `ContentBlock[]`
+    /// carrying the verbatim `MCP server: <server>` attribution and the
+    /// binary-blob replacement.
+    pub const METHOD_RENDER: u32 = 5;
+    /// The waterfall bus event carrying one resource request to the
+    /// owning connection (payload `{server, op}`; the owner rewrites the
+    /// chain value to the `{ok, value|error}` reply envelope while
+    /// non-owners pass the payload through untouched).
+    pub const EVENT_RESOURCES_REQUEST: &str = "mcp-resources/request";
+    /// The waterfall bus event carrying one MCP tool body or render
+    /// projection to the owning connection (payload
+    /// `{server, kind: "execute" | "render", call | args, value?}`; the
+    /// owner rewrites the chain value to the final
+    /// `WireBodyReply` / `ContentBlock[]` bytes, non-owners pass the
+    /// payload through untouched).
+    pub const EVENT_TOOLS_ROUTE: &str = "mcp-tools/route";
+    /// The first dynamically allocated tool-routing method (each
+    /// registered server receives one execute/render method pair from
+    /// the hub; the fixed verbs stay below this base).
+    pub const METHOD_TOOL_ROUTE_BASE: u32 = 100;
+}
+
+// Rust guideline compliant 2026-11-07

@@ -1,0 +1,301 @@
+// Rust guideline compliant 2026-11-07
+//! The dylib plugin shell: the descriptor, the activation-time
+//! registration, and the service dispatch.
+//!
+//! The descriptor provides `mcp-resources`, injects the two consumed
+//! faces (`tools`, `system-prompt`), and declares no listeners (the hub
+//! publishes the routing event; the connections listen). The
+//! activation-time registration covers the `mcp-resource-servers`
+//! prompt section; the three shared resource tools attach lazily on the
+//! realm's first server announcement and detach on its last withdrawal
+//! (the dsh first/last provider semantics).
+//!
+//! The shell is the crate's only `dougong-abi` consumer. Teardown stops
+//! the routing worker (joining the plugin-owned thread before the
+//! copied vtable dies), detaches the shared tools, removes the prompt
+//! section, and releases the state.
+
+use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
+use serde_json::{Value, json};
+
+use crate::core::ResourceHub;
+use crate::outbound::{self, Outbound};
+use crate::wire::{
+    METHOD_DESCRIBE, METHOD_REGISTER, METHOD_RENDER, METHOD_REQUEST, METHOD_SECTION_TEXT,
+    METHOD_TOOL_ROUTE_BASE, METHOD_UNREGISTER, PLUGIN_NAME, SERVICE_NAME,
+};
+
+/// The descriptor the loader consumes: one provided service, two
+/// injected faces, no listeners.
+const DESCRIPTOR: &[u8] = concat!(
+    "{\"name\":\"fr-mcp-resources\",\"version\":\"",
+    env!("CARGO_PKG_VERSION"),
+    "\",\"provide\":[\"mcp-resources\"],\"inject\":[",
+    "\"tools\",\"system-prompt\"],\"listen\":{}}"
+)
+.as_bytes();
+
+/// The shell state: the owned hub domain, the vtable copy for teardown
+/// unwinding, and the activation outcome.
+struct ShellState {
+    /// The copied vtable (lives until teardown returns; unwinds the
+    /// section at teardown).
+    outbound: Outbound,
+    /// The owned resource hub.
+    hub: ResourceHub,
+    /// Whether the activation registered the prompt section.
+    section_registered: bool,
+}
+
+impl std::fmt::Debug for ShellState {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("ShellState").finish_non_exhaustive()
+    }
+}
+
+/// Serves one method invocation on the provided service.
+fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| format!("mcp-resources payload must be JSON: {error}"))?
+    };
+    let reply = match method {
+        METHOD_DESCRIBE => json!({
+            "name": PLUGIN_NAME,
+            "service": SERVICE_NAME,
+            "abiVersion": dougong_abi::ABI_VERSION,
+        }),
+        METHOD_REGISTER => {
+            let server = word(&request, "server")?;
+            let route = state.hub.register(crate::core::GLOBAL_REALM, server)?;
+            json!({
+                "registered": true,
+                "executeMethod": route.execute_method,
+                "renderMethod": route.render_method,
+            })
+        }
+        METHOD_UNREGISTER => {
+            let server = request
+                .get("server")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !server.is_empty() {
+                state.hub.unregister(crate::core::GLOBAL_REALM, server);
+            }
+            json!({ "unregistered": true })
+        }
+        METHOD_REQUEST => state.hub.request(&request),
+        METHOD_RENDER => state.hub.render(&request),
+        METHOD_SECTION_TEXT => Value::String(state.hub.section_text(crate::core::GLOBAL_REALM)),
+        method if method >= wire::METHOD_TOOL_ROUTE_BASE => state.hub.route_tool(method, &request),
+        other => return Err(format!("fr-mcp-resources provides no service method {other}")),
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
+}
+
+/// Reads one required string field (the wire request contract).
+fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
+    request
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("mcp-resources payload requires a non-empty `{field}`"))
+}
+
+// ---- The C-ABI export implementations (the PluginExports contract) ----
+
+/// Writes the plugin display name.
+///
+/// # Safety
+///
+/// The buffer contract is the host's export protocol.
+unsafe extern "C" fn name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    if unsafe { write_out(PLUGIN_NAME.as_bytes(), out, cap, len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+/// Writes the static descriptor.
+///
+/// # Safety
+///
+/// The buffer contract is the host's export protocol.
+unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    if unsafe { write_out(DESCRIPTOR, out, cap, len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+/// The activation entry: builds the hub, registers the prompt section
+/// (a refusal declines the activation, the fr-tools-builtin judgment;
+/// the host's activation-failure diagnostic carries the refusal), and
+/// answers the state (null signals initialization failure).
+///
+/// # Safety
+///
+/// The vtable pointer is the host's setup contract, valid for the call.
+unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::ffi::c_void {
+    if host.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the host exports pointer is valid for the duration of
+    // setup; the vtable is copied by value (the v3 contract).
+    let vtable = unsafe { *host };
+    let outbound = Outbound::new(vtable);
+    let section_registered = match outbound::register_section(&outbound) {
+        Ok(()) => true,
+        // The refusal text reaches the operator through the host's
+        // activation-failure diagnostic (no stderr face in the ABI).
+        Err(_) => return std::ptr::null_mut(),
+    };
+    Box::into_raw(Box::new(ShellState {
+        hub: ResourceHub::over(outbound),
+        outbound,
+        section_registered,
+    }))
+    .cast()
+}
+
+/// The service call entry.
+///
+/// # Safety
+///
+/// The handle is this plugin's own setup product; the buffer contract is
+/// the host's export protocol.
+unsafe extern "C" fn call(
+    handle: *mut std::ffi::c_void,
+    method: u32,
+    payload: *const u8,
+    payload_len: usize,
+    out: *mut u8,
+    cap: usize,
+    len: *mut usize,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle came from this plugin's setup and outlives the
+    // call; the payload slice borrows the caller's bytes for the call.
+    let state = unsafe { &*(handle as *const ShellState) };
+    let payload = if payload.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(payload, payload_len) }
+    };
+    match serve(state, method, payload) {
+        Ok(bytes) if unsafe { write_out(&bytes, out, cap, len) } => STATUS_OK,
+        Ok(_) => STATUS_CAPACITY,
+        Err(error) => {
+            let detail = serde_json::to_vec(&json!({ "error": error })).unwrap_or_default();
+            if unsafe { write_out(&detail, out, cap, len) } {
+                STATUS_FAILED
+            } else {
+                STATUS_CAPACITY
+            }
+        }
+    }
+}
+
+/// The event entry: the hub listens to nothing.
+///
+/// # Safety
+///
+/// The buffer contract is the host's export protocol.
+unsafe extern "C" fn on_event(
+    _handle: *mut std::ffi::c_void,
+    _event: u32,
+    _mode: u32,
+    _payload: *const u8,
+    _payload_len: usize,
+    _next_available: u32,
+    _out: *mut u8,
+    _cap: usize,
+    _len: *mut usize,
+) -> i32 {
+    STATUS_OK
+}
+
+/// The deferred-continuation entry: unused (no listened events).
+///
+/// # Safety
+///
+/// The buffer contract is the host's export protocol.
+unsafe extern "C" fn on_next(
+    _handle: *mut std::ffi::c_void,
+    _event: u32,
+    _chain_status: i32,
+    _data: *const u8,
+    _len: usize,
+    _out: *mut u8,
+    _cap: usize,
+    _len_out: *mut usize,
+) -> i32 {
+    STATUS_OK
+}
+
+/// The teardown entry: stops the routing worker (joining the
+/// plugin-owned thread), detaches the shared tools, removes the prompt
+/// section, and releases the state.
+///
+/// # Safety
+///
+/// The handle is this plugin's own setup product, taken back exactly
+/// once here.
+unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: the handle came from this plugin's setup and is consumed
+    // exactly once here.
+    let state = unsafe { Box::from_raw(handle as *mut ShellState) };
+    state.hub.shutdown();
+    if state.section_registered {
+        let () = outbound::unregister_section(&state.outbound).unwrap_or(());
+    }
+}
+
+/// The plugin name the loader diagnostics carry.
+#[must_use]
+pub const fn plugin_name() -> &'static str {
+    PLUGIN_NAME
+}
+
+/// The descriptor bytes (the export test's pinned shape).
+#[must_use]
+pub const fn descriptor_bytes() -> &'static [u8] {
+    DESCRIPTOR
+}
+
+/// The state wrapper for tests: serves one method over an owned hub.
+#[cfg(test)]
+pub(crate) struct TestShell {
+    /// The owned state.
+    state: ShellState,
+}
+
+#[cfg(test)]
+impl TestShell {
+    /// One shell over an owned hub.
+    #[must_use]
+    pub fn new(hub: ResourceHub) -> Self {
+        Self {
+            state: ShellState {
+                outbound: Outbound::new(unsafe { std::mem::zeroed() }),
+                hub,
+                section_registered: false,
+            },
+        }
+    }
+
+    /// Serves one method (the export's body).
+    #[must_use]
+    pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        serve(&self.state, method, payload)
+    }
+}

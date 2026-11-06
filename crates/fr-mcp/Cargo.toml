@@ -1,0 +1,40 @@
+[package]
+name = "fr-mcp"
+description = "Fly Rafter MCP client plugin: the dsh mcp-client twin (per-server connection instances over stdio and Streamable HTTP, dynamic tool bridging, reconnect supervision)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the `cdylib, rlib` dependency's unhashed rlib path
+# (E0463 with 0 tests to run). Skipping the empty stage loses nothing.
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# The shared wire vocabulary (service faces, content blocks); the dylib
+# boundary carries JSON bytes only.
+fr-wire = { workspace = true }
+
+# Facility rlibs (the fr-llm-deepseek judgment): the HTTP transport
+# contract + the ureq production backend, the subprocess environment
+# scrub, and the shared timer ceiling.
+fr-net = { workspace = true }
+fr-shell = { workspace = true }
+fr-timeout = { workspace = true }
+
+# Kernel family edge for the C-ABI dylib artifact (PRD 4.5): the plugin
+# shell links only dougong-abi across the kernel boundary.
+dougong-abi = { workspace = true }
+
+[lints]
+workspace = true

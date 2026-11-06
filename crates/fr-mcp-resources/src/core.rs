@@ -1,0 +1,572 @@
+// Rust guideline compliant 2026-11-07
+//! The resource hub domain: the active-server registry, the three
+//! shared resource tools' lifecycle, the prompt-section text, and the
+//! waterfall routing of resource requests to the owning connection.
+//!
+//! The registry is realm-keyed by structure (the dsh `ScopedLayers`
+//! judgment): M1 carries the single ambient realm
+//! ([`GLOBAL_REALM`]); the per-realm map shape leaves the agent-scoped
+//! extension point without a second implementation pass.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+use fr_wire::content::{ContentBlock, KnownContentBlock};
+use serde_json::{Value, json};
+
+use crate::outbound::Outbound;
+use crate::wire::{
+    self, ReplyEnvelope, duplicate_server_error, unavailable_server_error,
+};
+
+/// The ambient realm key (M1 carries global MCP servers only; the
+/// agent-scoped extension adds realm selection without reshaping the
+/// registry, the dsh `ScopedLayers` structure judgment).
+pub type RealmKey = u64;
+
+/// The one realm M1 exercises.
+pub const GLOBAL_REALM: RealmKey = 0;
+
+/// The seams the hub consumes (the fr-subagent `FakeSeams` judgment:
+/// unit tests script every seam; production wires the outbound clients).
+pub trait HubSeams: Send + 'static {
+    /// Registers one tool document; the reply must carry its id.
+    fn register_tool(&self, registration: &Value) -> Result<(), String>;
+    /// Detaches one tool by name (idempotent).
+    fn unregister_tool(&self, name: &str) -> Result<(), String>;
+    /// Runs one waterfall dispatch and returns the settled chain value.
+    fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String>;
+    /// Runs one waterfall dispatch on the tool-routing event.
+    fn route_tool_call(&self, payload: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+/// The production seams over the copied vtable.
+#[derive(Debug, Clone, Copy)]
+pub struct RealSeams(Outbound);
+
+impl RealSeams {
+    /// One seam set over one outbound vtable.
+    #[must_use]
+    pub const fn new(outbound: Outbound) -> Self {
+        Self(outbound)
+    }
+}
+
+impl HubSeams for RealSeams {
+    fn register_tool(&self, registration: &Value) -> Result<(), String> {
+        crate::outbound::register_tool(&self.0, registration)
+    }
+
+    fn unregister_tool(&self, name: &str) -> Result<(), String> {
+        crate::outbound::unregister_tool(&self.0, name)
+    }
+
+    fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.0
+            .dispatch_waterfall(wire::EVENT_RESOURCES_REQUEST, payload)
+            .map_err(|(_, detail)| Outbound::message_of(&detail))
+    }
+
+    fn route_tool_call(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.0
+            .dispatch_waterfall(wire::EVENT_TOOLS_ROUTE, payload)
+            .map_err(|(_, detail)| Outbound::message_of(&detail))
+    }
+}
+
+/// One queued resource request waiting for its routed reply.
+struct Job {
+    /// The `{server, op}` / `{server, kind, ...}` document broadcast to
+    /// the connections.
+    payload: Vec<u8>,
+    /// Whether the job rides the tool-routing event (else resources).
+    via_tools: bool,
+    /// The completion channel back to the blocked tool call.
+    done: std::sync::mpsc::Sender<Vec<u8>>,
+}
+
+/// The dispatcher's shared queue state.
+struct QueueState {
+    /// The pending jobs, FIFO.
+    jobs: VecDeque<Job>,
+    /// The shutdown flag (teardown sets it, the worker exits).
+    stopping: bool,
+}
+
+/// The shared queue: the hub's foreign entries push, the worker pops.
+type SharedQueue = Arc<(Mutex<QueueState>, Condvar)>;
+
+/// The waterfall routing worker: one plugin-owned thread pulls jobs and
+/// dispatches them (the v5 `dispatch` plugin-owned-thread rule; the
+/// per-instance lock serializes foreign entries, so no `REQUEST` call
+/// can race this hub's teardown — the worker always drains first).
+struct Dispatcher {
+    /// The queue and its wait predicate.
+    shared: SharedQueue,
+    /// The worker handle, joined at `stop`.
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Dispatcher {
+    /// Spawns the worker over one seam set.
+    fn spawn(seams: Arc<dyn HubSeams>) -> Self {
+        let shared: SharedQueue = Arc::new((
+            Mutex::new(QueueState {
+                jobs: VecDeque::new(),
+                stopping: false,
+            }),
+            Condvar::new(),
+        ));
+        let thread_shared = Arc::clone(&shared);
+        let worker = std::thread::spawn(move || loop {
+            let job = {
+                let mut guard = thread_shared
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                loop {
+                    if guard.stopping {
+                        break None;
+                    }
+                    if let Some(job) = guard.jobs.pop_front() {
+                        break Some(job);
+                    }
+                    guard = thread_shared
+                        .1
+                        .wait(guard)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            };
+            let Some(job) = job else {
+                break;
+            };
+            let reply = if job.via_tools {
+                seams.route_tool_call(&job.payload)
+            } else {
+                seams.route_resources_request(&job.payload)
+            }
+            .unwrap_or_else(|error| {
+                serde_json::to_vec(&ReplyEnvelope::failure(error))
+                    .unwrap_or_else(|_| br#"{"ok":false,"error":"route failed"}"#.to_vec())
+            });
+            let () = job.done.send(reply).unwrap_or(());
+        });
+        Self {
+            shared,
+            worker: Mutex::new(Some(worker)),
+        }
+    }
+
+    /// Queues one payload and blocks until the routed reply lands (or
+    /// the dispatcher stopped, answering a fail-closed envelope).
+    fn round_trip(&self, payload: &[u8], via_tools: bool) -> Vec<u8> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut guard = self
+                .shared
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.stopping {
+                return serde_json::to_vec(&ReplyEnvelope::failure(
+                    "mcp-resources: the hub is shutting down".to_owned(),
+                ))
+                .unwrap_or_else(|_| br#"{"ok":false,"error":"shutting down"}"#.to_vec());
+            }
+            guard.jobs.push_back(Job {
+                payload: payload.to_vec(),
+                via_tools,
+                done: tx,
+            });
+        }
+        self.shared.1.notify_one();
+        rx.recv().unwrap_or_else(|_| {
+            br#"{"ok":false,"error":"mcp-resources: the routing worker is gone"}"#.to_vec()
+        })
+    }
+
+    /// Stops the worker and joins it (teardown; runs under the
+    /// per-instance lock, so no job can be in flight).
+    fn stop(&self) {
+        {
+            let mut guard = self
+                .shared
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.stopping = true;
+        }
+        self.shared.1.notify_all();
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            let () = worker.join().unwrap_or(());
+        }
+    }
+}
+
+/// The hub domain: the realm-keyed server registry plus the shared
+/// tools' lifecycle, served by one dispatcher.
+pub struct ResourceHub {
+    /// The consumed seams (tool registration + waterfall routing).
+    seams: Arc<dyn HubSeams>,
+    /// The per-realm active server names (sorted for the section text).
+    servers: Mutex<BTreeMap<RealmKey, BTreeSet<String>>>,
+    /// The dynamically allocated tool-routing methods (method -> server).
+    routes: Mutex<BTreeMap<u32, String>>,
+    /// The next tool-routing method (monotonic, never reused).
+    next_method: Mutex<u32>,
+    /// Whether the three shared tools currently ride the registry.
+    tools_live: Mutex<bool>,
+    /// The waterfall routing worker.
+    dispatcher: Dispatcher,
+}
+
+impl std::fmt::Debug for ResourceHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("ResourceHub").finish_non_exhaustive()
+    }
+}
+
+/// The allocated tool-routing pair one registration receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllocatedRoute {
+    /// The execute endpoint method (the tool body routes).
+    pub execute_method: u32,
+    /// The render endpoint method (the result projection routes).
+    pub render_method: u32,
+}
+
+impl ResourceHub {
+    /// One hub over one seam set; the dispatcher worker starts now.
+    #[must_use]
+    pub fn new(seams: Arc<dyn HubSeams>) -> Self {
+        Self {
+            dispatcher: Dispatcher::spawn(Arc::clone(&seams)),
+            seams,
+            servers: Mutex::new(BTreeMap::new()),
+            routes: Mutex::new(BTreeMap::new()),
+            next_method: Mutex::new(wire::METHOD_TOOL_ROUTE_BASE),
+            tools_live: Mutex::new(false),
+        }
+    }
+
+    /// The production hub over one outbound vtable.
+    #[must_use]
+    pub fn over(outbound: Outbound) -> Self {
+        Self::new(Arc::new(RealSeams::new(outbound)))
+    }
+
+    /// Announces one server: registers the shared tools on the realm's
+    /// first server, reserves the name (the dsh active-server-name
+    /// semantics; the hub registry is the cross-instance guard, zero
+    /// statics), and allocates the tool-routing method pair.
+    ///
+    /// # Errors
+    ///
+    /// The verbatim duplicate refusal, or a tool-registration refusal
+    /// (the partially attached tools unwind before the error returns).
+    pub fn register(&self, realm: RealmKey, server: &str) -> Result<AllocatedRoute, String> {
+        let mut servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let names = servers.entry(realm).or_default();
+        if names.contains(server) {
+            return Err(duplicate_server_error(server));
+        }
+        let first = names.is_empty();
+        if first {
+            self.attach_tools()?;
+        }
+        names.insert(server.to_owned());
+        drop(servers);
+        let (execute_method, render_method) = {
+            let mut next = self
+                .next_method
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let execute_method = *next;
+            *next += 2;
+            (execute_method, execute_method + 1)
+        };
+        self.routes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(execute_method, server.to_owned());
+        Ok(AllocatedRoute {
+            execute_method,
+            render_method,
+        })
+    }
+
+    /// Withdraws one server: removes the name and frees its routing
+    /// methods, detaching the shared tools when the realm empties (the
+    /// dsh last-disposer semantics).
+    pub fn unregister(&self, realm: RealmKey, server: &str) {
+        let mut servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(names) = servers.get_mut(&realm) else {
+            return;
+        };
+        if !names.remove(server) {
+            return;
+        }
+        self.routes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, owner| owner != server);
+        let emptied = names.is_empty();
+        if emptied {
+            servers.remove(&realm);
+        }
+        drop(servers);
+        if emptied {
+            self.detach_tools();
+        }
+    }
+
+    /// The owner of one tool-routing method, when live.
+    #[must_use]
+    pub fn route_owner(&self, method: u32) -> Option<String> {
+        self.routes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&method)
+            .cloned()
+    }
+
+    /// Whether one server is announced in one realm.
+    #[must_use]
+    pub fn has_server(&self, realm: RealmKey, server: &str) -> bool {
+        self.servers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&realm)
+            .is_some_and(|names| names.contains(server))
+    }
+
+    /// The sorted server names of one realm (the section text source).
+    #[must_use]
+    pub fn servers_of(&self, realm: RealmKey) -> Vec<String> {
+        self.servers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&realm)
+            .map(|names| names.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Serves one resource tool body call (`{"call": WireExecution}`),
+    /// routing the operation to the owning connection.
+    ///
+    /// The reply is the `WireBodyReply` union the fr-tools body face
+    /// decodes: `{"value": ...}` or `{"error": {"message": ...}}`.
+    #[must_use]
+    pub fn request(&self, call: &Value) -> Value {
+        let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
+        let server = arguments
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if !self.has_server(GLOBAL_REALM, &server) {
+            return body_error(&unavailable_server_error(&server));
+        }
+        let Some(op) = operation_of(call.get("name").and_then(Value::as_str), &arguments) else {
+            return body_error("mcp-resources: unknown resource operation");
+        };
+        let payload = serde_json::to_vec(&json!({
+            "server": server,
+            "op": op,
+        }))
+        .unwrap_or_default();
+        let raw = self.dispatcher.round_trip(&payload, false);
+        // An untouched chain (identity continuation) means no connection
+        // answered despite the registry — fail closed.
+        if raw == payload {
+            return body_error(&format!(
+                "mcp-resources: no connection answered for server \"{server}\""
+            ));
+        }
+        match serde_json::from_slice::<ReplyEnvelope>(&raw) {
+            Ok(ReplyEnvelope {
+                ok: true,
+                value: Some(value),
+                ..
+            }) => json!({ "value": value }),
+            Ok(ReplyEnvelope {
+                ok: false,
+                error: Some(error),
+                ..
+            })
+            | Ok(ReplyEnvelope {
+                ok: true, error, ..
+            }) if error.is_some() => body_error(&error.unwrap_or_default()),
+            Ok(_) => body_error("mcp-resources: malformed routing reply"),
+            Err(_) => body_error("mcp-resources: undecodable routing reply"),
+        }
+    }
+
+    /// Serves one dynamically routed tool body or render call: the
+    /// method locates the owning server, the waterfall event carries the
+    /// frame, and the owner's final bytes pass through verbatim (the
+    /// untouched identity continuation fails closed).
+    #[must_use]
+    pub fn route_tool(&self, method: u32, frame: &Value) -> Value {
+        let Some(server) = self.route_owner(method) else {
+            return body_error("mcp-resources: no connection owns this tool route");
+        };
+        let payload = serde_json::to_vec(&json!({
+            "server": server,
+            "kind": if method % 2 == 0 { "execute" } else { "render" },
+            "frame": frame,
+        }))
+        .unwrap_or_default();
+        let raw = self.dispatcher.round_trip(&payload, true);
+        if raw == payload || raw.is_empty() {
+            return body_error(&format!(
+                "mcp-resources: no connection answered for server \"{server}\""
+            ));
+        }
+        match serde_json::from_slice::<Value>(&raw) {
+            Ok(reply) => reply,
+            Err(_) => body_error("mcp-resources: undecodable tool route reply"),
+        }
+    }
+
+    /// Renders one tool result (`{"args", "value"}`) into the verbatim
+    /// attributed text block (the dsh `renderResourceResult` twin).
+    #[must_use]
+    pub fn render(&self, frame: &Value) -> Value {
+        let server = frame
+            .get("args")
+            .and_then(|args| args.get("server"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let value = frame.get("value").cloned().unwrap_or(Value::Null);
+        let rendered = render_blob_guarded(&value);
+        let block = ContentBlock::Known(KnownContentBlock::Text {
+            text: format!("MCP server: {server}\n{rendered}"),
+        });
+        serde_json::to_value(vec![block]).unwrap_or_else(|_| json!([{ "type": "text", "text": format!("MCP server: {server}") }]))
+    }
+
+    /// The `mcp-resource-servers` section text for one realm.
+    #[must_use]
+    pub fn section_text(&self, realm: RealmKey) -> String {
+        wire::resource_servers_section(&self.servers_of(realm))
+    }
+
+    /// Stops the dispatcher worker (teardown, before the vtable dies).
+    pub fn shutdown(&self) {
+        self.dispatcher.stop();
+    }
+
+    /// Attaches the three shared tools (the first-server effect).
+    fn attach_tools(&self) -> Result<(), String> {
+        let mut live = self
+            .tools_live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *live {
+            return Ok(());
+        }
+        let registrations = wire::tool_registrations();
+        let mut attached = 0_usize;
+        for registration in &registrations {
+            if let Err(error) = self.seams.register_tool(registration) {
+                for previous in wire::tool_registrations().iter().take(attached) {
+                    let name = previous
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let () = self.seams.unregister_tool(name).unwrap_or(());
+                }
+                return Err(error);
+            }
+            attached += 1;
+        }
+        *live = true;
+        Ok(())
+    }
+
+    /// Detaches the three shared tools (the last-disposer effect).
+    fn detach_tools(&self) {
+        let mut live = self
+            .tools_live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*live {
+            return;
+        }
+        for registration in wire::tool_registrations() {
+            let name = registration
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let () = self.seams.unregister_tool(name).unwrap_or(());
+        }
+        *live = false;
+    }
+}
+
+/// Maps one tool name and its arguments to the routed operation
+/// document (the dsh `McpResourceRequest` union).
+fn operation_of(tool: Option<&str>, arguments: &Value) -> Option<Value> {
+    let mut op = match tool {
+        Some("list_mcp_resources") => json!({ "method": "resources/list" }),
+        Some("list_mcp_resource_templates") => json!({ "method": "resources/templates/list" }),
+        Some("read_mcp_resource") => json!({
+            "method": "resources/read",
+            "uri": arguments.get("uri").and_then(Value::as_str).unwrap_or_default(),
+        }),
+        _ => return None,
+    };
+    if let Some(cursor) = arguments.get("cursor").and_then(Value::as_str) {
+        op["cursor"] = Value::String(cursor.to_owned());
+    }
+    Some(op)
+}
+
+/// Builds the `{"error": {"message": ...}}` body reply.
+fn body_error(message: &str) -> Value {
+    json!({ "error": { "message": message } })
+}
+
+/// Serializes one value with every string member keyed `blob` replaced
+/// by the verbatim programmatic-caller notice (the dsh
+/// `renderResourceResult` JSON.stringify replacer twin).
+fn render_blob_guarded(value: &Value) -> String {
+    fn walk(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, item)| {
+                        let replaced = if key == "blob" && item.is_string() {
+                            Value::String(format!(
+                                "[binary resource: {} base64 characters; available to programmatic callers]",
+                                item.as_str().map_or(0, str::len)
+                            ))
+                        } else {
+                            walk(item)
+                        };
+                        (key.clone(), replaced)
+                    })
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(walk).collect()),
+            other => other.clone(),
+        }
+    }
+    serde_json::to_string(&walk(value)).unwrap_or_else(|_| "null".to_owned())
+}
+
+#[cfg(test)]
+mod tests;

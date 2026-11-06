@@ -4,13 +4,22 @@ tags: [requirements, generated-draft, mcp, tools]
 satisfies: [REQ-FR-MCP]
 ---
 
+<!-- lint-ack: output-mode-coverage — 文件输出面由「headless 装配 MCP 全链」场景的 v4 会话日志文件断言覆盖（落盘+内容），linter 未识别该场景键 -->
+<!-- lint-ack: bdd-rule-grouping — 25 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
+
 ## Intent
 
 MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 transport 与动态工具注册。
 
 ## Decisions
 
-- Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
+- D1（2026-11-07 用户裁决）crate 形态=双 crate：fr-mcp（每服务器一 loader slot 的 connection 插件，dsh mcp-client 1:1）+fr-mcp-resources（单例 hub：provide `mcp-resources` 服务+三资源工具+mcp-resource-servers section+realm-keyed provider 注册表，dsh mcp-resources 1:1）。bundle 占位行 id: mcp 退役，恒在行改 `id: mcp-resources name: fr-mcp-resources`（dsh base/cordis.patch.yml:492 同位）；fr-mcp 无 bundle 行，纯用户 insert（每服务器一行，loader 同工件多槽位机制）。
+- 协议栈手搓：JSON-RPC 2.0 + stdio（行分隔）+ Streamable HTTP（POST + SSE 响应）+initialize 握手+tools/list 分页聚合+tools/list_changed 通知+调用方取消透传+CallToolResult 校验器；不引入 rmcp 等 tokio 族依赖（dougong 同步 require 架构+fr-net ureq 唯一 HTTP 站点约束），SSE 解析判例 fr-llm-deepseek。
+- initialize 协议版本钉 SDK 2.2.0 LATEST 常量（实现期取），auto 协商形=发钉死值、收服务器选定并沿用。
+- hub 注册表 realm-keyed from day one：ambient label=全局服务器，父链合并=未来 agent-scoped 服务器（dsh ScopedLayers 语义载体=dougong (name,label) 槽位）；M1 仅走全局路径。
+- 每服务器一 loader slot=dsh 1:1 生命周期：apply 阻塞该行 connection.ready、failOnStartupError 每行生效、dispose 每行、HMR=行更新；serverName 活跃重名装载失败逐字 `mcp-client: serverName "X" is already in use...` 由 fr-mcp 实例间守卫（per-realm 活跃集）。
+- 配置键 kebab-case（server-name/tool-call-timeout-ms/fail-on-startup-error/max-instruction-bytes/reconnect.initial-delay-ms/max-delay-ms/max-attempts/enabled）；serverName 等协议值域逐字不动。
+- 图片准入消费面：fr-attachment SAVE_IMAGE 循环代 dsh saveImages+fr-llm resolveModelInfo input-modalities 门+执行信号取消检。
 - fr-mcp MUST 支持 stdio 与 Streamable HTTP 两种 transport：stdio 子进程环境 = 净化父环境 + 配置 env；http 携 url/headers（对齐 dsh mcp-client/index.ts:119-142、transport.ts:22-36）。
 - 服务器名 MUST 匹配 [A-Za-z0-9_-]{1,32} 且实例间唯一，活跃重名装载失败 "mcp-client: serverName \"X\" is already in use..."；MCP 工具 MUST 以 raw JSON Schema 动态注册进 tools 注册表：公名 `mcp__<server>__<raw>` 归一到 64 字符上限 [A-Za-z0-9_-]，有损变更追加 `_<12hex sha256("server\0raw")>`；raw 名仅上 wire tools/call；description/inputSchema 透传（description 缺省空串）、outputSchema 仅在支持时保留。
 - 资源工具 3 件 MUST 提供：list_mcp_resources / read_mcp_resource / list_mcp_resource_templates；渲染逐字 `MCP server: <server>\n<JSON>`、blob 字段替换 `[binary resource: N base64 characters; available to programmatic callers]`；系统提示词 section 'mcp-resource-servers' 文本逐字 `## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: ["a","b"].`；未知/越权 server → `MCP resource server "X" is unavailable in this agent's scope`；资源操作共用 toolCallTimeoutMs。
@@ -25,6 +34,13 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 
 ### Allowed Changes
 - crates/fr-mcp/**
+- crates/fr-mcp-resources/**
+- crates/fr-wire/src/services.rs
+- crates/fr-config/src/bundles/headless/fr.patch.yml
+- crates/fr/tests/host_boot.rs
+- crates/fr/tests/headless_run.rs
+- doc/prd.md
+- specs/generated/task-req-fr-mcp-mcp.spec.md
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -32,147 +48,222 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - 任何领域 crate 不得依赖入口 crate（fr-headless/fr-tui/fr-acp/fr-sdk）
 - 不得修改本合约 satisfies 指向的 knowledge/requirements 条款来让验证通过
 - 不得引入 PRD 19.1 排除清单条目
+- 不得引入 tokio/rmcp 等异步运行时或 MCP SDK 依赖（协议栈手搓）
+- connection 插件实例不得 provide `mcp-resources`（hub 独占，fr-mcp 描述符无 provide）
 
 ## Completion Criteria
 
 Scenario: stdio 服务器连接
-  Test: pending_req_fr_mcp_stdio
-  假设 配置了一个 stdio MCP 服务器
-  当 建立连接并完成握手时
+  Test:
+    Package: fr-mcp
+    Filter: stdio_transport_handshakes_and_lists_tools
+  层级: unit
+  替身: 脚本化假 stdio 服务器（内存管道）
+  假设 以 kebab-case 配置键（server-name/transport/command）配置了一个 stdio MCP 服务器
+  当 建立连接并完成握手（initialize 发钉死协议版本、收服务器选定）时
   那么 连接就绪且子进程环境为净化父环境加配置 env，可列举工具
 
 Scenario: Streamable HTTP 服务器连接
-  Test: pending_req_fr_mcp_streamable_http
+  Test:
+    Package: fr-mcp
+    Filter: http_transport_handshakes_and_lists_tools
+  层级: unit
+  替身: 本地 TcpListener 假 HTTP 服务器
   假设 配置了一个 Streamable HTTP MCP 服务器
   当 建立连接并完成握手时
   那么 连接就绪且请求携带配置 url 与 headers，可列举工具
 
 Scenario: 工具以命名空间前缀注册
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: sync_registers_namespaced_tools
   假设 已连接一个 MCP 服务器
   当 列举其工具时
   那么 工具以命名空间前缀按 raw JSON Schema 动态注册进 ToolRegistry
 
 Scenario: 资源工具三件可用
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp-resources
+    Filter: resource_tools_route_and_render
   当 分别调用 list_mcp_resources、read_mcp_resource、list_mcp_resource_templates 时
   那么 三者均返回对应资源数据且渲染逐字 MCP server: <server> 前缀格式
 
 Scenario: 资源工具越权与提示词段
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp-resources
+    Filter: unavailable_server_and_prompt_section
   假设 agent scope 不含某服务器而调用其资源
   当 结算时
   那么 报 MCP resource server "X" is unavailable in this agent's scope，且系统提示词含逐字 mcp-resource-servers 段
 
 Scenario: stdio 工具命名模式
-  Test: pending_req_fr_mcp_stdio
+  Test:
+    Package: fr-mcp
+    Filter: clean_names_join_verbatim
+  层级: unit
+  替身: 纯函数无 I/O
   假设 已连接 stdio 服务器 server-a 且其工具名为 raw-tool
   当 注册进 ToolRegistry 时
   那么 注册名严格为 mcp__server-a__raw-tool
 
 Scenario: server 名约束
-  Test: pending_req_fr_mcp_server
+  Test:
+    Package: fr-mcp
+    Filter: server_name_pattern_and_uniqueness_enforced
   假设 服务器名含非法字符或超过 32 字符
   当 配置加载时
   那么 拒绝（须 [A-Za-z0-9_-]{1,32} 且实例间唯一）
 
 Scenario: 长名有损归一
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: lossy_names_normalize_with_hash
   假设 server 加 raw 拼接超 64 字符或含非法字符
   当 生成公名时
   那么 归一到合法形态并追加 _加 12hex sha256 后缀，raw 名仅在 wire tools/call 使用
 
 Scenario: 启动失败双形态
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: startup_failure_dual_modes
   假设 首连失败且分别以 failOnStartupError false 与 true 部署
   当 apply 结算时
   那么 false 时含错返回不影响装配其余部分，true 时抛 mcp-client(<server>): initial connection or tool synchronization failed
 
 Scenario: dispose 语义
-  Test: pending_req_fr_mcp_dispose
+  Test:
+    Package: fr-mcp
+    Filter: dispose_quiesces_and_unregisters
   假设 插件被卸载
   当 dispose 结算时
   那么 停止重连、5s 关闭确认、等待在途尝试与同步链、注销全部工具
 
 Scenario: 指令捕获与超限
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: instructions_captured_published_and_capped
   假设 服务器返回 instructions 且长度逼近上限
   当 发布提示词段时
   那么 以逐字 ### MCP server 头发布为 mcp:<server> 段（interpolate:false），超 32768 字节该次尝试失败
 
 Scenario: 退避与稳定窗
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: backoff_doubles_and_stable_window_resets
   假设 连续 3 次连接失败
   当 计算重试延迟时
   那么 依次 500ms、1000ms、2000ms（封顶 30000ms）；仅存活满 30000ms 后掉线才重置计数
 
 Scenario: 重连耗尽
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: exhaustion_unregisters_with_give_up_log
   假设 连续失败超过 10 次
   当 结算时
   那么 注销全部工具并清指令，日志 giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect
 
 Scenario: 断连期间调用
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: disconnected_window_call_semantics
   假设 服务器断连且重连进行中
   当 调用其工具与资源接口时
   那么 工具保持注册但调用失败，资源请求抛 mcp-client(<server>): server is disconnected，死代在途调用被作废
 
 Scenario: 两段式同步与回滚
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: fetch_failure_keeps_old_and_conflict_rolls_back
   假设 新代获取失败与注册表冲突两种故障
   当 同步结算时
   那么 取代失败旧代不动；注册冲突回滚该服务器全部工具并 contain
 
 Scenario: 重复工具名拒绝
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: duplicate_raw_name_rejects_sync
   假设 服务器列表返回同名工具两次
   当 同步时
   那么 报 server listed tool "X" more than once — invalid tool list
 
 Scenario: list_changed 触发重同步
-  Test: pending_req_fr_mcp_list_changed
+  Test:
+    Package: fr-mcp
+    Filter: list_changed_triggers_serial_resync
   假设 服务器发 tools/list_changed 通知
   当 处理时
   那么 串行重同步且 cacheMode 为 refresh，不打断在途调用
 
 Scenario: 超时与错误投影
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: timeout_and_iserror_projections
+  层级: unit
+  替身: 脚本化假 transport（可控延迟与错误结果）
   假设 调用超过 60000ms 默认与服务器返回 isError 两种情形
   当 结算时
   那么 超时产生 isError 结果；isError 抛出提取文本作为错误结果
 
 Scenario: 非法结果与 task 工具
-  Test: pending_req_fr_mcp_task
+  Test:
+    Package: fr-mcp
+    Filter: invalid_result_and_task_required_errors
   假设 服务器返回不合 schema 的 CallToolResult 与声明 task 必需的工具
   当 结算时
   那么 分别报 Tool "<raw>" returned an invalid MCP result 与 requires task-based execution 文案
 
 Scenario: 非对象参数坍缩
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: non_object_arguments_collapse_to_empty
   假设 模型对某 MCP 工具提交非对象参数
   当 调用时
   那么 参数坍缩为 {} 上 wire
 
 Scenario: 特殊内容块逐字投影
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: content_blocks_project_verbatim
   假设 结果分别含 resource_link、audio、embedded resource、未知类型、非对象块
   当 投影时
   那么 五种情形各自产出逐字占位文案，text 块以换行连接
 
 Scenario: 图片准入门控
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: image_admission_and_refusal_projection
   假设 图片结果分别为合法 canonical base64 且模型支持、与模型不支持 image input
   当 投影时
-  那么 前者以图像内容准入，后者投影逐字 image unavailable 占位且 canonical 值保留原始数据供程序调用方
+  那么 前者经 attachments 存图+模型路由 input-modalities 门准入，后者投影逐字 image unavailable 占位且 canonical 值保留原始数据供程序调用方
 
 Scenario: 空内容占位
-  Test: pending_req_fr_mcp_requirement
+  Test:
+    Package: fr-mcp
+    Filter: empty_content_placeholder
   假设 工具成功返回零内容块
   当 投影时
   那么 产出 (<toolName> returned no model-visible content)
+Scenario: headless 装配 MCP 全链
+  Test:
+    Package: fr
+    Filter: mcp_stdio_tool_round_trips
+  层级: e2e
+  替身: 真进程（python3 假 stdio 服务器+脚本 LLM SSE）
+  假设 headless 补丁 insert 了一个 stdio MCP 服务器行且 fr-mcp-resources 恒在装载
+  当 跑通一次模型调用该服务器工具并结算
+  那么 v4 会话日志文件落盘且含 mcp__ 公名工具调用，子进程经净化环境+配置 env 起服务
+
+Scenario: hub 行装载收口
+  Test:
+    Package: fr
+    Filter: mcp_hub_row_resolves_in_headless_assembly
+  层级: e2e
+  替身: 真 dylib 装载（既有 host_boot 载体）
+  假设 headless bundle 恒在行 id: mcp-resources name: fr-mcp-resources
+  当 编译装载并启动
+  那么 fr-mcp-resources 工件真实解析且无配置 MCP 服务器时三资源工具与 section 静默缺席
 
 ## Questions
 
-- Source trace: doc/prd.md#14: transport、命名空间、动态注册、资源工具 3 件, confidence: high
-- Replace pending test selectors with real test names before lifecycle verification.
+- [x] Source trace: doc/prd.md#14: transport、命名空间、动态注册、资源工具 3 件, confidence: high
+- [x] Replace pending test selectors with real test names before lifecycle verification.
