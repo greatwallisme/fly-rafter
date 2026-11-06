@@ -101,6 +101,38 @@ impl Outbound {
         }
     }
 
+    /// Grants one committed target activation access to this plugin's
+    /// `subagents` service (the D31 registration primitive; the
+    /// fr-tools-builtin grant judgment — the descriptor's inject list is
+    /// the capability basis, and the consumers' static declarations
+    /// would close declaration cycles).
+    ///
+    /// # Errors
+    ///
+    /// The host status when the target is uncommitted or the grant is
+    /// refused.
+    pub fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until this activation's
+        // teardown returns; both names are read-only byte strings for
+        // the call's duration (the same contract as `require`/`emit`).
+        let status = unsafe {
+            (self.0.grant)(
+                self.0.host_handle,
+                target_service.as_ptr(),
+                target_service.len(),
+                granted_service.as_ptr(),
+                granted_service.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "grant {granted_service} to {target_service} failed with host status {status}"
+            ))
+        }
+    }
+
     /// The refusal detail's message body (the fr-approval carrier).
     #[must_use]
     pub fn message_of(detail: &str) -> String {
@@ -151,7 +183,7 @@ impl WireSeams {
     }
 
     /// The observation cut decoded from a read or observe reply.
-    fn observation_of(parsed: Value) -> Observation {
+    fn observation_of(parsed: &Value) -> Observation {
         Observation {
             source: parsed
                 .get("source")
@@ -179,8 +211,8 @@ impl Seams for WireSeams {
             session_persistence::METHOD_SESSION_READ,
             &json!({ "id": id }),
         )?;
-        let mut observation = Self::observation_of(parsed);
-        observation.source = "live".to_owned();
+        let mut observation = Self::observation_of(&parsed);
+        "live".clone_into(&mut observation.source);
         Ok(observation)
     }
 
@@ -336,7 +368,7 @@ impl Seams for WireSeams {
             session_query::METHOD_OBSERVE,
             &json!({ "id": id }),
         )?;
-        Ok(Self::observation_of(parsed))
+        Ok(Self::observation_of(&parsed))
     }
 
     fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String> {
@@ -348,11 +380,11 @@ impl Seams for WireSeams {
         Ok(parsed.get("state").cloned())
     }
 
-    fn working_directory_ensure(&self, agent_id: &str) -> Result<String, String> {
+    fn working_directory_ensure(&self, agent: &str) -> Result<String, String> {
         let parsed = self.require_json(
             working_directory::SERVICE_NAME,
             working_directory::METHOD_ENSURE,
-            &json!({ "agent": agent_id }),
+            &json!({ "agent": agent }),
         )?;
         parsed
             .get("cwd")
@@ -361,11 +393,11 @@ impl Seams for WireSeams {
             .ok_or_else(|| "working-directory ensure reply carries no cwd".to_owned())
     }
 
-    fn working_directory_set(&self, agent_id: &str, path: &str) -> Result<(), String> {
+    fn working_directory_set(&self, agent: &str, path: &str) -> Result<(), String> {
         self.require_json(
             working_directory::SERVICE_NAME,
             working_directory::METHOD_SET,
-            &json!({ "agent": agent_id, "path": path }),
+            &json!({ "agent": agent, "path": path }),
         )?;
         Ok(())
     }
@@ -386,10 +418,12 @@ impl Seams for WireSeams {
     }
 }
 
-/// The activation-time registration set: the durable vocabulary, the
-/// four projection folds, the two context providers, the structured
-/// section, the scoped structured tool provider, the six tool
-/// registrations, and the lifecycle listener.
+/// The activation-time registration set.
+///
+/// Covers the durable vocabulary, the four projection folds, the two
+/// context providers, the structured section, the scoped structured
+/// tool provider, the six tool registrations, and the lifecycle
+/// listener.
 ///
 /// # Errors
 ///
@@ -399,6 +433,22 @@ pub fn register_all(outbound: &Outbound, manager: &crate::manager::Manager) -> R
     register_projections(outbound)?;
     register_contexts(outbound)?;
     register_tools(outbound, manager)?;
+    // The D31 grants: the tools fabric consumes the six tools'
+    // execute/render endpoints, and the prompt assembly consumes the
+    // registered context/section textProvider endpoints plus the scoped
+    // tool-schema provider — both over their own outbound vtables, so
+    // the capability rides grants instead of static inject
+    // declarations (the fr-tools-builtin grant judgment; a declared
+    // tools/system-prompt inject in those crates would close the
+    // registration cycle). The timing holds: the four registrations
+    // above park this setup until the tools and system-prompt
+    // activations commit, so both grant targets are committed here.
+    outbound
+        .grant("tools", wire::SERVICE_NAME)
+        .map_err(|detail| format!("grant tools: {detail}"))?;
+    outbound
+        .grant("system-prompt", wire::SERVICE_NAME)
+        .map_err(|detail| format!("grant system-prompt: {detail}"))?;
     Ok(())
 }
 

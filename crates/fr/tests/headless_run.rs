@@ -184,9 +184,6 @@ impl MockMessages {
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                if served >= bodies.len() {
-                    return;
-                }
             }
         });
         Self {
@@ -628,4 +625,140 @@ fn session_id_of(home: &TempHome) -> String {
         .expect("the session dir names the id")
         .to_string_lossy()
         .into_owned()
+}
+
+/// The parent's first exchange: one `subagent` tool call (the input
+/// rides `input_json_delta` chunks after an empty `tool_use` block, the
+/// deepseek SSE shape).
+const SUBAGENT_CALL_BODY: &str = ": ping
+
+event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_sub_1\",\"name\":\"subagent\",\"input\":{}}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"description\\\": \\\"research\\\", \\\"prompt\\\": \\\"count the widgets\\\"}\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":0}
+
+event: message_delta
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":12}}
+
+event: message_stop
+data: {\"type\":\"message_stop\"}
+
+";
+
+/// The parent's post-tool continuation and the settlement-turn answer.
+const PARENT_FINAL_BODY: &str = ": ping
+
+event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"pondering\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":0}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"delegation complete\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":1}
+
+event: message_delta
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}
+
+event: message_stop
+data: {\"type\":\"message_stop\"}
+
+";
+
+/// Phase 19 e2e: the parent's `subagent` tool call spawns a real child
+/// session in its own realm; the run completes and the home ends with
+/// two session logs — the child's header carries the delegation facts
+/// (parentSession, origin, delegationDepth) and its log carries the
+/// durable descriptor, while the parent's log carries the catalog row.
+#[test]
+fn headless_spawn_places_the_child_session_in_its_own_realm() {
+    require_artifacts();
+    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let mock = MockMessages::spawn_scripted(vec![SUBAGENT_CALL_BODY, SSE_BODY, PARENT_FINAL_BODY]);
+    let home = TempHome::new("subagent-spawn");
+    let output = boot_command(&home, &mock.base_url())
+        .arg("delegate the research")
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the run exits zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let sessions = home.path().join("sessions");
+    let mut logs = Vec::new();
+    walk_session_logs(&sessions, &mut logs);
+    assert_eq!(
+        logs.len(),
+        2,
+        "the parent plus the child session logs: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoded: Vec<(std::path::PathBuf, String)> = logs
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).expect("the log reads");
+            let text = if path.to_string_lossy().ends_with(".zstd") {
+                zstd::stream::decode_all(bytes.as_slice()).expect("the log decodes")
+            } else {
+                bytes
+            };
+            (path, String::from_utf8(text).expect("the log is utf-8"))
+        })
+        .collect();
+    let header_of = |text: &str| {
+        serde_json::from_str::<serde_json::Value>(text.lines().next().expect("the header line"))
+            .expect("the header decodes")
+    };
+    let child = decoded
+        .iter()
+        .find(|(_, text)| header_of(text)["origin"] == "subagent")
+        .expect("one child session log");
+    let parent = decoded
+        .iter()
+        .find(|(path, _)| path != &child.0)
+        .expect("the parent session log");
+    let parent_header = header_of(&parent.1);
+    let parent_id = parent_header["id"].as_str().expect("the parent id");
+    let child_header = header_of(&child.1);
+    assert_eq!(
+        child_header["parentSession"],
+        serde_json::json!(parent_id),
+        "the child names its durable parent"
+    );
+    assert_eq!(
+        child_header["delegationDepth"],
+        serde_json::json!(1),
+        "the child advances the persisted depth"
+    );
+    assert_eq!(
+        count_type(&child.1, "subagent/descriptor"),
+        1,
+        "the child log carries its durable descriptor"
+    );
+    assert!(
+        count_type(&parent.1, "subagent/catalog") >= 1,
+        "the parent log carries the catalog row"
+    );
 }

@@ -48,13 +48,14 @@ pub const METHOD_FACTS: u32 = 3;
 pub const FACTS_KEY: &str = "app";
 
 /// The descriptor the loader consumes: the `headless-startup` service
-/// provided, nothing injected, no listeners in this slice. The version is
-/// sourced from crate metadata so it cannot drift from the artifact.
+/// provided, the four runner faces injected, the four bus events
+/// listened. The version is sourced from crate metadata so it cannot
+/// drift from the artifact.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-headless\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"headless-startup\"],\"inject\":[\"agent\",\
-     \"session-persistence\",\"session-query\"],\"listen\":{\
+     \"session-persistence\",\"session-query\",\"subagents\"],\"listen\":{\
      \"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4}}"
 )
@@ -553,10 +554,14 @@ mod tests {
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["provide"], serde_json::json!(["headless-startup"]));
         // The Q2A ruling: the runner consumes the agent, persistence, and
-        // query faces (the dsh runner inject twin).
+        // query faces (the dsh runner inject twin); the Phase 19 ruling
+        // adds the subagents join probe (the dsh `subagents?.` face is a
+        // declared inject here — the headless composition always carries
+        // the plugin, and the declared edge orders this activation after
+        // the subagent service commits).
         assert_eq!(
             parsed["inject"],
-            serde_json::json!(["agent", "session-persistence", "session-query"])
+            serde_json::json!(["agent", "session-persistence", "session-query", "subagents",])
         );
         // The four listened events with their local ids (the on_event
         // fan-in table).

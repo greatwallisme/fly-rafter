@@ -28,7 +28,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"subagents\"],\"inject\":[",
     "\"session-persistence\",\"session-query\",\"agent\",\"working-directory\",",
     "\"system-prompt\",\"tools\",\"session-projections\"],\"listen\":{",
-    "\"agent/status\":1,\"agent/error\":2}}"
+    "\"agent/status\":1,\"agent/error\":2,\"tools/result\":3}}"
 )
 .as_bytes();
 
@@ -37,6 +37,9 @@ const DESCRIPTOR: &[u8] = concat!(
 const EVENT_STATUS_ID: u32 = 1;
 /// Local listen-table id: one `agent/error` boundary failure.
 const EVENT_ERROR_ID: u32 = 2;
+/// Local listen-table id: one `tools/result` authoritative result (the
+/// scoped structured-output two-phase commit's observation arm).
+const EVENT_TOOLS_RESULT_ID: u32 = 3;
 
 /// The shell state: the runtime service face over the continuation
 /// manager plus the copied outbound seam for the lifecycle emits.
@@ -58,6 +61,13 @@ impl ShellState {
     /// The payload decode refusal, an unknown method, or the coded
     /// domain refusal (the host surfaces it as the `STATUS_FAILED`
     /// `{"error": <text>}` detail).
+    ///
+    /// # Panics
+    ///
+    /// Panics when a scoped structured runtime's lock is poisoned; the
+    /// runtime is scoped to one child and never holds the lock across a
+    /// blocking call, so poisoning indicates a prior panic escaping a
+    /// guard body.
     pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = if payload.is_empty() {
             json!({})
@@ -65,35 +75,99 @@ impl ShellState {
             serde_json::from_slice(payload)
                 .map_err(|error| format!("subagents payload must be JSON: {error}"))?
         };
-        let reply = match method {
-            wire::METHOD_DESCRIBE => json!({
+        let reply = self.dispatch(method, &request)?;
+        serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
+    }
+
+    /// Routes one decoded request to its method arm.
+    fn dispatch(&self, method: u32, request: &Value) -> Result<Value, String> {
+        match method {
+            wire::METHOD_DESCRIBE => Ok(json!({
                 "name": wire::PLUGIN_NAME,
                 "service": wire::SERVICE_NAME,
                 "abiVersion": dougong_abi::ABI_VERSION,
-            }),
-            wire::METHOD_START => self.runtime.start(&request).map_err(error_text)?,
-            wire::METHOD_INTERRUPT => self.runtime.interrupt(&request).map_err(error_text)?,
-            wire::METHOD_SEND => self.runtime.send(&request).map_err(error_text)?,
-            wire::METHOD_WAIT_FOR_CHILDREN => self.runtime.wait_for_children(&request),
-            wire::METHOD_LIST_CHILDREN => {
-                self.runtime.list_children(&request).map_err(error_text)?
-            }
+            })),
+            wire::METHOD_START => self
+                .runtime
+                .start(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_INTERRUPT => self
+                .runtime
+                .interrupt(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_SEND => self
+                .runtime
+                .send(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_WAIT_FOR_CHILDREN => Ok(self.runtime.wait_for_children(request)),
+            wire::METHOD_LIST_CHILDREN => self
+                .runtime
+                .list_children(request)
+                .map_err(|error| error_text(&error)),
             wire::METHOD_LIST_DESCENDANTS => self
                 .runtime
-                .list_descendants(&request)
-                .map_err(error_text)?,
+                .list_descendants(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_SUBAGENT_TOOL_EXECUTE
+            | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE
+            | wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE
+            | wire::METHOD_INTERRUPT_TOOL_EXECUTE => self.tool_execute(method, request),
+            wire::METHOD_LIST_AGENTS_TOOL_EXECUTE => self
+                .runtime
+                .list_agents_execute(request)
+                .map_err(|error| error_text(&error)),
+            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => Ok(json!({
+                "error": "list_subagent_models requires the model-selection setting",
+            })),
+            wire::METHOD_SUBAGENT_TOOL_RENDER
+            | wire::METHOD_SUBAGENT_FORK_TOOL_RENDER
+            | wire::METHOD_SEND_MESSAGE_TOOL_RENDER
+            | wire::METHOD_INTERRUPT_TOOL_RENDER
+            | wire::METHOD_LIST_AGENTS_TOOL_RENDER => Ok(tool_render(method, request)),
+            wire::METHOD_FOLD_CATALOG => Ok(fold_catalog(request)),
+            wire::METHOD_FOLD_TIMING => {
+                Ok(fold_projection(request, crate::projection::fold_timing))
+            }
+            wire::METHOD_FOLD_IDENTITY => {
+                Ok(fold_projection(request, crate::projection::fold_identity))
+            }
+            wire::METHOD_FOLD_AGENT_PRESET => Ok(fold_projection(
+                request,
+                crate::projection::fold_agent_preset,
+            )),
+            wire::METHOD_CONTEXT_DEPTH_TEXT => Ok(self.depth_context_text(request)),
+            wire::METHOD_CONTEXT_DELEGATION_TEXT => Ok(self.delegation_context_text(request)),
+            wire::METHOD_SECTION_STRUCTURED_TEXT => Ok(self.structured_section_text(request)),
+            wire::METHOD_STRUCTURED_TOOLS => Ok(self.structured_tool_schemas(request)),
+            other => Err(format!("fr-subagent provides no service method {other}")),
+        }
+    }
+
+    /// The three tool execute arms: the two delegation tools, the
+    /// adjacent-messaging tool, and the interrupt tool.
+    ///
+    /// # Errors
+    ///
+    /// The missing-field refusal or the coded domain refusal.
+    fn tool_execute(&self, method: u32, request: &Value) -> Result<Value, String> {
+        // The tools pipeline's execute frame is `{call: WireExecution}` —
+        // the caller is `call.agent` and the parsed arguments are
+        // `call.arguments`.
+        let call = request
+            .get("call")
+            .ok_or_else(|| "subagent tool execute frame requires call".to_owned())?;
+        let caller = call
+            .get("agent")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
+        match method {
             wire::METHOD_SUBAGENT_TOOL_EXECUTE | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE => {
                 let provider = if method == wire::METHOD_SUBAGENT_TOOL_EXECUTE {
                     "spawn"
                 } else {
                     "fork"
                 };
-                let context = request.get("context").cloned().unwrap_or_else(|| json!({}));
-                let args = request.get("args").cloned().unwrap_or(Value::Null);
-                let caller = context
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
+                let args = call.get("arguments").cloned().unwrap_or(Value::Null);
                 let prompt = args
                     .get("prompt")
                     .and_then(Value::as_str)
@@ -111,165 +185,135 @@ impl ShellState {
                         "cwd": args.get("cwd").and_then(Value::as_str),
                     },
                 });
-                self.runtime.start(&body).map_err(error_text)?
+                let reply = self
+                    .runtime
+                    .start(&body)
+                    .map_err(|error| error_text(&error))?;
+                let child_id = reply
+                    .get("childId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                // The canonical tool value matches the declared output
+                // schema (the activation contract).
+                Ok(json!({ "value": { "kind": "activation", "subagentId": child_id } }))
             }
             wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE => {
-                let caller = request
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "send_message requires a calling agent".to_owned())?;
-                let target = request
-                    .get("args")
-                    .and_then(|args| args.get("agent_id"))
+                let args = call.get("arguments").cloned().unwrap_or(Value::Null);
+                let target = args
+                    .get("agent_id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "send_message payload requires agent_id".to_owned())?;
-                let message = request
-                    .get("args")
-                    .and_then(|args| args.get("message"))
+                let message = args
+                    .get("message")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "send_message payload requires message".to_owned())?;
-                self.runtime
+                let reply = self
+                    .runtime
                     .send(&json!({
                         "sender": caller,
                         "targetId": target,
                         "content": [{ "type": "text", "text": message }],
                     }))
-                    .map_err(error_text)?
+                    .map_err(|error| error_text(&error))?;
+                Ok(json!({ "value": reply }))
             }
-            wire::METHOD_INTERRUPT_TOOL_EXECUTE => {
-                let caller = request
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "interrupt_agent requires a calling agent".to_owned())?;
-                let target = request
-                    .get("args")
-                    .and_then(|args| args.get("agent_id"))
+            _ => {
+                let args = call.get("arguments").cloned().unwrap_or(Value::Null);
+                let target = args
+                    .get("agent_id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "interrupt_agent payload requires agent_id".to_owned())?;
-                self.runtime
+                let reply = self
+                    .runtime
                     .interrupt(&json!({
                         "targetSessionId": target,
                         "authority": { "kind": "ancestor", "agent": caller },
                     }))
-                    .map_err(error_text)?
+                    .map_err(|error| error_text(&error))?;
+                Ok(json!({ "value": reply }))
             }
-            wire::METHOD_LIST_AGENTS_TOOL_EXECUTE => self
-                .runtime
-                .list_agents_execute(&request)
-                .map_err(error_text)?,
-            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => json!({
-                "error": "list_subagent_models requires the model-selection setting",
-            }),
-            wire::METHOD_SUBAGENT_TOOL_RENDER | wire::METHOD_SUBAGENT_FORK_TOOL_RENDER => {
-                let value = request.get("value").cloned().unwrap_or_else(|| json!({}));
-                let subagent_id = value
-                    .get("subagentId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                json!(crate::tools::render_activation(subagent_id))
-            }
-            wire::METHOD_SEND_MESSAGE_TOOL_RENDER => {
-                let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-                let agent_id = args
-                    .get("agent_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                json!(crate::tools::render_delivered(agent_id))
-            }
-            wire::METHOD_INTERRUPT_TOOL_RENDER => {
-                let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-                let agent_id = args
-                    .get("agent_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                json!(crate::tools::render_interrupt(agent_id))
-            }
-            wire::METHOD_LIST_AGENTS_TOOL_RENDER => {
-                let value = request.get("value").cloned().unwrap_or_else(|| json!([]));
-                let text = value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string());
-                json!([{ "type": "text", "text": text }])
-            }
-            wire::METHOD_FOLD_CATALOG => fold_catalog(&request),
-            wire::METHOD_FOLD_TIMING => fold_projection(&request, crate::projection::fold_timing),
-            wire::METHOD_FOLD_IDENTITY => {
-                fold_projection(&request, crate::projection::fold_identity)
-            }
-            wire::METHOD_FOLD_AGENT_PRESET => {
-                fold_projection(&request, crate::projection::fold_agent_preset)
-            }
-            wire::METHOD_CONTEXT_DEPTH_TEXT => {
-                let context = request.get("context").cloned().unwrap_or_else(|| json!({}));
-                let agent = context.get("agent");
-                let session_id = context
-                    .get("sessionId")
+        }
+    }
+
+    /// The `tool:subagent:depth` context provider arm: the calling
+    /// session's persisted depth against the resolved cap.
+    fn depth_context_text(&self, request: &Value) -> Value {
+        let context = request.get("context").cloned().unwrap_or_else(|| json!({}));
+        let agent = context.get("agent");
+        let session_id = context
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                agent
+                    .and_then(|agent| agent.get("sessionId"))
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                    .or_else(|| {
-                        agent
-                            .and_then(|agent| agent.get("sessionId"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    });
-                let depth = session_id
-                    .as_deref()
-                    .map(|id| self.runtime.manager.header_depth(id))
-                    .unwrap_or(Ok(0))
-                    .unwrap_or(0);
-                let max_depth = self.runtime.resolve_max_depth().unwrap_or(0);
-                Value::String(crate::tools::depth_context_text(
-                    "subagent", depth, max_depth,
-                ))
-            }
-            wire::METHOD_CONTEXT_DELEGATION_TEXT => {
-                let session_id = request
-                    .get("context")
-                    .and_then(|context| context.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let delegated = session_id
-                    .as_deref()
-                    .is_some_and(|id| self.runtime.manager.is_delegated_child(id));
-                Value::String(if delegated {
-                    crate::domain::SUBAGENT_DELEGATION_CONTEXT.to_owned()
-                } else {
-                    String::new()
-                })
-            }
-            wire::METHOD_SECTION_STRUCTURED_TEXT => {
-                let session_id = request
-                    .get("context")
-                    .and_then(|context| context.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let structured = session_id
-                    .as_deref()
-                    .and_then(|id| self.runtime.manager.structured_runtime(id));
-                Value::String(match structured {
-                    Some(_) => crate::structured::STRUCTURED_OUTPUT_INSTRUCTION.to_owned(),
-                    None => String::new(),
-                })
-            }
-            wire::METHOD_STRUCTURED_TOOLS => {
-                let session_id = request
-                    .get("context")
-                    .and_then(|context| context.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let schemas = session_id
-                    .as_deref()
-                    .and_then(|id| self.runtime.manager.structured_runtime(id))
-                    .map(|runtime| vec![runtime.lock().expect("structured lock").tool_schema()])
-                    .unwrap_or_default();
-                json!({ "tools": schemas })
-            }
-            other => {
-                return Err(format!("fr-subagent provides no service method {other}"));
-            }
-        };
-        serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
+            });
+        let depth = session_id
+            .as_deref()
+            .map_or(Ok(0), |id| self.runtime.manager.header_depth(id))
+            .unwrap_or(0);
+        let max_depth = self.runtime.resolve_max_depth().unwrap_or(0);
+        Value::String(crate::tools::depth_context_text(
+            "subagent", depth, max_depth,
+        ))
+    }
+
+    /// The `subagent:delegation` context provider arm: the verbatim
+    /// delegation statement for resident delegated children only.
+    fn delegation_context_text(&self, request: &Value) -> Value {
+        let session_id = request
+            .get("context")
+            .and_then(|context| context.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let delegated = session_id
+            .as_deref()
+            .is_some_and(|id| self.runtime.manager.is_delegated_child(id));
+        Value::String(if delegated {
+            crate::domain::SUBAGENT_DELEGATION_CONTEXT.to_owned()
+        } else {
+            String::new()
+        })
+    }
+
+    /// The structured section provider arm: the verbatim instruction
+    /// while the session owns a scoped structured runtime.
+    fn structured_section_text(&self, request: &Value) -> Value {
+        let session_id = request
+            .get("context")
+            .and_then(|context| context.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let structured = session_id
+            .as_deref()
+            .and_then(|id| self.runtime.manager.structured_runtime(id));
+        Value::String(match structured {
+            Some(_) => crate::structured::STRUCTURED_OUTPUT_INSTRUCTION.to_owned(),
+            None => String::new(),
+        })
+    }
+
+    /// The scoped `structured_output` tool schema provider arm: the
+    /// system-prompt service's `ToolProviderResult` shape (`{schemas}`
+    /// of bare `{name, description, parameters}` entries).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the scoped runtime's lock is poisoned; see [`ShellState::serve`].
+    fn structured_tool_schemas(&self, request: &Value) -> Value {
+        let session_id = request
+            .get("context")
+            .and_then(|context| context.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let schemas = session_id
+            .as_deref()
+            .and_then(|id| self.runtime.manager.structured_runtime(id))
+            .map(|runtime| vec![runtime.lock().expect("structured lock").tool_schema()])
+            .unwrap_or_default();
+        json!({ "schemas": schemas })
     }
 
     /// The settlement watcher's event entries (the listen map's two
@@ -306,11 +350,84 @@ impl ShellState {
         };
         self.runtime.manager.observe_error(&session_id);
     }
+
+    /// The authoritative-result entry: observes the scoped
+    /// structured-output runtime's staged capture (dsh
+    /// `attachStructuredRuntime`'s `tools/result` listener arm; the
+    /// payload is the fr-tools mirror `{call, result}`).
+    pub fn on_tools_result(&self, payload: &[u8]) {
+        let Ok(payload) = serde_json::from_slice::<Value>(payload) else {
+            return;
+        };
+        let Some(call) = payload.get("call") else {
+            return;
+        };
+        let (Some(agent_id), Some(tool_name), Some(execution)) = (
+            call.get("agent").and_then(Value::as_str),
+            call.get("name").and_then(Value::as_str),
+            call.get("token").and_then(Value::as_u64),
+        ) else {
+            return;
+        };
+        let parent_execution = call
+            .get("parent")
+            .and_then(Value::as_u64)
+            .map(|token| token.to_string());
+        let is_error = payload
+            .get("result")
+            .is_some_and(|result| result.get("Failure").is_some());
+        self.runtime.manager.observe_tool_result(
+            agent_id,
+            tool_name,
+            &execution.to_string(),
+            parent_execution.as_deref(),
+            is_error,
+        );
+    }
 }
 
 /// The coded refusal's message text (the dynamic-channel carrier).
-fn error_text(error: crate::domain::SubagentError) -> String {
+fn error_text(error: &crate::domain::SubagentError) -> String {
     format!("{}: {}", error.code, error.message)
+}
+
+/// The four tool render arms (dsh `render` callbacks): the activation
+/// pair reads `value.subagentId`; the messaging pair reads
+/// `args.agent_id`; the listing arm stringifies the rendered rows.
+fn tool_render(method: u32, request: &Value) -> Value {
+    match method {
+        wire::METHOD_SUBAGENT_TOOL_RENDER | wire::METHOD_SUBAGENT_FORK_TOOL_RENDER => {
+            let value = request.get("value").cloned().unwrap_or_else(|| json!({}));
+            let subagent_id = value
+                .get("subagentId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            json!(crate::tools::render_activation(subagent_id))
+        }
+        wire::METHOD_SEND_MESSAGE_TOOL_RENDER => {
+            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+            let agent_id = args
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            json!(crate::tools::render_delivered(agent_id))
+        }
+        wire::METHOD_INTERRUPT_TOOL_RENDER => {
+            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+            let agent_id = args
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            json!(crate::tools::render_interrupt(agent_id))
+        }
+        _ => {
+            let value = request.get("value").cloned().unwrap_or_else(|| json!([]));
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            json!([{ "type": "text", "text": text }])
+        }
+    }
 }
 
 /// Folds the catalog projection state (the relay's read face).
@@ -384,22 +501,22 @@ pub(crate) unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os:
     }
     // The runtime owns the manager by value; the shell reaches the
     // manager's watch-face methods through the runtime.
-    let runtime = Runtime::new(
-        match Arc::try_unwrap(manager) {
-            Ok(manager) => manager,
-            Err(_) => {
-                eprintln!("fr: subagent: manager Arc held during setup");
-                return std::ptr::null_mut();
-            }
-        },
-        crate::manager::ConfiguredDepth::HostDefault,
-        false,
-    );
+    let Ok(manager) = Arc::try_unwrap(manager) else {
+        eprintln!("fr: subagent: manager Arc held during setup");
+        return std::ptr::null_mut();
+    };
+    let runtime = Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
     Box::into_raw(Box::new(ShellState { runtime })).cast::<std::ffi::c_void>()
 }
 
 /// The spawn provider's detached contribution: a fresh child starts
 /// with no seed (dsh `subagent-spawn-in-process`).
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the SeedFn contract returns Result<Option<Vec<Value>>>; a fresh \
+              child has no failure mode, but the signature must match the \
+              shared seed-function type"
+)]
 fn spawn_seed(
     _seams: &dyn Seams,
     _parent_id: &str,
@@ -418,11 +535,11 @@ fn fork_seed(
     let observation = seams
         .observe(parent_id)
         .map_err(|detail| crate::domain::SubagentError::new("PARENT_UNAVAILABLE", detail))?;
-    let last_end = observation
+    let Some(last_end) = observation
         .events
         .iter()
-        .rposition(|event| event.get("type").and_then(Value::as_str) == Some("turn/end"));
-    let Some(last_end) = last_end else {
+        .rposition(|event| event.get("type").and_then(Value::as_str) == Some("turn/end"))
+    else {
         return Ok(None);
     };
     Ok(Some(observation.events[..=last_end].to_vec()))
@@ -530,6 +647,7 @@ pub(crate) unsafe extern "C" fn on_event(
     match event {
         EVENT_STATUS_ID => state.on_status(payload),
         EVENT_ERROR_ID => state.on_error(payload),
+        EVENT_TOOLS_RESULT_ID => state.on_tools_result(payload),
         _ => {}
     }
     let body = b"{}";

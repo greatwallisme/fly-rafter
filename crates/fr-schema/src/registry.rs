@@ -691,6 +691,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-llm-deepseek", llm_deepseek_row()),
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
+        ("fr-subagent", subagent_row()),
     ]
 }
 
@@ -707,6 +708,30 @@ fn working_directory_row() -> Schema {
         "default-directory",
         "Absolute execution-world fallback directory; omitted values use the launch directory.",
     )])
+}
+
+/// The `fr-subagent` declaration (dsh `subagent` Config 1:1): the two
+/// host capacity keys (dsh `maxDepth` default 1, `maxActiveSubagents`
+/// default 8). The plugin bakes the dsh defaults — the dylib activation
+/// has no config channel (the fr-shell key-table carrier judgment) — so
+/// the rail documents the surface and rejects foreign keys at assembly.
+fn subagent_row() -> Schema {
+    object(vec![
+        integer_property(
+            "max-depth",
+            0,
+            Some(MAX_SAFE_INTEGER),
+            1,
+            "Default delegation depth for tools without an explicit limit.",
+        ),
+        integer_property(
+            "max-active-subagents",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            8,
+            "Maximum live children sharing uninterrupted continuable parent links.",
+        ),
+    ])
 }
 
 /// The `fr-llm-retry` declaration: the executor owns no config (dsh
@@ -1107,6 +1132,21 @@ mod tests {
         validate(schema, value).is_empty()
     }
 
+    fn integer_default(schema: &Schema, key: &str) -> Option<i64> {
+        let Schema::Object { properties, .. } = schema else {
+            return None;
+        };
+        properties
+            .iter()
+            .find(|property| property.name == key)
+            .and_then(|property| {
+                let Schema::Integer { default, .. } = &property.schema else {
+                    return None;
+                };
+                *default
+            })
+    }
+
     fn first_message(schema: &Schema, value: &serde_json::Value) -> String {
         let violations = validate(schema, value);
         assert!(!violations.is_empty(), "the probe must violate: {value}");
@@ -1138,6 +1178,44 @@ mod tests {
         assert!(
             first_message(schema, &serde_json::json!({ "unknown": true })).contains("unknown"),
             "a foreign key names the rail"
+        );
+    }
+
+    #[test]
+    fn subagent_config_pins_the_dsh_capacity_defaults() {
+        let schema = lookup("fr-subagent").expect("the subagent declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the subagent declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["max-depth", "max-active-subagents"]);
+        // The dsh defaults: maxDepth 1, maxActiveSubagents 8
+        // (subagent/src/index.ts `static Config`).
+        assert!(violations_empty(schema, &serde_json::json!({})));
+        assert_eq!(integer_default(schema, "max-depth"), Some(1));
+        assert_eq!(integer_default(schema, "max-active-subagents"), Some(8));
+        assert!(
+            first_message(schema, &serde_json::json!({ "maxDepth": 2 })).contains("unknown"),
+            "a camelCase key names the rail (kebab-case is the wire spelling)"
+        );
+        assert_eq!(
+            first_message(schema, &serde_json::json!({ "max-depth": -1 })),
+            "below minimum",
+            "below the dsh min refuses on the key"
+        );
+        assert_eq!(
+            first_message(schema, &serde_json::json!({ "max-active-subagents": 0 })),
+            "below minimum",
+            "below the dsh min refuses on the key"
         );
     }
 

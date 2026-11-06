@@ -1,9 +1,9 @@
 // Rust guideline compliant 2026-11-06
 //! The canonical selection of a child's final assistant output (dsh
-//! `subagent/src/assistant-output.ts` 1:1): the last non-empty
-//! assistant message wins; without one, the accumulated streamed text
-//! fallback; without either, nothing.
+//! `subagent/src/assistant-output.ts` 1:1).
 //!
+//! The last non-empty assistant message wins; without one, the
+//! accumulated streamed text fallback; without either, nothing.
 //! Selection is independent of the run's stop reason.
 
 use serde_json::{Value, json};
@@ -52,18 +52,18 @@ pub fn final_assistant_output(events: &[Value]) -> Option<Vec<Value>> {
                 .and_then(|data| data.get("message"))
                 .and_then(|message| message.get("content"))
                 .and_then(Value::as_array);
-            if let Some(content) = content {
-                if !content.is_empty() {
-                    message = Some(content.clone());
-                }
+            if let Some(content) = content
+                && !content.is_empty()
+            {
+                message = Some(content.clone());
             }
             if let Some(stream) = event.get("data").and_then(|data| data.get("stream")) {
                 push_text(&mut partial, &stream_text(stream));
             }
-        } else if event_type == "assistant/attempt" {
-            if let Some(stream) = event.get("data").and_then(|data| data.get("stream")) {
-                push_text(&mut partial, &stream_text(stream));
-            }
+        } else if event_type == "assistant/attempt"
+            && let Some(stream) = event.get("data").and_then(|data| data.get("stream"))
+        {
+            push_text(&mut partial, &stream_text(stream));
         }
     }
     if let Some(content) = message {

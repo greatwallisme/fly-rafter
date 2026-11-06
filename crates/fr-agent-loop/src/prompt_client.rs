@@ -84,17 +84,22 @@ fn visible(message: &Message) -> Option<VisibleMessage> {
 #[derive(Debug, Clone)]
 pub struct SystemPromptClient {
     outbound: Outbound,
+    /// The assembling session's durable id (the Phase 19 subagent
+    /// ruling: the session-scoped prompt faces key their state off it).
+    session_id: String,
     /// The last assembled wire document, kept for `refresh_context`
     /// (the reduced product the driver holds cannot round-trip).
     wire: Option<WireAssembly>,
 }
 
 impl SystemPromptClient {
-    /// Builds the client over the activation's outbound seam.
+    /// Builds the client over the activation's outbound seam, bound to
+    /// one session.
     #[must_use]
-    pub const fn new(outbound: Outbound) -> Self {
+    pub fn new(outbound: Outbound, session_id: &str) -> Self {
         Self {
             outbound,
+            session_id: session_id.to_owned(),
             wire: None,
         }
     }
@@ -106,11 +111,18 @@ impl SystemPromptClient {
             .require(SERVICE_NAME, method, &body)
             .map_err(|error: RequireError| call_error("transport", error))
     }
+
+    fn assemble_context(&self) -> WireAssembleContext {
+        WireAssembleContext {
+            session_id: Some(self.session_id.clone()),
+            agent: None,
+        }
+    }
 }
 
 impl SystemPromptFace for SystemPromptClient {
     fn assemble(&mut self) -> Result<PromptAssembly, String> {
-        let context = WireAssembleContext::default();
+        let context = self.assemble_context();
         let reply = self.require(METHOD_ASSEMBLE, &context)?;
         let wire: WireAssembly =
             serde_json::from_slice(&reply).map_err(|error| call_error("assemble", error))?;
@@ -128,7 +140,7 @@ impl SystemPromptFace for SystemPromptClient {
             .ok_or_else(|| call_error("refresh_context", "no assembly to refresh"))?;
         let request = RefreshRequest {
             assembly,
-            context: WireAssembleContext::default(),
+            context: self.assemble_context(),
         };
         let reply = self.require(METHOD_REFRESH_CONTEXT, &request)?;
         let wire: WireAssembly =
@@ -383,7 +395,7 @@ mod tests {
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
         });
-        let mut client = SystemPromptClient::new(outbound);
+        let mut client = SystemPromptClient::new(outbound, "s1");
         let assembly = client.assemble().expect("assemble over wire");
         assert_eq!(
             assembly.rendered_prompt,
@@ -396,16 +408,19 @@ mod tests {
         assert_eq!(refreshed, assembly);
         // Without a prior assemble there is nothing to refresh (the
         // driver always holds one before refreshing).
-        let mut fresh = SystemPromptClient::new(Outbound::new(HostExports {
-            grant: crate::outbound::quiet_grant,
-            dispatch: crate::outbound::noop_dispatch,
-            host_handle: service.cast::<c_void>(),
-            require: serving_require,
-            emit: quiet_emit,
-            realm_spawn: crate::outbound::quiet_realm_spawn,
-            realm_retire: crate::outbound::quiet_realm_retire,
-            realm_require: crate::outbound::quiet_realm_require,
-        }));
+        let mut fresh = SystemPromptClient::new(
+            Outbound::new(HostExports {
+                grant: crate::outbound::quiet_grant,
+                dispatch: crate::outbound::noop_dispatch,
+                host_handle: service.cast::<c_void>(),
+                require: serving_require,
+                emit: quiet_emit,
+                realm_spawn: crate::outbound::quiet_realm_spawn,
+                realm_retire: crate::outbound::quiet_realm_retire,
+                realm_require: crate::outbound::quiet_realm_require,
+            }),
+            "s1",
+        );
         fresh.refresh_context(&assembly).unwrap_err();
         release(service);
     }
@@ -511,7 +526,7 @@ mod tests {
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
         });
-        let mut client = SystemPromptClient::new(outbound);
+        let mut client = SystemPromptClient::new(outbound, "s1");
         let error = client.assemble().expect_err("host rejected");
         assert!(error.contains("down"));
         let mut bridge = InstructionsClient::new(outbound, "s1", "/proj");

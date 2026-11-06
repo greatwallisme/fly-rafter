@@ -458,6 +458,11 @@ pub struct NoticeTask {
     pub message: Value,
 }
 
+/// The finalize listeners' pairing stash: keyed by (endpoint
+/// method, token) so the two job listeners never collide on one
+/// token sequence.
+type FinalizeParksMap = HashMap<(u32, u64), (Value, Value)>;
+
 /// The shared notice-machine state: the model-requested kill ledger,
 /// the per-owner wake budgets, and the delivery queue's sender (dsh
 /// `killedByModel` + `spentWakes` + the `owner.followup/inject` calls).
@@ -468,7 +473,7 @@ pub struct NoticeState {
     /// the call and result; the exit leg consumes them — the spill
     /// judgment; the job listeners own a separate table so fabric token
     /// namespaces never collide).
-    finalizes: Mutex<HashMap<u64, (Value, Value)>>,
+    finalizes: Mutex<FinalizeParksMap>,
     delivery: CompletionDelivery,
     wake_budget: Option<usize>,
     /// `None` once the queue is closed (teardown): the shared-arc worker
@@ -521,7 +526,7 @@ impl NoticeState {
 
     /// The finalize listeners' pairing stash.
     #[must_use]
-    pub const fn finalizes(&self) -> &Mutex<HashMap<u64, (Value, Value)>> {
+    pub const fn finalizes(&self) -> &Mutex<FinalizeParksMap> {
         &self.finalizes
     }
 

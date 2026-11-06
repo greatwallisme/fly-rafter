@@ -39,6 +39,12 @@ pub mod structured;
 pub mod tools;
 pub mod wire;
 
+// The manager's fake-seams scenario tests (the contract's 20 bound
+// manager scenarios) live beside the manager's own file: same-crate
+// access to the private helpers keeps the script small.
+#[cfg(test)]
+mod manager_tests;
+
 // The dylib export table lives in its own module (the 18b CGU
 // co-location finding): the version script promotes the export symbol to
 // a GC root in every cdylib link, so its codegen unit must never share

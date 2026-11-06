@@ -289,7 +289,7 @@ impl DirectoryLeg for WireDirectoryLeg {
         Ok(parsed
             .get("info")
             .filter(|info| !info.is_null())
-            .map(|info| info.get("kind").and_then(Value::as_str) == Some("directory")))
+            .map(|info| info.get("kind").and_then(Value::as_str) == Some("Directory")))
     }
 
     fn process_path(&self, target: &str) -> String {

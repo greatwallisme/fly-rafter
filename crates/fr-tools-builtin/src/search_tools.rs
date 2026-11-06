@@ -46,7 +46,7 @@ pub struct SearchToolDeps<'a> {
     /// The cross-plugin seam (subprocess, workdir, spill store).
     pub seams: &'a dyn Seams,
     /// The CPS pairing stash (the enter/exit token legs).
-    pub pending: &'a Mutex<HashMap<u64, (Value, Value)>>,
+    pub pending: &'a Mutex<ParkMap>,
 }
 
 impl std::fmt::Debug for SearchToolDeps<'_> {
@@ -60,6 +60,21 @@ impl std::fmt::Debug for SearchToolDeps<'_> {
 enum ToolKind {
     Glob,
     Grep,
+}
+
+/// The spill listeners' pairing stash: the tools-pipeline token
+/// sequence is per-listener, so the key carries the endpoint method as
+/// well (two listeners never collide on one token).
+type ParkMap = HashMap<(u32, u64), (Value, Value)>;
+
+/// The listener endpoint method one kind parks under: the tools-pipeline
+/// token sequence is per-listener, so the shared stash keys by the
+/// endpoint as well (two listeners never collide on one token).
+const fn spill_method(kind: ToolKind) -> u32 {
+    match kind {
+        ToolKind::Glob => crate::service::METHOD_GLOB_SPILL,
+        ToolKind::Grep => crate::service::METHOD_GREP_SPILL,
+    }
 }
 
 /// The word a string argument arrives as (absent keys stay empty).
@@ -1031,7 +1046,7 @@ fn serve_spill(
         deps.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(token, (call, result));
+            .insert((spill_method(kind), token), (call, result));
         return serde_json::to_vec(&json!({ "kind": "delegate" }))
             .map_err(|error| format!("spill reply encode failed: {error}"));
     }
@@ -1039,7 +1054,7 @@ fn serve_spill(
         .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&token)
+        .remove(&(spill_method(kind), token))
     else {
         return Err(format!(
             "spill exit leg has no parked enter for token {token}"
@@ -1984,7 +1999,7 @@ mod tests {
                 "locator": "spills/glob-results-1.txt",
                 "retrievalHint": "Read the file to see the complete list.",
             })));
-        let pending: Mutex<HashMap<u64, (Value, Value)>> = Mutex::new(HashMap::new());
+        let pending: Mutex<HashMap<(u32, u64), (Value, Value)>> = Mutex::new(HashMap::new());
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &pending,
@@ -2132,7 +2147,7 @@ mod tests {
 
         // The three warn arms script through the same face: an error
         // store logs and still replaces with the could-not-save footer.
-        let pending: Mutex<HashMap<u64, (Value, Value)>> = Mutex::new(HashMap::new());
+        let pending: Mutex<HashMap<(u32, u64), (Value, Value)>> = Mutex::new(HashMap::new());
         let seams = SpawnSeams::new("spill-fail");
         seams
             .spills

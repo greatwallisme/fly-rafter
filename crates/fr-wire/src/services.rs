@@ -53,9 +53,15 @@ pub mod agent {
     /// `agents.create`; wire numbers are fr-own, the dsh face is
     /// in-process function calls).
     ///
-    /// `{sessionId, cwd, provider?, model?, reasoningEffort?, maxTokens?}`
-    /// → `{sessionId}`; the four route fields are the dsh `agentOptions`
-    /// projection (Q9A).
+    /// `{sessionId, cwd, meta?, seed?, inheritedEventCount?, provider?,
+    /// model?, reasoningEffort?, maxTokens?}` → `{sessionId}`; the four
+    /// route fields are the dsh `agentOptions` projection (Q9A). The
+    /// optional `meta` is the caller's session metadata (the subagent
+    /// child's `childSessionMeta` projection): the create arm merges the
+    /// resolved `cwd` into it (dsh spreads the parent's header cwd) and
+    /// forwards it verbatim; `seed`/`inheritedEventCount` are the fork
+    /// seed prefix and its inherited cut (dsh `create.seed` /
+    /// `create.inheritedEventCount`, Phase 19).
     pub const METHOD_CREATE: u32 = 10;
     /// Adopts one persisted session and spawns its driver over the
     /// restored log (the dsh `agents.resume`).

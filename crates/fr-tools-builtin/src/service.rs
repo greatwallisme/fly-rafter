@@ -963,7 +963,15 @@ impl BuiltinTools {
                 json!(crate::job_tools::present_call_kill(&args))
             }
             METHOD_JOB_OUTPUT_FINALIZE | METHOD_JOB_KILL_FINALIZE => {
-                return serve_job_finalize(self, &request);
+                return serve_job_finalize(
+                    self,
+                    if method == METHOD_JOB_OUTPUT_FINALIZE {
+                        METHOD_JOB_OUTPUT_FINALIZE
+                    } else {
+                        METHOD_JOB_KILL_FINALIZE
+                    },
+                    &request,
+                );
             }
             METHOD_SCHEDULE_CREATE_EXECUTE => {
                 let call = request
@@ -1635,7 +1643,11 @@ impl BuiltinTools {
 /// enter leg parks the call and result and answers delegate; the exit
 /// leg takes the downstream decision and, when the fitting applies,
 /// replaces the content with the byte-capped render.
-fn serve_job_finalize(tools: &BuiltinTools, request: &Value) -> Result<Vec<u8>, String> {
+fn serve_job_finalize(
+    tools: &BuiltinTools,
+    method: u32,
+    request: &Value,
+) -> Result<Vec<u8>, String> {
     let finalizes = tools.notices().finalizes();
     let token = request.get("token").and_then(Value::as_u64);
     let Some(token) = token else {
@@ -1647,14 +1659,14 @@ fn serve_job_finalize(tools: &BuiltinTools, request: &Value) -> Result<Vec<u8>, 
         finalizes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(token, (call, result));
+            .insert((method, token), (call, result));
         return serde_json::to_vec(&json!({ "kind": "delegate" }))
             .map_err(|error| format!("finalize reply encode failed: {error}"));
     }
     let Some((call, result)) = finalizes
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&token)
+        .remove(&(method, token))
     else {
         return Err(format!(
             "finalize exit leg has no parked enter for token {token}"

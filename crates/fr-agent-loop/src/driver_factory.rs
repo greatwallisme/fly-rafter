@@ -51,7 +51,7 @@ pub fn validated_max_tokens(max_tokens: Option<u64>) -> Result<Option<u64>, Stri
 pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> DriverDeps {
     DriverDeps {
         reads: Box::new(SessionReadsClient::new(outbound, session_id)),
-        prompt: Box::new(SystemPromptClient::new(outbound)),
+        prompt: Box::new(SystemPromptClient::new(outbound, session_id)),
         llm: Box::new(LlmClient::new(outbound)),
         tools: Box::new(ToolsClient::new(outbound, session_id)),
         instructions: Some(Box::new(InstructionsClient::new(outbound, session_id, cwd))),

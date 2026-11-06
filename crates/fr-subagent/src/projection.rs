@@ -1,12 +1,12 @@
 // Rust guideline compliant 2026-11-06
-//! The pure session projections (dsh `subagent/src/projection.ts` 1:1):
-//! the descriptor-backed identity (last-wins, the `null` sentinel),
-//! the active-turn timing fold around the child's own descriptor, and
-//! the M1 `agentPreset` fold fr-subagent owns in the agent-presets
-//! service's absence.
+//! The pure session projections (dsh `subagent/src/projection.ts` 1:1).
 //!
-//! A projection fold must never throw: damage folds to no value (dsh
-//! `descriptorIdentity` catches every parse failure).
+//! Covers the descriptor-backed identity (last-wins, the `null`
+//! sentinel), the active-turn timing fold around the child's own
+//! descriptor, and the M1 `agentPreset` fold fr-subagent owns in the
+//! agent-presets service's absence. A projection fold must never throw:
+//! damage folds to no value (dsh `descriptorIdentity` catches every
+//! parse failure).
 
 use serde_json::{Map, Value, json};
 
@@ -55,10 +55,16 @@ pub fn fold_identity(state: Option<Value>, event: &Value) -> Value {
 }
 
 /// Folds one turn boundary into the timing state (dsh
-/// `subagentTimingProjectionDefinition`): every descriptor resets the
-/// accumulated state — a fork seed's replayed ancestor descriptor
-/// promotes its pending start, and the child's own descriptor is the
-/// authoritative timing origin.
+/// `subagentTimingProjectionDefinition`).
+///
+/// Every descriptor resets the accumulated state — a fork seed's
+/// replayed ancestor descriptor promotes its pending start, and the
+/// child's own descriptor is the authoritative timing origin.
+///
+/// # Panics
+///
+/// Panics when the incoming timing state is not a JSON object; the
+/// projection service only feeds back states this fold produced.
 #[must_use]
 pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
     let event_type = event
@@ -130,7 +136,7 @@ pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
             }
             let mut next = state.as_object_mut().expect("object").clone();
             if let Some(active) = next.get("active").and_then(Value::as_object).cloned() {
-                let since = active.get("since").cloned().unwrap_or(json!(0));
+                let since = active.get("since").cloned().unwrap_or_else(|| json!(0));
                 next.insert(
                     "active".to_owned(),
                     json!({ "since": since, "through": time }),
@@ -143,8 +149,10 @@ pub fn fold_timing(state: Option<Value>, event: &Value) -> Value {
 
 /// Folds the independently-selected preset identity (dsh
 /// `agent-preset/selected`; the M1 owner is fr-subagent in the
-/// agent-presets service's absence). Last-wins; the view is the bare
-/// preset id string or the `null` sentinel.
+/// agent-presets service's absence).
+///
+/// Last-wins; the view is the bare preset id string or the `null`
+/// sentinel.
 #[must_use]
 pub fn fold_agent_preset(state: Option<Value>, event: &Value) -> Value {
     if event.get("type").and_then(Value::as_str) != Some(crate::wire::PRESET_SELECTED_EVENT) {

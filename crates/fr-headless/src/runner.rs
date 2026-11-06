@@ -14,10 +14,12 @@
 //! shell's fast-path invariant): the runner consumes its own bus queue and
 //! parks on it, so the whenIdle semantics are the event-driven twin of the
 //! dsh `activityDone` do-while — wait for the claim (the Running flip)
-//! after a followup, then the Idle commit. The `waitForChildren` lane is
-//! structurally absent in M1 (no subagent runtime), so the seq-stability
-//! double-check always holds on the first iteration; the loop shape stays
-//! for wire parity.
+//! after a followup, then the Idle commit. The `waitForChildren` lane
+//! asks the `subagents` service after every Idle commit (the dsh
+//! `subagents?.waitForChildren` projection); a settled parent with no
+//! progressing descendants and an unchanged seq leaves the loop, and an
+//! absent or refusing service reads as "no children" (the dsh optional
+//! chaining face).
 //!
 //! Known lane caveat: the pump is an advisory lane, so the JSON
 //! projection's catch-up gate waits for the store's authoritative length
@@ -40,6 +42,7 @@ use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReason, TurnEndReasonKi
 use fr_wire::services::agent;
 use fr_wire::services::session_persistence as persistence;
 use fr_wire::services::session_query;
+use fr_wire::services::subagents;
 
 use crate::adopt::{assert_adoptable, refusals};
 use crate::help_text::HEADLESS_HELP;
@@ -285,6 +288,36 @@ fn read_total(deps: &RunnerDeps, session_id: &str) -> Result<u64, String> {
     )?;
     let (_, total) = decode_read(&reply)?;
     Ok(total)
+}
+
+/// Whether any descendant of the session is still progressing (the dsh
+/// `subagents?.waitForChildren` projection over the wire join probe).
+///
+/// The probe is advisory and fail-soft: an absent or refusing service
+/// reads as "no children" (the dsh optional-chaining face — a headless
+/// composition without the subagent plugin must not hang the run).
+fn children_progressing(deps: &RunnerDeps, session_id: &str) -> bool {
+    let Ok(payload) = encode(
+        &serde_json::json!({ "sessionId": session_id }),
+        "children probe",
+    ) else {
+        return false;
+    };
+    let Ok(reply) = require(
+        deps,
+        subagents::SERVICE_NAME,
+        subagents::METHOD_WAIT_FOR_CHILDREN,
+        &payload,
+    ) else {
+        return false;
+    };
+    let Ok(reply): Result<serde_json::Value, _> = serde_json::from_slice(&reply) else {
+        return false;
+    };
+    reply
+        .get("progressing")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Resolves the Agent for one run by adopting the persisted Session with
@@ -772,11 +805,12 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
             }
             first = false;
             // Child settlement can wake the parent before the child wait
-            // observes it; M1 has no subagent runtime (the children lane
-            // is structurally absent), so the stability check always
-            // holds on the first pass — the loop shape stays for parity.
+            // observes it (dsh `subagents?.waitForChildren`): the loop
+            // leaves only when no descendant is progressing and the
+            // parent stayed idle with an unchanged seq.
             let idle_seq = read_total(deps, &session_id)?;
-            if observer.status == Some(AgentStatus::Idle)
+            if !children_progressing(deps, &session_id)
+                && observer.status == Some(AgentStatus::Idle)
                 && read_total(deps, &session_id)? == idle_seq
             {
                 break;

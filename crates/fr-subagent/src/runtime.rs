@@ -1,8 +1,9 @@
 // Rust guideline compliant 2026-11-06
 //! The service face over the continuation manager (dsh
-//! `SubagentRuntime`'s published methods that cross the wire): start,
-//! interrupt, send, the join probe, and the two listing faces — each a
-//! JSON-in/JSON-out arm the plugin shell dispatches.
+//! `SubagentRuntime`'s published methods that cross the wire).
+//!
+//! Start, interrupt, send, the join probe, and the two listing faces —
+//! each a JSON-in/JSON-out arm the plugin shell dispatches.
 
 use serde_json::{Value, json};
 
@@ -26,7 +27,7 @@ pub struct Runtime {
 impl Runtime {
     /// One runtime over a built manager.
     #[must_use]
-    pub fn new(manager: Manager, tool_depth: ConfiguredDepth, model_selection: bool) -> Self {
+    pub const fn new(manager: Manager, tool_depth: ConfiguredDepth, model_selection: bool) -> Self {
         Self {
             manager,
             tool_depth,
@@ -37,7 +38,7 @@ impl Runtime {
     /// Resolves the tool's depth policy against the host setting (dsh
     /// `resolveMaxDepth`).
     #[must_use]
-    pub fn resolve_max_depth(&self) -> Option<u64> {
+    pub const fn resolve_max_depth(&self) -> Option<u64> {
         match self.tool_depth {
             ConfiguredDepth::ProviderManaged => None,
             ConfiguredDepth::Numeric(value) => Some(value),

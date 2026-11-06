@@ -18,7 +18,7 @@ pub const CATALOG_VERSION: u64 = 0;
 pub const EXTERNAL_CATALOG_VERSION: u64 = 2;
 
 /// One raw catalog event row (the dsh `SubagentCatalogEvent` union).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRow {
     /// The durable child session id.
     pub child_id: String,
@@ -31,7 +31,7 @@ pub struct CatalogRow {
 }
 
 /// The row the projection view serves: identity plus mode and label.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogEntry {
     /// The durable child session id.
     pub id: String,
@@ -45,11 +45,17 @@ pub struct CatalogEntry {
 
 /// Appends one row to the persistent chunked list (dsh
 /// `appendChunkedList`): at most one chunk copies; older chunks share.
+///
+/// # Panics
+///
+/// Panics when the freshly built chunk value is not a JSON object; the
+/// value is constructed by this function as `json!({ "values": .. })`,
+/// so the shape is a construction invariant.
 #[must_use]
 pub fn append_chunked(head: Option<Value>, value: &Value) -> Value {
-    match head {
-        None => json!({ "values": [value] }),
-        Some(head) => {
+    head.map_or_else(
+        || json!({ "values": [value] }),
+        |head| {
             let values = head
                 .get("values")
                 .and_then(Value::as_array)
@@ -69,8 +75,8 @@ pub fn append_chunked(head: Option<Value>, value: &Value) -> Value {
                 }
                 chunk
             }
-        }
-    }
+        },
+    )
 }
 
 /// Visits every stored value in insertion order (dsh
@@ -111,11 +117,9 @@ pub fn parse_row(data: &Value) -> Result<CatalogRow, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| "subagent/catalog mode must be a string".to_owned())?;
     let known: &[&str] = match (version, mode) {
-        (0 | 1, "one-shot") | (0 | 1, "continuable") => {
+        (0 | 1, "one-shot" | "continuable") | (2, "external") | (1, "unknown") => {
             &["version", "childId", "childCreatedAt", "mode", "label"]
         }
-        (2, "external") => &["version", "childId", "childCreatedAt", "mode", "label"],
-        (1, "unknown") => &["version", "childId", "childCreatedAt", "mode", "label"],
         _ => {
             return Err(format!(
                 "subagent/catalog version {version} mode \"{mode}\" is not supported"
@@ -166,9 +170,11 @@ pub fn parse_row(data: &Value) -> Result<CatalogRow, String> {
 }
 
 /// Folds the catalog projection state (dsh
-/// `subagentCatalogProjectionDefinition`): rows at or above the
-/// inherited boundary append to the chunked head; the state keeps the
-/// boundary so fork-inherited facts never enter the view.
+/// `subagentCatalogProjectionDefinition`).
+///
+/// Rows at or above the inherited boundary append to the chunked head;
+/// the state keeps the boundary so fork-inherited facts never enter the
+/// view.
 #[must_use]
 pub fn fold(state: Option<Value>, event: &Value, inherited_event_count: u64) -> Value {
     let seq = event.get("seq").and_then(Value::as_u64).unwrap_or(0);
@@ -254,17 +260,17 @@ mod tests {
     fn the_fold_keeps_the_inherited_boundary() {
         let inherited = json!({ "inheritedEventCount": 2 });
         // A pre-boundary catalog event (a fork seed's replayed row) folds away.
-        let stale = json!({
+        let pre_boundary = json!({
             "type": crate::wire::CATALOG_EVENT, "seq": 1,
             "data": local_row("inherited-child", 1, "old"),
         });
-        let state = fold(Some(inherited), &stale, 2);
-        assert!(state.get("head").is_none());
+        let folded = fold(Some(inherited), &pre_boundary, 2);
+        assert!(folded.get("head").is_none());
         let own = json!({
             "type": crate::wire::CATALOG_EVENT, "seq": 4,
             "data": local_row("own-child", 9, "research"),
         });
-        let state = fold(Some(state), &own, 2);
+        let state = fold(Some(folded), &own, 2);
         let rows = entries(Some(&state));
         assert_eq!(
             rows,
@@ -294,12 +300,12 @@ mod tests {
             "version": 9, "childId": "x", "childCreatedAt": 0, "mode": "continuable",
             "label": "l",
         });
-        assert!(parse_row(&unknown_version).is_err());
+        parse_row(&unknown_version).expect_err("the unknown version refuses");
 
         let continuable_without_label = json!({
             "version": 0, "childId": "x", "childCreatedAt": 0, "mode": "continuable",
         });
-        assert!(parse_row(&continuable_without_label).is_err());
+        parse_row(&continuable_without_label).expect_err("the missing label refuses");
 
         let extra_field = json!({
             "version": 0, "childId": "x", "childCreatedAt": 0, "mode": "one-shot",

@@ -1,13 +1,13 @@
 // Rust guideline compliant 2026-11-06
-//! The durable child descriptor (dsh `subagent/src/descriptor.ts` 1:1):
-//! the versioned `subagent/descriptor` event that identifies every
-//! session-backed subagent, snapshots its explicit composition fields,
-//! and classifies cold-resume support.
+//! The durable child descriptor (dsh `subagent/src/descriptor.ts` 1:1).
 //!
-//! The descriptor deliberately snapshots explicit fields rather than a
-//! merge-extensible options object: an unrelated extension value cannot
-//! make continuation fail merely because it is not JSON, and later
-//! composition inputs require a deliberate version change.
+//! The versioned `subagent/descriptor` event identifies every
+//! session-backed subagent, snapshots its explicit composition fields,
+//! and classifies cold-resume support. The descriptor deliberately
+//! snapshots explicit fields rather than a merge-extensible options
+//! object: an unrelated extension value cannot make continuation fail
+//! merely because it is not JSON, and later composition inputs require a
+//! deliberate version change.
 
 use serde_json::{Map, Value, json};
 
@@ -35,7 +35,7 @@ impl Mode {
 }
 
 /// One continuable descriptor's composition fields.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContinuableDescriptor {
     /// The establishing provider name.
     pub provider: String,
@@ -55,7 +55,7 @@ pub struct ContinuableDescriptor {
 
 impl ContinuableDescriptor {
     /// The exact declared key set (dsh `CONTINUABLE_DESCRIPTOR_KEYS`).
-    fn known_keys() -> &'static [&'static str] {
+    const fn known_keys() -> &'static [&'static str] {
         &[
             "version",
             "mode",
@@ -99,7 +99,7 @@ pub fn snapshot(input: &ContinuableDescriptor) -> Value {
 }
 
 /// The parsed descriptor fold product.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FoldedDescriptor {
     /// A current-version continuable descriptor.
     Continuable(ContinuableDescriptor),
@@ -191,8 +191,7 @@ pub fn parse(data: &Value) -> Result<Option<FoldedDescriptor>, String> {
         .to_owned();
     let optional_string = |key: &str| -> Result<Option<String>, String> {
         match data.get(key) {
-            None => Ok(None),
-            Some(Value::Null) => Ok(None),
+            None | Some(Value::Null) => Ok(None),
             Some(value) => value
                 .as_str()
                 .map(str::to_owned)
@@ -245,7 +244,7 @@ pub fn fold(events: &[Value]) -> Result<Option<FoldedDescriptor>, String> {
 #[cfg(test)]
 mod tests {
     use super::{ContinuableDescriptor, DESCRIPTOR_VERSION, Mode, fold, snapshot};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     fn descriptor() -> ContinuableDescriptor {
         ContinuableDescriptor {
@@ -358,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_one_shot_arm_keeps_the_optional_label_absent() {
-        let value: Value = json!({
+        let value = json!({
             "version": DESCRIPTOR_VERSION,
             "mode": "one-shot",
             "provider": "acp",

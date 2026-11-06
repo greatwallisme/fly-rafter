@@ -1,0 +1,1297 @@
+// Rust guideline compliant 2026-11-06
+//! The continuation manager's fake-seams scenario tests (the subagent
+//! contract's 20 bound manager scenarios): every cross-plugin seam is
+//! scripted in memory, and each test drives the manager through one
+//! dsh-faithful admission, delivery, settlement, or listing flow.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use crate::domain::SubagentResult;
+use crate::manager::{
+    Capabilities, ChildCreate, Config, ExternalRun, InterruptAuthority, Manager, Observation,
+    Provider, ProviderKind, Seams, StartReceipt, StartRequest,
+};
+use crate::wire;
+
+/// One scripted observation: the header, the inherited cut, and the
+/// scripted event prefix.
+type ScriptedObservation = (Value, u64, Vec<Value>);
+
+/// The scripted cross-plugin seam set (the fr-tools-builtin `Seams`
+/// judgment): observations merge the scripted prefix with everything
+/// appended through the seam, mirroring the durable log read.
+#[derive(Debug, Default)]
+struct FakeSeams {
+    scripted: Mutex<BTreeMap<String, ScriptedObservation>>,
+    live: Mutex<BTreeSet<String>>,
+    statuses: Mutex<BTreeMap<String, &'static str>>,
+    appends: Mutex<BTreeMap<String, Vec<(String, Value)>>>,
+    creates: Mutex<Vec<ChildCreate>>,
+    followups: Mutex<BTreeMap<String, Vec<Value>>>,
+    steers: Mutex<BTreeMap<String, Vec<Value>>>,
+    injects: Mutex<BTreeMap<String, Vec<Value>>>,
+    cancels: Mutex<Vec<(String, Value, bool)>>,
+    resumed: Mutex<Vec<(String, crate::manager::ChildRoute)>>,
+    request_headers: Mutex<BTreeMap<String, Value>>,
+    projections: Mutex<BTreeMap<(String, String), Value>>,
+    directories: Mutex<BTreeMap<String, String>>,
+    approval: Mutex<bool>,
+    lifecycle: Mutex<Vec<(String, Value)>>,
+}
+
+impl FakeSeams {
+    /// Scripts one session's observation (header, inherited cut, events).
+    fn script(&self, id: &str, header: Value, inherited: u64, events: Vec<Value>) {
+        self.scripted
+            .lock()
+            .expect("scripted lock")
+            .insert(id.to_owned(), (header, inherited, events));
+    }
+
+    /// Reads the events appended to one session through the seam.
+    fn appended(&self, id: &str) -> Vec<(String, Value)> {
+        self.appends
+            .lock()
+            .expect("appends lock")
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Reads one session's merged observation (scripted prefix + seam
+    /// appends), the durable-log read twin. Appended rows are re-wrapped
+    /// in their event envelopes (type + data) the way the durable log
+    /// carries them.
+    fn observe_merged(&self, id: &str) -> Option<Observation> {
+        let (header, inherited, events) = self
+            .scripted
+            .lock()
+            .expect("scripted lock")
+            .get(id)
+            .cloned()?;
+        let rows = self.appends.lock().expect("appends lock").get(id).cloned();
+        let mut all = events;
+        if let Some(rows) = rows {
+            all.extend(
+                rows.iter()
+                    .map(|(kind, data)| json!({ "type": kind, "data": data })),
+            );
+        }
+        Some(Observation {
+            source: "live".to_owned(),
+            header,
+            inherited_event_count: inherited,
+            events: all,
+        })
+    }
+}
+
+impl Seams for FakeSeams {
+    fn session_read(&self, id: &str) -> Result<Observation, String> {
+        self.observe_merged(id)
+            .ok_or_else(|| format!("no session {id}"))
+    }
+
+    fn request_header(&self, id: &str) -> Result<Option<Value>, String> {
+        Ok(self
+            .request_headers
+            .lock()
+            .expect("request headers lock")
+            .get(id)
+            .cloned())
+    }
+
+    fn session_append(&self, id: &str, event_type: &str, data: &Value) -> Result<(), String> {
+        self.appends
+            .lock()
+            .expect("appends lock")
+            .entry(id.to_owned())
+            .or_default()
+            .push((event_type.to_owned(), data.clone()));
+        Ok(())
+    }
+
+    fn agent_live(&self, id: &str) -> Result<bool, String> {
+        Ok(self.live.lock().expect("live lock").contains(id))
+    }
+
+    fn agent_status(&self, id: &str) -> Result<&'static str, String> {
+        Ok(*self
+            .statuses
+            .lock()
+            .expect("statuses lock")
+            .get(id)
+            .unwrap_or(&"idle"))
+    }
+
+    fn agent_create(&self, create: &ChildCreate) -> Result<(), String> {
+        self.creates
+            .lock()
+            .expect("creates lock")
+            .push(create.clone());
+        // The created child's durable log exists from this point: the
+        // synthesized header mirrors the creation meta until a test
+        // scripts its own observation.
+        let header = json!({
+            "parentSession": create.meta.get("parentSession").cloned().unwrap_or_default(),
+            "delegationDepth": create
+            .meta
+            .get("delegationDepth")
+            .cloned()
+            .unwrap_or_else(|| json!(0)),
+            "isSeeded": create.meta.get("isSeeded").cloned().unwrap_or(json!(false)),
+            "cwd": create.cwd,
+        });
+        self.scripted
+            .lock()
+            .expect("scripted lock")
+            .entry(create.session_id.clone())
+            .or_insert((header, create.inherited_event_count, Vec::new()));
+        self.live
+            .lock()
+            .expect("live lock")
+            .insert(create.session_id.clone());
+        self.statuses
+            .lock()
+            .expect("statuses lock")
+            .entry(create.session_id.clone())
+            .or_insert("idle");
+        Ok(())
+    }
+
+    fn agent_resume(
+        &self,
+        session_id: &str,
+        route: &crate::manager::ChildRoute,
+        _meta_patch: Option<Value>,
+    ) -> Result<(), String> {
+        self.resumed
+            .lock()
+            .expect("resumed lock")
+            .push((session_id.to_owned(), route.clone()));
+        self.live
+            .lock()
+            .expect("live lock")
+            .insert(session_id.to_owned());
+        Ok(())
+    }
+
+    fn agent_followup(&self, id: &str, message: &Value) -> Result<(), String> {
+        self.followups
+            .lock()
+            .expect("followups lock")
+            .entry(id.to_owned())
+            .or_default()
+            .push(message.clone());
+        Ok(())
+    }
+
+    fn agent_steer(&self, id: &str, message: &Value) -> Result<(), String> {
+        self.steers
+            .lock()
+            .expect("steers lock")
+            .entry(id.to_owned())
+            .or_default()
+            .push(message.clone());
+        Ok(())
+    }
+
+    fn agent_inject(&self, id: &str, message: &Value) -> Result<(), String> {
+        self.injects
+            .lock()
+            .expect("injects lock")
+            .entry(id.to_owned())
+            .or_default()
+            .push(message.clone());
+        Ok(())
+    }
+
+    fn agent_cancel(&self, id: &str, cause: &Value, keep_inbox: bool) -> Result<(), String> {
+        self.cancels
+            .lock()
+            .expect("cancels lock")
+            .push((id.to_owned(), cause.clone(), keep_inbox));
+        Ok(())
+    }
+
+    fn session_flush(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn persisted_exists(&self, id: &str) -> Result<bool, String> {
+        Ok(self
+            .scripted
+            .lock()
+            .expect("scripted lock")
+            .contains_key(id))
+    }
+
+    fn observe(&self, id: &str) -> Result<Observation, String> {
+        self.observe_merged(id)
+            .ok_or_else(|| format!("no session {id}"))
+    }
+
+    fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String> {
+        Ok(self
+            .projections
+            .lock()
+            .expect("projections lock")
+            .get(&(id.to_owned(), key.to_owned()))
+            .cloned())
+    }
+
+    fn working_directory_ensure(&self, agent: &str) -> Result<String, String> {
+        self.directories
+            .lock()
+            .expect("directories lock")
+            .get(agent)
+            .cloned()
+            .ok_or_else(|| format!("no directory for {agent}"))
+    }
+
+    fn working_directory_set(&self, agent: &str, path: &str) -> Result<(), String> {
+        self.directories
+            .lock()
+            .expect("directories lock")
+            .insert(agent.to_owned(), path.to_owned());
+        Ok(())
+    }
+
+    fn approval_available(&self) -> Result<bool, String> {
+        Ok(*self.approval.lock().expect("approval lock"))
+    }
+
+    fn emit_lifecycle(&self, event: &str, payload: &Value) {
+        self.lifecycle
+            .lock()
+            .expect("lifecycle lock")
+            .push((event.to_owned(), payload.clone()));
+    }
+}
+
+/// The live parent fixture's liveness and directory (the scriptable
+/// half: tests set their own observation events afterwards).
+fn parent_live_and_dir(seams: &FakeSeams) {
+    seams
+        .live
+        .lock()
+        .expect("live lock")
+        .insert("parent-1".to_owned());
+    seams
+        .directories
+        .lock()
+        .expect("directories lock")
+        .insert("parent-1".to_owned(), "/work".to_owned());
+}
+
+/// One live parent fixture: live, observed at depth zero, with its
+/// directory pinned.
+fn parent_fixture(seams: &FakeSeams) {
+    parent_live_and_dir(seams);
+    seams.script("parent-1", json!({ "delegationDepth": 0 }), 0, Vec::new());
+}
+
+/// The fork provider's detached contribution (the `plugin_shell` twin):
+/// the parent's balanced completed-turn prefix.
+fn fork_seed(
+    seams: &dyn Seams,
+    parent_id: &str,
+    _cwd: &str,
+) -> Result<Option<Vec<Value>>, crate::domain::SubagentError> {
+    let observation = seams
+        .observe(parent_id)
+        .map_err(|detail| crate::domain::SubagentError::new("PARENT_UNAVAILABLE", detail))?;
+    let last_end = observation
+        .events
+        .iter()
+        .rposition(|event| event.get("type").and_then(Value::as_str) == Some("turn/end"));
+    let Some(last_end) = last_end else {
+        return Ok(None);
+    };
+    Ok(Some(observation.events[..=last_end].to_vec()))
+}
+
+/// The harness: one manager over the fake seams with the two built-in
+/// in-process providers (the `plugin_shell` registration twin).
+fn harness(config: Config) -> (Arc<FakeSeams>, Manager) {
+    let seams = Arc::new(FakeSeams::default());
+    let seams_dyn: Arc<dyn Seams> = Arc::<FakeSeams>::clone(&seams);
+    let manager = Manager::new(seams_dyn, config);
+    let spawn_seed: crate::manager::SeedFn = Arc::new(|_seams, _parent, _cwd| Ok(None));
+    let fork_seams: Arc<FakeSeams> = Arc::<FakeSeams>::clone(&seams);
+    let fork_seed: crate::manager::SeedFn = Arc::new(move |seams, parent_id, cwd| {
+        let _ = &fork_seams;
+        fork_seed(seams, parent_id, cwd)
+    });
+    for (name, inherits) in [("spawn", false), ("fork", true)] {
+        let seed: crate::manager::SeedFn = if inherits {
+            Arc::clone(&fork_seed)
+        } else {
+            Arc::clone(&spawn_seed)
+        };
+        manager
+            .register_provider(Provider {
+                name: name.to_owned(),
+                capabilities: Capabilities {
+                    agent_options: true,
+                    agent_preset: !inherits,
+                    output_schema: true,
+                    depth_limit: true,
+                },
+                inherits_parent_context: inherits,
+                kind: ProviderKind::Local { seed },
+            })
+            .expect("the built-in provider registers");
+    }
+    (seams, manager)
+}
+
+/// The standard spawn request over the parent fixture.
+fn spawn_request(label: &str) -> StartRequest {
+    StartRequest {
+        provider: "spawn".to_owned(),
+        label: label.to_owned(),
+        child_id: None,
+        parent_id: "parent-1".to_owned(),
+        prompt: vec![json!({ "type": "text", "text": "the task" })],
+        cwd: None,
+        agent_preset: None,
+        route: crate::manager::ChildRoute::default(),
+        output_schema: None,
+        max_depth: None,
+    }
+}
+
+/// Starts one child over the fixture and returns its receipt.
+fn start(seams: &FakeSeams, manager: &Manager, request: &StartRequest) -> StartReceipt {
+    parent_fixture(seams);
+    manager.start_local(request).expect("the child starts")
+}
+
+/// Scripts the child's own log (header included) and marks it idle so
+/// settlement observes a completed epoch.
+fn script_child_epoch(seams: &FakeSeams, child_id: &str, events: Vec<Value>) {
+    seams.script(
+        child_id,
+        json!({ "delegationDepth": 1, "cwd": "/work" }),
+        0,
+        events,
+    );
+    seams
+        .statuses
+        .lock()
+        .expect("statuses lock")
+        .insert(child_id.to_owned(), "idle");
+}
+
+#[test]
+fn parent_log_gains_the_catalog_chunks_and_lifecycle_edges() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+
+    // The parent's durable log carries the catalog row (the chunked
+    // list payload shape) after the initial acceptance.
+    let parent_rows = seams.appended("parent-1");
+    let catalog = parent_rows
+        .iter()
+        .find(|(kind, _)| kind == wire::CATALOG_EVENT)
+        .expect("one catalog row");
+    assert_eq!(catalog.1["childId"], json!(receipt.child_id));
+    assert_eq!(catalog.1["label"], json!("research"));
+    assert_eq!(catalog.1["mode"], json!("continuable"));
+    assert_eq!(catalog.1["version"], json!(crate::catalog::CATALOG_VERSION));
+    // No other parent rows: the catalog is the only parent-log write
+    // the manager performs.
+    assert_eq!(parent_rows.len(), 1, "{parent_rows:?}");
+
+    // The lifecycle start edge names the provider and the durable id.
+    let start_edge = {
+        let lifecycle = seams.lifecycle.lock().expect("lifecycle lock");
+        lifecycle
+            .iter()
+            .find(|(kind, _)| kind == wire::EVENT_START)
+            .cloned()
+            .expect("the start edge")
+    };
+    assert_eq!(start_edge.1["provider"], json!("spawn"));
+    assert_eq!(start_edge.1["id"], json!(receipt.child_id));
+    assert_eq!(start_edge.1["local"], json!(true));
+}
+
+#[test]
+fn duplicate_child_ids_refuse_with_the_dsh_code() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let mut first = spawn_request("first");
+    first.child_id = Some("dup-child".to_owned());
+    start(&seams, &manager, &first);
+
+    let mut second = spawn_request("second");
+    second.child_id = Some("dup-child".to_owned());
+    let error = manager
+        .start_local(&second)
+        .expect_err("the duplicate refuses");
+    assert_eq!(error.code, "DUPLICATE_CHILD");
+    assert_eq!(error.message, "subagent \"dup-child\" already exists");
+}
+
+#[test]
+fn settlement_notices_carry_the_verbatim_wording_family() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+    script_child_epoch(
+        &seams,
+        &receipt.child_id,
+        vec![
+            json!({ "type": "assistant/message", "data": { "message": { "content": [
+                { "type": "text", "text": "the child result" }
+            ] } } }),
+            json!({ "type": "turn/end", "data": { "reason": { "kind": "completed" } } }),
+        ],
+    );
+
+    manager.settle_child(&receipt.child_id);
+
+    // The idle parent receives the settlement as a queued turn.
+    let notice = {
+        let followups = seams.followups.lock().expect("followups lock");
+        followups
+            .get("parent-1")
+            .and_then(|messages| messages.first())
+            .cloned()
+            .expect("the settlement notice")
+    };
+    let texts: Vec<String> = notice["content"]
+        .as_array()
+        .expect("content blocks")
+        .iter()
+        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            format!(
+                "Background subagent {} finished and will do no further work unless you send it more.",
+                receipt.child_id
+            ),
+            "Its closing message:".to_owned(),
+            "the child result".to_owned(),
+        ]
+    );
+    assert_eq!(
+        notice["source"],
+        json!({
+            "kind": "subagent-settled",
+            "form": "notice",
+            "summary": texts[0],
+            "senderSessionId": receipt.child_id,
+        })
+    );
+}
+
+#[test]
+fn settlement_notices_cover_empty_output_and_structured_result() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let mut request = spawn_request("structured");
+    request.output_schema = Some(json!({
+        "type": "object",
+        "properties": { "answer": { "type": "integer" } },
+        "required": ["answer"],
+    }));
+    let receipt = start(&seams, &manager, &request);
+
+    // The model's structured_output call: stage, then the authoritative
+    // result notification commits (the two-phase commit).
+    let runtime = manager
+        .structured_runtime(&receipt.child_id)
+        .expect("the scoped runtime");
+    runtime
+        .lock()
+        .expect("structured lock")
+        .stage("exec-1", json!({ "answer": 42 }));
+    manager.observe_tool_result(
+        &receipt.child_id,
+        "structured_output",
+        "exec-1",
+        None,
+        false,
+    );
+    script_child_epoch(
+        &seams,
+        &receipt.child_id,
+        vec![json!({ "type": "turn/end", "data": { "reason": { "kind": "completed" } } })],
+    );
+
+    manager.settle_child(&receipt.child_id);
+
+    let notice = {
+        let followups = seams.followups.lock().expect("followups lock");
+        followups
+            .get("parent-1")
+            .and_then(|messages| messages.first())
+            .cloned()
+            .expect("the settlement notice")
+    };
+    let texts: Vec<String> = notice["content"]
+        .as_array()
+        .expect("content blocks")
+        .iter()
+        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            format!(
+                "Background subagent {} finished and will do no further work unless you send it more.",
+                receipt.child_id
+            ),
+            "It left no closing message.".to_owned(),
+            "Structured result: {\"answer\":42}".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn settlement_delivery_queues_for_idle_and_steers_for_running_parents() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let first = start(&seams, &manager, &spawn_request("one"));
+    let second = start(&seams, &manager, &spawn_request("two"));
+    for child in [&first, &second] {
+        script_child_epoch(
+            &seams,
+            &child.child_id,
+            vec![json!({ "type": "turn/end", "data": { "reason": { "kind": "completed" } } })],
+        );
+    }
+
+    // The running parent is steered at the nearest step.
+    seams
+        .statuses
+        .lock()
+        .expect("statuses lock")
+        .insert("parent-1".to_owned(), "running");
+    manager.settle_child(&first.child_id);
+    assert!(
+        seams
+            .steers
+            .lock()
+            .expect("steers lock")
+            .get("parent-1")
+            .is_some_and(|messages| !messages.is_empty()),
+        "the running parent receives the steer"
+    );
+    assert!(
+        seams
+            .followups
+            .lock()
+            .expect("followups lock")
+            .get("parent-1")
+            .is_none(),
+        "no queued turn for the running parent"
+    );
+
+    // The idle parent receives the next queued turn.
+    seams
+        .statuses
+        .lock()
+        .expect("statuses lock")
+        .insert("parent-1".to_owned(), "idle");
+    manager.settle_child(&second.child_id);
+    assert!(
+        seams
+            .followups
+            .lock()
+            .expect("followups lock")
+            .get("parent-1")
+            .is_some_and(|messages| !messages.is_empty()),
+        "the idle parent receives the followup"
+    );
+}
+
+#[test]
+fn fork_seeds_the_completed_turn_prefix_and_stamps_depth() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_live_and_dir(&seams);
+    let prefix = vec![
+        json!({ "type": "turn/start", "seq": 0 }),
+        json!({ "type": "assistant/message", "seq": 1, "data": { "message": { "content": [
+            { "type": "text", "text": "earlier work" }
+        ] } } }),
+        json!({ "type": "turn/end", "seq": 2, "data": { "reason": { "kind": "completed" } } }),
+        json!({ "type": "user/message", "seq": 3 }),
+    ];
+    seams.script("parent-1", json!({ "delegationDepth": 0 }), 0, prefix);
+    let request = StartRequest {
+        provider: "fork".to_owned(),
+        ..spawn_request("continuation")
+    };
+    let receipt = manager.start_local(&request).expect("the fork starts");
+
+    let create = {
+        let creates = seams.creates.lock().expect("creates lock");
+        creates
+            .iter()
+            .find(|create| create.session_id == receipt.child_id)
+            .cloned()
+            .expect("the fork create")
+    };
+    // The seed cuts at the last completed turn (the trailing user
+    // message of the in-flight turn stays out).
+    let seed = create.seed.as_ref().expect("the fork seed");
+    assert_eq!(seed.len(), 3, "{seed:?}");
+    assert_eq!(
+        seed.last().expect("the seed tail")["type"],
+        json!("turn/end")
+    );
+    assert_eq!(create.inherited_event_count, 3);
+    assert_eq!(create.meta["parentSession"], json!("parent-1"));
+    assert_eq!(create.meta["isSeeded"], json!(true));
+    assert_eq!(create.meta["origin"], json!("subagent"));
+    assert_eq!(create.meta["delegationDepth"], json!(1));
+}
+
+#[test]
+fn fork_with_no_completed_turn_starts_empty() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_live_and_dir(&seams);
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![json!({ "type": "turn/start", "seq": 0 })],
+    );
+    let request = StartRequest {
+        provider: "fork".to_owned(),
+        ..spawn_request("fresh")
+    };
+    let receipt = manager.start_local(&request).expect("the fork starts");
+
+    let create = {
+        let creates = seams.creates.lock().expect("creates lock");
+        creates
+            .iter()
+            .find(|create| create.session_id == receipt.child_id)
+            .cloned()
+            .expect("the fork create")
+    };
+    assert!(create.seed.is_none(), "no completed turn means no seed");
+    assert_eq!(create.inherited_event_count, 0);
+    assert_eq!(create.meta["isSeeded"], json!(false));
+}
+
+#[test]
+fn interrupt_requests_return_without_waiting() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+
+    manager
+        .interrupt(
+            &receipt.child_id,
+            &InterruptAuthority::Ancestor {
+                agent: "parent-1".to_owned(),
+            },
+        )
+        .expect("the interrupt accepts");
+
+    // Fire-and-return: the cancel signal is dispatched with the inbox
+    // kept, and the caller already holds the acceptance.
+    let cancels = seams.cancels.lock().expect("cancels lock").clone();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].0, receipt.child_id);
+    assert_eq!(cancels[0].1, json!({ "kind": "parent" }));
+    assert!(cancels[0].2, "local children keep their inbox");
+}
+
+#[test]
+fn interrupt_rejects_the_four_unauthorized_shapes() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+
+    // (1) The authorizing ancestor is not live.
+    seams.live.lock().expect("live lock").remove("parent-1");
+    let error = manager
+        .interrupt(
+            &receipt.child_id,
+            &InterruptAuthority::Ancestor {
+                agent: "parent-1".to_owned(),
+            },
+        )
+        .expect_err("the dead ancestor refuses");
+    assert_eq!(error.code, "UNAUTHORIZED");
+    assert!(
+        error
+            .message
+            .contains("requires the exact live ancestor agent"),
+        "{error}"
+    );
+
+    // (2) Self-interrupt.
+    seams
+        .live
+        .lock()
+        .expect("live lock")
+        .insert("parent-1".to_owned());
+    let error = manager
+        .interrupt(
+            &receipt.child_id,
+            &InterruptAuthority::Ancestor {
+                agent: receipt.child_id.clone(),
+            },
+        )
+        .expect_err("self-interrupt refuses");
+    assert!(error.message.contains("cannot interrupt itself"), "{error}");
+
+    // (3) A user authority naming another parent session.
+    let error = manager
+        .interrupt(
+            &receipt.child_id,
+            &InterruptAuthority::User {
+                parent_session_id: "someone-else".to_owned(),
+            },
+        )
+        .expect_err("the wrong parent refuses");
+    assert!(
+        error.message.contains("belongs to another parent session"),
+        "{error}"
+    );
+
+    // (4) A live ancestor that is not in the target's lineage.
+    seams
+        .live
+        .lock()
+        .expect("live lock")
+        .insert("unrelated-agent".to_owned());
+    let error = manager
+        .interrupt(
+            &receipt.child_id,
+            &InterruptAuthority::Ancestor {
+                agent: "unrelated-agent".to_owned(),
+            },
+        )
+        .expect_err("the outsider refuses");
+    assert!(
+        error
+            .message
+            .contains("is not a live descendant of agent \"unrelated-agent\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn send_message_returns_delivery_confirmation() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+
+    // The child reports to its parent; the reply is the delivery
+    // confirmation (the message id), not the answer.
+    let message_id = manager
+        .send_message(
+            &receipt.child_id,
+            "parent-1",
+            &[json!({ "type": "text", "text": "a finding" })],
+        )
+        .expect("the delivery accepts");
+    assert!(!message_id.is_empty(), "a fresh message id");
+}
+
+#[test]
+fn child_to_parent_messages_use_the_relay_wording() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+
+    manager
+        .send_message(
+            &receipt.child_id,
+            "parent-1",
+            &[json!({ "type": "text", "text": "a finding" })],
+        )
+        .expect("the delivery accepts");
+
+    let relay = {
+        let steers = seams.steers.lock().expect("steers lock");
+        steers
+            .get("parent-1")
+            .and_then(|messages| messages.first())
+            .cloned()
+            .expect("the relay")
+    };
+    let blocks = relay["content"].as_array().expect("content blocks");
+    assert_eq!(
+        blocks[0],
+        json!({ "type": "text", "text": format!("Agent {} sent a message: ", receipt.child_id) })
+    );
+    assert_eq!(blocks[1], json!({ "type": "text", "text": "a finding" }));
+    assert_eq!(
+        relay["source"],
+        json!({
+            "kind": "agent-message",
+            "form": "relay",
+            "senderSessionId": receipt.child_id,
+        })
+    );
+}
+
+#[test]
+fn external_children_refuse_followups_and_absent_children_cold_resume() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let external_run = ExternalRun {
+        result: SubagentResult {
+            output: Vec::new(),
+            structured: None,
+            stop_reason: crate::domain::StopReason::Completed,
+        },
+        stop: Arc::new(|_cause| {}),
+    };
+    let run = external_run;
+    manager
+        .register_provider(Provider {
+            name: "acp".to_owned(),
+            capabilities: Capabilities {
+                agent_options: false,
+                agent_preset: false,
+                output_schema: false,
+                depth_limit: false,
+            },
+            inherits_parent_context: false,
+            kind: ProviderKind::External {
+                start: Arc::new(move |_request| {
+                    let run = run.clone();
+                    Ok(run)
+                }),
+            },
+        })
+        .expect("the external provider registers");
+    let external = manager
+        .start_external(&StartRequest {
+            provider: "acp".to_owned(),
+            label: "remote".to_owned(),
+            ..spawn_request("remote")
+        })
+        .expect("the external starts");
+
+    // The external execution has no local session: follow-ups refuse.
+    let error = manager
+        .send_message(
+            "parent-1",
+            &external.child_id,
+            &[json!({ "type": "text", "text": "more" })],
+        )
+        .expect_err("external children are not continuable");
+    assert_eq!(error.code, "NOT_CONTINUABLE");
+
+    // An absent direct child cold-resumes from the persisted log; with
+    // no persisted log the NOT_RESUMABLE family answers.
+    let error = manager
+        .send_message(
+            "parent-1",
+            "ghost-child",
+            &[json!({ "type": "text", "text": "hello?" })],
+        )
+        .expect_err("a ghost is not resumable");
+    assert_eq!(error.code, "NOT_RESUMABLE");
+    assert!(
+        error
+            .message
+            .contains("subagent \"ghost-child\" is unavailable"),
+        "{error}"
+    );
+}
+
+#[test]
+fn list_agents_renders_children_descendants_and_the_empty_state() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+
+    // The empty state renders the dsh line over an empty catalog.
+    parent_fixture(&seams);
+    let rows = manager
+        .list_children("parent-1")
+        .expect("the catalog reads");
+    assert_eq!(rows, Vec::new());
+    assert_eq!(
+        crate::control::render(&[], crate::control::Scope::Children),
+        "(no subagents)"
+    );
+
+    let first = manager
+        .start_local(&spawn_request("research"))
+        .expect("the first child starts");
+    let second = manager
+        .start_local(&spawn_request("review"))
+        .expect("the second child starts");
+    let rows = manager
+        .list_descendants("parent-1")
+        .expect("the tree lists");
+    let rendered = crate::control::render(&rows, crate::control::Scope::Descendants);
+    assert!(
+        rendered.contains(&format!(
+            "{} [inactive] parent=parent-1 depth=1 — research",
+            first.child_id
+        )),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "{} [inactive] parent=parent-1 depth=1 — review",
+            second.child_id
+        )),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn list_agents_emits_diagnostic_rows_and_live_status() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    // The parent catalog names a running continuable child (with a
+    // grandchild whose catalog cannot be read) and an unknown mode.
+    parent_live_and_dir(&seams);
+    seams.script("parent-1", json!({ "delegationDepth": 0 }), 0, Vec::new());
+    seams
+        .appends
+        .lock()
+        .expect("appends lock")
+        .entry("parent-1".to_owned())
+        .or_default()
+        .push((
+            wire::CATALOG_EVENT.to_owned(),
+            crate::catalog::local_row("running-child", 1, "live work"),
+        ));
+    seams
+        .appends
+        .lock()
+        .expect("appends lock")
+        .entry("parent-1".to_owned())
+        .or_default()
+        .push((
+            wire::CATALOG_EVENT.to_owned(),
+            json!({
+                "version": 1, "childId": "odd-child", "childCreatedAt": 2,
+                "mode": "unknown", "label": "legacy",
+            }),
+        ));
+    seams
+        .live
+        .lock()
+        .expect("live lock")
+        .insert("running-child".to_owned());
+    seams
+        .statuses
+        .lock()
+        .expect("statuses lock")
+        .insert("running-child".to_owned(), "running");
+    // The running child's own catalog names a grandchild with no
+    // observable log: the branch reports unavailable.
+    seams.script(
+        "running-child",
+        json!({ "delegationDepth": 1 }),
+        0,
+        Vec::new(),
+    );
+    seams
+        .appends
+        .lock()
+        .expect("appends lock")
+        .entry("running-child".to_owned())
+        .or_default()
+        .push((
+            wire::CATALOG_EVENT.to_owned(),
+            crate::catalog::local_row("grand-child", 3, "deep work"),
+        ));
+    // The unknown-mode child's catalog IS readable: the traversal emits
+    // the unsupported diagnostic and still descends (dsh list-children).
+    seams.script("odd-child", json!({ "delegationDepth": 1 }), 0, Vec::new());
+
+    let rows = manager
+        .list_descendants("parent-1")
+        .expect("the tree lists");
+    let rendered = crate::control::render(&rows, crate::control::Scope::Descendants);
+    assert!(
+        rendered.contains("running-child [running] parent=parent-1 depth=1 — live work"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("grand-child [diagnostic: unavailable] parent=running-child depth=2"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("odd-child [diagnostic: unsupported] parent=parent-1 depth=1"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn the_activation_pool_enforces_the_active_child_limit() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 1,
+    });
+    start(&seams, &manager, &spawn_request("one"));
+    let error = manager
+        .start_local(&spawn_request("two"))
+        .expect_err("the pool is full");
+    assert_eq!(error.code, "ACTIVATION_LIMIT_REACHED");
+    assert_eq!(
+        error.message,
+        "subagent limit reached (active child limit: 1); wait for an existing child to finish or complete this work with the current agents"
+    );
+}
+
+#[test]
+fn depth_caps_refuse_with_the_dsh_wording_and_context() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let mut request = spawn_request("deep");
+    request.max_depth = Some(0);
+    let error = manager
+        .start_local(&request)
+        .expect_err("depth zero forbids");
+    assert_eq!(error.code, "DEPTH_LIMIT");
+    assert_eq!(error.message, "subagent depth 1 exceeds maxDepth 0");
+}
+
+#[test]
+fn numeric_maxdepth_requires_the_depthlimit_capability() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let seed: crate::manager::SeedFn = Arc::new(|_seams, _parent, _cwd| Ok(None));
+    manager
+        .register_provider(Provider {
+            name: "no-depth".to_owned(),
+            capabilities: Capabilities {
+                agent_options: false,
+                agent_preset: false,
+                output_schema: false,
+                depth_limit: false,
+            },
+            inherits_parent_context: false,
+            kind: ProviderKind::Local { seed },
+        })
+        .expect("the limited provider registers");
+    let mut request = spawn_request("bounded");
+    request.provider = "no-depth".to_owned();
+    request.max_depth = Some(2);
+    let error = manager.start_local(&request).expect_err("no depthLimit");
+    assert_eq!(error.code, "UNSUPPORTED_CAPABILITY");
+    assert!(
+        error
+            .message
+            .contains("does not support the \"depthLimit\" capability"),
+        "{error}"
+    );
+}
+
+#[test]
+fn preset_selection_gates_on_provider_capability() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_live_and_dir(&seams);
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![json!({ "type": "turn/start", "seq": 0 })],
+    );
+
+    // The fork inherits the parent context, so an independent selection
+    // refuses even though the spawn twin accepts it.
+    let mut fork_request = StartRequest {
+        provider: "fork".to_owned(),
+        ..spawn_request("inherit")
+    };
+    fork_request.agent_preset = Some("auto".to_owned());
+    let error = manager
+        .start_local(&fork_request)
+        .expect_err("the fork refuses independent presets");
+    assert_eq!(error.code, "UNSUPPORTED_CAPABILITY");
+    assert!(
+        error
+            .message
+            .contains("does not support independent agent preset selection"),
+        "{error}"
+    );
+
+    // The spawn twin accepts the selection and records the durable
+    // preset event before the descriptor.
+    let mut independent = spawn_request("independent");
+    independent.agent_preset = Some("auto".to_owned());
+    let receipt = manager
+        .start_local(&independent)
+        .expect("the spawn accepts the preset");
+    let child_rows = seams.appended(&receipt.child_id);
+    let kinds: Vec<&str> = child_rows.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [wire::PRESET_SELECTED_EVENT, wire::DESCRIPTOR_EVENT],
+        "{child_rows:?}"
+    );
+    assert_eq!(child_rows[0].1, json!({ "agentPreset": "auto" }));
+}
+
+#[test]
+fn cold_resume_requires_the_preset_projection() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    // A persisted child whose own log shows an independent preset
+    // selection ahead of its descriptor (the materialization order).
+    let descriptor = crate::descriptor::snapshot(&crate::descriptor::ContinuableDescriptor {
+        provider: "spawn".to_owned(),
+        label: "earlier".to_owned(),
+        agent_provider: None,
+        agent_model: None,
+        agent_reasoning_effort: None,
+        persona: None,
+        tool_filter: None,
+    });
+    seams.script(
+        "persisted-child",
+        json!({ "parentSession": "parent-1", "delegationDepth": 1 }),
+        0,
+        vec![
+            json!({ "type": wire::PRESET_SELECTED_EVENT, "seq": 0, "data": { "agentPreset": "auto" } }),
+            json!({ "type": wire::DESCRIPTOR_EVENT, "seq": 1, "data": descriptor }),
+        ],
+    );
+    parent_fixture(&seams);
+
+    // The independently-selected preset without its projection refuses
+    // the NOT_RESUMABLE family wording.
+    let error = manager
+        .send_message(
+            "parent-1",
+            "persisted-child",
+            &[json!({ "type": "text", "text": "continue" })],
+        )
+        .expect_err("the projection is required");
+    assert_eq!(error.code, "NOT_RESUMABLE");
+    assert!(
+        error
+            .message
+            .contains("has no agent preset projection for restoration"),
+        "{error}"
+    );
+
+    // With the projection state present the cold resume adopts the log
+    // and delivers the waiting turn.
+    seams.projections.lock().expect("projections lock").insert(
+        ("persisted-child".to_owned(), "agentPreset".to_owned()),
+        json!("auto"),
+    );
+    manager
+        .send_message(
+            "parent-1",
+            "persisted-child",
+            &[json!({ "type": "text", "text": "continue" })],
+        )
+        .expect("the projection restores the resume");
+    let resumed = seams.resumed.lock().expect("resumed lock");
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].0, "persisted-child");
+}
+
+#[test]
+fn delegated_children_pin_never_approval_and_record_delegation() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    // The parent's log carries the current preset and an explicit
+    // sandbox override; the approval capability is composed.
+    parent_live_and_dir(&seams);
+    seams.script(
+        "parent-1",
+        json!({ "delegationDepth": 0 }),
+        0,
+        vec![
+            json!({ "type": "sandbox/mode", "seq": 0, "data": { "mode": "workspace-write" } }),
+            json!({ "type": "permission/preset", "seq": 1, "data": { "preset": "auto" } }),
+        ],
+    );
+    *seams.approval.lock().expect("approval lock") = true;
+    let receipt = manager
+        .start_local(&spawn_request("research"))
+        .expect("the child starts");
+
+    // The child's creation window records the delegation verbatim, in
+    // the dsh event order: sandbox mode, pinned never approval, preset.
+    let child_rows = seams.appended(&receipt.child_id);
+    let delegated: Vec<(&str, Value)> = child_rows
+        .iter()
+        .filter(|(kind, _)| {
+            [
+                wire::SANDBOX_MODE_EVENT,
+                wire::APPROVAL_POLICY_EVENT,
+                wire::PERMISSION_PRESET_EVENT,
+            ]
+            .contains(&kind.as_str())
+        })
+        .map(|(kind, data)| (kind.as_str(), data.clone()))
+        .collect();
+    assert_eq!(
+        delegated,
+        [
+            (
+                wire::SANDBOX_MODE_EVENT,
+                json!({ "mode": "workspace-write", "source": "delegation" })
+            ),
+            (
+                wire::APPROVAL_POLICY_EVENT,
+                json!({ "policy": "never", "source": "delegation" })
+            ),
+            (wire::PERMISSION_PRESET_EVENT, json!({ "preset": "auto" })),
+        ]
+    );
+}

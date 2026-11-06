@@ -31,13 +31,13 @@
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
 
 ### Phase 19 — fr-subagent
-**Status:** in_progress（勘察✓ 合同层✓ 全门绿；D1=B 已落 Decision；实现进行中）
+**Status:** complete（实现+e2e+四关+lifecycle 五 spec 全绿；收口提交中）
 
 1. 勘察 ✓（dsh 7400 行全读+fr 缝位八锚+63 绑定面对账：61 实绑+2 ACP 场景 M3 队列 skip）
 2. 合同 ✓（subagent spec 21 枚绑真测+2 ACP 场景 M3 skip+Decision 行 7；bt spec Allowed += fr-subagent+37 枚绑真测；session spec fork 绑 adopt 测试+bind 脚本 WITHDRAW 陈旧项清除事故修复；lint×3 全 100%+plan/lint-knowledge 门绿）
-3. 实现（进行中）：fr-wire 词汇✓+fr-subagent 全 13 模块✓（编译零警+37 测绿+doc 过；clippy 128 机械细目待清）→ 跨 crate 待做（agent CREATE 扩 seed/meta+prompt client assemble sessionId；fr-system-prompt WireAssembleContext 增 sessionId；fr-headless children lane；fr-schema rail；host_boot 清单）→ manager fake-seams 20 单测+e2e
-4. 测试：59 枚绑定全绿+e2e 子代理真实 turn 集成场景
-5. 收口：四关 → lifecycle（subagent+builtin-tools+session[/headless/agent-loop 触面]）→ explain/stamp/提交
+3. 实现✓（clippy 128 清零+跨 crate 五件+D31 grants 根修+manager fake-seams 20 测+observe_tool_result/tools-result 监听臂；测试逮出 cold_resume 死锁/可用性误检/preset 顺序/执行帧形/回包形/spill-finalize 键撞/kind 解码七处真 bug 全修）
+4. 测试✓（workspace 2108 测 0 败；e2e 子 realm 隔离全链绿；host_boot 6/6）
+5. 收口✓（四关全绿；lifecycle subagent 21+bt 358+session 100+headless 33+agent-loop 34 全过）→ explain/stamp/提交（本条进行中）
 
 ### Phase 18d — fr-working-directory
 **Status:** complete（待提交；详见 progress.md 2026-11-05 18d 完成）

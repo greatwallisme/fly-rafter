@@ -670,12 +670,20 @@ struct WindowRequest {
 }
 
 /// `create` payload (the dsh `agents.create` wire projection; the route
-/// fields are the Q9A ruling — the four dsh `agentOptions` fields).
+/// fields are the Q9A ruling — the four dsh `agentOptions` fields; the
+/// `meta`/`seed`/`inheritedEventCount` fields are the Phase 19 subagent
+/// child-creation projection).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateRequest {
     session_id: String,
     cwd: String,
+    #[serde(default)]
+    meta: Option<serde_json::Value>,
+    #[serde(default)]
+    seed: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    inherited_event_count: Option<u64>,
     provider: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<fr_wire::ReasoningEffortId>,
@@ -1086,11 +1094,30 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
     let request: CreateRequest = parse(payload, "create")?;
     guard_local_driver_registry(state, &request.session_id)?;
     let outbound = state.sessions.outbound;
-    let create_body = serde_json::to_vec(&serde_json::json!({
+    // The caller's meta (the subagent child's `childSessionMeta`
+    // projection) travels verbatim with the resolved directory merged
+    // in — dsh spreads the cwd into the meta the same way
+    // (child-agent.ts `childSessionMeta`).
+    let mut meta = request
+        .meta
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !meta.is_object() {
+        return Err("create meta must be a JSON object".to_owned());
+    }
+    meta["cwd"] = serde_json::Value::String(request.cwd.clone());
+    let mut create_body = serde_json::json!({
         "id": request.session_id,
-        "meta": { "cwd": request.cwd },
-    }))
-    .map_err(|error| format!("create payload encode failed: {error}"))?;
+        "meta": meta,
+    });
+    if let Some(seed) = &request.seed {
+        create_body["seed"] = serde_json::json!(seed);
+    }
+    if let Some(inherited) = request.inherited_event_count {
+        create_body["inheritedEventCount"] = serde_json::json!(inherited);
+    }
+    let create_body = serde_json::to_vec(&create_body)
+        .map_err(|error| format!("create payload encode failed: {error}"))?;
     let reply = outbound
         .require(
             fr_wire::services::session_persistence::SERVICE_NAME,

@@ -1,8 +1,10 @@
 // Rust guideline compliant 2026-11-06
-//! The client-safe listing vocabulary (dsh `subagent/src/control-types.ts`
-//! `SubagentListEntry` and `tool-subagent-control/list-agents.ts` 1:1):
-//! the model-facing row projection, the scope resolution, and the
-//! verbatim render lines.
+//! The client-safe listing vocabulary (dsh
+//! `subagent/src/control-types.ts` and
+//! `tool-subagent-control/list-agents.ts` 1:1).
+//!
+//! Covers the model-facing row projection, the scope resolution, and
+//! the verbatim render lines.
 
 use serde_json::{Value, json};
 

@@ -1,11 +1,11 @@
 // Rust guideline compliant 2026-11-06
-//! The scoped structured-output runtime (dsh `subagent/src/structured.ts`
-//! 1:1; the D1-B ruling): each requesting child owns its capture state,
-//! so concurrent runs do not interact and settlement removes every
-//! registration.
+//! The scoped structured-output runtime (dsh
+//! `subagent/src/structured.ts` 1:1; the D1-B ruling).
 //!
-//! The two-phase commit keys staged values by the execution identity:
-//! the execute body only stages, and the authoritative post-pipeline
+//! Each requesting child owns its capture state, so concurrent runs do
+//! not interact and settlement removes every registration. The
+//! two-phase commit keys staged values by the execution identity: the
+//! execute body only stages, and the authoritative post-pipeline
 //! observation commits or discards. The monotonic guard denies every
 //! later `structured_output` call once a capture exists.
 
@@ -104,7 +104,7 @@ impl StructuredRuntime {
 
     /// Whether the run completed its capture.
     #[must_use]
-    pub fn captured(&self) -> Option<&Value> {
+    pub const fn captured(&self) -> Option<&Value> {
         self.captured.as_ref()
     }
 
@@ -212,14 +212,17 @@ mod tests {
         assert!(
             STRUCTURED_OUTPUT_INSTRUCTION.ends_with("only the tool call counts as your result.")
         );
-        assert!(!COMPLETION_REFUSAL.is_empty());
+        assert_ne!(COMPLETION_REFUSAL, "");
         assert!(guard_denial().contains("structured output already recorded"));
     }
 
     #[test]
     fn the_direct_arm_commits_only_on_the_authoritative_success() {
         let mut runtime = StructuredRuntime::new(schema());
-        assert!(runtime.validate(&json!({ "answer": 42 })).is_empty());
+        assert_eq!(
+            runtime.validate(&json!({ "answer": 42 })),
+            Vec::<String>::new()
+        );
         let violations = runtime.validate(&json!({ "answer": "forty-two" }));
         assert_eq!(violations, ["\"answer\" must be an integer"]);
 

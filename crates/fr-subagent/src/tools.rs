@@ -1,13 +1,12 @@
 // Rust guideline compliant 2026-11-06
 //! The six model-facing tool definitions (dsh `tool-subagent`,
-//! `tool-subagent-control`, and `list-models.ts` 1:1): the schema
-//! shapes, the verbatim descriptions, the render arms, and the
-//! execution bodies over the runtime face.
+//! `tool-subagent-control`, and `list-models.ts` 1:1).
 //!
-//! The tool schemas ride the dsh `docs/tool-catalog.md` rows the
-//! builtin-tools contract freezes; the definitions here are pure data
-//! plus thin manager calls so the definition-level pins bind without a
-//! loaded composition.
+//! The schema shapes, the verbatim descriptions, the render arms, and
+//! the execution bodies over the runtime face. The tool schemas ride the
+//! dsh `docs/tool-catalog.md` rows the builtin-tools contract freezes;
+//! the definitions here are pure data plus thin manager calls so the
+//! definition-level pins bind without a loaded composition.
 
 use serde_json::{Value, json};
 
@@ -299,7 +298,7 @@ pub fn render_interrupt(agent_id: &str) -> Vec<Value> {
 /// The delegation-batch system-prompt section text (dsh
 /// `tool:subagent` section, the M1 visible set verbatim).
 #[must_use]
-pub fn delegation_section_text() -> &'static str {
+pub const fn delegation_section_text() -> &'static str {
     "Start independent delegations with `subagent` or `subagent_fork` together in one assistant \
 message and continue useful work while they run."
 }
@@ -420,8 +419,16 @@ pub fn structured_tool_schema(runtime: &crate::structured::StructuredRuntime) ->
 /// the definition module stays pure).
 pub trait ToolRuntime {
     /// Starts one activation (the `subagent`/`subagent_fork` bodies).
+    ///
+    /// # Errors
+    ///
+    /// The coded provider-resolution, capability, or start refusal.
     fn start(&self, request: &Value) -> Result<Value, crate::domain::SubagentError>;
     /// The calling agent id of one execution context.
+    ///
+    /// # Errors
+    ///
+    /// The context-shape refusal when the caller id cannot be resolved.
     fn caller(&self, context: &Value) -> Result<String, String>;
 }
 
@@ -461,6 +468,12 @@ pub fn execute_delegation(
 
 /// The `structured_output` guard check the manager's admission arm
 /// consults (dsh `tools.guard` composition).
+///
+/// # Panics
+///
+/// Panics when the scoped runtime's lock is poisoned; the runtime is
+/// scoped to one child and never holds the lock across an await point,
+/// so poisoning indicates a prior panic escaping a guard body.
 #[must_use]
 pub fn structured_guard_text(
     structured: Option<&std::sync::Mutex<crate::structured::StructuredRuntime>>,

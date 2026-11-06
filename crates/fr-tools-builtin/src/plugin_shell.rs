@@ -773,7 +773,7 @@ pub struct BuiltinState {
     link: HostLink,
     /// The spill listeners' CPS pairing stash (the enter leg parks the
     /// call and result; the exit leg consumes them).
-    pending: std::sync::Mutex<std::collections::HashMap<u64, (Value, Value)>>,
+    pending: std::sync::Mutex<std::collections::HashMap<(u32, u64), (Value, Value)>>,
     /// The completion-notice machine's queue sender; dropping it ends
     /// the worker at teardown.
     tasks: Option<std::sync::mpsc::Sender<crate::job_tools::NoticeTask>>,

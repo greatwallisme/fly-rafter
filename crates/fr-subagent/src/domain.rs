@@ -1,14 +1,14 @@
 // Rust guideline compliant 2026-11-06
 //! The seam's shared vocabulary: the coded error, the stop-reason set,
 //! the verbatim model-facing wording family, and the delegation-policy
-//! capture (dsh `subagent/src/error.ts`, `types.ts`
-//! `SubagentStopReasonMap`, `child-agent.ts`, and
-//! `continuation-messages.ts` 1:1 ports).
+//! capture.
 //!
-//! Every user-visible string in this module is verbatim from the dsh
-//! source; the fr carrier changes only how the values travel (JSON
-//! error bodies over the dynamic channel instead of thrown Error
-//! objects).
+//! 1:1 ports of dsh `subagent/src/error.ts`, `types.ts`
+//! `SubagentStopReasonMap`, `child-agent.ts`, and
+//! `continuation-messages.ts`. Every user-visible string in this module
+//! is verbatim from the dsh source; the fr carrier changes only how the
+//! values travel (JSON error bodies over the dynamic channel instead of
+//! thrown Error objects).
 
 use serde_json::{Value, json};
 
@@ -44,13 +44,13 @@ impl StopReason {
 
     /// Parses one wire spelling; an unknown backend-added variant reads
     /// as `Error` rather than reporting failed work as completed (the
-    /// dsh `default` arm).
+    /// dsh `default` arm, which also covers the explicit `error`
+    /// spelling).
     #[must_use]
     pub fn from_wire(value: &str) -> Self {
         match value {
             "completed" => Self::Completed,
             "aborted" => Self::Aborted,
-            "error" => Self::Error,
             "max-tokens" => Self::MaxTokens,
             "refusal" => Self::Refusal,
             _ => Self::Error,
@@ -131,7 +131,7 @@ impl std::fmt::Display for SubagentError {
 impl std::error::Error for SubagentError {}
 
 /// The terminal outcome of one subagent run (dsh `SubagentResult`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentResult {
     /// The selected final assistant output (possibly empty).
     pub output: Vec<Value>,

@@ -49,6 +49,7 @@ const EXPECTED_SERVICES: &[&str] = &[
     "session-query",
     "skills",
     "agent",
+    "subagents",
     "headless-startup",
 ];
 
@@ -74,6 +75,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-agent-loop",
     "fr-llm-deepseek",
     "fr-headless",
+    "fr-subagent",
 ];
 
 /// A throwaway `FR_HOME` (removed on drop).
@@ -209,10 +211,10 @@ fn assembly_manifest_has_no_builtin_sources() {
         .collect();
     assert_eq!(
         pending,
-        vec!["fr-mcp", "fr-ptc", "fr-subagent"],
+        vec!["fr-mcp", "fr-ptc"],
         // fr-llm-retry and fr-working-directory resolved when the 18c/18d
-        // slices built their crates; the remaining three wait for their
-        // own slices.
+        // slices built their crates, fr-subagent when Phase 19 did; the
+        // remaining two wait for their own slices.
         "only the future-crate rows may fail resolution"
     );
 }

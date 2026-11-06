@@ -38,10 +38,10 @@ pub fn resolve_child_depth(
     max_depth: Option<u64>,
 ) -> Result<u64, SubagentError> {
     let child_depth = parent_depth.saturating_add(1);
-    if let Some(cap) = max_depth {
-        if child_depth > cap {
-            return Err(SubagentError::depth(child_depth, cap));
-        }
+    if let Some(cap) = max_depth
+        && child_depth > cap
+    {
+        return Err(SubagentError::depth(child_depth, cap));
     }
     Ok(child_depth)
 }
@@ -54,7 +54,7 @@ pub fn resolve_child_depth(
 ///
 /// Returns the type refusal text when the value is not a non-negative
 /// safe integer.
-pub fn assert_max_depth(value: Option<u64>) -> Result<Option<u64>, String> {
+pub const fn assert_max_depth(value: Option<u64>) -> Result<Option<u64>, String> {
     match value {
         None => Ok(None),
         Some(depth) => Ok(Some(depth)),

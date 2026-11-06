@@ -1,12 +1,12 @@
 // Rust guideline compliant 2026-11-06
-//! The consumed seams' contract (the dsh opportunistic `ctx.get` faces
-//! made explicit for the fr wire): every cross-plugin dependency the
-//! continuation manager touches, behind one trait so the domain tests
-//! script fakes (the fr-tools-builtin `Seams` judgment).
+//! The consumed seams' contract and the continuation manager.
 //!
-//! All shapes travel as `serde_json::Value`; the wire DTOs stay
-//! single-sourced at the provider crates and this trait speaks the
-//! already-encoded documents.
+//! The dsh opportunistic `ctx.get` faces are made explicit for the fr
+//! wire: every cross-plugin dependency the continuation manager
+//! touches, behind one trait so the domain tests script fakes (the
+//! fr-tools-builtin `Seams` judgment). All shapes travel as
+//! `serde_json::Value`; the wire DTOs stay single-sourced at the
+//! provider crates and this trait speaks the already-encoded documents.
 
 use std::sync::{Arc, Mutex};
 
@@ -61,31 +61,62 @@ pub struct ChildRoute {
 }
 
 /// The cross-plugin dependency surface of the continuation manager.
+///
+/// Every method's error carrier is the wire detail text the refusing
+/// service surfaced; the manager wraps it in the coded refusal.
 pub trait Seams: Send + Sync {
     /// The live-session read over the persistence face (the dsh
     /// `agent.session` snapshot read).
+    ///
+    /// # Errors
+    ///
+    /// The persistence read refusal.
     fn session_read(&self, id: &str) -> Result<Observation, String>;
 
     /// The header's latest request-header snapshot (dsh
     /// `session.requestHeader()`), or null when none was logged.
+    ///
+    /// # Errors
+    ///
+    /// The persistence read refusal.
     fn request_header(&self, id: &str) -> Result<Option<Value>, String>;
 
     /// One event appended to a live session's log (dsh
     /// `session.append`).
+    ///
+    /// # Errors
+    ///
+    /// The persistence append refusal.
     fn session_append(&self, id: &str, event_type: &str, data: &Value) -> Result<(), String>;
 
     /// The liveness probe (dsh `agents.get(id)` returning undefined).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's probe refusal.
     fn agent_live(&self, id: &str) -> Result<bool, String>;
 
     /// The loop status snapshot (dsh `agent.status`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's status refusal.
     fn agent_status(&self, id: &str) -> Result<&'static str, String>;
 
     /// Creates the child session and attaches its driver (dsh
     /// `agents.create`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's create refusal.
     fn agent_create(&self, create: &ChildCreate) -> Result<(), String>;
 
     /// Adopts one persisted session and attaches its driver (dsh
     /// `agents.resume`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's resume refusal.
     fn agent_resume(
         &self,
         session_id: &str,
@@ -95,38 +126,83 @@ pub trait Seams: Send + Sync {
 
     /// Queues one message as the child's next turn (dsh
     /// `agent.followup`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's delivery refusal.
     fn agent_followup(&self, id: &str, message: &Value) -> Result<(), String>;
 
     /// Admits one message at the nearest step (dsh `agent.steer`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's delivery refusal.
     fn agent_steer(&self, id: &str, message: &Value) -> Result<(), String>;
 
     /// Injects without waking (dsh `agent.inject`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's injection refusal.
     fn agent_inject(&self, id: &str, message: &Value) -> Result<(), String>;
 
     /// Cancels the target's current work (dsh `agent.cancel`).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's cancel refusal.
     fn agent_cancel(&self, id: &str, cause: &Value, keep_inbox: bool) -> Result<(), String>;
 
     /// Flushes the session's persistence tail (dsh `sessions.flush`).
+    ///
+    /// # Errors
+    ///
+    /// The persistence flush refusal.
     fn session_flush(&self, id: &str) -> Result<(), String>;
 
     /// Whether a stored log exists for the id (dsh `persistence.stat`).
+    ///
+    /// # Errors
+    ///
+    /// The persistence stat refusal.
     fn persisted_exists(&self, id: &str) -> Result<bool, String>;
 
     /// Observes one live or stored session (dsh `observeSession`).
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal.
     fn observe(&self, id: &str) -> Result<Observation, String>;
 
     /// Reads one projection's state (dsh `sessionProjections` state-of).
+    ///
+    /// # Errors
+    ///
+    /// The projection read refusal.
     fn projection_state(&self, id: &str, key: &str) -> Result<Option<Value>, String>;
 
     /// The parent's effective directory (dsh
     /// `workingDirectory.ensure`).
+    ///
+    /// # Errors
+    ///
+    /// The directory service's ensure refusal.
     fn working_directory_ensure(&self, agent: &str) -> Result<String, String>;
 
     /// Pins the child's directory (dsh `workingDirectory.set`).
+    ///
+    /// # Errors
+    ///
+    /// The directory service's set refusal.
     fn working_directory_set(&self, agent: &str, path: &str) -> Result<(), String>;
 
     /// Whether the approval capability is composed (dsh
     /// `ctx.get('approval') !== undefined`).
+    ///
+    /// # Errors
+    ///
+    /// Never: the probe reads presence only and a refused require reads
+    /// as absent.
     fn approval_available(&self) -> Result<bool, String>;
 
     /// Publishes one lifecycle edge (the dsh `subagent/start`/`end`
@@ -140,6 +216,11 @@ pub trait Seams: Send + Sync {
 
 /// One advertised start-time capability (dsh `SubagentCapabilities`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "1:1 port of the dsh capability vocabulary; the four flags \
+              travel as one advertised unit"
+)]
 pub struct Capabilities {
     /// Supports provider/model/effort/max-tokens overrides.
     pub agent_options: bool,
@@ -318,10 +399,12 @@ pub fn resolve_child_route(
 }
 
 /// One live continuation manager (dsh `SubagentManager` over the fr
-/// seams: same admission order, same settlement state machine, the
+/// seams).
+///
+/// Same admission order, same settlement state machine, the
 /// cancel/authority matrix, and the cold-resume reconstruction — the
 /// fr carrier replaces cordis effects and scoped contexts with the
-/// wire registrations and the per-child serialized lock).
+/// wire registrations and the per-child serialized lock.
 pub struct Manager {
     seams: Arc<dyn Seams>,
     config: Config,
@@ -357,26 +440,38 @@ impl Manager {
     /// # Errors
     ///
     /// The duplicate-name or missing-method refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the provider registry's lock is poisoned; a prior
+    /// holder panicked mid-registration.
     pub fn register_provider(&self, provider: Provider) -> Result<(), SubagentError> {
-        let mut providers = self.providers.lock().expect("providers lock");
-        if providers
-            .iter()
-            .any(|existing| existing.name == provider.name)
         {
-            return Err(SubagentError::new(
-                "DUPLICATE_PROVIDER",
-                format!(
-                    "a subagent provider named \"{}\" is already registered",
-                    provider.name
-                ),
-            ));
+            let mut providers = self.providers.lock().expect("providers lock");
+            if providers
+                .iter()
+                .any(|existing| existing.name == provider.name)
+            {
+                return Err(SubagentError::new(
+                    "DUPLICATE_PROVIDER",
+                    format!(
+                        "a subagent provider named \"{}\" is already registered",
+                        provider.name
+                    ),
+                ));
+            }
+            providers.push(provider);
         }
-        providers.push(provider);
         Ok(())
     }
 
     /// Lists the registered provider names in insertion order (dsh
     /// `list`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the provider registry's lock is poisoned; a prior
+    /// holder panicked mid-registration.
     #[must_use]
     pub fn provider_names(&self) -> Vec<String> {
         self.providers
@@ -392,6 +487,11 @@ impl Manager {
     /// # Errors
     ///
     /// The verbatim no-provider refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the provider registry's lock is poisoned; a prior
+    /// holder panicked mid-registration.
     fn provider(&self, name: &str) -> Result<Provider, SubagentError> {
         self.providers
             .lock()
@@ -408,13 +508,19 @@ impl Manager {
     }
 
     /// The per-child operation mutex (dsh `ChildLock.run`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the child-lock registry's lock is poisoned; a prior
+    /// holder panicked mid-operation.
     fn child_lock(&self, child_id: &str) -> Arc<Mutex<()>> {
-        self.locks
-            .lock()
-            .expect("locks lock")
-            .entry(child_id.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
+        Arc::clone(
+            self.locks
+                .lock()
+                .expect("locks lock")
+                .entry(child_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     /// The host configuration snapshot (the runtime face's resolver).
@@ -425,7 +531,10 @@ impl Manager {
 
     /// The persisted delegation depth of one session (the depth-context
     /// provider's read).
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal.
     pub fn header_depth(&self, session_id: &str) -> Result<u64, String> {
         let observation = self.seams.observe(session_id)?;
         crate::depth::delegation_depth_of(
@@ -439,6 +548,11 @@ impl Manager {
 
     /// Whether one session is a delegated child of any live activation
     /// (the delegation-context provider's filter).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     #[must_use]
     pub fn is_delegated_child(&self, session_id: &str) -> bool {
         let resident = self.resident.lock().expect("resident lock");
@@ -449,20 +563,28 @@ impl Manager {
 
     /// The live structured runtime of one session (the scoped provider
     /// and section endpoints' read).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     #[must_use]
     pub fn structured_runtime(
         &self,
         session_id: &str,
     ) -> Option<Arc<Mutex<crate::structured::StructuredRuntime>>> {
-        let resident = self.resident.lock().expect("resident lock");
-        for activation in resident.values() {
-            if activation.child_id == session_id {
-                if let Resource::Local { structured, .. } = &activation.resource {
+        self.resident
+            .lock()
+            .expect("resident lock")
+            .values()
+            .find_map(|activation| {
+                if activation.child_id == session_id
+                    && let Resource::Local { structured, .. } = &activation.resource
+                {
                     return structured.clone();
                 }
-            }
-        }
-        None
+                None
+            })
     }
 
     /// Whether one session's loop is currently running (the listing
@@ -475,7 +597,7 @@ impl Manager {
     /// Resolves the delegation tool's depth policy against the current
     /// host setting (dsh `resolveMaxDepth`).
     #[must_use]
-    pub fn resolve_max_depth(&self, configured: DepthPolicy) -> Option<u64> {
+    pub const fn resolve_max_depth(&self, configured: DepthPolicy) -> Option<u64> {
         match configured {
             DepthPolicy::ProviderManaged => None,
             DepthPolicy::Numeric(value) => Some(value),
@@ -490,6 +612,11 @@ impl Manager {
     ///
     /// The coded refusal (duplicate, capacity, depth, capability,
     /// persistence, or transport).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the per-child operation lock or the resident map's
+    /// lock is poisoned; a prior holder panicked mid-operation.
     pub fn start_local(&self, request: &StartRequest) -> Result<StartReceipt, SubagentError> {
         let provider = self.provider(&request.provider)?;
         let ProviderKind::Local { seed } = &provider.kind else {
@@ -498,33 +625,7 @@ impl Manager {
                 "reserved child ids require a local backend".to_owned(),
             ));
         };
-        self.assert_capabilities(&provider, request)?;
-        if !self.seams.agent_live(&request.parent_id).unwrap_or(false) {
-            return Err(SubagentError::unauthorized(
-                "subagent creation requires the exact live parent agent",
-            ));
-        }
-        if let Some(schema) = &request.output_schema {
-            crate::schema::assert_object_schema(schema).map_err(|detail| {
-                SubagentError::new(
-                    "UNSUPPORTED_CAPABILITY",
-                    format!("invalid output schema: {detail}"),
-                )
-            })?;
-        }
-        let child_id = request
-            .child_id
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.assert_child_id_available(&child_id)?;
-        let parent_depth = self.parent_depth(&request.parent_id)?;
-        let child_depth = crate::depth::resolve_child_depth(parent_depth, request.max_depth)
-            .map_err(|error| SubagentError::new(error.code, error.message))?;
-        let route = resolve_child_route(
-            &self.parent_route(&request.parent_id)?,
-            &request.route,
-            provider.agent_route_defaults().is_none(),
-        );
+        let (child_id, child_depth, route) = self.resolve_start_admission(&provider, request)?;
         let descriptor = crate::descriptor::snapshot(&crate::descriptor::ContinuableDescriptor {
             provider: provider.name.clone(),
             label: request.label.clone(),
@@ -611,6 +712,49 @@ impl Manager {
         })
     }
 
+    /// The pre-serialization admission checks (dsh `startLocal`'s
+    /// head): capabilities, parent liveness, the output schema, the
+    /// child id reservation, and the depth/route resolution.
+    ///
+    /// # Errors
+    ///
+    /// The coded capability, unauthorized, schema, duplicate, or depth
+    /// refusal.
+    fn resolve_start_admission(
+        &self,
+        provider: &Provider,
+        request: &StartRequest,
+    ) -> Result<(String, u64, ChildRoute), SubagentError> {
+        Self::assert_capabilities(provider, request)?;
+        if !self.seams.agent_live(&request.parent_id).unwrap_or(false) {
+            return Err(SubagentError::unauthorized(
+                "subagent creation requires the exact live parent agent",
+            ));
+        }
+        if let Some(schema) = &request.output_schema {
+            crate::schema::assert_object_schema(schema).map_err(|detail| {
+                SubagentError::new(
+                    "UNSUPPORTED_CAPABILITY",
+                    format!("invalid output schema: {detail}"),
+                )
+            })?;
+        }
+        let child_id = request
+            .child_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.assert_child_id_available(&child_id)?;
+        let parent_depth = self.parent_depth(&request.parent_id)?;
+        let child_depth = crate::depth::resolve_child_depth(parent_depth, request.max_depth)
+            .map_err(|error| SubagentError::new(error.code, error.message))?;
+        let route = resolve_child_route(
+            &self.parent_route(&request.parent_id)?,
+            &request.route,
+            provider.agent_route_defaults().is_none(),
+        );
+        Ok((child_id, child_depth, route))
+    }
+
     /// Starts one external backend execution under activation ownership
     /// (dsh `SubagentManager.startExternal`): the provider's run handle
     /// transfers to the activation; every earlier failure disposes the
@@ -619,6 +763,11 @@ impl Manager {
     /// # Errors
     ///
     /// The provider, capacity, or parent-liveness refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     pub fn start_external(&self, request: &StartRequest) -> Result<StartReceipt, SubagentError> {
         let provider = self.provider(&request.provider)?;
         let ProviderKind::External { start } = &provider.kind else {
@@ -627,7 +776,7 @@ impl Manager {
                 "external start requires an external backend".to_owned(),
             ));
         };
-        self.assert_capabilities(&provider, request)?;
+        Self::assert_capabilities(&provider, request)?;
         if !self.seams.agent_live(&request.parent_id).unwrap_or(false) {
             return Err(SubagentError::unauthorized(
                 "subagent creation requires the exact live parent agent",
@@ -670,8 +819,7 @@ impl Manager {
         // The external catalog row (dsh `establishExternalCatalogChild`).
         let created_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0);
+            .map_or(0, |duration| duration.as_millis());
         let row = serde_json::json!({
             "version": crate::catalog::EXTERNAL_CATALOG_VERSION,
             "childId": child_id,
@@ -712,6 +860,11 @@ impl Manager {
     /// # Errors
     ///
     /// The authority refusal (an absent target is an accepted no-op).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     pub fn interrupt(
         &self,
         target_session_id: &str,
@@ -762,6 +915,11 @@ impl Manager {
     /// # Errors
     ///
     /// The adjacency, authorization, or admission refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     pub fn send_message(
         &self,
         sender: &str,
@@ -777,10 +935,10 @@ impl Manager {
             let resident = self.resident.lock().expect("resident lock");
             resident.get(sender).cloned()
         };
-        if let Some(activation) = sender_activation {
-            if activation.parent_id == target_id {
-                return self.send_to_parent(&activation, sender, content);
-            }
+        if let Some(activation) = sender_activation
+            && activation.parent_id == target_id
+        {
+            return self.send_to_parent(&activation, sender, content);
         }
         let parent_of_sender = self
             .parent_of(sender)
@@ -796,6 +954,11 @@ impl Manager {
     /// The headless runner's non-blocking descendant probe (dsh
     /// `waitForChildren` reduced to the decision-46 carrier): reports
     /// whether any descendant of the session is still progressing.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     #[must_use]
     pub fn descendants_progressing(&self, session_id: &str) -> bool {
         let resident = self.resident.lock().expect("resident lock");
@@ -818,6 +981,11 @@ impl Manager {
     /// `watchLocalSettlement`'s settle decision): re-checks under the
     /// per-child lock, captures the result, delivers the notice, and
     /// releases the residency epoch.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's or the per-child operation lock
+    /// is poisoned; a prior holder panicked mid-operation.
     pub fn settle_child(&self, child_id: &str) {
         let activation = {
             let resident = self.resident.lock().expect("resident lock");
@@ -843,7 +1011,9 @@ impl Manager {
             {
                 return;
             }
-            current.clone()
+            let activation = current.clone();
+            drop(resident);
+            activation
         };
         self.finish_settlement(&activation);
     }
@@ -976,31 +1146,87 @@ impl Manager {
         }
     }
 
+    /// Observes one authoritative tool result for the scoped
+    /// structured-output runtime (dsh `attachStructuredRuntime`'s
+    /// `tools/result` listener arm): the staged entry commits on the
+    /// structured tool's own success, and a nested capture waits for its
+    /// enclosing transport's result.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's or the scoped runtime's lock is
+    /// poisoned; a prior holder panicked mid-operation.
+    pub fn observe_tool_result(
+        &self,
+        agent_id: &str,
+        tool_name: &str,
+        execution: &str,
+        parent_execution: Option<&str>,
+        is_error: bool,
+    ) {
+        let runtime = {
+            let resident = self.resident.lock().expect("resident lock");
+            let Some(activation) = resident.get(agent_id) else {
+                return;
+            };
+            let Resource::Local {
+                structured: Some(runtime),
+                ..
+            } = &activation.resource
+            else {
+                return;
+            };
+            let runtime = Arc::clone(runtime);
+            drop(resident);
+            runtime
+        };
+        runtime.lock().expect("structured lock").observe_result(
+            tool_name,
+            execution,
+            parent_execution,
+            is_error,
+        );
+    }
+
     /// Marks one live failure at the driver's error boundary (dsh
     /// `observeLocalFailure`): a later committed turn ending clears it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     pub fn observe_error(&self, session_id: &str) {
         let mut resident = self.resident.lock().expect("resident lock");
-        if let Some(activation) = resident.get_mut(session_id) {
-            if let Resource::Local { failed, .. } = &mut activation.resource {
-                *failed = true;
-            }
+        if let Some(activation) = resident.get_mut(session_id)
+            && let Resource::Local { failed, .. } = &mut activation.resource
+        {
+            *failed = true;
         }
     }
 
     /// Clears the failure marker when a later terminal event commits
     /// (dsh `session/event` turn/end listener arm).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     pub fn observe_turn_end(&self, session_id: &str) {
         let mut resident = self.resident.lock().expect("resident lock");
-        if let Some(activation) = resident.get_mut(session_id) {
-            if let Resource::Local { failed, .. } = &mut activation.resource {
-                *failed = false;
-            }
+        if let Some(activation) = resident.get_mut(session_id)
+            && let Resource::Local { failed, .. } = &mut activation.resource
+        {
+            *failed = false;
         }
     }
 
     /// Reads the direct-child catalog rows from the parent's durable
     /// log (dsh `listChildren`): the projection fold over the observed
     /// events, excluding fork-inherited facts.
+    ///
+    /// # Errors
+    ///
+    /// The observation refusal.
     pub fn list_children(
         &self,
         parent_session_id: &str,
@@ -1026,6 +1252,10 @@ impl Manager {
     /// `listDescendants`): external entries are leaves, unknown modes
     /// produce unsupported diagnostics, and unreadable catalogs stop
     /// only their branch.
+    ///
+    /// # Errors
+    ///
+    /// The root catalog observation refusal.
     pub fn list_descendants(
         &self,
         root_session_id: &str,
@@ -1127,6 +1357,10 @@ impl Manager {
     /// Cold-resumes one persisted direct child and submits the waiting
     /// turn (dsh `coldResume`): the descriptor supplies every
     /// reconstruction input; no provider is dispatched.
+    ///
+    /// # Errors
+    ///
+    /// The `NOT_RESUMABLE` or unauthorized refusal.
     fn cold_resume(
         &self,
         parent_id: &str,
@@ -1134,7 +1368,85 @@ impl Manager {
         content: &[serde_json::Value],
         delivery: Delivery,
     ) -> Result<String, SubagentError> {
-        let observation = self.seams.observe(child_id).map_err(|_| {
+        let (observation, descriptor, agent_preset, route) =
+            self.cold_resume_inputs(parent_id, child_id)?;
+        let child_mutex = self.child_lock(child_id);
+        let _guard = child_mutex.lock().expect("child lock");
+        // No availability assertion here: cold resume ADOPTS the persisted
+        // child, whose log is observable by construction (dsh `coldResume`
+        // re-checks admission, not identity availability; a live-driver
+        // collision fails closed at the agent resume's registry guard
+        // instead).
+        let pool = self.pool_for(parent_id);
+        pool.reserve(self.config.max_active)?;
+        let cwd = observation
+            .header
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let depth = observation
+            .header
+            .get("delegationDepth")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let activation = Activation {
+            child_id: child_id.to_owned(),
+            provider: descriptor.provider,
+            parent_id: parent_id.to_owned(),
+            ancestry: self.lineage_of(parent_id),
+            pool,
+            resource: Resource::Local {
+                output_start: u64::try_from(observation.events.len()).unwrap_or(u64::MAX),
+                structured: None,
+                failed: false,
+            },
+            announced: false,
+            settled: false,
+            owned_children: std::collections::BTreeSet::new(),
+        };
+        self.seams
+            .agent_resume(child_id, &route, None)
+            .map_err(|detail| {
+                SubagentError::new(
+                    "NOT_RESUMABLE",
+                    format!("subagent \"{child_id}\" is unavailable: {detail}"),
+                )
+            })?;
+        let _ = (cwd, depth, agent_preset);
+        self.resident
+            .lock()
+            .expect("resident lock")
+            .insert(child_id.to_owned(), activation);
+        // The admission rides the SAME per-child critical section (dsh
+        // `deliverFollowup`'s single `locks.run` domain): the child lock
+        // is not reentrant, so the under-lock admission arm is called
+        // directly instead of the self-locking `admit` face.
+        self.admit_under_lock(parent_id, child_id, content, delivery, None)
+    }
+
+    /// The cold-resume reconstruction inputs (dsh `coldResume`'s
+    /// descriptor fold): the observation cut, the continuable
+    /// descriptor, the independently-selected preset restoration, and
+    /// the resolved route.
+    ///
+    /// # Errors
+    ///
+    /// The `NOT_RESUMABLE` or unauthorized refusal.
+    fn cold_resume_inputs(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+    ) -> Result<
+        (
+            Observation,
+            crate::descriptor::ContinuableDescriptor,
+            Option<String>,
+            ChildRoute,
+        ),
+        SubagentError,
+    > {
+        let observation = self.seams.observe(child_id).map_err(|_detail| {
             SubagentError::new(
                 "NOT_RESUMABLE",
                 format!("subagent \"{child_id}\" is unavailable"),
@@ -1166,18 +1478,29 @@ impl Manager {
                 ),
             ));
         };
-        let independently_selected = own_events.iter().any(|event| {
-            event.get("type").and_then(serde_json::Value::as_str)
-                == Some(crate::wire::PRESET_SELECTED_EVENT)
-        }) && !own_events.iter().any(|event| {
-            event.get("type").and_then(serde_json::Value::as_str)
-                == Some(crate::wire::DESCRIPTOR_EVENT)
-        });
+        // dsh `hasIndependentPresetSelection`: the own log is scanned in
+        // order — a descriptor event first means the establishing
+        // provider's composition stands, a preset-selection first means
+        // an independent selection preceded it.
+        let independently_selected = {
+            let mut independent = false;
+            for event in &own_events {
+                let event_type = event.get("type").and_then(serde_json::Value::as_str);
+                if event_type == Some(crate::wire::DESCRIPTOR_EVENT) {
+                    break;
+                }
+                if event_type == Some(crate::wire::PRESET_SELECTED_EVENT) {
+                    independent = true;
+                    break;
+                }
+            }
+            independent
+        };
         let agent_preset = if independently_selected {
             let state = self
                 .seams
                 .projection_state(child_id, "agentPreset")
-                .map_err(|_| {
+                .map_err(|_unavailable| {
                     SubagentError::new(
                         "NOT_RESUMABLE",
                         format!(
@@ -1208,89 +1531,51 @@ impl Manager {
                 .map(|effort| serde_json::json!(effort)),
             max_tokens: None,
         };
-        let child_mutex = self.child_lock(child_id);
-        let _guard = child_mutex.lock().expect("child lock");
-        self.assert_child_id_available(child_id)?;
-        let pool = self.pool_for(parent_id);
-        pool.reserve(self.config.max_active)?;
-        let cwd = observation
-            .header
-            .get("cwd")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_default();
-        let depth = observation
-            .header
-            .get("delegationDepth")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let activation = Activation {
-            child_id: child_id.to_owned(),
-            provider: descriptor.provider.clone(),
-            parent_id: parent_id.to_owned(),
-            ancestry: self.lineage_of(parent_id),
-            pool,
-            resource: Resource::Local {
-                output_start: u64::try_from(observation.events.len()).unwrap_or(u64::MAX),
-                structured: None,
-                failed: false,
-            },
-            announced: false,
-            settled: false,
-            owned_children: std::collections::BTreeSet::new(),
-        };
-        self.seams
-            .agent_resume(child_id, &route, None)
-            .map_err(|detail| {
-                SubagentError::new(
-                    "NOT_RESUMABLE",
-                    format!("subagent \"{child_id}\" is unavailable: {detail}"),
-                )
-            })?;
-        let _ = (cwd, depth, agent_preset);
-        self.resident
-            .lock()
-            .expect("resident lock")
-            .insert(child_id.to_owned(), activation);
-        self.admit_resident(child_id, parent_id, content, delivery)
+        Ok((observation, descriptor, agent_preset, route))
     }
 
     /// The resident admission path shared by delivery and cold resume
-    /// (dsh `submitAdmitted` + `announce`).
-    fn admit_resident(
-        &self,
-        child_id: &str,
-        parent_id: &str,
-        content: &[serde_json::Value],
-        delivery: Delivery,
-    ) -> Result<String, SubagentError> {
-        let activation = {
-            let resident = self.resident.lock().expect("resident lock");
-            resident.get(child_id).cloned()
-        };
-        let Some(activation) = activation else {
-            return Err(SubagentError::new(
-                "NOT_RESUMABLE",
-                format!("subagent \"{child_id}\" is unavailable"),
-            ));
-        };
-        self.admit(&activation, parent_id, child_id, content, delivery, None)
-    }
-
-    /// Admits one message across the final synchronous cutoff (dsh
-    /// `submitAdmitted` + `deliver`): the structured input gate, the
-    /// activation-kind gate, and the steer/followup fork.
+    /// (dsh `submitAdmitted` + `announce`): takes the per-child lock,
+    /// then runs the under-lock admission arm.
+    ///
+    /// # Errors
+    ///
+    /// The closing, unauthorized, input-closed, or not-continuable
+    /// refusal.
     fn admit(
         &self,
-        _activation: &Activation,
+        activation: &Activation,
         parent_id: &str,
         child_id: &str,
         content: &[serde_json::Value],
         delivery: Delivery,
         source: Option<&serde_json::Value>,
     ) -> Result<String, SubagentError> {
+        let _ = activation;
         let child_mutex = self.child_lock(child_id);
         let _guard = child_mutex.lock().expect("child lock");
+        self.admit_under_lock(parent_id, child_id, content, delivery, source)
+    }
+
+    /// Admits one message across the final synchronous cutoff (dsh
+    /// `submitAdmitted` + `deliver`): the structured input gate, the
+    /// activation-kind gate, and the steer/followup fork. Callers either
+    /// hold the per-child lock already (the cold-resume critical
+    /// section) or enter through [`Manager::admit`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the per-child operation lock, the resident map's
+    /// lock, or the scoped runtime's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    fn admit_under_lock(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        content: &[serde_json::Value],
+        delivery: Delivery,
+        source: Option<&serde_json::Value>,
+    ) -> Result<String, SubagentError> {
         let resident = self.resident.lock().expect("resident lock");
         let Some(current) = resident.get(child_id) else {
             return Err(SubagentError::new(
@@ -1303,30 +1588,30 @@ impl Manager {
                 "subagent \"{child_id}\" belongs to another parent session"
             )));
         }
-        if let Resource::Local { structured, .. } = &current.resource {
-            if let Some(runtime) = structured {
-                if !runtime.lock().expect("structured lock").accepts_input() {
-                    return Err(SubagentError::new(
-                        "INPUT_CLOSED",
-                        "subagent is submitting or has submitted its structured result; the message was not accepted",
-                    ));
-                }
-            }
-        } else {
+        if let Resource::Local {
+            structured: Some(runtime),
+            ..
+        } = &current.resource
+            && !runtime.lock().expect("structured lock").accepts_input()
+        {
+            return Err(SubagentError::new(
+                "INPUT_CLOSED",
+                "subagent is submitting or has submitted its structured result; the message was not accepted",
+            ));
+        }
+        if matches!(&current.resource, Resource::External { .. }) {
             return Err(SubagentError::new(
                 "NOT_CONTINUABLE",
                 format!("subagent \"{child_id}\" does not accept follow-up input"),
             ));
         }
         drop(resident);
-        let blocks: Vec<serde_json::Value> = match source {
-            Some(_) => content.to_vec(),
-            None => {
-                let (blocks, source_value) =
-                    crate::domain::agent_message_blocks(parent_id, content);
-                let _ = source_value;
-                blocks
-            }
+        let blocks: Vec<serde_json::Value> = if source.is_some() {
+            content.to_vec()
+        } else {
+            let (blocks, source_value) = crate::domain::agent_message_blocks(parent_id, content);
+            let _ = source_value;
+            blocks
         };
         let message = serde_json::json!({
             "role": "user",
@@ -1396,7 +1681,7 @@ impl Manager {
         });
         self.seams
             .agent_steer(&activation.parent_id, &message)
-            .map_err(|_| {
+            .map_err(|_delivery| {
                 SubagentError::new(
                     "PARENT_UNAVAILABLE",
                     "direct parent is not live; the message was not delivered",
@@ -1518,8 +1803,7 @@ impl Manager {
     ) -> Result<(), SubagentError> {
         let created_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0);
+            .map_or(0, |duration| duration.as_millis());
         let row =
             crate::catalog::local_row(child_id, u64::try_from(created_at).unwrap_or(0), label);
         self.seams
@@ -1529,9 +1813,18 @@ impl Manager {
 
     /// Rejects one child identity already owned by a live activation,
     /// agent, or session (dsh `assertChildIdAvailable`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
     fn assert_child_id_available(&self, child_id: &str) -> Result<(), SubagentError> {
-        let resident = self.resident.lock().expect("resident lock");
-        if resident.contains_key(child_id)
+        let resident_duplicate = self
+            .resident
+            .lock()
+            .expect("resident lock")
+            .contains_key(child_id);
+        if resident_duplicate
             || self.seams.agent_live(child_id).unwrap_or(false)
             || self.seams.observe(child_id).is_ok()
         {
@@ -1604,11 +1897,11 @@ impl Manager {
         crate::domain::DelegatedPolicyOverrides {
             permission_preset: preset.filter(|name| name == "auto" || name == "danger-full-access"),
             sandbox_mode,
-            approval_policy: if self.seams.approval_available().unwrap_or(false) {
-                Some("never")
-            } else {
-                None
-            },
+            approval_policy: self
+                .seams
+                .approval_available()
+                .unwrap_or(false)
+                .then_some("never"),
         }
     }
 
@@ -1704,8 +1997,11 @@ impl Manager {
 
     /// Rejects the first requested capability the provider lacks (dsh
     /// `assertCapabilities`).
+    ///
+    /// # Errors
+    ///
+    /// The verbatim unsupported-capability refusal.
     fn assert_capabilities(
-        &self,
         provider: &Provider,
         request: &StartRequest,
     ) -> Result<(), SubagentError> {
@@ -1772,14 +2068,14 @@ impl Provider {
     /// External providers may advertise a static route default (dsh
     /// `agentRouteDefaults`); the in-process providers omit it.
     #[must_use]
-    pub fn agent_route_defaults(&self) -> Option<()> {
+    pub const fn agent_route_defaults(&self) -> Option<()> {
         None
     }
 }
 
 /// Whether an external run result is already terminal (the join probe's
 /// external arm).
-fn is_terminal(result: &crate::domain::SubagentResult) -> bool {
+const fn is_terminal(result: &crate::domain::SubagentResult) -> bool {
     // The scripted external runs settle their result value once; the
     // `stopped` flag carries the liveness. This helper exists so the
     // probe reads intent, not state.
@@ -1925,8 +2221,7 @@ pub fn epoch_stop_reason(events: &[serde_json::Value]) -> crate::domain::StopRea
         .and_then(serde_json::Value::as_str);
     match kind {
         Some("max-tokens") => crate::domain::StopReason::MaxTokens,
-        Some("aborted") | Some("interrupted") => crate::domain::StopReason::Aborted,
-        Some("error") => crate::domain::StopReason::Error,
+        Some("aborted" | "interrupted") => crate::domain::StopReason::Aborted,
         Some("blocked") => crate::domain::StopReason::Refusal,
         Some("completed") | None => {
             if dropped_unrun {
@@ -1935,6 +2230,8 @@ pub fn epoch_stop_reason(events: &[serde_json::Value]) -> crate::domain::StopRea
                 crate::domain::StopReason::Completed
             }
         }
+        // "error" and every unknown kind read as Error (the dsh default
+        // arm; an unknown backend-added kind must not report completed).
         Some(_) => crate::domain::StopReason::Error,
     }
 }

@@ -147,6 +147,12 @@ pub struct ToolProviderResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireAssembleContext {
+    /// The assembling session's durable id (the Phase 19 subagent
+    /// ruling: the session-scoped prompt faces — the depth context, the
+    /// delegation statement, and the structured-output section — key
+    /// their per-session state off this id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// The requesting agent's options, when an agent is bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<WireAgentFacts>,

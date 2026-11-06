@@ -1,14 +1,14 @@
 // Rust guideline compliant 2026-11-06
-//! The enforced JSON-Schema subset (dsh `core/tools/src/json-schema.ts`
-//! `validateJsonSchemaValue` and `assertObjectJsonSchema` 1:1): the
-//! node vocabulary is `type` (object/array/string/number/integer/
-//! boolean/null), `properties`, `required`, `items`, `enum`, `const`,
-//! `oneOf`, and `additionalProperties: false`; annotation-only schemas
-//! accept any lossless JSON.
+//! The enforced JSON-Schema subset (dsh
+//! `core/tools/src/json-schema.ts` 1:1).
 //!
-//! The value walk mirrors dsh's explicit-frame machine with a bounded
-//! explicit work queue (the same no-recursion contract; the queue caps
-//! at the same depth the dsh frame stack would reach).
+//! `validateJsonSchemaValue` and `assertObjectJsonSchema`: the node
+//! vocabulary is `type` (object/array/string/number/integer/boolean/
+//! null), `properties`, `required`, `items`, `enum`, `const`, `oneOf`,
+//! and `additionalProperties: false`; annotation-only schemas accept any
+//! lossless JSON. The value walk mirrors dsh's explicit-frame machine
+//! with a bounded explicit work queue (the same no-recursion contract;
+//! the queue caps at the same depth the dsh frame stack would reach).
 
 use serde_json::Value;
 
@@ -26,7 +26,7 @@ struct Frame<'a> {
 }
 
 /// Renders the root-aware diagnostic path (dsh `diagnosticPath`).
-fn diagnostic_path(path: &str) -> &str {
+const fn diagnostic_path(path: &str) -> &str {
     if path.is_empty() { "arguments" } else { path }
 }
 
@@ -44,23 +44,23 @@ fn property_path(path: &str, key: &str) -> String {
 /// `checkScalarValue`).
 fn scalar_violations(node: &Value, value: &Value, path: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    if let Some(allowed) = node.get("enum").and_then(Value::as_array) {
-        if !allowed.iter().any(|candidate| candidate == value) {
-            violations.push(format!(
-                "\"{}\" must be one of {}",
-                diagnostic_path(path),
-                serde_json::to_string(allowed).unwrap_or_default()
-            ));
-        }
+    if let Some(allowed) = node.get("enum").and_then(Value::as_array)
+        && !allowed.iter().any(|candidate| candidate == value)
+    {
+        violations.push(format!(
+            "\"{}\" must be one of {}",
+            diagnostic_path(path),
+            serde_json::to_string(allowed).unwrap_or_default()
+        ));
     }
-    if let Some(expected) = node.get("const") {
-        if expected != value {
-            violations.push(format!(
-                "\"{}\" must be {}",
-                diagnostic_path(path),
-                serde_json::to_string(expected).unwrap_or_default()
-            ));
-        }
+    if let Some(expected) = node.get("const")
+        && expected != value
+    {
+        violations.push(format!(
+            "\"{}\" must be {}",
+            diagnostic_path(path),
+            serde_json::to_string(expected).unwrap_or_default()
+        ));
     }
     violations
 }
@@ -84,133 +84,190 @@ pub fn validate(schema: &Value, value: &Value) -> Vec<String> {
             ));
             continue;
         }
-        let node = frame.node;
-        let value = frame.value;
-        let path = frame.path;
-        if let Some(one_of) = node.get("oneOf").and_then(Value::as_array) {
-            let mut matches = 0_u64;
-            for branch in one_of {
-                if validate(branch, value).is_empty() {
-                    matches += 1;
-                }
+        check_node(
+            frame.node,
+            frame.value,
+            &frame.path,
+            frame.depth,
+            &mut queue,
+            &mut violations,
+        );
+    }
+    violations
+}
+
+/// Dispatches one queued (schema, value) pair to its type arm.
+fn check_node<'a>(
+    node: &'a Value,
+    value: &'a Value,
+    path: &str,
+    depth: usize,
+    queue: &mut Vec<Frame<'a>>,
+    violations: &mut Vec<String>,
+) {
+    if let Some(one_of) = node.get("oneOf").and_then(Value::as_array) {
+        let mut matches = 0_u64;
+        for branch in one_of {
+            if validate(branch, value).is_empty() {
+                matches += 1;
             }
-            if matches != 1 {
-                violations.push(format!(
-                    "\"{}\" must match exactly one oneOf branch (matched {matches})",
-                    diagnostic_path(&path)
-                ));
-            }
-            continue;
         }
-        let Some(node_type) = node.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-        match node_type {
-            "object" => {
-                let Some(record) = value.as_object() else {
-                    violations.push(format!("\"{}\" must be an object", diagnostic_path(&path)));
-                    continue;
-                };
-                let properties = node.get("properties").and_then(Value::as_object);
-                if let Some(required) = node.get("required").and_then(Value::as_array) {
-                    for key in required {
-                        let Some(key) = key.as_str() else {
-                            continue;
-                        };
-                        if !record.contains_key(key) {
-                            violations.push(format!(
-                                "missing required property \"{}\"",
-                                property_path(&path, key)
-                            ));
-                        }
-                    }
-                }
-                if let Some(properties) = properties {
-                    for (key, child) in properties {
-                        if let Some(child_value) = record.get(key) {
-                            queue.push(Frame {
-                                node: child,
-                                value: child_value,
-                                path: property_path(&path, key),
-                                depth: frame.depth + 1,
-                            });
-                        }
-                    }
-                }
-                if node.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
-                    for key in record.keys() {
-                        if !properties.is_some_and(|props| props.contains_key(key)) {
-                            violations.push(format!(
-                                "\"{}\" is not a declared property (additionalProperties: false)",
-                                property_path(&path, key)
-                            ));
-                        }
-                    }
-                }
-            }
-            "array" => {
-                let Some(items) = value.as_array() else {
-                    violations.push(format!("\"{}\" must be an array", diagnostic_path(&path)));
-                    continue;
-                };
-                if let Some(item_schema) = node.get("items") {
-                    for (index, entry) in items.iter().enumerate() {
-                        queue.push(Frame {
-                            node: item_schema,
-                            value: entry,
-                            path: format!("{path}[{index}]"),
-                            depth: frame.depth + 1,
-                        });
-                    }
-                }
-            }
-            "string" => {
-                if value.is_string() {
-                    violations.extend(scalar_violations(node, value, &path));
-                } else {
-                    violations.push(format!("\"{}\" must be a string", diagnostic_path(&path)));
-                }
-            }
-            "number" => {
-                if let Some(number) = value.as_f64() {
-                    if number.is_finite() {
-                        violations.extend(scalar_violations(node, value, &path));
-                    } else {
-                        violations.push(format!(
-                            "\"{}\" must be a finite JSON number",
-                            diagnostic_path(&path)
-                        ));
-                    }
-                } else {
-                    violations.push(format!("\"{}\" must be a number", diagnostic_path(&path)));
-                }
-            }
-            "integer" => {
-                if value.as_i64().is_some() || value.as_u64().is_some() {
-                    violations.extend(scalar_violations(node, value, &path));
-                } else {
-                    violations.push(format!("\"{}\" must be an integer", diagnostic_path(&path)));
-                }
-            }
-            "boolean" => {
-                if value.is_boolean() {
-                    violations.extend(scalar_violations(node, value, &path));
-                } else {
-                    violations.push(format!("\"{}\" must be a boolean", diagnostic_path(&path)));
-                }
-            }
-            "null" => {
-                if !value.is_null() {
-                    violations.push(format!("\"{}\" must be null", diagnostic_path(&path)));
-                }
-            }
-            _ => {
-                // An unknown type keyword accepts any lossless JSON (the
-                // dsh `catches` arm: the node cannot constrain).
+        if matches != 1 {
+            violations.push(format!(
+                "\"{}\" must match exactly one oneOf branch (matched {matches})",
+                diagnostic_path(path)
+            ));
+        }
+        return;
+    }
+    let Some(node_type) = node.get("type").and_then(Value::as_str) else {
+        // An annotation-only schema accepts any lossless JSON.
+        return;
+    };
+    match node_type {
+        "object" => check_object(node, value, path, depth, queue, violations),
+        "array" => check_array(node, value, path, depth, queue, violations),
+        "string" => check_scalar(node, value, path, violations, Value::is_string, "a string"),
+        "integer" => check_scalar(
+            node,
+            value,
+            path,
+            violations,
+            |candidate| candidate.as_i64().is_some() || candidate.as_u64().is_some(),
+            "an integer",
+        ),
+        "boolean" => check_scalar(
+            node,
+            value,
+            path,
+            violations,
+            Value::is_boolean,
+            "a boolean",
+        ),
+        "number" => check_number(node, value, path, violations),
+        "null" if !value.is_null() => {
+            violations.push(format!("\"{}\" must be null", diagnostic_path(path)));
+        }
+        _ => {
+            // An unknown type keyword accepts any lossless JSON (the
+            // dsh `catches` arm: the node cannot constrain).
+        }
+    }
+}
+
+/// The `object` arm: required keys, declared-property recursion, and
+/// the `additionalProperties: false` closure.
+fn check_object<'a>(
+    node: &'a Value,
+    value: &'a Value,
+    path: &str,
+    depth: usize,
+    queue: &mut Vec<Frame<'a>>,
+    violations: &mut Vec<String>,
+) {
+    let Some(record) = value.as_object() else {
+        violations.push(format!("\"{}\" must be an object", diagnostic_path(path)));
+        return;
+    };
+    let properties = node.get("properties").and_then(Value::as_object);
+    if let Some(required) = node.get("required").and_then(Value::as_array) {
+        for key in required {
+            let Some(key) = key.as_str() else {
+                continue;
+            };
+            if !record.contains_key(key) {
+                violations.push(format!(
+                    "missing required property \"{}\"",
+                    property_path(path, key)
+                ));
             }
         }
     }
-    violations
+    if let Some(properties) = properties {
+        for (key, child) in properties {
+            if let Some(child_value) = record.get(key) {
+                queue.push(Frame {
+                    node: child,
+                    value: child_value,
+                    path: property_path(path, key),
+                    depth: depth + 1,
+                });
+            }
+        }
+    }
+    if node.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
+        for key in record.keys() {
+            if !properties.is_some_and(|props| props.contains_key(key)) {
+                violations.push(format!(
+                    "\"{}\" is not a declared property (additionalProperties: false)",
+                    property_path(path, key)
+                ));
+            }
+        }
+    }
+}
+
+/// The `array` arm: per-item recursion under `items`.
+fn check_array<'a>(
+    node: &'a Value,
+    value: &'a Value,
+    path: &str,
+    depth: usize,
+    queue: &mut Vec<Frame<'a>>,
+    violations: &mut Vec<String>,
+) {
+    let Some(items) = value.as_array() else {
+        violations.push(format!("\"{}\" must be an array", diagnostic_path(path)));
+        return;
+    };
+    if let Some(item_schema) = node.get("items") {
+        for (index, entry) in items.iter().enumerate() {
+            queue.push(Frame {
+                node: item_schema,
+                value: entry,
+                path: format!("{path}[{index}]"),
+                depth: depth + 1,
+            });
+        }
+    }
+}
+
+/// The uniform primitive arms: the type gate plus the shared scalar
+/// checks (`enum`/`const`).
+fn check_scalar(
+    node: &Value,
+    value: &Value,
+    path: &str,
+    violations: &mut Vec<String>,
+    type_ok: impl Fn(&Value) -> bool,
+    expectation: &str,
+) {
+    if type_ok(value) {
+        violations.extend(scalar_violations(node, value, path));
+    } else {
+        violations.push(format!(
+            "\"{}\" must be {expectation}",
+            diagnostic_path(path)
+        ));
+    }
+}
+
+/// The `number` arm: finite JSON numbers only.
+fn check_number(node: &Value, value: &Value, path: &str, violations: &mut Vec<String>) {
+    match value.as_f64() {
+        Some(number) if number.is_finite() => {
+            violations.extend(scalar_violations(node, value, path));
+        }
+        Some(_) => {
+            violations.push(format!(
+                "\"{}\" must be a finite JSON number",
+                diagnostic_path(path)
+            ));
+        }
+        None => {
+            violations.push(format!("\"{}\" must be a number", diagnostic_path(path)));
+        }
+    }
 }
 
 /// Asserts the enforced subset plus the object-root constraint (dsh
@@ -308,7 +365,10 @@ mod tests {
             "required": ["name"],
             "additionalProperties": false,
         });
-        assert!(validate(&schema, &json!({ "name": "ok", "count": 2 })).is_empty());
+        assert_eq!(
+            validate(&schema, &json!({ "name": "ok", "count": 2 })),
+            Vec::<String>::new()
+        );
         let violations = validate(&schema, &json!({ "count": "two", "extra": true }));
         assert!(
             violations
@@ -340,7 +400,7 @@ mod tests {
         let good = json!({
             "mode": "fast", "level": 3, "ratio": 0.5, "flag": false,
         });
-        assert!(validate(&schema, &good).is_empty());
+        assert_eq!(validate(&schema, &good), Vec::<String>::new());
         let bad = json!({ "mode": "slow", "level": 4, "ratio": "half", "flag": 1 });
         let violations = validate(&schema, &bad);
         assert!(
@@ -378,7 +438,10 @@ mod tests {
                 },
             },
         });
-        assert!(validate(&schema, &json!({ "pet": "cat" })).is_empty());
+        assert_eq!(
+            validate(&schema, &json!({ "pet": "cat" })),
+            Vec::<String>::new()
+        );
         let violations = validate(&schema, &json!({ "pet": true }));
         assert_eq!(
             violations,
@@ -393,7 +456,7 @@ mod tests {
             "properties": { "answer": { "type": "integer" } },
             "required": ["answer"],
         });
-        assert!(assert_object_schema(&good).is_ok());
+        assert_object_schema(&good).expect("the supported subset passes");
         let array_root = json!({ "type": "array", "items": { "type": "string" } });
         let error = assert_object_schema(&array_root).expect_err("the array root refuses");
         assert!(
