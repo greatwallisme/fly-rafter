@@ -1,13 +1,14 @@
 // Rust guideline compliant 2026-11-07
-//! The connection supervisor (dsh `connection.ts` 1:1): one plugin-owned
-//! thread owns the generation lifecycle — connect, handshake, sync,
-//! supervise the close signal, reconnect under bounded exponential
-//! backoff with the stability-window budget, give up at the cap — while
-//! the service-facing arms (tool bodies, resource answers, event
-//! listeners) read the live generation snapshot.
+//! The connection supervisor (dsh `connection.ts` 1:1).
+//!
+//! One plugin-owned thread owns the generation lifecycle — connect,
+//! handshake, sync, supervise the close signal, reconnect under bounded
+//! exponential backoff with the stability-window budget, give up at the
+//! cap — while the service-facing arms (tool bodies, resource answers,
+//! event listeners) read the live generation snapshot.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,11 +18,11 @@ use serde_json::{Value, json};
 use crate::config::{ResolvedReconnectPolicy, ServerConfig};
 use crate::naming::public_tool_name;
 use crate::protocol::{
-    Handshake, ProtocolError, ResourceOp, Transport, handshake, list_tools, resource_request,
+    ProtocolError, ResourceOp, Transport, handshake, list_tools, resource_request,
 };
 use crate::wire;
 
-/// The tools/list_changed refresh rides this cache mode (dsh
+/// The `tools/list_changed` refresh rides this cache mode (dsh
 /// `tools.ts:123` — every list is a full fetch, never cached).
 pub const SYNC_CACHE_MODE_REFRESH: &str = "refresh";
 
@@ -32,18 +33,48 @@ pub const GENERATION_CLOSE_TIMEOUT_MS: u64 = 5_000;
 /// judgment: unit tests script every seam).
 pub trait ConnSeams: Send + Sync + 'static {
     /// Registers one tool; answers the id or the refusal text.
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal or the registry's registration failure.
     fn register_tool(&self, registration: &Value) -> Result<(), String>;
     /// Detaches one tool by name (idempotent).
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal.
     fn unregister_tool(&self, name: &str) -> Result<(), String>;
     /// Announces this server to the hub; answers the routing pair.
+    ///
+    /// # Errors
+    ///
+    /// The duplicate-server refusal, a transport refusal, or a
+    /// malformed hub reply.
     fn hub_register(&self, server: &str) -> Result<(u32, u32), String>;
     /// Withdraws the announcement.
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal.
     fn hub_unregister(&self, server: &str) -> Result<(), String>;
-    /// Publishes the `mcp:<server>` prompt section.
-    fn register_section(&self, server: &str) -> Result<(), String>;
+    /// Publishes the `mcp:<server>` prompt section with the attributed
+    /// instructions.
+    ///
+    /// # Errors
+    ///
+    /// The transport or registry refusal.
+    fn register_section(&self, server: &str, text: &str) -> Result<(), String>;
     /// Removes the prompt section.
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal.
     fn unregister_section(&self, server: &str) -> Result<(), String>;
     /// Spawns the stdio child transport.
+    ///
+    /// # Errors
+    ///
+    /// The spawn refusal (missing executable, bad cwd).
     fn spawn_stdio(
         &self,
         command: &str,
@@ -52,10 +83,14 @@ pub trait ConnSeams: Send + Sync + 'static {
         cwd: Option<&str>,
     ) -> Result<Arc<dyn Transport>, String>;
     /// Opens the Streamable HTTP transport.
+    ///
+    /// # Errors
+    ///
+    /// The transport construction refusal.
     fn open_http(
         &self,
         url: &str,
-        headers: &std::collections::HashMap<String, String>,
+        headers: &std::collections::BTreeMap<String, String>,
     ) -> Result<Arc<dyn Transport>, String>;
 }
 
@@ -145,7 +180,7 @@ impl Connection {
         seams: Arc<dyn ConnSeams>,
     ) -> Arc<Self> {
         let connection = Arc::new(Self {
-            config: config.clone(),
+            config,
             policy,
             seams,
             snapshot: Mutex::new(Snapshot {
@@ -166,7 +201,7 @@ impl Connection {
         *connection
             .thread
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
         connection
     }
 
@@ -180,13 +215,13 @@ impl Connection {
         let mut control = self
             .control
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             {
                 let snapshot = self
                     .snapshot
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if snapshot.generation.is_some() || snapshot.first_error.is_some() {
                     return StartupOutcome {
                         error: snapshot.first_error.clone(),
@@ -201,7 +236,7 @@ impl Connection {
             control = self
                 .wakeup
                 .wait(control)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
@@ -219,7 +254,11 @@ impl Connection {
                 self.config.server_name()
             ));
         };
-        let Some(tool) = generation.tools.iter().find(|tool| tool.public_name == name) else {
+        let Some(tool) = generation
+            .tools
+            .iter()
+            .find(|tool| tool.public_name == name)
+        else {
             return wire::body_error(&format!("mcp-client: unknown tool \"{name}\""));
         };
         if tool.task_required {
@@ -235,7 +274,7 @@ impl Connection {
         };
         let cancel = self.cancel_flag_for(call);
         match crate::protocol::timed_request(
-            &generation.transport,
+            generation.transport.as_ref(),
             "tools/call",
             json!({ "name": tool.raw_name, "arguments": args }),
             self.config.tool_call_timeout_ms(),
@@ -271,7 +310,12 @@ impl Connection {
     /// Serves one resource answer (the hub's `mcp-resources/request`
     /// envelope semantics, answered through the reply envelope).
     #[must_use]
-    pub fn resource_answer(self: &Arc<Self>, op: ResourceOp, cursor: Option<&str>, uri: Option<&str>) -> Value {
+    pub fn resource_answer(
+        self: &Arc<Self>,
+        op: ResourceOp,
+        cursor: Option<&str>,
+        uri: Option<&str>,
+    ) -> Value {
         let Some(generation) = self.live_generation() else {
             return json!({
                 "ok": false,
@@ -279,7 +323,7 @@ impl Connection {
             });
         };
         match resource_request(
-            &generation.transport,
+            generation.transport.as_ref(),
             op,
             cursor,
             uri,
@@ -294,12 +338,18 @@ impl Connection {
         }
     }
 
+    /// The configured server name (the routing namespace).
+    #[must_use]
+    pub fn server_name(&self) -> &str {
+        self.config.server_name()
+    }
+
     /// The captured instructions text (the `mcp:<server>` section body).
     #[must_use]
     pub fn instructions(&self) -> String {
         self.snapshot
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .instructions
             .clone()
     }
@@ -312,25 +362,25 @@ impl Connection {
             let mut control = self
                 .control
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             control.stopping = true;
         }
         self.wakeup.notify_all();
         let generation = self
             .snapshot
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .generation
             .take();
         if let Some(generation) = &generation {
             generation.transport.close();
         }
-        if let Some(thread) = self
+        let thread = self
             .thread
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
             let () = thread.join().unwrap_or(());
         }
         if let Some(generation) = generation {
@@ -352,7 +402,7 @@ impl Connection {
     fn live_generation(&self) -> Option<Arc<LiveGeneration>> {
         self.snapshot
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .generation
             .clone()
     }
@@ -363,12 +413,13 @@ impl Connection {
             .get("token")
             .and_then(Value::as_u64)
             .unwrap_or_default();
-        self.canceled
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(token)
-            .or_default()
-            .clone()
+        Arc::clone(
+            self.canceled
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(token)
+                .or_default(),
+        )
     }
 
     /// The supervisor thread body: the full generation state machine.
@@ -380,19 +431,19 @@ impl Connection {
                 let control = self
                     .control
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if control.stopping {
                     break;
                 }
             }
             match self.attempt(&mut failed_attempts, &mut connected_at) {
-                AttemptOutcome::Live(gen) => {
+                AttemptOutcome::Live(live) => {
                     let mut snapshot = self
                         .snapshot
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    snapshot.generation = Some(Arc::clone(&gen));
-                    snapshot.instructions = gen.instructions.clone();
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    snapshot.generation = Some(Arc::clone(&live));
+                    snapshot.instructions.clone_from(&live.instructions);
                     drop(snapshot);
                     self.wakeup.notify_all();
                     self.wait_until_down();
@@ -421,7 +472,7 @@ impl Connection {
                 return AttemptOutcome::Failed;
             }
         };
-        let handshake_result = handshake(&transport);
+        let handshake_result = handshake(transport.as_ref());
         let handshake = match handshake_result {
             Ok(handshake) => handshake,
             Err(error) => {
@@ -432,7 +483,11 @@ impl Connection {
         };
         let instructions = match &handshake.instructions {
             Some(text) if !text.trim_end().is_empty() => {
-                format!("### MCP server: {}\n\n{}", self.config.server_name(), text.trim_end())
+                format!(
+                    "### MCP server: {}\n\n{}",
+                    self.config.server_name(),
+                    text.trim_end()
+                )
             }
             _ => String::new(),
         };
@@ -446,8 +501,7 @@ impl Connection {
             return AttemptOutcome::Failed;
         }
         let transport_for_sync = Arc::clone(&transport);
-        let instructions_for_sync = instructions.clone();
-        let tools = match self.sync_build(&transport_for_sync, &instructions_for_sync) {
+        let tools = match self.sync_build(&transport_for_sync) {
             Ok(tools) => tools,
             Err(error) => {
                 transport.close();
@@ -467,17 +521,18 @@ impl Connection {
         *failed_attempts = 0;
         // The list-changed subscription routes through the listener.
         let connection = Arc::downgrade(self);
-        generation.transport.set_listener(Arc::new(move |method, _params| {
-            if method == crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED {
-                if let Some(connection) = connection.upgrade()
+        generation
+            .transport
+            .set_listener(Arc::new(move |method, _params| {
+                if method == crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED
+                    && let Some(connection) = connection.upgrade()
                     && let Some(generation) = connection.live_generation()
                 {
                     let transport = Arc::clone(&generation.transport);
                     let instructions = generation.instructions.clone();
                     let () = connection.resync(&transport, &instructions).unwrap_or(());
                 }
-            }
-        }));
+            }));
         AttemptOutcome::Live(generation)
     }
 
@@ -491,13 +546,19 @@ impl Connection {
                 cwd,
                 ..
             } => {
-                let scrubbed = fr_shell::subprocess::child_env(env.iter());
+                let extra: std::collections::HashMap<String, Option<String>> = env
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Some(value.clone())))
+                    .collect();
+                let scrubbed = fr_shell::subprocess::child_env(if extra.is_empty() {
+                    None
+                } else {
+                    Some(&extra)
+                });
                 self.seams
                     .spawn_stdio(command, args, &scrubbed, cwd.as_deref())
             }
-            ServerConfig::StreamableHttp { url, headers, .. } => {
-                self.seams.open_http(url, headers)
-            }
+            ServerConfig::StreamableHttp { url, headers, .. } => self.seams.open_http(url, headers),
         }
     }
 
@@ -507,11 +568,10 @@ impl Connection {
     fn sync_build(
         self: &Arc<Self>,
         transport: &Arc<dyn Transport>,
-        instructions: &str,
     ) -> Result<Vec<McpTool>, String> {
         // Phase 1: the complete next generation, built off-registry.
         let listed = list_tools(
-            transport,
+            transport.as_ref(),
             self.config.tool_call_timeout_ms(),
             &Arc::new(AtomicBool::new(false)),
         )
@@ -558,14 +618,14 @@ impl Connection {
             .seams
             .hub_register(self.config.server_name())
             .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?;
-        let mut registered = Vec::new();
+        let mut registered: Vec<McpTool> = Vec::new();
         for (public_name, description, input_schema, structured, task_required, raw_name) in
             definitions
         {
             let registration = wire::tool_registration(
                 &public_name,
                 &description,
-                input_schema,
+                &input_schema,
                 structured,
                 execute_method,
                 render_method,
@@ -574,7 +634,10 @@ impl Connection {
                 for name in &registered {
                     let () = self.seams.unregister_tool(&name.public_name).unwrap_or(());
                 }
-                let () = self.seams.hub_unregister(self.config.server_name()).unwrap_or(());
+                let () = self
+                    .seams
+                    .hub_unregister(self.config.server_name())
+                    .unwrap_or(());
                 return Err(format!(
                     "mcp-client({}): tool registration failed, no tools registered: {error}",
                     self.config.server_name()
@@ -593,8 +656,12 @@ impl Connection {
     /// The list-changed resync: rebuilds the tool set on the live
     /// transport and swaps the snapshot's generation (a failed resync
     /// leaves the previous set live, the dsh two-phase judgment).
-    fn resync(self: &Arc<Self>, transport: &Arc<dyn Transport>, instructions: &str) -> Result<(), String> {
-        let tools = self.sync_build(transport, instructions)?;
+    fn resync(
+        self: &Arc<Self>,
+        transport: &Arc<dyn Transport>,
+        instructions: &str,
+    ) -> Result<(), String> {
+        let tools = self.sync_build(transport)?;
         let connected_at = self
             .live_generation()
             .map_or_else(Instant::now, |generation| generation.connected_at);
@@ -607,47 +674,55 @@ impl Connection {
         let mut snapshot = self
             .snapshot
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         snapshot.generation = Some(fresh);
+        drop(snapshot);
         Ok(())
     }
 
     /// Waits until the live generation goes down or dispose arrives.
     fn wait_until_down(&self) {
-        let mut control = self
-            .control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
+            let mut control = self
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if control.stopping || control.down {
                 control.down = false;
+                drop(control);
                 return;
             }
-            control = self
-                .wakeup
-                .wait(control)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // The waited guard unlocks immediately; the predicate is
+            // re-checked under a fresh lock on the next iteration.
+            let () = drop(
+                self.wakeup
+                    .wait(control)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
     }
 
     /// The reconnect decision (dsh `scheduleReconnect`): the disabled
     /// arm, the stability-window budget reset, the give-up arm, and the
     /// backoff wait. Answers whether the loop continues.
-    fn schedule_or_stop(&self, failed_attempts: &mut u64, connected_at: &mut Option<Instant>) -> bool {
+    fn schedule_or_stop(
+        &self,
+        failed_attempts: &mut u64,
+        connected_at: &mut Option<Instant>,
+    ) -> bool {
+        if self
+            .control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stopping
         {
-            let control = self
-                .control
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if control.stopping {
-                return false;
-            }
+            return false;
         }
         if !self.policy.enabled {
             return false;
         }
         if let Some(at) = *connected_at
-            && at.elapsed() >= Duration::from_millis(self.policy.max_delay_ms as u64)
+            && at.elapsed() >= Duration::from_millis(saturating_millis(self.policy.max_delay_ms))
         {
             *failed_attempts = 0;
         }
@@ -657,29 +732,35 @@ impl Connection {
             let mut snapshot = self
                 .snapshot
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             snapshot.generation = None;
             snapshot.instructions = String::new();
+            drop(snapshot);
             return false;
         }
-        let delay = Duration::from_millis(self.policy.delay_after(*failed_attempts) as u64);
-        let mut control = self
-            .control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let delay =
+            Duration::from_millis(saturating_millis(self.policy.delay_after(*failed_attempts)));
         let deadline = Instant::now() + delay;
-        while !control.stopping {
+        loop {
+            let control = self
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if control.stopping {
+                return false;
+            }
             let now = Instant::now();
             if now >= deadline {
                 return true;
             }
-            let (guard, _) = self
-                .wakeup
-                .wait_timeout(control, deadline - now)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            control = guard;
+            // The waited guard unlocks immediately; the predicate is
+            // re-checked under a fresh lock on the next iteration.
+            let () = drop(
+                self.wakeup
+                    .wait_timeout(control, deadline - now)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
-        false
     }
 
     /// Records the first-attempt error for the startup await.
@@ -687,7 +768,7 @@ impl Connection {
         let mut snapshot = self
             .snapshot
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if snapshot.first_error.is_none() {
             snapshot.first_error = Some(error.into());
         }
@@ -702,7 +783,23 @@ enum AttemptOutcome {
     Failed,
 }
 
-/// Validates one CallToolResult (the dsh `specTypeSchemas.CallToolResult`
+/// Converts one non-negative millisecond span into the `u64` Duration
+/// domain (the absurd saturates at ~49 days; NaN collapses to zero, and
+/// the callers guarantee sane spans by construction or prior
+/// validation).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the span is clamped into the u64 domain before the cast"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "the span is clamped non-negative before the cast"
+)]
+fn saturating_millis(span: f64) -> u64 {
+    span.max(0.0).min(f64::from(u32::MAX)) as u64
+}
+
+/// Validates one `CallToolResult` (the dsh `specTypeSchemas.CallToolResult`
 /// twin) and maps it onto the body reply.
 fn validate_call_result(result: &Value, raw_name: &str, _structured: bool) -> Value {
     let mut issues = Vec::new();
@@ -743,5 +840,5 @@ fn validate_call_result(result: &Value, raw_name: &str, _structured: bool) -> Va
     if let Some(structured) = result.get("structuredContent") {
         value["structuredContent"] = structured.clone();
     }
-    wire::body_value(value)
+    wire::body_value(&value)
 }

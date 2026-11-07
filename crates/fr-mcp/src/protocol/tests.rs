@@ -10,8 +10,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Handshake, NOTIFICATION_TOOLS_LIST_CHANGED, PROTOCOL_VERSION, ProtocolError, Transport,
-    handshake, list_tools, resource_request, ResourceOp,
+    Handshake, NOTIFICATION_TOOLS_LIST_CHANGED, PROTOCOL_VERSION, ProtocolError, ResourceOp,
+    Transport, handshake, list_tools, resource_request,
 };
 
 /// The scripted responder: `(method, params) -> result or rpc error`.
@@ -31,7 +31,9 @@ struct MockTransport {
 
 impl MockTransport {
     /// One transport with a responder.
-    fn new(responder: impl Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync + 'static) -> Arc<Self> {
+    fn new(
+        responder: impl Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             responder: Mutex::new(Box::new(responder)),
             listener: Mutex::new(None),
@@ -42,18 +44,21 @@ impl MockTransport {
 
     /// Sets the per-request delay.
     fn set_delay(self: &Arc<Self>, delay: Duration) {
-        *self.delay.lock().unwrap_or_else(|p| p.into_inner()) = delay;
+        *self
+            .delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = delay;
     }
 
     /// Delivers one notification through the installed listener.
-    fn push_notification(self: &Arc<Self>, method: &str, params: Value) {
+    fn push_notification(self: &Arc<Self>, method: &str, params: &Value) {
         let listener = self
             .listener
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(listener) = listener {
-            listener(method, &params);
+            listener(method, params);
         }
     }
 }
@@ -70,7 +75,10 @@ impl Transport for MockTransport {
         if self.closed.load(Ordering::SeqCst) {
             return Err(ProtocolError::Transport("closed".to_owned()));
         }
-        let delay = *self.delay.lock().unwrap_or_else(|p| p.into_inner());
+        let delay = *self
+            .delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !delay.is_zero() {
             std::thread::sleep(delay.min(timeout));
         }
@@ -80,7 +88,10 @@ impl Transport for MockTransport {
         if delay > timeout {
             return Err(ProtocolError::Timeout);
         }
-        let responder = self.responder.lock().unwrap_or_else(|p| p.into_inner());
+        let responder = self
+            .responder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match responder(method, &params) {
             Ok(result) => Ok(result),
             Err((code, message)) => Err(ProtocolError::Rpc { code, message }),
@@ -95,7 +106,10 @@ impl Transport for MockTransport {
     }
 
     fn set_listener(&self, listener: super::NotificationListener) {
-        *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(listener);
+        *self
+            .listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     fn close(&self) {
@@ -127,7 +141,7 @@ fn server_responder() -> impl Fn(&str, &Value) -> Result<Value, (i64, String)> +
 #[test]
 fn stdio_transport_handshakes_and_lists_tools() {
     let transport = MockTransport::new(server_responder());
-    let handshake_result: Handshake = handshake(&transport)
+    let handshake_result: Handshake = handshake(transport.as_ref())
         .unwrap_or_else(|error| panic!("handshake must succeed: {error}"));
     assert_eq!(handshake_result.protocol_version, PROTOCOL_VERSION);
     assert_eq!(
@@ -139,7 +153,7 @@ fn stdio_transport_handshakes_and_lists_tools() {
         "initialize" => Ok(json!({ "protocolVersion": "2025-06-18", "capabilities": {} })),
         _ => Ok(Value::Null),
     });
-    let negotiated = handshake(&transport)
+    let negotiated = handshake(transport.as_ref())
         .unwrap_or_else(|error| panic!("handshake must succeed: {error}"));
     assert_eq!(negotiated.protocol_version, "2025-06-18");
 }
@@ -150,8 +164,12 @@ fn http_transport_handshakes_and_lists_tools() {
     // fetch backend; the scripted transport proves the client protocol
     // half, and the fr e2e covers the real fetch leg.
     let transport = MockTransport::new(server_responder());
-    let tools = list_tools(&transport, 1_000.0, &Arc::new(AtomicBool::new(false)))
-        .unwrap_or_else(|error| panic!("list must succeed: {error}"));
+    let tools = list_tools(
+        transport.as_ref(),
+        1_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("list must succeed: {error}"));
     assert_eq!(
         tools
             .first()
@@ -182,8 +200,12 @@ fn pagination_aggregates_until_the_cursor_stops() {
         }
         _ => Err((-32_601, format!("method not found: {method}"))),
     });
-    let tools = list_tools(&transport, 1_000.0, &Arc::new(AtomicBool::new(false)))
-        .unwrap_or_else(|error| panic!("list must succeed: {error}"));
+    let tools = list_tools(
+        transport.as_ref(),
+        1_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("list must succeed: {error}"));
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str))
@@ -199,12 +221,14 @@ fn list_changed_triggers_the_notification_listener() {
     transport.set_listener(Arc::new(move |method, _params| {
         seen_in_listener
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(method.to_owned());
     }));
-    transport.push_notification(NOTIFICATION_TOOLS_LIST_CHANGED, json!({}));
+    transport.push_notification(NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
     assert_eq!(
-        *seen.lock().unwrap_or_else(|p| p.into_inner()),
+        *seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         vec![NOTIFICATION_TOOLS_LIST_CHANGED.to_owned()]
     );
 }
@@ -218,7 +242,7 @@ fn cancellation_predicates_before_and_during_the_flight() {
     });
     let canceled = Arc::new(AtomicBool::new(true));
     let outcome = super::timed_request(
-        &transport,
+        transport.as_ref(),
         "tools/call",
         json!({ "name": "x", "arguments": {} }),
         1_000.0,
@@ -231,7 +255,7 @@ fn cancellation_predicates_before_and_during_the_flight() {
 fn timeouts_map_to_the_timeout_arm() {
     let transport = MockTransport::new(server_responder());
     transport.set_delay(Duration::from_millis(80));
-    let outcome = list_tools(&transport, 20.0, &Arc::new(AtomicBool::new(false)));
+    let outcome = list_tools(transport.as_ref(), 20.0, &Arc::new(AtomicBool::new(false)));
     assert_eq!(outcome, Err(ProtocolError::Timeout));
 }
 
@@ -254,22 +278,43 @@ fn resource_operations_carry_server_owned_parameters() {
     });
     let no_cancel = &Arc::new(AtomicBool::new(false));
     assert!(
-        resource_request(&transport, ResourceOp::List, None, None, 1_000.0, no_cancel)
-            .unwrap_or_else(|error| panic!("list must succeed: {error}"))
-            .get("resources")
-            .is_some()
+        resource_request(
+            transport.as_ref(),
+            ResourceOp::List,
+            None,
+            None,
+            1_000.0,
+            no_cancel
+        )
+        .unwrap_or_else(|error| panic!("list must succeed: {error}"))
+        .get("resources")
+        .is_some()
     );
     assert!(
-        resource_request(&transport, ResourceOp::Templates, Some("c9"), None, 1_000.0, no_cancel)
-            .unwrap_or_else(|error| panic!("templates must succeed: {error}"))
-            .get("resourceTemplates")
-            .is_some()
+        resource_request(
+            transport.as_ref(),
+            ResourceOp::Templates,
+            Some("c9"),
+            None,
+            1_000.0,
+            no_cancel
+        )
+        .unwrap_or_else(|error| panic!("templates must succeed: {error}"))
+        .get("resourceTemplates")
+        .is_some()
     );
     assert!(
-        resource_request(&transport, ResourceOp::Read, None, Some("mem://x"), 1_000.0, no_cancel)
-            .unwrap_or_else(|error| panic!("read must succeed: {error}"))
-            .get("contents")
-            .is_some()
+        resource_request(
+            transport.as_ref(),
+            ResourceOp::Read,
+            None,
+            Some("mem://x"),
+            1_000.0,
+            no_cancel
+        )
+        .unwrap_or_else(|error| panic!("read must succeed: {error}"))
+        .get("contents")
+        .is_some()
     );
 }
 
@@ -280,7 +325,7 @@ fn rpc_errors_surface_the_code_and_message() {
         _ => Err((-32_602, "nope".to_owned())),
     });
     let outcome = super::timed_request(
-        &transport,
+        transport.as_ref(),
         "tools/call",
         json!({}),
         1_000.0,

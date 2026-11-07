@@ -52,7 +52,7 @@ pub fn unavailable_server_error(server: &str) -> String {
 
 /// The resource-request document the tools' body endpoint answers with:
 /// `{"ok": true, "value": ...}` or `{"ok": false, "error": <text>}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplyEnvelope {
     /// Whether the operation succeeded.
@@ -68,7 +68,7 @@ pub struct ReplyEnvelope {
 impl ReplyEnvelope {
     /// One successful envelope.
     #[must_use]
-    pub fn success(value: Value) -> Self {
+    pub const fn success(value: Value) -> Self {
         Self {
             ok: true,
             value: Some(value),
@@ -78,7 +78,7 @@ impl ReplyEnvelope {
 
     /// One failed envelope.
     #[must_use]
-    pub fn failure(error: String) -> Self {
+    pub const fn failure(error: String) -> Self {
         Self {
             ok: false,
             value: None,
@@ -151,7 +151,7 @@ pub fn output_schema() -> Value {
 /// register face; both endpoints point back at this artifact's own
 /// service, the fr-tools-builtin judgment).
 #[must_use]
-pub fn tool_registration(name: &str, description: &str, parameters: Value) -> Value {
+pub fn tool_registration(name: &str, description: &str, parameters: &Value) -> Value {
     json!({
         "name": name,
         "description": description,
@@ -178,17 +178,17 @@ pub fn tool_registrations() -> Vec<Value> {
         tool_registration(
             "list_mcp_resources",
             "List resources available from an MCP server.",
-            list_parameters(),
+            &list_parameters(),
         ),
         tool_registration(
             "list_mcp_resource_templates",
             "List parameterized resource URI templates from an MCP server.",
-            list_parameters(),
+            &list_parameters(),
         ),
         tool_registration(
             "read_mcp_resource",
             "Read an MCP resource by URI from the named server. Use a listed URI or an expanded resource template.",
-            read_parameters(),
+            &read_parameters(),
         ),
     ]
 }

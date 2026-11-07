@@ -1450,7 +1450,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // the vtable is copied by value and retained for the activation's
 // lifetime; every thread holding a copy (or an `Outbound` built from it)
 // is joined before `teardown` returns (v3 thread discipline).
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     if host.is_null() {
         // Without the vtable the loop threads cannot reach any consumed
         // service: fail the activation loudly instead of half-alive.

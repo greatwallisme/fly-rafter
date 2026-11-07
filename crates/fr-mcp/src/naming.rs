@@ -1,14 +1,15 @@
 // Rust guideline compliant 2026-11-07
-//! The public tool-name bridge (dsh `tools.ts:81-87` 1:1): the
-//! model-facing name of one MCP tool is `mcp__<server>__<raw>`
-//! normalized to the DeepSeek function-name contract (64 characters,
+//! The public tool-name bridge (dsh `tools.ts:81-87` 1:1).
+//!
+//! The model-facing name of one MCP tool is `mcp__<server>__<raw>`
+//! normalized to the `DeepSeek` function-name contract (64 characters,
 //! `[A-Za-z0-9_-]`); a lossy normalization appends the 12-hex-char
 //! SHA-256 identity digest so distinct MCP identities never collapse
 //! into one public name.
 
 use sha2::Digest as _;
 
-/// The DeepSeek function-name ceiling (wire protocol constant).
+/// The `DeepSeek` function-name ceiling (wire protocol constant).
 const MAX_PUBLIC_NAME_LENGTH: usize = 64;
 /// The hex digest length appended on lossy normalization.
 const HASH_LENGTH: usize = 12;
@@ -42,30 +43,10 @@ pub fn public_tool_name(server_name: &str, raw_name: &str) -> String {
     let hex = format!("{:x}", digest.finalize());
     let hash = &hex[..HASH_LENGTH];
     let keep = MAX_PUBLIC_NAME_LENGTH - HASH_LENGTH - 1;
-    format!("{}_{hash}", &normalized[..normalized.floor_char_boundary(keep)])
-}
-
-/// The char-boundary floor helper (stable Rust has no
-/// `floor_char_boundary` outside nightly; ASCII names dominate the
-/// contract, and a multi-byte boundary falls back to the prior ASCII
-/// boundary without changing the name's validity).
-trait FloorCharBoundary {
-    /// The largest index at or below `index` that sits on a char
-    /// boundary.
-    fn floor_char_boundary(&self, index: usize) -> usize;
-}
-
-impl FloorCharBoundary for str {
-    fn floor_char_boundary(&self, index: usize) -> usize {
-        if index >= self.len() {
-            return self.len();
-        }
-        let mut boundary = index;
-        while !self.is_char_boundary(boundary) {
-            boundary = boundary.saturating_sub(1);
-        }
-        boundary
-    }
+    format!(
+        "{}_{hash}",
+        &normalized[..normalized.floor_char_boundary(keep)]
+    )
 }
 
 #[cfg(test)]
@@ -74,7 +55,10 @@ mod tests {
 
     #[test]
     fn clean_names_join_verbatim() {
-        assert_eq!(public_tool_name("server-a", "raw-tool"), "mcp__server-a__raw-tool");
+        assert_eq!(
+            public_tool_name("server-a", "raw-tool"),
+            "mcp__server-a__raw-tool"
+        );
         assert_eq!(public_tool_name("srv", "taken"), "mcp__srv__taken");
     }
 
@@ -83,7 +67,10 @@ mod tests {
         let name = public_tool_name("server a", "raw.tool");
         assert!(name.starts_with("mcp__server_a__raw_tool_"));
         assert_eq!(name.len(), 64);
-        assert!(name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'));
+        assert!(
+            name.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        );
     }
 
     #[test]
@@ -100,7 +87,7 @@ mod tests {
     #[test]
     fn identities_stay_distinct_under_collision_pressure() {
         let a = public_tool_name("srv", &"x".repeat(70));
-        let b = public_tool_name("srv", &"x".repeat(69) + "y");
+        let b = public_tool_name("srv", &("x".repeat(69) + "y"));
         assert_ne!(a, b);
         let c = public_tool_name("server-a", "tool");
         let d = public_tool_name("server-a!", "tool");

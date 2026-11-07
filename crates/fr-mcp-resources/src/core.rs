@@ -16,9 +16,7 @@ use fr_wire::content::{ContentBlock, KnownContentBlock};
 use serde_json::{Value, json};
 
 use crate::outbound::Outbound;
-use crate::wire::{
-    self, ReplyEnvelope, duplicate_server_error, unavailable_server_error,
-};
+use crate::wire::{self, ReplyEnvelope, duplicate_server_error, unavailable_server_error};
 
 /// The ambient realm key (M1 carries global MCP servers only; the
 /// agent-scoped extension adds realm selection without reshaping the
@@ -30,14 +28,30 @@ pub const GLOBAL_REALM: RealmKey = 0;
 
 /// The seams the hub consumes (the fr-subagent `FakeSeams` judgment:
 /// unit tests script every seam; production wires the outbound clients).
-pub trait HubSeams: Send + 'static {
+pub trait HubSeams: Send + Sync + 'static {
     /// Registers one tool document; the reply must carry its id.
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal or the registry's registration failure.
     fn register_tool(&self, registration: &Value) -> Result<(), String>;
     /// Detaches one tool by name (idempotent).
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal.
     fn unregister_tool(&self, name: &str) -> Result<(), String>;
     /// Runs one waterfall dispatch and returns the settled chain value.
+    ///
+    /// # Errors
+    ///
+    /// The dispatch transport failure.
     fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String>;
     /// Runs one waterfall dispatch on the tool-routing event.
+    ///
+    /// # Errors
+    ///
+    /// The dispatch transport failure.
     fn route_tool_call(&self, payload: &[u8]) -> Result<Vec<u8>, String>;
 }
 
@@ -119,38 +133,40 @@ impl Dispatcher {
             Condvar::new(),
         ));
         let thread_shared = Arc::clone(&shared);
-        let worker = std::thread::spawn(move || loop {
-            let job = {
-                let mut guard = thread_shared
-                    .0
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                loop {
-                    if guard.stopping {
-                        break None;
+        let worker = std::thread::spawn(move || {
+            loop {
+                let job = {
+                    let mut guard = thread_shared
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    loop {
+                        if guard.stopping {
+                            break None;
+                        }
+                        if let Some(job) = guard.jobs.pop_front() {
+                            break Some(job);
+                        }
+                        guard = thread_shared
+                            .1
+                            .wait(guard)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
-                    if let Some(job) = guard.jobs.pop_front() {
-                        break Some(job);
-                    }
-                    guard = thread_shared
-                        .1
-                        .wait(guard)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                };
+                let Some(job) = job else {
+                    break;
+                };
+                let reply = if job.via_tools {
+                    seams.route_tool_call(&job.payload)
+                } else {
+                    seams.route_resources_request(&job.payload)
                 }
-            };
-            let Some(job) = job else {
-                break;
-            };
-            let reply = if job.via_tools {
-                seams.route_tool_call(&job.payload)
-            } else {
-                seams.route_resources_request(&job.payload)
+                .unwrap_or_else(|error| {
+                    serde_json::to_vec(&ReplyEnvelope::failure(error))
+                        .unwrap_or_else(|_| br#"{"ok":false,"error":"route failed"}"#.to_vec())
+                });
+                let () = job.done.send(reply).unwrap_or(());
             }
-            .unwrap_or_else(|error| {
-                serde_json::to_vec(&ReplyEnvelope::failure(error))
-                    .unwrap_or_else(|_| br#"{"ok":false,"error":"route failed"}"#.to_vec())
-            });
-            let () = job.done.send(reply).unwrap_or(());
         });
         Self {
             shared,
@@ -167,7 +183,7 @@ impl Dispatcher {
                 .shared
                 .0
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.stopping {
                 return serde_json::to_vec(&ReplyEnvelope::failure(
                     "mcp-resources: the hub is shutting down".to_owned(),
@@ -194,16 +210,16 @@ impl Dispatcher {
                 .shared
                 .0
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.stopping = true;
         }
         self.shared.1.notify_all();
-        if let Some(worker) = self
+        let worker = self
             .worker
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(worker) = worker {
             let () = worker.join().unwrap_or(());
         }
     }
@@ -274,7 +290,7 @@ impl ResourceHub {
         let mut servers = self
             .servers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let names = servers.entry(realm).or_default();
         if names.contains(server) {
             return Err(duplicate_server_error(server));
@@ -289,14 +305,15 @@ impl ResourceHub {
             let mut next = self
                 .next_method
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let execute_method = *next;
             *next += 2;
+            drop(next);
             (execute_method, execute_method + 1)
         };
         self.routes
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(execute_method, server.to_owned());
         Ok(AllocatedRoute {
             execute_method,
@@ -311,7 +328,7 @@ impl ResourceHub {
         let mut servers = self
             .servers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(names) = servers.get_mut(&realm) else {
             return;
         };
@@ -320,7 +337,7 @@ impl ResourceHub {
         }
         self.routes
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, owner| owner != server);
         let emptied = names.is_empty();
         if emptied {
@@ -337,7 +354,7 @@ impl ResourceHub {
     pub fn route_owner(&self, method: u32) -> Option<String> {
         self.routes
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&method)
             .cloned()
     }
@@ -347,7 +364,7 @@ impl ResourceHub {
     pub fn has_server(&self, realm: RealmKey, server: &str) -> bool {
         self.servers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&realm)
             .is_some_and(|names| names.contains(server))
     }
@@ -357,7 +374,7 @@ impl ResourceHub {
     pub fn servers_of(&self, realm: RealmKey) -> Vec<String> {
         self.servers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&realm)
             .map(|names| names.iter().cloned().collect())
             .unwrap_or_default()
@@ -401,14 +418,12 @@ impl ResourceHub {
                 value: Some(value),
                 ..
             }) => json!({ "value": value }),
+            // Any arm carrying an error text wins over the ok flag: the
+            // connection projects failures as `ok: false`, and a success
+            // envelope never populates `error`.
             Ok(ReplyEnvelope {
-                ok: false,
-                error: Some(error),
-                ..
-            })
-            | Ok(ReplyEnvelope {
-                ok: true, error, ..
-            }) if error.is_some() => body_error(&error.unwrap_or_default()),
+                error: Some(error), ..
+            }) => body_error(&error),
             Ok(_) => body_error("mcp-resources: malformed routing reply"),
             Err(_) => body_error("mcp-resources: undecodable routing reply"),
         }
@@ -425,7 +440,7 @@ impl ResourceHub {
         };
         let payload = serde_json::to_vec(&json!({
             "server": server,
-            "kind": if method % 2 == 0 { "execute" } else { "render" },
+            "kind": if method.is_multiple_of(2) { "execute" } else { "render" },
             "frame": frame,
         }))
         .unwrap_or_default();
@@ -435,10 +450,8 @@ impl ResourceHub {
                 "mcp-resources: no connection answered for server \"{server}\""
             ));
         }
-        match serde_json::from_slice::<Value>(&raw) {
-            Ok(reply) => reply,
-            Err(_) => body_error("mcp-resources: undecodable tool route reply"),
-        }
+        serde_json::from_slice::<Value>(&raw)
+            .unwrap_or_else(|_| body_error("mcp-resources: undecodable tool route reply"))
     }
 
     /// Renders one tool result (`{"args", "value"}`) into the verbatim
@@ -455,7 +468,9 @@ impl ResourceHub {
         let block = ContentBlock::Known(KnownContentBlock::Text {
             text: format!("MCP server: {server}\n{rendered}"),
         });
-        serde_json::to_value(vec![block]).unwrap_or_else(|_| json!([{ "type": "text", "text": format!("MCP server: {server}") }]))
+        serde_json::to_value(vec![block]).unwrap_or_else(
+            |_| json!([{ "type": "text", "text": format!("MCP server: {server}") }]),
+        )
     }
 
     /// The `mcp-resource-servers` section text for one realm.
@@ -474,15 +489,14 @@ impl ResourceHub {
         let mut live = self
             .tools_live
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *live {
             return Ok(());
         }
         let registrations = wire::tool_registrations();
-        let mut attached = 0_usize;
-        for registration in &registrations {
+        for (attached, registration) in registrations.iter().enumerate() {
             if let Err(error) = self.seams.register_tool(registration) {
-                for previous in wire::tool_registrations().iter().take(attached) {
+                for previous in registrations.iter().take(attached) {
                     let name = previous
                         .get("name")
                         .and_then(Value::as_str)
@@ -491,9 +505,9 @@ impl ResourceHub {
                 }
                 return Err(error);
             }
-            attached += 1;
         }
         *live = true;
+        drop(live);
         Ok(())
     }
 
@@ -502,7 +516,7 @@ impl ResourceHub {
         let mut live = self
             .tools_live
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !*live {
             return;
         }

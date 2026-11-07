@@ -110,7 +110,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     let seam = if host.is_null() {
         None
     } else {
@@ -236,7 +240,7 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["name"], PLUGIN_NAME);
         assert_eq!(parsed["service"], "tools");
-        assert_eq!(parsed["abiVersion"], 6);
+        assert_eq!(parsed["abiVersion"], 7);
     }
 
     #[test]

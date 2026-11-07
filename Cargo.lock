@@ -605,9 +605,9 @@ dependencies = [
 
 [[package]]
 name = "dougong"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f9e0f6cc2f3a878e33036d62065f3689cef007ad8c139e7b8173dd406bf82a9"
+checksum = "05d9737e5954a0013809815e1e82d2d709caa34860663ed598195e023f7ebd9f"
 dependencies = [
  "parking_lot",
  "serde",
@@ -618,15 +618,15 @@ dependencies = [
 
 [[package]]
 name = "dougong-abi"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24a85a76b1a9ed372abcd84ef6bb65dfa0eec44db260987e0d7d7a1f7f6cc553"
+checksum = "2952d36850c3e04c1aa7249518871157afde48e4cf860ac5b8c460a0585c1456"
 
 [[package]]
 name = "dougong-dylib"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "722e15479c099d1dbdd579a18d7e8cd34edc9543c1fcb750fd6ff544123e5925"
+checksum = "52312235343cc94559e98637e3df3994ce34dcef57064a9dce9dff255913187b"
 dependencies = [
  "dougong",
  "dougong-abi",
@@ -638,9 +638,9 @@ dependencies = [
 
 [[package]]
 name = "dougong-loader"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc781472452743d61a179dac01f8a0ddccea2b1c027f6024b273b37aee0abec3"
+checksum = "9f60e7beddd4539f2e1154ae7ff2c8000c60f05c8bc96239eb88582124dbe878"
 dependencies = [
  "dougong",
  "dougong-dylib",
@@ -652,9 +652,9 @@ dependencies = [
 
 [[package]]
 name = "dougong-wasm"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25df113d9cd51fd371b8c4e784e1abc768a03c63fd30f3a594bde92eaaacd499"
+checksum = "2cdbae0d5c09feba6bc3836b955a13724cf5f2bd4a848d584ab2b33e11d453ea"
 dependencies = [
  "dougong",
  "parking_lot",
@@ -977,6 +977,30 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "fr-mcp"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-net",
+ "fr-shell",
+ "fr-timeout",
+ "fr-wire",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "fr-mcp-resources"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

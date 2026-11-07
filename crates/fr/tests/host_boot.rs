@@ -211,7 +211,7 @@ fn assembly_manifest_has_no_builtin_sources() {
         .collect();
     assert_eq!(
         pending,
-        vec!["fr-mcp", "fr-ptc"],
+        vec!["fr-ptc"],
         // fr-llm-retry and fr-working-directory resolved when the 18c/18d
         // slices built their crates, fr-subagent when Phase 19 did; the
         // remaining two wait for their own slices.

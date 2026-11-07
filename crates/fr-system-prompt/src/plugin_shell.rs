@@ -128,7 +128,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 // ABI v3 hands the outbound `HostExports` vtable here; the service copies
 // it so callback endpoints resolve through outbound `require`.
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     let seam = if host.is_null() {
         None
     } else {

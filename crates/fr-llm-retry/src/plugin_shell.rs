@@ -399,7 +399,11 @@ const DESCRIPTOR: &[u8] = concat!(
 // The vtable is copied by value (v3 contract). This plugin spawns no
 // threads; every outbound call happens on a host-invoked foreign entry's
 // thread, so the copy outlives no host state.
-pub(crate) unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os::raw::c_void {
+pub(crate) unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     if host.is_null() {
         return std::ptr::null_mut();
     }

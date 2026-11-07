@@ -20,9 +20,11 @@ struct FakeSeams {
     /// The unregistered tool names, in order.
     unregistered: Mutex<Vec<String>>,
     /// The scripted resource responder: `(server, op) -> reply bytes`.
-    responder:
-        Mutex<Box<dyn Fn(&str, &Value) -> Result<ReplyEnvelope, String> + Send>>,
+    responder: Mutex<Responder>,
 }
+
+/// The scripted resource responder: `(server, op) -> reply bytes`.
+type Responder = Box<dyn Fn(&str, &Value) -> Result<ReplyEnvelope, String> + Send>;
 
 impl FakeSeams {
     /// One scripted seam set with a default success responder.
@@ -44,14 +46,14 @@ impl FakeSeams {
         *self
             .responder
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Box::new(responder);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(responder);
     }
 
     /// The registered tool names snapshot.
     fn registered_names(&self) -> Vec<String> {
         self.registered
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -59,7 +61,7 @@ impl FakeSeams {
     fn unregistered_names(&self) -> Vec<String> {
         self.unregistered
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 }
@@ -73,7 +75,7 @@ impl HubSeams for FakeSeams {
             .to_owned();
         self.registered
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(name);
         Ok(())
     }
@@ -81,7 +83,7 @@ impl HubSeams for FakeSeams {
     fn unregister_tool(&self, name: &str) -> Result<(), String> {
         self.unregistered
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(name.to_owned());
         Ok(())
     }
@@ -94,10 +96,11 @@ impl HubSeams for FakeSeams {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let op = parsed.get("op").cloned().unwrap_or(Value::Null);
-        let envelope = (self
-            .responder
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()))(server, &op)?;
+        let envelope =
+            (self
+                .responder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner))(server, &op)?;
         serde_json::to_vec(&envelope).map_err(|error| format!("envelope encode: {error}"))
     }
 
@@ -110,7 +113,9 @@ impl HubSeams for FakeSeams {
 
 /// One hub over scripted seams.
 fn hub(seams: &Arc<FakeSeams>) -> ResourceHub {
-    ResourceHub::new(Arc::clone(seams))
+    let cloned = Arc::clone(seams);
+    let dyn_seams: Arc<dyn super::HubSeams> = cloned;
+    ResourceHub::new(dyn_seams)
 }
 
 /// The three tool names in registration order.
@@ -135,7 +140,8 @@ fn duplicate_names_fail_with_the_verbatim_refusal() {
         .unwrap_or_else(|error| panic!("first register must succeed: {error}"));
     let refusal = hub
         .register(GLOBAL_REALM, "server-a")
-        .unwrap_err_or_else(|| panic!("duplicate register must refuse"));
+        .err()
+        .unwrap_or_else(|| panic!("duplicate register must refuse"));
     assert_eq!(refusal, duplicate_server_error("server-a"));
 }
 
@@ -150,7 +156,11 @@ fn tools_attach_on_first_server_and_detach_on_last() {
     hub.register(GLOBAL_REALM, "server-a")
         .unwrap_or_else(|error| panic!("register must succeed: {error}"));
     let expected = tool_names();
-    assert_eq!(seams.registered_names(), expected, "three tools must attach");
+    assert_eq!(
+        seams.registered_names(),
+        expected,
+        "three tools must attach"
+    );
     hub.register(GLOBAL_REALM, "server-b")
         .unwrap_or_else(|error| panic!("second register must succeed: {error}"));
     assert_eq!(
@@ -184,7 +194,10 @@ fn registration_failure_rolls_back_the_partial_tools() {
     impl HubSeams for FaultingSeams {
         fn register_tool(&self, registration: &Value) -> Result<(), String> {
             let attempts = {
-                let mut guard = self.attempts.lock().unwrap_or_else(|p| p.into_inner());
+                let mut guard = self
+                    .attempts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 *guard += 1;
                 *guard
             };
@@ -215,7 +228,8 @@ fn registration_failure_rolls_back_the_partial_tools() {
     let hub = ResourceHub::new(faulting);
     let refusal = hub
         .register(GLOBAL_REALM, "server-a")
-        .unwrap_err_or_else(|| panic!("faulted registration must refuse"));
+        .err()
+        .unwrap_or_else(|| panic!("faulted registration must refuse"));
     assert_eq!(refusal, "registry conflict");
     assert_eq!(
         inner.registered_names(),
@@ -388,9 +402,7 @@ fn render_attributes_the_server_and_guards_blobs() {
         "attribution prefix must open the block: {text}"
     );
     assert!(
-        text.contains(
-            "[binary resource: 8 base64 characters; available to programmatic callers]"
-        ),
+        text.contains("[binary resource: 8 base64 characters; available to programmatic callers]"),
         "every blob member must carry the guard notice: {text}"
     );
     assert!(text.contains("mem://one"));
@@ -464,7 +476,9 @@ fn dispatcher_round_trip_survives_concurrent_requests() {
             }));
         }
         for handle in handles {
-            let reply = handle.join().unwrap_or_else(|_| panic!("worker must not panic"));
+            let reply = handle
+                .join()
+                .unwrap_or_else(|_| panic!("worker must not panic"));
             assert!(
                 reply.get("value").is_some(),
                 "every reply must carry its value: {reply}"
@@ -512,18 +526,19 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
                 .map_err(|error| format!("payload decode: {error}"))?;
             self.captured
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(parsed.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(parsed);
             // The owner answers the WireBodyReply final bytes.
-            Ok(serde_json::to_vec(&json!({ "value": { "content": [] } }))
-                .unwrap_or_default())
+            Ok(serde_json::to_vec(&json!({ "value": { "content": [] } })).unwrap_or_default())
         }
     }
 
     let seams = Arc::new(ToolRouteSeams {
         captured: Mutex::new(Vec::new()),
     });
-    let hub = ResourceHub::new(seams);
+    let cloned = Arc::clone(&seams);
+    let dyn_seams: Arc<dyn super::HubSeams> = cloned;
+    let hub = ResourceHub::new(dyn_seams);
     let first = hub
         .register(GLOBAL_REALM, "server-a")
         .unwrap_or_else(|error| panic!("register must succeed: {error}"));
@@ -532,7 +547,10 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
         .unwrap_or_else(|error| panic!("register must succeed: {error}"));
     assert_eq!(
         (first.execute_method, first.render_method),
-        (crate::wire::METHOD_TOOL_ROUTE_BASE, crate::wire::METHOD_TOOL_ROUTE_BASE + 1),
+        (
+            crate::wire::METHOD_TOOL_ROUTE_BASE,
+            crate::wire::METHOD_TOOL_ROUTE_BASE + 1
+        ),
     );
     assert_eq!(
         (second.execute_method, second.render_method),
@@ -542,9 +560,12 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
         ),
         "each server must receive its own pair"
     );
-    let reply = hub.route_tool(first.execute_method, &json!({
-        "call": { "name": "mcp__server-a__tool", "arguments": {} },
-    }));
+    let reply = hub.route_tool(
+        first.execute_method,
+        &json!({
+            "call": { "name": "mcp__server-a__tool", "arguments": {} },
+        }),
+    );
     assert!(
         reply.get("value").is_some(),
         "the owner's bytes must pass through: {reply}"
@@ -552,7 +573,7 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
     let captured = seams
         .captured
         .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     assert_eq!(
         captured

@@ -2072,7 +2072,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
-unsafe extern "C" fn setup(host: *const dougong_abi::HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    host: *const dougong_abi::HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     if host.is_null() {
         // Without the vtable the listeners cannot reach any consumed
         // service: fail the activation loudly instead of half-alive.

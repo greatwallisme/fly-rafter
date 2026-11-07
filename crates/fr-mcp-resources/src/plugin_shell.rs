@@ -89,8 +89,12 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
         METHOD_REQUEST => state.hub.request(&request),
         METHOD_RENDER => state.hub.render(&request),
         METHOD_SECTION_TEXT => Value::String(state.hub.section_text(crate::core::GLOBAL_REALM)),
-        method if method >= wire::METHOD_TOOL_ROUTE_BASE => state.hub.route_tool(method, &request),
-        other => return Err(format!("fr-mcp-resources provides no service method {other}")),
+        method if method >= METHOD_TOOL_ROUTE_BASE => state.hub.route_tool(method, &request),
+        other => {
+            return Err(format!(
+                "fr-mcp-resources provides no service method {other}"
+            ));
+        }
     };
     serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
 }
@@ -111,7 +115,9 @@ fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
 /// # Safety
 ///
 /// The buffer contract is the host's export protocol.
-unsafe extern "C" fn name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+pub(crate) unsafe extern "C" fn name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    // SAFETY: the host buffer contract provides `cap` writable bytes at
+    // `out` and a writable `len` slot.
     if unsafe { write_out(PLUGIN_NAME.as_bytes(), out, cap, len) } {
         STATUS_OK
     } else {
@@ -124,7 +130,9 @@ unsafe extern "C" fn name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
 /// # Safety
 ///
 /// The buffer contract is the host's export protocol.
-unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+pub(crate) unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    // SAFETY: the host buffer contract provides `cap` writable bytes at
+    // `out` and a writable `len` slot.
     if unsafe { write_out(DESCRIPTOR, out, cap, len) } {
         STATUS_OK
     } else {
@@ -140,7 +148,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 /// # Safety
 ///
 /// The vtable pointer is the host's setup contract, valid for the call.
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::ffi::c_void {
+pub(crate) unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::ffi::c_void {
     if host.is_null() {
         return std::ptr::null_mut();
     }
@@ -148,6 +160,16 @@ unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::ffi::c_void {
     // setup; the vtable is copied by value (the v3 contract).
     let vtable = unsafe { *host };
     let outbound = Outbound::new(vtable);
+    // Both callback rights ride runtime grants (the fr-approval setup
+    // judgment): the system-prompt provider calls the section-text
+    // endpoint, the tools provider calls the tool body/render
+    // endpoints. Declaring them in the descriptor instead closes the
+    // declaration cycle the kernel can never order.
+    for target in ["system-prompt", "tools"] {
+        if outbound::grant(&outbound, target, SERVICE_NAME).is_err() {
+            return std::ptr::null_mut();
+        }
+    }
     let section_registered = match outbound::register_section(&outbound) {
         Ok(()) => true,
         // The refusal text reaches the operator through the host's
@@ -168,7 +190,7 @@ unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::ffi::c_void {
 ///
 /// The handle is this plugin's own setup product; the buffer contract is
 /// the host's export protocol.
-unsafe extern "C" fn call(
+pub(crate) unsafe extern "C" fn call(
     handle: *mut std::ffi::c_void,
     method: u32,
     payload: *const u8,
@@ -182,17 +204,25 @@ unsafe extern "C" fn call(
     }
     // SAFETY: the handle came from this plugin's setup and outlives the
     // call; the payload slice borrows the caller's bytes for the call.
-    let state = unsafe { &*(handle as *const ShellState) };
+    // SAFETY: the handle came from this plugin's setup and outlives the
+    // call; the payload slice borrows the caller's bytes for the call.
+    let state = unsafe { &*handle.cast::<ShellState>() };
     let payload = if payload.is_null() {
         &[]
     } else {
+        // SAFETY: the caller contract keeps `payload_len` bytes readable
+        // at `payload` for the duration of the call.
         unsafe { std::slice::from_raw_parts(payload, payload_len) }
     };
     match serve(state, method, payload) {
+        // SAFETY: the host buffer contract provides `cap` writable bytes
+        // at `out` and a writable `len` slot.
         Ok(bytes) if unsafe { write_out(&bytes, out, cap, len) } => STATUS_OK,
         Ok(_) => STATUS_CAPACITY,
         Err(error) => {
             let detail = serde_json::to_vec(&json!({ "error": error })).unwrap_or_default();
+            // SAFETY: the host buffer contract provides `cap` writable
+            // bytes at `out` and a writable `len` slot.
             if unsafe { write_out(&detail, out, cap, len) } {
                 STATUS_FAILED
             } else {
@@ -207,7 +237,7 @@ unsafe extern "C" fn call(
 /// # Safety
 ///
 /// The buffer contract is the host's export protocol.
-unsafe extern "C" fn on_event(
+pub(crate) const unsafe extern "C" fn on_event(
     _handle: *mut std::ffi::c_void,
     _event: u32,
     _mode: u32,
@@ -226,7 +256,7 @@ unsafe extern "C" fn on_event(
 /// # Safety
 ///
 /// The buffer contract is the host's export protocol.
-unsafe extern "C" fn on_next(
+pub(crate) const unsafe extern "C" fn on_next(
     _handle: *mut std::ffi::c_void,
     _event: u32,
     _chain_status: i32,
@@ -247,13 +277,13 @@ unsafe extern "C" fn on_next(
 ///
 /// The handle is this plugin's own setup product, taken back exactly
 /// once here.
-unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
+pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
     if handle.is_null() {
         return;
     }
     // SAFETY: the handle came from this plugin's setup and is consumed
     // exactly once here.
-    let state = unsafe { Box::from_raw(handle as *mut ShellState) };
+    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.hub.shutdown();
     if state.section_registered {
         let () = outbound::unregister_section(&state.outbound).unwrap_or(());
@@ -270,32 +300,4 @@ pub const fn plugin_name() -> &'static str {
 #[must_use]
 pub const fn descriptor_bytes() -> &'static [u8] {
     DESCRIPTOR
-}
-
-/// The state wrapper for tests: serves one method over an owned hub.
-#[cfg(test)]
-pub(crate) struct TestShell {
-    /// The owned state.
-    state: ShellState,
-}
-
-#[cfg(test)]
-impl TestShell {
-    /// One shell over an owned hub.
-    #[must_use]
-    pub fn new(hub: ResourceHub) -> Self {
-        Self {
-            state: ShellState {
-                outbound: Outbound::new(unsafe { std::mem::zeroed() }),
-                hub,
-                section_registered: false,
-            },
-        }
-    }
-
-    /// Serves one method (the export's body).
-    #[must_use]
-    pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        serve(&self.state, method, payload)
-    }
 }

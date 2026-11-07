@@ -1,16 +1,19 @@
 // Rust guideline compliant 2026-11-07
 //! The model-visible text projection of MCP content arrays (dsh
-//! `tools.ts:449-511` 1:1): text blocks join with `\n`; every other
-//! block shape carries its verbatim notice; images ride the
-//! not-admitted default notice (the durable admission path needs the
-//! model route on the wire, the recorded M1 wire gap).
+//! `tools.ts:449-511` 1:1).
+//!
+//! Text blocks join with `\n`; every other block shape carries its
+//! verbatim notice; images ride the not-admitted default notice (the
+//! durable admission path needs the model route on the wire, the
+//! recorded M1 wire gap).
 
 use serde_json::Value;
 
-/// Extracts the single model-visible string from one MCP content array
-/// (text blocks join with `\n`; resource links, audio, embedded
+/// Extracts the single model-visible string from one MCP content array.
+///
+/// Text blocks join with `\n`; resource links, audio, embedded
 /// resources, unknown types, non-object blocks, and the empty-content
-/// notice are verbatim; images ride the not-admitted default notice).
+/// notice are verbatim; images ride the not-admitted default notice.
 #[must_use]
 pub fn extract_text(content: &[Value], tool_name: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -19,7 +22,10 @@ pub fn extract_text(content: &[Value], tool_name: &str) -> String {
             parts.push("[unsupported MCP content block: expected an object]".to_owned());
             continue;
         };
-        let block_type = object.get("type").and_then(Value::as_str).unwrap_or_default();
+        let block_type = object
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match block_type {
             "text" => {
                 if let Some(text) = object.get("text").and_then(Value::as_str) {
@@ -89,7 +95,10 @@ mod tests {
         );
         assert_eq!(text, "hello\nworld");
         assert_eq!(
-            extract_text(&[json!({ "type": "resource_link", "name": "n", "uri": "u" })], "t"),
+            extract_text(
+                &[json!({ "type": "resource_link", "name": "n", "uri": "u" })],
+                "t"
+            ),
             "Resource link: n (u)"
         );
         assert_eq!(
@@ -113,13 +122,19 @@ mod tests {
             "[unsupported MCP content block: expected an object]"
         );
         assert_eq!(
-            extract_text(&[json!({ "type": "image", "mimeType": "image/png", "data": "AAAA" })], "t"),
+            extract_text(
+                &[json!({ "type": "image", "mimeType": "image/png", "data": "AAAA" })],
+                "t"
+            ),
             "[image unavailable: image/png; this result was not admitted to durable model context; raw image data remains available to programmatic callers]"
         );
     }
 
     #[test]
     fn empty_content_placeholder_uses_the_tool_name() {
-        assert_eq!(extract_text(&[], "raw-tool"), "(raw-tool returned no model-visible content)");
+        assert_eq!(
+            extract_text(&[], "raw-tool"),
+            "(raw-tool returned no model-visible content)"
+        );
     }
 }

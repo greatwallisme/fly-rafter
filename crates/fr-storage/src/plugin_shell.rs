@@ -168,7 +168,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut c_void {
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut c_void {
     let link = if host.is_null() {
         None
     } else {

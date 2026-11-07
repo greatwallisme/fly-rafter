@@ -2161,3 +2161,22 @@
 - fr-mcp-resources 全 crate：ResourceHub（realm-keyed 注册表+dup 逐字守卫+三工具首挂末卸+动态 method 对分配+waterfall 分发线程）+render blob 守卫+section 逐字+13 测（含并发/回滚/无应答 fail-closed/工具路由分配）。
 - fr-mcp：naming（64 帽+12hex 后缀钉测）/config（kebab serde+重连策略校验+钉测）/protocol（JSON-RPC+stdio 子进程+HTTP/SSE+握手分页取消超时+MockTransport 钉测）/connection（监督者线程状态机+两段式同步+桥接校验）/bridge_text（投影逐字+钉测）/wire。未编译。
 - **阻塞**：dougong-dylib apply 丢 config（lib.rs:1765）→ 每服务器配置无通道，需 dougong 修复裁决（18f 判例）。两处线层缺口记账（render 身份/取消信号）。
+
+## 2026-11-07 — Phase 20 实现次日：ABI v7 配置通道（用户裁决兑现）
+
+- 兑现 2026-11-07 用户裁决：dougong ABI v6→v7（setup 增 config 字节形参），发布序 abi→kernel→dylib→loader（18f 0.6.1 判例），fr 钉 0.7.0。
+- dougong 侧执法点勘定：dyn apply 收 `_config: Value`（lib.rs:1765）但 `exports.setup(&host_exports)` 丢弃；wasm/in-process 已有 config 通道，唯 dylib 缺口。
+- 影响面清点：dougong 6 setup 站点（abi 声明+文档示例/ dylib 适配器+apply 调用点/ fault_tests×1/ realm_tests×2/ greeter/grant/realm-partner 各 1）；fr 25 文件 `unsafe extern "C" fn setup`（24 烘焙判例改 `_config` 形参+fr-mcp 新增解析）。
+- 惯例确认：0.x minor=ABI 版（0.6.0=ABI v6 先例）→ 0.7.0；CHANGELOG 破坏性变更段；design doc D34 节+附录 A 行；doc/maintenance/config_requirements.md（v4 起一 ABI 特性一需求文档惯例）。
+
+## 2026-11-07 — Phase 20 实现次日（续）：ABI v7 落地全链+双 crate 编译修零+四关全绿
+
+- **dougong 0.7.0 发布**（ABI v7：setup 增 config 字节形参，D34）：abi 声明+版本史+契约条+示例+钉测；dylib 适配器 `Exports::setup(host, config: &[u8])` + apply 序列化（空切片=null 防御信号）；回归测试 `activation_config_reaches_setup_verbatim`（带配置+无配置=`null` 文本顺序钉字节）。全 6 setup 工件/示例/测试族形参同步（greeter/grant/realm-partner/fault/realm/outbound/dispatch 测试+demo）。design doc D34 节+附录 A 配置行+D33 过时句勘误；doc/maintenance/config_requirements.md 新文档；CHANGELOG 0.7.0；交接文档 release-handoff-0.7.0.md。**五 crate 发布序 abi→kernel→wasm→dylib→loader 全过**（--registry crates-io；wasm 随队升版维持互引一致=0.6.0 判例）。
+- **fr 全仓 setup 形参清扫**：24 文件 `unsafe extern "C" fn setup` 增 `_config/_config_len`（23 忽略+fr-mcp 新增消费）；workspace 依赖钉 0.7.0。
+- **fr-mcp-resources 编译修零**：wire 常量路径直引；export 七件 pub(crate)；HubSeams +Sync（监督者线程共享）；ReplyEnvelope 解码臂 or-模式类型冲突重写；测试 Arc<dyn> 期望类型传播陷阱修（独立绑定+协变）；redundant_closure 15 处 fn 路径化；significant_drop_tightening 显式 drop；TestShell 死脚手架删（zeroed HostExports=UB 隐患）。
+- **fr-mcp 编译修零**：plugin_shell/export 新落（描述符零 provide+三 inject+双 listen；setup 走 ABI v7 config 通道 parse_server_config→resolve→Connection::start→startup 阻塞→fail-on-startup-error 门→mcp:<server> section 3100 静态文本；waterfall 监听=非主恒等回显+主 STATUS_OK 重写链值；teardown=dispose）；edition 2024 `gen` 关键字三处；bridge_text mod 声明；`&dyn Transport` 签名化（&Arc<dyn> 期望类型传播陷阱）；f64→u64 cast 改 saturating_millis 助手（u32 天花板 49 天，双 expect 带由）；std 稳定 floor_char_boundary 吞本地 trait（删）；StdioTransport::close 补 kill+wait（**子进程泄漏真 bug 根修**）；HttpTransport pending 死字段删；wire structuredContent 同分支坍缩为条件挂属性（更贴 dsh）。
+- **装配真缺口根修**：hub setup 增 D31 双授权 `grant(system-prompt/tools ← mcp-resources)`（fr-approval 判例同形；绕 system-prompt→tools→approval 声明环）——e2e 全链走通的最后一块。
+- **bundle/host_boot 兑现 D1=1A**：fr.patch.yml 行 `id: mcp name: fr-mcp`→`id: mcp-resources name: fr-mcp-resources`（dsh base:492 同位）；host_boot pending [fr-mcp,fr-ptc]→[fr-ptc]。
+- **ABI 钉 6→7 五处**：fr-guard-timeout/fr-guard-repeat-reminder/fr-tools×2 describe 钉测。
+- **四关全绿**：fmt/clippy --all-targets -D warnings/cargo test（FR_DSH_SOURCE 下 **2122 测 0 败**）/doc -D warnings。旧 ABI 工件被拒载的 ABI 门行为实证（error 消息逐字）。
+- 仍欠（下一会话）：PRD 4.5 表增双 crate 行；e2e 真 stdio 假服务器两枚集成场景；lifecycle/guard/explain/stamp 收口。

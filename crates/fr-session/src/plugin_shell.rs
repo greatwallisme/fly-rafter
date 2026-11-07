@@ -406,7 +406,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // relay copies it by value (the sanctioned pattern) and the copy lives no
 // longer than this activation — the state it feeds is dropped in
 // `teardown`, before the documented UB window opens.
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     let link = if host.is_null() {
         None
     } else {

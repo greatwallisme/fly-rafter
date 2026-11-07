@@ -78,6 +78,35 @@ impl Outbound {
         }
     }
 
+    /// Grants `target`'s committed activation the right to require
+    /// `granted` (D31; the fr-approval `HostLink::grant` twin).
+    ///
+    /// # Errors
+    ///
+    /// The host refusal status (the target must be committed — the hub's
+    /// descriptor injects both consumers, so its activation runs only
+    /// after they commit).
+    pub fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until this activation's
+        // teardown returns; both name buffers live for the call.
+        let status = unsafe {
+            (self.0.grant)(
+                self.0.host_handle,
+                target.as_ptr(),
+                target.len(),
+                granted.as_ptr(),
+                granted.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "grant {granted} to {target} failed with host status {status}"
+            ))
+        }
+    }
+
     /// Runs one waterfall bus dispatch and returns the settled chain
     /// value (the resource-request routing carrier; only the dispatcher
     /// thread calls this, satisfying the plugin-owned-thread rule).
@@ -85,7 +114,11 @@ impl Outbound {
     /// # Errors
     ///
     /// The host refusal status and its JSON detail document.
-    pub fn dispatch_waterfall(&self, event: &str, payload: &[u8]) -> Result<Vec<u8>, (i32, String)> {
+    pub fn dispatch_waterfall(
+        &self,
+        event: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, (i32, String)> {
         let mut buffer = vec![0_u8; 4096];
         loop {
             let mut written: usize = 0;
@@ -175,6 +208,16 @@ pub fn register_tool(outbound: &Outbound, registration: &Value) -> Result<(), St
     } else {
         Err("tool registration reply carries no id".to_owned())
     }
+}
+
+/// Grants one committed target activation the right to require this
+/// artifact's service (the D31 lane; setup-time, fail-closed).
+///
+/// # Errors
+///
+/// The host refusal text.
+pub fn grant(outbound: &Outbound, target: &str, granted: &str) -> Result<(), String> {
+    outbound.grant(target, granted)
 }
 
 /// Detaches one resource tool by name (idempotent; the dsh disposer

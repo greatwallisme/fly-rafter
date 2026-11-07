@@ -13,7 +13,7 @@ pub const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
 
 /// Builds the `WireBodyReply` value arm.
 #[must_use]
-pub fn body_value(value: Value) -> Value {
+pub fn body_value(value: &Value) -> Value {
     json!({ "value": value })
 }
 
@@ -31,12 +31,18 @@ pub fn tool_output_schema(has_structured: bool) -> Value {
     } else {
         json!(["content"])
     };
+    // The structuredContent property rides only the structured arm
+    // (dsh spreads it in with the advertised schema; the registry owns
+    // the vocabulary validation, here the property is the any-schema).
+    let mut properties = json!({
+        "content": { "type": "array", "items": {} },
+    });
+    if has_structured {
+        properties["structuredContent"] = json!({});
+    }
     json!({
         "type": "object",
-        "properties": {
-            "content": { "type": "array", "items": {} },
-            "structuredContent": if has_structured { json!({}) } else { json!({}) },
-        },
+        "properties": properties,
         "required": required,
         "additionalProperties": false,
     })
@@ -49,7 +55,7 @@ pub fn tool_output_schema(has_structured: bool) -> Value {
 pub fn tool_registration(
     name: &str,
     description: &str,
-    input_schema: Value,
+    input_schema: &Value,
     output_schema_supported: bool,
     execute_method: u32,
     render_method: u32,

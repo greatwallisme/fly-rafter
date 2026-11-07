@@ -1,8 +1,9 @@
 // Rust guideline compliant 2026-11-07
 //! The per-server connection configuration (dsh `index.ts:52-142` 1:1
-//! with kebab-case keys per the PRD naming adaptation) and the
-//! resolved reconnect policy (dsh `connection.ts:69-94` verbatim
-//! validation family).
+//! with kebab-case keys per the PRD naming adaptation).
+//!
+//! Also the resolved reconnect policy (dsh `connection.ts:69-94`
+//! verbatim validation family).
 
 use std::collections::BTreeMap;
 
@@ -105,7 +106,7 @@ pub enum ServerConfig {
         /// The automatic reconnect policy.
         #[serde(default)]
         reconnect: ReconnectConfig,
-    }
+    },
 }
 
 impl ServerConfig {
@@ -121,7 +122,7 @@ impl ServerConfig {
 
     /// The per-call/resource timeout every variant carries.
     #[must_use]
-    pub fn tool_call_timeout_ms(&self) -> f64 {
+    pub const fn tool_call_timeout_ms(&self) -> f64 {
         match self {
             Self::Stdio {
                 tool_call_timeout_ms,
@@ -136,7 +137,7 @@ impl ServerConfig {
 
     /// Whether the activation fails on the initial connection error.
     #[must_use]
-    pub fn fail_on_startup_error(&self) -> bool {
+    pub const fn fail_on_startup_error(&self) -> bool {
         match self {
             Self::Stdio {
                 fail_on_startup_error,
@@ -151,7 +152,7 @@ impl ServerConfig {
 
     /// The attributed-instructions byte ceiling.
     #[must_use]
-    pub fn max_instruction_bytes(&self) -> usize {
+    pub const fn max_instruction_bytes(&self) -> usize {
         match self {
             Self::Stdio {
                 max_instruction_bytes,
@@ -166,7 +167,7 @@ impl ServerConfig {
 
     /// The raw reconnect policy every variant carries.
     #[must_use]
-    pub fn reconnect(&self) -> &ReconnectConfig {
+    pub const fn reconnect(&self) -> &ReconnectConfig {
         match self {
             Self::Stdio { reconnect, .. } | Self::StreamableHttp { reconnect, .. } => reconnect,
         }
@@ -201,7 +202,10 @@ impl ResolvedReconnectPolicy {
     /// `connection.ts:236`).
     #[must_use]
     pub fn delay_after(&self, failed_attempts: u64) -> f64 {
-        let doubled = self.initial_delay_ms * 2_f64.powi(failed_attempts.saturating_sub(1) as i32);
+        // 63 clamp: f64 doubling saturates long before 2^63 and the
+        // min() below caps at maxDelayMs anyway.
+        let exponent = i32::try_from(failed_attempts.saturating_sub(1).min(63)).unwrap_or(63);
+        let doubled = self.initial_delay_ms * 2_f64.powi(exponent);
         doubled.min(self.max_delay_ms)
     }
 }
@@ -219,7 +223,9 @@ pub fn resolve_reconnect_policy(
     server_name: &str,
 ) -> Result<ResolvedReconnectPolicy, String> {
     let path = format!("mcp-client({server_name}): reconnect");
-    let initial_delay_ms = config.initial_delay_ms.unwrap_or(RECONNECT_INITIAL_DELAY_MS);
+    let initial_delay_ms = config
+        .initial_delay_ms
+        .unwrap_or(RECONNECT_INITIAL_DELAY_MS);
     let max_delay_ms = config.max_delay_ms.unwrap_or(RECONNECT_MAX_DELAY_MS);
     let max_attempts = config.max_attempts.unwrap_or(RECONNECT_MAX_ATTEMPTS);
     if !initial_delay_ms.is_finite()
@@ -231,7 +237,9 @@ pub fn resolve_reconnect_policy(
             fr_timeout::MAX_TIMER_DELAY_MS
         ));
     }
-    if !max_delay_ms.is_finite() || max_delay_ms <= 0.0 || max_delay_ms > fr_timeout::MAX_TIMER_DELAY_MS
+    if !max_delay_ms.is_finite()
+        || max_delay_ms <= 0.0
+        || max_delay_ms > fr_timeout::MAX_TIMER_DELAY_MS
     {
         return Err(format!(
             "{path}.max-delay-ms must be a positive finite number no greater than {}",
@@ -239,7 +247,9 @@ pub fn resolve_reconnect_policy(
         ));
     }
     if initial_delay_ms > max_delay_ms {
-        return Err(format!("{path}.initial-delay-ms must be less than or equal to max-delay-ms"));
+        return Err(format!(
+            "{path}.initial-delay-ms must be less than or equal to max-delay-ms"
+        ));
     }
     if max_attempts < 1 {
         return Err(format!("{path}.max-attempts must be a positive integer"));
@@ -303,7 +313,14 @@ mod tests {
                 "{valid} must pass the pattern"
             );
         }
-        for invalid in ["", &"y".repeat(33), "has space", "dot.name", "slash/name", "ümlaut"] {
+        for invalid in [
+            "",
+            &"y".repeat(33),
+            "has space",
+            "dot.name",
+            "slash/name",
+            "ümlaut",
+        ] {
             assert!(
                 validate_server_name(invalid).is_err(),
                 "{invalid} must fail the pattern"
@@ -364,7 +381,8 @@ mod tests {
             .unwrap_or_else(|error| panic!("reconnect config must decode: {error}")),
             "srv",
         )
-        .unwrap_err_or_else(|| panic!("zero initial delay must refuse"));
+        .err()
+        .unwrap_or_else(|| panic!("zero initial delay must refuse"));
         assert!(
             refused.contains("initial-delay-ms must be a positive finite number"),
             "{refused}"
@@ -377,7 +395,8 @@ mod tests {
             .unwrap_or_else(|error| panic!("reconnect config must decode: {error}")),
             "srv",
         )
-        .unwrap_err_or_else(|| panic!("inverted bounds must refuse"));
+        .err()
+        .unwrap_or_else(|| panic!("inverted bounds must refuse"));
         assert!(
             refused.contains("must be less than or equal to"),
             "{refused}"
@@ -389,8 +408,12 @@ mod tests {
             .unwrap_or_else(|error| panic!("reconnect config must decode: {error}")),
             "srv",
         )
-        .unwrap_err_or_else(|| panic!("zero attempts must refuse"));
-        assert!(refused.contains("max-attempts must be a positive integer"), "{refused}");
+        .err()
+        .unwrap_or_else(|| panic!("zero attempts must refuse"));
+        assert!(
+            refused.contains("max-attempts must be a positive integer"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -410,6 +433,9 @@ mod tests {
                 "command": "x"
             }"#,
         );
-        assert!(config.is_err(), "camelCase keys must refuse under kebab-case");
+        assert!(
+            config.is_err(),
+            "camelCase keys must refuse under kebab-case"
+        );
     }
 }

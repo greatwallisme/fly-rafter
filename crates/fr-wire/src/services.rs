@@ -897,8 +897,9 @@ pub mod mcp_resources {
     /// `{server}` -> `{}`; the disposal replicates the dsh
     /// active-server-name release.
     pub const METHOD_UNREGISTER: u32 = 2;
-    /// The three resource tools' body endpoint: `{"call": WireExecution}`
-    /// answered with the `WireBodyReply` union; unknown servers fail
+    /// The three resource tools' body endpoint: `{"call": WireExecution}`.
+    ///
+    /// Answered with the `WireBodyReply` union; unknown servers fail
     /// with the verbatim
     /// `MCP resource server "X" is unavailable in this agent's scope`.
     pub const METHOD_REQUEST: u32 = 3;
@@ -912,16 +913,19 @@ pub mod mcp_resources {
     /// binary-blob replacement.
     pub const METHOD_RENDER: u32 = 5;
     /// The waterfall bus event carrying one resource request to the
-    /// owning connection (payload `{server, op}`; the owner rewrites the
+    /// owning connection.
+    ///
+    /// Payload `{server, op}`; the owner rewrites the
     /// chain value to the `{ok, value|error}` reply envelope while
-    /// non-owners pass the payload through untouched).
+    /// non-owners pass the payload through untouched.
     pub const EVENT_RESOURCES_REQUEST: &str = "mcp-resources/request";
     /// The waterfall bus event carrying one MCP tool body or render
-    /// projection to the owning connection (payload
-    /// `{server, kind: "execute" | "render", call | args, value?}`; the
-    /// owner rewrites the chain value to the final
+    /// projection to the owning connection.
+    ///
+    /// Payload `{server, kind: "execute" | "render", call | args, value?}`;
+    /// the owner rewrites the chain value to the final
     /// `WireBodyReply` / `ContentBlock[]` bytes, non-owners pass the
-    /// payload through untouched).
+    /// payload through untouched.
     pub const EVENT_TOOLS_ROUTE: &str = "mcp-tools/route";
     /// The first dynamically allocated tool-routing method (each
     /// registered server receives one execute/render method pair from

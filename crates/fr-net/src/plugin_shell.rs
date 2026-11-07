@@ -81,7 +81,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // unstashed: per the export-table contract it is valid for this call only,
 // and copying it would extend its lifetime toward the documented UB window
 // past `teardown`.
-unsafe extern "C" fn setup(_host: *const HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    _host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     Box::into_raw(Box::new(ShellState)).cast::<std::ffi::c_void>()
 }
 

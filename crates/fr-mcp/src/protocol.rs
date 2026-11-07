@@ -1,19 +1,21 @@
 // Rust guideline compliant 2026-11-07
 //! The hand-rolled MCP client protocol (JSON-RPC 2.0 over stdio and
-//! Streamable HTTP), the dsh `@modelcontextprotocol/client` 2.2.0
-//! behavior twin: initialize handshake with version auto-negotiation,
-//! paginated `tools/list`, `tools/call`, the three resource operations,
-//! the `notifications/tools/list_changed` subscription, caller
-//! cancellation, and per-request timeouts.
+//! Streamable HTTP).
+//!
+//! The dsh `@modelcontextprotocol/client` 2.2.0 behavior twin:
+//! initialize handshake with version auto-negotiation, paginated
+//! `tools/list`, `tools/call`, the three resource operations, the
+//! `notifications/tools/list_changed` subscription, caller cancellation,
+//! and per-request timeouts.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 
 /// The pinned MCP protocol revision (the SDK 2.2.0 `LATEST_PROTOCOL_VERSION`;
 /// `auto` negotiation sends this and accepts the server's chosen
@@ -27,7 +29,7 @@ pub const CLIENT_VERSION: &str = "0.0.1";
 pub const NOTIFICATION_TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
 
 /// One protocol failure (mapped onto the bridge's error vocabulary).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
     /// The transport died or refused (text carries the cause).
     Transport(String),
@@ -65,6 +67,11 @@ pub type NotificationListener = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 /// `Transport` contract, test-scriptable).
 pub trait Transport: Send + Sync {
     /// Sends one request frame and awaits the matching response.
+    ///
+    /// # Errors
+    ///
+    /// The framing, transport, RPC-error, timeout, or cancellation arm
+    /// of the protocol failure taxonomy.
     fn request(
         &self,
         id: u64,
@@ -75,6 +82,10 @@ pub trait Transport: Send + Sync {
     ) -> Result<Value, ProtocolError>;
 
     /// Sends one notification frame (fire and forget).
+    ///
+    /// # Errors
+    ///
+    /// The framing or transport arm of the protocol failure taxonomy.
     fn notify(&self, method: &str, params: Value) -> Result<(), ProtocolError>;
 
     /// Installs the notification listener (one per generation).
@@ -106,7 +117,7 @@ pub struct Handshake {
 ///
 /// Any transport, framing, or RPC refusal; the reply's missing
 /// `protocolVersion` is a framing failure.
-pub fn handshake(transport: &Arc<dyn Transport>) -> Result<Handshake, ProtocolError> {
+pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> {
     let reply = transport.request(
         0,
         "initialize",
@@ -121,7 +132,9 @@ pub fn handshake(transport: &Arc<dyn Transport>) -> Result<Handshake, ProtocolEr
     let protocol_version = reply
         .get("protocolVersion")
         .and_then(Value::as_str)
-        .ok_or_else(|| ProtocolError::Framing("initialize reply carries no protocolVersion".to_owned()))?
+        .ok_or_else(|| {
+            ProtocolError::Framing("initialize reply carries no protocolVersion".to_owned())
+        })?
         .to_owned();
     let capabilities = reply.get("capabilities").cloned().unwrap_or(Value::Null);
     let instructions = reply
@@ -144,7 +157,7 @@ pub fn handshake(transport: &Arc<dyn Transport>) -> Result<Handshake, ProtocolEr
 ///
 /// Any page's transport/RPC refusal.
 pub fn list_tools(
-    transport: &Arc<dyn Transport>,
+    transport: &dyn Transport,
     timeout_ms: f64,
     canceled: &Arc<AtomicBool>,
 ) -> Result<Vec<Value>, ProtocolError> {
@@ -170,8 +183,8 @@ pub fn list_tools(
 }
 
 /// Issues one request with the configured deadline.
-fn timed_request(
-    transport: &Arc<dyn Transport>,
+pub(crate) fn timed_request(
+    transport: &dyn Transport,
     method: &str,
     params: Value,
     timeout_ms: f64,
@@ -179,8 +192,24 @@ fn timed_request(
 ) -> Result<Value, ProtocolError> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let timeout = Duration::from_millis(timeout_ms.max(1.0) as u64);
+    // Negative and absurd spans saturate at ~49 days (the config
+    // guarantees a positive finite timeout by default).
+    let timeout = Duration::from_millis(saturating_millis(timeout_ms.max(1.0)));
     transport.request(id, method, params, timeout, canceled)
+}
+
+/// Converts one non-negative millisecond span into the `u64` Duration
+/// domain (the absurd saturates at ~49 days; NaN collapses to zero).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the span is clamped into the u64 domain before the cast"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "the span is clamped non-negative before the cast"
+)]
+fn saturating_millis(span: f64) -> u64 {
+    span.max(0.0).min(f64::from(u32::MAX)) as u64
 }
 
 /// One resource operation (the dsh `McpResourceRequest` union).
@@ -201,7 +230,7 @@ pub enum ResourceOp {
 ///
 /// Any transport/RPC refusal (the disconnected check is the caller's).
 pub fn resource_request(
-    transport: &Arc<dyn Transport>,
+    transport: &dyn Transport,
     op: ResourceOp,
     cursor: Option<&str>,
     uri: Option<&str>,
@@ -223,10 +252,7 @@ pub fn resource_request(
             }
             ("resources/templates/list", params)
         }
-        ResourceOp::Read => (
-            "resources/read",
-            json!({ "uri": uri.unwrap_or_default() }),
-        ),
+        ResourceOp::Read => ("resources/read", json!({ "uri": uri.unwrap_or_default() })),
     };
     timed_request(transport, method, params, timeout_ms, canceled)
 }
@@ -237,7 +263,7 @@ pub fn resource_request(
 /// one reader thread over stdout routing responses by id and
 /// notifications to the listener.
 pub struct StdioTransport {
-    /// The child handle (dropped on close after the kill barrier).
+    /// The child handle (killed and reaped on close).
     child: Mutex<Option<std::process::Child>>,
     /// The pending request map: id -> completion sender.
     pending: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, ProtocolError>>>>,
@@ -249,6 +275,12 @@ pub struct StdioTransport {
     next_id: AtomicU64,
     /// The stdin writer.
     stdin: Mutex<std::process::ChildStdin>,
+}
+
+impl std::fmt::Debug for StdioTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("StdioTransport").finish_non_exhaustive()
+    }
 }
 
 impl StdioTransport {
@@ -313,26 +345,28 @@ impl StdioTransport {
                 continue;
             };
             if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                let outcome = if let Some(error) = frame.get("error") {
-                    Err(ProtocolError::Rpc {
-                        code: error.get("code").and_then(Value::as_i64).unwrap_or_default(),
-                        message: error
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    })
-                } else {
-                    Ok(frame.get("result").cloned().unwrap_or(Value::Null))
-                };
+                let outcome = frame.get("error").map_or_else(
+                    || Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
+                    |error| {
+                        Err(ProtocolError::Rpc {
+                            code: error
+                                .get("code")
+                                .and_then(Value::as_i64)
+                                .unwrap_or_default(),
+                            message: error
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        })
+                    },
+                );
                 let sender = self
                     .pending
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&id);
-                if let Some(sender) = sender {
-                    let () = sender.send(outcome).unwrap_or(());
-                }
+                let () = sender.map_or((), |sender| sender.send(outcome).unwrap_or(()));
                 continue;
             }
             if let Some(method) = frame.get("method").and_then(Value::as_str) {
@@ -340,7 +374,7 @@ impl StdioTransport {
                 let listener = self
                     .listener
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
                 if let Some(listener) = listener {
                     listener(method, &params);
@@ -352,7 +386,7 @@ impl StdioTransport {
             &mut *self
                 .pending
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for (_, sender) in pending {
             let () = sender
@@ -397,7 +431,7 @@ impl Transport for StdioTransport {
             let mut stdin = self
                 .stdin
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             stdin
                 .write_all(&encoded)
                 .and_then(|()| stdin.flush())
@@ -407,7 +441,7 @@ impl Transport for StdioTransport {
         let _ = self
             .pending
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, tx);
         let deadline = Instant::now() + timeout;
         loop {
@@ -415,7 +449,7 @@ impl Transport for StdioTransport {
                 let _ = self
                     .pending
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&id);
                 return Err(ProtocolError::Canceled);
             }
@@ -424,7 +458,7 @@ impl Transport for StdioTransport {
                 let _ = self
                     .pending
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&id);
                 return Err(ProtocolError::Timeout);
             }
@@ -433,7 +467,7 @@ impl Transport for StdioTransport {
             // loop immediately whenever it lands first.
             match rx.recv_timeout(deadline - now) {
                 Ok(outcome) => return outcome,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(ProtocolError::Transport(
                         "the routing worker is gone".to_owned(),
@@ -460,7 +494,7 @@ impl Transport for StdioTransport {
         let mut stdin = self
             .stdin
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         stdin
             .write_all(&encoded)
             .and_then(|()| stdin.flush())
@@ -471,18 +505,30 @@ impl Transport for StdioTransport {
         *self
             .listener
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(listener);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     fn close(&self) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Kill and reap the child first (dsh `StdioClientTransport.close`
+        // semantics): the reader thread observes EOF and winds down, and
+        // the reaped handle leaves no zombie when the transport drops.
+        let mut child_slot = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(child) = child_slot.as_mut() {
+            let () = child.kill().unwrap_or(());
+            let () = child.wait().map_or((), |_| ());
+        }
+        drop(child_slot);
         let pending = std::mem::take(
             &mut *self
                 .pending
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for (_, sender) in pending {
             let () = sender
@@ -513,8 +559,9 @@ impl JoinHandleDiscard for std::thread::JoinHandle<()> {
 
 // ---- The Streamable HTTP transport ----
 
-/// The Streamable HTTP transport: POSTed JSON-RPC requests; the
-/// response either arrives as one `application/json` frame or on an
+/// The Streamable HTTP transport: JSON-RPC requests over POST.
+///
+/// The response either arrives as one `application/json` frame or on a
 /// `text/event-stream` body whose `data:` lines carry the JSON-RPC
 /// messages (the dsh SDK `StreamableHTTPClientTransport` contract).
 pub struct HttpTransport {
@@ -526,24 +573,31 @@ pub struct HttpTransport {
     fetch: Arc<dyn fr_net::http::Fetch>,
     /// The observed close signal.
     closed: AtomicBool,
-    /// The pending request map: id -> completion sender.
-    pending: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, ProtocolError>>>>,
     /// The installed notification listener.
     listener: Mutex<Option<NotificationListener>>,
     /// The request id counter (per generation).
     next_id: AtomicU64,
 }
 
+impl std::fmt::Debug for HttpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("HttpTransport").finish_non_exhaustive()
+    }
+}
+
 impl HttpTransport {
     /// One transport over one fetch backend.
     #[must_use]
-    pub fn new(url: String, headers: Vec<(String, String)>, fetch: Arc<dyn fr_net::http::Fetch>) -> Arc<Self> {
+    pub fn new(
+        url: String,
+        headers: Vec<(String, String)>,
+        fetch: Arc<dyn fr_net::http::Fetch>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             url,
             headers,
             fetch,
             closed: AtomicBool::new(false),
-            pending: Mutex::new(HashMap::new()),
             listener: Mutex::new(None),
             next_id: AtomicU64::new(1),
         })
@@ -551,7 +605,12 @@ impl HttpTransport {
 
     /// Parses one SSE body for the frame with one request id, routing
     /// any interleaved notifications to the listener.
-    fn drain_sse(&self, body: &mut dyn std::io::Read, id: u64, timeout: Duration) -> Result<Value, ProtocolError> {
+    fn drain_sse(
+        &self,
+        body: &mut dyn std::io::Read,
+        id: u64,
+        timeout: Duration,
+    ) -> Result<Value, ProtocolError> {
         let deadline = Instant::now() + timeout;
         let mut buffered = String::new();
         let mut chunk = [0_u8; 4096];
@@ -559,9 +618,8 @@ impl HttpTransport {
         loop {
             // Fill the buffer byte-by-byte through the incremental
             // reader (the SSE face consumes it chunk by chunk).
-            let read = std::io::Read::read(body, &mut chunk).map_err(|error| {
-                ProtocolError::Transport(format!("sse read: {error}"))
-            })?;
+            let read = std::io::Read::read(body, &mut chunk)
+                .map_err(|error| ProtocolError::Transport(format!("sse read: {error}")))?;
             if read == 0 {
                 return Err(ProtocolError::Transport(
                     "the event stream closed without the response".to_owned(),
@@ -576,14 +634,14 @@ impl HttpTransport {
                     if let Ok(frame) = serde_json::from_str::<Value>(&data) {
                         data.clear();
                         if frame.get("id").and_then(Value::as_u64) == Some(id) {
-                            return frame_outcome(frame);
+                            return frame_outcome(&frame);
                         }
                         if let Some(method) = frame.get("method").and_then(Value::as_str) {
                             let params = frame.get("params").cloned().unwrap_or(Value::Null);
                             let listener = self
                                 .listener
                                 .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .clone();
                             if let Some(listener) = listener {
                                 listener(method, &params);
@@ -603,10 +661,13 @@ impl HttpTransport {
 }
 
 /// Maps one JSON-RPC frame onto the outcome (result or RPC error).
-fn frame_outcome(frame: Value) -> Result<Value, ProtocolError> {
+fn frame_outcome(frame: &Value) -> Result<Value, ProtocolError> {
     if let Some(error) = frame.get("error") {
         return Err(ProtocolError::Rpc {
-            code: error.get("code").and_then(Value::as_i64).unwrap_or_default(),
+            code: error
+                .get("code")
+                .and_then(Value::as_i64)
+                .unwrap_or_default(),
             message: error
                 .get("message")
                 .and_then(Value::as_str)
@@ -649,17 +710,17 @@ impl Transport for HttpTransport {
             ),
         ];
         headers.extend(self.headers.iter().cloned());
-        let response = self
-            .fetch
-            .fetch(fr_net::http::HttpRequest {
-                method: fr_net::http::HttpMethod::Post,
-                url: self.url.clone(),
-                headers,
-                body: Some(serde_json::to_vec(&frame).map_err(|error| {
-                    ProtocolError::Framing(format!("request encode: {error}"))
-                })?),
-            })
-            .map_err(|error| ProtocolError::Transport(error.message().to_owned()))?;
+        let response =
+            self.fetch
+                .fetch(fr_net::http::HttpRequest {
+                    method: fr_net::http::HttpMethod::Post,
+                    url: self.url.clone(),
+                    headers,
+                    body: Some(serde_json::to_vec(&frame).map_err(|error| {
+                        ProtocolError::Framing(format!("request encode: {error}"))
+                    })?),
+                })
+                .map_err(|error| ProtocolError::Transport(error.message().to_owned()))?;
         if canceled.load(Ordering::SeqCst) {
             return Err(ProtocolError::Canceled);
         }
@@ -669,7 +730,10 @@ impl Transport for HttpTransport {
                 response.status
             )));
         }
-        let content_type = response.header("content-type").unwrap_or_default().to_owned();
+        let content_type = response
+            .header("content-type")
+            .unwrap_or_default()
+            .to_owned();
         let mut body = response.body;
         if content_type.starts_with("text/event-stream") {
             self.drain_sse(&mut *body, id, timeout)
@@ -678,15 +742,9 @@ impl Transport for HttpTransport {
             std::io::Read::read_to_end(&mut *body, &mut bytes)
                 .map_err(|error| ProtocolError::Transport(format!("body read: {error}")))?;
             frame_outcome(
-                serde_json::from_slice(&bytes)
+                &serde_json::from_slice(&bytes)
                     .map_err(|error| ProtocolError::Framing(format!("body decode: {error}")))?,
             )
-            .and_then(|value| {
-                // The single-JSON shape carries the response directly;
-                // envelope-less bodies are framing failures.
-                let _ = value;
-                Ok(value)
-            })
         }
     }
 
@@ -709,17 +767,17 @@ impl Transport for HttpTransport {
             ),
         ];
         headers.extend(self.headers.iter().cloned());
-        let response = self
-            .fetch
-            .fetch(fr_net::http::HttpRequest {
-                method: fr_net::http::HttpMethod::Post,
-                url: self.url.clone(),
-                headers,
-                body: Some(serde_json::to_vec(&frame).map_err(|error| {
-                    ProtocolError::Framing(format!("notify encode: {error}"))
-                })?),
-            })
-            .map_err(|error| ProtocolError::Transport(error.message().to_owned()))?;
+        let response =
+            self.fetch
+                .fetch(fr_net::http::HttpRequest {
+                    method: fr_net::http::HttpMethod::Post,
+                    url: self.url.clone(),
+                    headers,
+                    body: Some(serde_json::to_vec(&frame).map_err(|error| {
+                        ProtocolError::Framing(format!("notify encode: {error}"))
+                    })?),
+                })
+                .map_err(|error| ProtocolError::Transport(error.message().to_owned()))?;
         if response.status < 200 || response.status >= 300 {
             return Err(ProtocolError::Transport(format!(
                 "the endpoint answered HTTP {}",
@@ -733,7 +791,7 @@ impl Transport for HttpTransport {
         *self
             .listener
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(listener);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     fn close(&self) {

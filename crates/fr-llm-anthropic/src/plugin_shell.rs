@@ -145,7 +145,11 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // hub's workers publish `llm/chunk-ready` through a copy of it (the
 // outbound.rs judgment: the copy stays valid until this activation's
 // `teardown` returns, and the hub joins every worker before then).
-unsafe extern "C" fn setup(host: *const HostExports) -> *mut std::os::raw::c_void {
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    _config: *const u8,
+    _config_len: usize,
+) -> *mut std::os::raw::c_void {
     let emit = if host.is_null() {
         None
     } else {
