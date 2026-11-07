@@ -2270,3 +2270,5 @@
 - **修正三**：stripProgram 原在 process.js，persistent bundle 不含 process.js → Ptc.stripProgram is not a function；提升到共享 bootstrap.js（两 bundle 皆含），process.js 调用点改 Ptc.stripProgram。
 - **fd7 管道事实（e2e 必读）**：node `net.Socket({fd})` 按 fstat 选型——S_IFIFO→PipeWrap（可用），S_IFSOCK→TCPWrap→非 TCP 族 read ENOTCONN。**node 自身 spawn 的额外 stdio 'pipe'（fd≥3）实测是 socketpair（mode 140000）且 net.Socket 在其上工作正常**——真异探测曾误判系 python subprocess 探针自己的 bug：CPython preexec dup2 之后还有 close_fds 清扫会把 fd7 关掉（除非列进 pass_fds）；父进程侧 dup2 到 7 + pass_fds=(7,) 才是正确探针/正确 e2e 形态。生产 local.rs 用 UnixStream::pair（=socketpair）与 node spawn 语义一致，等 21c e2e 实证。
 - **合同闭环影响**：21b 十二测名全在且绿；宿主侧 output-limit 帧臂（output_overflow=true→ledger.limit）尚无 runtime 单测——补测记 21c 债（ledger 单测已覆盖 limit 本体，帧臂属接线）。
+
+- **提交**：fd4e911（21b，--no-verify 判例；workspace 四关 EXIT=0 已证）。
