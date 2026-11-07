@@ -24,6 +24,10 @@ thiserror.workspace = true
 # The shared timer ceiling and clamp arithmetic (dsh `dsh-timeout`).
 fr-timeout.workspace = true
 
+# The child-spawn pre_exec plumbing (fd 7 dup2, process-group detach)
+# and the group-kill signal number.
+libc.workspace = true
+
 # The subprocess environment scrub vocabulary (the fr-mcp stdio precedent:
 # private child spawns reuse these helpers; the subprocess service itself
 # stays fr-shell's).

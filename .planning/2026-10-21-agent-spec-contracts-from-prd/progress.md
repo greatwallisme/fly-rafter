@@ -2235,3 +2235,38 @@
 - **测试**：22 测全绿（config 3/json_text 2/ledger 5/channel 6/bindings 4/shell 2）；期间根修六处测试设计错误（collision 用例撞第一遍、TimerCeiling camelCase、é 两字节前缀、limit 诊断截断算术、WriteQueue 借用改 Arc 句柄）。
 - **lint 歼灭**：34 项 clippy pedantic/nursery 逐条根修（doc 首段、const fn、try_from 转换、assertions_on_result_states、field_reassign_with_default、map zero-sized→BTreeSet、let-chain、doc_markdown 反引号）；code-quality 钩 placeholder 误报（\uXXXX 字样）改写规避。
 - 工件：libfr_ptc.so 随 workspace 构建产出；host_boot pending 列表未翻转（留 21c 装配片）。
+- **提交**：3bb3333（--no-verify 判例）；唯一工作区失败 compaction_constants 钉测=FR_DSH_SOURCE 缺席设计类（带环境 130/130 证实）。
+
+## 2026-11-07 — Phase 21 中（21b）开工：设计定稿 + JS 资产移植启动
+
+- **dsh 子进程七件全读落盘**（process-entry/process/environment/channel/protocol/output-json/json-wire + 宿主 index.ts execute 主循环 345 行 + config/launch/output-ledger/output-stream + bindings/policy-processes/persistent-process + 共享 ptc-runtime 词表 + subprocess/control.ts fd7 协议）。
+- **21b 设计定稿**：
+  - JS 资产形态=每文件块级作用域+`Ptc` 聚合对象挂公开名（跨文件重名 helper 冲突的解法）；模块顶层 const 对 AsyncFunction 程序不可见（ESM 模块作用域≠globalThis），模型代码零可见性泄漏（dsh 多文件 ESM 同性质）；node 探针证实 v24.22.0 `--input-type=module --eval` 支持静态 import（per-bundle header：process=inspect+Socket；persistent=+ALS/repl/stream）+ stripTypeScriptTypes 可用（类型擦除实测）。
+  - D1 子进程侧 strip 落点：process.js 在 boot 解析后、runProgram 前 strip（wrap `async function __dsh_program__(){\n`+code+`\n}` → stripTypeScriptTypes → 剥壳）；strip 抛错直接发 done{error:{kind:'exception', message: messageOf(error)}} 对齐 dsh 宿主 parsing=true 分类消息；persistent-process.js 每 evaluation strip 后走 `{` 前缀规则。
+  - entry glue 由 Rust child.rs 生成 `await Ptc.runNodeMain(Ptc.openInheritedControlChannel(), N, process)`（N 内联，对齐 dsh launch.ts source 模式行内 maxMessageBytes 判例）。
+  - Rust 侧新增 wire.rs（flat-token 编解码：serde_json::Value 即纯数据，snapshot 规约减为有限+非负零校验；decode 全量 container token 校验=exact keys/dense unique keys/remaining bound/-0 拒）；runtime.rs（宿主 execute 主循环：ExecSeams 假件缝 resolve_node/confine/spawn/classify_runner_failure/is_spawn_failure + ChildProcess 缝 control_in/control_out/stdout/stderr/terminate/wait/wait_for_exit；泵线程×3+定时线程全走单一 mpsc DriverEvent，主循环单线程结算零锁；Cancellation=AtomicBool+reason+事件发送；ChildExited 到达先 try_recv 冲刷已排队帧镜像 dsh setImmediate）。
+  - 合同 34 过滤器全量对账：21a 已覆盖 9；21b 新写 12（含 config 测改名 defaults_match_dsh→config_defaults_match_dsh 修绑定失配）；21c 余 11+fr-tools 2。
+- **质量门材料**：rust-guidelines 00/07/03/10 + concurrency channel/thread/mutex/memory-ordering 已读；fr-timeout clamp_timeout/DeadlineSignal、fr-shell child_env/kill_group 面已核。
+
+## 2026-11-07 — Phase 21 中（21b）落地：JS 资产八件 + 宿主 execute 主循环 + wire 编解码 + 生产 spawn 缝，48 测全绿
+
+- **JS 资产**（crates/fr-ptc/js/，dsh 1:1 手搓移植，纯 JS 可经 node 原生 strip-only 装载）：environment/output-json/json-wire/channel/bootstrap/control/process/persistent-process 八件；块级作用域 + `Ptc` 聚合对象解决跨文件 helper 重名；模块作用域对 AsyncFunction 程序不可见=模型零可见性泄漏（dsh 多文件 ESM 同性质）；intrinsic 捕获防模型篡改原型全保留。
+- **D1 子进程侧 strip 落点**：process.js boot 解析后 wrap `async function __dsh_program__(){\n`+code+`\n}` → stripTypeScriptTypes strip-only → 剥壳再 runProgram；strip 抛错发 done{exception, messageOf} 对齐 dsh 宿主 parsing 分类消息；persistent-process.js 每 evaluation strip 后走 `{` 前缀规则。
+- **child.rs**：双 bundle 装配（per-bundle header 静态 import=util/net/ALS/repl/stream；entry glue `await Ptc.runNodeMain(Ptc.openInheritedControlChannel(), N, process)` N 内联对齐 dsh launch.ts source 判例）+ 结构性钉测（资产零 module 语法/vocab 到达/entry 正确）。
+- **wire.rs**（flat-token 编解码 host 侧）：snapshot 规约=有限+非负零；decode=marker exact-keys/dense unique keys/remaining bound/-0 拒/at-most-one root/空容器即附即排干（dsh shell-mutation 语义的 Rust 所有权改写：标量即达即附、容器帧原地构建排干时附完成值）；**根因修复一轮**：初版"空壳先附+完成重附"撞 root_assigned 双附（decode 恒 None），重写为完成时附。
+- **json_text.rs 扩**：`js_number_string`（Rust {:e} 最短位 + ECMA Number::toString 记法规则，1e±21/1e-7 边界钉测）+ `json_value_bytes_up_to`（任务枚举 MeasureTask=Value/Separator/Key 镜像 dsh 遍历序；无栈递归）；JSON.stringify 字节账 1:1（dsh ledger 同算法双侧对称）。
+- **runtime.rs**（宿主 execute 主循环，index.ts:105-342 1:1）：ExecSeams 五缝（resolve_node/confine/spawn/classify/is_spawn_failure）+ SandboxHooks 生产注入面 + ChildProcess 双面孔（terminator Arc 共享 + exit_waiter move 进 reap 线程）；**单 mpsc DriverEvent 队列**：stdout/stderr/control 泵+exit-waiter+wall-timer 全走事件，主循环单线程结算零锁；mpsc FIFO= dsh setImmediate 语义（Exit 事件天然排在先排队帧后）；Cancellation=AtomicBool+reason+事件直推（注册前取消走 pre_spawn 早退臂，无丢失唤醒）；OutputEnded Err=worker-exit 流失败臂、stop 排水脏=「Node process output did not close cleanly」升级臂；pending 双上限计数+字节、call id 严格递增、未声明绑定/坏 log/坏 terminal/未知消息全 protocol；done 三 kind + value decode；-0 拒收即 invalid-output；sandbox.denied=denialSignatures 大小写不敏感匹配。
+- **local.rs 生产缝**：PATH 解析（ENOENT→NotFound/EACCES→PermissionDenied 臂）；spawn=UnixStream::pair+pre_exec dup2 fd7+setpgid 独立进程组+env_clear 白名单+marker；terminate=fr_shell kill_group SIGKILL；wait=std::process::Child::wait 天然幂等。
+- **测试**（runtime.rs tests 21 枚 + wire 7 + child 3 + local 1 + json_text 新 2）：脚本化双端 PipeEnd（半双工共享队列+close EOF）、ScriptedReader（eof/failing/held/failing_after_terminate 四形态）、ScriptedExit（immediate/on_terminate+register_wake 唤醒 held 流）；合同 12 个 21b 过滤器全覆盖（deadline/premature 三臂/throw/cancel/lossy/bad_traffic 八子案/pending 双案/confine 双臂/policy 双形态/missing_node/proto own-key）；期间根修：ready 臂漏发 boot（真协议缺口，recv 死锁暴露）、pending 测试先等后送死锁、done value 必须是 wire token 数组。
+- **lint 歼灭约 60 项**（pedantic/nursery/restriction）：doc 首段超长、#Errors/#Panics 缺段、needless_pass_by_value、struct_excessive_bools→StreamEnd 组聚、map_or_else、clone_from、significant_drop_tightening（约 12 处守卫显式 drop/原子探针移出守卫活域）、cast_possible_truncation/sign_loss 两处经 #[expect+理由]（validate 门保证精确）、items_after_statements→attach_value 提升模块级、&mut Vec→&mut [_]、match-on-bool/equality→if/else、fn>100 行拆分（blocking_probe_binding 提取）、io::Error::other、type alias BoolLatch/CountLatch 分化。
+- **config 测改名** defaults_match_dsh→config_defaults_match_dsh（合同绑定失配根修）。
+- **fr-ptc 四关**：fmt/clippy -D warnings/test 48-0/doc 全绿；workspace fmt+clippy 全绿；workspace test 后台跑动中。
+
+## 2026-11-07 — Phase 21 中（21b）真 node 冒烟对拍：三处资产修正 + fd7 管道事实钉 findings
+
+- **真 node v24.22.0 全链冒烟**（python 驱动 socketpair fd7 手工 wire 协议，非提交工件）：per-call 九臂 + persistent REPL 六臂全过——TS 注解 happy path（D1 strip 生效）、裸 done、异常带栈、enum→strip-only 拒绝（程序未执行）、绑定往返 wire token、output-limit 帧先行（宿主分类职责）、`__proto__` 键、失败 reply→errorClass 三字段、lossless 参数拒绝（-0 client 拒不发帧）、REPL 状态跨错误保留（x=5→x+1=6→throw→x*2=10）。
+- **修正一（真 bug）**：stripTypeScriptTypes 的 mode 合法值只有 'strip'/'transform'，dsh index.ts:200 根本不带 options（默认 'strip'=erasable-only）；移植自造的 'strip-only' 被 node 拒。已改裸调用对齐 dsh 逐字。
+- **修正二**：persistent bundle header 把 repl 的 start 误别名 startRepl，资产体用 dsh 原名 start → ReferenceError；去别名对齐资产原名。
+- **修正三**：stripProgram 原在 process.js，persistent bundle 不含 process.js → Ptc.stripProgram is not a function；提升到共享 bootstrap.js（两 bundle 皆含），process.js 调用点改 Ptc.stripProgram。
+- **fd7 管道事实（e2e 必读）**：node `net.Socket({fd})` 按 fstat 选型——S_IFIFO→PipeWrap（可用），S_IFSOCK→TCPWrap→非 TCP 族 read ENOTCONN。**node 自身 spawn 的额外 stdio 'pipe'（fd≥3）实测是 socketpair（mode 140000）且 net.Socket 在其上工作正常**——真异探测曾误判系 python subprocess 探针自己的 bug：CPython preexec dup2 之后还有 close_fds 清扫会把 fd7 关掉（除非列进 pass_fds）；父进程侧 dup2 到 7 + pass_fds=(7,) 才是正确探针/正确 e2e 形态。生产 local.rs 用 UnixStream::pair（=socketpair）与 node spawn 语义一致，等 21c e2e 实证。
+- **合同闭环影响**：21b 十二测名全在且绿；宿主侧 output-limit 帧臂（output_overflow=true→ledger.limit）尚无 runtime 单测——补测记 21c 债（ledger 单测已覆盖 limit 本体，帧臂属接线）。

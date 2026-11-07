@@ -62,6 +62,15 @@ impl ByteTransport for std::net::TcpStream {
     }
 }
 
+impl ByteTransport for std::os::unix::net::UnixStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        Read::read(self, buf)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        Write::write_all(self, buf)
+    }
+}
+
 /// One frame pulled off the wire.
 ///
 /// The decoded JSON and its exact body length (the dsh `(message,
@@ -172,7 +181,7 @@ impl FrameParser {
 /// queue total crosses `max_bytes`, or the transport error when the
 /// write fails.
 pub fn send_frame(
-    transport: &mut impl ByteTransport,
+    transport: &mut (impl ByteTransport + ?Sized),
     value: &serde_json::Value,
     queue: &WriteQueue,
 ) -> Result<(), ChannelError> {

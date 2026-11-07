@@ -15,9 +15,13 @@
 
 pub mod bindings;
 pub mod channel;
+pub mod child;
 pub mod config;
 pub mod json_text;
 pub mod ledger;
+pub mod local;
 pub mod plugin_shell;
+pub mod runtime;
+pub mod wire;
 
 mod export;

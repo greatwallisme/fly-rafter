@@ -31,11 +31,11 @@
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
 
 ### Phase 21 — fr-ptc
-**Status:** 合同✓（2026-11-07：D1=1A 子进程侧 strip+D2=2A PATH 解析用户裁决落 Decisions；23 Decisions+17 Boundaries 项；37 场景绑 34 真测名（7 e2e+24 fr-ptc unit+2 fr-tools unit+1 defer unit）；lint Quality 100% 零 issue；三门绿；contract 已读；实现未动）
+**Status:** 合同✓（2026-11-07：D1=1A 子进程侧 strip+D2=2A PATH 解析用户裁决落 Decisions；23 Decisions+17 Boundaries 项；37 场景绑 34 真测名（7 e2e+24 fr-ptc unit+2 fr-tools unit+1 defer unit）；lint Quality 100% 零 issue；三门绿；contract 已读；21a 已落地提交 3bb3333，21b 进行中）
 
 1. 勘察 ✓（dsh 侧全读 18 文件+宿主桥四件+escalation+控制 fd+clampTimeout；fr 缝位十一锚+三执法点抽核：ptc_transport 缝 registry.rs:216/352、坍缩内建 487-556/1195、fr-sandbox escalation.rs:245）
 2. 合同 ✓（本条上）
-3. 实现中（21a 已落地）：crate 骨架+export/shell（ModeWatch 观察臂）+config 默认值/validate+json_text 字节账+OutputLedger+FrameParser/WriteQueue+bindings 四词表两遍校验——22 测全绿，crate 四关绿，工作区门后台跑；**21b 待做**：子进程 JS 资产七件移植（含子进程侧 strip D1）+宿主 execute 主循环+flat-token wire 编解码+spawn/timeout/abort/worker-exit 分类测试；**21c**：run_code 桥（司机 lane/PtcCalls/升级接线）+声明生成+双 section+set-ptc-transport 安装臂（fr-tools service.rs）+persistent Kernel+e2e 七枚+host_boot 翻转
+3. 实现中（21a 已落地 3bb3333；**21b 已落地**：JS 资产八件移植含子进程侧 strip D1+宿主 execute 主循环+flat-token wire 编解码+生产 spawn 缝 local.rs+分类测试 22 枚——fr-ptc 49 测四关全绿；真 node 冒烟 per-call 九臂+persistent REPL 六臂全过（修正三：strip mode 裸调用对齐 dsh/start 去别名/stripProgram 升共享 bootstrap.js）；期间根修 ready 臂漏发 boot 真协议缺口+decode 双附根因等；fd7 管道事实钉 findings：node 额外 stdio pipe=socketpair 且 net.Socket 可用、CPython 探针 pass_fds 坑）；**21c 待做**：run_code 桥（司机 lane/PtcCalls/升级接线）+声明生成+双 section+set-ptc-transport 安装臂（fr-tools service.rs）+persistent Kernel+e2e 七枚+host_boot 翻转
 4. 测试：21a 22 枚已绿；21b/21c 按层补（见合同 34 测名）
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步闭环 → 提交
 

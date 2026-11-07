@@ -167,7 +167,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_dsh() {
+    fn config_defaults_match_dsh() {
         let config = PtcConfig::default();
         assert_eq!(config.execution_mode, ExecutionMode::PerCall);
         assert_eq!(config.execution_mode.as_str(), "per-call");
