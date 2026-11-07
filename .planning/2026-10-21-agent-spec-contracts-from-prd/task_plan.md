@@ -31,7 +31,7 @@
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
 
 ### Phase 20 — fr-mcp
-**Status:** complete（2026-11-07 收口：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；explain+stamp 干跑；下一片 Phase 21 fr-ptc）
+**Status:** complete（commit 50207e3：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；workspace FR_DSH_SOURCE EXIT=0；explain+stamp 干跑；下一片 Phase 21 fr-ptc）
 
 1. 勘察 ✓（dsh mcp-client 1209 行+mcp-resources 217 行全读+测试面 103 枚清单+dougong provide=(name,realm) 实证+fr 缝位十锚全绿；裁决点 D1 crate 形态待用户裁）
 2. 合同 ✓（D1=1A 裁决落 Decision+协议栈手搓/realm-keyed/每服务器一 slot/kebab 键/协议版本钉六派生行；Allowed 扩 fr-mcp-resources 等 8 路径；25 场景绑真测（23 需求+集成/e2e 两枚）+验证层级/替身元数据+lint-ack 二；lint Quality 100%≥0.7；contract 已读；**收口日补 D2 行**（图片准入裁决+route 载体+三元组+down-hook+diagnostics 沉槽）+Allowed Changes 扩 8 文件）
