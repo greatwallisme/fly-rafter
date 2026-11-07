@@ -159,7 +159,8 @@ fly-rafter/
     fr-llm-openai       # OpenAI-compatible（可配 base-url）
     fr-llm-anthropic    # Anthropic 官方
     fr-llm-retry        # provider 重试插件（dsh llm-retry 1:1：挂 agent/request-error，持久 llm/retry+llm/retry-started 事件+投影状态，超限回落向循环抛错；策略所有权在 fr-llm；2026-11-04 决策 47 2A）
-    fr-mcp              # MCP 客户端（stdio + Streamable HTTP）
+    fr-mcp              # MCP 客户端（stdio + Streamable HTTP；每服务器一 loader slot 的 connection 插件，dsh mcp-client 1:1）
+    fr-mcp-resources    # MCP 资源 hub（单例：provide "mcp-resources" 服务+三资源工具+mcp-resource-servers section+realm-keyed 服务器注册表，dsh mcp-resources 1:1；2026-11-07 Phase 20 裁决 D1 1A 双 crate）
     fr-subagent         # 同进程 spawn/fork（子 realm）
     fr-subagent-acp     # ACP 委派桥（与 fr-acp 共享 ACP 客户端代码）
     fr-commands         # 斜杠命令框架 + 内置命令

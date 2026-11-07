@@ -100,6 +100,7 @@ fn input_for(name: &str, arguments: Value) -> ToolExecutionInput {
         schema: None,
         arguments,
         agent: None,
+        route: None,
         parent: None,
         signal: ToolSignal::plain(DeadlineSignal::new()),
     }

@@ -91,6 +91,12 @@ pub trait Transport: Send + Sync {
     /// Installs the notification listener (one per generation).
     fn set_listener(&self, listener: NotificationListener);
 
+    /// Installs the generation-down hook (fired once when the transport
+    /// observes its death signal: the stdio reader's EOF, a
+    /// connection-level request failure on HTTP, or an explicit
+    /// `close`).
+    fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>);
+
     /// Closes the transport; in-flight requests observe
     /// [`ProtocolError::Transport`].
     fn close(&self);
@@ -269,6 +275,8 @@ pub struct StdioTransport {
     pending: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, ProtocolError>>>>,
     /// The installed notification listener.
     listener: Mutex<Option<NotificationListener>>,
+    /// The generation-down hook (fired once at the reader's EOF).
+    down_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The observed close signal.
     closed: AtomicBool,
     /// The request id counter (per generation).
@@ -321,6 +329,7 @@ impl StdioTransport {
             child: Mutex::new(Some(child)),
             pending: Mutex::new(HashMap::new()),
             listener: Mutex::new(None),
+            down_hook: Mutex::new(None),
             closed: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             stdin: Mutex::new(stdin),
@@ -332,6 +341,19 @@ impl StdioTransport {
 
     /// The reader thread body: frame responses by id, notify the listener.
     fn read_loop(&self, stdout: std::process::ChildStdout) {
+        // The reader's exit doubles as the generation-down signal (the
+        // dsh client `onclose` twin): whichever path winds the loop
+        // down, the supervisor must wake to run the reconnect policy.
+        struct FireOnExit<'a> {
+            /// The owning transport.
+            transport: &'a StdioTransport,
+        }
+        impl Drop for FireOnExit<'_> {
+            fn drop(&mut self) {
+                self.transport.fire_down_hook();
+            }
+        }
+        let _exit = FireOnExit { transport: self };
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
             let Ok(line) = line else {
@@ -403,7 +425,28 @@ impl StdioTransport {
     }
 }
 
+impl StdioTransport {
+    /// Fires the generation-down hook at most once.
+    fn fire_down_hook(&self) {
+        let hook = self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
 impl Transport for StdioTransport {
+    fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
     fn request(
         &self,
         _id: u64,
@@ -512,6 +555,7 @@ impl Transport for StdioTransport {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.fire_down_hook();
         // Kill and reap the child first (dsh `StdioClientTransport.close`
         // semantics): the reader thread observes EOF and winds down, and
         // the reaped handle leaves no zombie when the transport drops.
@@ -577,6 +621,9 @@ pub struct HttpTransport {
     listener: Mutex<Option<NotificationListener>>,
     /// The request id counter (per generation).
     next_id: AtomicU64,
+    /// The generation-down hook (fired once at a connection-level
+    /// failure or an explicit close).
+    down_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl std::fmt::Debug for HttpTransport {
@@ -600,7 +647,20 @@ impl HttpTransport {
             closed: AtomicBool::new(false),
             listener: Mutex::new(None),
             next_id: AtomicU64::new(1),
+            down_hook: Mutex::new(None),
         })
+    }
+
+    /// Fires the generation-down hook at most once.
+    fn fire_down_hook(&self) {
+        let hook = self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     /// Parses one SSE body for the frame with one request id, routing
@@ -621,6 +681,7 @@ impl HttpTransport {
             let read = std::io::Read::read(body, &mut chunk)
                 .map_err(|error| ProtocolError::Transport(format!("sse read: {error}")))?;
             if read == 0 {
+                self.fire_down_hook();
                 return Err(ProtocolError::Transport(
                     "the event stream closed without the response".to_owned(),
                 ));
@@ -679,6 +740,13 @@ fn frame_outcome(frame: &Value) -> Result<Value, ProtocolError> {
 }
 
 impl Transport for HttpTransport {
+    fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
     fn request(
         &self,
         _id: u64,
@@ -710,17 +778,26 @@ impl Transport for HttpTransport {
             ),
         ];
         headers.extend(self.headers.iter().cloned());
-        let response =
-            self.fetch
-                .fetch(fr_net::http::HttpRequest {
-                    method: fr_net::http::HttpMethod::Post,
-                    url: self.url.clone(),
-                    headers,
-                    body: Some(serde_json::to_vec(&frame).map_err(|error| {
-                        ProtocolError::Framing(format!("request encode: {error}"))
-                    })?),
-                })
-                .map_err(|error| ProtocolError::Transport(error.message().to_owned()))?;
+        let response = self.fetch.fetch(fr_net::http::HttpRequest {
+            method: fr_net::http::HttpMethod::Post,
+            url: self.url.clone(),
+            headers,
+            body: Some(
+                serde_json::to_vec(&frame)
+                    .map_err(|error| ProtocolError::Framing(format!("request encode: {error}")))?,
+            ),
+        });
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                // A connection-level refusal (refused, unreachable,
+                // reset) is the HTTP generation's death signal (no
+                // standing SSE stream exists to watch); an HTTP status
+                // answer keeps the generation alive by contrast.
+                self.fire_down_hook();
+                return Err(ProtocolError::Transport(error.message().to_owned()));
+            }
+        };
         if canceled.load(Ordering::SeqCst) {
             return Err(ProtocolError::Canceled);
         }
@@ -795,7 +872,9 @@ impl Transport for HttpTransport {
     }
 
     fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.fire_down_hook();
+        }
     }
 
     fn is_closed(&self) -> bool {

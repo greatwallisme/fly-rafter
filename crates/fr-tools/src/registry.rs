@@ -829,6 +829,7 @@ impl ToolRegistry {
             schema: input.schema.clone(),
             arguments: input.arguments.clone(),
             agent: input.agent.clone(),
+            route: input.route.clone(),
             parent: input.parent,
             signal: Arc::clone(&input.signal),
         };

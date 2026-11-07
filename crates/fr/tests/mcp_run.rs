@@ -111,7 +111,7 @@ for line in sys.stdin:
 "#;
 
 /// The first exchange: one `mcp__demo__echo` tool call (the deepseek SSE
-/// tool_use shape, an empty `input` block plus `input_json_delta`).
+/// `tool_use` shape, an empty `input` block plus `input_json_delta`).
 const TOOL_CALL_BODY: &str = ": ping
 
 event: message_start
@@ -422,9 +422,9 @@ fn mcp_stdio_tool_round_trips() {
         log.contains("mcp__demo__echo"),
         "the mcp__ public name is recorded: {log}"
     );
-    // The result settles without an error arm (the render-projection
-    // leg's model-visible text is verified at the unit layer; the e2e
-    // content projection is the recorded Phase 20 remainder).
+    // The result settles without an error arm, and the per-server
+    // render route projects the MCP result text into the recorded
+    // model-visible content.
     let result_line = log
         .lines()
         .find(|line| line.contains("\"type\":\"tool/result\""))
@@ -432,6 +432,10 @@ fn mcp_stdio_tool_round_trips() {
     assert!(
         !result_line.contains("\"isError\":true"),
         "the MCP tool settles clean: {result_line}"
+    );
+    assert!(
+        result_line.contains("mcp mocked answer"),
+        "the render route projects the MCP text into the result: {result_line}"
     );
 
     // The child environment: the configured env rides, the FR_-prefixed

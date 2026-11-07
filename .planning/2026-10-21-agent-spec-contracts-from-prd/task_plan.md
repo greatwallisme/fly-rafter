@@ -31,13 +31,13 @@
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
 
 ### Phase 20 — fr-mcp
-**Status:** in_progress（勘察 ✓，findings「2026-11-06 — Phase 20 fr-mcp 开工勘察」）
+**Status:** complete（2026-11-07 收口：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；explain+stamp 干跑；下一片 Phase 21 fr-ptc）
 
 1. 勘察 ✓（dsh mcp-client 1209 行+mcp-resources 217 行全读+测试面 103 枚清单+dougong provide=(name,realm) 实证+fr 缝位十锚全绿；裁决点 D1 crate 形态待用户裁）
-2. 合同 ✓（D1=1A 裁决落 Decision+协议栈手搓/realm-keyed/每服务器一 slot/kebab 键/协议版本钉六派生行；Allowed 扩 fr-mcp-resources 等 8 路径；25 场景绑真测（23 需求+集成/e2e 两枚）+验证层级/替身元数据+lint-ack 二；lint Quality 100%≥0.7；contract 已读）
-3. 实现✓（583cc78：ABI v7 配置通道兑现+双 crate 编译修零四关全绿 2122 测；plugin_shell/export 落+bundle 恒在行 id: mcp-resources+host_boot pending=[fr-ptc]+D31 双授权根修+execute 载荷解包根修；尚余 PRD 4.5 表增双 crate 行）
-4. 测试：单测族（命名/同步/投影/重连/dispose/指令/资源工具渲染）+e2e 两枚集成场景全绿（mcp_run.rs）；**渲染投影腿唯一已知缺口记账**（tool/result content=[] 无 isError；排除 require 失败/形状不匹配/授权；下一会话从 hub routes render 登记与 render 载荷形入手）
-5. 收口：四关 → lifecycle（mcp+prompt 若扩边）→ explain/stamp/提交
+2. 合同 ✓（D1=1A 裁决落 Decision+协议栈手搓/realm-keyed/每服务器一 slot/kebab 键/协议版本钉六派生行；Allowed 扩 fr-mcp-resources 等 8 路径；25 场景绑真测（23 需求+集成/e2e 两枚）+验证层级/替身元数据+lint-ack 二；lint Quality 100%≥0.7；contract 已读；**收口日补 D2 行**（图片准入裁决+route 载体+三元组+down-hook+diagnostics 沉槽）+Allowed Changes 扩 8 文件）
+3. 实现✓（583cc78 ABI v7 配置通道+收口日扩面：give-up 全注销+双日志、fail-on-startup 文案、set_down_hook 传输死亡信号（重连原不可达死代码根修）、图片准入全链、hub 三元组、WireExecution.route；四关全绿）
+4. 测试✓（渲染腿根修+单测首跑四处根修+**lifecycle 揭底 16 skip 全补**：连接层 16 新测+hub 两枚+admission 六测；44 fr-mcp 测+17 hub 测+e2e 2/2）
+5. 收口✓（fmt/clippy --all-targets -D warnings/doc 全绿；workspace FR_DSH_SOURCE EXIT=0；lifecycle mcp 25/25；guard（FR_DSH_SOURCE）零 fail 只队列项 skip；explain/stamp 干跑）→ 提交（本条进行中）
 
 ### Phase 19 — fr-subagent
 **Status:** complete（commit 61704bb：clippy 128 清零+跨 crate 五件+D31 grants 根修+manager 20 测+e2e 子 realm 隔离全链；测试逮出七处真 bug 根修；四关全绿 2108 测；lifecycle 五 spec 全绿；stamp 干跑记录）

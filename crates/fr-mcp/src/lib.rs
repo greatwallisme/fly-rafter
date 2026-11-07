@@ -11,9 +11,11 @@
 //! The crate lands in slices within Phase 20; this root documents the
 //! final module layout.
 
+pub mod admission;
 pub mod bridge_text;
 pub mod config;
 pub mod connection;
+pub mod diagnostics;
 pub mod naming;
 pub mod plugin_shell;
 pub mod protocol;

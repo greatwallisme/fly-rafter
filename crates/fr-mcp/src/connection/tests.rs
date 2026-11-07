@@ -1,0 +1,1265 @@
+// Rust guideline compliant 2026-11-07
+//! The connection supervisor's unit tests: the scripted transport and
+//! fake seams drive every contract scenario the spec binds here — the
+//! sync registration, the startup dual modes, the dispose quiescence,
+//! the instructions publication and cap, the backoff ladder with the
+//! stability window, the reconnect exhaustion disposal, the
+//! disconnected-window semantics, the two-phase resync judgments, the
+//! duplicate-name refusal, the list-changed resync, the timeout and
+//! isError projections, the invalid-result and task-required refusals,
+//! the non-object argument collapse, and the image admission gate.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::{ConnSeams, Connection, Control, ResolvedReconnectPolicy, ServerConfig, Snapshot};
+use crate::protocol::{NotificationListener, Transport};
+
+/// One scripted transport responder outcome.
+type Responder = Box<dyn Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync>;
+
+/// The in-memory transport the fake seams hand out.
+struct ConnTransport {
+    /// The responder for request frames.
+    responder: Mutex<Responder>,
+    /// The installed notification listener.
+    listener: Mutex<Option<NotificationListener>>,
+    /// The generation-down hook.
+    down_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The observed close signal.
+    closed: AtomicBool,
+    /// The per-request delay (the timeout arm).
+    delay: Mutex<Duration>,
+    /// The initialize calls observed (the retry accounting).
+    initialize_calls: Arc<AtomicUsize>,
+}
+
+impl ConnTransport {
+    /// One transport with a responder.
+    fn new(
+        responder: impl Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            responder: Mutex::new(Box::new(responder)),
+            listener: Mutex::new(None),
+            down_hook: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            delay: Mutex::new(Duration::ZERO),
+            initialize_calls: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// The initialize calls this transport observed.
+    fn initialize_counter(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.initialize_calls)
+    }
+
+    /// Arms the per-request delay.
+    fn set_delay(self: &Arc<Self>, delay: Duration) {
+        *self
+            .delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = delay;
+    }
+
+    /// Fires the generation-down hook at most once.
+    fn fire_down_hook(&self) {
+        let hook = self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Delivers one notification through the installed listener.
+    fn push_notification(self: &Arc<Self>, method: &str, params: &Value) {
+        let listener = self
+            .listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            listener(method, params);
+        }
+    }
+}
+
+impl Transport for ConnTransport {
+    fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
+    fn request(
+        &self,
+        _id: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        canceled: &Arc<AtomicBool>,
+    ) -> Result<Value, crate::protocol::ProtocolError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(crate::protocol::ProtocolError::Transport(
+                "the server is disconnected".to_owned(),
+            ));
+        }
+        if method == "initialize" {
+            self.initialize_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        let delay = *self
+            .delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !delay.is_zero() {
+            std::thread::sleep(delay.min(timeout));
+        }
+        if canceled.load(Ordering::SeqCst) {
+            return Err(crate::protocol::ProtocolError::Canceled);
+        }
+        if delay > timeout {
+            return Err(crate::protocol::ProtocolError::Timeout);
+        }
+        let responder = self
+            .responder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match responder(method, &params) {
+            Ok(result) => Ok(result),
+            Err((code, message)) => Err(crate::protocol::ProtocolError::Rpc { code, message }),
+        }
+    }
+
+    fn notify(&self, _method: &str, _params: Value) -> Result<(), crate::protocol::ProtocolError> {
+        Ok(())
+    }
+
+    fn set_listener(&self, listener: NotificationListener) {
+        *self
+            .listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.fire_down_hook();
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+/// The scripted registration guard (the conflict arm).
+type RegisterGuard = Box<dyn Fn(&Value) -> Result<(), String> + Send>;
+/// The scripted save-image handler.
+type SaveImageHandler = Box<dyn Fn(&Value) -> Result<Value, String> + Send>;
+/// The scripted resolve-model-info handler.
+type ModelInfoHandler = Box<dyn Fn(&str, &str) -> Result<Value, String> + Send>;
+
+/// The scripted seams the connection consumes.
+struct FakeSeams {
+    /// The queued transports per spawn attempt.
+    transports: Mutex<VecDeque<Result<Arc<ConnTransport>, String>>>,
+    /// The observed tool registrations.
+    registered: Mutex<Vec<Value>>,
+    /// The observed tool unregistrations.
+    unregistered: Mutex<Vec<String>>,
+    /// The observed hub announcements.
+    hub_registered: Mutex<Vec<String>>,
+    /// The observed hub withdrawals.
+    hub_unregistered: Mutex<Vec<String>>,
+    /// The observed section publications.
+    sections: Mutex<Vec<(String, String)>>,
+    /// The observed section removals.
+    unsections: Mutex<Vec<String>>,
+    /// The scripted registration guard (the conflict arm).
+    register_tool_guard: Mutex<RegisterGuard>,
+    /// The scripted save-image handler.
+    save_image_handler: Mutex<SaveImageHandler>,
+    /// The scripted resolve-model-info handler.
+    model_info_handler: Mutex<ModelInfoHandler>,
+}
+
+impl FakeSeams {
+    /// One empty seams set.
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            transports: Mutex::new(VecDeque::new()),
+            registered: Mutex::new(Vec::new()),
+            unregistered: Mutex::new(Vec::new()),
+            hub_registered: Mutex::new(Vec::new()),
+            hub_unregistered: Mutex::new(Vec::new()),
+            sections: Mutex::new(Vec::new()),
+            unsections: Mutex::new(Vec::new()),
+            register_tool_guard: Mutex::new(Box::new(|_| Ok(()))),
+            save_image_handler: Mutex::new(Box::new(|_| Err("save-image not scripted".to_owned()))),
+            model_info_handler: Mutex::new(Box::new(|_, _| {
+                Err("resolve-model-info not scripted".to_owned())
+            })),
+        })
+    }
+
+    /// Queues one scripted transport the next spawn attempt receives;
+    /// answers the transport and its initialize counter.
+    fn queue_transport(
+        self: &Arc<Self>,
+        responder: impl Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync + 'static,
+    ) -> Arc<ConnTransport> {
+        let transport = ConnTransport::new(responder);
+        self.transports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_back(Ok(Arc::clone(&transport)));
+        transport
+    }
+
+    /// Queues one spawn refusal.
+    fn queue_spawn_failure(self: &Arc<Self>, error: &str) {
+        self.transports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_back(Err(error.to_owned()));
+    }
+
+    /// The type-erased seam handle the connection consumes.
+    fn erased(self: &Arc<Self>) -> Arc<dyn ConnSeams> {
+        let cloned: Arc<Self> = Arc::clone(self);
+        let erased: Arc<dyn ConnSeams> = cloned;
+        erased
+    }
+
+    /// The registered tool names in order.
+    fn registered_names(&self) -> Vec<String> {
+        self.registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|registration| {
+                registration
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+}
+
+impl ConnSeams for FakeSeams {
+    fn register_tool(&self, registration: &Value) -> Result<(), String> {
+        (self
+            .register_tool_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))(registration)?;
+        self.registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(registration.clone());
+        Ok(())
+    }
+
+    fn unregister_tool(&self, name: &str) -> Result<(), String> {
+        self.unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(name.to_owned());
+        Ok(())
+    }
+
+    fn hub_register(&self, server: &str) -> Result<(u32, u32, u32), String> {
+        self.hub_registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(server.to_owned());
+        Ok((100, 101, 102))
+    }
+
+    fn hub_unregister(&self, server: &str) -> Result<(), String> {
+        self.hub_unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(server.to_owned());
+        Ok(())
+    }
+
+    fn register_section(&self, server: &str, text: &str) -> Result<(), String> {
+        self.sections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((server.to_owned(), text.to_owned()));
+        Ok(())
+    }
+
+    fn unregister_section(&self, server: &str) -> Result<(), String> {
+        self.unsections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(server.to_owned());
+        Ok(())
+    }
+
+    fn spawn_stdio(
+        &self,
+        _command: &str,
+        _args: &[String],
+        _env: &HashMap<String, String>,
+        _cwd: Option<&str>,
+    ) -> Result<Arc<dyn Transport>, String> {
+        self.transports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_else(|| Err("no transport scripted".to_owned()))
+            .map(|transport| -> Arc<dyn Transport> { transport })
+    }
+
+    fn open_http(
+        &self,
+        _url: &str,
+        _headers: &BTreeMap<String, String>,
+    ) -> Result<Arc<dyn Transport>, String> {
+        self.transports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_else(|| Err("no transport scripted".to_owned()))
+            .map(|transport| -> Arc<dyn Transport> { transport })
+    }
+
+    fn save_image(&self, input: &Value) -> Result<Value, String> {
+        (self
+            .save_image_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))(input)
+    }
+
+    fn resolve_model_info(&self, provider: &str, model: &str) -> Result<Value, String> {
+        (self
+            .model_info_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))(provider, model)
+    }
+}
+
+/// One stdio config with the test's knobs.
+fn stdio_config(server: &str, fail_on_startup_error: bool, timeout_ms: f64) -> ServerConfig {
+    ServerConfig::Stdio {
+        server_name: server.to_owned(),
+        command: "fake-server".to_owned(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        cwd: None,
+        tool_call_timeout_ms: timeout_ms,
+        fail_on_startup_error,
+        max_instruction_bytes: 32_768,
+        reconnect: crate::config::ReconnectConfig::default(),
+    }
+}
+
+/// One reconnect policy with the test's knobs.
+fn policy(enabled: bool, initial_delay_ms: f64, max_attempts: u64) -> ResolvedReconnectPolicy {
+    ResolvedReconnectPolicy {
+        enabled,
+        initial_delay_ms,
+        max_delay_ms: 30_000.0,
+        max_attempts,
+    }
+}
+
+/// The happy-path responder: one tool `alpha` plus the requested
+/// variant tools, with optional instructions.
+fn happy_responder(
+    tools: Vec<Value>,
+    instructions: Option<&str>,
+) -> impl Fn(&str, &Value) -> Result<Value, (i64, String)> {
+    move |method, _params| match method {
+        "initialize" => {
+            let mut reply = json!({
+                "protocolVersion": crate::protocol::PROTOCOL_VERSION,
+                "capabilities": {},
+                "serverInfo": { "name": "fake", "version": "1.0.0" },
+            });
+            if let Some(text) = instructions {
+                reply["instructions"] = Value::String(text.to_owned());
+            }
+            Ok(reply)
+        }
+        "tools/list" => Ok(json!({ "tools": tools })),
+        "tools/call" => Ok(json!({ "content": [{ "type": "text", "text": "done" }] })),
+        _ => Err((-32_601, format!("method not found: {method}"))),
+    }
+}
+
+/// One tool list with a single plain tool.
+fn single_tool_list() -> Vec<Value> {
+    vec![json!({
+        "name": "alpha",
+        "description": "does alpha",
+        "inputSchema": { "type": "object", "properties": { "x": { "type": "string" } } },
+    })]
+}
+
+#[test]
+fn sync_registers_namespaced_tools() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        vec![
+            json!({
+                "name": "alpha",
+                "description": "does alpha",
+                "inputSchema": { "type": "object" },
+            }),
+            json!({
+                "name": "beta",
+                "description": "",
+                "inputSchema": { "type": "object" },
+                "outputSchema": { "type": "object" },
+            }),
+        ],
+        Some("Fake MCP server instructions."),
+    ));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    let outcome = connection.startup();
+    assert!(outcome.error.is_none(), "startup succeeds: {outcome:?}");
+
+    let names = seams.registered_names();
+    assert_eq!(names, ["mcp__demo__alpha", "mcp__demo__beta"]);
+    let registrations = seams
+        .registered
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for registration in &registrations {
+        assert_eq!(
+            registration["output"]["render"]["service"],
+            json!("mcp-resources")
+        );
+        assert_eq!(registration["execute"]["service"], json!("mcp-resources"));
+        assert_eq!(
+            registration["projectContent"]["service"],
+            json!("mcp-resources")
+        );
+        let distinct = [
+            registration["execute"]["method"].as_u64(),
+            registration["output"]["render"]["method"].as_u64(),
+            registration["projectContent"]["method"].as_u64(),
+        ];
+        assert_eq!(distinct, [Some(100), Some(101), Some(102)]);
+        // description defaults to the empty string verbatim.
+        if registration["name"] == json!("mcp__demo__beta") {
+            assert_eq!(registration["description"], json!(""));
+        }
+    }
+    assert_eq!(
+        seams
+            .hub_registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"]
+    );
+    // The section publication itself is the shell's act (the e2e
+    // covers it); the connection captures the attributed text.
+    assert_eq!(
+        connection.instructions(),
+        "### MCP server: demo\n\nFake MCP server instructions."
+    );
+    connection.dispose();
+}
+
+#[test]
+fn startup_failure_dual_modes() {
+    // fail-on-startup-error=false (the reconnect-policy arm): the first
+    // failure reaches startup(), the supervisor keeps retrying while the
+    // policy runs. The fail-on-startup-error=true arm's throw lives in
+    // the plugin shell (the diagnostic line plus the refused
+    // activation); the connection layer carries both configs alike.
+    let failing = || {
+        move |method: &str, _params: &Value| -> Result<Value, (i64, String)> {
+            if method == "initialize" {
+                Err((-32_000, "boom".to_owned()))
+            } else {
+                Err((-32_601, "method not found".to_owned()))
+            }
+        }
+    };
+    let seams = FakeSeams::new();
+    let counter = Arc::new(AtomicUsize::new(0));
+    {
+        let mut queue = seams
+            .transports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for _ in 0..9 {
+            let counter = Arc::clone(&counter);
+            queue.push_back(Ok(ConnTransport::new(move |method, params| {
+                if method == "initialize" {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+                failing()(method, params)
+            })));
+        }
+    }
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 0.0, 10),
+        seams,
+    );
+    let outcome = connection.startup();
+    assert!(
+        outcome.error.is_some(),
+        "the refused first attempt reaches startup"
+    );
+    // The supervisor retried under the zero-delay policy.
+    wait_for(Duration::from_secs(2), || {
+        counter.load(Ordering::SeqCst) >= 2
+    });
+    assert!(
+        counter.load(Ordering::SeqCst) >= 2,
+        "reconnect keeps attempting while the policy runs"
+    );
+    connection.dispose();
+
+    // Reconnect disabled: exactly one attempt, then the supervisor
+    // parks (the fail-soft assembly judgment).
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(failing());
+    let counter = transport.initialize_counter();
+    let connection = Connection::start(
+        stdio_config("demo", true, 60_000.0),
+        policy(false, 1.0, 10),
+        seams,
+    );
+    let outcome = connection.startup();
+    assert!(
+        outcome.error.is_some(),
+        "fail-on-startup-error=true still reports the first error here"
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        1,
+        "a disabled policy never retries"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn dispose_quiesces_and_unregisters() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    connection.dispose();
+    assert_eq!(seams.registered_names(), ["mcp__demo__alpha"]);
+    assert_eq!(
+        seams
+            .unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["mcp__demo__alpha"]
+    );
+    assert_eq!(
+        seams
+            .hub_unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"]
+    );
+    assert_eq!(
+        seams
+            .unsections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"]
+    );
+}
+
+#[test]
+fn instructions_captured_published_and_capped() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        single_tool_list(),
+        Some("  Instructions with trailing whitespace  \n\n"),
+    ));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams,
+    );
+    assert!(connection.startup().error.is_none());
+    assert_eq!(
+        connection.instructions(),
+        "### MCP server: demo\n\n  Instructions with trailing whitespace"
+    );
+    connection.dispose();
+
+    // The cap: an over-long instructions body fails the attempt with
+    // the verbatim exceedance text and registers nothing.
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        single_tool_list(),
+        Some("this instruction body is far too long for the tiny cap"),
+    ));
+    let mut config = stdio_config("demo", false, 60_000.0);
+    if let ServerConfig::Stdio {
+        max_instruction_bytes,
+        ..
+    } = &mut config
+    {
+        *max_instruction_bytes = 16;
+    }
+    let connection = Connection::start(config, policy(false, 1.0, 10), seams.erased());
+    let outcome = connection.startup();
+    let error = outcome.error.expect("the cap fails the attempt");
+    assert!(
+        error.contains("server instructions exceed maxInstructionBytes (16)"),
+        "verbatim exceedance text: {error}"
+    );
+    assert_eq!(seams.registered_names(), [] as [std::string::String; 0]);
+    connection.dispose();
+}
+
+#[test]
+fn backoff_doubles_and_stable_window_resets() {
+    let ladder = policy(true, 500.0, 10);
+    assert_eq!(ladder.delay_after(1), 500.0);
+    assert_eq!(ladder.delay_after(2), 1_000.0);
+    assert_eq!(ladder.delay_after(3), 2_000.0);
+    assert_eq!(ladder.delay_after(64), 30_000.0);
+
+    // The stability window: a zero ceiling makes any uptime qualify, so
+    // the budget resets before the next increment.
+    let seams = FakeSeams::new();
+    let connection = detached_connection(
+        seams,
+        ResolvedReconnectPolicy {
+            enabled: true,
+            initial_delay_ms: 0.0,
+            max_delay_ms: 0.0,
+            max_attempts: 10,
+        },
+    );
+    let mut attempts = 5_u64;
+    let mut connected_at = Some(Instant::now());
+    assert!(
+        connection.schedule_or_stop(&mut attempts, &mut connected_at),
+        "the policy continues the loop"
+    );
+    assert_eq!(attempts, 1, "a stable window resets the budget");
+
+    // Without the window fact the budget accumulates.
+    let mut attempts = 5_u64;
+    let mut connected_at: Option<Instant> = None;
+    assert!(connection.schedule_or_stop(&mut attempts, &mut connected_at));
+    assert_eq!(attempts, 6);
+
+    // A stopping supervisor never continues.
+    let connection = detached_connection(FakeSeams::new(), policy(true, 0.0, 10));
+    connection
+        .control
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .stopping = true;
+    let mut attempts = 1_u64;
+    let mut connected_at = None;
+    assert!(!connection.schedule_or_stop(&mut attempts, &mut connected_at));
+}
+
+#[test]
+fn exhaustion_unregisters_with_give_up_log() {
+    let seams = FakeSeams::new();
+    let first = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 0.0, 2),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+
+    // The server dies; every retry refuses; the give-up arm disposes.
+    first.close();
+    seams.queue_spawn_failure("gone");
+    seams.queue_spawn_failure("gone");
+    seams.queue_spawn_failure("gone");
+    wait_for(Duration::from_secs(5), || {
+        !seams
+            .hub_unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    });
+    assert_eq!(
+        seams
+            .hub_unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"],
+        "the give-up arm withdraws the hub announcement"
+    );
+    assert_eq!(
+        seams
+            .unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["mcp__demo__alpha"],
+        "the give-up arm unregisters every tool"
+    );
+    assert_eq!(
+        seams
+            .unsections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"],
+        "the give-up arm clears the instructions section"
+    );
+    let call = json!({ "name": "mcp__demo__alpha", "arguments": {}, "token": 1 });
+    let reply = connection.execute_tool(&call);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("server is disconnected"),
+        "post-give-up calls fail closed: {reply}"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn disconnected_window_call_semantics() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+
+    // The server dies; the retry sleeps on its long backoff, so the
+    // registered tools keep failing their calls while the window lasts.
+    transport.close();
+    let call = json!({ "name": "mcp__demo__alpha", "arguments": {}, "token": 1 });
+    let reply = connection.execute_tool(&call);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("server is disconnected"),
+        "calls fail while the dead generation lingers: {reply}"
+    );
+    let resource = connection.resource_answer(crate::protocol::ResourceOp::List, None, None);
+    assert_eq!(resource["ok"], json!(false));
+    assert!(
+        resource["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("mcp-client(demo):"),
+        "resources answer the disconnected envelope: {resource}"
+    );
+    connection.dispose();
+
+    // No generation at all (the give-up state): the verbatim
+    // disconnected refusal.
+    let connection = detached_connection(seams, policy(false, 1.0, 10));
+    let resource = connection.resource_answer(crate::protocol::ResourceOp::List, None, None);
+    assert_eq!(
+        resource["error"],
+        json!("mcp-client(demo): server is disconnected")
+    );
+}
+
+#[test]
+fn fetch_failure_keeps_old_and_conflict_rolls_back() {
+    // A failed re-fetch keeps the previous set live.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    let mut failing = transport
+        .responder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *failing = Box::new(|method, params| {
+        if method == "tools/list" {
+            Err((-32_000, "list exploded".to_owned()))
+        } else {
+            happy_responder(single_tool_list(), None)(method, params)
+        }
+    });
+    drop(failing);
+    transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    assert_eq!(
+        seams.registered_names(),
+        ["mcp__demo__alpha"],
+        "a failed resync leaves the previous set untouched"
+    );
+    connection.dispose();
+
+    // A registration conflict rolls the partial set back; the old set
+    // stays live.
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        vec![
+            json!({ "name": "one", "description": "", "inputSchema": { "type": "object" } }),
+            json!({ "name": "two", "description": "", "inputSchema": { "type": "object" } }),
+        ],
+        None,
+    ));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(false, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    // The resync: the first registration lands, the second refuses, the
+    // partial set unwinds.
+    *seams
+        .register_tool_guard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(|registration| {
+        if registration["name"] == json!("mcp__demo__two") {
+            return Err("tool \"mcp__demo__two\" is already registered in this scope".to_owned());
+        }
+        Ok(())
+    });
+    let live = connection
+        .snapshot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .generation
+        .clone();
+    let transport = live
+        .as_ref()
+        .map(|generation| Arc::clone(&generation.transport))
+        .expect("a generation is live");
+    let resync = connection.resync(&transport, "### MCP server: demo\n\nx");
+    assert!(resync.is_err(), "the conflicted resync refuses: {resync:?}");
+    assert!(
+        resync
+            .unwrap_err()
+            .contains("tool registration failed, no tools registered"),
+        "the rollback judgment"
+    );
+    let unregistered = seams
+        .unregistered
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(unregistered, ["mcp__demo__one"], "the partial set unwinds");
+    assert_eq!(
+        seams
+            .hub_unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1,
+        "the hub announcement rolls back with the set"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn duplicate_raw_name_rejects_sync() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(
+        vec![
+            json!({ "name": "same", "description": "", "inputSchema": { "type": "object" } }),
+            json!({ "name": "same", "description": "", "inputSchema": { "type": "object" } }),
+        ],
+        None,
+    ));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(false, 1.0, 10),
+        seams,
+    );
+    let outcome = connection.startup();
+    let error = outcome.error.expect("the sync refuses");
+    assert!(
+        error.contains(
+            "mcp-client(demo): server listed tool \"same\" more than once — invalid tool list"
+        ),
+        "verbatim refusal: {error}"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn list_changed_triggers_serial_resync() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+
+    // The refreshed list carries a second tool; the notification runs
+    // the resync synchronously on the pushing thread.
+    let mut responder = transport
+        .responder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *responder = Box::new(|method, params| {
+        happy_responder(
+            vec![
+                json!({ "name": "alpha", "description": "", "inputSchema": { "type": "object" } }),
+                json!({ "name": "gamma", "description": "", "inputSchema": { "type": "object" } }),
+            ],
+            None,
+        )(method, params)
+    });
+    drop(responder);
+    transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    assert_eq!(
+        seams.registered_names(),
+        ["mcp__demo__alpha", "mcp__demo__alpha", "mcp__demo__gamma"],
+        "the resync registers the refreshed set alongside the initial one"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn timeout_and_iserror_projections() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 50.0),
+        policy(true, 60_000.0, 10),
+        seams,
+    );
+    assert!(connection.startup().error.is_none());
+    transport.set_delay(Duration::from_millis(200));
+    let call = json!({ "name": "mcp__demo__alpha", "arguments": {}, "token": 1 });
+    let reply = connection.execute_tool(&call);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("timed out after 50 ms"),
+        "the timeout arm names the deadline: {reply}"
+    );
+    transport.set_delay(Duration::ZERO);
+    let mut responder = transport
+        .responder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *responder = Box::new(|method, params| {
+        if method == "tools/call" {
+            Ok(json!({
+                "content": [{ "type": "text", "text": "upstream exploded" }],
+                "isError": true,
+            }))
+        } else {
+            happy_responder(single_tool_list(), None)(method, params)
+        }
+    });
+    drop(responder);
+    let reply = connection.execute_tool(&call);
+    assert_eq!(
+        reply["error"]["message"],
+        json!("upstream exploded"),
+        "an isError result surfaces the extracted text as the error"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn invalid_result_and_task_required_errors() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(
+        vec![
+            json!({ "name": "broken", "description": "", "inputSchema": { "type": "object" } }),
+            json!({
+                "name": "tasky",
+                "description": "",
+                "inputSchema": { "type": "object" },
+                "execution": { "taskSupport": "required" },
+            }),
+        ],
+        None,
+    ));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams,
+    );
+    assert!(connection.startup().error.is_none());
+    let mut responder = transport
+        .responder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *responder = Box::new(|method, params| {
+        if method == "tools/call" {
+            Ok(json!({ "unexpected": true }))
+        } else {
+            happy_responder(single_tool_list(), None)(method, params)
+        }
+    });
+    drop(responder);
+    let call = json!({ "name": "mcp__demo__broken", "arguments": {}, "token": 1 });
+    let reply = connection.execute_tool(&call);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Tool \"broken\" returned an invalid MCP result: content: required"),
+        "verbatim invalid-result refusal: {reply}"
+    );
+    let call = json!({ "name": "mcp__demo__tasky", "arguments": {}, "token": 2 });
+    let reply = connection.execute_tool(&call);
+    assert_eq!(
+        reply["error"]["message"],
+        json!("Tool \"tasky\" requires task-based execution, which this bridge does not support")
+    );
+    connection.dispose();
+}
+
+#[test]
+fn non_object_arguments_collapse_to_empty() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport({
+        let seen = Arc::new(Mutex::new(Value::Null));
+        move |method, params| {
+            if method == "tools/call" {
+                *seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = params.clone();
+            }
+            happy_responder(single_tool_list(), None)(method, params)
+        }
+    });
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams,
+    );
+    assert!(connection.startup().error.is_none());
+    let call = json!({ "name": "mcp__demo__alpha", "arguments": [1, 2, 3], "token": 1 });
+    let reply = connection.execute_tool(&call);
+    assert!(reply.get("value").is_some(), "the call settles: {reply}");
+    // Collapse proof: re-arm the responder with a capture and call with
+    // a string argument.
+    let captured = Arc::new(Mutex::new(Value::Null));
+    let captured_for_responder = Arc::clone(&captured);
+    let mut responder = transport
+        .responder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *responder = Box::new(move |method, params| {
+        if method == "tools/call" {
+            *captured_for_responder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = params.clone();
+        }
+        happy_responder(single_tool_list(), None)(method, params)
+    });
+    drop(responder);
+    let call = json!({ "name": "mcp__demo__alpha", "arguments": "not-an-object", "token": 2 });
+    let _reply = connection.execute_tool(&call);
+    let captured = captured
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        captured["arguments"],
+        json!({}),
+        "non-object model arguments collapse to {{}} on the wire: {captured}"
+    );
+    connection.dispose();
+}
+
+/// Builds the image-tool connection both projection tests consume:
+/// one `shot` tool answering a text+image result, the save-image seam
+/// scripted to the durable reference.
+fn image_fixture() -> (Arc<FakeSeams>, Arc<Connection>) {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport({
+        let image_result = json!({
+            "content": [
+                { "type": "text", "text": "shot follows" },
+                { "type": "image", "mimeType": "image/png", "data": "QUJD" },
+            ],
+        });
+        move |method, params| {
+            if method == "tools/call" {
+                return Ok(image_result.clone());
+            }
+            happy_responder(
+                vec![json!({
+                    "name": "shot",
+                    "description": "",
+                    "inputSchema": { "type": "object" },
+                })],
+                None,
+            )(method, params)
+        }
+    });
+    *seams
+        .save_image_handler
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(|input| {
+        assert_eq!(input["mediaType"], json!("image/png"));
+        Ok(json!({
+            "attachmentId": "a-1",
+            "mediaType": "image/png",
+            "bytes": 3,
+            "width": 1,
+            "height": 1,
+        }))
+    });
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    (seams, connection)
+}
+
+/// Scripts the model-info seam to one input-modalities answer.
+fn arm_model_info(seams: &Arc<FakeSeams>, modalities: &[&str]) {
+    let modalities: Vec<Value> = modalities.iter().map(|modality| json!(modality)).collect();
+    *seams
+        .model_info_handler
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(move |provider, model| {
+        Ok(json!({
+            "provider": provider,
+            "id": model,
+            "name": model,
+            "inputModalities": modalities,
+        }))
+    });
+}
+
+/// Runs one execute + project-content round against the fixture.
+fn project_once(connection: &Arc<Connection>, token: u64) -> Vec<Value> {
+    let call = json!({
+        "name": "mcp__demo__shot",
+        "arguments": {},
+        "token": token,
+        "route": { "provider": "deepseek-official", "model": "deepseek-chat" },
+    });
+    let reply = connection.execute_tool(&call);
+    let value = reply.get("value").cloned().expect("the call settles");
+    let fallback = connection.render_tool(&json!({ "value": value }));
+    let projected = connection.project_content_route(&json!({
+        "call": call,
+        "result": { "kind": "success", "value": value, "content": fallback },
+    }));
+    projected
+        .as_array()
+        .expect("the projection answers blocks")
+        .clone()
+}
+
+#[test]
+fn image_admission_and_refusal_projection() {
+    let (seams, connection) = image_fixture();
+
+    // Admission: the model route declares image input; the projection
+    // swaps the image block for the durable reference.
+    arm_model_info(&seams, &["text", "image"]);
+    let blocks = project_once(&connection, 7);
+    assert_eq!(blocks[0], json!({ "type": "text", "text": "shot follows" }));
+    assert_eq!(
+        blocks[1],
+        json!({
+            "type": "image",
+            "attachment": {
+                "attachmentId": "a-1",
+                "mediaType": "image/png",
+                "bytes": 3,
+                "width": 1,
+                "height": 1,
+            },
+        }),
+        "the admitted image becomes the durable reference"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn image_refusal_projection_carries_the_verbatim_notice() {
+    let (seams, connection) = image_fixture();
+
+    // Refusal: the route declares no image input; every image block
+    // projects the verbatim notice with the route reason.
+    arm_model_info(&seams, &["text"]);
+    let blocks = project_once(&connection, 8);
+    assert_eq!(
+        blocks[1],
+        json!({
+            "type": "text",
+            "text": "[image unavailable: image/png; model \"deepseek-chat\" does not declare image input; raw image data remains available to programmatic callers]",
+        }),
+        "the verbatim refusal notice rides the projection"
+    );
+    connection.dispose();
+}
+
+/// Builds a supervisor-less connection (private-field access for the
+/// pure schedule tests; no thread spawns).
+fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -> Arc<Connection> {
+    Arc::new(Connection {
+        config: stdio_config("demo", false, 60_000.0),
+        policy,
+        seams,
+        snapshot: Mutex::new(Snapshot {
+            generation: None,
+            instructions: String::new(),
+            first_error: None,
+        }),
+        control: Mutex::new(Control {
+            stopping: false,
+            down: false,
+        }),
+        wakeup: Condvar::new(),
+        thread: Mutex::new(None),
+        canceled: Mutex::new(HashMap::new()),
+        projections: Mutex::new(HashMap::new()),
+    })
+}
+
+/// Polls one predicate until it holds or the budget expires.
+fn wait_for(budget: Duration, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

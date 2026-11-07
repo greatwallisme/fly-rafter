@@ -290,6 +290,17 @@ pub enum PostToolDecision {
     },
 }
 
+/// The model route one call executes under (the dsh request-header
+/// config twin; the MCP image-admission gate's carrier).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRoute {
+    /// Provider route key.
+    pub provider: String,
+    /// Model id.
+    pub model: String,
+}
+
 /// Caller-supplied description of one tool call.
 #[derive(Debug, Clone)]
 pub struct ToolExecutionInput {
@@ -305,6 +316,8 @@ pub struct ToolExecutionInput {
     pub arguments: Value,
     /// The agent on whose behalf the call runs.
     pub agent: Option<AgentRef>,
+    /// The model route the call executes under, when the caller knows it.
+    pub route: Option<ToolRoute>,
     /// Token of the enclosing transport execution, when nested.
     pub parent: Option<ToolExecutionToken>,
     /// Caller-owned cancellation for this invocation.
@@ -329,6 +342,8 @@ pub struct ToolExecution {
     pub arguments: Value,
     /// The agent on whose behalf the call runs.
     pub agent: Option<AgentRef>,
+    /// The model route the call executes under, when the caller knows it.
+    pub route: Option<ToolRoute>,
     /// Token of the enclosing transport execution, when nested.
     pub parent: Option<ToolExecutionToken>,
     /// Caller-owned cancellation for this invocation.

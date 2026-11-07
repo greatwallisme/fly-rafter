@@ -1415,6 +1415,7 @@ fn dispatch_log_fixture() -> WireDispatchLog {
             schema: None,
             arguments: json!({}),
             agent: Some("session-1".to_owned()),
+            route: None,
             parent: None,
         },
         sub_call_id: "parent-1:ptc:1".to_owned(),

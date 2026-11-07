@@ -288,6 +288,9 @@ pub struct ToolExecution {
     /// Parsed arguments: an object, or the raw text when it was not
     /// valid JSON (dsh `parseArguments`).
     pub arguments: serde_json::Value,
+    /// The model route the call executes under (the dsh request-header
+    /// config twin; the MCP image-admission gate reads it).
+    pub route: Option<fr_tools::types::ToolRoute>,
 }
 
 /// The live concurrency mode of one tool (dsh `executionMode`): parallel
@@ -606,6 +609,8 @@ struct PlannedCall {
     id: ToolCallId,
     name: String,
     raw_arguments: String,
+    /// The model route the call executes under.
+    route: Option<fr_tools::types::ToolRoute>,
 }
 
 impl PlannedCall {
@@ -614,6 +619,7 @@ impl PlannedCall {
             call_id: self.id.clone(),
             name: self.name.clone(),
             arguments: parse_arguments(&self.raw_arguments),
+            route: self.route.clone(),
         }
     }
 }
@@ -748,6 +754,11 @@ pub struct LoopDriver {
     /// Whether a woken driver must run its kick (the in-thread stand-in
     /// for dsh `wakeDriver`'s async spawn).
     kick_pending: bool,
+    /// The current attempt's model route (set per request in `step`;
+    /// the tool executions stamp it so wire consumers like the MCP
+    /// image-admission gate can resolve the route, the dsh
+    /// request-header config twin).
+    current_route: Option<fr_tools::types::ToolRoute>,
 }
 
 impl fmt::Debug for LoopDriver {
@@ -855,6 +866,7 @@ impl LoopDriver {
             last_seq,
             step_recovery: None,
             kick_pending: false,
+            current_route: None,
         })
     }
 
@@ -1766,6 +1778,10 @@ impl LoopDriver {
         let mut first_attempt = true;
         loop {
             let (config, prepared) = self.prepare_request(turn, step)?;
+            self.current_route = Some(fr_tools::types::ToolRoute {
+                provider: config.provider.clone(),
+                model: config.model.clone(),
+            });
             let current = self
                 .prompt
                 .refresh_context(&enter.assembly)
@@ -2737,6 +2753,7 @@ impl LoopDriver {
                 id: view.id.clone(),
                 name: view.name.clone(),
                 raw_arguments: view.raw_arguments.clone(),
+                route: self.current_route.clone(),
             })
             .collect();
         let mut next = 0;
@@ -4001,6 +4018,7 @@ mod tests {
             id: ToolCallId::new("call-0".to_owned()),
             name: "p".to_owned(),
             raw_arguments: String::new(),
+            route: None,
         }];
         let error = driver
             .run_group(1, 1, &planned, ToolExecutionMode::Parallel)

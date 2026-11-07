@@ -74,6 +74,7 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
                 "registered": true,
                 "executeMethod": route.execute_method,
                 "renderMethod": route.render_method,
+                "projectMethod": route.project_method,
             })
         }
         METHOD_UNREGISTER => {

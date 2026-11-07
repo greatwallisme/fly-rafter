@@ -451,6 +451,7 @@ mod tests {
             schema: None,
             arguments,
             agent: Some("agent-1".to_owned()),
+            route: None,
             parent: None,
             signal: fr_tools::signal::ToolSignal::plain(fr_timeout::DeadlineSignal::new()),
         }

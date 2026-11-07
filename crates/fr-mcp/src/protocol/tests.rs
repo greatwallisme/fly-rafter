@@ -27,6 +27,8 @@ struct MockTransport {
     closed: AtomicBool,
     /// The delay every request observes (the timeout arm).
     delay: Mutex<Duration>,
+    /// The generation-down hook (fired once at close).
+    down_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockTransport {
@@ -39,7 +41,20 @@ impl MockTransport {
             listener: Mutex::new(None),
             closed: AtomicBool::new(false),
             delay: Mutex::new(Duration::ZERO),
+            down_hook: Mutex::new(None),
         })
+    }
+
+    /// Fires the generation-down hook at most once.
+    fn fire_down_hook(&self) {
+        let hook = self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     /// Sets the per-request delay.
@@ -64,6 +79,13 @@ impl MockTransport {
 }
 
 impl Transport for MockTransport {
+    fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self
+            .down_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
     fn request(
         &self,
         _id: u64,
@@ -113,7 +135,9 @@ impl Transport for MockTransport {
     }
 
     fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.fire_down_hook();
+        }
     }
 
     fn is_closed(&self) -> bool {

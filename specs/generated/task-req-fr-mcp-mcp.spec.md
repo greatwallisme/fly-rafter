@@ -20,6 +20,7 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - 每服务器一 loader slot=dsh 1:1 生命周期：apply 阻塞该行 connection.ready、failOnStartupError 每行生效、dispose 每行、HMR=行更新；serverName 活跃重名装载失败逐字 `mcp-client: serverName "X" is already in use...` 由 fr-mcp 实例间守卫（per-realm 活跃集）。
 - 配置键 kebab-case（server-name/tool-call-timeout-ms/fail-on-startup-error/max-instruction-bytes/reconnect.initial-delay-ms/max-delay-ms/max-attempts/enabled）；serverName 等协议值域逐字不动。
 - 图片准入消费面：fr-attachment SAVE_IMAGE 循环代 dsh saveImages+fr-llm resolveModelInfo input-modalities 门+执行信号取消检。
+- D2（2026-11-07 用户裁决，AskUserQuestion「图片准入门控」选项 1）图片准入腿落地为全链实现：①模型路由载体=WireExecution 增 `route: {provider, model}` 可选字段（ToolExecution/ToolExecutionInput/WireCall 同步增员；fr-agent-loop driver 每 attempt 记 current_route 随 PlannedCall  stamp——dsh request-header config 的 per-request 语义等价，规避全局路由表的并发子 realm 错门）；②hub 每服务器路由三元组（execute/render/project-content；kind=偏移%3；AllocatedRoute 增 project_method）；③fr-mcp 注册文档增 projectContent 端点+execute 期 decode 预检（PNG/JPEG/WebP/GIF+canonical base64 正则与往返）+SAVE_IMAGE 循环+input-modalities 门+取消检+按执行 token 暂存投影（dsh projections WeakMap 孪生）；projectContent 路由腿带三守卫（failure 臂/value 等值/fallback 等值）；④传输死亡信号=Transport.set_down_hook（stdio 读线程 EOF、HTTP 连接级失败/SSE 流断、显式 close 三臂触发；连接侧按世代指针守卫防陈旧唤醒）；⑤give-up 臂全注销（工具+段+hub 公告）+diagnostics::line stderr 沉槽（dougong ABI 无日志出口，fr-llm-retry eprintln 判例；fr: mcp-client(<server>): 前缀+dsh 消息逐字）；reconnected 与 giving-up 与 fail-on-startup-error 三文案逐字 dsh connection.ts/tools.ts；⑥合同 Allowed Changes 扩 crates/fr-tools/src/{types.rs,service.rs}、crates/fr-agent-loop/src/{driver.rs,tools_client.rs}、crates/fr-guard-repeat-reminder/src/{lib.rs,plugin_shell.rs}、crates/fr-guard-timeout/src/{lib.rs,plugin_shell.rs}（route 字段机械补 None/clone，fake 与映射点）。
 - fr-mcp MUST 支持 stdio 与 Streamable HTTP 两种 transport：stdio 子进程环境 = 净化父环境 + 配置 env；http 携 url/headers（对齐 dsh mcp-client/index.ts:119-142、transport.ts:22-36）。
 - 服务器名 MUST 匹配 [A-Za-z0-9_-]{1,32} 且实例间唯一，活跃重名装载失败 "mcp-client: serverName \"X\" is already in use..."；MCP 工具 MUST 以 raw JSON Schema 动态注册进 tools 注册表：公名 `mcp__<server>__<raw>` 归一到 64 字符上限 [A-Za-z0-9_-]，有损变更追加 `_<12hex sha256("server\0raw")>`；raw 名仅上 wire tools/call；description/inputSchema 透传（description 缺省空串）、outputSchema 仅在支持时保留。
 - 资源工具 3 件 MUST 提供：list_mcp_resources / read_mcp_resource / list_mcp_resource_templates；渲染逐字 `MCP server: <server>\n<JSON>`、blob 字段替换 `[binary resource: N base64 characters; available to programmatic callers]`；系统提示词 section 'mcp-resource-servers' 文本逐字 `## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: ["a","b"].`；未知/越权 server → `MCP resource server "X" is unavailable in this agent's scope`；资源操作共用 toolCallTimeoutMs。
@@ -36,9 +37,18 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - crates/fr-mcp/**
 - crates/fr-mcp-resources/**
 - crates/fr-wire/src/services.rs
+- crates/fr-tools/src/types.rs
+- crates/fr-tools/src/service.rs
+- crates/fr-agent-loop/src/driver.rs
+- crates/fr-agent-loop/src/tools_client.rs
+- crates/fr-guard-repeat-reminder/src/lib.rs
+- crates/fr-guard-repeat-reminder/src/plugin_shell.rs
+- crates/fr-guard-timeout/src/lib.rs
+- crates/fr-guard-timeout/src/plugin_shell.rs
 - crates/fr-config/src/bundles/headless/fr.patch.yml
 - crates/fr/tests/host_boot.rs
 - crates/fr/tests/headless_run.rs
+- crates/fr/tests/mcp_run.rs
 - doc/prd.md
 - specs/generated/task-req-fr-mcp-mcp.spec.md
 

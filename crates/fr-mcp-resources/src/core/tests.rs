@@ -503,42 +503,48 @@ fn dispatcher_stop_is_idempotent() {
     hub.shutdown();
 }
 
-#[test]
-fn tool_routes_allocate_pairs_and_pass_replies_through() {
-    /// Answers tool routes with the owner's final bytes.
-    struct ToolRouteSeams {
-        /// The captured payloads.
-        captured: Mutex<Vec<Value>>,
-    }
+/// Answers tool routes with the owner's final bytes (the shared fake for
+/// the route tests).
+struct ToolRouteSeams {
+    /// The captured payloads.
+    captured: Mutex<Vec<Value>>,
+}
 
-    impl HubSeams for ToolRouteSeams {
-        fn register_tool(&self, _registration: &Value) -> Result<(), String> {
-            Ok(())
-        }
-        fn unregister_tool(&self, _name: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-            Ok(payload.to_vec())
-        }
-        fn route_tool_call(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-            let parsed: Value = serde_json::from_slice(payload)
-                .map_err(|error| format!("payload decode: {error}"))?;
-            self.captured
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(parsed);
-            // The owner answers the WireBodyReply final bytes.
-            Ok(serde_json::to_vec(&json!({ "value": { "content": [] } })).unwrap_or_default())
-        }
+impl HubSeams for ToolRouteSeams {
+    fn register_tool(&self, _registration: &Value) -> Result<(), String> {
+        Ok(())
     }
+    fn unregister_tool(&self, _name: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(payload.to_vec())
+    }
+    fn route_tool_call(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let parsed: Value =
+            serde_json::from_slice(payload).map_err(|error| format!("payload decode: {error}"))?;
+        self.captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(parsed);
+        // The owner answers the WireBodyReply final bytes.
+        Ok(serde_json::to_vec(&json!({ "value": { "content": [] } })).unwrap_or_default())
+    }
+}
 
+/// Builds one hub over the shared route-capturing seams.
+fn route_hub() -> (Arc<ToolRouteSeams>, ResourceHub) {
     let seams = Arc::new(ToolRouteSeams {
         captured: Mutex::new(Vec::new()),
     });
     let cloned = Arc::clone(&seams);
     let dyn_seams: Arc<dyn super::HubSeams> = cloned;
-    let hub = ResourceHub::new(dyn_seams);
+    (Arc::clone(&seams), ResourceHub::new(dyn_seams))
+}
+
+#[test]
+fn tool_routes_allocate_triples_and_pass_replies_through() {
+    let (seams, hub) = route_hub();
     let first = hub
         .register(GLOBAL_REALM, "server-a")
         .unwrap_or_else(|error| panic!("register must succeed: {error}"));
@@ -546,19 +552,29 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
         .register(GLOBAL_REALM, "server-b")
         .unwrap_or_else(|error| panic!("register must succeed: {error}"));
     assert_eq!(
-        (first.execute_method, first.render_method),
+        (
+            first.execute_method,
+            first.render_method,
+            first.project_method
+        ),
         (
             crate::wire::METHOD_TOOL_ROUTE_BASE,
-            crate::wire::METHOD_TOOL_ROUTE_BASE + 1
+            crate::wire::METHOD_TOOL_ROUTE_BASE + 1,
+            crate::wire::METHOD_TOOL_ROUTE_BASE + 2
         ),
     );
     assert_eq!(
-        (second.execute_method, second.render_method),
         (
-            crate::wire::METHOD_TOOL_ROUTE_BASE + 2,
-            crate::wire::METHOD_TOOL_ROUTE_BASE + 3
+            second.execute_method,
+            second.render_method,
+            second.project_method
         ),
-        "each server must receive its own pair"
+        (
+            crate::wire::METHOD_TOOL_ROUTE_BASE + 3,
+            crate::wire::METHOD_TOOL_ROUTE_BASE + 4,
+            crate::wire::METHOD_TOOL_ROUTE_BASE + 5
+        ),
+        "each server must receive its own triple"
     );
     let reply = hub.route_tool(
         first.execute_method,
@@ -589,6 +605,30 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
             .and_then(Value::as_str),
         Some("execute")
     );
+    let projection = hub.route_tool(
+        first.project_method,
+        &json!({
+            "call": { "name": "mcp__server-a__tool", "arguments": {} },
+            "result": { "success": { "content": [] } },
+        }),
+    );
+    assert!(
+        projection.get("value").is_some(),
+        "the owner's projection bytes must pass through: {projection}"
+    );
+    let projection_captured = seams
+        .captured
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        projection_captured
+            .get(1)
+            .and_then(|frame| frame.get("kind"))
+            .and_then(Value::as_str),
+        Some("project-content"),
+        "the third member must carry the projection kind"
+    );
     let unknown = hub.route_tool(9_999, &json!({}));
     assert!(
         unknown.get("error").is_some(),
@@ -599,6 +639,150 @@ fn tool_routes_allocate_pairs_and_pass_replies_through() {
     assert!(
         orphaned.get("error").is_some(),
         "a freed route must fail closed after withdrawal"
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn render_route_resolves_owner_and_carries_render_kind() {
+    let (seams, hub) = route_hub();
+    let first = hub
+        .register(GLOBAL_REALM, "server-a")
+        .unwrap_or_else(|error| panic!("register must succeed: {error}"));
+    let render_reply = hub.route_tool(
+        first.render_method,
+        &json!({
+            "args": { "server": "server-a" },
+            "value": { "content": [] },
+        }),
+    );
+    assert!(
+        render_reply.get("value").is_some(),
+        "the owner's render bytes must pass through: {render_reply}"
+    );
+    let render_captured = seams
+        .captured
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        render_captured
+            .first()
+            .and_then(|frame| frame.get("server"))
+            .and_then(Value::as_str),
+        Some("server-a"),
+        "the render route must resolve the same owner"
+    );
+    assert_eq!(
+        render_captured
+            .first()
+            .and_then(|frame| frame.get("kind"))
+            .and_then(Value::as_str),
+        Some("render"),
+        "the odd method must carry the render kind"
+    );
+    hub.unregister(GLOBAL_REALM, "server-a");
+    let orphaned_render = hub.route_tool(first.render_method, &json!({}));
+    assert!(
+        orphaned_render.get("error").is_some(),
+        "a freed render route must fail closed after withdrawal"
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn resource_tools_route_and_render() {
+    let seams = FakeSeams::new();
+    seams.respond_with(
+        |_server, op| match op.get("method").and_then(Value::as_str) {
+            Some("resources/list") => Ok(ReplyEnvelope::success(json!({
+                "resources": [{ "uri": "mem://docs" }],
+            }))),
+            Some("resources/templates/list") => Ok(ReplyEnvelope::success(json!({
+                "resourceTemplates": [{ "uriTemplate": "mem://{name}" }],
+            }))),
+            Some("resources/read") => Ok(ReplyEnvelope::success(json!({
+                "contents": [{ "uri": "mem://docs", "blob": "aGVsbG8=" }],
+            }))),
+            other => Err(format!("unexpected op {other:?}")),
+        },
+    );
+    let hub = hub(&seams);
+    hub.register(GLOBAL_REALM, "docs")
+        .unwrap_or_else(|error| panic!("register must succeed: {error}"));
+
+    let listed = hub.request(&json!({
+        "name": "list_mcp_resources",
+        "arguments": { "server": "docs" },
+    }));
+    let listed_value = listed.get("value").cloned().expect("list answers a value");
+    let rendered = hub.render(&json!({
+        "args": { "server": "docs" },
+        "value": listed_value,
+    }));
+    let rendered = rendered
+        .as_array()
+        .expect("the render answers blocks")
+        .first()
+        .cloned()
+        .expect("one block");
+    let text = rendered
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        text.starts_with("MCP server: docs\n"),
+        "the verbatim attributed prefix: {text}"
+    );
+
+    let read = hub.request(&json!({
+        "name": "read_mcp_resource",
+        "arguments": { "server": "docs", "uri": "mem://docs" },
+    }));
+    let read_value = read.get("value").cloned().expect("read answers a value");
+    let rendered = hub.render(&json!({
+        "args": { "server": "docs" },
+        "value": read_value,
+    }));
+    let text = rendered[0]
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        text.contains("[binary resource: 8 base64 characters; available to programmatic callers]"),
+        "the blob guard rides the render: {text}"
+    );
+
+    let templates = hub.request(&json!({
+        "name": "list_mcp_resource_templates",
+        "arguments": { "server": "docs" },
+    }));
+    assert!(
+        templates.get("value").is_some(),
+        "templates answer a value: {templates}"
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn unavailable_server_and_prompt_section() {
+    let seams = FakeSeams::new();
+    let hub = hub(&seams);
+    hub.register(GLOBAL_REALM, "visible")
+        .unwrap_or_else(|error| panic!("register must succeed: {error}"));
+    let reply = hub.request(&json!({
+        "name": "read_mcp_resource",
+        "arguments": { "server": "ghost", "uri": "mem://x" },
+    }));
+    assert_eq!(
+        reply["error"]["message"],
+        json!("MCP resource server \"ghost\" is unavailable in this agent's scope")
+    );
+    // The prompt section names the visible servers and stays silent
+    // about the unannounced one.
+    assert_eq!(
+        hub.section_text(GLOBAL_REALM),
+        "## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: [\"visible\"]."
     );
     hub.shutdown();
 }

@@ -100,6 +100,7 @@ fn execution_from_wire(exec: WireExecution) -> ToolExecution {
         call_id: ToolCallId::new(exec.call_id),
         name: exec.name,
         arguments: exec.arguments,
+        route: exec.route,
     }
 }
 
@@ -161,6 +162,7 @@ impl ToolsFace for ToolsClient {
             schema: None,
             arguments: exec.arguments.clone(),
             agent: Some(self.agent.clone()),
+            route: exec.route.clone(),
             parent: None,
         };
         let reply = self.require(METHOD_PREPARE, &call)?;
@@ -474,6 +476,7 @@ mod tests {
             call_id: fr_wire::ids::ToolCallId::new(call_id),
             name: "echo".to_owned(),
             arguments: serde_json::json!({ "value": "x" }),
+            route: None,
         }
     }
 
@@ -592,6 +595,7 @@ mod tests {
             call_id: fr_wire::ids::ToolCallId::new("call-x"),
             name: "missing".to_owned(),
             arguments: serde_json::json!({}),
+            route: None,
         };
         let ToolPrepared::Dispatch { exec: minted } =
             client.prepare(&missing).expect("prepare over the wire")

@@ -292,6 +292,9 @@ pub struct WireExecution {
     /// The agent on whose behalf the call runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The model route the call executes under, when the caller knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::types::ToolRoute>,
     /// Token of the enclosing transport execution, when nested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ToolExecutionToken>,
@@ -308,6 +311,7 @@ pub fn wire_execution(exec: &ToolExecution) -> WireExecution {
         schema: exec.schema.clone(),
         arguments: exec.arguments.clone(),
         agent: exec.agent.clone(),
+        route: exec.route.clone(),
         parent: exec.parent,
     }
 }
@@ -331,6 +335,9 @@ pub struct WireCall {
     /// The agent on whose behalf the call runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The model route the call executes under, when the caller knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::types::ToolRoute>,
     /// Token of the enclosing transport execution, when nested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ToolExecutionToken>,
@@ -348,6 +355,7 @@ impl WireCall {
             schema: self.schema,
             arguments: self.arguments,
             agent: self.agent,
+            route: self.route,
             parent: self.parent,
             signal: ToolSignal::plain(DeadlineSignal::new()),
         }

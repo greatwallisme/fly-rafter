@@ -44,13 +44,14 @@ pub trait ConnSeams: Send + Sync + 'static {
     ///
     /// The transport refusal.
     fn unregister_tool(&self, name: &str) -> Result<(), String>;
-    /// Announces this server to the hub; answers the routing pair.
+    /// Announces this server to the hub; answers the routing triple
+    /// (execute, render, project-content).
     ///
     /// # Errors
     ///
     /// The duplicate-server refusal, a transport refusal, or a
     /// malformed hub reply.
-    fn hub_register(&self, server: &str) -> Result<(u32, u32), String>;
+    fn hub_register(&self, server: &str) -> Result<(u32, u32, u32), String>;
     /// Withdraws the announcement.
     ///
     /// # Errors
@@ -92,6 +93,21 @@ pub trait ConnSeams: Send + Sync + 'static {
         url: &str,
         headers: &std::collections::BTreeMap<String, String>,
     ) -> Result<Arc<dyn Transport>, String>;
+    /// Durably saves one decoded image; answers the attachment
+    /// reference wire form.
+    ///
+    /// # Errors
+    ///
+    /// The store refusal: the detail text carries the
+    /// `{"attachmentError": {"message", "code"}}` document.
+    fn save_image(&self, input: &Value) -> Result<Value, String>;
+    /// Resolves one model route's metadata (the dsh
+    /// `llm.resolveModelInfo` arm the admission gate consumes).
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal or an undecodable reply.
+    fn resolve_model_info(&self, provider: &str, model: &str) -> Result<Value, String>;
 }
 
 /// One live generation's public state.
@@ -129,6 +145,20 @@ struct Snapshot {
     first_error: Option<String>,
 }
 
+/// One execution's staged image projection (the dsh `PreparedProjection`
+/// twin): the canonical value, the render-time fallback content, and
+/// the admission-projected model-facing blocks.
+#[derive(Debug, Clone)]
+struct StagedProjection {
+    /// The canonical execute value (the raw-content guard anchor).
+    value: Value,
+    /// The render projection the dispatch stage computed (the
+    /// content guard anchor).
+    fallback: Value,
+    /// The admission-projected model-facing blocks.
+    content: Vec<Value>,
+}
+
 /// The supervisor's control state.
 struct Control {
     /// The shutdown flag (dispose sets it, the thread exits).
@@ -155,6 +185,10 @@ pub struct Connection {
     thread: Mutex<Option<JoinHandle<()>>>,
     /// The per-request cancellation flags by tool call token.
     canceled: Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>,
+    /// The staged image projections by execution token (the dsh
+    /// `projections` `WeakMap` twin, served once by the project-content
+    /// route).
+    projections: Mutex<std::collections::HashMap<u64, StagedProjection>>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -195,6 +229,7 @@ impl Connection {
             wakeup: Condvar::new(),
             thread: Mutex::new(None),
             canceled: Mutex::new(std::collections::HashMap::new()),
+            projections: Mutex::new(std::collections::HashMap::new()),
         });
         let worker = Arc::clone(&connection);
         let handle = std::thread::spawn(move || worker.run());
@@ -280,7 +315,16 @@ impl Connection {
             self.config.tool_call_timeout_ms(),
             &cancel,
         ) {
-            Ok(result) => validate_call_result(&result, &tool.raw_name, tool.structured),
+            Ok(result) => {
+                let reply = validate_call_result(&result, &tool.raw_name, tool.structured);
+                if reply.get("value").is_some()
+                    && let Some(content) = result.get("content").and_then(Value::as_array)
+                    && crate::admission::contains_image(content)
+                {
+                    self.stage_image_projection(&result, call, &tool.raw_name);
+                }
+                reply
+            }
             Err(ProtocolError::Timeout) => wire::body_error(&format!(
                 "Tool \"{}\" timed out after {} ms",
                 tool.raw_name,
@@ -305,6 +349,38 @@ impl Connection {
             .unwrap_or_default();
         let text = crate::bridge_text::extract_text(&content, "");
         json!([{ "type": "text", "text": text }])
+    }
+
+    /// Serves one project-content route (`{"call", "result"}`): the
+    /// dsh `projectContent` twin — the staged image projection answers
+    /// exactly once when the settled result still carries the canonical
+    /// value and the render-time fallback content; every guard failure
+    /// answers `null` (the pipeline keeps the unprojected result).
+    #[must_use]
+    pub fn project_content_route(self: &Arc<Self>, frame: &Value) -> Value {
+        let call = frame.get("call").cloned().unwrap_or(Value::Null);
+        let token = call
+            .get("token")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let result = frame.get("result").cloned().unwrap_or(Value::Null);
+        if result.get("kind").and_then(Value::as_str) != Some("success") {
+            return Value::Null;
+        }
+        let staged = self
+            .projections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&token);
+        let Some(staged) = staged else {
+            return Value::Null;
+        };
+        if result.get("value") != Some(&staged.value)
+            || result.get("content") != Some(&staged.fallback)
+        {
+            return Value::Null;
+        }
+        serde_json::to_value(&staged.content).unwrap_or(Value::Null)
     }
 
     /// Serves one resource answer (the hub's `mcp-resources/request`
@@ -342,6 +418,171 @@ impl Connection {
     #[must_use]
     pub fn server_name(&self) -> &str {
         self.config.server_name()
+    }
+
+    /// Stages the image admission projection for one image-bearing
+    /// result (dsh `prepareImageProjection` 1:1): decode preflight,
+    /// model-route gate, the `SAVE_IMAGE` save loop, and the ordered
+    /// projection — cached under the execution token for the
+    /// project-content route.
+    fn stage_image_projection(&self, result: &Value, call: &Value, raw_name: &str) {
+        let Some(content) = result.get("content").and_then(Value::as_array) else {
+            return;
+        };
+        let mut decoded: Vec<crate::admission::DecodedImage> = Vec::new();
+        let mut validation_errors = std::collections::BTreeMap::new();
+        let mut image_indexes: Vec<usize> = Vec::new();
+        for (index, value) in content.iter().enumerate() {
+            if value
+                .as_object()
+                .and_then(|object| object.get("type"))
+                .and_then(Value::as_str)
+                != Some("image")
+            {
+                continue;
+            }
+            image_indexes.push(index);
+            match crate::admission::decode_image(value) {
+                Ok(image) => decoded.push(image),
+                Err(reason) => {
+                    validation_errors.insert(index, reason);
+                }
+            }
+        }
+        let projected = if validation_errors.is_empty() {
+            match self.resolve_image_admission(call) {
+                Ok(()) => match self.save_image_batch(&decoded, &image_indexes) {
+                    Ok(by_index) => {
+                        crate::admission::project_content(content, raw_name, |block, index| {
+                            by_index.get(&index).map_or_else(
+                                || {
+                                    json!({
+                                        "type": "text",
+                                        "text": crate::admission::image_diagnostic(
+                                            block,
+                                            "another image in the same result was invalid",
+                                        ),
+                                    })
+                                },
+                                |reference| json!({ "type": "image", "attachment": reference }),
+                            )
+                        })
+                    }
+                    Err(reason) => Self::refuse_images(content, raw_name, &reason),
+                },
+                Err(reason) => Self::refuse_images(content, raw_name, &reason),
+            }
+        } else {
+            crate::admission::project_content(content, raw_name, |block, index| {
+                let reason = validation_errors
+                    .get(&index)
+                    .copied()
+                    .unwrap_or("another image in the same result was invalid");
+                json!({ "type": "text", "text": crate::admission::image_diagnostic(block, reason) })
+            })
+        };
+        let mut value = json!({ "content": content });
+        if let Some(structured) = result.get("structuredContent") {
+            value["structuredContent"] = structured.clone();
+        }
+        let fallback = json!([{
+            "type": "text",
+            "text": crate::bridge_text::extract_text(content, ""),
+        }]);
+        let token = call
+            .get("token")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        self.projections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                token,
+                StagedProjection {
+                    value,
+                    fallback,
+                    content: projected,
+                },
+            );
+    }
+
+    /// Projects every image as its refusal text with one shared reason
+    /// (the dsh admission-refusal arms).
+    fn refuse_images(content: &[Value], raw_name: &str, reason: &str) -> Vec<Value> {
+        crate::admission::project_content(
+            content,
+            raw_name,
+            |block, _index| json!({ "type": "text", "text": crate::admission::image_diagnostic(block, reason) }),
+        )
+    }
+
+    /// The model-route gate (dsh `resolveImageAdmission`): the call's
+    /// route resolves through the llm face, the route must declare
+    /// image input, and the caller's cancellation must not be set.
+    ///
+    /// # Errors
+    ///
+    /// The verbatim refusal reason.
+    fn resolve_image_admission(&self, call: &Value) -> Result<(), String> {
+        let route = call.get("route");
+        let provider = route
+            .and_then(|value| value.get("provider"))
+            .and_then(Value::as_str);
+        let model = route
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str);
+        let (Some(provider), Some(model)) = (provider, model) else {
+            return Err("the current model route could not be resolved".to_owned());
+        };
+        let info = self
+            .seams
+            .resolve_model_info(provider, model)
+            .map_err(|_error| "the current model route could not be verified".to_owned())?;
+        let admits_image = info
+            .get("inputModalities")
+            .and_then(Value::as_array)
+            .is_some_and(|modalities| {
+                modalities
+                    .iter()
+                    .any(|modality| modality.as_str() == Some("image"))
+            });
+        if !admits_image {
+            return Err(format!("model \"{model}\" does not declare image input"));
+        }
+        if self
+            .cancel_flag_for(call)
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("the tool call was canceled before image storage".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The `SAVE_IMAGE` save loop (the dsh `saveImages` batch twin): one
+    /// save per decoded image; any refusal aborts the batch and every
+    /// image projects as text.
+    ///
+    /// # Errors
+    ///
+    /// The batch refusal reason.
+    fn save_image_batch(
+        &self,
+        decoded: &[crate::admission::DecodedImage],
+        image_indexes: &[usize],
+    ) -> Result<std::collections::BTreeMap<usize, Value>, String> {
+        let mut by_index = std::collections::BTreeMap::new();
+        for (offset, image) in decoded.iter().enumerate() {
+            let payload = json!({
+                "data": image.data,
+                "mediaType": image.media_type,
+            });
+            let reference = self
+                .seams
+                .save_image(&payload)
+                .map_err(|detail| save_refusal_reason(&detail))?;
+            by_index.insert(image_indexes[offset], reference);
+        }
+        Ok(by_index)
     }
 
     /// The captured instructions text (the `mcp:<server>` section body).
@@ -518,21 +759,54 @@ impl Connection {
             connected_at: Instant::now(),
         });
         *connected_at = Some(generation.connected_at);
+        if *failed_attempts > 0 {
+            crate::diagnostics::line(format!(
+                "fr: mcp-client({}): reconnected and re-synced tools (attempt {}/{})",
+                self.config.server_name(),
+                *failed_attempts,
+                self.policy.max_attempts
+            ));
+        }
         *failed_attempts = 0;
         // The list-changed subscription routes through the listener.
         let connection = Arc::downgrade(self);
+        let generation_key = Arc::as_ptr(&generation) as usize;
         generation
             .transport
             .set_listener(Arc::new(move |method, _params| {
                 if method == crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED
                     && let Some(connection) = connection.upgrade()
                     && let Some(generation) = connection.live_generation()
+                    && Arc::as_ptr(&generation) as usize == generation_key
                 {
                     let transport = Arc::clone(&generation.transport);
                     let instructions = generation.instructions.clone();
                     let () = connection.resync(&transport, &instructions).unwrap_or(());
                 }
             }));
+        // The transport's death signal wakes the supervisor (the dsh
+        // client `onclose` twin): the hook arms only while this exact
+        // generation remains live, so a stale transport's EOF after a
+        // swap or a withdrawal can never park the fresh generation.
+        let connection = Arc::downgrade(self);
+        generation.transport.set_down_hook(Box::new(move || {
+            let Some(connection) = connection.upgrade() else {
+                return;
+            };
+            let still_current = connection
+                .live_generation()
+                .is_some_and(|live| Arc::as_ptr(&live) as usize == generation_key);
+            if !still_current {
+                return;
+            }
+            let mut control = connection
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            control.down = true;
+            drop(control);
+            connection.wakeup.notify_all();
+        }));
         AttemptOutcome::Live(generation)
     }
 
@@ -614,7 +888,7 @@ impl Connection {
         }
         // Phase 2: swap — register the new set (the previous set is
         // disposed by the caller's generation replacement).
-        let (execute_method, render_method) = self
+        let (execute_method, render_method, project_method) = self
             .seams
             .hub_register(self.config.server_name())
             .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?;
@@ -629,6 +903,7 @@ impl Connection {
                 structured,
                 execute_method,
                 render_method,
+                project_method,
             );
             if let Err(error) = self.seams.register_tool(&registration) {
                 for name in &registered {
@@ -729,13 +1004,16 @@ impl Connection {
         *connected_at = None;
         *failed_attempts += 1;
         if *failed_attempts > self.policy.max_attempts {
-            let mut snapshot = self
-                .snapshot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            snapshot.generation = None;
-            snapshot.instructions = String::new();
-            drop(snapshot);
+            // Give up for good: the durable disposal the operator-facing
+            // line advertises — every registered tool, the instructions
+            // section, and the hub announcement (dsh `scheduleReconnect`'s
+            // give-up arm).
+            crate::diagnostics::line(format!(
+                "fr: mcp-client({}): giving up after {} consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect",
+                self.config.server_name(),
+                self.policy.max_attempts
+            ));
+            self.give_up_disposal();
             return false;
         }
         let delay =
@@ -761,6 +1039,39 @@ impl Connection {
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
         }
+    }
+
+    /// The give-up disposal (dsh `scheduleReconnect`'s terminal arm):
+    /// detaches every registered tool, withdraws the hub announcement,
+    /// removes the instructions section, and clears the snapshot.
+    fn give_up_disposal(&self) {
+        let generation = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation
+            .take();
+        if let Some(generation) = &generation {
+            generation.transport.close();
+            for tool in &generation.tools {
+                let () = self.seams.unregister_tool(&tool.public_name).unwrap_or(());
+            }
+        }
+        let mut snapshot = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        snapshot.generation = None;
+        snapshot.instructions = String::new();
+        drop(snapshot);
+        let () = self
+            .seams
+            .hub_unregister(self.config.server_name())
+            .unwrap_or(());
+        let () = self
+            .seams
+            .unregister_section(self.config.server_name())
+            .unwrap_or(());
     }
 
     /// Records the first-attempt error for the startup await.
@@ -797,6 +1108,26 @@ enum AttemptOutcome {
 )]
 fn saturating_millis(span: f64) -> u64 {
     span.max(0.0).min(f64::from(u32::MAX)) as u64
+}
+
+/// Maps one save-loop refusal detail onto the dsh batch reason:
+/// caller-correctable admission codes name the store's message, every
+/// other failure rides the storage arm.
+fn save_refusal_reason(detail: &str) -> String {
+    let parsed: Value = serde_json::from_str(detail).unwrap_or(Value::Null);
+    let error = parsed.get("attachmentError");
+    let code = error
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str);
+    let admission = code.is_some_and(crate::admission::is_admission_code);
+    if admission
+        && let Some(message) = error
+            .and_then(|value| value.get("message"))
+            .and_then(Value::as_str)
+    {
+        return format!("image admission rejected the result: {message}");
+    }
+    "durable image storage rejected the result".to_owned()
 }
 
 /// Validates one `CallToolResult` (the dsh `specTypeSchemas.CallToolResult`
@@ -842,3 +1173,6 @@ fn validate_call_result(result: &Value, raw_name: &str, _structured: bool) -> Va
     }
     wire::body_value(&value)
 }
+
+#[cfg(test)]
+mod tests;

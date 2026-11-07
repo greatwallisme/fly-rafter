@@ -49,7 +49,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-mcp\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[],\"inject\":[",
-    "\"tools\",\"system-prompt\",\"mcp-resources\"],\"listen\":{",
+    "\"tools\",\"system-prompt\",\"mcp-resources\",\"attachments\",\"llm\"],\"listen\":{",
     "\"mcp-tools/route\":1,",
     "\"mcp-resources/request\":2}}"
 )
@@ -149,7 +149,7 @@ impl ConnSeams for VtableSeams {
             .map(|_| ())
     }
 
-    fn hub_register(&self, server: &str) -> Result<(u32, u32), String> {
+    fn hub_register(&self, server: &str) -> Result<(u32, u32, u32), String> {
         let body = serde_json::to_vec(&json!({ "server": server }))
             .map_err(|error| format!("hub registration encode failed: {error}"))?;
         let reply = self.require(
@@ -159,20 +159,19 @@ impl ConnSeams for VtableSeams {
         )?;
         let reply: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("hub registration reply undecodable: {error}"))?;
-        let pair = (
+        let method = |field: &str| -> Result<u32, String> {
             reply
-                .get("executeMethod")
+                .get(field)
                 .and_then(Value::as_u64)
-                .ok_or("hub registration reply lacks executeMethod")?,
-            reply
-                .get("renderMethod")
-                .and_then(Value::as_u64)
-                .ok_or("hub registration reply lacks renderMethod")?,
-        );
+                .ok_or_else(|| format!("hub registration reply lacks {field}"))
+                .and_then(|value| {
+                    u32::try_from(value).map_err(|error| format!("{field} out of range: {error}"))
+                })
+        };
         Ok((
-            u32::try_from(pair.0)
-                .map_err(|error| format!("executeMethod out of range: {error}"))?,
-            u32::try_from(pair.1).map_err(|error| format!("renderMethod out of range: {error}"))?,
+            method("executeMethod")?,
+            method("renderMethod")?,
+            method("projectMethod")?,
         ))
     }
 
@@ -224,6 +223,29 @@ impl ConnSeams for VtableSeams {
         let transport: Arc<StdioTransport> =
             StdioTransport::spawn(command, args, env, cwd).map_err(|error| error.to_string())?;
         Ok(transport)
+    }
+
+    fn save_image(&self, input: &Value) -> Result<Value, String> {
+        let body = serde_json::to_vec(input)
+            .map_err(|error| format!("save-image encode failed: {error}"))?;
+        let reply = self.require(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_SAVE_IMAGE,
+            &body,
+        )?;
+        serde_json::from_slice(&reply).map_err(|error| format!("save-image decode failed: {error}"))
+    }
+
+    fn resolve_model_info(&self, provider: &str, model: &str) -> Result<Value, String> {
+        let body = serde_json::to_vec(&json!({ "provider": provider, "model": model }))
+            .map_err(|error| format!("resolve-model-info encode failed: {error}"))?;
+        let reply = self.require(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+            &body,
+        )?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("resolve-model-info decode failed: {error}"))
     }
 
     fn open_http(
@@ -280,14 +302,16 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
             // The hub forwards the endpoint payload verbatim: the body
             // endpoint receives `{"call": WireExecution}` and the render
             // endpoint `{"args", "value"}` (the fr-tools call_body /
-            // call_render wire shapes).
+            // call_render wire shapes); the projection endpoint receives
+            // `{"call", "result"}`.
             let inner = frame.get("frame").cloned().unwrap_or(Value::Null);
-            match frame.get("kind").and_then(Value::as_str) {
-                Some("render") => state.connection.render_tool(&inner),
-                _ => {
-                    let call = inner.get("call").cloned().unwrap_or(inner);
-                    state.connection.execute_tool(&call)
-                }
+            if frame.get("kind").and_then(Value::as_str) == Some("render") {
+                state.connection.render_tool(&inner)
+            } else if frame.get("kind").and_then(Value::as_str) == Some("project-content") {
+                state.connection.project_content_route(&inner)
+            } else {
+                let call = inner.get("call").cloned().unwrap_or(inner);
+                state.connection.execute_tool(&call)
             }
         }
         LISTEN_ID_RESOURCES_REQUEST => {
@@ -392,9 +416,15 @@ pub(crate) unsafe extern "C" fn setup(
     );
     // dsh `apply` blocks on `connection.ready`; a refused first attempt
     // fails the activation only when fail-on-startup-error is set (the
-    // default), otherwise the reconnect policy keeps running.
+    // default), otherwise the reconnect policy keeps running. The
+    // verbatim refusal reaches the operator through the diagnostic
+    // line; the null handle signals the activation failure (the ABI
+    // carries no refusal-text channel).
     let StartupOutcome { error } = connection.startup();
     if error.is_some() && fail_on_startup_error {
+        crate::diagnostics::line(format!(
+            "mcp-client({server}): initial connection or tool synchronization failed"
+        ));
         connection.dispose();
         return std::ptr::null_mut();
     }

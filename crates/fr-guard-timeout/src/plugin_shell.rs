@@ -422,6 +422,7 @@ mod tests {
                 schema: None,
                 arguments: serde_json::json!({ "value": "x" }),
                 agent: None,
+                route: None,
                 parent: None,
             },
             timeout_ms,

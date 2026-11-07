@@ -49,8 +49,8 @@ pub fn tool_output_schema(has_structured: bool) -> Value {
 }
 
 /// One tool's registration document over the fr-tools wire register
-/// face; the endpoints ride the hub's dynamically allocated method pair
-/// (the multi-instance routing judgment).
+/// face; the endpoints ride the hub's dynamically allocated method
+/// triple (the multi-instance routing judgment).
 #[must_use]
 pub fn tool_registration(
     name: &str,
@@ -59,6 +59,7 @@ pub fn tool_registration(
     output_schema_supported: bool,
     execute_method: u32,
     render_method: u32,
+    project_method: u32,
 ) -> Value {
     json!({
         "name": name,
@@ -74,6 +75,10 @@ pub fn tool_registration(
         "execute": {
             "service": fr_wire::services::mcp_resources::SERVICE_NAME,
             "method": execute_method,
+        },
+        "projectContent": {
+            "service": fr_wire::services::mcp_resources::SERVICE_NAME,
+            "method": project_method,
         },
     })
 }

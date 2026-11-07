@@ -253,6 +253,7 @@ fn execution_of(call: &WireExecution) -> ToolExecution {
         schema: call.schema.clone(),
         arguments: call.arguments.clone(),
         agent: call.agent.clone(),
+        route: call.route.clone(),
         parent: call.parent,
         signal: ToolSignal::plain(DeadlineSignal::new()),
     }
@@ -479,6 +480,7 @@ mod tests {
             schema: None,
             arguments,
             agent: agent.map(ToOwned::to_owned),
+            route: None,
             parent: None,
         }
     }

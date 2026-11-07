@@ -248,13 +248,16 @@ impl std::fmt::Debug for ResourceHub {
     }
 }
 
-/// The allocated tool-routing pair one registration receives.
+/// The allocated tool-routing triple one registration receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocatedRoute {
     /// The execute endpoint method (the tool body routes).
     pub execute_method: u32,
     /// The render endpoint method (the result projection routes).
     pub render_method: u32,
+    /// The project-content endpoint method (the admission projection
+    /// routes; the dsh `projectContent` twin).
+    pub project_method: u32,
 }
 
 impl ResourceHub {
@@ -301,23 +304,32 @@ impl ResourceHub {
         }
         names.insert(server.to_owned());
         drop(servers);
-        let (execute_method, render_method) = {
+        let (execute_method, render_method, project_method) = {
             let mut next = self
                 .next_method
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let execute_method = *next;
-            *next += 2;
+            *next += 3;
             drop(next);
-            (execute_method, execute_method + 1)
+            (execute_method, execute_method + 1, execute_method + 2)
         };
-        self.routes
+        let mut routes = self
+            .routes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(execute_method, server.to_owned());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // All three members of the triple route to the owner: the body,
+        // the result render, and the admission projection (the dsh
+        // `projectContent` twin served by the connection's projection
+        // leg).
+        routes.insert(execute_method, server.to_owned());
+        routes.insert(render_method, server.to_owned());
+        routes.insert(project_method, server.to_owned());
+        drop(routes);
         Ok(AllocatedRoute {
             execute_method,
             render_method,
+            project_method,
         })
     }
 
@@ -429,18 +441,23 @@ impl ResourceHub {
         }
     }
 
-    /// Serves one dynamically routed tool body or render call: the
-    /// method locates the owning server, the waterfall event carries the
-    /// frame, and the owner's final bytes pass through verbatim (the
-    /// untouched identity continuation fails closed).
+    /// Serves one dynamically routed tool body, render, or projection
+    /// call: the method locates the owning server, the waterfall event
+    /// carries the frame, and the owner's final bytes pass through
+    /// verbatim (the untouched identity continuation fails closed).
     #[must_use]
     pub fn route_tool(&self, method: u32, frame: &Value) -> Value {
         let Some(server) = self.route_owner(method) else {
             return body_error("mcp-resources: no connection owns this tool route");
         };
+        let kind = match (method - crate::wire::METHOD_TOOL_ROUTE_BASE) % 3 {
+            0 => "execute",
+            1 => "render",
+            _ => "project-content",
+        };
         let payload = serde_json::to_vec(&json!({
             "server": server,
-            "kind": if method.is_multiple_of(2) { "execute" } else { "render" },
+            "kind": kind,
             "frame": frame,
         }))
         .unwrap_or_default();
