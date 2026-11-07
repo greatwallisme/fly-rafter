@@ -53,12 +53,16 @@ pub struct ReconnectConfig {
 
 /// One resolved server configuration (the dsh `Config` union).
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "transport", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "transport",
+    rename_all = "kebab-case",
+    rename_all_fields = "kebab-case",
+    deny_unknown_fields
+)]
 pub enum ServerConfig {
     /// The stdio child-process transport.
     Stdio {
         /// The stable local namespace (`[A-Za-z0-9_-]{1,32}`).
-        #[serde(rename = "server-name")]
         server_name: String,
         /// The executable used to start the server.
         command: String,
@@ -87,7 +91,6 @@ pub enum ServerConfig {
     /// The Streamable HTTP transport.
     StreamableHttp {
         /// The stable local namespace (`[A-Za-z0-9_-]{1,32}`).
-        #[serde(rename = "server-name")]
         server_name: String,
         /// The MCP endpoint URL.
         url: String,

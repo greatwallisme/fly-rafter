@@ -66,7 +66,8 @@ mod tests {
     fn lossy_names_normalize_with_hash() {
         let name = public_tool_name("server a", "raw.tool");
         assert!(name.starts_with("mcp__server_a__raw_tool_"));
-        assert_eq!(name.len(), 64);
+        // dsh parity: the lossy suffix appends without padding to the cap.
+        assert_eq!(name.len(), 36);
         assert!(
             name.chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
@@ -102,7 +103,7 @@ mod tests {
             let mut digest = sha2::Sha256::new();
             digest.update(b"srv");
             digest.update([0]);
-            digest.update(b"tool");
+            digest.update(b"tool!");
             format!("{:x}", digest.finalize())[..12].to_owned()
         };
         let name = public_tool_name("srv", "tool!");

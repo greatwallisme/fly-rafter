@@ -2188,3 +2188,9 @@
 - **实证全链**：系统提示词含 `## MCP resource servers`（["demo"]）+`### MCP server: demo`（Fake MCP server instructions.）——hub section+connection section+授权+路由全通。
 - **渲染投影腿记账（Phase 20 剩余唯一已知缺口）**：tool/result 结算 content=[] 且无 isError——execute 值校验通过、render 端点静默空（fr-tools render projector unwrap_or_default 软失败语义）。已排除：require 失败（无 error 级日志+探针静默）、ContentBlock 形状不匹配（`{"type":"text","text"}` 合 KnownContentBlock::Text）、capabilities/授权（execute 同链路通）。下一会话首务：从 hub routes 表是否登记 render method（core.rs register 只见 insert(execute_method)）与 render 载荷 `{"args","value"}` 的 hub serve 形入手。
 - e2e 断言范围按合约场景收口（mcp__ 公名+无 isError+env 语义），答案文本投影留单测层/上述缺口修复后回补。
+
+## 2026-11-07 — Phase 20 实现次日（三续）：fr-mcp 单测首跑四处根修+全量 2146 测 0 败 EXIT=0
+
+- 首跑 fr-mcp --lib 暴露四处（583cc78 代码从未跑过其单测）：①ServerConfig 枚举字段缺 kebab 改名（serde rename_all 只盖变体名）→增 rename_all_fields="kebab-case"+删两处显式 server-name 改名（PRD 命名硬约束补全）；②lossy 名测试期望 64 字符=dsh 语义错（有损后缀不补帽）→改 36；③identity 摘要测试钉漏 raw 名感叹号→改 sha256("srv\0tool!")；④server_responder 残留 nextCursor "page-2" 无消费者→分页死循环挂起>60s→删游标（专用分页测试自带 mock）。
+- 终验链后台跑完：clippy --all-targets -D warnings/fmt/test（FR_DSH_SOURCE）EXIT=0，**2146 测 0 败 67 套件**（2124+fr-mcp 22 全跑完）。
+- 渲染投影腿仍为唯一记账缺口（task_plan 第 4 条）；PRD 4.5 表增行与 lifecycle 收口待下片。

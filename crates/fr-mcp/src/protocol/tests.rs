@@ -132,7 +132,6 @@ fn server_responder() -> impl Fn(&str, &Value) -> Result<Value, (i64, String)> +
         })),
         "tools/list" => Ok(json!({
             "tools": [{ "name": "tool-a", "inputSchema": { "type": "object" } }],
-            "nextCursor": "page-2",
         })),
         _ => Err((-32_601, format!("method not found: {method}"))),
     }
