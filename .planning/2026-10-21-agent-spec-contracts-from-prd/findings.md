@@ -3498,3 +3498,21 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - **D1 strip 载体**：1A 子进程侧 strip（boot 帧传原始 TS；wire 帧格式不变只 ProgramBootData.code 语义偏；行为等价）vs 1B 双 node 进程（宿主先起 strip 帮手再起运行子进程，wire 逐字保真但每调用双 spawn+中转序列化）。
 - **D2 node 可执行解析**：2A 运行期 PATH 解析（零配置键，对齐 dsh resolveExecutable 语义；node 缺失→fail-closed 明确报错）vs 2B 加 `node-executable` 配置键（fr-schema rail；新键不在 dsh 词表→PRD 19.2 偏差登记+用户确认）。
 - D3-D5 已闭合（非分叉）：D3=保留传输缝（执法点已抽核）；D4=单 crate fr-ptc+子进程 JS 内嵌 include_str!（--eval 启动对齐 dsh source 模式，免 confine 文件可见性问题）；D5=真 node e2e+全缝 fake 单测。
+
+## Phase 21c 开工设计钉（2026-11-07，勘察全锚后定型）
+
+### 缝位事实（全部源码核实）
+- fr-tools staged wire：PREPARE(4)→WirePreparation{Dispatch|PostResult|FinalResult}、DISPATCH(5){token}、SETTLED(6){agent?}→WireSettle{token,kind,result}、FINALIZE(7)/FINISH(8){token,result}、EXECUTION_MODE(3){name,arguments,nested}、WIRE_SCHEMAS(10)（ptc 坍缩[run_code]）、SET_APPROVAL(12) 本地常量判例、REGISTER(13)/UNREGISTER(14)（fr_wire）。WireCall.parent=Some(outer token) 即 nested 标记（create_execution:799 collapses(name, parent.is_some())）。
+- 全量 schema 列举 wire 不可达：schemas()/visible_tools() 是 crate 内 API，wire_schemas 在 ptc 模式恒坍缩。**派生裁决**：service.rs 本地常量 METHOD_LIST_ALL=16（SET_APPROVAL 本地常量判例），返回全局层 [{name,description,parameters,output?}]（output=definition.output().schema，additive registry 读取）。fr-ptc 硬编码 16。
+- 外层执行 defer 写：M1 外层 body 是远端 endpoint，ToolRunContext 不可达；driver.rs:2953 明示 M1 无 parent 链上浮。**派生裁决**：METHOD_DEFER_CONTEXTS=17 {token,contexts,concludesTurn} 写 CallState.deferred/concluding（additive registry 方法 post_execute/create_success_result 既有读取点）。不接线则图片 defer 只能 session 直插（顺序破环「attached after the run」承诺）——故加此法。
+- shape_dispatch_log 是 ToolsService pub 方法但无 wire 法。**派生裁决**：METHOD_SHAPE_DISPATCH_LOG=18 {dispatch:WireDispatchLog}→{content}，contained 回退内建。三法均纯 additive、零坍缩/可见性语义变更；Boundaries 字面未列，记合同裁决派生（Decisions 行为必需），收口报告显式呈报。
+- transport 安装：set-ptc-transport=15，请求=WireToolRegistration（name=run_code 保留名+inline description/parameters/output{schema,render,presentCall 端点}），fr-tools 内建 WireToolDefinition::build 承载，registry.set_ptc_transport（registry.rs:352 执法点）。fr-ptc 注册即静态 flavor（TS function-body/peristent=repl 由本方 config execution-mode 决定；dsh getter 动态性在 fr 载入即定）。
+- 端点承载：fr-ptc provide ["ptc"]（EXECUTE=1 收{"call":WireExecution}回{"value"|"error"{code,message}}；RENDER=2{"args","value"}→[ContentBlock]；PRESENT_CALL=3{"args"}→{"card":"generic","title","kind":"execute","rawInput"}；SDK_TEXT=4/PTC_ONLY_TEXT=5 收 WireAssembleContext→String）。grants：tools+system-prompt（D31 判例，激活期两者已提交：manifest 序 tools(8)/system-prompt(7) < ptc(13)）。
+- section 渲染门=wire_schemas 谓词（恰 [run_code]→ptc，否则空）——「与执行器同一谓词」哲学；SDK 体=LIST_ALL 减 run_code。
+- approval METHOD_REQUEST=1 {agent,tool_name,call_id,reason,display_reason{en,zh}}→{outcome}（fr-approval service.rs:112-123）；escalation 纯逻辑移植（wider_modes 阶梯/配对校验/逐字拒词/双语 display_reason，fr-sandbox escalation.rs 为权威规格）。
+- sandbox 双服务名 provide（"sandbox-policy" 策略面 + "sandbox" 缝面 CONFINE=1001 {argv,policy}→ConfinedArgv JSON）；classify_runner_failure/is_runner_spawn_failure 为纯函数（diagnostics.rs）→ fr-ptc 移植（escalation 移植同款裁决）。
+- 事件：tool/ptc-dispatch{,-start} 插件拥 log-only（session.rs:1966），须 METHOD_DECLARE_EVENT_TYPES 预声明；lane 经 SESSION_APPEND(3){id,type,data} 落。
+- 配置通道：ABI v7 loader row config（fr-mcp 判例）；fr.patch.yml ptc 行无 config→默认值；fr-schema ptc rail（kebab 八键闭对象）随 21c 落。tools.mode 默认 native（headless patch），ptc 为部署选择；e2e 用 user patch 覆写 tools 行 config（config 整键替换语义 patch.rs:6）。
+- persistent Kernel（persistent.ts 1:1）：per-owner REPL、assertIdle 双逐字句、policy 变更 release-before-switch 逐字句、exitOutcome→retained-cleared 族（abort/worker-exit/timeout 臂）、discard→stop、log 经 persistentOutput ledger、{type:run,id,cwd,data} 帧+{id,payload} 封套、ready 握手、call id 自 1。owner=agent id 字符串（fr M1 无 object identity）；agent teardown 释放=准入时 agent::METHOD_LIVE 惰性核活 + teardown 全 dispose（无 agent 处置事件，M1 派生）。
+- e2e 形态：headless_run.rs/mcp_run.rs 判例（CARGO_BIN_EXE_fr+FR_HOME temp+DEEPSEEK_BASE_URL mock SSE+--patch --profile headless）；REQUIRED_ARTIFACTS 各文件加 fr-ptc；host_boot.rs:214 pending 断言翻空。PTC e2e patch：tools 行 config{mode:ptc}+sandbox 行 config{mode:danger-full-access}（免 confine 复杂度；confine 由 unit 钉）。
+- 真 node 事实（21b 钉）：fd7=socketpair 可用 net.Socket；strip mode 仅 strip/transform 裸调用；persistent bundle 原名 start；stripProgram 在共享 bootstrap.js。

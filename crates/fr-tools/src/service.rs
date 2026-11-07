@@ -80,6 +80,32 @@ pub const METHOD_CANCEL: u32 = 11;
 /// the ask degrade. The approval provider's setup installs itself.
 pub const METHOD_SET_APPROVAL: u32 = 12;
 
+/// Install or clear the reserved PTC transport (the run_code bridge;
+/// the registration carries inline schema fields and wire endpoints,
+/// the `WireToolDefinition` build judgment).
+pub const METHOD_SET_PTC_TRANSPORT: u32 = 15;
+
+/// The mode-independent full tool enumeration (the PTC bridge's SDK
+/// declaration body and program binding set; additive read, unlike the
+/// model-facing projection a non-native mode collapses).
+pub const METHOD_LIST_ALL: u32 = 16;
+
+/// Append deferred contexts and a turn conclusion to one live
+/// execution (the remote wire body's `deferContext`/`concludeTurn`
+/// stand-in for the run_code bridge's commit leg).
+pub const METHOD_DEFER_CONTEXTS: u32 = 17;
+
+/// Run the `tools/ptc-dispatch-log` chain over one settled sub-dispatch
+/// (the bridge's contained `shapeDispatchLog` invoker over the wire).
+pub const METHOD_SHAPE_DISPATCH_LOG: u32 = 18;
+
+/// Runs one prepared dispatch body synchronously and returns its
+/// settle (the run_code bridge's per-run private scheduler: the shared
+/// settle queue and its agent-keyed drain stay the native loop's
+/// exclusive channel, so the bridge's nested dispatches never publish
+/// there — no second consumer ever forms).
+pub const METHOD_DISPATCH_WAIT: u32 = 19;
+
 /// Mirror of `tools/change` (the tool set changed).
 pub const EVENT_TOOLS_CHANGE: &str = "tools/change";
 /// Mirror of `tools/result` (one frozen final result).
@@ -490,6 +516,31 @@ pub struct SetApprovalRequest {
     /// The endpoint to install; absent clears the seam.
     #[serde(default)]
     pub endpoint: Option<ApprovalEndpoint>,
+}
+
+/// The set-ptc-transport request: one wire-backed `run_code`
+/// registration, or none to clear the reserved transport.
+#[derive(Debug, Deserialize)]
+pub struct SetPtcTransportRequest {
+    /// The transport registration; absent clears the slot.
+    #[serde(default)]
+    pub registration: Option<WireToolRegistration>,
+}
+
+/// The defer-contexts request: deferred user contexts and the turn
+/// conclusion the run_code bridge's commit leg floats to the outer
+/// execution.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeferContextsRequest {
+    /// The live execution token (the outer `run_code` call).
+    pub token: ToolExecutionToken,
+    /// The contexts deferred by successful sub-dispatches.
+    #[serde(default)]
+    pub contexts: Vec<fr_wire::Message>,
+    /// Whether one sub-dispatch concluded the turn.
+    #[serde(default)]
+    pub concludes_turn: bool,
 }
 
 /// One approval provider's request endpoint.
@@ -1355,6 +1406,78 @@ impl ToolsService {
             }
             fr_wire::services::tools::METHOD_REGISTER => self.serve_register(payload),
             fr_wire::services::tools::METHOD_UNREGISTER => self.serve_unregister(payload),
+            METHOD_SET_PTC_TRANSPORT => {
+                let request: SetPtcTransportRequest = decode(payload, "set-ptc-transport")?;
+                match request.registration {
+                    Some(registration) => {
+                        let seam = self.seam.ok_or_else(|| {
+                            ServiceError(
+                                "tools set-ptc-transport requires the attached host seam"
+                                    .to_owned(),
+                            )
+                        })?;
+                        let definition = WireToolDefinition::build(
+                            seam,
+                            registration,
+                            Arc::clone(&self.interner),
+                        );
+                        self.registry
+                            .set_ptc_transport(Some(Arc::new(definition)));
+                    }
+                    None => self.registry.set_ptc_transport(None),
+                }
+                encode(&serde_json::json!({}))
+            }
+            METHOD_LIST_ALL => encode(&serde_json::json!({
+                "schemas": self.registry.listed_tools(),
+            })),
+            METHOD_DEFER_CONTEXTS => {
+                let request: DeferContextsRequest = decode(payload, "defer-contexts")?;
+                self.registry.defer_contexts(
+                    request.token,
+                    request.contexts,
+                    request.concludes_turn,
+                );
+                encode(&serde_json::json!({}))
+            }
+            METHOD_SHAPE_DISPATCH_LOG => {
+                let dispatch: WireDispatchLog = decode(payload, "shape-dispatch-log")?;
+                let content = self.shape_dispatch_log(&dispatch);
+                encode(&serde_json::json!({ "content": content }))
+            }
+            METHOD_DISPATCH_WAIT => {
+                let request: DispatchRequest = decode(payload, "dispatch-wait")?;
+                let exec = self
+                    .in_flight
+                    .lock()
+                    .expect("in-flight lock")
+                    .get(&request.token)
+                    .cloned();
+                let Some(exec) = exec else {
+                    return Err(ServiceError(format!(
+                        "tools dispatch-wait: unknown token {}",
+                        request.token
+                    )));
+                };
+                let settle = match self.registry.dispatch_scheduled(&exec) {
+                    Ok(crate::registry::ScheduledDispatch::PostResult(result)) => WireSettle {
+                        token: request.token,
+                        kind: WireSettleKind::PostResult,
+                        result,
+                    },
+                    Ok(crate::registry::ScheduledDispatch::FinalResult(result)) => WireSettle {
+                        token: request.token,
+                        kind: WireSettleKind::FinalResult,
+                        result,
+                    },
+                    Err(result) => WireSettle {
+                        token: request.token,
+                        kind: WireSettleKind::FinalResult,
+                        result: *result,
+                    },
+                };
+                encode(&settle)
+            }
             other => Err(ServiceError(format!(
                 "unknown {PLUGIN_NAME} method {other}"
             ))),

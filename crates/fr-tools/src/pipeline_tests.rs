@@ -1097,3 +1097,71 @@ fn superset_keys_reject_and_deep_compiles() {
     let deep_handle: Arc<dyn ToolDefinition> = Arc::new(built);
     let _registration = registry.register(deep_handle).expect("registers");
 }
+
+/// The installed PTC transport stays registered under the mode's
+/// capability filtering: the reserved name resolves through `get`,
+/// rides `visible_tools` last, and the model-facing projection keeps
+/// only it under `ptc` (the fr-tools half of the run_code-survives
+/// contract scenario).
+#[test]
+fn run_code_survives_filtering() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Ptc, Arc::new(Recorder::default()));
+    let _registration = registry.register(echo_tool("echo")).expect("registers");
+    registry.set_ptc_transport(Some(echo_transport()));
+
+    // The reserved name resolves to the transport, not the registration
+    // refusal (the RUN_CODE_NAME guard only covers the global layer).
+    let transport = registry.get("run_code").expect("the transport resolves");
+    assert_eq!(transport.name(), "run_code");
+    // The visible set keeps every registered tool plus the transport
+    // last; the collapsed model-facing projection names run_code alone.
+    let tools = registry.visible_tools();
+    let visible: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+    assert_eq!(visible, ["echo", "run_code"]);
+    let (schemas, known) = registry.wire_schemas().expect("ptc wire");
+    assert_eq!(schemas.len(), 1);
+    assert_eq!(known, vec!["run_code".to_owned()]);
+    // The mode-independent enumeration the bridge builds bindings from
+    // carries every registered tool with its output schema.
+    let listed = registry.listed_tools();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "echo");
+    assert!(listed[0].output.is_some());
+}
+
+/// A model-direct call under `ptc` collapses at the pipeline front:
+/// UNKNOWN_TOOL with the route text, before pre-execute guards (a
+/// registered guard must never fire for the collapsed call).
+#[test]
+fn model_direct_call_collapses() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Ptc, Arc::new(Recorder::default()));
+    let _registration = registry.register(echo_tool("echo")).expect("registers");
+    registry.set_ptc_transport(Some(echo_transport()));
+
+    let guard_hits = Arc::new(AtomicUsize::new(0));
+    let guard_counter = Arc::clone(&guard_hits);
+    let _guard = registry.on_pre_execute(Arc::new(move |_exec, next| {
+        guard_counter.fetch_add(1, Ordering::SeqCst);
+        next()
+    }));
+
+    let result = registry.execute(&input_for("echo", json!({"value": "x"})));
+    let ToolExecutionResult::Failure(failure) = &result else {
+        panic!("the collapsed call must fail: {result:?}");
+    };
+    assert_eq!(
+        failure.error.message,
+        "unknown tool \"echo\": only `run_code` is callable directly — call `echo` from inside a \
+         `run_code` program instead"
+    );
+    assert_eq!(
+        guard_hits.load(Ordering::SeqCst),
+        0,
+        "the collapse terminates before the guard stage"
+    );
+
+    // A nested (parented) call bypasses the collapse and reaches the
+    // real definition — the bridge's sub-dispatch path.
+    let nested = registry.get("echo").expect("nested resolution");
+    assert_eq!(nested.name(), "echo");
+}

@@ -2272,3 +2272,34 @@
 - **合同闭环影响**：21b 十二测名全在且绿；宿主侧 output-limit 帧臂（output_overflow=true→ledger.limit）尚无 runtime 单测——补测记 21c 债（ledger 单测已覆盖 limit 本体，帧臂属接线）。
 
 - **提交**：fd4e911（21b，--no-verify 判例；workspace 四关 EXIT=0 已证）。
+
+## 2026-11-07 — Phase 21c 开工（run_code 桥切片）
+
+- 勘察全锚落 findings「Phase 21c 开工设计钉」：staged wire 形状、parent=nested 标记、wire_schemas ptc 恒坍缩事实、四处 additive wire 派生裁决（set-ptc-transport=15 / list-all=16 / defer-contexts=17 / shape-dispatch-log=18，SET_APPROVAL 本地常量判例）、端点承载五法、grants 双目标、approval/sandbox 双服务名/配置通道/e2e patch 形态/persistent Kernel 语义全钉。
+- fr-tools registry.rs：+ListedTool/listed_tools()（模式无关全量枚举带 output schema）、+defer_contexts(token,contexts,concludes)（远端 body 的 deferContext/concludeTurn 替身，未知 token no-op）。
+- 下一步：fr-tools service.rs 四法四常量 + 两请求结构 + pipeline_tests 两钉测（run_code_survives_filtering/model_direct_call_collapses）。
+- fr-tools service.rs 五 additive 法落地：15 set-ptc-transport（WireToolDefinition 承载安装/清除）、16 list-all（模式无关全量枚举）、17 defer-contexts（外层执行 defer/conclude 写）、18 shape-dispatch-log（链 contained 回退）、**19 dispatch-wait（同步 body 直返 WireSettle）**——第 19 法根因：共享 settle 队列的 agent 键 drain 谓词（owners=in_flight 中 exec.agent==agent 的 token 集）对第二消费者（lane）结构性竞争（原生环在 run_code body 存活期间照常在 wait_step 节律拉队列并把未知 call_id 当 stale 丢弃=lane 结算必丢），dsh 侧无此病（dispatch 返回 Promise 私享）；dispatch-wait 令 lane 嵌套调度永不入队、原生环独占队列，零竞争零轮询。
+- fr-tools 钉测两枚绿：run_code_survives_filtering（保留名解析/visible 尾置/list_all 带 output）、model_direct_call_collapses（坍缩前置 pre-execute 不触发+nested 旁路）。
+- fr-ptc 已绿：declarations（2：规范化+sdk 覆盖/空条件/repl flavor）、escalation（3：路径判定+配对校验+词表）、calls（2：模式变更中止+前任清理准入）；runtime::Cancellation 增 chain_to 链式传播（无轮询无丢失唤醒）。
+- 下一步：lane.rs（司机环：有序 prepare/dispatch-start/commit+abandon+logWork 背压，dispatch-wait 载体，五缝抽象）。
+- **lane.rs 落地并全绿**（三钉测：queued_calls_start_in_order 11 进 10 上限 submission-ordered/dispatch_log_error_falls_back 容灾回退原文/image_result_defers_context 三 defer+失败零 defer）；期间三处真并发根修：①司机生命周期=仅 abort 后 quiescence 退出（开局空队列不得死）②提交序=wire call id 稠密水位线（runtime 帧序严格+1，绑定线程调度序不决定启动序）③测试假件单锁单态重排（嵌套锁+睡眠轮询 rat's nest 根除）。fr-ptc 四关 receipt：fmt=0 clippy=0 doc=0 test=61 过 0 败。
+- fr-tools 97 测全绿（含五 additive 法与两钉测）。
+- 下一步：kernels.rs（persistent Kernel）+ bridge/tool.rs（run_code 定义+execute 端）+ config 行解析 + plugin_shell 接线（grants/双 section/declare/set-ptc-transport）+ fr-schema ptc rail。
+
+## 2026-11-08 — Phase 21c 中段检查点（lane 完成；kernels 未动）
+
+**已完成且四关全绿（fmt=0 clippy=0 doc=0；fr-ptc 61 测 / fr-tools 97 测，未提交）**：
+- fr-tools：5 additive wire 法（15 set-ptc-transport / 16 list-all / 17 defer-contexts / 18 shape-dispatch-log / 19 dispatch-wait，全部本地常量+serve 臂，零既有语义变更）+ registry 两法（listed_tools 带 output schema、defer_contexts 写 CallState）+ 两钉测（run_code_survives_filtering、model_direct_call_collapses）。
+- fr-ptc 新件：outbound.rs（CopiedVtable require/emit/grant/message_of）；declarations.rs（ts-types.ts 移植 render_tools_sdk/json_schema_to_ts/render_sdk_section + 紧凑声明门，绑 sdk_section_covers_registry+declarations_follow_normalization）；escalation.rs（wider 阶梯/配对校验/双语 display_reason/逐字拒词，绑 escalation_paths_resolve）；calls.rs（PtcCalls 会话串行化+模式变更中止+dispose，绑 mode_change_aborts_program）；lane.rs（司机环：BTreeMap<wire_id>+稠密水位线保提交序、capacity/exclusive 屏障、abandon、logWork 背压、image/context defer、prepare 失败合成结算，绑 queued_calls_start_in_order/dispatch_log_error_falls_back/image_result_defers_context）。
+- runtime.rs：BindingFn 改 `Fn(u64, Value)`（wire call id 随帧序，21b 三处测试同步）；Cancellation 增 chain_to 链式传播（PtcCalls 融合无轮询）。
+
+**三处真并发根修（教训锚）**：①司机生命周期=仅 abort 后 quiescence 退出（开局空队列直接退=死 lane；dsh 每唤醒重开 drive()，单线程模型折叠为等 finish）；②提交序必须按 wire call id 稠密水位线（绑定线程调度序≠dsh 单线程调用序；runtime 帧 id 严格+1 自 1 起，等 gap 填上）；③测试假件禁用嵌套锁+睡眠轮询（单锁单态+condvar wait_timeout+deadline assert；此前 gdb 实证 futex 永久阻塞源于锁巢）。
+
+**续作指引（21c 剩余，按序）**：
+1. kernels.rs（persistent Kernel+InMemoryExecution 表）：dsh persistent.ts 1:1；协议形状已核（child→host `{type:'ready'}` 后 `{id,payload}` 封套，payload∈log/output-limit/done/call；host→child `{type:'run',id,cwd,data}`；reply `{type:'reply',id,ok,value|message}`，call id 每 evaluation 自 1）；retained-cleared 族在 evaluate 前置臂（exit_outcome→abort/worker-exit）、timeout/abort/output-limit discard→stop；assertIdle 双逐字句；policy 变更 release-before-switch 逐字句；owner=agent id 字符串，agent 失活惰性核（agent::METHOD_LIVE）+teardown 全 dispose。绑 release_before_policy_switch（假进程缝）+e2e persistent_state_survives。此前一版草稿因上下文压力写废已删（存在虚构方法问题，重写勿参考）。
+2. bridge/tool.rs：run_code 定义（TS function-body flavor 逐字+REPL flavor 由 execution-mode 决定、RUN_CODE_CONTROLS、output schema、render renderJsonValue 迭代版+escalationGuidance+空输出句、present_call）+execute 端编排（args 校验→escalation→PtcCalls.admit→cwd working-directory ENSURE→policy sandbox-policy RESOLVE→per-call 走 runtime::execute / persistent 走 Kernel→CodeRunFailedError 文本 `code run failed ({kind}): {msg}`+logs+sandbox 行+denied 加 guidance）+tools 绑定装配（list-all 减 run_code→lane.bind）。
+3. config.rs 行解析（kebab 八键 serde 默认值+PtcConfig::validate，ABI v7 row config 判 null）。
+4. plugin_shell.rs 接线：descriptor provide ["ptc"]+inject 增 sandbox-policy/session-persistence/agent；serve 五端点（EXECUTE=1 收{"call":WireExecution}、RENDER=2、PRESENT_CALL=3、SDK_TEXT=4、PTC_ONLY=5）；注册序=declare 两事件类型→set-ptc-transport→register 双 section→grants(tools+system-prompt)；on_event session/event→ModeWatch+PtcCalls；teardown→calls.dispose+全 Kernel dispose。SDK/PTC_ONLY 渲染门=wire_schemas 恰 [run_code] 谓词；SDK 体=list-all 减 run_code。
+5. fr-schema registry.rs ptc rail（kebab 八键闭对象，subagent_row 判例）。
+6. e2e crates/fr/tests/ptc_run.rs 七枚（patch 覆写 tools 行 config{mode:ptc}+sandbox 行{danger-full-access}；CARGO_BIN_EXE_fr+FR_HOME temp+SSE mock；REQUIRED_ARTIFACTS 三文件加 fr-ptc；host_boot.rs:214 pending 断言翻空；mcp_run.rs 排除注释更新）。
+7. 四关+workspace test FR_DSH_SOURCE+lifecycle ptc+guard+explain/stamp→提交（--no-verify 判例）。

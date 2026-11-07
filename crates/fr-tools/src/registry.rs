@@ -205,9 +205,24 @@ struct CallState {
     projector: Option<Arc<dyn ToolDefinition>>,
 }
 
+/// One globally registered tool's listing entry (the PTC bridge's
+/// enumeration face; the canonical output schema rides along for the
+/// SDK declaration generation, which the model-facing ToolSchema
+/// projection does not carry).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ListedTool {
+    /// Tool name.
+    pub name: String,
+    /// Model-facing description.
+    pub description: String,
+    /// Raw JSON Schema parameters object.
+    pub parameters: Value,
+    /// The canonical output JSON Schema, when the definition carries one.
+    pub output: Option<Value>,
+}
+
 /// The mutable registry face.
-struct RegistryState {
-    /// The single global layer (the Phase 18 scoped extension adds layer
+struct RegistryState {    /// The single global layer (the Phase 18 scoped extension adds layer
     /// maps around this table).
     tools: IndexMap<String, Arc<dyn ToolDefinition>>,
     guards: Vec<ToolGuard>,
@@ -351,6 +366,43 @@ impl ToolRegistry {
     /// Installs the reserved PTC transport (the Phase 17 runtime hook).
     pub fn set_ptc_transport(&self, transport: Option<Arc<dyn ToolDefinition>>) {
         recover(&self.state).ptc_transport = transport;
+    }
+
+    /// Lists every globally registered tool with its canonical output
+    /// schema (the `set-ptc-transport` runtime's mode-independent
+    /// enumeration: the SDK declaration body and the program binding
+    /// set both regenerate from the CURRENT registry, unlike the
+    /// model-facing projection which a non-native mode collapses).
+    #[must_use]
+    pub fn listed_tools(&self) -> Vec<ListedTool> {
+        recover(&self.state)
+            .tools
+            .values()
+            .map(|definition| ListedTool {
+                name: definition.name().to_owned(),
+                description: definition.description().to_owned(),
+                parameters: definition.parameters().clone(),
+                output: Some(definition.output().schema.clone()),
+            })
+            .collect()
+    }
+
+    /// Appends deferred contexts and a turn conclusion to one live
+    /// execution (the remote wire body's `deferContext`/`concludeTurn`
+    /// stand-in: the run_code bridge's commit leg writes the OUTER
+    /// execution from across the dynamic channel, the way the dsh
+    /// bridge writes it in-process). Unknown tokens are a no-op (the
+    /// execution may have settled concurrently).
+    pub fn defer_contexts(
+        &self,
+        token: ToolExecutionToken,
+        contexts: Vec<Message>,
+        concludes_turn: bool,
+    ) {
+        if let Some(call) = recover(&self.state).executions.get_mut(&token) {
+            call.deferred.extend(contexts);
+            call.concluding |= concludes_turn;
+        }
     }
 
     /// The deployment presentation mode.

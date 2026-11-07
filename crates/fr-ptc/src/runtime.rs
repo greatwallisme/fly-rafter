@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, Sender};
 use std::time::{Duration, Instant};
@@ -139,7 +140,7 @@ pub struct ExitOutcome {
 
 /// One host binding function (dsh `PtcBindingFunction`): one lossless
 /// argument in, a lossless value or an error message out.
-pub type BindingFn = Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync + 'static>;
+pub type BindingFn = Arc<dyn Fn(u64, Value) -> Result<Value, String> + Send + Sync + 'static>;
 
 /// One namespace's declaration plus its host function table (dsh
 /// `PtcBindingNamespace`).
@@ -193,8 +194,9 @@ pub struct RunSpec {
 #[derive(Debug, Clone, Default)]
 pub struct Cancellation {
     aborted: Arc<AtomicBool>,
-    reason: Arc<std::sync::Mutex<Option<String>>>,
-    tx: Arc<std::sync::Mutex<Option<Sender<DriverEvent>>>>,
+    reason: Arc<Mutex<Option<String>>>,
+    tx: Arc<Mutex<Option<Sender<DriverEvent>>>>,
+    chained: Arc<Mutex<Vec<Self>>>,
 }
 
 impl Cancellation {
@@ -204,7 +206,7 @@ impl Cancellation {
         Self::default()
     }
 
-    /// Cancels the run with a reason (dsh `controller.abort(reason)`).
+    /// Cancels this handle with a reason (dsh `controller.abort(reason)`).
     pub fn cancel(&self, reason: impl Into<String>) {
         let reason = reason.into();
         if !self.aborted.swap(true, Ordering::AcqRel) {
@@ -214,7 +216,12 @@ impl Cancellation {
             if let Ok(tx) = self.tx.lock()
                 && let Some(tx) = tx.as_ref()
             {
-                let _ignored = tx.send(DriverEvent::Abort(reason));
+                let _ignored = tx.send(DriverEvent::Abort(reason.clone()));
+            }
+            if let Ok(mut chained) = self.chained.lock() {
+                for target in chained.drain(..) {
+                    target.cancel(reason.clone());
+                }
             }
         }
     }
@@ -229,6 +236,25 @@ impl Cancellation {
     #[must_use]
     pub fn cancellation_reason(&self) -> Option<String> {
         self.reason.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Chains one dependent handle: `target` cancels with this
+    /// handle's reason whenever this handle fires (the `PtcCalls`
+    /// admission fuse; an already-fired source propagates
+    /// immediately, so no wake-up can be lost).
+    pub fn chain_to(&self, target: &Self) {
+        if let Some(reason) = self.cancellation_reason() {
+            target.cancel(reason);
+            return;
+        }
+        if let Ok(mut chained) = self.chained.lock() {
+            if let Some(reason) = self.cancellation_reason() {
+                drop(chained);
+                target.cancel(reason);
+                return;
+            }
+            chained.push(target.clone());
+        }
     }
 
     /// Wires the run loop's event channel into this handle.
@@ -1059,7 +1085,7 @@ impl RunDriver {
         let spawned = std::thread::Builder::new()
             .name("fr-ptc-binding-call".to_owned())
             .spawn(move || {
-                let result = function(args);
+                let result = function(id, args);
                 let _ignored = sender.send(DriverEvent::BindingReply { id, bytes, result });
             });
         if spawned.is_err() {
@@ -1136,7 +1162,7 @@ impl RunDriver {
 /// The child environment (dsh index.ts lines 224-226): only the
 /// startup whitelist crosses, plus the private control marker the
 /// child's opener consumes before program code runs.
-fn child_environment() -> Vec<(String, String)> {
+pub(crate) fn child_environment() -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"]
         .iter()
         .filter_map(|name| {
@@ -1479,7 +1505,7 @@ mod tests {
     use super::*;
     use crate::bindings::ErrorClassDecl;
     use std::collections::VecDeque;
-    use std::sync::{Condvar, Mutex};
+    use std::sync::Condvar;
 
     /// One boolean wake latch: the flag a held reader, the exit
     /// state, or a release gate waits on, paired with its condvar.
@@ -2002,7 +2028,7 @@ mod tests {
             },
             functions: BTreeMap::from([(
                 "probe".to_owned(),
-                Arc::new(Ok::<Value, String>) as BindingFn,
+                Arc::new(|_id, args| Ok::<Value, String>(args)) as BindingFn,
             )]),
         }
     }
@@ -2275,7 +2301,7 @@ mod tests {
             },
             functions: BTreeMap::from([(
                 "probe".to_owned(),
-                Arc::new(move |args| {
+                Arc::new(move |_id, args| {
                     {
                         let (lock, condvar) = &*invoked_fn;
                         let mut count = lock

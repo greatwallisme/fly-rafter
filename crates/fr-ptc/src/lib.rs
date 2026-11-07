@@ -14,12 +14,17 @@
 //! final module layout.
 
 pub mod bindings;
+pub mod calls;
 pub mod channel;
 pub mod child;
 pub mod config;
+pub mod declarations;
+pub mod escalation;
 pub mod json_text;
+pub mod lane;
 pub mod ledger;
 pub mod local;
+pub mod outbound;
 pub mod plugin_shell;
 pub mod runtime;
 pub mod wire;
