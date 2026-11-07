@@ -35,8 +35,8 @@
 
 1. 勘察 ✓（dsh mcp-client 1209 行+mcp-resources 217 行全读+测试面 103 枚清单+dougong provide=(name,realm) 实证+fr 缝位十锚全绿；裁决点 D1 crate 形态待用户裁）
 2. 合同 ✓（D1=1A 裁决落 Decision+协议栈手搓/realm-keyed/每服务器一 slot/kebab 键/协议版本钉六派生行；Allowed 扩 fr-mcp-resources 等 8 路径；25 场景绑真测（23 需求+集成/e2e 两枚）+验证层级/替身元数据+lint-ack 二；lint Quality 100%≥0.7；contract 已读）
-3. 实现：fr-mcp-resources 全 crate 落（13 测）；fr-mcp 六模块落未编译（naming/config/protocol/connection/bridge_text/wire）；**阻塞=dougong-dylib apply 丢 config（lib.rs:1765），每服务器配置无通道须 dougong 修复裁决（18f 发布序判例）；尚余 plugin_shell/export+bundle 行 id: mcp-resources+host_boot+PRD 4.5 行+e2e**；下一会话首务=编译修零+dougong 配置通道
-4. 测试：单测族（命名/同步/投影/重连/dispose/指令/资源工具渲染）+e2e 真 stdio 假服务器进程全链
+3. 实现✓（583cc78：ABI v7 配置通道兑现+双 crate 编译修零四关全绿 2122 测；plugin_shell/export 落+bundle 恒在行 id: mcp-resources+host_boot pending=[fr-ptc]+D31 双授权根修+execute 载荷解包根修；尚余 PRD 4.5 表增双 crate 行）
+4. 测试：单测族（命名/同步/投影/重连/dispose/指令/资源工具渲染）+e2e 两枚集成场景全绿（mcp_run.rs）；**渲染投影腿唯一已知缺口记账**（tool/result content=[] 无 isError；排除 require 失败/形状不匹配/授权；下一会话从 hub routes render 登记与 render 载荷形入手）
 5. 收口：四关 → lifecycle（mcp+prompt 若扩边）→ explain/stamp/提交
 
 ### Phase 19 — fr-subagent

@@ -2180,3 +2180,11 @@
 - **ABI 钉 6→7 五处**：fr-guard-timeout/fr-guard-repeat-reminder/fr-tools×2 describe 钉测。
 - **四关全绿**：fmt/clippy --all-targets -D warnings/cargo test（FR_DSH_SOURCE 下 **2122 测 0 败**）/doc -D warnings。旧 ABI 工件被拒载的 ABI 门行为实证（error 消息逐字）。
 - 仍欠（下一会话）：PRD 4.5 表增双 crate 行；e2e 真 stdio 假服务器两枚集成场景；lifecycle/guard/explain/stamp 收口。
+
+## 2026-11-07 — Phase 20 实现次日（再续）：e2e 两枚集成场景落地+渲染投影腿记账
+
+- **mcp_run.rs 新载体**（crates/fr/tests/mcp_run.rs）：`mcp_hub_row_resolves_in_headless_assembly`（恒在行装载收口：hub 行激活+无服务器时三资源工具与 mcp__ 前缀静默缺席）+ `mcp_stdio_tool_round_trips`（python3 假 stdio 服务器真进程+--patch insert 服务器行+双帧 SSE 脚本：tool_use(mcp__demo__echo)→终答；钉 v4 日志 tool/call+tool/result+mcp__ 公名、子进程 env=配置 env 达+FR_ 前缀净化达）。
+- **e2e 调试根修两枚**：① fr-mcp plugin_shell route() 原样转发 execute 载荷——fr-tools call_body 实际发 `{"call": WireExecution}`（service.rs:1749），connection execute_tool 读到空名 → 解包 `.get("call")` 修复；② 描述符形参/--profile 显式传递（简写只在 argv[1] 生效）。
+- **实证全链**：系统提示词含 `## MCP resource servers`（["demo"]）+`### MCP server: demo`（Fake MCP server instructions.）——hub section+connection section+授权+路由全通。
+- **渲染投影腿记账（Phase 20 剩余唯一已知缺口）**：tool/result 结算 content=[] 且无 isError——execute 值校验通过、render 端点静默空（fr-tools render projector unwrap_or_default 软失败语义）。已排除：require 失败（无 error 级日志+探针静默）、ContentBlock 形状不匹配（`{"type":"text","text"}` 合 KnownContentBlock::Text）、capabilities/授权（execute 同链路通）。下一会话首务：从 hub routes 表是否登记 render method（core.rs register 只见 insert(execute_method)）与 render 载荷 `{"args","value"}` 的 hub serve 形入手。
+- e2e 断言范围按合约场景收口（mcp__ 公名+无 isError+env 语义），答案文本投影留单测层/上述缺口修复后回补。

@@ -277,10 +277,17 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
     }
     let reply = match event {
         LISTEN_ID_TOOLS_ROUTE => {
+            // The hub forwards the endpoint payload verbatim: the body
+            // endpoint receives `{"call": WireExecution}` and the render
+            // endpoint `{"args", "value"}` (the fr-tools call_body /
+            // call_render wire shapes).
             let inner = frame.get("frame").cloned().unwrap_or(Value::Null);
             match frame.get("kind").and_then(Value::as_str) {
                 Some("render") => state.connection.render_tool(&inner),
-                _ => state.connection.execute_tool(&inner),
+                _ => {
+                    let call = inner.get("call").cloned().unwrap_or(inner);
+                    state.connection.execute_tool(&call)
+                }
             }
         }
         LISTEN_ID_RESOURCES_REQUEST => {
