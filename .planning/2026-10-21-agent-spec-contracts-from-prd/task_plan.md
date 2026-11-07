@@ -27,8 +27,17 @@
 | 18f | M1 小账清零片（header_reason+孤儿批核对+abort 补偿集成场景；Q1A） | complete（dougong 0.6.1 修复发布+词表 declare 接线+两处真实装配缺口根修；e2e 8/8；stamp：headless 33/33、agent-loop 34/34、session 99/108（9 旧欠 skip）、builtin-tools 358/410（52 队列项 skip）、compaction 26/26） |
 | 19 | fr-subagent | complete（commit 61704bb+e78e2e3：clippy 128 清零+跨 crate 五件+D31 grants 根修+manager 20 测+e2e 子 realm 隔离全链；七处真 bug 根修；四关全绿 2108 测；lifecycle 五 spec 全绿；stamp 干跑+提交收官） |
 | 20 | fr-mcp | in_progress（勘察完成待 D1 裁决：双 crate vs 单 crate 双角色；合同/实现未动） |
-| 21 | fr-ptc | pending |
+| 21 | fr-ptc | in_progress（勘察✓：dsh 侧全读+fr 缝位十一锚全绿+三执法点抽核；裁决点 D1/D2 呈用户中；合同/实现未动） |
 | 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
+
+### Phase 21 — fr-ptc
+**Status:** 合同✓（2026-11-07：D1=1A 子进程侧 strip+D2=2A PATH 解析用户裁决落 Decisions；23 Decisions+17 Boundaries 项；37 场景绑 34 真测名（7 e2e+24 fr-ptc unit+2 fr-tools unit+1 defer unit）；lint Quality 100% 零 issue；三门绿；contract 已读；实现未动）
+
+1. 勘察 ✓（dsh 侧全读 18 文件+宿主桥四件+escalation+控制 fd+clampTimeout；fr 缝位十一锚+三执法点抽核：ptc_transport 缝 registry.rs:216/352、坍缩内建 487-556/1195、fr-sandbox escalation.rs:245）
+2. 合同 ✓（本条上）
+3. 实现中（21a 已落地）：crate 骨架+export/shell（ModeWatch 观察臂）+config 默认值/validate+json_text 字节账+OutputLedger+FrameParser/WriteQueue+bindings 四词表两遍校验——22 测全绿，crate 四关绿，工作区门后台跑；**21b 待做**：子进程 JS 资产七件移植（含子进程侧 strip D1）+宿主 execute 主循环+flat-token wire 编解码+spawn/timeout/abort/worker-exit 分类测试；**21c**：run_code 桥（司机 lane/PtcCalls/升级接线）+声明生成+双 section+set-ptc-transport 安装臂（fr-tools service.rs）+persistent Kernel+e2e 七枚+host_boot 翻转
+4. 测试：21a 22 枚已绿；21b/21c 按层补（见合同 34 测名）
+5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步闭环 → 提交
 
 ### Phase 20 — fr-mcp
 **Status:** complete（commit 50207e3：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；workspace FR_DSH_SOURCE EXIT=0；explain+stamp 干跑；下一片 Phase 21 fr-ptc）

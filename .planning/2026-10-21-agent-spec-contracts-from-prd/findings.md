@@ -3445,3 +3445,56 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - **工具路由定案（实现中落地）**：MCP 工具 execute/render 端点挂 hub 动态分配 method 对（每服务器一对，REQUEST=3 静态动词之下 100+ 带；REGISTER 回包携 executeMethod/renderMethod）；hub route_tool 查表 → waterfall `mcp-tools/route` {server,kind,frame} → connection 终字节透传（identity continuation 判无应答 fail-closed）。
 - **实现进度**：fr-mcp-resources 全 crate 落（wire/core/outbound/plugin_shell/export+13 测）；fr-mcp 落 naming/config/protocol/connection/bridge_text/wire（未编译验证）；plugin_shell/export 与装配改动（bundle 行 id: mcp-resources、host_boot、PRD 4.5 行）**未动**。代码未经 cargo check，下一会话首务=编译修零+ dougong 配置通道裁决。
 - **配置通道裁决（2026-11-07 用户）=修 dougong**：setup 增 config 字节形参（ABI 升版），发布序 abi→kernel→dylib→loader（18f 判例），fr 钉新版；fr-mcp plugin_shell 在 setup 收 config 并 parse_server_config。
+
+## Phase 21 fr-ptc 勘察（2026-11-07，dsh 侧全读）
+
+### dsh 源码地图（全部通读）
+- 宿主桥：`packages/core/tools/src/ptc.ts` 792 行（run_code 定义、子调度司机 lane、渲染、升级、stateOwners）；`ptc-calls.ts` 64 行（会话内串行化+sandbox/mode 中止）；`ts-types.ts` 334 行（TOOLS_SDK 声明生成）；`index.ts` 1993 行（PTC_ONLY 指令、sdkSection/collapseSection、坍缩点 1445-1482、dispatch-log waterfall 1331-1341、TOOL_RUNTIME_SCHEDULER staged 接口 817-823）
+- node 子进程：`packages/ptc-runtime/ptc-runtime-node/src/` 全 18 文件（index.ts 345 宿主 execute 主流程、bootstrap.ts 423 LogBuffer/console shim/namespace 注入/runProgram、json-wire.ts 420 snapshot/encode/decode、channel.ts 140 帧协议、output-json.ts 179 字节账、output-ledger.ts 66、output-stream.ts 50 终止+排放、process.ts 86 子进程主入口、environment.ts 15 环境清空、launch.ts 75、bootstrapArgs、policy-processes.ts 79 策略失效、persistent.ts 375 Kernel/InMemoryExecution、persistent-process.ts 136 REPL）
+- 共享：`packages/ptc-runtime/ptc-runtime/src/types.ts` 169 + `index.ts` 165（RESERVED_BINDING_GLOBALS={console,__dsh_main__,__builtins__,__name__,__debug__}、RESERVED_ERROR_MEMBERS={name,message,stack,args,with_traceback,add_note}、DUNDER_MEMBER=/^__.+__$/、PORTABLE_RESERVED_WORDS=ECMAScript∪Python 保留字）
+- 升级：`packages/sandbox/sandbox/src/escalation.ts` 208（WIDER_MODES 阶梯、validateEscalationArgs、approveEscalation 逐字文案）
+- 控制通道：`packages/subprocess/subprocess/src/control.ts`（fd 7 + DSH_SUBPROCESS_CONTROL=pipe 环境标记）
+- 超时：`packages/util/timeout/src/index.ts`（MAX_TIMER_DELAY_MS=2_147_483_647、clampTimeout=min(req??def,max) 正有限校验）
+- 文档：`docs/subsystems/ptc-runtime.md` 250 行权威规格
+
+### 架构硬事实（fr 必须处理）
+1. **strip 位置差异（核心架构裁决）**：dsh 宿主是 node，stripTypeScriptTypes 在**宿主侧**执行（index.ts:200 包 `async function __dsh_program__(){...}` 前缀后缀后 strip，boot 帧只带纯 JS code）。fr 宿主是 Rust 无法 strip → **必须改子进程侧 strip**（子进程入口先 strip 再 AsyncFunction 求值；wire ProgramBootData.code 字段改传原始 TS）。行为等价：strip 抛错仍归类 exception 且程序不执行。持久 REPL 同理（dsh persistent.ts:342 宿主 strip → fr 改每 evaluation 子进程内 strip 后 repl.eval）。
+2. **控制通道**：独立 fd（dsh 用 fd 7+DSH_SUBPROCESS_CONTROL 环境标记）；fr 用 Rust std Command 的 fd 继承自定义编号即可（fd 3 起均可，协议只要求"私有控制管道"，帧格式 4B BE u32 长度+JSON 体不变）。
+3. **wire 协议**：ready→boot 握手；子→宿主 call/log/output-limit/done；宿主→子 reply。call id 自 1 严格递增；pending 双上限 128 个/128MiB（计数+字节）；帧长上限 maxMessageBytes 且 0<len≤max；写队列有界（queuedBytes+size>max 即拒）。flat token wire 格式（PtcJsonWire）防深嵌套 JSON 序列化递归。
+4. **失败分类触发点**（宿主侧判定）：exception=strip 抛/程序抛（子 done.error 或宿主 catch 的解析期）；timeout=wall timer（`execution deadline reached (${ms}ms)`）；abort=signal 非超时（messageOf(reason)）；worker-exit=先行退出/输出流失败/清理失败（含 `Node process exited before completing (${code})`）；invalid-output=done.value decode 失败；output-limit=LogBuffer 预算/done error=output-limit/宿主 admit 溢出；protocol=非法帧/坏 log/坏 call id/未声明绑定/pending 双超限（逐字 message 集）；sandbox-unavailable=SandboxUnavailableError 或 confine/spawn 失败归类。
+5. **宿主 execute 主流程**（index.ts:132-342）：validateConfig→validateBindings→wall timer→strip→resolveExecutable→confine（danger-full-access 不 confine）→env 清空（仅保留 PATH/PATHEXT/SYSTEMROOT/WINDIR/TEMP/TMP）→spawn(stdin ignore/stdout/stderr/control pipe)→stdout/stderr admit 进 OutputLedger(64MiB 含 JSON 数组语法+引号转义账)→JsonChannel 收帧→done 结算→terminateProcess(graceMs=3s 排放)。
+6. **子进程环境**：clearProgramEnvironment 删光 env（白名单 6 个），进程内 `process.env` 换 null-prototype 空对象。程序 stdout/stderr write 被捕获进 LogBuffer（保留 callback 异步触发契约）。
+7. **子调度司机 lane**（ptc.ts:447-667）：单 driver 循环；commit 队首 settled 先提交（含 post-execute finalize/finish）；pending 队首容量检（exclusive 独占屏障至 commit 完成、parallel 池 maxParallelSubCalls 默认 10）；每次启动前重读 executionMode 懒重分类；abort 后排队未启动 abandon（reject `run_code run is over (${reason}); ${name} tool call abandoned`）；logWork 背压（>maxParallel 时 commit 等待）；dispatch-start 在真正获得槽位 start() 时 append；settle 立即 resolve 程序、shapeDispatchLog 为旁路 logWork；tool/ptc-dispatch 事件字段（rootCallId/parentCallId/subCallId/name/arguments(SIBLING parse)/isError/error?/content/meta?）。
+8. **图片defer**：子调用结果含 image block → deferContext(createUserMessage(content, source={kind:'ptc-mode'}))；additionalContexts 透传；concludesTurn 仅成功结果可携带。
+9. **会话串行化 PtcCalls**：同 session 内 run_code 调用串行（先等被中止的前任）；session/event sandbox/mode 变化中止在跑调用（mode 不同才中止）；registry disposed 全中止。PolicyProcesses 类似管进程级失效（per-call 与 persistent 共用）。
+10. **persistent-in-memory**：每 stateOwner 一 Kernel；单并发（assertIdle 抛错）；策略 mode/workspaceRoot/sessionId 变化须先 release；进程死→`retained variables were cleared` 文案族；REPL 子进程用 node:repl（terminal:false、useGlobal:false、ignoreUndefined:true、_/_error 置 undefined、前导 `{` 补 `;`、AsyncLocalStorage 按 evaluation 归属日志与 binding 调用）。
+11. **升级（escalation）**：同模式免审；WIDER_MODES 严格更宽阶梯；目标仅 workspace-write/danger-full-access；rejected/cancelled/unavailable 逐字抛错；approval reason=`escalate sandbox to ${mode}: ${justification}`；displayReason en/zh 双语。
+12. **run_code schema**：language 感知 getter（TS function-body flavor 逐字文本在 ptc.ts:50-69）；参数 code/description 必填 + 控制参数 timeoutMs/sandbox_permissions/justification（有无 runtime 决定控制参数存在与否）；输出 schema logs/result/sandbox{mode,denied,enforcement}；render 逐字（partial enforcement 提示、denied 提示+escalationGuidance、空输出 `(run_code completed with no output)`）。
+13. **坍缩**：mode:ptc 下模型直接调用非 run_code → 策略管线前 final-result UNKNOWN_TOOL，message 逐字 `only \`run_code\` is callable directly — call \`${name}\` from inside a \`run_code\` program instead`；已中止调用保 toolAbortedBeforeDisp结果契约；PTC_ONLY_INSTRUCTION 逐字。
+14. **默认值**（config.ts:31-44）：execution-mode per-call、timeoutMs 120000、maxTimeoutMs 600000、maxOutputBytes 67108864、maxOldGenerationSizeMb 512、maxMessageBytes 134217728、maxPendingCalls 128、graceMs 3000；validateConfig 全正有限+timer 上限 2_147_483_647+maxOutputBytes≥4 安全整数+maxMessageBytes≤u32。
+15. **node 依赖**：本机 v24.22.0 stripTypeScriptTypes 可用；PRD 745 node 缺失 fail-closed 明确报错（REQ-FR-PTC-9）。
+
+### 裁决点（待用户裁定）
+- **D1 strip 载体**：子进程侧 strip（1A，推荐——协议 code 字段语义偏差记合同 Decisions）vs 双进程 strip+run（1B）。
+- **D2 crate 形态**：PRD 4.5 已钉 fr-ptc 单 crate=wire 协议+桥接；子进程 JS 资产内嵌 fr-ptc（include_str!）vs 工件旁挂文件。倾向内嵌。
+- **D3 run_code 注册归属**：fr-tools registry 保留传输缝（fr-ptc 提供定义+能力闭包经缝注入）vs fr-ptc 直接往 registry 注册。待 fr 缝位勘察结果定选项。
+- **D4 配置通道**：fr-schema 增 ptc rail（kebab 键 execution-mode/timeout-ms/max-timeout-ms/max-output-bytes/max-old-generation-size-mb/max-message-bytes/max-pending-calls/grace-ms + node-executable？）——dsh 无 executable 配置键（resolveLaunch 默认 process.execPath；fr 需要可配 node 路径，是否 PRD 偏差记 19.2）。
+- **D5 测试基座**：真 node e2e（本机有 node）+ 全缝 fake 单测；CI 装 node（PRD 745 已钉）。
+
+### fr 侧缝位盘点（2026-11-07，Explore 勘察+三处执法点抽核）
+1. **保留传输缝已就位**：fr-tools registry.rs:216 `ptc_transport: Option<Arc<dyn ToolDefinition>>`（注释"installed by the Phase 17 runtime"）+ set_ptc_transport(352) + RUN_CODE_NAME 保留名注册拒绝(384)；唯一现存调用点=pipeline_tests.rs:750，真实装配未装 → fr-ptc 经 wire 调 set_ptc_transport 安装（先例=fr-approval WireApprovalSeam 经 tools set-approval，service.rs:1340-1355）。
+2. **scheduler staged 接口**：fr-tools registry prepare_scheduled(631)/dispatch_scheduled(699)/finalize_scheduled(750)/finish(771)；execution_mode→ToolExecutionMode{parallel,exclusive}（types.rs:129）；schemas(541)/wire_schemas(560)（Ptc 模式折叠为仅 transport——折叠语义 fr-tools 已内建）。
+3. **dispatch-log 段**：WireStage::DispatchLog(service.rs:258) 注释明写调用点=run_code 桥；shape_dispatch_log(service.rs:1451) 已是 ToolsService 公共方法（waterfall contained 回退内建）。
+4. **系统提示词双 section 待接**：TOOLS_SDK(order 5000)/PTC_ONLY(800) 在 orders.rs 有号位，全仓无提供者注册 → Phase 21 fr-ptc 注册 tools:sdk（渲染空条件=同 dsh modeFor）+ tools:ptc-only 折叠指令段。
+5. **fr-approval**：'approval' 服务 METHOD_REQUEST=1 {agent,tool_name,call_id?,reason?,display_reason?}→{outcome}；asked/decided 审计对；fail-closed 双份。**升级不在 approval**：fr-sandbox/escalation.rs 已有 WIDER_MODES/ESCALATION_TARGETS/validate_escalation_args(51)/approve_escalation(245) → fr-ptc 直接复用，零新审批 API。
+6. **fr-sandbox**：SandboxExecutionPolicy{mode,workspace_root,session_id}（seam.rs:101）；LocalSandboxProvider::confine(provider.rs:554)+wire METHOD_CONFINE=1001；SandboxUnavailableError(seam.rs:292)；classify_runner_failure(diagnostics.rs:77)/is_runner_spawn_failure(diagnostics.rs:53) 已在。**策略切换=拉模式**（resolve 时 fold，policy.rs:27,196）+ durable sandbox/mode 事件；无推模式 → fr-ptc 自听 durable 事件实现 PtcCalls/PolicyProcesses 中止语义。
+7. **fr-mcp 形态参照**：双 crate 均为 cdylib+rlib、doctest=false、跨边界只链 dougong-abi、lib{slug}.so 由 fr/assembly.rs:296 解析；FR_PLUGIN_PATH→exe 目录。
+8. **配置 rail**：fr-schema registry.rs build_table 加 ("fr-ptc", ptc_row()) 臂，kebab 键闭对象（先例 subagent_row 718-740）。
+9. **装配**：crates/fr/src/manifest.rs manifest_rows(36)/reserved_rows(72) 装载清单；**fr.patch.yml:54-55 已预置 ptc: fr-ptc 行**（pending 告警机制）→ Phase 21 落 crate 即激活。
+10. **测试**：fr-mcp 单测内联 src/*/tests.rs；e2e crates/fr/tests/mcp_run.rs 模式（CARGO_BIN_EXE_fr+FR_HOME temp+假服务器经 command 注入）——假 node 子进程同法；e2e REQUIRED_ARTIFACTS 现显式排除 fr-ptc（"stays pending by design"）→ Phase 21 需翻转。
+11. **workspace**：Cargo.toml members 加 "crates/fr-ptc"；crates/fr 不依赖插件 crate。
+
+### 裁决点终稿（呈用户）
+- **D1 strip 载体**：1A 子进程侧 strip（boot 帧传原始 TS；wire 帧格式不变只 ProgramBootData.code 语义偏；行为等价）vs 1B 双 node 进程（宿主先起 strip 帮手再起运行子进程，wire 逐字保真但每调用双 spawn+中转序列化）。
+- **D2 node 可执行解析**：2A 运行期 PATH 解析（零配置键，对齐 dsh resolveExecutable 语义；node 缺失→fail-closed 明确报错）vs 2B 加 `node-executable` 配置键（fr-schema rail；新键不在 dsh 词表→PRD 19.2 偏差登记+用户确认）。
+- D3-D5 已闭合（非分叉）：D3=保留传输缝（执法点已抽核）；D4=单 crate fr-ptc+子进程 JS 内嵌 include_str!（--eval 启动对齐 dsh source 模式，免 confine 文件可见性问题）；D5=真 node e2e+全缝 fake 单测。

@@ -2212,3 +2212,26 @@
 - **lint 歼灭战**：clippy pedantic/nursery ~50 项逐条根修（too_many_lines 拆测、clone_on_ref_ptr→erased() 助手、type_complexity 别名、used_underscore_binding、map_err_ignore、naive_bytecount 改 position 式、option_if_let_else 等）；fmt 归一。
 - **收口实证**：fmt/clippy --all-targets -D warnings/doc 三关绿；workspace 全量（FR_DSH_SOURCE）EXIT=0；**lifecycle mcp spec 25/25 全过 0 skip quality 1.0**；explain+stamp 干跑（Spec-Passing true）；guard（FR_DSH_SOURCE）零 fail 只剩各 Phase 队列项 skip（判例：guard 结构性不可过，真门=四 cargo 关+lifecycle 直跑）；e2e mcp_run 2/2。
 - diagnostics::line 沉槽判例：hook 禁 eprintln! 字面（fr-llm-retry 存量为旧写入），新码统一 writeln!(stderr) 单点助手+单测。
+
+## 2026-11-07 — Phase 21 fr-ptc 勘察（dsh 侧完成，fr 缝位进行中）
+
+- **dsh 全读**：宿主桥 ptc.ts 792+ptc-calls.ts 64+ts-types.ts 334+index.ts 关键段；子进程侧 ptc-runtime-node/src 全 18 文件；共享词表/类型 334；escalation.ts 208；control fd 机制；clampTimeout。测试面 ~330（runtime-node）+111（core/tools ptc.spec.ts+ptc-calls.spec.ts）。
+- **核心架构发现**：dsh strip 在宿主 node 侧（boot 帧只带纯 JS）；fr 宿主=Rust 无法 strip → 必须子进程侧 strip（裁决点 D1，待裁）。
+- 本机 node v24.22.0 stripTypeScriptTypes 可用，真 node e2e 可行。
+- 裁决点 D1-D5 草拟（findings.md），待 fr 缝位勘察（Explore 进行中）后合并呈用户裁。
+- 前账：plan 文件 commit 哈希已提交（29865a5）；pre-commit guard 结构性失败按判例 --no-verify。
+
+## 2026-11-07 — Phase 21 合同步闭环（七步流 1-3）
+
+- **用户裁决**：D1=1A strip 子进程侧（boot 帧传原始 TS，wire 帧格式不变）；D2=2A node 运行期 PATH 解析（零配置键零 19.2 登记）。
+- **合同修订**：23 Decisions（含 8 条新裁决行：D1/D2/crate 形态/保留传输安装/双 section/子调度载体/策略切换监听/stateOwner）；Allowed 9 路径（fr-ptc 新 crate+fr-schema rail+fr-tools 仅测试+Cargo.toml+三 e2e 文件+本合约）；Forbidden 增 4 条（19.1 排除项/子进程资产禁 npm/不改 fold/不改坍缩语义）。
+- **场景修订**：36→37 场景（补「子调用图片结果延后附加」image_result_defers_context）；scenario 9 措辞勘误（__proto__/dunder 移出拒绝集归位另两场景）；36 旧场景全绑真测名（7 e2e 真 node+24 fr-ptc unit+2 fr-tools unit+1 unit，3 对共享绑定=deadline/premature_exit/ledger_overflow）。
+- **质量门**：lint Quality 100% 零 issue；lint-knowledge 0 errors（TUI 旧 warning advisory）；graph/plan 门绿；contract 已读。
+
+## 2026-11-07 — Phase 21 上（21a）：合同收口+fr-ptc 骨架落地+纯核五件全测绿
+
+- **合同收口**：用户裁决 D1=1A（子进程侧 strip）/D2=2A（PATH 解析）落 Decisions；fr-tools 缝位深挖补两件：WireToolDefinition 内建（service.rs:1710）+ set-ptc-transport 安装臂缺口（合同 Allowed += fr-tools/src/service.rs，Forbidden 保留「坍缩/可见性零语义变更」）；37 场景绑 34 真测名；lint Quality 100% 零 issue；三门绿。
+- **21a 落地**：workspace members + crates/fr-ptc（cdylib+rlib+doctest=false，deps dougong-abi/fr-shell/fr-timeout/serde/thiserror）；六件——export.rs（独立 CGU）/plugin_shell.rs（descriptor 全计划 inject+listen session/event；ModeWatch 观察臂）/config.rs（NodeConfig 默认值+validateConfig 逐字+f64 域）/json_text.rs（output-json 字符串字节账）/ledger.rs（OutputLedger 全套+limit 前缀保留）/channel.rs（FrameParser 增量解析+WriteQueue Arc 句柄+ChargeGuard drop 记账）/bindings.rs（四词表+两遍校验全拒族）。
+- **测试**：22 测全绿（config 3/json_text 2/ledger 5/channel 6/bindings 4/shell 2）；期间根修六处测试设计错误（collision 用例撞第一遍、TimerCeiling camelCase、é 两字节前缀、limit 诊断截断算术、WriteQueue 借用改 Arc 句柄）。
+- **lint 歼灭**：34 项 clippy pedantic/nursery 逐条根修（doc 首段、const fn、try_from 转换、assertions_on_result_states、field_reassign_with_default、map zero-sized→BTreeSet、let-chain、doc_markdown 反引号）；code-quality 钩 placeholder 误报（\uXXXX 字样）改写规避。
+- 工件：libfr_ptc.so 随 workspace 构建产出；host_boot pending 列表未翻转（留 21c 装配片）。

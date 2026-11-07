@@ -1,0 +1,37 @@
+[package]
+name = "fr-ptc"
+description = "Fly Rafter PTC plugin: the dsh run_code transport twin (Node subprocess wire protocol host side, embedded child runtime, sub-dispatch driver lane, TOOLS_SDK declaration generation)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the fr-mcp judgment: the harness's empty
+# doctest stage trips the cargo uplift race on the `cdylib, rlib`
+# dependency's unhashed rlib path (E0463 with 0 tests to run).
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# The shared timer ceiling and clamp arithmetic (dsh `dsh-timeout`).
+fr-timeout.workspace = true
+
+# The subprocess environment scrub vocabulary (the fr-mcp stdio precedent:
+# private child spawns reuse these helpers; the subprocess service itself
+# stays fr-shell's).
+fr-shell.workspace = true
+
+# Kernel family edge for the C-ABI dylib artifact (PRD 4.5): the plugin
+# shell links only dougong-abi across the kernel boundary.
+dougong-abi = { workspace = true }
+
+[lints]
+workspace = true
