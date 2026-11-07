@@ -85,7 +85,7 @@
 5. 收口：lifecycle（session/agent-loop/builtin-tools/headless[/compaction]）→ explain/stamp/提交
 
 ## Next Step
-**Phase 20 实现续（用户已裁 dougong 修配置通道）：dougong setup 增 config 形参（ABI 升版，abi→kernel→dylib→loader 发布序）→ fr 钉新版 → cargo check 双新 crate 修零 → fr-mcp plugin_shell/export（setup 收 config）→ bundle 行 id: mcp-resources+host_boot+PRD 4.5 行 → e2e → 四关/lifecycle/收口（render 身份/取消信号两缺口收口呈裁）。**
+**Phase 21 下（21c）：run_code 桥（司机 lane/PtcCalls 会话串行化/升级接线 fr-sandbox escalation）+声明生成（TOOLS_SDK section order 5000/tools:ptc-only order 800）+set-ptc-transport 安装臂（fr-tools service.rs WireToolDefinition 承载）+persistent Kernel（per-stateOwner REPL 进程管理）+e2e 七枚（真 node 进程级）+host_boot 翻转+fr-schema ptc rail。**
 
 ## Errors Encountered
 | Error | Attempt | Resolution |
