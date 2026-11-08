@@ -2427,3 +2427,10 @@
 - **lifecycle**：quality 11/13 过+2 skip=22e 队列（quality 1.0）；scope 13/13 全过 Spec-Passing true（quality 1.0）；stamp 干跑两 spec；知识三门绿；fmt/clippy/test/doc 四关全绿（workspace 70 套件）。
 - **观察记录**：一次 workspace 全量中 fr-shell terminal_session（89 测 PTY 时序族）单测失败，连续两轮全量零败——负载敏感时序 flake，非本次触件 crate；再犯即用 systematic-debugging 猎 terminal_session 空闲推断。
 - **钩子误报按判例接受**：脚本存量 stderr print 五行（code-quality 钩子 Debug 项，非新增）。
+
+## 2026-11-08 — 真实 LLM 冒烟（用户 tmux 令）：SSE 窗口根因根修 + 三 provider 全真实验证
+
+- **冒烟暴露主 bug**：真实 deepseek-flash 全链 5 试全 TRANSPORT 败（exit 1）；根因=fr-net 默认 per-read 200ms 硬上限杀真实 SSE 间隙；用户裁决 A（默认 None）后同冒烟 exit 0 答「1+1 等于 2。」。workspace 四关全绿（70 套件）。
+- **三 provider 验证（adapter harness 直驱真端点）**：openai 面打 api.deepseek.com/v1、anthropic 面打 api.deepseek.com/anthropic，各 7 text chunks Finish=Stop PROBE_OK；openai/anthropic M1 壳为桩（dispatch 未接线）已如实呈报。
+- **新发现**：UserInput 被 openai/anthropic transform_history 静默丢（deepseek 有映射）=parity gap 待修；两噪音 bug（spliced 重复 declare 按设计吸收、chunk-ready 空 payload 在内核投递层）定位完未修呈报。
+- **教训**：rg `-rn` 替换陷阱本会话自踩三次（CLAUDE.md 明令）；ureq timeout_per_read 语义与注释意图错位是"代码注释误读库语义"判例。

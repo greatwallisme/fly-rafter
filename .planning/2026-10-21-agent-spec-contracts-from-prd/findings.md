@@ -3552,3 +3552,13 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - **装配枚举=compile_stage 程序化**（host_boot 判例）：name/id 精确匹配 + config JSON 全字符串精确匹配（"present" vs "presentCall" 子串误报规避）；集成测试可用 fr::assembly + fr_config（fr 依赖已含，零 Cargo.toml 变更，dev-deps 仍仅 zstd）。
 - **事件名载体**：agent/* 六名+user-admitted 在 fr-wire/agent_events const；tools/execute、tools/post-execute 在 fr-tools service.rs format! 活代码；tools/pre-execute 字面仅在 fr-tools 文档注释（瀑布链=dsh 逐字载体）→测试=九名全源字面 presence 钉。
 - **lints/toolchain 快照**：fr 与 dougong [workspace.lints] 两表逐字一致（rust 8+clippy 21 项含三 allow 同因）；rust-toolchain 均 1.99.1+rustfmt/clippy+wasm32-wasip2+x86_64-unknown-linux-musl。
+
+## 真实 LLM 冒烟根修（2026-11-08，用户 tmux 冒烟令）
+
+- **根因（主 bug）**：fr-net `UreqFetch` 默认 `timeout_per_read=200ms` 是 ureq 3.5 的**硬性每次 socket 读 SO_RCVTIMEO**（tcp.rs 每次读前 set_read_timeout），真实 SSE 流 TTFT/思维链间隙 >200ms → PerRead TimedOut → 无 HTTP 状态 → RequestFailure::Other → transport_wrapped() 固定文案 TRANSPORT → 重试 5 次全败 → run 退出 1。mock e2e 流无间隙故测试全绿。代码注释自称「deadline 重检粒度」系对 ureq 语义误读（ureq 每次超时自会重检全局/每调用预算；真正空闲判据=adapter 层 idle watchdog 默认 5 分钟可配，分类 TIMEOUT 可重试）。
+- **裁决（用户 2026-11-08）**：A=默认窗口 None（`new()` 与 `pinned()` 双默认）；探针 30s 先行反证（同冒烟 exit 0 真实回答），随后正式修复终验同绿。影响面：fr-llm-deepseek 实装 + fr-tools-builtin 五 web 工具 + fr-mcp 共享该后端；fr-llm-openai/fr-llm-anthropic M1 为桩壳（descriptor+seam 在、dispatch 未接线），接线时注入同一 fr-net Fetch。
+- **回归钉测**：fr-net http.rs `default_backend_tolerates_slow_sse_gaps`（400ms 间隙×3 经默认后端全量收到；200ms 默认下必败）。
+- **三 provider 真实验证（adapter 级 harness，工作区外临时 crate，path 依赖）**：fr-llm-deepseek 装配全链 tmux 冒烟 exit 0 答「1+1 等于 2。」；fr-llm-openai 直驱 DeepSeek OpenAI 端点（api.deepseek.com/v1）7 text chunks Finish=Stop；fr-llm-anthropic 直驱 DeepSeek Anthropic 端点（api.deepseek.com/anthropic）同绿。PROBE_OK。
+- **新发现 parity gap（未修，记录待办）**：`RequestMessage::UserInput` 被 fr-llm-openai/fr-llm-anthropic 的 transform_history 静默丢弃（filter_map 只留 Durable-Known → 空 messages 400），而 fr-llm-deepseek serialize.rs:97 显式映射（Some(Incoming::User)）。生产路径 deriveMessages 恒产 Durable 故未触发，但 API 面存在即缺陷。
+- **噪音 bug 两枚（定位完，未修）**：①`agent/inbox/spliced` already declared=fiber_realm 双激活重复 declare 被 plugin_shell.rs:1491 按设计吸收（Q34A），[error] 系 fr 宿主对 absorbed require 的日志噪音；②`llm/provider-chunk-ready` 空 payload EOF=fr/fr-llm-deepseek 发射侧均发合法 ChunkReadyPayload JSON（generation.rs:692），空 payload 起源在 dougong 0.7.0 内核事件投递层（events.rs listener 前 payload_codec decode），功能正确（唤醒到达、流完成）。两枚均涉内核/契约层，按 3-strike 纪律停手呈报。
+- **网络事实**：api.deepseek.com 直连与代理（127.0.0.1:7890）均通（curl 200 双验证）；DEEPSEEK_API_URL（.env）非 fr 读取名（fr 用 DEEPSEEK_BASE_URL，默认 https://api.deepseek.com/anthropic 即官方 Anthropic 端点）。
