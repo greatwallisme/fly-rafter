@@ -522,37 +522,37 @@ Scenario: 事件 approval/decided 回环
   那么 事件逐字节还原
 
 Scenario: 事件 tool/ptc-dispatch-start 触发
-  Test: pending_req_fr_session_tool_ptc_dispatch_start
+  Test: queued_calls_start_in_order
   假设 会话运行中满足条件：子调用获得槽位时
   当 结算时
   那么 日志追加 tool/ptc-dispatch-start 事件且字段与 dsh types.ts 逐字一致
 
 Scenario: 事件 tool/ptc-dispatch-start 表面归属
-  Test: pending_req_fr_session_tool_ptc_dispatch_start
+  Test: ptc_subcall_records_stay_out_of_derived_messages
   假设 事件 tool/ptc-dispatch-start 落盘
   当 重放分类时
   那么 按类型正确判定 入表面 或 log-only
 
 Scenario: 事件 tool/ptc-dispatch-start 回环
-  Test: pending_req_fr_session_tool_ptc_dispatch_start
+  Test: fork_seed_round_trips_with_the_inherited_cut
   假设 含 tool/ptc-dispatch-start 的会话持久化
   当 写出并重载时
   那么 事件逐字节还原
 
 Scenario: 事件 tool/ptc-dispatch 触发
-  Test: pending_req_fr_session_tool_ptc_dispatch
+  Test: dispatch_log_error_falls_back
   假设 会话运行中满足条件：子调用结算时配对
   当 结算时
   那么 日志追加 tool/ptc-dispatch 事件且字段与 dsh types.ts 逐字一致
 
 Scenario: 事件 tool/ptc-dispatch 表面归属
-  Test: pending_req_fr_session_tool_ptc_dispatch
+  Test: ptc_subcall_records_stay_out_of_derived_messages
   假设 事件 tool/ptc-dispatch 落盘
   当 重放分类时
   那么 按类型正确判定 入表面 或 log-only
 
 Scenario: 事件 tool/ptc-dispatch 回环
-  Test: pending_req_fr_session_tool_ptc_dispatch
+  Test: fork_seed_round_trips_with_the_inherited_cut
   假设 含 tool/ptc-dispatch 的会话持久化
   当 写出并重载时
   那么 事件逐字节还原

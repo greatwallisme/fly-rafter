@@ -1247,6 +1247,28 @@ mod tests {
                 "dispatch-start appends in slot-gain order"
             );
         }
+        {
+            // The start record carries the dsh field set verbatim
+            // (dsh ptc.ts appends rootCallId/parentCallId/subCallId/
+            // name/arguments — the session contract's 触发 clause).
+            let first = {
+                let events = effects
+                    .events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                events
+                    .iter()
+                    .find(|(kind, data)| {
+                        kind == "tool/ptc-dispatch-start" && data["name"] == json!("t1")
+                    })
+                    .map(|(_, data)| data.clone())
+            }
+            .expect("the t1 start record appends");
+            assert_eq!(first["rootCallId"], json!("root-1"));
+            assert_eq!(first["parentCallId"], json!("call-1"));
+            assert_eq!(first["subCallId"], json!("call-1:ptc:1"));
+            assert_eq!(first["arguments"], json!({ "n": 1 }));
+        }
 
         // Completing one body frees its slot: the eleventh starts and
         // its dispatch-start appends after the first ten.

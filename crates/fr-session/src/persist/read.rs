@@ -955,8 +955,8 @@ mod tests {
         let id = SessionId::new("child");
         let meta = header("child", true, None);
         // The inherited prefix also carries the extension records the
-        // scenario names: an approval event and a ptc-dispatch record ride
-        // the file round-trip verbatim (both ignorable, plugin-owned).
+        // scenario names: an approval event and the ptc-dispatch pair
+        // ride the file round-trip verbatim (all ignorable, plugin-owned).
         let extension = |seq_value: u64, type_name: &str| SessionEvent {
             seq: SessionSeq::new(seq_value).expect("seq"),
             time: 1_000 + i64::try_from(seq_value).expect("seq fits i64"),
@@ -970,11 +970,12 @@ mod tests {
         };
         let mut source = chain();
         source.insert(2, extension(2, "approval/asked"));
-        source.insert(3, extension(3, "tool/ptc-dispatch"));
+        source.insert(3, extension(3, "tool/ptc-dispatch-start"));
+        source.insert(4, extension(4, "tool/ptc-dispatch"));
         for (index, event) in source.iter_mut().enumerate() {
             event.seq = SessionSeq::new(index as u64).expect("dense seq");
         }
-        let seed = crate::fork::build_fork_seed(&source, 3).expect("seed");
+        let seed = crate::fork::build_fork_seed(&source, 4).expect("seed");
         materialize(root.path(), &meta, 4, &seed, compression).expect("materialize");
         let path =
             crate::persist::filename::log_path(root.path(), None, &id, compression).expect("path");
@@ -987,8 +988,12 @@ mod tests {
         )
         .expect("read");
         assert_eq!(outcome.events.len(), seed.len());
-        assert_eq!(outcome.inherited_event_count, 4);
-        for type_name in ["approval/asked", "tool/ptc-dispatch"] {
+        assert_eq!(outcome.inherited_event_count, 5);
+        for type_name in [
+            "approval/asked",
+            "tool/ptc-dispatch-start",
+            "tool/ptc-dispatch",
+        ] {
             let record = outcome
                 .events
                 .iter()

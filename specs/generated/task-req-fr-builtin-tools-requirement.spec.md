@@ -44,7 +44,7 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 ## Completion Criteria
 
 Scenario: 注册表含第 17 节全部工具
-  Test: pending_req_fr_builtin_tools_17
+  Test: register_tools_enumerates_the_baked_section_17_names
   当 列举 ToolRegistry 时
   那么 含 shell、文件、web、任务状态、交互、会话查询、PTY、技能、lsp、working_directory 与内省管理的全部工具名
 
@@ -1344,85 +1344,87 @@ Scenario: exit_plan_mode 行为 1
   那么 schema 常驻防 churn；plan 外 execute 拒绝；plan 内经 user-questions 呈批 approve/继续规划；批准在 step 边界记录 inactive
 
 Scenario: run_code 调度与呈现
-  Test: pending_req_fr_builtin_tools_run_code
+  Test: run_code_survives_filtering
   假设 合约要求的行为已实现
   当 读取工具 run_code 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic（PTC）
 
 Scenario: run_code 参数越界拒绝
-  Test: pending_req_fr_builtin_tools_run_code
+  Test: execute_refuses_bad_arguments_before_anything_runs
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
 
 Scenario: run_code 说明 section 注册
-  Test: pending_req_fr_builtin_tools_run_code_section
+  Test: section_rows_freeze_the_dsh_orders
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 run_code 的说明 section 为 tools:ptc-only、order 800（dsh PTC_ONLY 真值，非 1000-3000 通用带）、文本 PTC_ONLY_INSTRUCTION 逐字（2026-11-08 用户裁决 A，dsh system-prompt/src/index.ts:136 + tools/src/index.ts:859-861 三锚）
 
 Scenario: run_code 参数 code 形状
-  Test: pending_req_fr_builtin_tools_run_code_code
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [code:string:req（TypeScript 程序）] 的名称与类型按目录行实现
 
 Scenario: run_code 参数 code 约束
-  Test: pending_req_fr_builtin_tools_run_code_code
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [code:string:req（TypeScript 程序）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: run_code 参数 description 形状
-  Test: pending_req_fr_builtin_tools_run_code_description
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [description:string:req（5-10 词）] 的名称与类型按目录行实现
 
 Scenario: run_code 参数 description 约束
-  Test: pending_req_fr_builtin_tools_run_code_description
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [description:string:req（5-10 词）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: run_code 参数 timeoutMs 形状
-  Test: pending_req_fr_builtin_tools_run_code_timeoutms
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [timeoutMs:number:opt（正数，受部署上限封顶）] 的名称与类型按目录行实现
 
 Scenario: run_code 参数 timeoutMs 约束
-  Test: pending_req_fr_builtin_tools_run_code_timeoutms
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [timeoutMs:number:opt（正数，受部署上限封顶）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: run_code 参数 sandbox_permissions 形状
-  Test: pending_req_fr_builtin_tools_run_code_sandbox_permissions
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [sandbox_permissions:string:opt:enum[workspace-write|danger-full-access]] 的名称与类型按目录行实现
 
 Scenario: run_code 参数 sandbox_permissions 约束
-  Test: pending_req_fr_builtin_tools_run_code_sandbox_permissions
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [sandbox_permissions:string:opt:enum[workspace-write|danger-full-access]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: run_code 参数 justification 形状
-  Test: pending_req_fr_builtin_tools_run_code_justification
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [justification:string:opt（用户当前请求语言）] 的名称与类型按目录行实现
 
 Scenario: run_code 参数 justification 约束
-  Test: pending_req_fr_builtin_tools_run_code_justification
+  Test: registration_carries_the_verbatim_definition
   假设 工具 run_code 已注册
   当 校验 schema 时
   那么 参数行 [justification:string:opt（用户当前请求语言）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: run_code 行为 1
-  Test: pending_req_fr_builtin_tools_run_code_1
+  Test:
+    Package: fr
+    Filter: run_code_happy_path
   假设 工具 run_code 执行时
   当 达到触发条件时
   那么 mode:ptc 保留传输不可过滤；子调用经完整 guarded pipeline；并发安全子调用重叠至 maxParallelSubCalls（默认 10，1=串行）；图片型子工具结果 run 后附加
@@ -2280,223 +2282,223 @@ Scenario: plugin_manager 行为 1
   那么 每动作需 danger-full-access 或本次批准；安装可执行允许的 build 脚本
 
 Scenario: subagent 调度与呈现
-  Test: subagent_tool_is_parallel_with_generic_presentation
+  Test: pending_req_fr_builtin_tools_subagent
   假设 合约要求的行为已实现
   当 读取工具 subagent 的声明时
   那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 Scenario: subagent 参数越界拒绝
-  Test: subagent_tool_rejects_out_of_schema_arguments
+  Test: pending_req_fr_builtin_tools_subagent
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
 
 Scenario: subagent 说明 section 注册
-  Test: subagent_tool_registers_its_catalog_section
+  Test: pending_req_fr_builtin_tools_subagent_section
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 subagent 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
 
 Scenario: subagent 参数 description 形状
-  Test: subagent_tool_pins_the_description_parameter
+  Test: pending_req_fr_builtin_tools_subagent_description
   假设 工具 subagent 已注册
   当 校验 schema 时
   那么 参数行 [description:string:req（3-5 词）] 的名称与类型按目录行实现
 
 Scenario: subagent 参数 description 约束
-  Test: subagent_tool_pins_the_description_parameter
+  Test: pending_req_fr_builtin_tools_subagent_description
   假设 工具 subagent 已注册
   当 校验 schema 时
   那么 参数行 [description:string:req（3-5 词）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: subagent 参数 prompt 形状
-  Test: subagent_tool_pins_the_prompt_parameter
+  Test: pending_req_fr_builtin_tools_subagent_prompt
   假设 工具 subagent 已注册
   当 校验 schema 时
   那么 参数行 [prompt:string:req（自包含，child 不共享对话）] 的名称与类型按目录行实现
 
 Scenario: subagent 参数 prompt 约束
-  Test: subagent_tool_pins_the_prompt_parameter
+  Test: pending_req_fr_builtin_tools_subagent_prompt
   假设 工具 subagent 已注册
   当 校验 schema 时
   那么 参数行 [prompt:string:req（自包含，child 不共享对话）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: subagent 参数 cwd 形状
-  Test: subagent_tool_pins_the_cwd_parameter
+  Test: pending_req_fr_builtin_tools_subagent_cwd
   假设 工具 subagent 已注册
   当 校验 schema 时
   那么 参数行 [cwd:opt（相对按当前，省略继承；双方后续变更互不影响）] 的名称与类型按目录行实现
 
 Scenario: subagent 参数 cwd 约束
-  Test: subagent_tool_pins_the_cwd_parameter
+  Test: pending_req_fr_builtin_tools_subagent_cwd
   假设 工具 subagent 已注册
   当 校验 schema 时
   那么 参数行 [cwd:opt（相对按当前，省略继承；双方后续变更互不影响）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: subagent 行为 1
-  Test: subagent_tool_starts_the_activation_and_returns_the_child_id
+  Test: pending_req_fr_builtin_tools_subagent_1
   假设 工具 subagent 执行时
   当 达到触发条件时
   那么 立即返回 child id，完成通知；config provider 必填、maxDepth（0=禁委托或 provider-managed；省略读 Host 默认 1）、agentPreset/allowedAgentPresets（非空才暴露 agent_preset）
 
 Scenario: interrupt_agent 调度与呈现
-  Test: interrupt_agent_tool_is_exclusive_with_generic_presentation
+  Test: pending_req_fr_builtin_tools_interrupt_agent
   假设 合约要求的行为已实现
   当 读取工具 interrupt_agent 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 Scenario: interrupt_agent 参数越界拒绝
-  Test: interrupt_agent_tool_rejects_out_of_schema_arguments
+  Test: pending_req_fr_builtin_tools_interrupt_agent
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
 
 Scenario: interrupt_agent 说明 section 注册
-  Test: interrupt_agent_tool_registers_its_catalog_section
+  Test: pending_req_fr_builtin_tools_interrupt_agent_section
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 interrupt_agent 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
 
 Scenario: interrupt_agent 参数 agent_id 形状
-  Test: interrupt_agent_tool_pins_the_agent_id_parameter
+  Test: pending_req_fr_builtin_tools_interrupt_agent_agent_id
   假设 工具 interrupt_agent 已注册
   当 校验 schema 时
   那么 参数行 [agent_id:string:req（直接子代或更深后代）] 的名称与类型按目录行实现
 
 Scenario: interrupt_agent 参数 agent_id 约束
-  Test: interrupt_agent_tool_pins_the_agent_id_parameter
+  Test: pending_req_fr_builtin_tools_interrupt_agent_agent_id
   假设 工具 interrupt_agent 已注册
   当 校验 schema 时
   那么 参数行 [agent_id:string:req（直接子代或更深后代）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: interrupt_agent 行为 1
-  Test: interrupt_agent_tool_requests_without_waiting
+  Test: pending_req_fr_builtin_tools_interrupt_agent_1
   假设 工具 interrupt_agent 执行时
   当 达到触发条件时
   那么 请求停止不等待；外部执行永久停止；其启动的 subagent 继续跑
 
 Scenario: list_agents 调度与呈现
-  Test: list_agents_tool_is_exclusive_with_generic_presentation
+  Test: pending_req_fr_builtin_tools_list_agents
   假设 合约要求的行为已实现
   当 读取工具 list_agents 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 Scenario: list_agents 参数越界拒绝
-  Test: list_agents_tool_rejects_out_of_schema_arguments
+  Test: pending_req_fr_builtin_tools_list_agents
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
 
 Scenario: list_agents 说明 section 注册
-  Test: list_agents_tool_registers_its_catalog_section
+  Test: pending_req_fr_builtin_tools_list_agents_section
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 list_agents 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
 
 Scenario: list_agents 参数 scope 形状
-  Test: list_agents_tool_pins_the_scope_parameter
+  Test: pending_req_fr_builtin_tools_list_agents_scope
   假设 工具 list_agents 已注册
   当 校验 schema 时
   那么 参数行 [scope:opt:enum[children|descendants]（descendants 深>1 仅可 interrupt）] 的名称与类型按目录行实现
 
 Scenario: list_agents 参数 scope 约束
-  Test: list_agents_tool_pins_the_scope_parameter
+  Test: pending_req_fr_builtin_tools_list_agents_scope
   假设 工具 list_agents 已注册
   当 校验 schema 时
   那么 参数行 [scope:opt:enum[children|descendants]（descendants 深>1 仅可 interrupt）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: send_message 调度与呈现
-  Test: send_message_tool_is_exclusive_with_generic_presentation
+  Test: pending_req_fr_builtin_tools_send_message
   假设 合约要求的行为已实现
   当 读取工具 send_message 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 Scenario: send_message 参数越界拒绝
-  Test: send_message_tool_rejects_out_of_schema_arguments
+  Test: pending_req_fr_builtin_tools_send_message
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
 
 Scenario: send_message 说明 section 注册
-  Test: send_message_tool_registers_its_catalog_section
+  Test: pending_req_fr_builtin_tools_send_message_section
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 send_message 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
 
 Scenario: send_message 参数 agent_id 形状
-  Test: send_message_tool_pins_the_agent_id_parameter
+  Test: pending_req_fr_builtin_tools_send_message_agent_id
   假设 工具 send_message 已注册
   当 校验 schema 时
   那么 参数行 [agent_id:string:req] 的名称与类型按目录行实现
 
 Scenario: send_message 参数 agent_id 约束
-  Test: send_message_tool_pins_the_agent_id_parameter
+  Test: pending_req_fr_builtin_tools_send_message_agent_id
   假设 工具 send_message 已注册
   当 校验 schema 时
   那么 参数行 [agent_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: send_message 参数 message 形状
-  Test: send_message_tool_pins_the_message_parameter
+  Test: pending_req_fr_builtin_tools_send_message_message
   假设 工具 send_message 已注册
   当 校验 schema 时
   那么 参数行 [message:string:req] 的名称与类型按目录行实现
 
 Scenario: send_message 参数 message 约束
-  Test: send_message_tool_pins_the_message_parameter
+  Test: pending_req_fr_builtin_tools_send_message_message
   假设 工具 send_message 已注册
   当 校验 schema 时
   那么 参数行 [message:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: send_message 行为 1
-  Test: send_message_tool_delivers_at_the_next_step_or_turn
+  Test: pending_req_fr_builtin_tools_send_message_1
   假设 工具 send_message 执行时
   当 达到触发条件时
   那么 工作中者最近 step 收到，空闲者开新轮；返回送达确认非答案
 
 Scenario: list_subagent_models 调度与呈现
-  Test: list_subagent_models_tool_is_exclusive_with_generic_presentation
+  Test: pending_req_fr_builtin_tools_list_subagent_models
   假设 合约要求的行为已实现
   当 读取工具 list_subagent_models 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 Scenario: list_subagent_models 参数越界拒绝
-  Test: list_subagent_models_tool_rejects_out_of_schema_arguments
+  Test: pending_req_fr_builtin_tools_list_subagent_models
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
 
 Scenario: list_subagent_models 说明 section 注册
-  Test: list_subagent_models_tool_registers_its_catalog_section
+  Test: pending_req_fr_builtin_tools_list_subagent_models_section
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 list_subagent_models 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
 
 Scenario: list_subagent_models 参数 provider 形状
-  Test: list_subagent_models_tool_pins_the_provider_parameter
+  Test: pending_req_fr_builtin_tools_list_subagent_models_provider
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
   那么 参数行 [provider:opt] 的名称与类型按目录行实现
 
 Scenario: list_subagent_models 参数 provider 约束
-  Test: list_subagent_models_tool_pins_the_provider_parameter
+  Test: pending_req_fr_builtin_tools_list_subagent_models_provider
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
   那么 参数行 [provider:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: list_subagent_models 参数 model 形状
-  Test: list_subagent_models_tool_pins_the_model_parameter
+  Test: pending_req_fr_builtin_tools_list_subagent_models_model
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
   那么 参数行 [model:opt（需 provider）] 的名称与类型按目录行实现
 
 Scenario: list_subagent_models 参数 model 约束
-  Test: list_subagent_models_tool_pins_the_model_parameter
+  Test: pending_req_fr_builtin_tools_list_subagent_models_model
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
   那么 参数行 [model:opt（需 provider）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 Scenario: list_subagent_models 行为 1
-  Test: list_subagent_models_tool_treats_the_catalog_as_advisory
+  Test: pending_req_fr_builtin_tools_list_subagent_models_1
   假设 工具 list_subagent_models 执行时
   当 达到触发条件时
   那么 目录仅 advisory

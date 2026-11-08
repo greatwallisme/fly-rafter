@@ -97,6 +97,14 @@ PAIRS = [
     ("事件 approval/decided 表面归属", "approval_events_carry_the_log_only_role"),
     ("事件 approval/decided 回环", "approval_events_round_trip_on_disk"),
     ("tool schema 比较顺序敏感", "header_equals_pins_the_dsh_comparison"),
+    # Phase 22b：ptc 子调用事件六枚（触发=fr-ptc lane 钉测/表面归属=fr-session
+    # log-only 投影钉测/回环=fr-session 持久化重载钉测扩 ptc-dispatch-start）
+    ("事件 tool/ptc-dispatch-start 触发", "queued_calls_start_in_order"),
+    ("事件 tool/ptc-dispatch-start 表面归属", "ptc_subcall_records_stay_out_of_derived_messages"),
+    ("事件 tool/ptc-dispatch-start 回环", "fork_seed_round_trips_with_the_inherited_cut"),
+    ("事件 tool/ptc-dispatch 触发", "dispatch_log_error_falls_back"),
+    ("事件 tool/ptc-dispatch 表面归属", "ptc_subcall_records_stay_out_of_derived_messages"),
+    ("事件 tool/ptc-dispatch 回环", "fork_seed_round_trips_with_the_inherited_cut"),
 ]
 
 # The 14 core types x 触发/表面归属/回环 map to their per-type pin test

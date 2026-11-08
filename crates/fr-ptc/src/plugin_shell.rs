@@ -110,6 +110,13 @@ const PTC_ONLY_INSTRUCTION: &str = "`run_code` is the only tool you can \
 call directly — a tool call naming any other tool fails. Reach every tool \
 the SDK declares below from inside the program.";
 
+/// The two prompt sections and their frozen orders (dsh `SECTION_ORDERS`:
+/// `TOOLS_SDK` 5000, `PTC_ONLY` 800 — the 2026-11-08 ruling A pins the
+/// ptc-only order against the generic 1000-3000 template drift, dsh
+/// system-prompt/src/index.ts:136 + tools/src/index.ts:859-861).
+const SECTION_ROWS: [(&str, f64, u32); 2] =
+    [("tools:sdk", 5000.0, 4), ("tools:ptc-only", 800.0, 5)];
+
 /// The per-session sandbox-mode fold behind the observation arm (the
 /// dsh `PtcCalls` call-mode view: the last `sandbox/mode` durable
 /// event wins).
@@ -346,7 +353,7 @@ impl ShellState {
                 &json!({ "registration": tool::tool_registration(&self.config) }),
             )
             .map_err(|error| format!("fr-ptc install: set-ptc-transport: {error}"))?;
-        for (name, order, method) in [("tools:sdk", 5000.0, 4), ("tools:ptc-only", 800.0, 5)] {
+        for (name, order, method) in SECTION_ROWS {
             self.outbound
                 .require_json(
                     "system-prompt",
@@ -967,6 +974,14 @@ mod tests {
         watch.observe(&json!({"type": "sandbox/mode"}));
         watch.observe(&json!({"no": "type"}));
         assert_eq!(watch.mode_of("s1"), Some("read-only"));
+    }
+
+    #[test]
+    fn section_rows_freeze_the_dsh_orders() {
+        assert_eq!(
+            SECTION_ROWS,
+            [("tools:sdk", 5000.0, 4), ("tools:ptc-only", 800.0, 5)]
+        );
     }
 
     #[test]

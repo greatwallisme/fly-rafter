@@ -1127,6 +1127,18 @@ fn run_code_survives_filtering() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "echo");
     assert!(listed[0].output.is_some());
+    // The transport classifies exclusive: the wire registration carries
+    // no concurrency-safe declaration, and the classifier fails closed
+    // to exclusive (dsh index.ts:1311-1316; the bt run_code
+    // 调度与呈现 scenario's executionMode clause).
+    assert_eq!(
+        registry.execution_mode(
+            "run_code",
+            &json!({ "code": "x", "description": "y" }),
+            false
+        ),
+        crate::types::ToolExecutionMode::Exclusive,
+    );
 }
 
 /// A model-direct call under `ptc` collapses at the pipeline front:

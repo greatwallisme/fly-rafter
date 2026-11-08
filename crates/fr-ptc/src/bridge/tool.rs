@@ -1205,6 +1205,49 @@ mod tests {
             json!(["code", "description"]),
             "the two required arguments"
         );
+        // Every parameter row pins against the dsh catalog entry
+        // (docs/tool-catalog.md `run_code`): type, model-facing
+        // description text, and the escalation enum (the bt contract's
+        // 形状/约束 scenario pairs).
+        let properties = &parameters["properties"];
+        assert_eq!(
+            properties["code"],
+            json!({
+                "type": "string",
+                "description": "The program: the body of an async TypeScript function.",
+            })
+        );
+        assert_eq!(
+            properties["description"],
+            json!({
+                "type": "string",
+                "description": "Clear, concise description of what this program does in active voice, 5-10 words (shown in the UI). Examples: \"Count TODO markers across packages\"; \"Read failing test and its fixture\"; \"Rename config key in every cordis.yml\".",
+            })
+        );
+        assert_eq!(properties["timeoutMs"]["type"], json!("number"));
+        assert_eq!(
+            properties["sandbox_permissions"],
+            json!({
+                "type": "string",
+                "enum": ["workspace-write", "danger-full-access"],
+                "description": "Wider sandbox mode for this complete program execution; requires justification and approval.",
+            })
+        );
+        assert_eq!(
+            properties["justification"],
+            json!({
+                "type": "string",
+                "description": "Reason this complete program needs wider access, shown to the user for approval. Use the language of the user’s current request.",
+            })
+        );
+        for optional in ["timeoutMs", "sandbox_permissions", "justification"] {
+            assert!(
+                !parameters["required"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|name| name == optional)),
+                "{optional} stays optional"
+            );
+        }
         assert_eq!(
             parameters["properties"]["timeoutMs"]["description"],
             json!(

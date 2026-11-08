@@ -3763,6 +3763,77 @@ mod tests {
     use serde_json::Value;
     use std::sync::Arc;
 
+    /// The registration sequence enumerates exactly the default-baked
+    /// tool set (the builtin-tools contract's「注册表含第 17 节全部工具」
+    /// scenario): the core table plus every unconditional standalone
+    /// row and the baked-on families (`skill`, `web`). The baked-off rows
+    /// stay absent per the dsh base-bundle judgments: `str_replace_editor`,
+    /// the terminal/persistent family, `cordis_inspect`, `lsp`,
+    /// `workspace-dependencies`, and `plugin_manager`.
+    #[test]
+    fn register_tools_enumerates_the_baked_section_17_names() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        super::register_tools(&routed_link(far), true, true).expect("registers");
+        let recorded: Vec<(String, u32, Value)> = {
+            let calls = far.calls.lock().expect("calls");
+            calls.clone()
+        };
+        let mut names: Vec<String> = recorded
+            .iter()
+            .filter(|(service, method, _)| {
+                service == fr_wire::services::tools::SERVICE_NAME
+                    && *method == fr_wire::services::tools::METHOD_REGISTER
+            })
+            .map(|(_, _, payload)| {
+                payload["name"]
+                    .as_str()
+                    .expect("registration name")
+                    .to_owned()
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        let expected: Vec<String> = [
+            "ask_user_question",
+            "bash",
+            "create_goal",
+            "edit",
+            "exit_plan_mode",
+            "get_goal",
+            "glob",
+            "grep",
+            "job_kill",
+            "job_list",
+            "job_output",
+            "pwsh",
+            "read",
+            "read_image",
+            "schedule_create",
+            "schedule_delete",
+            "schedule_list",
+            "schedule_update",
+            "session_event_read",
+            "session_event_search",
+            "session_event_trace",
+            "session_search",
+            "session_trace",
+            "skill",
+            "todo_write",
+            "update_goal",
+            "web_fetch",
+            "web_search",
+            "working_directory",
+            "write",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        assert_eq!(names, expected, "the baked registry enumeration drifts");
+    }
+
     /// The working-directory registration row keeps the partial face
     /// (the dsh `tool-working-directory` defineTool: no concurrency
     /// flag — the exclusive default, no custom present faces — the
