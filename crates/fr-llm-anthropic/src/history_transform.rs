@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 
 use fr_llm::adapter::RequestMessage;
-use fr_wire::ids::ToolCallId;
+use fr_wire::ids::{MessageId, ToolCallId};
 use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
-use fr_wire::{ContentBlock, KnownContentBlock, TrueOnly};
+use fr_wire::{ContentBlock, KnownContentBlock, RawObject, TrueOnly};
 
 use crate::hash::short_hash;
 
@@ -372,7 +372,24 @@ pub fn transform_history(
             RequestMessage::Durable(Message::Known(known)) => {
                 Some(downgrade_unsupported_images(known, supports_images))
             }
-            _ => None,
+            // Request-only user input (no durable identity) becomes a
+            // synthesized user message: the turn fold keeps content only,
+            // so the sentinel id never reaches the wire (the
+            // fr-llm-deepseek `Incoming::User` mapping is the parity
+            // precedent — the 2026-11-08 probe caught this arm dropping
+            // the input and emitting an empty-messages request).
+            RequestMessage::UserInput { content } => Some(downgrade_unsupported_images(
+                &KnownMessage::User {
+                    id: MessageId::new("request-input"),
+                    content: content.clone(),
+                    source: MessageSource::Known(KnownMessageSource::User {
+                        extra: RawObject::new(),
+                    }),
+                    extra: RawObject::new(),
+                },
+                supports_images,
+            )),
+            RequestMessage::Durable(Message::Other(_)) => None,
         })
         .collect();
     // Second pass: orphan synthesis with pending tracking.
@@ -458,9 +475,33 @@ pub fn transform_history(
 
 #[cfg(test)]
 mod tests {
+
+    /// Request-only user input survives the fold as a user turn (the
+    /// 2026-11-08 real-endpoint probe caught the first pass dropping it,
+    /// which emitted an empty-messages request the provider rejected).
+    #[test]
+    fn user_input_becomes_a_user_turn() {
+        let input = RequestMessage::UserInput {
+            content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: "hello".to_owned(),
+            })],
+        };
+        let turns = transform_history(&[&input], &route(), false, IdNormalization::Completions);
+        assert_eq!(turns.len(), 1);
+        let Turn::User { content } = &turns[0] else {
+            panic!(
+                "the request input must fold into a user turn: {:?}",
+                turns[0]
+            );
+        };
+        assert_eq!(
+            content,
+            &vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: "hello".to_owned(),
+            })]
+        );
+    }
     use super::*;
-    use fr_wire::RawObject;
-    use fr_wire::ids::MessageId;
     fn route() -> RouteIdentity<'static> {
         RouteIdentity {
             provider: "p",

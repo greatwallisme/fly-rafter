@@ -43,8 +43,8 @@ use fr_wire::ids::SessionId;
 /// constants live in the shell-free service module; the re-exports keep
 /// this path stable.
 pub use crate::service::{
-    METHOD_DECLARE_EVENT_TYPES, METHOD_DERIVE_MESSAGES, METHOD_DESCRIBE,
-    METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_LIST, METHOD_REQUEST_HEADER,
+    METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DERIVE_MESSAGES,
+    METHOD_DESCRIBE, METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_LIST, METHOD_REQUEST_HEADER,
     METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH,
     METHOD_SESSION_FORK, METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
     METHOD_SURFACE_GENERATION, METHOD_TOOL_HISTORY, SERVICE_NAME,
@@ -344,6 +344,35 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
                     .unwrap_or_default(),
             )
         }
+        METHOD_DECLARE_EVENT_TYPES_ENSURE => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("declare payload must be JSON: {error}"))?;
+            let types: Vec<String> = serde_json::from_value(
+                request
+                    .get("types")
+                    .cloned()
+                    .ok_or_else(|| "declare payload requires a types array".to_owned())?,
+            )
+            .map_err(|error| format!("declare types must be an array of strings: {error}"))?;
+            // The idempotent re-activation face: known names are skipped on
+            // both the service backend and the shell's aggregate view, so a
+            // redundant activation declare never surfaces as a failed
+            // require (the fiber-realm parent/child pair is the consumer).
+            let fresh: Vec<String> = types
+                .iter()
+                .filter(|name| !state.vocabulary.knows(name))
+                .cloned()
+                .collect();
+            state.service.ensure_event_types(&types)?;
+            state
+                .vocabulary
+                .declare(&fresh)
+                .map_err(|error| error.to_string())?;
+            Ok(
+                serde_json::to_vec(&serde_json::json!({ "declared": fresh.len() }))
+                    .unwrap_or_default(),
+            )
+        }
         METHOD_DESCRIBE => Ok(serde_json::to_vec(&serde_json::json!({
             "name": SERVICE_NAME,
             "formatVersion": crate::persist::SESSION_FORMAT_VERSION,
@@ -584,9 +613,9 @@ mod tests {
         dougong_abi::STATUS_FAILED
     }
     use super::{
-        DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DESCRIBE, METHOD_PROJECTIONS_REGISTER,
-        METHOD_PROJECTIONS_STATE_OF, METHOD_PROJECTIONS_UPDATE, ShellState,
-        baked_sessions_root_from, dispatch,
+        DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DESCRIBE,
+        METHOD_PROJECTIONS_REGISTER, METHOD_PROJECTIONS_STATE_OF, METHOD_PROJECTIONS_UPDATE,
+        ShellState, baked_sessions_root_from, dispatch,
     };
     use crate::persist::{JsonlBackend, SESSION_FORMAT_VERSION};
     use crate::projections::{ColdLog, ColdLogRead, FoldCaller, Projections};
@@ -669,6 +698,42 @@ mod tests {
             error,
             "session event type \"compaction/start\" is already declared"
         );
+    }
+
+    /// The idempotent ensure face: already-known types are skipped (the
+    /// re-activation channel — a redundant activation declare never
+    /// surfaces as a failed require), unknown types land, and the strict
+    /// declare's refusal face stays unchanged.
+    #[test]
+    fn ensure_declare_skips_known_types_and_lands_fresh_ones() {
+        let mut state = shell_state();
+        let fresh = serde_json::json!({ "types": ["compaction/start"] });
+        dispatch(
+            METHOD_DECLARE_EVENT_TYPES,
+            fresh.to_string().as_bytes(),
+            &mut state,
+        )
+        .expect("strict declare first");
+
+        let again = serde_json::json!({ "types": ["compaction/start", "compaction/end"] });
+        let reply = dispatch(
+            METHOD_DECLARE_EVENT_TYPES_ENSURE,
+            again.to_string().as_bytes(),
+            &mut state,
+        )
+        .expect("ensure skips the known type");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply, serde_json::json!({ "declared": 1 }));
+        assert!(state.vocabulary.knows("compaction/end"));
+
+        let strict_still_refuses = serde_json::json!({ "types": ["compaction/end"] });
+        let error = dispatch(
+            METHOD_DECLARE_EVENT_TYPES,
+            strict_still_refuses.to_string().as_bytes(),
+            &mut state,
+        )
+        .expect_err("the strict face still refuses duplicates");
+        assert!(error.contains("already declared"));
     }
 
     #[test]

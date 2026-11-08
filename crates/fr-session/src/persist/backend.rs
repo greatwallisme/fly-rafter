@@ -572,6 +572,27 @@ impl JsonlBackend {
             .map_err(|error| SessionError::Other(error.to_string()))
     }
 
+    /// Idempotent activation-time declare (the wire `ensure` arm's
+    /// landing): types the vocabulary already knows are skipped, the
+    /// unknown subset lands with the strict declare's admission.
+    ///
+    /// # Errors
+    ///
+    /// Returns the vocabulary refusal for an unknown-subset collision
+    /// (unreachable through the `ensure` filtering; the strict face
+    /// remains [`Self::declare_types`]).
+    pub(crate) fn ensure_event_types(&self, types: &[String]) -> Result<(), SessionError> {
+        let mut known = self.known.lock().expect("vocabulary lock");
+        let fresh: Vec<String> = types
+            .iter()
+            .filter(|name| !known.knows(name))
+            .cloned()
+            .collect();
+        known
+            .declare(&fresh)
+            .map_err(|error| SessionError::Other(error.to_string()))
+    }
+
     /// materialized artifacts plus this process's created-but-unmaterialized
     /// sessions, in no promised order.
     ///

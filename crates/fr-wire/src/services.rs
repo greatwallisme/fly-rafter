@@ -144,6 +144,16 @@ pub mod session_persistence {
     /// `SessionPersistenceCorruptionError` text prefix (the dsh
     /// error-name check's wire form).
     pub const METHOD_PERSISTED_COLD_READ: u32 = 1003;
+    /// `{"types": ["...", ...]}` → `{"declared": n}` — the idempotent
+    /// activation-time declare (the Q34A twin for re-activations).
+    ///
+    /// Types already known to the shared vocabulary are skipped, the
+    /// unknown subset lands with the strict declare's admission. The
+    /// strict [`METHOD_DECLARE_EVENT_TYPES`] refusal face stays unchanged;
+    /// activations that share one process-wide vocabulary (the
+    /// fiber-realm parent/child pair) use this arm so the redundant
+    /// declaration never surfaces as a failed require.
+    pub const METHOD_DECLARE_EVENT_TYPES_ENSURE: u32 = 1005;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;

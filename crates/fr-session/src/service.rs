@@ -70,6 +70,12 @@ pub const SERVICE_NAME: &str = "session-persistence";
 /// (`{"types": ["...", ...]}` — the activation-time vocabulary face).
 pub const METHOD_DECLARE_EVENT_TYPES: u32 = 0;
 
+/// Method selector: idempotent activation-time declare (the re-activation
+/// twin: already-known types are skipped, the unknown subset lands with
+/// the strict declare's admission).
+pub const METHOD_DECLARE_EVENT_TYPES_ENSURE: u32 =
+    fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE;
+
 /// Method selector: shell metadata echo (`{}`).
 pub const METHOD_DESCRIBE: u32 = 1;
 
@@ -984,6 +990,21 @@ impl SessionService {
             .declare_types(types)
             .map_err(|error| error.to_string())
     }
+
+    /// Idempotent activation-time declare (the wire `ensure` arm's
+    /// landing): known types are skipped, the unknown subset lands with
+    /// the strict declare's admission. The re-activation channel for
+    /// activations that share one process-wide vocabulary.
+    ///
+    /// # Errors
+    ///
+    /// Returns the vocabulary refusal for an unknown-subset collision
+    /// (unreachable through the `ensure` filtering).
+    pub fn ensure_event_types(&self, types: &[String]) -> Result<(), String> {
+        self.backend
+            .ensure_event_types(types)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Serves one dynamic-channel invocation against the assembled runtime: a
@@ -1668,13 +1689,18 @@ mod tests {
     #[test]
     fn service_face_constants_match_the_wire_table() {
         use super::{
-            METHOD_DECLARE_EVENT_TYPES, METHOD_DESCRIBE, METHOD_SESSION_APPEND,
-            METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK,
-            METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, SERVICE_NAME,
+            METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DESCRIBE,
+            METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN,
+            METHOD_SESSION_FLUSH, METHOD_SESSION_FORK, METHOD_SESSION_READ, METHOD_SESSION_RESTORE,
+            METHOD_SESSION_RESUME, SERVICE_NAME,
         };
         use fr_wire::services::session_persistence as wire;
         assert_eq!(SERVICE_NAME, wire::SERVICE_NAME);
         assert_eq!(METHOD_DECLARE_EVENT_TYPES, wire::METHOD_DECLARE_EVENT_TYPES);
+        assert_eq!(
+            METHOD_DECLARE_EVENT_TYPES_ENSURE,
+            wire::METHOD_DECLARE_EVENT_TYPES_ENSURE
+        );
         assert_eq!(METHOD_DESCRIBE, wire::METHOD_DESCRIBE);
         assert_eq!(METHOD_SESSION_CREATE, wire::METHOD_SESSION_CREATE);
         assert_eq!(METHOD_SESSION_APPEND, wire::METHOD_SESSION_APPEND);

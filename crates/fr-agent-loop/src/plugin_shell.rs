@@ -1478,17 +1478,17 @@ unsafe extern "C" fn setup(
     // fr-approval setup declare is the precedent). The driver writes
     // `agent/inbox/spliced` records, and the read path refuses unknown
     // required events — without this declaration every resume of a real
-    // log dies at the vocabulary gate. Parent and realm-child
-    // activations share one global session service, so the duplicate
-    // declaration the second activation raises is absorbed.
+    // log dies at the vocabulary gate. Parent and realm-child activations
+    // share one global session service, so the re-activation rides the
+    // idempotent ensure arm: the redundant declaration never surfaces as
+    // a failed require (the 2026-11-08 real-run noise finding).
     let declare = serde_json::json!({ "types": ["agent/inbox/spliced"] });
     if let Ok(bytes) = serde_json::to_vec(&declare)
-        && let Err(error) = outbound.require(
+        && let Err(_error) = outbound.require(
             fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES,
+            fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
             &bytes,
         )
-        && !String::from_utf8_lossy(&error.detail).contains("already declared")
     {
         return std::ptr::null_mut();
     }
