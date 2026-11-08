@@ -2434,3 +2434,11 @@
 - **三 provider 验证（adapter harness 直驱真端点）**：openai 面打 api.deepseek.com/v1、anthropic 面打 api.deepseek.com/anthropic，各 7 text chunks Finish=Stop PROBE_OK；openai/anthropic M1 壳为桩（dispatch 未接线）已如实呈报。
 - **新发现**：UserInput 被 openai/anthropic transform_history 静默丢（deepseek 有映射）=parity gap 待修；两噪音 bug（spliced 重复 declare 按设计吸收、chunk-ready 空 payload 在内核投递层）定位完未修呈报。
 - **教训**：rg `-rn` 替换陷阱本会话自踩三次（CLAUDE.md 明令）；ureq timeout_per_read 语义与注释意图错位是"代码注释误读库语义"判例。
+
+## 2026-11-08 — 冒烟三欠账清零（commits 7ef5b58/6370ab7/4c2a3bb + dougong 2d52c10/v0.7.1）
+
+- **SSE 窗口根修**（7ef5b58）：fr-net 默认 per-read 200ms 硬上限杀真实 SSE 流→裁决 A 默认 None；慢间隙回归钉测；三 provider 全真实验证（deepseek 装配 exit 0/openai/anthropic adapter harness 各 7 chunks）。
+- **dougong 0.7.1**（2d52c10）：emit/parallel 空 OK 回包不再走 payload_codec（每 chunk 一条假 listener_failure 内核根修）；**发版纪律**：先 push GitHub+tag v0.7.0/v0.7.1 后 cargo publish（用户纠正上次只发 crates.io 未 push/tag 的旧错，已存记忆 release-requires-github-push-and-tag）；五件 crates.io 发布，fr 五依赖+lockfile 同步。
+- **UserInput parity**（4c2a3bb）：openai/anthropic transform_history 补 UserInput 臂+双钉测；harness 换 UserInput 面直驱真端点双 PROBE_OK。
+- **ensure 幂等声明通道**（4c2a3bb）：METHOD_DECLARE_EVENT_TYPES_ENSURE=1005（1004 撞 session_projections::METHOD_UPDATE——单 dylib 共享 dispatch 空间，e2e 实证抓出改号）；session 三层幂等落地；agent-loop 换 ensure 删字串吸收；session spec 增场景 lifecycle passed 1.0。
+- **终态**：装配冒烟 payload_codec 0/already-declared 0/ensure ok×2/exit 0/答对；四关全绿 70 套件；e2e 9/9。
