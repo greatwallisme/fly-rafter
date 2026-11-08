@@ -2418,3 +2418,12 @@
 - **绑定 21 枚**：session 6 入 bind-session PAIRS（图 106）；bt 15 内联（行为 1=run_code_happy_path e2e Package:fr）。
 - **缺陷根修**：Phase 19 把 ACP 五工具族 37 枚 bt 场景绑到从未存在的测名（M3 fr-subagent-acp 面，git -S 全史零存在）——按 subagent spec M3 队列判例回退 pending；bt 队列项 52→37 全 pending_* 零虚假绑定。
 - **lifecycle**：session 106/106 quality 1.0 零 pending；bt 373/410 quality 1.0（37 skip=M3 队列）；fmt/clippy/test 769 全绿。
+
+## 2026-11-08 — 22c quality/scope 26 批绑收官（12 新测+1 排除测+2 既有绑，lifecycle quality 11/2skip=22e 队列、scope 13/13）
+
+- **测试落点**：crates/fr/tests/quality_scope_gates.rs 12 测（质量门 wiring=fmt 子进程+lints 表钉/工具链对 dougong 钉/lints 双表等值+零全局 allow+零 crate 放宽/kebab=registry 声明面 property-helper 首参扫描/camelCase=全树活代码标识符扫描豁免 fr-wire+生成物+win FFI/文档漂移=四脚本 --check+session-texts 快照还原比较/ctx.get=活代码零消费/依赖向=逐 crate 依赖表扫描/缝名双向钉=fr-wire 27 值集双向+guard 两 const+web/lsp/goals 载体+session-title 负向+九事件字面 presence/装配排除=compile_stage name/isolate/config 全字符串精确匹配/偏差记录=19.2 逐条日期或裁决引证/dsh 版本锚=package.json 0.2.1-rc.2+PRD 同锚）；fr-tools-builtin 新测 register_tools_never_registers_the_excluded_names（_17 同工装，九名负向，九场景共绑）。
+- **26 枚绑定**：quality 11 枚换真测（golden+逐事件同型留 22e 钉 pending、wire 三面绑 json_run e2e 钉）+scope 13 枚全绑（API 无私扩绑 fr-llm-deepseek 既有头序钉测、dsh 锚/偏差/装配/九工具各归其测）。
+- **真缺陷根修 3 处**：①extract-session-texts.py 生成漂移（Phase 13 同提交内手工润色未回生成器）——脚本 HEADER 补反引号+forbid 行+空行布局对齐，再生成零 diff（判例同 generate-tool-catalog 的 rustfmt 自检）；②PRD 19.2 条 2/4 补 2026-10-21 定稿引证（新机械钉测抓出的真实欠账）；③kebab 扫描定位修正=registry 声明面 property-helper 首参（wire schema 词表/JSON Schema 关键字/camelCase 拒绝夹具不在键声明面）。
+- **lifecycle**：quality 11/13 过+2 skip=22e 队列（quality 1.0）；scope 13/13 全过 Spec-Passing true（quality 1.0）；stamp 干跑两 spec；知识三门绿；fmt/clippy/test/doc 四关全绿（workspace 70 套件）。
+- **观察记录**：一次 workspace 全量中 fr-shell terminal_session（89 测 PTY 时序族）单测失败，连续两轮全量零败——负载敏感时序 flake，非本次触件 crate；再犯即用 systematic-debugging 猎 terminal_session 空闲推断。
+- **钩子误报按判例接受**：脚本存量 stderr print 五行（code-quality 钩子 Debug 项，非新增）。

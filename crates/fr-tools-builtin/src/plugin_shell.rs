@@ -3834,6 +3834,46 @@ mod tests {
         assert_eq!(names, expected, "the baked registry enumeration drifts");
     }
 
+    /// The PRD 19.1 exclusions never register: the same scripted drive
+    /// records none of the excluded tool names (the scope contract's
+    /// nine per-tool exclusion scenarios share this one drive).
+    #[test]
+    fn register_tools_never_registers_the_excluded_names() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        super::register_tools(&routed_link(far), true, true).expect("registers");
+        let recorded: Vec<(String, u32, Value)> = {
+            let calls = far.calls.lock().expect("calls");
+            calls.clone()
+        };
+        let names: Vec<&str> = recorded
+            .iter()
+            .filter(|(service, method, _)| {
+                service == fr_wire::services::tools::SERVICE_NAME
+                    && *method == fr_wire::services::tools::METHOD_REGISTER
+            })
+            .map(|(_, _, payload)| payload["name"].as_str().expect("registration name"))
+            .collect();
+        for excluded in [
+            "ralph",
+            "workflow",
+            "team_task",
+            "spawn_teammate",
+            "wait_agent",
+            "stagehand",
+            "create_worktree",
+            "present",
+            "plugin_market",
+        ] {
+            assert!(
+                !names.contains(&excluded),
+                "{excluded} must never register (PRD 19.1)"
+            );
+        }
+    }
+
     /// The working-directory registration row keeps the partial face
     /// (the dsh `tool-working-directory` defineTool: no concurrency
     /// flag — the exclusive default, no custom present faces — the

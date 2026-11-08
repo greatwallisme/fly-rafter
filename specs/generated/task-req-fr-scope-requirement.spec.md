@@ -32,77 +32,97 @@ PRD 第 19 节记录了用户确认的裁剪与有意偏差。为防止范围蔓
 ## Completion Criteria
 
 Scenario: 排除项不出现于装配
-  Test: pending_req_fr_scope_requirement
+  Test: assembly_excludes_the_prd_191_items
   假设 全部内置插件注册完成
   当 列举插件与工具名时
   那么 不含 PRD 19.1 排除清单任一名称
 
 Scenario: 新偏差先记录后实施
-  Test: pending_req_fr_scope_requirement
+  Test: deviations_are_recorded_with_date_or_ruling
   假设 实现中发现新的不可避免偏差
   当 尚未记录到 PRD 19.2 并经用户确认时
   那么 该偏差不得落地
 
 Scenario: 官方 API 交互无私有扩展
-  Test: pending_req_fr_scope_api
+  Test:
+    Package: fr-llm-deepseek
+    Filter: request_headers_pin_dsh_order_without_harness
   当 检查全部对外 HTTP 请求与代码时
   那么 无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 前缀头
 
 Scenario: dsh 版本锚定
-  Test: pending_req_fr_scope_dsh
+  Test: dsh_reference_pins_the_recorded_version
   当 检查参照物路径与版本时
   那么 锚定 v0.2.1-rc.2 与固定路径，升级需显式决策
 
 Scenario: 排除工具 ralph 不存在
-  Test: pending_req_fr_scope_ralph
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 ralph
 
 Scenario: 排除工具 workflow 不存在
-  Test: pending_req_fr_scope_workflow
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 workflow
 
 Scenario: 排除工具 team_task 不存在
-  Test: pending_req_fr_scope_team_task
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 team_task
 
 Scenario: 排除工具 spawn_teammate 不存在
-  Test: pending_req_fr_scope_spawn_teammate
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 spawn_teammate
 
 Scenario: 排除工具 wait_agent 不存在
-  Test: pending_req_fr_scope_wait_agent
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 wait_agent
 
 Scenario: 排除工具 stagehand 不存在
-  Test: pending_req_fr_scope_stagehand
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 stagehand
 
 Scenario: 排除工具 create_worktree 不存在
-  Test: pending_req_fr_scope_create_worktree
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 create_worktree
 
 Scenario: 排除工具 present 不存在
-  Test: pending_req_fr_scope_present
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 present
 
 Scenario: 排除工具 plugin_market 不存在
-  Test: pending_req_fr_scope_plugin_market
+  Test:
+    Package: fr-tools-builtin
+    Filter: register_tools_never_registers_the_excluded_names
   假设 全部插件注册完成
   当 列举工具与插件名时
   那么 不存在 plugin_market

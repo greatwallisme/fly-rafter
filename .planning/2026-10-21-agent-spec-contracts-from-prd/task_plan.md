@@ -40,18 +40,18 @@
 5. 收口✓（lifecycle ptc 37/37 quality 1.0；guard 零 fail；explain/stamp 干跑；四关全绿；commit fc7e3fb）
 
 ### Phase 22 — M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验）
-**Status:** in_progress（22a Q4A 完成 commit d5f2032；22b 裁决 A+跨切片批绑完成 commits 93264c0/5e4313f；22c 勘察完成测试映射已钉 findings，实现未动手）
+**Status:** in_progress（22a Q4A 完成 commit d5f2032；22b 裁决 A+跨切片批绑完成 commits 93264c0/5e4313f；22c 完成未提交：12 新测+1 排除测+2 既有绑，lifecycle quality 11/2skip=22e 队列、scope 13/13 全过，四关全绿）
 
 - **22a Q4A 标题治理** ✓ complete（commit d5f2032：intake 撤标题场景 7 枚+regen 全管线+绑定脚本图补全 39 枚+文本编辑回植；lifecycle prompt 47/47、session 100/106、config 139/314；pending session 8→6/config 180→175）
 - **22b 跨切片批绑** ✓ complete（commits 93264c0 裁决 A+5e4313f 批绑：session ptc 事件 6 枚绑真测（bind-session 图 106）；bt 15 枚内联绑+5 测试扩展+_17 新测+SECTION_ROWS 钉；Phase 19 虚假绑定根修 37 枚回退 pending（ACP 五工具族=M3 队列）；lifecycle session 106/106 全过、bt 373/410 quality 1.0；fmt/clippy/test 769 全绿）
-- **22c quality/scope 26 批绑**（勘察✓映射钉 findings「Phase 22c 批绑勘察」；待实现）：单文件 crates/fr/tests/quality_scope_gates.rs 收 14 新测（工具链/lints 快照/kebab/camelCase/文档漂移子进程/ctx.get 扫描/依赖向/缝名双向钉/装配排除负向/偏差记录/dsh 版本锚/质量门 wiring/API 无私扩待查+排除工具九名负向）；golden 回放+逐事件同型两枚留 22e 绑；wire 三面绑 json_run e2e（SDK/ACP 腿 M3/M4 队列）
+- **22c quality/scope 26 批绑** ✓ complete（未提交：quality_scope_gates.rs 12 测+register_tools_never_registers_the_excluded_names+26 枚绑定；golden+逐事件同型留 22e 钉 pending；lifecycle quality 11/2skip、scope 13/13 quality 1.0；根修 3 处=extract-session-texts.py 生成漂移/PRD 19.2 条 2/4 补引证/kebab 扫描定位声明面；详见 progress.md 2026-11-08 22c 条目）
 - **22d config 默认值批绑**：pending 175 逐枚三分类——M1 已落地→绑真测；M2+/M3 面（tui/acp/sdk/commands 约 104）→保持 pending 记队列；其余默认值绑 fr-schema rail 钉测/e2e
 - **22e 验收 3 对拍**：golden session 结构对拍测试（同任务 fr 会话日志 vs 冻结 golden：工具名/事件类型/字段名 diff 为空；6A 基准 fr 侧天然无标题面）；绑 quality spec golden_session+逐事件同型两场景
 - **22f 生成式文档 diff 评审**：全生成脚本 --check 绿+与 dsh 同名产物 diff 评审记录落 findings（已知品牌/身份句差异面）
 - **22g 清零核验**：四关+workspace test（FR_DSH_SOURCE）+lifecycle 全 M1 spec+guard+knowledge 三门+pending 全账对数（仅存裁决队列项）+progress/plan 收官+提交
 
 ## Next Step
-**22c 实现：按 findings「Phase 22c 批绑勘察」映射落 crates/fr/tests/quality_scope_gates.rs 十四测（首查 web/goals/lsp/session-title 四名声明位置），绑 quality/scope 26 枚，lifecycle 双 spec 验证后提交。**
+**22d config 默认值批绑：pending 175 逐枚三分类——M1 已落地→绑真测；M2+/M3 面（tui/acp/sdk/commands 约 104）→保持 pending 记队列；其余默认值绑 fr-schema rail 钉测/e2e。之后 22e 验收 3 对拍（golden session 结构对拍+绑 quality 两 pending 场景）→22f 生成式文档 diff 评审→22g 清零核验+提交。**
 
 ### Phase 20 — fr-mcp
 **Status:** complete（commit 50207e3：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；workspace FR_DSH_SOURCE EXIT=0；explain+stamp 干跑；下一片 Phase 21 fr-ptc）

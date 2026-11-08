@@ -3539,3 +3539,16 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
   - 排除工具 ×9（5-13）→ 新负向测同 _17 工装（scripted register_tools 序列+九名缺席断言），九场景共绑一测名
 - **测试落点**：单文件 crates/fr/tests/quality_scope_gates.rs（fr dev-deps 仅 zstd，扫描器手搓无 regex）；缝名若需 owner-crate 常量可见性再调
 - **已办**：progress 记录；22a/22b 已提交（d5f2032/93264c0/5e4313f）
+
+## Phase 22c 实现前二次核（2026-11-08，勘察四未定位项全落地）
+
+- **web/lsp/goals 载体**：三名在 fr 非独立服务缝——web=web_fetch/web_search 工具、goals=create_goal/get_goal/update_goal 工具（baked 30 名在列）、lsp=lsp_registration 行构建器存在但 baked-off（dsh base-bundle 判例，_17 注释已钉）。缝名测试=17 服务 const 逐字 + guard 两族 const + 载体存在性 + session-title 负向。
+- **session-title**：19.1 排除行明文（2026-11-04 裁决 6A，决策 47）——不实装；测试断言其不在 fr-wire 服务全集且 manifest 无该行。
+- **guard 两族定位**：fr-guard-timeout/src/plugin_shell.rs:28、fr-guard-repeat-reminder/src/plugin_shell.rs:30 各 SERVICE_NAME const。
+- **API 无私扩既有钉测**：fr-llm-deepseek messages_api.rs `request_headers_pin_dsh_order_without_harness`（user-agent/content-type/accept/x-api-key/anthropic-version 五头序 + 无 x-deepseek-harness-*/dsh_session_log/dsh_plugin_packages 负断言）——scope_api 场景绑它。
+- **extract-session-texts.py 无 --check**：硬编码 dsh 路径、总是覆写 closer_text.rs——测试内快照/运行/还原/比较四步（其余四脚本原生 --check）。事故记录：--help 探针触发其实际生成（已 git 还原）；教训=脚本接口先 rg add_argument/--check 再调用。
+- **camelCase 扫描豁免面实证**：55 命中全在 fr-sandbox/src/win/（Win32 FFI 字段镜像 windows_sys 外部类型，non_snake_case 不涉外类型字段访问）→豁免 win/ 模块 + fr-wire 整 crate + catalog_gen.rs/help_text.rs；其余 crate 零命中（预跑验证）。
+- **ctx.get 三命中全在注释/!!js 字符串字面量**（cond.rs:538 是表达式字符串）→扫描器须剥注释+全字面量形式（含 raw string/char/byte）。
+- **装配枚举=compile_stage 程序化**（host_boot 判例）：name/id 精确匹配 + config JSON 全字符串精确匹配（"present" vs "presentCall" 子串误报规避）；集成测试可用 fr::assembly + fr_config（fr 依赖已含，零 Cargo.toml 变更，dev-deps 仍仅 zstd）。
+- **事件名载体**：agent/* 六名+user-admitted 在 fr-wire/agent_events const；tools/execute、tools/post-execute 在 fr-tools service.rs format! 活代码；tools/pre-execute 字面仅在 fr-tools 文档注释（瀑布链=dsh 逐字载体）→测试=九名全源字面 presence 钉。
+- **lints/toolchain 快照**：fr 与 dougong [workspace.lints] 两表逐字一致（rust 8+clippy 21 项含三 allow 同因）；rust-toolchain 均 1.99.1+rustfmt/clippy+wasm32-wasip2+x86_64-unknown-linux-musl。

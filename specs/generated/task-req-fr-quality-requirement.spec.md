@@ -38,29 +38,29 @@ satisfies: [REQ-FR-QUALITY]
 ## Completion Criteria
 
 Scenario: 质量门四关通过
-  Test: pending_req_fr_quality_requirement
+  Test: quality_gate_wiring_runs_fmt_with_the_lints_table_present
   假设 任意提交前
   当 运行四关命令时
   那么 fmt、clippy、test、doc 全部零警告零错误
 
 Scenario: 工具链与 dougong 一致
-  Test: pending_req_fr_quality_dougong
+  Test: toolchain_matches_the_dougong_pin
   当 读取 rust-toolchain.toml 并与 dougong 对比时
   那么 1.99.1 补丁级一致且含 wasm32-wasip2 与 musl target
 
 Scenario: lints 配置与 dougong 对齐
-  Test: pending_req_fr_quality_lints_dougong
+  Test: workspace_lints_match_dougong_without_relaxation
   当 对比 workspace lints 配置与 dougong 的 [workspace.lints] 时
   那么 rust lints 与 clippy 组合一致且未放宽
 
 Scenario: 配置键 kebab-case
-  Test: pending_req_fr_quality_kebab_case
+  Test: schema_keys_stay_kebab_case
   假设 新增自有配置键
   当 校验键名时
   那么 键名为 kebab-case，dsh 协议 wire 字段豁免保持原拼写
 
 Scenario: Rust 标识符无 camelCase
-  Test: pending_req_fr_quality_rust_camelcase
+  Test: sources_contain_no_camel_case_identifiers
   当 对全部 crate 运行标识符扫描与 clippy 时
   那么 零 camelCase 标识符，serde rename 对接的 wire 原值除外
 
@@ -77,33 +77,33 @@ Scenario: 会话日志逐事件同型
   那么 工具名、事件类型与字段名 diff 为空
 
 Scenario: wire 一致性三面
-  Test: pending_req_fr_quality_wire
+  Test: json_run_completes_with_the_first_and_last_frames_pinned
   当 分别运行 --json 事件流、SDK 帧、ACP 帧的 wire 一致性测试时
   那么 三者与 dsh 基准一致
 
 Scenario: 生成式文档无漂移
-  Test: pending_req_fr_quality_requirement
+  Test: generated_docs_replay_without_drift
   当 重新生成 tool-catalog 与 config-catalog 等价物时
   那么 与入库版本 diff 为空
 
 Scenario: 放宽 lint 的变更被拒绝
-  Test: pending_req_fr_quality_lint
+  Test: workspace_lints_match_dougong_without_relaxation
   假设 变更引入 lint 放宽或断言弱化
   当 质量门运行时
   那么 门禁失败且不得合并
 
 Scenario: 缝名与事件名清单逐字
-  Test: pending_req_fr_quality_requirement
+  Test: service_seams_and_events_match_the_prd_44_roster
   当 列举全部服务缝与事件名时
   那么 与 PRD 4.4 清单逐字一致
 
 Scenario: ctx.get 消费被禁
-  Test: pending_req_fr_quality_ctx_get
+  Test: ctx_get_is_never_consumed
   当 扫描全部插件 crate 源码时
   那么 不存在以 ctx.get 消费 Invoker 的用法
 
 Scenario: 领域 crate 依赖入口即失败
-  Test: pending_req_fr_quality_crate
+  Test: no_crate_depends_on_the_entry_crates
   假设 某领域 crate 引用了入口 crate
   当 运行结构检查时
   那么 检查失败，门禁不通过

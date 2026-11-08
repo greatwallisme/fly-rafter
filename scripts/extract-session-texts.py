@@ -34,13 +34,13 @@ CONST_RE = re.compile(
 HEADER = """\
 //! Model-visible session text constants (GENERATED FILE — do not edit by
 //! hand). Regenerate with `python3 scripts/extract-session-texts.py`; the
-//! source of truth is the dsh `repair.ts` CLOSER_TEXT block.
+//! source of truth is the dsh `repair.ts` `CLOSER_TEXT` block.
 //!
 //! These texts reach the model as synthetic tool-result content, so they are
 //! extracted verbatim from the dsh source per the PRD 1:1 wording rule.
 
-// Rust guideline compliant {date}
-"""
+#![forbid(unsafe_code)]
+// Rust guideline compliant {date}"""
 
 
 def unescape(literal: str) -> str:
@@ -96,7 +96,9 @@ def main() -> int:
         for stem in ("started", "notStarted"):
             name = "INTERRUPTED_" if cause == "interrupted" else "FORKED_"
             name += "STARTED" if stem == "started" else "NOT_STARTED"
-            lines.append(f"/// CLOSER_TEXT.{cause}.{stem}, verbatim from dsh repair.ts.")
+            lines.append(
+                f"/// `CLOSER_TEXT.{cause}.{stem}`, verbatim from dsh repair.ts."
+            )
             lines.append(f"pub const {name}: &str = {rust_str(group[stem])};")
             lines.append("")
     for ts_name, rust_name in (
