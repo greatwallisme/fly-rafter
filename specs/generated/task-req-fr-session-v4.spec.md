@@ -179,18 +179,6 @@ Scenario: 扩展事件与 end-seed 参与回环
   当 写出并重载时
   那么 全部事件逐条还原
 
-Scenario: LLM 标题参数生效
-  Test: pending_req_fr_session_llm
-  假设 配置了 LLM 且会话需要标题
-  当 生成标题时
-  那么 请求受 targetWords 5（CJK 10）、maxInput 4096 字节与 60s 超时约束
-
-Scenario: 无 LLM 回退标题
-  Test: pending_req_fr_session_llm
-  假设 无可用 LLM
-  当 生成标题时
-  那么 回退 5 词或 40 字节，上限 80 字节
-
 Scenario: 独占发布与回滚
   Test: republishing_identical_log_adopts_and_divergent_refuses
   假设 新会话首发与一次 append 失败
@@ -703,5 +691,5 @@ Scenario: 保护头经单节点重写转移
 
 ## Questions
 
-- Source trace: doc/prd.md#7.1: SessionEvent 判别联合，字段与 dsh types.ts 逐字一致；durable 事件全集表, dsh packages/core/session/src/known-event-types.ts:22-85: 64 类型词表目录（构建期生成）；REQ-FR-SESSION-18 激活期声明为其 fr 运行期等价（Q34A）, dsh packages/core/session/src/tool-history.ts: tools 投影全实现（REQ-FR-SESSION-20 真源，Q36A）, dsh packages/core/session/src/surface.ts: live fold 的保护头不对称即 REQ-FR-SESSION-22 偏差的 dsh 侧事实（2026-10-24 裁决 B）, dsh core/session 校验层 assertV4SystemMessageFields / assertV4DeveloperData positivity 族: REQ-FR-SESSION-21 的镜像范围真源（2026-10-24 裁决 B）, dsh packages/core/session/src/types.ts:202-233/310-331: turn/end 七变体与 user/message 直载（E1/E2 勘误证据）, dsh packages/core/session/src/index.ts:492-512: appendPluginRecord/pluginRecordOf（REQ-FR-SESSION-19 真源，Q33A）, doc/prd.md#7.2: 只实现 v4；世代命名，永不改名/删除已发布文件；读到非 v4 报明确错误, doc/prd.md#7.3: surface 与 replace-op；旧内容永久留在日志, doc/prd.md#7.4: deriveMessages 冻结请求必须可逐字节重现——对照测试锚点, doc/prd.md#7.5: fork 与子代理会话不可被续用, doc/prd.md#7.6: abort 补合成 tool/result, confidence: high（PRD 第 7 节字段级规格）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）
+- Source trace: doc/prd.md#7.1: SessionEvent 判别联合，字段与 dsh types.ts 逐字一致；durable 事件全集表, dsh packages/core/session/src/known-event-types.ts:22-85: 64 类型词表目录（构建期生成）；REQ-FR-SESSION-18 激活期声明为其 fr 运行期等价（Q34A）, dsh packages/core/session/src/tool-history.ts: tools 投影全实现（REQ-FR-SESSION-20 真源，Q36A）, dsh packages/core/session/src/surface.ts: live fold 的保护头不对称即 REQ-FR-SESSION-22 偏差的 dsh 侧事实（2026-10-24 裁决 B）, dsh core/session 校验层 assertV4SystemMessageFields / assertV4DeveloperData positivity 族: REQ-FR-SESSION-21 的镜像范围真源（2026-10-24 裁决 B）, dsh packages/core/session/src/types.ts:202-233/310-331: turn/end 七变体与 user/message 直载（E1/E2 勘误证据）, dsh packages/core/session/src/index.ts:492-512: appendPluginRecord/pluginRecordOf（REQ-FR-SESSION-19 真源，Q33A）, doc/prd.md#7.2: 只实现 v4；世代命名，永不改名/删除已发布文件；读到非 v4 报明确错误, doc/prd.md#7.3: surface 与 replace-op；旧内容永久留在日志, doc/prd.md#7.4: deriveMessages 冻结请求必须可逐字节重现——对照测试锚点, doc/prd.md#7.5: fork 与子代理会话不可被续用, doc/prd.md#7.6: abort 补合成 tool/result, doc/prd.md#19.1: 会话标题生成面排除（session-title/session-title-llm 装配双行与标题请求，fr 不实现；2026-11-04 用户裁决 6A，决策 47）——「会话标题生成」Rule 两场景随排除撤除，M1 验收 3 对拍基准两侧无标题行, confidence: high（PRD 第 7 节字段级规格）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）
 - Replace pending test selectors with real test names before lifecycle verification.

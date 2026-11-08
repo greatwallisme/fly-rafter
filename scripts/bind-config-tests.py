@@ -155,6 +155,32 @@ PAIRS = [
     ("config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent maxOutputChars 约束", "pending_req_fr_config", "builtin_config_pins_terminal_tool_group"),
     ("config dsh-tool-terminal enableRunInBackground 默认", "pending_req_fr_config", "builtin_config_pins_terminal_tool_group"),
     ("config dsh-tool-terminal enableRunInBackground 约束", "pending_req_fr_config", "builtin_config_pins_terminal_tool_group"),
+    # Phase 22a：全量重生成后补录（此前为内联维护绑定，脚本图不全；
+    # ask-user/plan-mode/session-query-sqlite/skill-filesystem 24 枚，来源 HEAD 对账）
+    ("config dsh-plan-mode section 默认", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-plan-mode section 约束", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-session-query-sqlite journalMode 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-session-query-sqlite journalMode 约束", "pending_req_fr_config", "builtin_config_pins_session_query_probes"),
+    ("config dsh-session-query-sqlite defaultLimit 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-session-query-sqlite defaultLimit 约束", "pending_req_fr_config", "builtin_config_pins_session_query_boundaries"),
+    ("config dsh-session-query-sqlite maxLimit 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-session-query-sqlite maxLimit 约束", "pending_req_fr_config", "builtin_config_pins_session_query_boundaries"),
+    ("config dsh-session-query-sqlite snippetChars 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-session-query-sqlite snippetChars 约束", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-session-query-sqlite persistedReadConcurrency 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-session-query-sqlite persistedReadConcurrency 约束", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-session-query-sqlite preparedSessionCacheSize 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-session-query-sqlite preparedSessionCacheSize 约束", "pending_req_fr_config", "builtin_config_pins_session_query_boundaries"),
+    ("config dsh-skill-filesystem providerName 默认", "pending_req_fr_config", "builtin_config_pins_skill_groups"),
+    ("config dsh-skill-filesystem providerName 约束", "pending_req_fr_config", "builtin_config_pins_skill_groups"),
+    ("config dsh-tool-ask-user mode 默认", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-tool-ask-user mode 约束", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-tool-ask-user timeout 默认", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-tool-ask-user timeout 约束", "pending_req_fr_config", "builtin_config_pins_ask_user_plan_mode_and_read_bounds"),
+    ("config dsh-tool-session-query maxSearchResults 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-tool-session-query maxSearchResults 约束", "pending_req_fr_config", "builtin_config_pins_session_query_probes"),
+    ("config dsh-tool-session-query searchTimeoutMs 默认", "pending_req_fr_config", "builtin_config_pins_session_query_defaults"),
+    ("config dsh-tool-session-query searchTimeoutMs 约束", "pending_req_fr_config", "builtin_config_pins_session_query_probes"),
 ]
 
 

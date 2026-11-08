@@ -165,18 +165,6 @@ Rule: REQ-FR-SESSION-1 — 扩展事件与 end-seed 回环
   当 写出并重载时
   那么 全部事件逐条还原
 
-Rule: REQ-FR-SESSION-1 — 会话标题生成
-
-场景: LLM 标题参数生效
-  假设 配置了 LLM 且会话需要标题
-  当 生成标题时
-  那么 请求受 targetWords 5（CJK 10）、maxInput 4096 字节与 60s 超时约束
-
-场景: 无 LLM 回退标题
-  假设 无可用 LLM
-  当 生成标题时
-  那么 回退 5 词或 40 字节，上限 80 字节
-
 Rule: REQ-FR-SESSION-11 — 编码与发布不变量
 
 场景: 独占发布与回滚
@@ -650,6 +638,7 @@ None.
 - doc/prd.md#7.4: deriveMessages 冻结请求必须可逐字节重现——对照测试锚点
 - doc/prd.md#7.5: fork 与子代理会话不可被续用
 - doc/prd.md#7.6: abort 补合成 tool/result
+- doc/prd.md#19.1: 会话标题生成面排除（session-title/session-title-llm 装配双行与标题请求，fr 不实现；2026-11-04 用户裁决 6A，决策 47）——「会话标题生成」Rule 两场景随排除撤除，M1 验收 3 对拍基准两侧无标题行
 - confidence: high（PRD 第 7 节字段级规格）
 - doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）
 

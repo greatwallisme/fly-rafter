@@ -26,18 +26,32 @@
 | 18e | fiber_realm+竞窗排查（47-1A+Q3A） | complete（fiber_realm：lifecycle 33/34、stamp 33/34、四关全绿、commit 29a21b3；Q3A：竞窗排除=on_event 回复协议确定性缺陷，两壳修复+钉测、四关全绿待提交） |
 | 18f | M1 小账清零片（header_reason+孤儿批核对+abort 补偿集成场景；Q1A） | complete（dougong 0.6.1 修复发布+词表 declare 接线+两处真实装配缺口根修；e2e 8/8；stamp：headless 33/33、agent-loop 34/34、session 99/108（9 旧欠 skip）、builtin-tools 358/410（52 队列项 skip）、compaction 26/26） |
 | 19 | fr-subagent | complete（commit 61704bb+e78e2e3：clippy 128 清零+跨 crate 五件+D31 grants 根修+manager 20 测+e2e 子 realm 隔离全链；七处真 bug 根修；四关全绿 2108 测；lifecycle 五 spec 全绿；stamp 干跑+提交收官） |
-| 20 | fr-mcp | in_progress（勘察完成待 D1 裁决：双 crate vs 单 crate 双角色；合同/实现未动） |
-| 21 | fr-ptc | in_progress（勘察✓：dsh 侧全读+fr 缝位十一锚全绿+三执法点抽核；裁决点 D1/D2 呈用户中；合同/实现未动） |
-| 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | pending |
+| 20 | fr-mcp | complete（commit 50207e3：lifecycle 25/25 全过 quality 1.0；四关全绿；e2e 2/2） |
+| 21 | fr-ptc | complete（commits 3bb3333→fd4e911→bb5e259→fc7e3fb：21a 骨架纯核/21b JS 资产+宿主 execute/21c 桥+Kernel+e2e；ptc_run 8/8、lifecycle 37/37 quality 1.0、四关全绿、用户裁 A 落地） |
+| 22 | M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验） | in_progress（2026-11-08 开工：欠账全账复核完成，七子片展开见下节） |
 
 ### Phase 21 — fr-ptc
-**Status:** 合同✓（2026-11-07：D1=1A 子进程侧 strip+D2=2A PATH 解析用户裁决落 Decisions；23 Decisions+17 Boundaries 项；37 场景绑 34 真测名（7 e2e+24 fr-ptc unit+2 fr-tools unit+1 defer unit）；lint Quality 100% 零 issue；三门绿；contract 已读；21a 已落地提交 3bb3333，21b 进行中）
+**Status:** complete（commit fc7e3fb：21c 下——推送路由撞号根修/JSON 注释语义/缓冲常量集中（fr-wire outbound 模块两常量）/wd 本地腿；ptc_run e2e 8/8、lifecycle 37/37 quality 1.0、四关全绿；用户裁 A=无升级不询问钉入套件）
 
 1. 勘察 ✓（dsh 侧全读 18 文件+宿主桥四件+escalation+控制 fd+clampTimeout；fr 缝位十一锚+三执法点抽核：ptc_transport 缝 registry.rs:216/352、坍缩内建 487-556/1195、fr-sandbox escalation.rs:245）
 2. 合同 ✓（本条上）
-3. 实现中（21a 已落地 3bb3333；**21b 已落地**：JS 资产八件移植含子进程侧 strip D1+宿主 execute 主循环+flat-token wire 编解码+生产 spawn 缝 local.rs+分类测试 22 枚——fr-ptc 49 测四关全绿；真 node 冒烟 per-call 九臂+persistent REPL 六臂全过（修正三：strip mode 裸调用对齐 dsh/start 去别名/stripProgram 升共享 bootstrap.js）；期间根修 ready 臂漏发 boot 真协议缺口+decode 双附根因等；fd7 管道事实钉 findings：node 额外 stdio pipe=socketpair 且 net.Socket 可用、CPython 探针 pass_fds 坑）；**21c 待做**：run_code 桥（司机 lane/PtcCalls/升级接线）+声明生成+双 section+set-ptc-transport 安装臂（fr-tools service.rs）+persistent Kernel+e2e 七枚+host_boot 翻转
-4. 测试：21a 22 枚已绿；21b/21c 按层补（见合同 34 测名）
-5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步闭环 → 提交
+3. 实现✓（21a 骨架纯核 3bb3333；21b JS 资产八件+宿主 execute+wire 编解码+spawn 缝 fd4e911；21c 桥+声明+Kernel+e2e bb5e259→fc7e3fb；期间根修 ready 臂漏发 boot/会话壳 UPDATE 撞号 1002/wd 跨激活重入→本地腿/缓冲常量集中 fr-wire outbound 两常量）
+4. 测试✓（fr-ptc 61 测+e2e 8/8 全绿；用户裁 A：无升级请求不询问=approval/asked 仅升级审计产出，负断言钉入 subdispatch_reruns_pipeline）
+5. 收口✓（lifecycle ptc 37/37 quality 1.0；guard 零 fail；explain/stamp 干跑；四关全绿；commit fc7e3fb）
+
+### Phase 22 — M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验）
+**Status:** in_progress（2026-11-08 开工；欠账全账复核：dsh 不可运行（无 node_modules/dist）→对拍走 golden fixture 路线；子片 22a 进行中）
+
+- **22a Q4A 标题治理**：intake 撤 SESSION 块「会话标题生成」Rule 2 场景+CONFIG 块 5 个标题默认值场景+CONFIG-6/CONFIG-10 条款去标题句+两块 Source Trace 补排除注记（47-6A/19.1）→ regen-pipeline.sh 全管线 → 非 session/config/prompt spec HEAD 恢复、三绑定脚本幂等重放 → diff 核对（预期只有标题场景消失）→ 三门绿
+- **22b 跨切片批绑**：bt 15（14 run_code 族+「注册表含第 17 节全部工具」_17 断言）+ session 6（tool/ptc-dispatch{,-start} 触发/表面归属/回环）绑 Phase 21 真测名；缺测补测
+- **22c quality/scope 26 批绑**：quality 13（四关/工具链/lints 对齐/kebab/camelCase/golden 回放/逐事件同型/wire 三面/文档无漂移/拒放宽 lint/缝名清单/ctx.get 禁/依赖向）+scope 13（排除项不现/偏差先录/API 无私扩/dsh 版本锚/9 排除工具负向枚举）逐枚找测或补测
+- **22d config 默认值批绑**：180 pending 逐枚三分类——M1 已落地→绑真测；M2+/M3 面（tui/acp/sdk/commands）→保持 pending 记队列；标题族 5 枚已由 22a 消除
+- **22e 验收 3 对拍**：golden session 结构对拍测试（同任务 fr 会话日志 vs 冻结 golden：工具名/事件类型/字段名 diff 为空；6A 基准=标题行两侧禁用——fr 侧天然无标题面；含 --json 事件流 schema 校验面）；绑 quality spec golden_session+逐事件同型两场景
+- **22f 生成式文档 diff 评审**：全生成脚本 --check 绿（tool-catalog/catalog_gen.rs、prompts、session-texts、headless-help、compaction-prompts）+与 dsh 同名产物 diff 评审记录落 findings（已知品牌/身份句差异面）
+- **22g 清零核验**：四关+workspace test（FR_DSH_SOURCE）+lifecycle 全 M1 spec+guard+knowledge 三门+pending 全账对数（仅存裁决队列项）+progress/plan 收官+提交
+
+## Next Step
+**22a：intake 标题排除修订（SESSION 块 2 场景+CONFIG 块 5 场景+CONFIG-6/10 条款+Source Trace 注记）→ regen-pipeline.sh → HEAD 恢复非目标 spec+三脚本重放 → diff 核对+三门绿。**
 
 ### Phase 20 — fr-mcp
 **Status:** complete（commit 50207e3：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；workspace FR_DSH_SOURCE EXIT=0；explain+stamp 干跑；下一片 Phase 21 fr-ptc）
@@ -83,9 +97,6 @@
 3. 实现：header_equals 族归位 fr-session（canonical_header 邻）+fr-token-meter 删副本改用+driver 两处切换（log_request_header/tools_changed）；新测试 8 枚（fr-session×4：header_equals 钉测/approval 归属/approval 回环/两级码组合+replace 扩断言+reason 扩四词；fr-agent-loop×2：header reason 三态序敏/工具门控；fr-approval×1：审计对逐字键集；fr-tools-builtin×1：ask wire fail-closed）+e2e×1（SIGINT 中途打断+resume interrupted 修复）
 4. 测试：全部新测绿+四关全绿
 5. 收口：lifecycle（session/agent-loop/builtin-tools/headless[/compaction]）→ explain/stamp/提交
-
-## Next Step
-**Phase 21 下（21c）：run_code 桥（司机 lane/PtcCalls 会话串行化/升级接线 fr-sandbox escalation）+声明生成（TOOLS_SDK section order 5000/tools:ptc-only order 800）+set-ptc-transport 安装臂（fr-tools service.rs WireToolDefinition 承载）+persistent Kernel（per-stateOwner REPL 进程管理）+e2e 七枚（真 node 进程级）+host_boot 翻转+fr-schema ptc rail。**
 
 ## Errors Encountered
 | Error | Attempt | Resolution |

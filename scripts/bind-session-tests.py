@@ -80,6 +80,23 @@ PAIRS = [
     ("非保护头上的 system/message 写侧即拒", "system_message_on_unprotected_head_is_rejected"),
     ("空 surface 首插 system/message 建保护头", "first_system_message_becomes_protected_head"),
     ("保护头经单节点重写转移", "protected_head_transfers_on_single_node_rewrite"),
+    # Phase 22a：全量重生成后补录（此前为内联维护绑定，脚本图不全；
+    # 18f 归属核对批 15 枚——approval 9+杂 6，来源 HEAD 对账）
+    ("request/header reason 枚举", "request_header_round_trips"),
+    ("replace-op 后源事件永久留存", "replace_shadowed_range_updates_nodes_and_both_generations"),
+    ("in-history 增量追加", "capable_series_appends_changed_text"),
+    ("世代更替走 first-node 归一化", "normalization_empties_tail_and_rewrites_head"),
+    ("空渲染清空活跃尾部", "normalization_empties_tail_and_rewrites_head"),
+    ("事件 approval/policy 触发", "set_approval_policy_appends_the_bare_override"),
+    ("事件 approval/policy 表面归属", "approval_events_carry_the_log_only_role"),
+    ("事件 approval/policy 回环", "approval_events_round_trip_on_disk"),
+    ("事件 approval/asked 触发", "audit_pair_fields_match_dsh_verbatim"),
+    ("事件 approval/asked 表面归属", "approval_events_carry_the_log_only_role"),
+    ("事件 approval/asked 回环", "approval_events_round_trip_on_disk"),
+    ("事件 approval/decided 触发", "audit_pair_fields_match_dsh_verbatim"),
+    ("事件 approval/decided 表面归属", "approval_events_carry_the_log_only_role"),
+    ("事件 approval/decided 回环", "approval_events_round_trip_on_disk"),
+    ("tool schema 比较顺序敏感", "header_equals_pins_the_dsh_comparison"),
 ]
 
 # The 14 core types x 触发/表面归属/回环 map to their per-type pin test

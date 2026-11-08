@@ -2393,3 +2393,19 @@
 - **二分实证**（曾误伤）：256K 通用扫到 fr-agent-loop require 面→host_boot 挂（32K 过 64K 挂）；16K 过 host_boot 但 e2e 大回复增长跨界挂；唯 32K 双绿。教训=协议常量按面分区钉值，证据写进常量文档。
 - **终态验证**：fmt/clippy --all-targets -D warnings/cargo doc（RUSTDOCFLAGS -D）/workspace test（FR_DSH_SOURCE）EXIT=0 全绿；lifecycle ptc **37/37 quality 1.0**；guard 11 项全为他切片队列项 skip（0 failed，判例同 18f）；explain/stamp 干跑 Spec-Passing=true。
 - 遗留观测（后续片处理）：tools#18 shape_dispatch_log 缺 sub_call_id（含容器）；每步四 flavor 装配 ~2-5s（dsh 语义内可优化）；stderr 管道 vs inherit 差异未钉最终行（本轮 happy 在 piped 下已绿，疑随 wd/常量修复消失）。
+
+## 2026-11-08 — Phase 22 M1 收官片开工（欠账全账复核+七子片定序）
+
+- **状态恢复**：Phase 21 fr-ptc 已 commit fc7e3fb（工作树净）；plan 表 20/21 置 complete，Phase 22 展开 22a-22g 子片写入 task_plan.md。
+- **欠账全账复核（rg 实测）**：config 180（ mostly 默认值族+装配树/dump 面，M1/M2 混编需逐枚三分类）；tui 53/acp 30/sdk 29/commands 12=M2+ 设计态保持 pending；bt 15（14 run_code 族+_17 全量断言）；session 8（ptc 事件 6+标题 2）；subagent 实余 2 ACP（M3 队列，1 枚 Filter 名含 pending_ 系误报）；ptc 实零欠（1 枚 Filter=pending_caps_are_protocol 误报，已绑）；quality 13+scope 13=收官批绑面。
+- **dsh 可运行性实证**：~/project/reference/cordis/deepseek-harness 无 node_modules 无 dist（pnpm@11.28.5 monorepo，build 需网络装依赖）→验收 3 对拍走 golden fixture 路线（冻结 golden 会话结构，工具名/事件类型/字段名 diff 为空；6A 基准 fr 侧天然无标题面），与欠账呈裁稿「golden_session 锚」口径一致。
+- **22a 输入钉**：intake SESSION 块 Rule「REQ-FR-SESSION-1—会话标题生成」2 场景（行 1850-1861）；CONFIG 块 [REQ-FR-CONFIG-6] 标题默认句+CONFIG-10 标题 maxOutputTokens+5 个标题默认值场景（行 449-473）+全表场景当句含标题参数（行 341）；Q4A 流程=intake 补排除标注→regen→场景消失→重放绑定脚本。
+- **执行序**：22a（Q4A，先行避免重复绑）→22b（bt15+session6 跨切片绑）→22c（quality/scope 26）→22d（config 分类批绑）→22e（验收 3 对拍）→22f（生成式文档 diff 评审）→22g（清零核验+提交）。
+
+## 2026-11-08 — 22a Q4A 标题治理完成（场景消失+绑定零丢失+脚本图补全）
+
+- **intake 修订 7 处**：SESSION 块撤「会话标题生成」Rule 2 场景+Source Trace 补 19.1 排除注记；CONFIG 块 [REQ-FR-CONFIG-6] 去标题默认句（改排除注记）/[REQ-FR-CONFIG-10] 去标题 maxOutputTokens/全表场景当句去标题参数/撤 5 个标题默认值场景+Source Trace 注记。intake 场景 1268→1261。
+- **regen-pipeline 全管线绿**（import→transition→draft-specs→refine→sed→三门）。
+- **事故与根修**：全量重生成把三脚本覆盖 spec 的内联维护绑定（18f 批 15 枚+config 24 枚）与文本编辑（session 18f Decision/Allowed×4、prompt 18d Decision/Allowed）全部冲掉——根因=绑定图只活在 spec 里没回脚本。处置=写提取器对账 HEAD（39 枚绑定差集）→ 扩 bind-session（+15=100 图）/bind-config（+24=76 图）PAIRS → 重放 → 三处文本编辑手工回植。
+- **终态核验**：extractor 0 丢失；diff vs HEAD=纯标题撤除集；pending session 8→6、config 180→175；lifecycle prompt 47/47 quality 1.0、session 100/106（6 缺=ptc 事件属 22b）、config 139/314（175 缺=22d 分类面）；knowledge 三门绿。
+- **code-quality 钩子误报**：两脚本 docstring「unimplemented」与 print 为存量内容（行号随编辑位移），按已裁决判例透明接受。
