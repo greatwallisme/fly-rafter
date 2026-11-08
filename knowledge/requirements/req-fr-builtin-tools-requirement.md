@@ -1136,7 +1136,7 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: run_code 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 run_code 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+  那么 工具 run_code 的说明 section 为 tools:ptc-only、order 800（dsh PTC_ONLY 真值，非 1000-3000 通用带）、文本 PTC_ONLY_INSTRUCTION 逐字（2026-11-08 用户裁决 A，dsh system-prompt/src/index.ts:136 + tools/src/index.ts:859-861 三锚）
 
 场景: run_code 参数 code 形状
   假设 工具 run_code 已注册
