@@ -40,18 +40,18 @@
 5. 收口✓（lifecycle ptc 37/37 quality 1.0；guard 零 fail；explain/stamp 干跑；四关全绿；commit fc7e3fb）
 
 ### Phase 22 — M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验）
-**Status:** in_progress（2026-11-08 开工；欠账全账复核：dsh 不可运行（无 node_modules/dist）→对拍走 golden fixture 路线；子片 22a 进行中）
+**Status:** in_progress（22a Q4A 完成 commit d5f2032；22b 裁决 A+跨切片批绑完成 commits 93264c0/5e4313f；22c 勘察完成测试映射已钉 findings，实现未动手）
 
-- **22a Q4A 标题治理**：intake 撤 SESSION 块「会话标题生成」Rule 2 场景+CONFIG 块 5 个标题默认值场景+CONFIG-6/CONFIG-10 条款去标题句+两块 Source Trace 补排除注记（47-6A/19.1）→ regen-pipeline.sh 全管线 → 非 session/config/prompt spec HEAD 恢复、三绑定脚本幂等重放 → diff 核对（预期只有标题场景消失）→ 三门绿
-- **22b 跨切片批绑**：bt 15（14 run_code 族+「注册表含第 17 节全部工具」_17 断言）+ session 6（tool/ptc-dispatch{,-start} 触发/表面归属/回环）绑 Phase 21 真测名；缺测补测
-- **22c quality/scope 26 批绑**：quality 13（四关/工具链/lints 对齐/kebab/camelCase/golden 回放/逐事件同型/wire 三面/文档无漂移/拒放宽 lint/缝名清单/ctx.get 禁/依赖向）+scope 13（排除项不现/偏差先录/API 无私扩/dsh 版本锚/9 排除工具负向枚举）逐枚找测或补测
-- **22d config 默认值批绑**：180 pending 逐枚三分类——M1 已落地→绑真测；M2+/M3 面（tui/acp/sdk/commands）→保持 pending 记队列；标题族 5 枚已由 22a 消除
-- **22e 验收 3 对拍**：golden session 结构对拍测试（同任务 fr 会话日志 vs 冻结 golden：工具名/事件类型/字段名 diff 为空；6A 基准=标题行两侧禁用——fr 侧天然无标题面；含 --json 事件流 schema 校验面）；绑 quality spec golden_session+逐事件同型两场景
-- **22f 生成式文档 diff 评审**：全生成脚本 --check 绿（tool-catalog/catalog_gen.rs、prompts、session-texts、headless-help、compaction-prompts）+与 dsh 同名产物 diff 评审记录落 findings（已知品牌/身份句差异面）
+- **22a Q4A 标题治理** ✓ complete（commit d5f2032：intake 撤标题场景 7 枚+regen 全管线+绑定脚本图补全 39 枚+文本编辑回植；lifecycle prompt 47/47、session 100/106、config 139/314；pending session 8→6/config 180→175）
+- **22b 跨切片批绑** ✓ complete（commits 93264c0 裁决 A+5e4313f 批绑：session ptc 事件 6 枚绑真测（bind-session 图 106）；bt 15 枚内联绑+5 测试扩展+_17 新测+SECTION_ROWS 钉；Phase 19 虚假绑定根修 37 枚回退 pending（ACP 五工具族=M3 队列）；lifecycle session 106/106 全过、bt 373/410 quality 1.0；fmt/clippy/test 769 全绿）
+- **22c quality/scope 26 批绑**（勘察✓映射钉 findings「Phase 22c 批绑勘察」；待实现）：单文件 crates/fr/tests/quality_scope_gates.rs 收 14 新测（工具链/lints 快照/kebab/camelCase/文档漂移子进程/ctx.get 扫描/依赖向/缝名双向钉/装配排除负向/偏差记录/dsh 版本锚/质量门 wiring/API 无私扩待查+排除工具九名负向）；golden 回放+逐事件同型两枚留 22e 绑；wire 三面绑 json_run e2e（SDK/ACP 腿 M3/M4 队列）
+- **22d config 默认值批绑**：pending 175 逐枚三分类——M1 已落地→绑真测；M2+/M3 面（tui/acp/sdk/commands 约 104）→保持 pending 记队列；其余默认值绑 fr-schema rail 钉测/e2e
+- **22e 验收 3 对拍**：golden session 结构对拍测试（同任务 fr 会话日志 vs 冻结 golden：工具名/事件类型/字段名 diff 为空；6A 基准 fr 侧天然无标题面）；绑 quality spec golden_session+逐事件同型两场景
+- **22f 生成式文档 diff 评审**：全生成脚本 --check 绿+与 dsh 同名产物 diff 评审记录落 findings（已知品牌/身份句差异面）
 - **22g 清零核验**：四关+workspace test（FR_DSH_SOURCE）+lifecycle 全 M1 spec+guard+knowledge 三门+pending 全账对数（仅存裁决队列项）+progress/plan 收官+提交
 
 ## Next Step
-**22a：intake 标题排除修订（SESSION 块 2 场景+CONFIG 块 5 场景+CONFIG-6/10 条款+Source Trace 注记）→ regen-pipeline.sh → HEAD 恢复非目标 spec+三脚本重放 → diff 核对+三门绿。**
+**22c 实现：按 findings「Phase 22c 批绑勘察」映射落 crates/fr/tests/quality_scope_gates.rs 十四测（首查 web/goals/lsp/session-title 四名声明位置），绑 quality/scope 26 枚，lifecycle 双 spec 验证后提交。**
 
 ### Phase 20 — fr-mcp
 **Status:** complete（commit 50207e3：lifecycle mcp 25/25 全过 0 skip quality 1.0；四关全绿；workspace FR_DSH_SOURCE EXIT=0；explain+stamp 干跑；下一片 Phase 21 fr-ptc）

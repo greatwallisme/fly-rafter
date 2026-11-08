@@ -2409,3 +2409,12 @@
 - **事故与根修**：全量重生成把三脚本覆盖 spec 的内联维护绑定（18f 批 15 枚+config 24 枚）与文本编辑（session 18f Decision/Allowed×4、prompt 18d Decision/Allowed）全部冲掉——根因=绑定图只活在 spec 里没回脚本。处置=写提取器对账 HEAD（39 枚绑定差集）→ 扩 bind-session（+15=100 图）/bind-config（+24=76 图）PAIRS → 重放 → 三处文本编辑手工回植。
 - **终态核验**：extractor 0 丢失；diff vs HEAD=纯标题撤除集；pending session 8→6、config 180→175；lifecycle prompt 47/47 quality 1.0、session 100/106（6 缺=ptc 事件属 22b）、config 139/314（175 缺=22d 分类面）；knowledge 三门绿。
 - **code-quality 钩子误报**：两脚本 docstring「unimplemented」与 print 为存量内容（行号随编辑位移），按已裁决判例透明接受。
+
+## 2026-11-08 — 22b 跨切片批绑收官（commit 5e4313f：session 106/106 全过+bt 373/410）
+
+- **裁决 A 落地**（commit 93264c0）：bt「run_code 说明 section 注册」Then 修订为 dsh 三锚真值（tools:ptc-only order 800）；二次 regen 管线绿+三脚本幂等全量复放+bt Then 同型回植，session/prompt spec 零 diff 闭环。
+- **测试扩展 5 处**：lane start 事件 dsh 字段集逐字断言；fr-session fork_seed 扩 tool/ptc-dispatch-start 重载（inherited 5）；registration 5 参数 catalog 逐字钉+三可选性；run_code_survives_filtering 补 execution_mode=exclusive 钉；SECTION_ROWS 常量化+order 钉测。
+- **新测**：register_tools_enumerates_the_baked_section_17_names（scripted-link 驱动真实注册序列，30 名冻结名单；sre/terminal/inspect/lsp/wsd/plugin_manager 六族 baked-off 缺席=dsh base bundle 判定）。
+- **绑定 21 枚**：session 6 入 bind-session PAIRS（图 106）；bt 15 内联（行为 1=run_code_happy_path e2e Package:fr）。
+- **缺陷根修**：Phase 19 把 ACP 五工具族 37 枚 bt 场景绑到从未存在的测名（M3 fr-subagent-acp 面，git -S 全史零存在）——按 subagent spec M3 队列判例回退 pending；bt 队列项 52→37 全 pending_* 零虚假绑定。
+- **lifecycle**：session 106/106 quality 1.0 零 pending；bt 373/410 quality 1.0（37 skip=M3 队列）；fmt/clippy/test 769 全绿。

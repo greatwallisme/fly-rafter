@@ -3516,3 +3516,26 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - persistent Kernel（persistent.ts 1:1）：per-owner REPL、assertIdle 双逐字句、policy 变更 release-before-switch 逐字句、exitOutcome→retained-cleared 族（abort/worker-exit/timeout 臂）、discard→stop、log 经 persistentOutput ledger、{type:run,id,cwd,data} 帧+{id,payload} 封套、ready 握手、call id 自 1。owner=agent id 字符串（fr M1 无 object identity）；agent teardown 释放=准入时 agent::METHOD_LIVE 惰性核活 + teardown 全 dispose（无 agent 处置事件，M1 派生）。
 - e2e 形态：headless_run.rs/mcp_run.rs 判例（CARGO_BIN_EXE_fr+FR_HOME temp+DEEPSEEK_BASE_URL mock SSE+--patch --profile headless）；REQUIRED_ARTIFACTS 各文件加 fr-ptc；host_boot.rs:214 pending 断言翻空。PTC e2e patch：tools 行 config{mode:ptc}+sandbox 行 config{mode:danger-full-access}（免 confine 复杂度；confine 由 unit 钉）。
 - 真 node 事实（21b 钉）：fd7=socketpair 可用 net.Socket；strip mode 仅 strip/transform 裸调用；persistent bundle 原名 start；stripProgram 在共享 bootstrap.js。
+
+## Phase 22c 批绑勘察（2026-11-08，quality/scope 26 枚测试面对账）
+
+- **quality 13 枚映射结论**：
+  - 质量门四关（1）→ 新 wiring 测试（fmt 子进程+lints 表钉；clippy/test/doc 腿由 workspace CI 承担，复合 Then 绑最强真测，判例同 22b）
+  - 工具链（2）→ 新测：rust-toolchain.toml 1.99.1+wasm32-wasip2+musl 钉
+  - lints 对齐（3）+放宽拒绝（10）→ 新测：fr [workspace.lints] vs dougong 快照（dougong 表已读：rust 7 项含 missing_docs+clippy all/pedantic/nursery…）+ 零 allow 扫描
+  - kebab（4）→ fr-schema 字面量 camel 扫描（registry API=lookup/string_default；键遍历 API 未确认，源扫描兜底）
+  - camelCase（5）→ 插件 crate 源码扫描（须豁免 fr-wire/生成物 catalog_gen.rs/help_text.rs）
+  - golden 回放（6）+逐事件同型（7）→ **22e 产物**，22c 不绑
+  - wire 三面（8）→ 绑 json_run_completes_with_the_first_and_last_frames_pinned（M1 leg；SDK/ACP 腿=M3/M4 队列）
+  - 文档无漂移（9）→ 新测：子进程跑 extract-prompts/-headless-help/-session-texts/-compaction-prompts/generate-tool-catalog 全 --check
+  - 缝名清单（11）→ fr-wire services.rs 27 个 SERVICE_NAME const（agent..mcp-resources）+guard 两族在 owner crate plugin_shell；**web/goals/lsp/session-title 四名的声明位置未定位**（下续首先查 fr-net/fr-tools-builtin/fr-subagent owner 声明）→ 测试=4.4 二十三名 vs 实装全集（4.4 名单∪M1 扩展冻结名单双向钉）
+  - ctx.get 禁（12）→ 扫描结果：源码仅注释含 ctx.get（dsh 引证），活代码零消费——测试=非注释行 ctx.get( 计数零
+  - 依赖向（13）→ 新测：逐域 crate Cargo.toml 无 fr-headless/fr-tui/fr-acp/fr-sdk 依赖
+- **scope 13 枚映射结论**：
+  - 排除项不现（1）→ fr-config 装配层负向扫描（须查既有 compile_stage 排除钉测，避免重件）
+  - 偏差先录（2）→ 机械钉：PRD 19.2 节存在+每条偏差含日期/裁决引证
+  - API 无私扩（3）→ 查 fr-llm-deepseek 请求体键集既有钉测（upload_index/model_info 族已见，chat 请求体钉测未定位）
+  - dsh 版本锚（4）→ 新测：$FR_DSH_SOURCE/package.json version=="0.2.1-rc.2"
+  - 排除工具 ×9（5-13）→ 新负向测同 _17 工装（scripted register_tools 序列+九名缺席断言），九场景共绑一测名
+- **测试落点**：单文件 crates/fr/tests/quality_scope_gates.rs（fr dev-deps 仅 zstd，扫描器手搓无 regex）；缝名若需 owner-crate 常量可见性再调
+- **已办**：progress 记录；22a/22b 已提交（d5f2032/93264c0/5e4313f）
