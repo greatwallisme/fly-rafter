@@ -206,10 +206,12 @@ struct CallState {
 }
 
 /// One globally registered tool's listing entry (the PTC bridge's
-/// enumeration face; the canonical output schema rides along for the
-/// SDK declaration generation, which the model-facing ToolSchema
-/// projection does not carry).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+/// enumeration face).
+///
+/// The canonical output schema rides along for the SDK declaration
+/// generation, which the model-facing `ToolSchema` projection does
+/// not carry.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ListedTool {
     /// Tool name.
     pub name: String,
@@ -222,7 +224,8 @@ pub struct ListedTool {
 }
 
 /// The mutable registry face.
-struct RegistryState {    /// The single global layer (the Phase 18 scoped extension adds layer
+struct RegistryState {
+    /// The single global layer (the Phase 18 scoped extension adds layer
     /// maps around this table).
     tools: IndexMap<String, Arc<dyn ToolDefinition>>,
     guards: Vec<ToolGuard>,
@@ -389,7 +392,7 @@ impl ToolRegistry {
 
     /// Appends deferred contexts and a turn conclusion to one live
     /// execution (the remote wire body's `deferContext`/`concludeTurn`
-    /// stand-in: the run_code bridge's commit leg writes the OUTER
+    /// stand-in: the `run_code` bridge's commit leg writes the OUTER
     /// execution from across the dynamic channel, the way the dsh
     /// bridge writes it in-process). Unknown tokens are a no-op (the
     /// execution may have settled concurrently).

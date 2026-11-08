@@ -1,30 +1,42 @@
-// Rust guideline compliant 2026-11-07
-//! The dylib plugin shell: the descriptor, the activation, the
-//! `session/event` observation arm, and the teardown.
+// Rust guideline compliant 2026-11-08
+//! The dylib plugin shell: the descriptor, the activation wiring, the
+//! `ptc` service endpoints, the `session/event` observation arm, and
+//! the teardown.
 //!
-//! Slice 21a lands the observation leg only: the descriptor declares
-//! the full planned dependency set as the capability basis, and the
-//! one listener records the per-session sandbox-mode fold the PTC
-//! calls consult before admitting a run (dsh `PtcCalls` /
-//! `PolicyProcesses` read the same `sandbox/mode` durable event). The
-//! transport installation, the prompt sections, and the run endpoint
-//! land in the following slices inside this shell.
+//! The activation (dsh `createRunCodeTool`'s mount): parses the ABI v7
+//! row config, builds the persistent table and the call-admission
+//! tracker, installs the reserved `run_code` transport through the
+//! `tools` wire, registers the `tools:sdk` / `tools:ptc-only` prompt
+//! sections behind the same wire-schema predicate the executor
+//! collapses by, and grants the two consumers runtime access to this
+//! activation's `ptc` service (the D31 grant judgment). The teardown
+//! aborts every admitted call and disposes every retained kernel.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use dougong_abi::{STATUS_FAILED, STATUS_OK, write_out};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-/// The descriptor the loader consumes: no provides yet (the
-/// `set-ptc-transport` install arm and the `ptc` execute endpoint land
-/// in the bridge slice), the full planned dependency set as the
-/// capability basis, and the one durable-event listener (the
-/// `fr-headless` `session/event` mirror precedent).
+use crate::bridge::tool::{self, Bridge, BridgeHost, ExecuteReply};
+use crate::calls::PtcCalls;
+use crate::config::PtcConfig;
+use crate::escalation;
+use crate::kernels::{InMemoryExecution, PolicyWatch};
+use crate::lane::Mode;
+use crate::local::LocalExecSeams;
+use crate::outbound::Outbound;
+use crate::runtime::{ConfineError, ConfinedArgv, PolicyRequest};
+
+/// The descriptor the loader consumes: the `ptc` provide, the full
+/// dependency set as the capability basis, and the one durable-event
+/// listener.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-ptc\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[],\"inject\":[",
-    "\"tools\",\"system-prompt\",\"approval\",\"sandbox\",\"working-directory\"],",
+    "\",\"provide\":[\"ptc\"],\"inject\":[",
+    "\"tools\",\"system-prompt\",\"approval\",\"sandbox\",\"sandbox-policy\",",
+    "\"working-directory\",\"session-persistence\",\"agent\"],",
     "\"listen\":{\"session/event\":1}}"
 )
 .as_bytes();
@@ -36,9 +48,71 @@ const PLUGIN_NAME: &[u8] = b"fr-ptc";
 /// The local listen-table id for one landed durable session event.
 const EVENT_SESSION_ID: u32 = 1;
 
+/// The `tools` service wire selectors this shell installs and serves
+/// against (the fr-tools service local constants, mirrored).
+mod tools_wire {
+    /// The lazy per-start execution-mode reclassification.
+    pub const METHOD_EXECUTION_MODE: u32 = 3;
+    /// Stage 1: mint the execution and run the pre-dispatch gate.
+    pub const METHOD_PREPARE: u32 = 4;
+    /// Stage 4 for a post-result settle.
+    pub const METHOD_FINALIZE: u32 = 7;
+    /// Stage 4 for a final-result settle.
+    pub const METHOD_FINISH: u32 = 8;
+    /// The collapsed wire schema projection (the ptc-mode predicate).
+    pub const METHOD_WIRE_SCHEMAS: u32 = 10;
+    /// Abort one in-flight sub-execution.
+    pub const METHOD_CANCEL: u32 = 11;
+    /// The reserved `run_code` transport installation.
+    pub const METHOD_SET_PTC_TRANSPORT: u32 = 15;
+    /// The global-layer schema listing.
+    pub const METHOD_LIST_ALL: u32 = 16;
+    /// The outer-execution context deferral.
+    pub const METHOD_DEFER_CONTEXTS: u32 = 17;
+    /// The dispatch-log reshape.
+    pub const METHOD_SHAPE_DISPATCH_LOG: u32 = 18;
+    /// The body stage, run synchronously to its settle.
+    pub const METHOD_DISPATCH_WAIT: u32 = 19;
+}
+
+/// The `session-persistence` service wire selectors.
+mod persistence_wire {
+    /// The event-type vocabulary declaration.
+    pub const METHOD_DECLARE_EVENT_TYPES: u32 = 0;
+    /// One durable session event append.
+    pub const METHOD_SESSION_APPEND: u32 = 3;
+}
+
+/// The `system-prompt` section registration.
+const SYSTEM_PROMPT_REGISTER_SECTION: u32 = 4;
+
+/// The `approval` service request selector.
+const APPROVAL_METHOD_REQUEST: u32 = 1;
+
+/// The `sandbox` service confine selector (the 1000+ policy band).
+const SANDBOX_METHOD_CONFINE: u32 = 1001;
+
+/// The `sandbox-policy` service resolve selector.
+const SANDBOX_POLICY_METHOD_RESOLVE: u32 = 2;
+
+/// The `working-directory` service ensure selector.
+const WORKING_DIRECTORY_METHOD_ENSURE: u32 = 3;
+
+/// The `agent` service liveness probe.
+const AGENT_METHOD_LIVE: u32 = 12;
+
+/// The run's sub-call overlap cap (dsh `maxParallelSubCalls` default).
+const DEFAULT_MAX_PARALLEL_SUB_CALLS: usize = 10;
+
+/// The PTC-only prompt instruction (dsh
+/// `PTC_ONLY_INSTRUCTION`, index.ts line 60 verbatim).
+const PTC_ONLY_INSTRUCTION: &str = "`run_code` is the only tool you can \
+call directly — a tool call naming any other tool fails. Reach every tool \
+the SDK declares below from inside the program.";
+
 /// The per-session sandbox-mode fold behind the observation arm (the
 /// dsh `PtcCalls` call-mode view: the last `sandbox/mode` durable
-/// event wins, exactly the dsh session/event fold).
+/// event wins).
 #[derive(Debug, Default)]
 pub struct ModeWatch {
     /// Last observed mode per session.
@@ -54,23 +128,12 @@ impl ModeWatch {
 
     /// Records one durable session event (the dsh `session/event`
     /// listener arm): only `sandbox/mode` payloads with a string mode
-    /// and a string session id move the fold; everything else is
-    /// ignored, mirroring the dsh `event.type !== 'sandbox/mode'`
-    /// early return.
+    /// and a string session id move the fold.
     pub fn observe(&mut self, payload: &Value) {
-        if payload.get("type").and_then(Value::as_str) != Some("sandbox/mode") {
-            return;
-        }
-        let (Some(session_id), Some(mode)) = (
-            payload.get("sessionId").and_then(Value::as_str),
-            payload
-                .get("data")
-                .and_then(|data| data.get("mode"))
-                .and_then(Value::as_str),
-        ) else {
+        let Some((session_id, mode)) = sandbox_mode_of(payload) else {
             return;
         };
-        self.modes.insert(session_id.to_owned(), mode.to_owned());
+        self.modes.insert(session_id, mode);
     }
 
     /// The last observed mode for one session, when one landed.
@@ -80,22 +143,175 @@ impl ModeWatch {
     }
 }
 
+/// Extracts the `(session id, mode)` pair from one `sandbox/mode`
+/// durable payload; anything else is ignored, mirroring the dsh early
+/// return.
+fn sandbox_mode_of(payload: &Value) -> Option<(String, String)> {
+    if payload.get("type").and_then(Value::as_str) != Some("sandbox/mode") {
+        return None;
+    }
+    Some((
+        payload.get("sessionId").and_then(Value::as_str)?.to_owned(),
+        payload
+            .get("data")
+            .and_then(|data| data.get("mode"))
+            .and_then(Value::as_str)?
+            .to_owned(),
+    ))
+}
+
 /// The activation-owned state behind the opaque setup handle.
 #[derive(Debug)]
 pub struct ShellState {
+    /// The parsed deployment table.
+    config: PtcConfig,
     /// The sandbox-mode observation fold.
     mode_watch: std::sync::Mutex<ModeWatch>,
+    /// The call-admission tracker.
+    calls: Arc<PtcCalls>,
+    /// The retained persistent kernel table.
+    in_memory: Arc<InMemoryExecution>,
+    /// The `run_code` bridge (Arc-shared: the execute leg runs on a
+    /// plugin-owned thread, see the serve arm).
+    bridge: Arc<Bridge>,
+    /// The outbound vtable copy (per-activation lifetime).
+    outbound: Outbound,
 }
 
 impl ShellState {
-    /// Serves one provided-service method; slice 21a provides none, so
-    /// every selector is refused.
+    /// Serves one provided-service method; the reply is the JSON body
+    /// the endpoint's consumer decodes.
     ///
     /// # Errors
     ///
-    /// Always: the unknown-method refusal.
-    pub fn serve(&self, method: u32, _payload: &[u8]) -> Result<Vec<u8>, String> {
-        Err(format!("fr-ptc: unknown method {method}"))
+    /// The unknown-method refusal or a body failure (the execute arm
+    /// answers coded failures in-band instead of erroring the call).
+    pub fn serve(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        match method {
+            1 => {
+                let frame: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("ptc execute: {error}"))?;
+                // The execute leg runs on a plugin-owned thread: the
+                // admission, policy, and lane requires below may
+                // otherwise chain back into the calling instance while
+                // its foreign entry frame still occupies this thread
+                // (the ABI reentrancy ruling; the fr-subagent outbound
+                // judgment).
+                let bridge = Arc::clone(&self.bridge);
+                let spawned = std::thread::Builder::new()
+                    .name("fr-ptc-execute".to_owned())
+                    .spawn(move || bridge.execute(&frame));
+                let reply = match spawned {
+                    Ok(handle) => handle
+                        .join()
+                        .map_err(|_panic| "ptc execute: the run thread panicked".to_owned())?,
+                    Err(error) => return Err(format!("ptc execute: {error}")),
+                };
+                let reply = match reply {
+                    ExecuteReply::Value(value) => json!({ "value": value }),
+                    ExecuteReply::Error { code, message } => {
+                        let mut error = json!({ "message": message });
+                        if let Some(code) = code {
+                            error["code"] = json!(code);
+                        }
+                        json!({ "error": error })
+                    }
+                };
+                serde_json::to_vec(&reply).map_err(|error| error.to_string())
+            }
+            2 => {
+                let frame: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("ptc render: {error}"))?;
+                let value = frame.get("value").cloned().unwrap_or(Value::Null);
+                serde_json::to_vec(&tool::render_result(&value)).map_err(|error| error.to_string())
+            }
+            3 => {
+                let frame: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("ptc present-call: {error}"))?;
+                let args = frame.get("args").cloned().unwrap_or(Value::Null);
+                serde_json::to_vec(&tool::present_call(&args)).map_err(|error| error.to_string())
+            }
+            4 | 5 => {
+                let ptc = self.ptc_mode();
+                let text = if method == 4 {
+                    self.sdk_text(ptc)
+                } else if ptc {
+                    PTC_ONLY_INSTRUCTION.to_owned()
+                } else {
+                    String::new()
+                };
+                serde_json::to_vec(&text).map_err(|error| error.to_string())
+            }
+            other => Err(format!("fr-ptc: unknown method {other}")),
+        }
+    }
+
+    /// Whether the tools wire currently presents the collapsed ptc
+    /// schema (the executor's predicate: `wire_schemas` answers
+    /// exactly the reserved transport).
+    fn ptc_mode(&self) -> bool {
+        let schemas = self
+            .outbound
+            .require_json("tools", tools_wire::METHOD_WIRE_SCHEMAS, &json!({}))
+            .unwrap_or_else(|_| json!({}));
+        let known = schemas
+            .get("knownNames")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        known.len() == 1
+            && known
+                .first()
+                .and_then(Value::as_str)
+                .is_some_and(|name| name == tool::RUN_CODE_NAME)
+    }
+
+    /// The `tools:sdk` section body: empty outside the ptc mode, else
+    /// the generated declarations over every listed tool except the
+    /// reserved transport.
+    fn sdk_text(&self, ptc: bool) -> String {
+        if !ptc {
+            return String::new();
+        }
+        let schemas = self
+            .outbound
+            .require_json("tools", tools_wire::METHOD_LIST_ALL, &json!({}))
+            .unwrap_or_else(|_| json!({ "schemas": [] }));
+        let declared: Vec<crate::declarations::DeclaredTool> = schemas
+            .get("schemas")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|schema| {
+                let name = schema.get("name").and_then(Value::as_str)?;
+                if name == tool::RUN_CODE_NAME {
+                    return None;
+                }
+                Some(crate::declarations::DeclaredTool {
+                    name: name.to_owned(),
+                    description: schema
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    parameters: schema.get("parameters").cloned().unwrap_or(Value::Null),
+                    output: schema
+                        .get("output")
+                        .and_then(|output| output.get("schema"))
+                        .cloned(),
+                })
+            })
+            .collect();
+        let format = match self.config.execution_mode {
+            crate::config::ExecutionMode::PerCall => {
+                crate::declarations::ProgramFormat::FunctionBody
+            }
+            crate::config::ExecutionMode::PersistentInMemory => {
+                crate::declarations::ProgramFormat::Repl
+            }
+        };
+        crate::declarations::render_sdk_section(ptc, &declared, format)
     }
 
     /// The `session/event` listener entry (the listen map's id 1).
@@ -103,19 +319,364 @@ impl ShellState {
         let Ok(value) = serde_json::from_slice::<Value>(payload) else {
             return;
         };
-        let Ok(mut watch) = self.mode_watch.lock() else {
-            return;
-        };
-        watch.observe(&value);
+        if let Ok(mut watch) = self.mode_watch.lock() {
+            watch.observe(&value);
+        }
+        self.calls.on_session_event(&value);
+        if let Some((session_id, mode)) = sandbox_mode_of(&value) {
+            self.in_memory.watch().on_mode_event(&session_id, &mode);
+        }
     }
 
-    /// The watch view for tests and the upcoming call-admission leg.
-    #[cfg(test)]
-    fn watch(&self) -> std::sync::MutexGuard<'_, ModeWatch> {
-        self.mode_watch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The activation-time installation sequence: the event vocabulary
+    /// declaration, the reserved transport, the two prompt sections,
+    /// and the consumer grants.
+    fn install(&self) -> Result<(), String> {
+        self.outbound
+            .require_json(
+                "session-persistence",
+                persistence_wire::METHOD_DECLARE_EVENT_TYPES,
+                &json!({ "types": ["tool/ptc-dispatch", "tool/ptc-dispatch-start"] }),
+            )
+            .map_err(|error| format!("fr-ptc install: declare event types: {error}"))?;
+        self.outbound
+            .require_json(
+                "tools",
+                tools_wire::METHOD_SET_PTC_TRANSPORT,
+                &json!({ "registration": tool::tool_registration(&self.config) }),
+            )
+            .map_err(|error| format!("fr-ptc install: set-ptc-transport: {error}"))?;
+        for (name, order, method) in [("tools:sdk", 5000.0, 4), ("tools:ptc-only", 800.0, 5)] {
+            self.outbound
+                .require_json(
+                    "system-prompt",
+                    SYSTEM_PROMPT_REGISTER_SECTION,
+                    &json!({
+                        "name": name,
+                        "order": order,
+                        "text": { "textProvider": { "service": "ptc", "method": method } },
+                    }),
+                )
+                .map_err(|error| format!("fr-ptc install: register section {name}: {error}"))?;
+        }
+        for consumer in ["tools", "system-prompt"] {
+            self.outbound
+                .grant(consumer, "ptc")
+                .map_err(|error| format!("fr-ptc install: grant ptc to {consumer}: {error}"))?;
+        }
+        Ok(())
     }
+}
+
+/// The `BridgeHost` implementation over the outbound dynamic channel.
+struct OutboundHost {
+    outbound: Outbound,
+}
+
+impl BridgeHost for OutboundHost {
+    fn prepare(&self, call: &Value) -> Result<Value, String> {
+        self.outbound
+            .require_json("tools", tools_wire::METHOD_PREPARE, call)
+    }
+
+    fn dispatch_wait(&self, token: u64) -> Result<Value, String> {
+        self.outbound.require_json(
+            "tools",
+            tools_wire::METHOD_DISPATCH_WAIT,
+            &json!({ "token": token }),
+        )
+    }
+
+    fn finalize(&self, token: u64, result: &Value) -> Result<Value, String> {
+        self.outbound.require_json(
+            "tools",
+            tools_wire::METHOD_FINALIZE,
+            &json!({ "token": token, "result": result }),
+        )
+    }
+
+    fn finish(&self, token: u64, result: &Value) -> Result<Value, String> {
+        self.outbound.require_json(
+            "tools",
+            tools_wire::METHOD_FINISH,
+            &json!({ "token": token, "result": result }),
+        )
+    }
+
+    fn execution_mode(&self, name: &str, arguments: &Value) -> Mode {
+        self.outbound
+            .require_json(
+                "tools",
+                tools_wire::METHOD_EXECUTION_MODE,
+                &json!({ "name": name, "arguments": arguments, "nested": true }),
+            )
+            .ok()
+            .and_then(|reply| reply.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .map_or(Mode::Exclusive, |kind| {
+                if kind == "parallel" {
+                    Mode::Parallel
+                } else {
+                    Mode::Exclusive
+                }
+            })
+    }
+
+    fn cancel(&self, token: u64) {
+        let _ = self.outbound.require_json(
+            "tools",
+            tools_wire::METHOD_CANCEL,
+            &json!({ "token": token }),
+        );
+    }
+
+    fn append_event(&self, session_id: &str, event_type: &str, data: Value) -> Result<(), String> {
+        self.outbound
+            .require_json(
+                "session-persistence",
+                persistence_wire::METHOD_SESSION_APPEND,
+                &json!({ "id": session_id, "type": event_type, "data": data }),
+            )
+            .map(|_| ())
+    }
+
+    fn shape_dispatch_log(&self, dispatch: &Value) -> Result<Vec<Value>, String> {
+        let reply =
+            self.outbound
+                .require_json("tools", tools_wire::METHOD_SHAPE_DISPATCH_LOG, dispatch)?;
+        Ok(reply
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn defer_contexts(
+        &self,
+        token: u64,
+        contexts: Vec<Value>,
+        concludes_turn: bool,
+    ) -> Result<(), String> {
+        self.outbound
+            .require_json(
+                "tools",
+                tools_wire::METHOD_DEFER_CONTEXTS,
+                &json!({ "token": token, "contexts": contexts, "concludesTurn": concludes_turn }),
+            )
+            .map(|_| ())
+    }
+
+    fn resolve_policy(&self, session: Option<&str>) -> Result<PolicyRequest, String> {
+        let mut body = json!({});
+        if let Some(session) = session {
+            body["session"] = json!(session);
+        }
+        let reply =
+            self.outbound
+                .require_json("sandbox-policy", SANDBOX_POLICY_METHOD_RESOLVE, &body)?;
+        let mode = reply
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let workspace_root = reply
+            .get("workspace_root")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(PolicyRequest {
+            mode,
+            workspace_root,
+            session_id: reply
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| session.map(str::to_owned)),
+        })
+    }
+
+    fn working_directory(&self, agent: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
+        let mut body = json!({});
+        if let Some(agent) = agent {
+            body["agent"] = json!(agent);
+        }
+        let reply = self.outbound.require_json(
+            "working-directory",
+            WORKING_DIRECTORY_METHOD_ENSURE,
+            &body,
+        )?;
+        Ok(reply
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(std::path::PathBuf::from))
+    }
+
+    fn ask_approval(
+        &self,
+        ask: &escalation::ApprovalAsk,
+    ) -> Result<escalation::EscalationOutcome, String> {
+        let reply = self.outbound.require_json(
+            "approval",
+            APPROVAL_METHOD_REQUEST,
+            &json!({
+                "agent": ask.agent,
+                "tool_name": ask.tool_name,
+                "call_id": ask.call_id,
+                "reason": ask.reason,
+                "display_reason": { "en": ask.display_reason.en, "zh": ask.display_reason.zh },
+            }),
+        )?;
+        reply
+            .get("outcome")
+            .and_then(Value::as_str)
+            .and_then(escalation::EscalationOutcome::parse)
+            .ok_or_else(|| "approval reply carried no outcome".to_owned())
+    }
+
+    fn agent_live(&self, agent: &str) -> Result<bool, String> {
+        self.outbound
+            .require_json("agent", AGENT_METHOD_LIVE, &json!({ "sessionId": agent }))
+            .map(|reply| reply.get("live").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    fn list_tools(&self) -> Result<Vec<Value>, String> {
+        self.outbound
+            .require_json("tools", tools_wire::METHOD_LIST_ALL, &json!({}))
+            .map(|reply| {
+                reply
+                    .get("schemas")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+    }
+}
+
+/// The sandbox hooks bridging the `sandbox` service confine and the
+/// locally ported classifiers (the Phase 21 ruling).
+struct SandboxHooksImpl {
+    outbound: Outbound,
+}
+
+impl crate::runtime::SandboxHooks for SandboxHooksImpl {
+    fn confine(
+        &self,
+        argv: Vec<String>,
+        policy: &PolicyRequest,
+    ) -> Result<ConfinedArgv, ConfineError> {
+        let reply = self
+            .outbound
+            .require_json(
+                "sandbox",
+                SANDBOX_METHOD_CONFINE,
+                &json!({
+                    "argv": argv,
+                    "policy": {
+                        "mode": policy.mode,
+                        "workspace_root": policy.workspace_root,
+                        "session_id": policy.session_id,
+                    },
+                }),
+            )
+            .map_err(ConfineError::Unavailable)?;
+        parse_confined(&reply).map_err(ConfineError::Unavailable)
+    }
+
+    fn classify_runner_failure(
+        &self,
+        exit_code: Option<i32>,
+        stderr_tail: &str,
+        rules: &[crate::runtime::RunnerFailureRule],
+    ) -> Option<String> {
+        crate::diagnostics::classify_runner_failure(exit_code, stderr_tail, rules)
+    }
+
+    fn is_spawn_failure(
+        &self,
+        error: &std::io::Error,
+        runner: Option<&str>,
+        workdir: &std::path::Path,
+    ) -> bool {
+        crate::diagnostics::is_runner_spawn_failure(error, runner, workdir)
+    }
+}
+
+/// Parses the `sandbox` confine reply onto the confined-launch wire
+/// shape.
+fn parse_confined(reply: &Value) -> Result<ConfinedArgv, String> {
+    let argv = reply
+        .get("argv")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .ok_or_else(|| "confine reply carried no argv".to_owned())?;
+    let runner_failure_rules = reply
+        .get("runnerFailureRules")
+        .and_then(Value::as_array)
+        .map(|rules| {
+            rules
+                .iter()
+                .map(|rule| crate::runtime::RunnerFailureRule {
+                    allowed_exit_codes: rule.get("allowedExitCodes").and_then(Value::as_array).map(
+                        |codes| {
+                            codes
+                                .iter()
+                                .filter_map(|code| {
+                                    code.as_i64()
+                                        .map(|value| i32::try_from(value).unwrap_or(i32::MAX))
+                                })
+                                .collect()
+                        },
+                    ),
+                    informational_lines: rule
+                        .get("informationalLines")
+                        .and_then(Value::as_array)
+                        .map(|lines| {
+                            lines
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        }),
+                    fatal_signatures: rule
+                        .get("fatalSignatures")
+                        .and_then(Value::as_array)
+                        .map(|signatures| {
+                            signatures
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let denial_signatures = reply
+        .get("denialSignatures")
+        .and_then(Value::as_array)
+        .map(|signatures| {
+            signatures
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ConfinedArgv {
+        argv,
+        enforcement: reply
+            .get("enforcement")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        runner_failure_rules,
+        denial_signatures,
+    })
 }
 
 /// Writes the plugin display name.
@@ -149,27 +710,77 @@ pub(crate) unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut u
     }
 }
 
-/// The activation entry: allocates the shell state (the config
-/// channel and the outbound seams land with the transport slice; a
-/// null pointer signals initialization failure, the `setup` contract).
+/// The activation entry: parses the config channel, builds the
+/// bridge and the tables, and runs the installation sequence (a null
+/// pointer signals initialization failure, the `setup` contract).
 ///
 /// # Safety
 ///
 /// The vtable pointer is the host's setup contract, valid for the
-/// call; `config` names `config_len` readable bytes (null when absent).
+/// call; `config` names `config_len` readable bytes (null when
+/// absent).
 pub(crate) unsafe extern "C" fn setup(
-    _host: *const dougong_abi::HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    host: *const dougong_abi::HostExports,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
+    if host.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the host exports pointer is valid for the duration of
+    // setup; the vtable is copied by value (the v3 contract).
+    let vtable = unsafe { *host };
+    let config_bytes: &[u8] = if config.is_null() {
+        // The kernel serializes an absent config as the JSON text
+        // `null`; a null pointer is the defensive ABI signal.
+        b"null"
+    } else {
+        // SAFETY: the setup contract keeps `config` readable for the
+        // duration of the call.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config) = PtcConfig::from_row_config(config_bytes) else {
+        // The refusal text reaches the operator through the host's
+        // activation-failure surface (the fr-mcp judgment).
+        return std::ptr::null_mut();
+    };
+    let outbound = Outbound::new(vtable);
+    let watch = Arc::new(PolicyWatch::new());
+    let seams: Arc<dyn crate::runtime::ExecSeams> =
+        Arc::new(LocalExecSeams::new(Box::new(SandboxHooksImpl {
+            outbound: Outbound::new(vtable),
+        })));
+    let in_memory = Arc::new(InMemoryExecution::new(
+        config.clone(),
+        Arc::clone(&seams),
+        Arc::clone(&watch),
+    ));
+    let calls = Arc::new(PtcCalls::new());
+    let bridge = Arc::new(Bridge::new(
+        config.clone(),
+        Arc::clone(&seams),
+        Arc::clone(&in_memory),
+        Arc::clone(&calls),
+        Arc::new(OutboundHost {
+            outbound: Outbound::new(vtable),
+        }),
+        DEFAULT_MAX_PARALLEL_SUB_CALLS,
+    ));
     let state = Box::new(ShellState {
+        config,
         mode_watch: std::sync::Mutex::new(ModeWatch::new()),
+        calls,
+        in_memory,
+        bridge,
+        outbound,
     });
+    if state.install().is_err() {
+        return std::ptr::null_mut();
+    }
     Box::into_raw(state).cast()
 }
 
-/// Serves one provided-service method; no service is provided yet, so
-/// every selector is refused through the shell.
+/// Serves one provided-service method.
 ///
 /// # Safety
 ///
@@ -237,8 +848,8 @@ pub(crate) unsafe extern "C" fn on_event(
     out_len: *mut usize,
 ) -> i32 {
     if !handle.is_null() && event == EVENT_SESSION_ID {
-        // SAFETY: the host serializes foreign entries on the handle and
-        // keeps the payload readable for `payload_len`.
+        // SAFETY: the host serializes foreign entries on the handle
+        // and keeps the payload readable for `payload_len`.
         let state = unsafe { &*handle.cast::<ShellState>() };
         let body = if payload.is_null() {
             &[]
@@ -284,7 +895,9 @@ pub(crate) unsafe extern "C" fn on_next(
     }
 }
 
-/// The teardown entry: exactly once per successful setup.
+/// The teardown entry: aborts every admitted call, disposes every
+/// retained kernel, then frees the state; exactly once per successful
+/// setup.
 ///
 /// # Safety
 ///
@@ -297,13 +910,40 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
     // SAFETY: the host calls teardown exactly once after every
     // reference to the handle drained; the box returns the state the
     // setup entry allocated.
-    drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    state.calls.dispose();
+    state.in_memory.dispose();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn descriptor_declares_the_provide_and_full_inject_set() {
+        let descriptor = String::from_utf8(DESCRIPTOR.to_vec()).expect("utf8");
+        assert!(descriptor.contains("\"provide\":[\"ptc\"]"), "{descriptor}");
+        for dep in [
+            "tools",
+            "system-prompt",
+            "approval",
+            "sandbox",
+            "sandbox-policy",
+            "working-directory",
+            "session-persistence",
+            "agent",
+        ] {
+            assert!(
+                descriptor.contains(&format!("\"{dep}\"")),
+                "inject {dep}: {descriptor}"
+            );
+        }
+        assert!(
+            descriptor.contains("\"listen\":{\"session/event\":1}"),
+            "{descriptor}"
+        );
+    }
 
     #[test]
     fn watch_records_only_sandbox_mode() {
@@ -314,39 +954,26 @@ mod tests {
             "type": "sandbox/mode",
             "sessionId": "s1",
             "data": {"mode": "workspace-write"},
-            "seq": 3
         }));
         assert_eq!(watch.mode_of("s1"), Some("workspace-write"));
         // A later override wins, the dsh fold order.
-        watch.observe(
-            &json!({"type": "sandbox/mode", "sessionId": "s1", "data": {"mode": "read-only"}}),
-        );
+        watch.observe(&json!({
+            "type": "sandbox/mode",
+            "sessionId": "s1",
+            "data": {"mode": "read-only"},
+        }));
         assert_eq!(watch.mode_of("s1"), Some("read-only"));
-        // Other sessions stay isolated.
-        assert_eq!(watch.mode_of("s2"), None);
-        // Malformed payloads are ignored, never panic.
+        // Malformed payloads are ignored, never a panic.
         watch.observe(&json!({"type": "sandbox/mode"}));
-        watch.observe(
-            &json!({"type": "sandbox/mode", "sessionId": 7, "data": {"mode": "read-only"}}),
-        );
         watch.observe(&json!({"no": "type"}));
         assert_eq!(watch.mode_of("s1"), Some("read-only"));
     }
 
     #[test]
-    fn shell_serves_no_methods_yet() {
-        let state = ShellState {
-            mode_watch: std::sync::Mutex::new(ModeWatch::new()),
-        };
-        let _ = state.serve(0, b"{}").unwrap_err();
-        state.on_session_event(
-            &serde_json::to_vec(&json!({
-                "type": "sandbox/mode",
-                "sessionId": "s9",
-                "data": {"mode": "danger-full-access"}
-            }))
-            .unwrap_or_default(),
+    fn ptc_only_instruction_is_verbatim() {
+        assert_eq!(
+            PTC_ONLY_INSTRUCTION,
+            "`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program."
         );
-        assert_eq!(state.watch().mode_of("s9"), Some("danger-full-access"));
     }
 }

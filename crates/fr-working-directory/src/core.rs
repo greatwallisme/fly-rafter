@@ -87,6 +87,210 @@ pub trait DirectoryLeg: Send + Sync {
     fn process_path(&self, target: &str) -> String;
 }
 
+/// The production directory leg: the dsh `resolveLocalTarget` algebra
+/// over the local filesystem.
+///
+/// A behavior-faithful port of the fr-tools-builtin `fsio` module
+/// (which itself ports dsh `localTarget.ts`). The leg is deliberately
+/// NOT the wire carrier: this plugin's handlers run inside the
+/// provider activation's call chain (the tool bodies ensure this
+/// service), and requiring the `'fs'` service back into that same
+/// activation would either re-enter its thread guard (the dougong
+/// fail-closed refusal) or wait on its held instance lock (a
+/// cross-thread deadlock) — the dsh twin is in-process, so no
+/// boundary exists there. The token is the plain absolute target
+/// path (this leg is the token's only consumer).
+#[derive(Debug, Default)]
+pub struct LocalDirectoryLeg;
+
+impl LocalDirectoryLeg {
+    /// The resolved target for one (cwd, path) pair (the dsh
+    /// `resolveLocalTarget`).
+    fn resolve_target(cwd: &str, path: &str) -> Result<String, String> {
+        if path.trim().is_empty() {
+            return Err("file_path must be a non-empty string".to_owned());
+        }
+        let display = local_display_path(cwd, path);
+        match std::fs::canonicalize(&display) {
+            Ok(real) => Ok(path_to_string(&real)),
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotADirectory {
+                    return Err(format!(
+                        "cannot resolve \"{display}\": a parent path segment is not a directory"
+                    ));
+                }
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error.to_string());
+                }
+                // Missing target: canonicalize the nearest existing
+                // ancestor and re-append the missing suffix (identity
+                // across symlinked ancestors, dsh resolveLocalTarget).
+                let mut missing: Vec<String> = vec![basename_of(&display)];
+                let mut ancestor = dirname_of(&display);
+                loop {
+                    match std::fs::canonicalize(&ancestor) {
+                        Ok(real_ancestor) => {
+                            let real = path_to_string(&real_ancestor);
+                            if missing.iter().any(|part| part == "..") {
+                                return Err(format!(
+                                    "cannot resolve \"{display}\": parent traversal crosses a missing directory"
+                                ));
+                            }
+                            let mut key = real;
+                            for part in &missing {
+                                if !key.ends_with('/') {
+                                    key.push('/');
+                                }
+                                key.push_str(part);
+                            }
+                            return Ok(key);
+                        }
+                        Err(error) => {
+                            if error.kind() == std::io::ErrorKind::NotADirectory {
+                                return Err(format!(
+                                    "cannot resolve \"{display}\": a parent path segment is not a directory"
+                                ));
+                            }
+                            if error.kind() != std::io::ErrorKind::NotFound {
+                                return Err(error.to_string());
+                            }
+                            missing.insert(0, basename_of(&ancestor));
+                            ancestor = dirname_of(&ancestor);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl DirectoryLeg for LocalDirectoryLeg {
+    fn resolve(&self, path: &str, cwd: Option<&str>) -> Result<String, String> {
+        // The domain resolves absolute spellings against themselves
+        // (the ensure/recovery arms); a missing cwd with a relative
+        // spelling has no anchor and refuses.
+        let anchor = cwd.unwrap_or("/");
+        Self::resolve_target(anchor, path)
+    }
+
+    fn stat_is_directory(&self, target: &str) -> Result<Option<bool>, String> {
+        match std::fs::metadata(target) {
+            Ok(metadata) => Ok(Some(metadata.is_dir())),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn process_path(&self, target: &str) -> String {
+        std::fs::canonicalize(target)
+            .map_or_else(|_| target.to_owned(), |path| path_to_string(&path))
+    }
+}
+
+/// Lexically resolve `path` against `cwd` (the Node `path.resolve`
+/// spelling: collapse `.` and inner `..` without touching the
+/// filesystem; a leading `..` at the root has nothing to pop and is
+/// kept, matching Node).
+#[must_use]
+fn lexical_resolve(cwd: &str, path: &str) -> String {
+    let joined = if std::path::Path::new(path).is_absolute() {
+        path.to_owned()
+    } else {
+        let mut base = cwd.to_owned();
+        while base.ends_with('/') || base.ends_with('\\') {
+            base.pop();
+        }
+        format!("{base}/{path}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for component in joined.split(['/', '\\']).filter(|part| !part.is_empty()) {
+        match component {
+            "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else {
+                    parts.push(component);
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut out = String::new();
+    if joined.starts_with('/') {
+        out.push('/');
+    }
+    out.push_str(&parts.join("/"));
+    if out.is_empty() {
+        out.push('.');
+    }
+    out
+}
+
+/// Whether the raw spelling carries a `..` segment (the dsh
+/// `hasParentSegment`; the display spelling keeps the physical
+/// traversal on the unix arm).
+fn has_parent_segment(raw: &str) -> bool {
+    raw.split(['/', '\\']).any(|segment| segment == "..")
+}
+
+/// The POSIX arm of the display spelling: a raw spelling with a `..`
+/// segment keeps its physical traversal; a clean spelling lexically
+/// resolves (the dsh `localDisplayPath`).
+#[cfg(unix)]
+fn local_display_path(cwd: &str, path: &str) -> String {
+    if std::path::Path::new(path).is_absolute() {
+        if has_parent_segment(path) {
+            return path.to_owned();
+        }
+        return lexical_resolve("/", path);
+    }
+    let raw = format!("{}/{}", cwd.trim_end_matches('/'), path);
+    if has_parent_segment(&raw) {
+        raw
+    } else {
+        lexical_resolve(cwd, path)
+    }
+}
+
+/// The non-unix arm always lexically resolves (the dsh platform
+/// branch's Windows shape).
+#[cfg(not(unix))]
+fn local_display_path(cwd: &str, path: &str) -> String {
+    lexical_resolve(cwd, path)
+}
+
+/// The final path segment (the `basename` helper).
+fn basename_of(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => trimmed.to_owned(),
+    }
+}
+
+/// The path minus its final segment (the `dirname` helper).
+fn dirname_of(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(0) => "/".to_owned(),
+        Some(index) => trimmed[..index].to_owned(),
+        None => ".".to_owned(),
+    }
+}
+
+/// Converts a canonicalized path back to its string spelling.
+fn path_to_string(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 /// The cold log the fold kernel projects (the dsh `read` reply shape:
 /// header + inherited prefix + full events).
 #[derive(Debug, Clone)]

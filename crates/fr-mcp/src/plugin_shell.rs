@@ -98,7 +98,7 @@ impl VtableSeams {
     /// out-buffer protocol; the refusal text is the detail document's
     /// `message` when present, else the raw best-effort bytes.
     fn require(&self, service: &str, method: u32, body: &[u8]) -> Result<Vec<u8>, String> {
-        let mut buffer = vec![0_u8; 4096];
+        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
         loop {
             let mut written: usize = 0;
             let vtable = self.vtable.0;

@@ -10,9 +10,9 @@
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 use serde_json::Value;
 
-use crate::core::{AgentInject, ColdLog, DirectoryLeg, SessionLog};
+use crate::core::{AgentInject, ColdLog, SessionLog};
 use crate::wire::{CHANGE_EVENT, METHOD_CONTEXT_TEXT, METHOD_FOLD, SERVICE_NAME};
-use fr_wire::services::{agent, fs, session_persistence, session_projections, system_prompt};
+use fr_wire::services::{agent, session_persistence, session_projections, system_prompt};
 
 /// The copied vtable wrapper (per-activation lifetime: callable until
 /// `teardown` returns; this plugin spawns no threads, so every call
@@ -41,7 +41,7 @@ impl Outbound {
         method: u32,
         body: &[u8],
     ) -> Result<Vec<u8>, (i32, String)> {
-        let mut buffer = vec![0_u8; 4096];
+        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
         loop {
             let mut written: usize = 0;
             // SAFETY: the copied vtable is live for the activation; the
@@ -229,96 +229,6 @@ impl AgentInject for WireAgentInject {
             .require(agent::SERVICE_NAME, agent::METHOD_INJECT, &bytes)
             .map(|_| ())
             .map_err(|(_, detail)| Outbound::message_of(&detail))
-    }
-}
-
-/// The directory leg over the `'fs'` service (the dsh
-/// `ctx.fs.resolve/stat/processPath` consumption; the opaque target
-/// token is the fs face's target JSON spelled as a string).
-#[derive(Debug, Clone, Copy)]
-pub struct WireDirectoryLeg {
-    outbound: Outbound,
-}
-
-impl WireDirectoryLeg {
-    /// One leg over one outbound seam.
-    #[must_use]
-    pub const fn new(outbound: Outbound) -> Self {
-        Self { outbound }
-    }
-
-    /// The fs face's target document for one token (the round trip
-    /// decode).
-    fn target_of(token: &str) -> Result<Value, String> {
-        serde_json::from_str(token).map_err(|error| format!("fs target decode failed: {error}"))
-    }
-}
-
-impl DirectoryLeg for WireDirectoryLeg {
-    fn resolve(&self, path: &str, cwd: Option<&str>) -> Result<String, String> {
-        let mut request = serde_json::json!({ "path": path });
-        if let Some(cwd) = cwd {
-            request["cwd"] = Value::String(cwd.to_owned());
-        }
-        let bytes = serde_json::to_vec(&request)
-            .map_err(|error| format!("fs resolve encode failed: {error}"))?;
-        let reply = self
-            .outbound
-            .require(fs::SERVICE_NAME, fs::METHOD_RESOLVE, &bytes)
-            .map_err(|(_, detail)| Outbound::message_of(&detail))?;
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("fs resolve decode failed: {error}"))?;
-        let target = parsed
-            .get("target")
-            .cloned()
-            .ok_or_else(|| "fs resolve reply carries no target".to_owned())?;
-        serde_json::to_string(&target).map_err(|error| format!("fs target encode failed: {error}"))
-    }
-
-    fn stat_is_directory(&self, target: &str) -> Result<Option<bool>, String> {
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "target": Self::target_of(target)?,
-        }))
-        .map_err(|error| format!("fs stat encode failed: {error}"))?;
-        let reply = self
-            .outbound
-            .require(fs::SERVICE_NAME, fs::METHOD_STAT, &bytes)
-            .map_err(|(_, detail)| Outbound::message_of(&detail))?;
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("fs stat decode failed: {error}"))?;
-        Ok(parsed
-            .get("info")
-            .filter(|info| !info.is_null())
-            .map(|info| info.get("kind").and_then(Value::as_str) == Some("Directory")))
-    }
-
-    fn process_path(&self, target: &str) -> String {
-        let payload = Self::target_of(target)
-            .and_then(|target| {
-                serde_json::to_vec(&serde_json::json!({ "target": target }))
-                    .map_err(|error| format!("fs process-path encode failed: {error}"))
-            })
-            .and_then(|bytes| {
-                self.outbound
-                    .require(fs::SERVICE_NAME, fs::METHOD_PROCESS_PATH, &bytes)
-                    .map_err(|(_, detail)| Outbound::message_of(&detail))
-            })
-            .and_then(|reply| {
-                serde_json::from_slice::<Value>(&reply)
-                    .map_err(|error| format!("fs process-path decode failed: {error}"))
-            });
-        // The canonical spelling is best-effort (the dsh processPath
-        // runs only after a confirmed directory; a refused spell-out
-        // keeps the token's display shape rather than failing the leg).
-        payload
-            .ok()
-            .and_then(|parsed| {
-                parsed
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| target.to_owned())
     }
 }
 

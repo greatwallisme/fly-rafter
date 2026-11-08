@@ -84,7 +84,7 @@ impl RequireLink {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, (i32, String)> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;

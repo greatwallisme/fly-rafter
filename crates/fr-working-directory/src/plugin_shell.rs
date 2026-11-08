@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 use crate::core::{ColdLog, ProjectionState, WorkingDirectories, fold};
 use crate::outbound::{
-    Outbound, WireAgentInject, WireDirectoryLeg, WireSessionLog, declare_change_event,
-    register_context, register_projection,
+    Outbound, WireAgentInject, WireSessionLog, declare_change_event, register_context,
+    register_projection,
 };
 use crate::wire::{
     METHOD_CONTEXT_TEXT, METHOD_DESCRIBE, METHOD_ENSURE, METHOD_FOLD, METHOD_GET, METHOD_SET,
@@ -221,7 +221,7 @@ pub(crate) unsafe extern "C" fn setup(
     };
     let domain = WorkingDirectories::new(
         Arc::new(WireSessionLog::new(outbound)),
-        Arc::new(WireDirectoryLeg::new(outbound)),
+        Arc::new(crate::core::LocalDirectoryLeg),
         Arc::new(WireAgentInject::new(outbound)),
         default_dir,
     );

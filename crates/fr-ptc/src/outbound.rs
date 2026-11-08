@@ -13,6 +13,10 @@ use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 /// The host protocol's documented out-buffer ceiling.
 const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
+/// The initial out buffer (the `fr_wire::outbound` table's value,
+/// carried locally per this crate's wire-constant discipline).
+const INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
+
 /// The copied vtable wrapper (per-activation lifetime).
 #[derive(Debug, Clone, Copy)]
 pub struct Outbound(HostExports);
@@ -36,7 +40,16 @@ impl Outbound {
         method: u32,
         body: &[u8],
     ) -> Result<Vec<u8>, (i32, String)> {
-        let mut buffer = vec![0_u8; 4096];
+        // The initial buffer is sized for the known-large replies (the
+        // tool list rides ~58 KiB today): every `STATUS_CAPACITY`
+        // doubling re-invokes the callee, so a small start multiplies
+        // the callee's work, not just the transport.
+        // The initial buffer mirrors `fr_wire::outbound`'s table (this
+        // crate keeps its own wire constants per the minimal-deps
+        // judgment): sized for the known-large replies (the tool list
+        // rides ~58 KiB) so the first attempt fits and the callee does
+        // not re-run on every `STATUS_CAPACITY` doubling.
+        let mut buffer = vec![0_u8; INITIAL_REPLY_CAPACITY];
         loop {
             let mut written: usize = 0;
             // SAFETY: the copied vtable is live for the activation; the

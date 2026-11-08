@@ -44,6 +44,12 @@ pub const REPLY_SOURCE_KIND: &str = "user-question-reply";
 /// `continued` (dsh `TOOL_OUTCOME_UNKNOWN`).
 pub const TOOL_OUTCOME_UNKNOWN: &str = "TOOL_OUTCOME_UNKNOWN";
 
+/// The projection key (dsh `userQuestions`).
+pub const PROJECTION_KEY: &str = "userQuestions";
+
+/// The projection format version (dsh `stateVersion: 2`).
+pub const STATE_VERSION: u64 = 2;
+
 /// The projected question states (dsh `UserQuestionState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuestionState {
@@ -148,7 +154,7 @@ pub struct ProjectionView {
 }
 
 /// The projection's host state (dsh `UserQuestionFold`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoldState {
     /// Whether the in-effect request header declares the timed schema.
     pub timed: bool,

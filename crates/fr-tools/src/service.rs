@@ -80,7 +80,7 @@ pub const METHOD_CANCEL: u32 = 11;
 /// the ask degrade. The approval provider's setup installs itself.
 pub const METHOD_SET_APPROVAL: u32 = 12;
 
-/// Install or clear the reserved PTC transport (the run_code bridge;
+/// Install or clear the reserved PTC transport (the `run_code` bridge;
 /// the registration carries inline schema fields and wire endpoints,
 /// the `WireToolDefinition` build judgment).
 pub const METHOD_SET_PTC_TRANSPORT: u32 = 15;
@@ -92,7 +92,7 @@ pub const METHOD_LIST_ALL: u32 = 16;
 
 /// Append deferred contexts and a turn conclusion to one live
 /// execution (the remote wire body's `deferContext`/`concludeTurn`
-/// stand-in for the run_code bridge's commit leg).
+/// stand-in for the `run_code` bridge's commit leg).
 pub const METHOD_DEFER_CONTEXTS: u32 = 17;
 
 /// Run the `tools/ptc-dispatch-log` chain over one settled sub-dispatch
@@ -100,10 +100,11 @@ pub const METHOD_DEFER_CONTEXTS: u32 = 17;
 pub const METHOD_SHAPE_DISPATCH_LOG: u32 = 18;
 
 /// Runs one prepared dispatch body synchronously and returns its
-/// settle (the run_code bridge's per-run private scheduler: the shared
-/// settle queue and its agent-keyed drain stay the native loop's
-/// exclusive channel, so the bridge's nested dispatches never publish
-/// there — no second consumer ever forms).
+/// settle (the `run_code` bridge's per-run private scheduler).
+///
+/// The shared settle queue and its agent-keyed drain stay the native
+/// loop's exclusive channel, so the bridge's nested dispatches never
+/// publish there — no second consumer ever forms.
 pub const METHOD_DISPATCH_WAIT: u32 = 19;
 
 /// Mirror of `tools/change` (the tool set changed).
@@ -145,7 +146,7 @@ impl HostSeam {
     /// Performs one synchronous cross-plugin call (growable buffer
     /// protocol; `STATUS_CAPACITY` doubles up to the 16 MiB ceiling).
     fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;
@@ -528,7 +529,7 @@ pub struct SetPtcTransportRequest {
 }
 
 /// The defer-contexts request: deferred user contexts and the turn
-/// conclusion the run_code bridge's commit leg floats to the outer
+/// conclusion the `run_code` bridge's commit leg floats to the outer
 /// execution.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1316,7 +1317,132 @@ impl ToolsService {
     ///
     /// # Errors
     ///
+    /// Installs or clears the reserved `run_code` transport (the
+    /// `set-ptc-transport` wire arm).
+    fn serve_set_ptc_transport_arm(&self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: SetPtcTransportRequest = decode(payload, "set-ptc-transport")?;
+        match request.registration {
+            Some(registration) => {
+                let seam = self.seam.ok_or_else(|| {
+                    ServiceError(
+                        "tools set-ptc-transport requires the attached host seam".to_owned(),
+                    )
+                })?;
+                let definition =
+                    WireToolDefinition::build(seam, registration, Arc::clone(&self.interner));
+                self.registry.set_ptc_transport(Some(Arc::new(definition)));
+            }
+            None => self.registry.set_ptc_transport(None),
+        }
+        encode(&serde_json::json!({}))
+    }
+
+    /// Runs one prepared dispatch body synchronously and returns its
+    /// settle (the `dispatch-wait` wire arm).
+    fn serve_dispatch_wait_arm(&self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: DispatchRequest = decode(payload, "dispatch-wait")?;
+        let exec = self
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .get(&request.token)
+            .cloned();
+        let Some(exec) = exec else {
+            return Err(ServiceError(format!(
+                "tools dispatch-wait: unknown token {}",
+                request.token
+            )));
+        };
+        // The body runs on a service-owned worker, not under this call's
+        // foreign entry frame: the body's own requires (working
+        // directory, sandbox, ...) must not see the tools instance
+        // already executing on this thread (the ABI reentrancy ruling).
+        let registry = Arc::clone(&self.registry);
+        let spawned = std::thread::Builder::new()
+            .name("fr-tools-dispatch-wait".to_owned())
+            .spawn(move || registry.dispatch_scheduled(&exec));
+        let settled = match spawned {
+            Ok(handle) => handle.join().unwrap_or_else(|_| {
+                Err(Box::new(crate::types::ToolExecutionResult::Failure(
+                    crate::types::ToolExecutionFailure {
+                        error: crate::types::ToolFailure {
+                            message: "tools dispatch-wait: the body thread panicked".to_owned(),
+                            info: None,
+                        },
+                        content: Vec::new(),
+                        meta: None,
+                        additional_contexts: Vec::new(),
+                    },
+                )))
+            }),
+            Err(error) => {
+                return Err(ServiceError(format!(
+                    "tools dispatch-wait: the body thread refused to start: {error}"
+                )));
+            }
+        };
+        let settle = match settled {
+            Ok(crate::registry::ScheduledDispatch::PostResult(result)) => WireSettle {
+                token: request.token,
+                kind: WireSettleKind::PostResult,
+                result,
+            },
+            Ok(crate::registry::ScheduledDispatch::FinalResult(result)) => WireSettle {
+                token: request.token,
+                kind: WireSettleKind::FinalResult,
+                result,
+            },
+            Err(result) => WireSettle {
+                token: request.token,
+                kind: WireSettleKind::FinalResult,
+                result: *result,
+            },
+        };
+        encode(&settle)
+    }
+
+    /// The Phase 21 additive PTC-scheduler arms (pure additive, zero
+    /// collapse/visibility semantic change): the reserved transport
+    /// install, the global listing, the outer-context deferral, the
+    /// dispatch-log reshape, and the run-synchronous body settle.
+    ///
+    /// # Errors
+    ///
+    /// The payload decode refusal, the missing host seam, or the
+    /// unknown settle token.
+    fn serve_ptc_scheduled(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        match method {
+            METHOD_SET_PTC_TRANSPORT => self.serve_set_ptc_transport_arm(payload),
+            METHOD_LIST_ALL => encode(&serde_json::json!({
+                "schemas": self.registry.listed_tools(),
+            })),
+            METHOD_DEFER_CONTEXTS => {
+                let request: DeferContextsRequest = decode(payload, "defer-contexts")?;
+                self.registry.defer_contexts(
+                    request.token,
+                    request.contexts,
+                    request.concludes_turn,
+                );
+                encode(&serde_json::json!({}))
+            }
+            METHOD_SHAPE_DISPATCH_LOG => {
+                let dispatch: WireDispatchLog = decode(payload, "shape-dispatch-log")?;
+                let content = self.shape_dispatch_log(&dispatch);
+                encode(&serde_json::json!({ "content": content }))
+            }
+            METHOD_DISPATCH_WAIT => self.serve_dispatch_wait_arm(payload),
+            other => Err(ServiceError(format!(
+                "unknown {PLUGIN_NAME} method {other}"
+            ))),
+        }
+    }
+
     /// Returns the failure the host surfaces as `STATUS_FAILED`.
+    ///
+    /// # Errors
+    ///
+    /// The payload decode refusal, the missing host seam, or a method
+    /// body's own refusal family.
     ///
     /// # Panics
     ///
@@ -1406,78 +1532,11 @@ impl ToolsService {
             }
             fr_wire::services::tools::METHOD_REGISTER => self.serve_register(payload),
             fr_wire::services::tools::METHOD_UNREGISTER => self.serve_unregister(payload),
-            METHOD_SET_PTC_TRANSPORT => {
-                let request: SetPtcTransportRequest = decode(payload, "set-ptc-transport")?;
-                match request.registration {
-                    Some(registration) => {
-                        let seam = self.seam.ok_or_else(|| {
-                            ServiceError(
-                                "tools set-ptc-transport requires the attached host seam"
-                                    .to_owned(),
-                            )
-                        })?;
-                        let definition = WireToolDefinition::build(
-                            seam,
-                            registration,
-                            Arc::clone(&self.interner),
-                        );
-                        self.registry
-                            .set_ptc_transport(Some(Arc::new(definition)));
-                    }
-                    None => self.registry.set_ptc_transport(None),
-                }
-                encode(&serde_json::json!({}))
-            }
-            METHOD_LIST_ALL => encode(&serde_json::json!({
-                "schemas": self.registry.listed_tools(),
-            })),
-            METHOD_DEFER_CONTEXTS => {
-                let request: DeferContextsRequest = decode(payload, "defer-contexts")?;
-                self.registry.defer_contexts(
-                    request.token,
-                    request.contexts,
-                    request.concludes_turn,
-                );
-                encode(&serde_json::json!({}))
-            }
-            METHOD_SHAPE_DISPATCH_LOG => {
-                let dispatch: WireDispatchLog = decode(payload, "shape-dispatch-log")?;
-                let content = self.shape_dispatch_log(&dispatch);
-                encode(&serde_json::json!({ "content": content }))
-            }
-            METHOD_DISPATCH_WAIT => {
-                let request: DispatchRequest = decode(payload, "dispatch-wait")?;
-                let exec = self
-                    .in_flight
-                    .lock()
-                    .expect("in-flight lock")
-                    .get(&request.token)
-                    .cloned();
-                let Some(exec) = exec else {
-                    return Err(ServiceError(format!(
-                        "tools dispatch-wait: unknown token {}",
-                        request.token
-                    )));
-                };
-                let settle = match self.registry.dispatch_scheduled(&exec) {
-                    Ok(crate::registry::ScheduledDispatch::PostResult(result)) => WireSettle {
-                        token: request.token,
-                        kind: WireSettleKind::PostResult,
-                        result,
-                    },
-                    Ok(crate::registry::ScheduledDispatch::FinalResult(result)) => WireSettle {
-                        token: request.token,
-                        kind: WireSettleKind::FinalResult,
-                        result,
-                    },
-                    Err(result) => WireSettle {
-                        token: request.token,
-                        kind: WireSettleKind::FinalResult,
-                        result: *result,
-                    },
-                };
-                encode(&settle)
-            }
+            METHOD_SET_PTC_TRANSPORT
+            | METHOD_LIST_ALL
+            | METHOD_DEFER_CONTEXTS
+            | METHOD_SHAPE_DISPATCH_LOG
+            | METHOD_DISPATCH_WAIT => self.serve_ptc_scheduled(method, payload),
             other => Err(ServiceError(format!(
                 "unknown {PLUGIN_NAME} method {other}"
             ))),

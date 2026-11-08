@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// The artifacts this file's boots resolve (the 18a list plus the Phase
-/// 20 pair; `fr-ptc` stays pending by design).
+/// 20 pair; `fr-ptc` joined the manifest with Phase 21).
 const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-net",
     "fr-mcp-resources",
@@ -44,6 +44,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-agent-loop",
     "fr-llm-deepseek",
     "fr-headless",
+    "fr-ptc",
 ];
 
 static E2E_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());

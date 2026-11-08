@@ -54,6 +54,7 @@ pub use crate::service::{
 /// stability (the constants live in the shell-free projections module).
 pub use crate::projections::METHOD_REGISTER as METHOD_PROJECTIONS_REGISTER;
 pub use crate::projections::METHOD_STATE_OF as METHOD_PROJECTIONS_STATE_OF;
+pub use crate::projections::METHOD_UPDATE as METHOD_PROJECTIONS_UPDATE;
 pub use crate::projections::SERVICE_NAME as PROJECTIONS_SERVICE_NAME;
 
 /// The descriptor the loader consumes: both provided services over the
@@ -99,7 +100,7 @@ impl HostLink {
     /// Performs one synchronous cross-plugin call (growable buffer
     /// protocol).
     fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;
@@ -349,7 +350,7 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
             "knownTypes": state.vocabulary.known_count(),
         }))
         .unwrap_or_default()),
-        METHOD_PROJECTIONS_REGISTER | METHOD_PROJECTIONS_STATE_OF => {
+        METHOD_PROJECTIONS_REGISTER | METHOD_PROJECTIONS_STATE_OF | METHOD_PROJECTIONS_UPDATE => {
             let ShellState {
                 vocabulary,
                 projections,
@@ -584,7 +585,8 @@ mod tests {
     }
     use super::{
         DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DESCRIBE, METHOD_PROJECTIONS_REGISTER,
-        METHOD_PROJECTIONS_STATE_OF, ShellState, baked_sessions_root_from, dispatch,
+        METHOD_PROJECTIONS_STATE_OF, METHOD_PROJECTIONS_UPDATE, ShellState,
+        baked_sessions_root_from, dispatch,
     };
     use crate::persist::{JsonlBackend, SESSION_FORMAT_VERSION};
     use crate::projections::{ColdLog, ColdLogRead, FoldCaller, Projections};
@@ -700,6 +702,38 @@ mod tests {
             dispatch(1501, b"{}", &mut state).expect_err("projections band"),
             "unknown session-projections method 1501"
         );
+    }
+
+    /// The wire band routes the push-mode update (the 3A ruling): one
+    /// foldless registration, one update through the shell dispatch, and
+    /// the state-of read answers the pushed cell — the routing-gap
+    /// regression pin (the unit tests exercise `Projections::serve`
+    /// directly; only this test drives the shell's method arm).
+    #[test]
+    fn the_wire_band_routes_the_push_mode_update() {
+        let mut state = shell_state();
+        let register = serde_json::json!({ "key": "plan", "stateVersion": 3 });
+        dispatch(
+            METHOD_PROJECTIONS_REGISTER,
+            register.to_string().as_bytes(),
+            &mut state,
+        )
+        .expect("the foldless registration");
+        let update = serde_json::json!({ "key": "plan", "state": { "active": true } });
+        dispatch(
+            METHOD_PROJECTIONS_UPDATE,
+            update.to_string().as_bytes(),
+            &mut state,
+        )
+        .expect("the push-mode update");
+        let reply = dispatch(
+            METHOD_PROJECTIONS_STATE_OF,
+            br#"{"id":"s1","key":"plan"}"#,
+            &mut state,
+        )
+        .expect("the pushed read");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["state"], serde_json::json!({ "active": true }));
     }
 
     #[test]

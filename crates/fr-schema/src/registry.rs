@@ -692,6 +692,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
         ("fr-subagent", subagent_row()),
+        ("fr-ptc", ptc_row()),
     ]
 }
 
@@ -730,6 +731,69 @@ fn subagent_row() -> Schema {
             Some(MAX_SAFE_INTEGER),
             8,
             "Maximum live children sharing uninterrupted continuable parent links.",
+        ),
+    ])
+}
+
+/// The `fr-ptc` row: the PTC runtime deployment table (the dsh
+/// `NodeConfig` defaults at config.ts lines 31-44; the integer budgets
+/// are safe-integer numbers in the loader's own accounting).
+fn ptc_row() -> Schema {
+    object(vec![
+        string_property(
+            "execution-mode",
+            &["per-call", "persistent-in-memory"],
+            "per-call",
+            "One fresh process per call, or one retained REPL process per state owner.",
+        ),
+        integer_property(
+            "timeout-ms",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            120_000,
+            "Default elapsed deadline, including nested tool and approval waits.",
+        ),
+        integer_property(
+            "max-timeout-ms",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            600_000,
+            "Maximum numeric elapsed budget accepted by resolve.",
+        ),
+        integer_property(
+            "max-output-bytes",
+            4,
+            Some(MAX_SAFE_INTEGER),
+            67_108_864,
+            "Combined serialized logs, completion and diagnostic byte cap.",
+        ),
+        integer_property(
+            "max-old-generation-size-mb",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            512,
+            "V8 old-generation heap limit in MiB; native allocations excluded.",
+        ),
+        integer_property(
+            "max-message-bytes",
+            1,
+            Some(4_294_967_295),
+            134_217_728,
+            "Maximum control frame, outstanding argument and queued control-output bytes.",
+        ),
+        integer_property(
+            "max-pending-calls",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            128,
+            "Maximum simultaneous host binding calls accepted from a program.",
+        ),
+        integer_property(
+            "grace-ms",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            3_000,
+            "Managed process termination and output-drain grace in milliseconds.",
         ),
     ])
 }
@@ -2415,5 +2479,77 @@ mod tests {
         );
         // The undeclared deployment keys stay open (additionalProperties).
         assert!(violations_empty(schema, &serde_json::json!({"models": []})));
+    }
+}
+
+#[cfg(test)]
+mod ptc_row_tests {
+    use super::lookup;
+    use crate::schema::Schema;
+
+    /// The rail pins the dsh `NodeConfig` defaults (config.ts lines
+    /// 31-44) and refuses foreign keys.
+    #[test]
+    fn ptc_config_pins_the_dsh_runtime_defaults() {
+        let schema = lookup("fr-ptc").expect("the ptc declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the ptc declaration is an object");
+        };
+        assert!(!additional_properties, "the rail object is closed");
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "execution-mode",
+                "timeout-ms",
+                "max-timeout-ms",
+                "max-output-bytes",
+                "max-old-generation-size-mb",
+                "max-message-bytes",
+                "max-pending-calls",
+                "grace-ms",
+            ]
+        );
+        let default_of = |name: &str| {
+            properties
+                .iter()
+                .find(|property| property.name == name)
+                .and_then(|property| match &property.schema {
+                    Schema::Integer { default, .. } => *default,
+                    _ => None,
+                })
+        };
+        assert_eq!(default_of("timeout-ms"), Some(120_000));
+        assert_eq!(default_of("max-timeout-ms"), Some(600_000));
+        assert_eq!(default_of("max-output-bytes"), Some(67_108_864));
+        assert_eq!(default_of("max-old-generation-size-mb"), Some(512));
+        assert_eq!(default_of("max-message-bytes"), Some(134_217_728));
+        assert_eq!(default_of("max-pending-calls"), Some(128));
+        assert_eq!(default_of("grace-ms"), Some(3_000));
+        let mode = properties
+            .iter()
+            .find(|property| property.name == "execution-mode")
+            .map(|property| &property.schema);
+        let Some(Schema::String {
+            candidates,
+            default,
+            ..
+        }) = mode
+        else {
+            panic!("the execution-mode property is a string enum");
+        };
+        assert_eq!(
+            candidates,
+            &vec!["per-call".to_owned(), "persistent-in-memory".to_owned()]
+        );
+        assert_eq!(default.as_deref(), Some("per-call"));
     }
 }

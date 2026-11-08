@@ -31,7 +31,11 @@ impl ExecutionMode {
 
 /// The resolved configuration: every field required, mirroring the dsh
 /// `ResolvedConfig = Required<Config>` after the loader defaults.
+///
+/// The serde surface is the fr-schema rail vocabulary (kebab-case keys,
+/// closed object): the ABI v7 row config parses through the same shape.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct PtcConfig {
     /// per-call starts fresh processes; persistent-in-memory retains a
     /// REPL per owner under the same file policy.
@@ -153,6 +157,31 @@ impl PtcConfig {
     pub const fn default_deadline_ms(&self) -> f64 {
         self.timeout_ms.min(self.max_timeout_ms)
     }
+
+    /// Parses the ABI v7 row config bytes into the resolved table (the
+    /// fr-mcp `parse_server_config` judgment: absent or JSON `null`
+    /// yields the loader defaults; unknown keys and invalid values
+    /// fail the activation).
+    ///
+    /// # Errors
+    ///
+    /// Returns the decode refusal or the first `validate` refusal.
+    pub fn from_row_config(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes).map_err(|error| format!("fr-ptc config: {error}"))?
+        };
+        if value.is_null() {
+            let config = Self::default();
+            config.validate().map_err(|error| error.to_string())?;
+            return Ok(config);
+        }
+        let config: Self =
+            serde_json::from_value(value).map_err(|error| format!("fr-ptc config: {error}"))?;
+        config.validate().map_err(|error| error.to_string())?;
+        Ok(config)
+    }
 }
 
 /// Whether one f64 is a JavaScript safe integer (the dsh
@@ -254,5 +283,41 @@ mod tests {
         assert!(!is_safe_integer(9_007_199_254_740_992.0));
         assert!(!is_safe_integer(1.5));
         assert!(!is_safe_integer(f64::INFINITY));
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn row_config_parses_kebab_keys_and_defaults() {
+        // Absent and null configs yield the validated defaults.
+        for bytes in [b"".as_slice(), b"null".as_slice()] {
+            let config = PtcConfig::from_row_config(bytes).expect("the default table");
+            assert_eq!(config, PtcConfig::default());
+        }
+        // The rail vocabulary parses with overrides.
+        let config = PtcConfig::from_row_config(
+            br#"{"execution-mode":"persistent-in-memory","timeout-ms":5000,"grace-ms":250}"#,
+        )
+        .expect("the kebab row");
+        assert_eq!(config.execution_mode, ExecutionMode::PersistentInMemory);
+        assert_eq!(config.timeout_ms, 5000.0);
+        assert_eq!(config.grace_ms, 250.0);
+        assert_eq!(
+            config.max_output_bytes, 67_108_864.0,
+            "unspecified keys default"
+        );
+        // Unknown keys refuse (the closed rail object).
+        assert!(
+            PtcConfig::from_row_config(br#"{"unknown-key":1}"#).is_err(),
+            "unknown keys fail closed"
+        );
+        // Invalid values refuse through the same validate gate.
+        assert!(
+            PtcConfig::from_row_config(br#"{"timeout-ms":-1}"#).is_err(),
+            "invalid values fail closed"
+        );
     }
 }

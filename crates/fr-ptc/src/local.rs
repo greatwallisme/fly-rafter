@@ -15,6 +15,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 
 use crate::runtime::{
@@ -222,9 +223,13 @@ impl ExitWaiter for LocalChild {
         status.map_or_else(
             // A reap failure means the process is unrecoverable; the
             // signal-death spelling drives the worker-exit message.
-            |_| ExitOutcome { code: None },
+            |_| ExitOutcome {
+                code: None,
+                signal: None,
+            },
             |status| ExitOutcome {
                 code: status.code(),
+                signal: status.signal(),
             },
         )
     }

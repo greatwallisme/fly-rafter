@@ -130,12 +130,57 @@ pub enum ConfineError {
     Other(String),
 }
 
-/// The process exit status (dsh `SubprocessOutcome.exitCode`: a number,
-/// or `null` for signal termination).
+/// The process exit status (dsh `SubprocessOutcome.exitCode` /
+/// `SubprocessOutcome.signal`: a number, or the signal-death spelling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitOutcome {
     /// The exit code; `None` is the signal-death spelling.
     pub code: Option<i32>,
+    /// The terminating signal number (the dsh `SubprocessOutcome.signal`,
+    /// which Node carries as the POSIX name; the name mapping lives in
+    /// [`signal_name`] so the persistent exit message renders verbatim).
+    pub signal: Option<i32>,
+}
+
+/// The POSIX signal name table (the dsh `String(outcome.signal)` Node
+/// spelling): Linux numbers 1-31 map to their `SIG*` names, the vocabulary
+/// `Node process exited (${code}, signal ${name})` prints verbatim.
+#[must_use]
+pub const fn signal_name(number: i32) -> Option<&'static str> {
+    match number {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        4 => Some("SIGILL"),
+        5 => Some("SIGTRAP"),
+        6 => Some("SIGABRT"),
+        7 => Some("SIGBUS"),
+        8 => Some("SIGFPE"),
+        9 => Some("SIGKILL"),
+        10 => Some("SIGUSR1"),
+        11 => Some("SIGSEGV"),
+        12 => Some("SIGUSR2"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        16 => Some("SIGSTKFLT"),
+        17 => Some("SIGCHLD"),
+        18 => Some("SIGCONT"),
+        19 => Some("SIGSTOP"),
+        20 => Some("SIGTSTP"),
+        21 => Some("SIGTTIN"),
+        22 => Some("SIGTTOU"),
+        23 => Some("SIGURG"),
+        24 => Some("SIGXCPU"),
+        25 => Some("SIGXFSZ"),
+        26 => Some("SIGVTALRM"),
+        27 => Some("SIGPROF"),
+        28 => Some("SIGWINCH"),
+        29 => Some("SIGIO"),
+        30 => Some("SIGPWR"),
+        31 => Some("SIGSYS"),
+        _ => None,
+    }
 }
 
 /// One host binding function (dsh `PtcBindingFunction`): one lossless
@@ -258,7 +303,7 @@ impl Cancellation {
     }
 
     /// Wires the run loop's event channel into this handle.
-    fn register(&self, tx: Sender<DriverEvent>) {
+    pub(crate) fn register(&self, tx: Sender<DriverEvent>) {
         if let Ok(mut slot) = self.tx.lock() {
             *slot = Some(tx);
         }
@@ -266,7 +311,7 @@ impl Cancellation {
 
     /// Detaches the event channel at run end (the timer may still hold
     /// a sender; it exits on its own cancel receiver).
-    fn deregister(&self) {
+    pub(crate) fn deregister(&self) {
         if let Ok(mut slot) = self.tx.lock() {
             *slot = None;
         }
@@ -501,8 +546,12 @@ fn message_of(error: &str) -> String {
 }
 
 /// One driver-channel event.
+///
+/// Shared by the per-call run loop and the persistent kernel loop: the
+/// pump threads are protocol-agnostic byte movers, and both loops settle
+/// on the same event vocabulary.
 #[derive(Debug)]
-enum DriverEvent {
+pub(crate) enum DriverEvent {
     /// Decoded program output text (admitted into the ledger).
     OutputChunk {
         /// Whether this is stderr (stdout otherwise).
@@ -600,7 +649,11 @@ impl Utf8Tail {
 }
 
 /// Pumps one output stream into the driver channel.
-fn pump_output(stderr: bool, mut reader: Box<dyn Read + Send>, tx: &Sender<DriverEvent>) {
+pub(crate) fn pump_output(
+    stderr: bool,
+    mut reader: Box<dyn Read + Send>,
+    tx: &Sender<DriverEvent>,
+) {
     let mut tail = Utf8Tail::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
@@ -639,7 +692,7 @@ fn pump_output(stderr: bool, mut reader: Box<dyn Read + Send>, tx: &Sender<Drive
 
 /// Pumps the control pipe into the frame parser and the driver
 /// channel.
-fn pump_control(
+pub(crate) fn pump_control(
     mut transport: Box<dyn ByteTransport>,
     max_frame_bytes: u64,
     tx: &Sender<DriverEvent>,
@@ -735,7 +788,7 @@ struct StreamEnd {
     clippy::cast_sign_loss,
     reason = "PtcConfig::validate gates the value to a non-negative safe integer"
 )]
-fn config_u64(value: f64) -> u64 {
+pub(crate) fn config_u64(value: f64) -> u64 {
     debug_assert!(
         crate::config::is_safe_integer(value) && value >= 0.0,
         "config fields are validated safe integers before execute"
@@ -1504,519 +1557,10 @@ fn finish_outcome(mut driver: RunDriver) -> RunOutcome {
 mod tests {
     use super::*;
     use crate::bindings::ErrorClassDecl;
-    use std::collections::VecDeque;
+    use crate::testutil::{
+        BoolLatch, ChildDouble, CountLatch, ScriptedExit, ScriptedReader, ScriptedSeams,
+    };
     use std::sync::Condvar;
-
-    /// One boolean wake latch: the flag a held reader, the exit
-    /// state, or a release gate waits on, paired with its condvar.
-    type BoolLatch = Arc<(Mutex<bool>, Condvar)>;
-
-    /// One counting latch: the invocation counter the pending-cap
-    /// helper threads report into, paired with its condvar.
-    type CountLatch = Arc<(Mutex<u32>, Condvar)>;
-
-    /// One single-direction in-memory pipe end; the writer appends to
-    /// the shared queue, the reader blocks on it (a scripted control
-    /// pipe or output stream).
-    #[derive(Debug, Clone)]
-    struct PipeEnd {
-        shared: Arc<(Mutex<VecDeque<u8>>, Condvar, AtomicBool)>,
-    }
-
-    impl PipeEnd {
-        /// A connected pair: bytes written to either end are read from
-        /// the other.
-        fn pair() -> (Self, Self) {
-            let shared = Arc::new((
-                Mutex::new(VecDeque::new()),
-                Condvar::new(),
-                AtomicBool::new(false),
-            ));
-            (
-                Self {
-                    shared: Arc::clone(&shared),
-                },
-                Self { shared },
-            )
-        }
-
-        /// Closes the pipe: pending and future reads return EOF once
-        /// the queue drains.
-        fn close(&self) {
-            self.shared.2.store(true, Ordering::Release);
-            self.shared.1.notify_all();
-        }
-
-        /// Appends bytes through a shared reference (the test-double
-        /// write path; the `ByteTransport` face stays `&mut` for the
-        /// host pumps).
-        fn push_bytes(&self, bytes: &[u8]) {
-            {
-                let mut queue = self
-                    .shared
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                queue.extend(bytes.iter().copied());
-            }
-            self.shared.1.notify_all();
-        }
-
-        /// Reads exactly `count` bytes, blocking as needed.
-        fn read_full(&self, count: usize) -> Vec<u8> {
-            let mut out = Vec::with_capacity(count);
-            while out.len() < count {
-                let mut queue = self
-                    .shared
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                while queue.is_empty() {
-                    if self.shared.2.load(Ordering::Acquire) {
-                        return out;
-                    }
-                    queue = self
-                        .shared
-                        .1
-                        .wait(queue)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-                let take = (count - out.len()).min(queue.len());
-                out.extend(queue.drain(..take));
-                if out.len() == count {
-                    drop(queue);
-                    return out;
-                }
-            }
-            out
-        }
-    }
-
-    impl ByteTransport for PipeEnd {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            // The EOF probe runs before the guard's live range; the
-            // locked re-check orders the close flag against queued
-            // bytes.
-            if self.shared.2.load(Ordering::Acquire) {
-                let mut queue = self
-                    .shared
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if queue.is_empty() {
-                    return Ok(0);
-                }
-                let take = buf.len().min(queue.len());
-                for (slot, byte) in buf.iter_mut().zip(queue.drain(..take)) {
-                    *slot = byte;
-                }
-                drop(queue);
-                return Ok(take);
-            }
-            let mut queue = self
-                .shared
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while queue.is_empty() {
-                queue = self
-                    .shared
-                    .1
-                    .wait(queue)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if self.shared.2.load(Ordering::Acquire) && queue.is_empty() {
-                    return Ok(0);
-                }
-            }
-            let take = buf.len().min(queue.len());
-            for (slot, byte) in buf.iter_mut().zip(queue.drain(..take)) {
-                *slot = byte;
-            }
-            drop(queue);
-            Ok(take)
-        }
-
-        fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
-            {
-                let mut queue = self
-                    .shared
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                queue.extend(buf.iter().copied());
-            }
-            self.shared.1.notify_all();
-            Ok(())
-        }
-    }
-
-    /// A scripted stdout/stderr stream: queued read results plus an
-    /// optional hold-until-terminated latch (the OS EOF the production
-    /// pipes deliver after the kill).
-    #[derive(Debug)]
-    struct ScriptedReader {
-        chunks: VecDeque<std::io::Result<Vec<u8>>>,
-        hold: bool,
-        terminated: BoolLatch,
-    }
-
-    impl ScriptedReader {
-        /// A stream that EOFs immediately.
-        fn eof() -> Self {
-            Self {
-                chunks: VecDeque::new(),
-                hold: false,
-                terminated: Arc::new((Mutex::new(false), Condvar::new())),
-            }
-        }
-
-        /// A stream that yields one transport error immediately.
-        fn failing(message: &str) -> Self {
-            let mut chunks = VecDeque::new();
-            chunks.push_back(Err(std::io::Error::other(message)));
-            Self {
-                chunks,
-                ..Self::eof()
-            }
-        }
-
-        /// A stream that blocks until termination, then EOFs cleanly.
-        fn held() -> Self {
-            Self {
-                hold: true,
-                ..Self::eof()
-            }
-        }
-
-        /// A stream that blocks until termination, then fails (the
-        /// cleanup-failure arm).
-        fn failing_after_terminate(message: &str) -> Self {
-            Self {
-                hold: true,
-                chunks: {
-                    let mut chunks = VecDeque::new();
-                    chunks.push_back(Err(std::io::Error::other(message)));
-                    chunks
-                },
-                ..Self::eof()
-            }
-        }
-    }
-
-    impl Read for ScriptedReader {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.hold {
-                // A held stream blocks until the child's termination
-                // wakes it, then delivers its queued result (a clean
-                // EOF or the scripted cleanup failure).
-                let (lock, condvar) = &*self.terminated;
-                let mut terminated = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                while !*terminated {
-                    terminated = condvar
-                        .wait(terminated)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-                drop(terminated);
-            }
-            if let Some(next) = self.chunks.pop_front() {
-                let chunk = next?;
-                let take = buf.len().min(chunk.len());
-                buf[..take].copy_from_slice(&chunk[..take]);
-                if take < chunk.len() {
-                    let rest = chunk[take..].to_vec();
-                    self.chunks.push_front(Ok(rest));
-                }
-                return Ok(take);
-            }
-            Ok(0)
-        }
-    }
-
-    /// The shared exit state of a scripted child.
-    #[derive(Debug)]
-    struct ScriptedExit {
-        outcome: ExitOutcome,
-        state: BoolLatch,
-        wake: Mutex<Vec<BoolLatch>>,
-    }
-
-    impl ScriptedExit {
-        /// Exits the moment it is observed.
-        fn immediate(code: Option<i32>) -> Arc<Self> {
-            Arc::new(Self {
-                outcome: ExitOutcome { code },
-                state: Arc::new((Mutex::new(true), Condvar::new())),
-                wake: Mutex::new(Vec::new()),
-            })
-        }
-
-        /// Exits once terminated.
-        fn on_terminate(code: Option<i32>) -> Arc<Self> {
-            Arc::new(Self {
-                outcome: ExitOutcome { code },
-                state: Arc::new((Mutex::new(false), Condvar::new())),
-                wake: Mutex::new(Vec::new()),
-            })
-        }
-
-        /// Registers held-stream latches to wake at termination (the
-        /// OS EOF the production pipes deliver after the kill).
-        fn register_wake(&self, latches: Vec<Arc<(Mutex<bool>, Condvar)>>) {
-            if let Ok(mut wake) = self.wake.lock() {
-                wake.extend(latches);
-            }
-        }
-
-        fn observe_terminated(&self) {
-            {
-                let (lock, condvar) = &*self.state;
-                let mut terminated = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *terminated = true;
-                drop(terminated);
-                condvar.notify_all();
-            }
-            if let Ok(wake) = self.wake.lock() {
-                for latch in wake.iter() {
-                    let (lock, condvar) = &**latch;
-                    let mut terminated = lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *terminated = true;
-                    drop(terminated);
-                    condvar.notify_all();
-                }
-            }
-        }
-
-        fn wait_terminated(&self) {
-            let (lock, condvar) = &*self.state;
-            let mut terminated = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while !*terminated {
-                terminated = condvar
-                    .wait(terminated)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            drop(terminated);
-        }
-    }
-
-    impl Terminator for ScriptedExit {
-        fn terminate(&self) {
-            self.observe_terminated();
-        }
-    }
-
-    /// The moved reap face handed to the exit-waiter thread.
-    struct ExitHandle(Arc<ScriptedExit>);
-
-    impl ExitWaiter for ExitHandle {
-        fn wait(&mut self) -> ExitOutcome {
-            self.0.wait_terminated();
-            self.0.outcome
-        }
-    }
-
-    /// The host-side halves of one scripted child.
-    #[derive(Debug)]
-    struct HostHalves {
-        control_read: PipeEnd,
-        control_write: PipeEnd,
-        stdout: ScriptedReader,
-        stderr: ScriptedReader,
-        exit: Arc<ScriptedExit>,
-        held_terminated: Vec<Arc<(Mutex<bool>, Condvar)>>,
-    }
-
-    /// The test-side double: writes child frames, reads host frames,
-    /// and scripts the output streams and the exit.
-    #[derive(Debug)]
-    struct ChildDouble {
-        to_host: PipeEnd,
-        from_host: PipeEnd,
-    }
-
-    impl ChildDouble {
-        /// One connected child with the given stream and exit scripts.
-        fn new(
-            stdout: ScriptedReader,
-            stderr: ScriptedReader,
-            exit: Arc<ScriptedExit>,
-        ) -> (Self, HostHalves) {
-            let (to_host, control_read) = PipeEnd::pair();
-            let (control_write, from_host) = PipeEnd::pair();
-            let held: Vec<BoolLatch> = [
-                stdout.hold.then(|| Arc::clone(&stdout.terminated)),
-                stderr.hold.then(|| Arc::clone(&stderr.terminated)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            (
-                Self { to_host, from_host },
-                HostHalves {
-                    control_read,
-                    control_write,
-                    stdout,
-                    stderr,
-                    exit,
-                    held_terminated: held,
-                },
-            )
-        }
-
-        /// Closes both pipes so the host pumps observe EOF and wind
-        /// down.
-        fn close(&self) {
-            self.to_host.close();
-            self.from_host.close();
-        }
-
-        /// Queues one control frame the host parses.
-        fn send(&self, value: &Value) {
-            let frame = crate::channel::encode_frame(value);
-            self.to_host.push_bytes(&frame);
-        }
-
-        /// Reads one host frame (the boot handshake or a binding
-        /// reply).
-        fn recv(&self) -> Value {
-            let header = self.from_host.read_full(4);
-            assert_eq!(header.len(), 4, "host wrote a frame header");
-            let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-            let body = self.from_host.read_full(length);
-            assert_eq!(body.len(), length, "host wrote a complete frame");
-            serde_json::from_slice(&body).expect("host frame is JSON")
-        }
-    }
-
-    impl Drop for ChildDouble {
-        fn drop(&mut self) {
-            self.close();
-        }
-    }
-
-    /// The scripted execution seams: fixed resolutions plus request
-    /// recordings.
-    #[derive(Debug, Default)]
-    struct ScriptedSeams {
-        node: Option<Result<PathBuf, ResolveNodeError>>,
-        confined: Option<Result<ConfinedArgv, ConfineError>>,
-        spawn_error: Option<std::io::Error>,
-        spawn_failure: bool,
-        classify: Option<String>,
-        halves: Mutex<Option<HostHalves>>,
-        confine_calls: Mutex<Vec<(Vec<String>, PolicyRequest)>>,
-        spawn_calls: Mutex<Vec<SpawnRequest>>,
-    }
-
-    impl ScriptedSeams {
-        /// The default happy-path seams holding the given child.
-        fn with_child(halves: HostHalves) -> Arc<Self> {
-            Arc::new(Self {
-                node: Some(Ok(PathBuf::from("/usr/bin/node"))),
-                confined: Some(Ok(ConfinedArgv {
-                    argv: Vec::new(),
-                    enforcement: None,
-                    runner_failure_rules: Vec::new(),
-                    denial_signatures: Vec::new(),
-                })),
-                halves: Mutex::new(Some(halves)),
-                ..Self::default()
-            })
-        }
-
-        fn confine_calls(&self) -> Vec<(Vec<String>, PolicyRequest)> {
-            self.confine_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        }
-
-        fn spawn_calls(&self) -> Vec<SpawnRequest> {
-            self.spawn_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        }
-    }
-
-    impl ExecSeams for ScriptedSeams {
-        fn resolve_node(&self) -> Result<PathBuf, ResolveNodeError> {
-            self.node.clone().expect("scripted node resolution")
-        }
-
-        fn spawn(&self, request: &SpawnRequest) -> Result<SpawnedChild, std::io::Error> {
-            self.spawn_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(request.clone());
-            if let Some(error) = &self.spawn_error {
-                return Err(std::io::Error::new(error.kind(), error.to_string()));
-            }
-            let mut halves = self
-                .halves
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .expect("one scripted child per run");
-            halves
-                .exit
-                .register_wake(std::mem::take(&mut halves.held_terminated));
-            let terminator = Arc::clone(&halves.exit);
-            Ok(SpawnedChild {
-                control_read: Box::new(halves.control_read),
-                control_write: Box::new(halves.control_write),
-                stdout: Box::new(halves.stdout),
-                stderr: Box::new(halves.stderr),
-                terminator,
-                exit_waiter: Box::new(ExitHandle(halves.exit)),
-            })
-        }
-
-        fn confine(
-            &self,
-            argv: Vec<String>,
-            policy: &PolicyRequest,
-        ) -> Result<ConfinedArgv, ConfineError> {
-            self.confine_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((argv.clone(), policy.clone()));
-            let confined = self
-                .confined
-                .clone()
-                .expect("scripted confine")
-                .map_err(|error| match error {
-                    ConfineError::Unavailable(message) => ConfineError::Unavailable(message),
-                    ConfineError::Other(message) => ConfineError::Other(message),
-                })?;
-            Ok(ConfinedArgv { argv, ..confined })
-        }
-
-        fn classify_runner_failure(
-            &self,
-            _exit_code: Option<i32>,
-            _stderr_tail: &str,
-            _rules: &[RunnerFailureRule],
-        ) -> Option<String> {
-            self.classify.clone()
-        }
-
-        fn is_spawn_failure(
-            &self,
-            _error: &std::io::Error,
-            _runner: Option<&str>,
-            _workdir: &Path,
-        ) -> bool {
-            self.spawn_failure
-        }
-    }
 
     /// One probe binding echoing its argument back.
     fn echo_binding() -> BindingNamespace {
@@ -2421,7 +1965,7 @@ mod tests {
         let seams = Arc::new(ScriptedSeams {
             node: Some(Ok(PathBuf::from("/usr/bin/node"))),
             confined: Some(Err(ConfineError::Unavailable("backend gone".to_owned()))),
-            halves: Mutex::new(Some(halves)),
+            halves: Mutex::new(std::collections::VecDeque::from([halves])),
             ..ScriptedSeams::default()
         });
         let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
@@ -2452,7 +1996,7 @@ mod tests {
                 "spawn node ENOENT",
             )),
             spawn_failure: true,
-            halves: Mutex::new(Some(halves)),
+            halves: Mutex::new(std::collections::VecDeque::from([halves])),
             ..ScriptedSeams::default()
         });
         let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
@@ -2528,7 +2072,7 @@ mod tests {
         );
         let seams = Arc::new(ScriptedSeams {
             node: Some(Err(ResolveNodeError::NotFound("node".to_owned()))),
-            halves: Mutex::new(Some(halves)),
+            halves: Mutex::new(std::collections::VecDeque::from([halves])),
             ..ScriptedSeams::default()
         });
         let outcome = execute(&spec(vec![], None), &config, seams.as_ref());

@@ -841,9 +841,14 @@ fn check_value(schema: &Value, value: &Value, path: &str) -> Vec<String> {
         let path = frame.path.clone();
         let record = node.as_object();
         let type_value = record.and_then(|r| r.get("type"));
-        let schema_type = type_value.map(|value| {
-            SchemaType::of(value).unwrap_or_else(|| unreachable!("schema type outside subset")) // unreachable by contract
-        });
+        // The dsh author-only `json` node (dsh `valueSchemaSpecToJsonSchema`
+        // docs: "the author-only `json` node becomes an annotation-only
+        // schema"; dsh ptc.ts writes `{type: 'json'}` verbatim into the
+        // reserved run_code output schema, which bypasses the define-time
+        // walk on both sides): any string outside the enforced subset is
+        // an unconstrained-JSON annotation here, never a panic — dsh's
+        // value walk cannot throw past its own containment either.
+        let schema_type = type_value.and_then(SchemaType::of);
         if record.is_some_and(|r| r.contains_key("oneOf")) {
             frame.kind = Some(FrameKind::OneOf);
             let branches = node
@@ -1193,6 +1198,33 @@ additionalProperties/items/enum/const + annotations)"
         assert_eq!(
             validate_json_schema_value(&array_schema, &json!([1]), ""),
             vec!["\"[0]\" must be a string".to_owned()]
+        );
+    }
+
+    #[test]
+    fn validate_treats_the_dsh_json_type_as_annotation_only() {
+        // The dsh run_code output schema writes `{type: 'json'}` verbatim
+        // (dsh ptc.ts; the reserved name bypasses the define-time walk on
+        // both sides): the author-only `json` spelling is an
+        // unconstrained-JSON annotation, never a panic.
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "logs": { "type": "array", "items": { "type": "string" } },
+                "result": { "type": "json" },
+            },
+        });
+        assert_eq!(
+            validate_json_schema_value(
+                &schema,
+                &json!({"logs": [], "result": {"any": [1, true]}}),
+                "value"
+            ),
+            [] as [std::string::String; 0]
+        );
+        assert_eq!(
+            validate_json_schema_value(&schema, &json!({"logs": ["ok"], "result": null}), "value"),
+            [] as [std::string::String; 0]
         );
     }
 

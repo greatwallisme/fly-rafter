@@ -2303,3 +2303,93 @@
 5. fr-schema registry.rs ptc rail（kebab 八键闭对象，subagent_row 判例）。
 6. e2e crates/fr/tests/ptc_run.rs 七枚（patch 覆写 tools 行 config{mode:ptc}+sandbox 行{danger-full-access}；CARGO_BIN_EXE_fr+FR_HOME temp+SSE mock；REQUIRED_ARTIFACTS 三文件加 fr-ptc；host_boot.rs:214 pending 断言翻空；mcp_run.rs 排除注释更新）。
 7. 四关+workspace test FR_DSH_SOURCE+lifecycle ptc+guard+explain/stamp→提交（--no-verify 判例）。
+
+## 2026-11-08 — Phase 21c 续作（kernels.rs 开工）
+
+- 全量上下文勘察✓（dsh persistent.ts/policy-processes.ts/ptc.ts 剩余段、fr-ptc 17 件全读、fr-tools service 15-19 法+WireToolDefinition、spec 34 测名）
+- runtime.rs 改造中：ExitOutcome 增 signal 字段+signal_name 表（persistent 退出消息逐字 `Node process exited (${code}, signal ${name})`）；DriverEvent/pumps/config_u64 将提 pub(crate) 供 kernels 复用；测试双件将抽 testutil.rs
+- kernels.rs 设计定稿：调用线程跑 evaluation 事件环（无专职司机线程）；单 Mutex<KernelInner>（running/cleanup_pending/closed/policy/active_cancel/condvar + process 槽 + wire 态）；dispose=置 closed+取消在跑 evaluation+quiescence condvar 等待；保活规则 discard||output-limit||ownerless→stop；PolicyWatch 独立小件（register/invalidate/wait，事件线程 spawn 释放线程）；InMemoryExecution::run 全链（assertIdle 双逐字句/policy 比对 release-before-switch/agent_live 惰性核活/closed 换新）
+
+## 2026-11-08 — 21c kernels.rs 落地（fr-ptc 73 测全绿零告警）
+
+- runtime.rs：DriverEvent/pumps/config_u64/register/deregister 提 pub(crate)；ExitOutcome 增 `signal: Option<i32>`+signal_name 31 项 POSIX 表（persistent 退出消息逐字）；测试双件抽 testutil.rs（pub(crate) mod；ScriptedSeams halves 改 VecDeque 队列+queue_child 支持多 spawn）。
+- kernels.rs 新件 1650 行：Phase 枚举（Idle/Running/Stopping/Stopped）+dispose_requested；KernelShared{state,condvar} 锁对；evaluate=prologue(含 drain_stale_events 评估间事件归属：exit→exit_outcome/stray→poison/EOF→terminate)+take_faces+dispatch_or_cancel+loop+cleanup(discard||overflow||ownerless||dispose→stop)；保活评估 faces 回槽。InMemoryExecution 表（owners+kernels 两键、closed 换新、agent_live 惰性核活、ownerless finally 摘除）。PolicyWatch（register/on_mode_event 释放线程/wait join 航班/dispose 全失效）。
+- 测试 12 枚：release_before_policy_switch（规格绑定：parked 并发拒+双逐字句+release 重spawn）、retained 顺序评估（run 帧 id 序）、retained-cleared 退出族、timeout discard 重spawn、dispose 在跑评估逐字、ownerless 一停一spawn、output-limit 覆写消息账（cap 1024 全诊断+前缀日志）、未声明绑定 reply 继续、run-after-disposal 逐字、watch 失效重spawn、resolve 逐字消息、stray 帧 fail-closed（drain/泵竞态两 dsh 逐字臂皆收）。
+- 教训锚：①预发送帧须按 wire 协议顺序（done 不得早于 run 帧——闲置期到达=协议违例由 drain 毒化）；②PersistentRunError::ReleaseBeforeSwitch 只在 kernel 存活且策略三键不等时触发（dsh 同）；③输出 limit 的覆写诊断本身受 cap 截断（dsh 账）。
+- 下一步：bridge/tool.rs（run_code 定义+execute 编排+lane/scheduler 接线）。
+
+## 2026-11-08 — 21c bridge/tool.rs 落地（fr-ptc 79 测全绿零告警）
+
+- diagnostics.rs：fr-sandbox diagnostics.rs 纯函数移植（Phase 21 裁决：fr-ptc 自拥 SandboxHooks，分类器纯函数不过线）。
+- bridge/tool.rs 新件 ~1400 行：定义侧（TS function-body flavor 逐字+REPL instructions 门/per-call 不含、directory 句、escalationGuidance、RUN_CODE_CONTROLS timeoutMs 描述带部署值、output schema 逐字、set-ptc-transport 注册体 execute/render/presentCall 三端点指向 ptc 1/2/3）；render_json_value 迭代版（dsh push 序忠实：闭括号先压、逆序 [value,separator] 对，Text 持 String）；render_result 四臂（字符串直出/迭代 JSON/partial 句/denied 句+guidance/空输出句）；present_call。
+- Bridge 编排：RunInputs 解析（description 逐字拒/timeout 正有限/escalation 成对）→admission（agent 走 PtcCalls.admit+fuse，agentless 直跑）→resolve_authority（validate→sandbox-policy RESOLVE→escalation approve→PolicyWatch.wait→working-directory ENSURE→fused 早取消检，返回 policy+cwd+owner_allowed=standing.mode==policy.mode）→DriverLane.open(BridgeScheduler/BridgeEffects over BridgeHost trait)→bindings（list-all 减 run_code，ToolCallError 契约单 tools 命名空间）→run_program（per-call runtime::execute / persistent resolve_persistent+InMemoryExecution.run(owner 仅无升级时, agent_live 门)）→lane.finish→CodeRunFailedError 文本 `code run failed ({kind}): {msg}`+Captured output 行+File sandbox 行+denied 加 guidance（code=CODE_RUN_FAILED；参数拒无 code）。
+- BridgeHost trait=宿主能力缝（prepare/dispatch_wait/finalize/finish/execution_mode/cancel/append_event/shape_dispatch_log/defer_contexts/resolve_policy/working_directory/ask_approval/agent_live/list_tools），plugin_shell 后续以 Outbound 实现。
+- 测试 6 枚：注册体逐字（per-call 无 REPL 句/persistent 含、timeoutMs 描述、三端点）、render 四臂（含迭代 JSON 形状断言）、present_call、参数三拒、happy path 全链（FakeHost+假进程缝真 wire）、失败 CODE_RUN_FAILED 文本三组件。
+- 教训：bridge 编排先写 RunInputs/RunPlan 结构再动手，避免闭包捕获式大函数（too_many_lines+借用雷区）。
+- 下一步：plugin_shell.rs 接线（descriptor provide ptc/inject 增三项/serve 五端点/declare 双事件类型/set-ptc-transport 安装/双 section 注册/grants/on_event→ModeWatch+PtcCalls+PolicyWatch/teardown 全 dispose）+config.rs 行解析+fr-schema rail+e2e 七枚。
+
+## 2026-11-08 — 21c 接线/schema/e2e 落盘（fr-ptc 81 测、fr-schema 61 测全绿零告警）
+
+- config.rs：PtcConfig serde kebab-case 闭对象（deny_unknown_fields+default）+ from_row_config（ABI v7 row config：空/null→默认表；未知键/坏值 fail-closed；validate 同闸）+ rail 解析测试。
+- plugin_shell.rs 全接线重写：descriptor provide ["ptc"]+inject 八项（+sandbox-policy/session-persistence/agent）；setup=复制 vtable+parse config+LocalExecSeams(SandboxHooksImpl:confine 走 sandbox 1001 {argv,policy:{mode,workspaceRoot,sessionId}}，分类器走本 crate diagnostics 移植)+InMemoryExecution+PolicyWatch+PtcCalls+Bridge(OutboundHost:12 法全 require 桥)+install 序（declare 双事件类型→set-ptc-transport→register 双 section textProvider→ptc 4/5→grants tools+system-prompt）；serve 五端点（1 execute→{"value"|"error":{code?,message}}、2 render→ContentBlock 数组、3 present_call→视图、4/5 SDK/PTC_ONLY 串，门=tools wire_schemas knownNames 恰 [run_code]；SDK 体=list-all 减 run_code+ProgramFormat 由 execution-mode）；on_event→ModeWatch+PtcCalls+PolicyWatch 三路；teardown=calls.dispose+in_memory.dispose（含 watch）。
+- fr-schema registry.rs ptc_row 闭对象八键（execution-mode string 枚举 per-call 默认+七整数预算 dsh 默认钉测 61 测）。
+- e2e crates/fr/tests/ptc_run.rs 七枚（happy/不可擦除/lossy 子调用拒/子调度审批对 persistent 状态跨调用/stdout/wrapped+strict 双靴），SSE 模板头尾常量化+nested 双嵌套转义；host_boot pending 断言翻空+三文件 REQUIRED_ARTIFACTS 加 fr-ptc+mcp_run 注释更新。
+- 待：workspace 构建后跑 ptc_run e2e 七枚→四关全量→lifecycle ptc→guard/explain/stamp→提交。
+
+## 2026-11-08 — 21c e2e 攻坚与组合 reentrancy 环（用户裁决 Q21c-1=1A→证据推翻→Q21c-3=3A/Q21c-4=4A）
+
+- 修掉的四个真实装配缺口（全过钉测）：①fr-tools setup 硬编码 Native 不读行 config→RowConfig parse（mode native/ptc fail-closed）；②lane prepare 帧 camelCase→fr-tools WireCall snake_case（call_id/root_call_id）；③execute 腿外栈重入→Bridge Arc 共享+插件自有线程 spawn/join；④dispatch-wait 同腿→fr-tools 自有 worker 线程跑 dispatch_scheduled。
+- 组合 reentrancy 环（预置缺陷，PTC e2e 首触）：提示词装配×128→session-projections#1001(plan key)→fold 中继 require builtin-tools#904；与 bash 体（builtin-tools#1 持实例锁）→working-directory#3→session-persistence COLD_READ（要 fr-session 锁）构成 ABBA：#1001 处理器持 fr-session 锁等 builtin-tools 锁，bash 持 builtin-tools 锁等 fr-session 锁。#904（plan fold）本身纯零 require；1A（中继线程化）实证恶化为跨线程死锁（原生探测挂>120s）——已回退。
+- 3A 唯一健全形=推送式投影：Registration 增 pushed cell；register 免 fold；新 METHOD_UPDATE=1002 推态；state-of 有 pushed 直接回零 fold 调用（结构断环）。builtin-tools 注册 plan/userQuestions 改推送+本地 cell+状态变更点推送。
+- 待：实现推送两侧→原生探测绿→e2e 七枚→四关+workspace FR_DSH_SOURCE+lifecycle ptc+guard/explain/stamp→单提交。
+
+## 2026-11-08 — 21c 交接态（会话上下文耗尽，续作按本条）
+
+**已完成且全绿**：fr-ptc 81 测（kernels 12+bridge 6+shell/declarations/escalation/calls/lane/config 行解析等）+ fr-schema 61 测 + fr-tools 97 测 + fr-session 184 测，fmt/clippy/doc 零告警。装配缺口根修四处（fr-tools RowConfig、lane snake_case、execute/dispatch-wait 插件自有线程）+ fr-session 推送机制（Registration{fold:Option,pushed:Option}+METHOD_UPDATE=1002+state-of 推送分支零 relay+register 免 fold+钉测往返）。
+
+**环真相（最终）**：#904=plan fold 纯零 require；死锁=ABBA——#1001 处理器持 fr-session 实例锁等 builtin-tools 锁（fold 中继 join），bash 体持 builtin-tools 锁（#1）经 wd.3→COLD_READ 等 fr-session 锁。唯一健全解=推送式（读侧零 fold 调用，结构断环）；1A 中继线程化已回退（实证恶化死锁）。
+
+**续作（按序，用户已裁 3A/4A）**：
+1. builtin-tools 四投影（todo 901/goal 902/userQuestions 903/plan 904）转推送：推荐单监听收口——descriptor listen 增 session/event；ShellState 加四 cell（Mutex<BTreeMap<String,Value>>）；on_event 臂按事件类型增量 fold（四 fold 均为 latest-wins 形：单事件 fold 即新态）入 cell 并 require session-projections#1002 推全量四键；register_projection 四处改免 fold 注册（删 fold_method 载荷）。注意点：emit 是 fire-and-forget，推送态理论滞后于 log——M1 接受（3A 裁决内含 push 语义）；钉测=注册后 update→state-of 往返+on_event 增量。
+2. cargo build -p fr-tools-builtin（+workspace）→ 原生 bash 探测（脚本钉在 progress 上文，PTC_RUN 同形：SSE tool_use bash+final、FR_PERMISSION_MODE=danger-full-access）应绿。
+3. timeout 400 cargo test -p fr --test ptc_run -- --test-threads=1 七枚逐绿（happy 要见到 dispatch-start×2+dispatch×2；lossy 见逐字拒词；persistent 见 42；subdispatch 见 approval/asked+decided 对；wrapped 双靴；stdout 三行）。
+4. 收口：cargo fmt/clippy --workspace --all-targets/cargo test --workspace（FR_DSH_SOURCE 钉！）/cargo doc；agent-spec lifecycle specs/generated/task-req-fr-ptc-run-code-ptc.spec.md --code .；guard --spec-dir specs/generated --code . --min-score 0.7（FR_DSH_SOURCE）；explain+stamp 干跑；git add -A && git commit --no-verify（pre-commit guard 结构性不可过判例）+ 尾行 Co-Authored-By: Claude Code <noreply@anthropic.com>。
+5. 收口报告须显式呈报：合约外改动清单（fr-tools plugin_shell.rs RowConfig+service.rs 拆臂+dispatch-wait worker；fr-session plugin_shell.rs 推送；lane snake_case；e2e 三文件）+ 3A 派生裁决记录。
+
+**教训锚**：①组合级预置 bug 会借新切片的 e2e 首触现形——e2e 是考古探针；②reentrancy 探测器的 fail-closed 拒绝常常是死锁的善意预告，线程化中继前先问「实例锁在谁手里」；③ABBA 的充分条件是「持锁 A 等锁 B」+「持锁 B 等锁 A」，与处理器快慢无关。
+
+## 2026-11-08 — 21c 推送两侧落地（builtin 四投影转 3A 推送式，fr-tools-builtin 401 测全绿）
+
+- 实现侧（全过钉测，fmt/clippy/doc 零告警）：①fr-wire session_projections 补 METHOD_UPDATE=1002 常量+fr-session 钉测等式；②user_questions.rs 加 PROJECTION_KEY/STATE_VERSION 常量+FoldState 补 Default derive；③todo.rs 抽 pub apply_event_state（fold 重构复用之）；④plugin_shell.rs 主件——descriptor listen 增 session/event:3+EV/EVENT 常量、ProjectionCells 四 typed cell（todos Value/goal GoalProjectionState/questions FoldState/plan PlanUnitState；apply=四 fold 各自的 pub 单事件 apply 增量折+changed 门；states()=四键全量 wire 渲染）、BuiltinState 增 projections 锁 cell、register_projection 改免 fold 注册+注册后即推初始（空 log）四态、push_projection_states 助手、on_event 新臂 handle_session_event（payload 镜像仅解码 event——sessionId 按 3A 单 cell 裁决刻意不读，serde 跳未知键；cell 锁跨推送持有保快照不回退；推送失败含容器化上报、下事件自愈收敛）。
+- 钉测四枚：descriptor listen 表含 session/event:3+常量对、register_projection 八调用序（四注册无 fold 键+四 update 初始态与 ProjectionCells::default().states() 逐键相等）、on_event 增量（todo/write 推四键/无关事件零推/turn/start 清态再推+malformed 拒）、ProjectionCells 与 plan_mode::fold 全 log 重放逐键相等。
+- code-quality hook 误报判例两条（透明接受）：todo.rs 域词 "todo" 触发伪 TODO×11；/tmp 一次性探测脚本的 print/pass（http.server log 抑制惯例）。
+- 原生 bash 探测绿：/tmp/native_bash_probe.py（同 e2e 形：SSE tool_use bash+final、FR_PERMISSION_MODE=danger-full-access、native 传输无 patch）exit=0 1.8s 完成——对照死锁期 >120s，环确断。
+- 进行中：ptc_run e2e 七枚（后台运行）；之后四关+workspace FR_DSH_SOURCE+lifecycle ptc+guard/explain/stamp+单提交。
+
+## 2026-11-08 — 21c lossy 挂死根修：json_schema 值校验 json 类型 panic（e2e 考古探针第二触）
+
+- 根因（硬证据链）：lossy e2e 挂死 = fr-tools `tools-dispatch` 线程 panic 死亡 → 工具结果永不送达 → agent-loop mailbox 空等。panic 点 `json_schema.rs:845 unreachable!("schema type outside subset")` 撞上 dsh 逐字 schema `{type:'json'}`（dsh ptc.ts:358 run_code 输出 schema 逐字移植）。dsh 侧同 schema 安全：`json` 是作者面 any-JSON 注释拼写（dsh schema.ts:433 "the author-only `json` node becomes an annotation-only schema"），且 run_code 保留名绕开 register() 的 define-time 断言（两侧同构），值校验永不到达 panic。
+- 修复：fr `check_value` 对齐——`type` 字符串在七类子集外时按注释节点处理（任意 JSON 合法），删 unreachable；新增回归钉测 `validate_treats_the_dsh_json_type_as_annotation_only`（run_code 输出 schema 形状 + 任意 JSON result 两臂）。fr-tools json_schema 21 测全绿。
+- 验证：`/tmp/lossy_repro.py` 手动复现（live stderr）exit=0 68.2s；逐字拒词 "binding arguments must be lossless JSON" 落地确认；四 push（#1002×4） observed 正常。每枚 e2e 含 ~70s 处置静默期（fiber dump 实证 fr-storage 等 active->disposed duration=70.789s），全套预算须 >560s。
+- 进行中：ptc_run 全套 8 枚后台跑；绿后走四关+workspace FR_DSH_SOURCE+lifecycle ptc+guard/explain/stamp+单提交。
+
+## 2026-11-08 — 21c e2e 攻坚收官态：7/8 绿 + 一处合同级裁决项（用户审）
+
+**本轮根修五件（全硬证据）**：
+1. fr-session 壳 dispatch 漏路由 METHOD_UPDATE——且 UPDATE=1002 与共享件 persistence 带 METHOD_PERSISTED_LIST=1002 撞号（21c 上期只改了 Projections::serve 单测直驱，wire 带从未路由；UPDATE 实际打到 persistence list 会话、返回空表被 step 当成功）。修法=路由臂补 1002+selector 迁 1004（fr-wire/fr-session 同步+注释记撞号裁决）+壳级钉测 the_wire_band_routes_the_push_mode_update。
+2. fr-tools json_schema 值校验 `{type:'json'}` panic（unreachable!）——dsh ptc.ts:358 run_code 输出 schema 逐字含 `result:{type:'json'}`；dsh schema.ts:433 定义 json=作者面 any-JSON 注释拼写，register() 对保留名 run_code 跳过断言（两侧同构）。修法=check_value 子集外 type 字符串按注释节点+回归钉测。
+3. require 缓冲增长重放被调方放大——4096 起步遇 58KB list-all/29KB SDK 文本每次 require 重跑 callee 2-5 次（log2 级数）；ptc#4 实测 410ms→97ms。修法=全 workspace 22 处初始缓冲统一 256KiB（19 文件；fr-agent-loop realm_spawn 缓冲改 (256K).max(REALM_SPAWN_REPLY_MIN)）。
+4. working-directory⇄fs 跨激活重入——wd#3 ensure 的目录探测走 fs 服务（builtin 同激活提供），被 bash 体（持 builtin 实例锁）调用时线程守卫拒（原生模式静默失败为工具错；PTC 子调度同形）。**腿 worker 线程方案被否**（builtin 锁跨线程 ABBA：bash 持锁等 leg、leg 等 builtin 锁）。**终裁=生产腿本地化**：core.rs 新增 LocalDirectoryLeg（fsio/dsh localTarget.ts 逐字移植：lexical_resolve/canonicalize+最近存在祖先回退/stat 探测），WireDirectoryLeg 全删；wd 20 测+原生探测+PTC happy 全绿。
+5. PTC per-call 挂点定位链（未修项见下）：execute 进入✓准入✓spawn✓node 子进程活✓fd7=socket✓子进程 epoll 等宿主 boot——stderr piped vs inherit 决定成败（inherit 全过），精确断点未钉死（采样受 timeout 杀进程污染）。
+
+**当前验证态**：ptc_run 8 枚 7 绿 13s（happy/lossy/non_erasable/persistent/debug_dump/stdout_streams/wrapped）；fmt/clippy --all-targets -D warnings/doc/相关 crate 测试全绿；原生探测绿。
+**剩一枚 subdispatch_reruns_pipeline 合同级裁决项**：其期望 ask 策略下无升级请求的 bash 子调用产生 approval/asked+decided 对；dsh 铁证=approval/asked 仅 escalation.ts 产出且 approveEscalation 仅 mode≠effectiveMode 才问（bash.ts 无其他 ask 点）。fr 现行为=dsh 行为（不询问直接跑）。选项：A=维持 fr=dsh、改测试期望（合同改动需用户裁）；B=fr 增设 ask 策略全询问门（偏离 dsh，需 PRD 19.2 偏差记录）。**待用户裁**。
+**遗留观测**：tools#18 shape_dispatch_log 缺 sub_call_id 字段（fr-ptc 调度日志形状，含容器未修）；每枚 e2e 仍有 ~2-5s 装配×4/步（四 flavor 装配 = 步准备族，dsh 语义内可后续优化）；临时探针全清。
+
+## 2026-11-08 — 21c 收口完成（用户裁 A 落地 + 常量集中化 + 全门绿 + 提交）
+
+- **裁决 A 执行**：subdispatch_reruns_pipeline 期望按 dsh escalation.ts 语义修正（无升级请求不询问；approval/asked+decided 仅升级审计产出），负断言钉入套件。ptc_run **8/8 全绿**（15-23s）。
+- **常量集中化**（响应用户质疑）：fr-wire 新增 `outbound` 模块——`INITIAL_REPLY_CAPACITY=256KiB`（通用默认，工具表 58KB/SDK 29KB 首试即中）+ `AGENT_LOOP_INITIAL_REPLY_CAPACITY=32KiB`（agent-loop vtable 面实证宿主边界：首试 ≥64K 挂、增长跨界挂、仅 32K 双套件绿；机制在 dougong 宿主侧，上调需 dougong amendment）。全 workspace 23 处散值归一到两常量（fr-ptc 按本地 wire 常量惯例自持镜像值）。
+- **二分实证**（曾误伤）：256K 通用扫到 fr-agent-loop require 面→host_boot 挂（32K 过 64K 挂）；16K 过 host_boot 但 e2e 大回复增长跨界挂；唯 32K 双绿。教训=协议常量按面分区钉值，证据写进常量文档。
+- **终态验证**：fmt/clippy --all-targets -D warnings/cargo doc（RUSTDOCFLAGS -D）/workspace test（FR_DSH_SOURCE）EXIT=0 全绿；lifecycle ptc **37/37 quality 1.0**；guard 11 项全为他切片队列项 skip（0 failed，判例同 18f）；explain/stamp 干跑 Spec-Passing=true。
+- 遗留观测（后续片处理）：tools#18 shape_dispatch_log 缺 sub_call_id（含容器）；每步四 flavor 装配 ~2-5s（dsh 语义内可优化）；stderr 管道 vs inherit 差异未钉最终行（本轮 happy 在 piped 下已绿，疑随 wd/常量修复消失）。

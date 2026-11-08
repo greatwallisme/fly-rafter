@@ -34,6 +34,52 @@ const DESCRIPTOR: &[u8] = concat!(
 )
 .as_bytes();
 
+/// The parsed row config (the bundle's planted keys).
+///
+/// The Phase 21 ruling wires the presentation mode through to the
+/// registry — the key existed since Phase 14 but had no consumer
+/// until the PTC transport landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowConfig {
+    /// The deployment presentation mode (default native).
+    pub mode: ToolPresentationMode,
+}
+
+impl Default for RowConfig {
+    fn default() -> Self {
+        Self {
+            mode: ToolPresentationMode::Native,
+        }
+    }
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent or JSON `null` yields the
+    /// defaults. Unknown keys belong to other slices' readers and are
+    /// ignored; a `mode` outside the vocabulary fails the activation
+    /// (fail-closed, the loader-rail spelling is kebab-free here).
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.is_empty() {
+            return Ok(Self::default());
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|error| format!("fr-tools config: {error}"))?;
+        if value.is_null() {
+            return Ok(Self::default());
+        }
+        let mode = match value.get("mode").and_then(serde_json::Value::as_str) {
+            None | Some("native") => ToolPresentationMode::Native,
+            Some("ptc") => ToolPresentationMode::Ptc,
+            Some(other) => {
+                return Err(format!(
+                    "fr-tools config: unknown presentation mode {other:?} (known: `native`, `ptc`)"
+                ));
+            }
+        };
+        Ok(Self { mode })
+    }
+}
+
 /// The shell state: the service over one registry.
 pub struct ShellState {
     service: ToolsService,
@@ -48,15 +94,15 @@ impl std::fmt::Debug for ShellState {
 }
 
 impl ShellState {
-    /// Assembles the state over one copied vtable (a null host keeps the
-    /// mirrors silent and listener registration declined: no seam, no
-    /// endpoints).
+    /// Assembles the state over one copied vtable and the row config
+    /// (a null host keeps the mirrors silent and listener registration
+    /// declined: no seam, no endpoints).
     #[must_use]
-    pub fn new(host: Option<HostSeam>) -> Self {
+    pub fn new(host: Option<HostSeam>, config: RowConfig) -> Self {
         let events = std::sync::Arc::new(ToolEvents::default());
         let emitter: std::sync::Arc<dyn ToolsEmitter> =
             std::sync::Arc::clone(&events) as std::sync::Arc<dyn ToolsEmitter>;
-        let registry = ToolRegistry::new(ToolPresentationMode::Native, emitter);
+        let registry = ToolRegistry::new(config.mode, emitter);
         let mut service = ToolsService::new(registry, events);
         if let Some(seam) = host {
             service.attach(seam);
@@ -112,9 +158,9 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
-) -> *mut std::os::raw::c_void {
+    config: *const u8,
+    config_len: usize,
+) -> *mut std::ffi::c_void {
     let seam = if host.is_null() {
         None
     } else {
@@ -122,7 +168,21 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostSeam::new(unsafe { *host }))
     };
-    Box::into_raw(Box::new(ShellState::new(seam))).cast::<std::ffi::c_void>()
+    let config_bytes: &[u8] = if config.is_null() {
+        // The kernel serializes an absent config as the JSON text
+        // `null`; a null pointer is the defensive ABI signal.
+        b"null"
+    } else {
+        // SAFETY: the setup contract keeps `config` readable for the
+        // duration of the call.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config) = RowConfig::parse(config_bytes) else {
+        // The refusal reaches the operator through the host's
+        // activation-failure surface (the fr-mcp judgment).
+        return std::ptr::null_mut();
+    };
+    Box::into_raw(Box::new(ShellState::new(seam, config))).cast::<std::ffi::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -229,13 +289,13 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{DESCRIPTOR, PLUGIN_NAME, ShellState, dispatch};
+    use super::{DESCRIPTOR, PLUGIN_NAME, RowConfig, ShellState, dispatch};
     use crate::service::METHOD_DESCRIBE;
     use serde_json::Value;
 
     #[test]
     fn describe_reports_the_shell_metadata() {
-        let mut state = ShellState::new(None);
+        let mut state = ShellState::new(None, RowConfig::default());
         let reply = dispatch(&mut state, METHOD_DESCRIBE, b"null").expect("describe");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["name"], PLUGIN_NAME);
@@ -255,7 +315,7 @@ mod tests {
 
     #[test]
     fn unknown_methods_fail_through_the_error_shape() {
-        let mut state = ShellState::new(None);
+        let mut state = ShellState::new(None, RowConfig::default());
         let failure = dispatch(&mut state, 42, b"null").expect_err("unknown");
         assert!(
             failure.0.contains("unknown fr-tools method 42"),

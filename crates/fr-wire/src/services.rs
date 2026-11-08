@@ -324,6 +324,15 @@ pub mod session_projections {
     pub const METHOD_REGISTER: u32 = 1000;
     /// Read one unit's state (`{id, key}`) — the registry relay.
     pub const METHOD_STATE_OF: u32 = 1001;
+    /// Pushes one registrant-held state (`{key, state}`; the 3A
+    /// push-ruling face).
+    ///
+    /// A foldless registration pairs with updates here, and state-of
+    /// answers the latest pushed cell with no fold relay (the
+    /// prompt-assembly ring cut). The selector sits at 1004 because the
+    /// shared fr-session artifact hands 1002-1003 to the persistence
+    /// band's persisted face (list/cold-read).
+    pub const METHOD_UPDATE: u32 = 1004;
 }
 
 /// The `'permission-presets'` service face (owner crate

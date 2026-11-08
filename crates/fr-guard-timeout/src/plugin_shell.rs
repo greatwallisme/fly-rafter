@@ -95,7 +95,7 @@ impl HostLink {
     /// Performs one synchronous cross-plugin call (growable buffer
     /// protocol).
     fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;

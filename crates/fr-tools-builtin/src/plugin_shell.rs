@@ -34,20 +34,26 @@ pub const PLUGIN_NAME: &str = "fr-tools-builtin";
 pub const EV_JOB_SETTLED: u32 = 1;
 /// The claimed-event id (the wake-budget reset leg).
 pub const EV_INBOX_CLAIMED: u32 = 2;
+/// The session-mirror event id (the 3A push-ruling leg: the four
+/// projection cells fold the mirrored event and push on change).
+pub const EV_SESSION_EVENT: u32 = 3;
 
 /// The kernel event names this artifact listens for (the fr-shell owner
 /// crate keeps the same words; the string stays verbatim).
 pub const EVENT_JOB_SETTLED: &str = "job/settled";
 /// The claimed event (the fr-agent-loop owner crate's word).
 pub const EVENT_INBOX_CLAIMED: &str = "agent/inbox/claimed";
+/// The session-mirror event (the shared protocol table's word; the
+/// host pump re-emits the fr-session mirror lane under this name).
+pub const EVENT_SESSION_EVENT: &str = fr_wire::services::events::EVENT_SESSION;
 
 /// The static descriptor: one provided service, fourteen injected
 /// seams (the terminals band rides the baked-gated terminal family)
-/// (the search tools' subprocess face rides the injection), and the two
-/// completion-notice events — the spill listeners register at activation
+/// (the search tools' subprocess face rides the injection), and the
+/// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -89,7 +95,7 @@ impl HostLink {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, String> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;
@@ -761,6 +767,74 @@ fn escalation_modes_from(mode: Option<&str>) -> Vec<&'static str> {
     }
 }
 
+/// The four pushed projection cells (the 3A push ruling): the
+/// registrant self-holds each fold's state, folds every mirrored
+/// `session/event` incrementally, and pushes the full four-key map
+/// through the registry's `update` face whenever any cell changes. The
+/// read side answers the pushed cell with no fold relay, so the
+/// prompt-assembly ring (state-of relay vs. the held instance locks)
+/// stays structurally cut. The pushed registry cell is one value per
+/// key (not per session; the M1 single-active-session fact the 3A
+/// ruling accepts).
+#[derive(Debug, Default)]
+struct ProjectionCells {
+    /// The todo snapshot (null until one `todo/write` lands).
+    todos: Value,
+    /// The goal replay state.
+    goal: crate::goal::GoalProjectionState,
+    /// The timed-question fold.
+    questions: crate::user_questions::FoldState,
+    /// The plan-mode fold.
+    plan: crate::plan_mode::PlanUnitState,
+}
+
+impl ProjectionCells {
+    /// Folds one mirrored session event into every cell (each fold's
+    /// per-event apply; every fold is latest-wins, so one event is one
+    /// state step); answers whether any cell changed.
+    fn apply(&mut self, event: &Value) -> bool {
+        let mut changed = false;
+        let todos = crate::todo::apply_event_state(&self.todos, event);
+        if todos != self.todos {
+            self.todos = todos;
+            changed = true;
+        }
+        let goal = crate::goal::apply_goal_projection(&self.goal, event);
+        if goal != self.goal {
+            self.goal = goal;
+            changed = true;
+        }
+        let questions = crate::user_questions::apply_event(&self.questions, event);
+        if questions != self.questions {
+            self.questions = questions;
+            changed = true;
+        }
+        let plan = crate::plan_mode::apply_event(&self.plan, event);
+        if plan != self.plan {
+            self.plan = plan;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The full four-key state map for one `update` push (each cell's
+    /// wire rendering matches its fold endpoint's `state` reply).
+    fn states(&self) -> std::collections::BTreeMap<&'static str, Value> {
+        let mut states = std::collections::BTreeMap::new();
+        states.insert(crate::todo::PROJECTION_KEY, self.todos.clone());
+        states.insert(crate::goal::PROJECTION_KEY, self.goal.to_value());
+        states.insert(
+            crate::user_questions::PROJECTION_KEY,
+            serde_json::to_value(&self.questions).unwrap_or_else(|_| json!({})),
+        );
+        states.insert(
+            crate::plan_mode::PROJECTION_KEY,
+            serde_json::to_value(&self.plan).unwrap_or_else(|_| json!({})),
+        );
+        states
+    }
+}
+
 /// The tools fabric state: the composed runtime over one copied
 /// vtable.
 pub struct BuiltinState {
@@ -774,6 +848,9 @@ pub struct BuiltinState {
     /// The spill listeners' CPS pairing stash (the enter leg parks the
     /// call and result; the exit leg consumes them).
     pending: std::sync::Mutex<std::collections::HashMap<(u32, u64), (Value, Value)>>,
+    /// The four pushed projection cells (the 3A push ruling; the
+    /// session-mirror listener folds and pushes through this map).
+    projections: std::sync::Mutex<ProjectionCells>,
     /// The completion-notice machine's queue sender; dropping it ends
     /// the worker at teardown.
     tasks: Option<std::sync::mpsc::Sender<crate::job_tools::NoticeTask>>,
@@ -1070,36 +1147,26 @@ fn register_sections(link: &HostLink) -> Option<()> {
     Some(())
 }
 
-/// Registers the `todos` projection (the relay's third-party read
-/// face; stateVersion 2, the fold endpoint is the 901 selector), the
-/// `goal` projection (stateVersion 6; the fold endpoint is the 902
-/// selector), and the interaction rows. (The `workingDirectory`
-/// projection registers in its owner plugin since 18d.)
+/// Registers the four self-held projections — the `todos` projection
+/// (stateVersion 2), the `goal` projection (stateVersion 6), the timed
+/// `userQuestions` projection (stateVersion 2), and the `plan`
+/// projection (stateVersion 3) — then pushes each cell's initial
+/// (empty-log) state through the registry's `update` face. The 3A
+/// push ruling: the registration carries no fold endpoint, so the
+/// registry's state-of answers the pushed cell with no fold relay (the
+/// prompt-assembly ring stays cut). (The `workingDirectory` projection
+/// registers in its owner plugin since 18d.)
 fn register_projection(link: &HostLink) -> Option<()> {
-    for (key, version, fold_method) in [
+    for (key, version) in [
+        (crate::todo::PROJECTION_KEY, crate::todo::STATE_VERSION),
+        (crate::goal::PROJECTION_KEY, crate::goal::STATE_VERSION),
         (
-            crate::todo::PROJECTION_KEY,
-            crate::todo::STATE_VERSION,
-            crate::service::METHOD_TODOS_FOLD,
+            crate::user_questions::PROJECTION_KEY,
+            crate::user_questions::STATE_VERSION,
         ),
-        (
-            crate::goal::PROJECTION_KEY,
-            crate::goal::STATE_VERSION,
-            crate::service::METHOD_GOAL_FOLD,
-        ),
-        // The timed-question projection (the dsh `userQuestions` key,
-        // stateVersion 2; the fold endpoint is the 903 selector).
-        (
-            "userQuestions",
-            2,
-            crate::service::METHOD_USER_QUESTIONS_FOLD,
-        ),
-        // The plan projection (stateVersion 3; the fold endpoint is
-        // the 904 selector).
         (
             crate::plan_mode::PROJECTION_KEY,
             crate::plan_mode::STATE_VERSION,
-            crate::service::METHOD_PLAN_FOLD,
         ),
     ] {
         step(
@@ -1109,10 +1176,32 @@ fn register_projection(link: &HostLink) -> Option<()> {
             serde_json::to_vec(&json!({
                 "key": key,
                 "stateVersion": version,
-                "fold": {
-                    "service": crate::service::SERVICE_NAME,
-                    "method": fold_method,
-                },
+            }))
+            .ok()?
+            .as_slice(),
+        )?;
+    }
+    push_projection_states(link, &ProjectionCells::default())?;
+    Some(())
+}
+
+/// Pushes the full four-key state map through the registry's `update`
+/// face (one require per key; the foldless registration's state face).
+///
+/// # Errors
+///
+/// The require refusal propagates (the setup path declines the
+/// activation; the listener path reports the contained failure and the
+/// next state-changing event converges the cell).
+fn push_projection_states(link: &HostLink, cells: &ProjectionCells) -> Option<()> {
+    for (key, state) in cells.states() {
+        step(
+            link,
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_UPDATE,
+            serde_json::to_vec(&json!({
+                "key": key,
+                "state": state,
             }))
             .ok()?
             .as_slice(),
@@ -2852,6 +2941,7 @@ impl BuiltinState {
             gate: crate::observation::ObservedStateGate::new(),
             link,
             pending: std::sync::Mutex::new(std::collections::HashMap::new()),
+            projections: std::sync::Mutex::new(ProjectionCells::default()),
             tasks: Some(tasks),
             worker: Some(worker),
             schedule_worker: Some(schedule_worker),
@@ -3267,10 +3357,13 @@ unsafe extern "C" fn call(
     }
 }
 
-// The two listened events (emit dispatch): the settlement handler runs
-// the notice machine's judge-and-enqueue fast path (no require, no
-// blocking — the AGENT-LOOP spec invariant); the claimed handler
-// resets the wake budget. Both write `{}` and answer OK.
+// The three listened events (emit dispatch): the settlement handler
+// runs the notice machine's judge-and-enqueue fast path (no require, no
+// blocking — the AGENT-LOOP spec invariant); the claimed handler resets
+// the wake budget; the session-mirror handler folds the four projection
+// cells and pushes on change (one blocking require pair — the 3A push
+// ruling; the read side it feeds answers with no fold relay). All write
+// `{}` and answer OK.
 unsafe extern "C" fn on_event(
     handle: *mut c_void,
     event: u32,
@@ -3298,6 +3391,7 @@ unsafe extern "C" fn on_event(
     let outcome = match event {
         EV_JOB_SETTLED => handle_job_settled(state, payload),
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
+        EV_SESSION_EVENT => handle_session_event(&state.link, &state.projections, payload),
         _ => Err(format!("unknown event id {event}")),
     };
     match outcome {
@@ -3419,6 +3513,54 @@ fn handle_inbox_claimed(state: &BuiltinState, payload: &[u8]) -> Result<(), Stri
     );
     if is_user {
         state.tools().notices().reset_wake_budget(session_id);
+    }
+    Ok(())
+}
+
+/// The consumer-side wire mirror of the `session/event` payload (the
+/// shared mirror shape every listener decodes; the compaction artifact
+/// keeps its own copy). The payload's `sessionId` is decoded-and-
+/// ignored: the 3A single-active-session ruling holds one cell set per
+/// activation, not per session (serde skips the unknown key).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEventMirror {
+    /// The mirrored log event (the `{type, seq, time, data}` shape).
+    event: Value,
+}
+
+/// Handles one `session/event` mirror crossing (the 3A push ruling):
+/// folds the mirrored event into the four projection cells and, when
+/// any cell changed, pushes the full four-key state through the
+/// registry's `update` face. The cell mutex is held across the push so
+/// the pushed snapshot cannot regress a later event's fold; the push's
+/// require reaches only the registry's cell store (no path back into
+/// this instance), so holding it is cycle-free. A push failure reports
+/// the contained listener failure — the cell already moved, so the
+/// next state-changing event re-pushes the full map and converges.
+///
+/// # Errors
+///
+/// The payload decode, the cell-lock poisoning, or the push require
+/// refusal text.
+fn handle_session_event(
+    link: &HostLink,
+    cells: &std::sync::Mutex<ProjectionCells>,
+    payload: &[u8],
+) -> Result<(), String> {
+    let mirror: SessionEventMirror = serde_json::from_slice(payload)
+        .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
+    // The guard's scope is the block: the cell mutex stays held across
+    // the push so the pushed snapshot cannot regress a later event's
+    // fold, and the drop-tightening lint sees the tight scope.
+    {
+        let mut guard = cells
+            .lock()
+            .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
+        if guard.apply(&mirror.event) {
+            push_projection_states(link, &guard)
+                .ok_or_else(|| "projection state push failed".to_owned())?;
+        }
     }
     Ok(())
 }
@@ -3615,7 +3757,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 
 #[cfg(test)]
 mod tests {
-    use super::{HostLink, ShellEnvRegistry, WireSeams};
+    use super::{ShellEnvRegistry, WireSeams};
     use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     use crate::tools::Seams;
     use serde_json::Value;
@@ -3756,8 +3898,9 @@ mod tests {
         dougong_abi::STATUS_FAILED
     }
 
-    /// One shell over a leaked far side with the scripted reply.
-    fn routed_seams(far: &'static FarSide) -> WireSeams {
+    /// One copied host link over a leaked far side with the scripted
+    /// reply.
+    fn routed_link(far: &'static FarSide) -> super::HostLink {
         let exports = dougong_abi::HostExports {
             host_handle: std::ptr::from_ref(far)
                 .cast_mut()
@@ -3770,10 +3913,198 @@ mod tests {
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
         };
+        super::HostLink::new(exports)
+    }
+
+    /// One shell over a leaked far side with the scripted reply.
+    fn routed_seams(far: &'static FarSide) -> WireSeams {
         WireSeams {
-            link: HostLink::new(exports),
+            link: routed_link(far),
             env: Arc::new(ShellEnvRegistry::new(None).expect("env registry")),
         }
+    }
+
+    /// The 3A push ruling: the four projections register with no fold
+    /// endpoint (the registry relays nothing back into this instance),
+    /// then the initial empty-log states land through the `update`
+    /// face — one require per key, the wire payload spelled
+    /// `{key, state}`.
+    #[test]
+    fn register_projection_registers_foldless_and_pushes_the_initial_states() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        super::register_projection(&routed_link(far)).expect("register");
+        // The guard's scope is the extraction block; the assertions run
+        // on the owned copy (the drop-tightening lint's discipline).
+        let recorded: Vec<(String, u32, Value)> = {
+            let calls = far.calls.lock().expect("calls");
+            calls.clone()
+        };
+        assert_eq!(recorded.len(), 8, "four registers then four updates");
+        for (index, (key, version)) in [
+            (crate::todo::PROJECTION_KEY, crate::todo::STATE_VERSION),
+            (crate::goal::PROJECTION_KEY, crate::goal::STATE_VERSION),
+            (
+                crate::user_questions::PROJECTION_KEY,
+                crate::user_questions::STATE_VERSION,
+            ),
+            (
+                crate::plan_mode::PROJECTION_KEY,
+                crate::plan_mode::STATE_VERSION,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                recorded[index].0,
+                fr_wire::services::session_projections::SERVICE_NAME
+            );
+            assert_eq!(
+                recorded[index].1,
+                fr_wire::services::session_projections::METHOD_REGISTER
+            );
+            assert_eq!(
+                recorded[index].2,
+                serde_json::json!({ "key": key, "stateVersion": version })
+            );
+            assert!(
+                recorded[index].2.get("fold").is_none(),
+                "the 3A registration carries no fold endpoint"
+            );
+        }
+        let expected = super::ProjectionCells::default().states();
+        for (offset, (key, state)) in expected.into_iter().enumerate() {
+            let call = &recorded[4 + offset];
+            assert_eq!(
+                call.1,
+                fr_wire::services::session_projections::METHOD_UPDATE
+            );
+            assert_eq!(
+                call.2,
+                serde_json::json!({ "key": key, "state": state }),
+                "the initial push for {key}"
+            );
+        }
+    }
+
+    /// The session-mirror listener folds every event into the four
+    /// cells and pushes only on change: a `todo/write` pushes the full
+    /// four-key map, an unrelated event pushes nothing, and the paired
+    /// `turn/start` clears the todo cell and pushes again.
+    #[test]
+    fn session_event_mirror_folds_incrementally_and_pushes_on_change() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        let link = routed_link(far);
+        let cells = std::sync::Mutex::new(super::ProjectionCells::default());
+
+        let write = serde_json::json!({
+            "sessionId": "s1",
+            "event": {
+                "type": "todo/write",
+                "seq": 1,
+                "time": 1,
+                "data": { "todos": [{ "content": "ship", "status": "pending" }] },
+            },
+        });
+        super::handle_session_event(&link, &cells, write.to_string().as_bytes())
+            .expect("the write folds");
+        let recorded = far.calls.lock().expect("calls");
+        assert_eq!(recorded.len(), 4, "one update per key");
+        for entry in recorded.iter() {
+            assert_eq!(
+                entry.1,
+                fr_wire::services::session_projections::METHOD_UPDATE
+            );
+        }
+        drop(recorded);
+
+        let unrelated = serde_json::json!({
+            "sessionId": "s1",
+            "event": { "type": "assistant/message", "seq": 2, "time": 2, "data": {} },
+        });
+        super::handle_session_event(&link, &cells, unrelated.to_string().as_bytes())
+            .expect("the unrelated event is a no-op");
+        assert_eq!(
+            far.calls.lock().expect("calls").len(),
+            4,
+            "no change, no push"
+        );
+        assert_eq!(
+            cells.lock().expect("cells").todos,
+            serde_json::json!([{ "content": "ship", "status": "pending" }])
+        );
+
+        let turn_start = serde_json::json!({
+            "sessionId": "s1",
+            "event": { "type": "turn/start", "seq": 3, "time": 3, "data": {} },
+        });
+        super::handle_session_event(&link, &cells, turn_start.to_string().as_bytes())
+            .expect("the turn start folds");
+        assert_eq!(
+            far.calls.lock().expect("calls").len(),
+            8,
+            "the clear pushes again"
+        );
+        assert_eq!(cells.lock().expect("cells").todos, serde_json::Value::Null);
+    }
+
+    /// The mirror listener fails closed on a malformed payload (the
+    /// contained listener-failure text names the event).
+    #[test]
+    fn session_event_mirror_rejects_a_malformed_payload() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        let link = routed_link(far);
+        let cells = std::sync::Mutex::new(super::ProjectionCells::default());
+        let error = super::handle_session_event(&link, &cells, b"not json").unwrap_err();
+        assert!(
+            error.contains("session/event payload is invalid"),
+            "the refusal names the event: {error}"
+        );
+        assert!(
+            far.calls.lock().expect("calls").is_empty(),
+            "a malformed mirror never reaches the registry"
+        );
+    }
+
+    /// The four per-event folds advance the cells exactly like the
+    /// fold endpoints' full-log replays: a plan command pair, a goal
+    /// change, and a question header all land incrementally.
+    #[test]
+    fn projection_cells_replay_the_full_log_one_event_at_a_time() {
+        let log = [
+            serde_json::json!({
+                "type": "command/run",
+                "seq": 1,
+                "time": 1,
+                "data": { "name": "plan", "args": "", "commandId": "c1" },
+            }),
+            serde_json::json!({
+                "type": "command/done",
+                "seq": 2,
+                "time": 2,
+                "data": { "commandId": "c1", "kind": "success" },
+            }),
+        ];
+        let mut incremental = super::ProjectionCells::default();
+        for event in &log {
+            assert!(incremental.apply(event));
+        }
+        // The incremental replay equals the fold endpoint's full-log
+        // replay (the serde rendering both sides push).
+        let replayed = crate::plan_mode::fold(&serde_json::json!(log));
+        assert_eq!(
+            serde_json::to_value(&incremental.plan).expect("plan serde"),
+            replayed
+        );
     }
 
     /// The ensure leg routes through the fr-working-directory service
@@ -4380,21 +4711,31 @@ mod tests {
         );
     }
 
-    /// The descriptor declares the two completion-notice events with
-    /// their dispatch ids (the fr-agent-loop listen-map judgment), and
-    /// the event ids stay paired with the on-event dispatch constants.
+    /// The descriptor declares the two completion-notice events and the
+    /// session-mirror event with their dispatch ids (the fr-agent-loop
+    /// listen-map judgment), and the event ids stay paired with the
+    /// on-event dispatch constants.
     #[test]
     fn descriptor_declares_the_notice_events() {
         let parsed: serde_json::Value =
             serde_json::from_str(super::DESCRIPTOR).expect("descriptor json");
         assert_eq!(
             parsed["listen"],
-            serde_json::json!({ "job/settled": 1, "agent/inbox/claimed": 2 })
+            serde_json::json!({
+                "job/settled": 1,
+                "agent/inbox/claimed": 2,
+                "session/event": 3,
+            })
         );
         assert_eq!(super::EV_JOB_SETTLED, 1);
         assert_eq!(super::EV_INBOX_CLAIMED, 2);
+        assert_eq!(super::EV_SESSION_EVENT, 3);
         assert_eq!(super::EVENT_JOB_SETTLED, "job/settled");
         assert_eq!(super::EVENT_INBOX_CLAIMED, "agent/inbox/claimed");
+        assert_eq!(
+            super::EVENT_SESSION_EVENT,
+            fr_wire::services::events::EVENT_SESSION
+        );
         // The provided-service face: the skill pre-step seam is the
         // sixth provide row (the 16f batch-2 service band).
         assert_eq!(

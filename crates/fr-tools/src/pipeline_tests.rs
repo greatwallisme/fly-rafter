@@ -1130,7 +1130,7 @@ fn run_code_survives_filtering() {
 }
 
 /// A model-direct call under `ptc` collapses at the pipeline front:
-/// UNKNOWN_TOOL with the route text, before pre-execute guards (a
+/// `UNKNOWN_TOOL` with the route text, before pre-execute guards (a
 /// registered guard must never fire for the collapsed call).
 #[test]
 fn model_direct_call_collapses() {

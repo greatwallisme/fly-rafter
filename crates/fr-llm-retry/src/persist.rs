@@ -35,7 +35,7 @@ impl Outbound {
         method: u32,
         body: &[u8],
     ) -> Result<Vec<u8>, (i32, String)> {
-        let mut buffer = vec![0_u8; 4096];
+        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
         loop {
             let mut written: usize = 0;
             // SAFETY: the copied vtable is live for the activation; the

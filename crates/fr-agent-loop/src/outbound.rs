@@ -138,7 +138,9 @@ impl Outbound {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, RequireError> {
-        let mut cap = 4096_usize;
+        // The face's initial cap: the empirical host boundary lives in
+        // [`fr_wire::outbound`] (raising it needs a dougong amendment).
+        let mut cap = fr_wire::outbound::AGENT_LOOP_INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;
@@ -230,7 +232,8 @@ impl Outbound {
         mode: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, DispatchError> {
-        let mut cap = 4096_usize;
+        // Same host boundary as `require` (see there).
+        let mut cap = fr_wire::outbound::AGENT_LOOP_INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;
@@ -322,7 +325,11 @@ impl Outbound {
     /// non-OK terminal status (`realm_spawn_load_failed` for an unloadable
     /// artifact, the child's own startup error otherwise).
     pub fn realm_spawn(&self, realm: u64, path: &str) -> Result<Vec<u8>, RequireError> {
-        let mut buf = vec![0_u8; 4096_usize.max(dougong_abi::REALM_SPAWN_REPLY_MIN)];
+        let mut buf = vec![
+            0_u8;
+            fr_wire::outbound::AGENT_LOOP_INITIAL_REPLY_CAPACITY
+                .max(dougong_abi::REALM_SPAWN_REPLY_MIN)
+        ];
         let mut len = 0_usize;
         // SAFETY: the copied vtable is live until this activation's
         // `teardown` returns; every caller is joined before `teardown`
@@ -391,7 +398,7 @@ impl Outbound {
         method: u32,
         payload: &[u8],
     ) -> Result<Vec<u8>, RequireError> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;

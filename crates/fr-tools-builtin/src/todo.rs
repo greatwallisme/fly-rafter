@@ -198,6 +198,20 @@ pub fn present_call(args: &Value) -> Value {
     })
 }
 
+/// Applies one session event to the todo state (the pure half of
+/// [`fold`]; dsh `apply`): a `todo/write` snapshot replaces the state,
+/// a `turn/start` clears it, every other event keeps it.
+#[must_use]
+pub fn apply_event_state(state: &Value, event: &Value) -> Value {
+    match event.get("type").and_then(Value::as_str) {
+        Some(name) if name == CHANGE_EVENT => {
+            event.pointer("/data/todos").cloned().unwrap_or(Value::Null)
+        }
+        Some(name) if name == event_type::TURN_START => Value::Null,
+        _ => state.clone(),
+    }
+}
+
 /// The projection fold (dsh `apply`): a `todo/write` snapshot replaces the
 /// state, a `turn/start` clears it, every other event keeps it.
 #[must_use]
@@ -207,13 +221,7 @@ pub fn fold(events: &Value) -> Value {
         return state;
     };
     for event in items {
-        match event.get("type").and_then(Value::as_str) {
-            Some(name) if name == CHANGE_EVENT => {
-                state = event.pointer("/data/todos").cloned().unwrap_or(Value::Null);
-            }
-            Some(name) if name == event_type::TURN_START => state = Value::Null,
-            _ => {}
-        }
+        state = apply_event_state(&state, event);
     }
     state
 }

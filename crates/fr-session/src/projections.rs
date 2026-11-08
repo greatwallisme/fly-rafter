@@ -44,6 +44,13 @@ pub const SERVICE_NAME: &str = "session-projections";
 pub const METHOD_REGISTER: u32 = 1000;
 /// Method selector: read one unit's state through the relay.
 pub const METHOD_STATE_OF: u32 = 1001;
+/// The push-mode state update (the 3A ruling: a registrant that
+/// self-holds its fold state pushes it here).
+///
+/// State-of answers the pushed state without any fold relay. The
+/// selector sits at 1004 because the persistence band owns 1002-1003 on
+/// this shared artifact (the fr-wire table carries the same judgment).
+pub const METHOD_UPDATE: u32 = 1004;
 
 /// One registration's pure folding endpoint on the registrant's service
 /// (full log to state; no outbound requires inside).
@@ -92,11 +99,13 @@ pub trait FoldCaller: Send + Sync {
     fn call_fold(&self, endpoint: &FoldEndpoint, log: &ColdLog) -> Result<Value, String>;
 }
 
-/// One registered unit: the fold endpoint and the sharing count.
+/// One registered unit: the fold endpoint (relay mode) or the pushed
+/// state cell (push mode, the 3A ruling), plus the sharing count.
 #[derive(Debug)]
 struct Registration {
     state_version: u64,
-    fold: FoldEndpoint,
+    fold: Option<FoldEndpoint>,
+    pushed: Option<serde_json::Value>,
     refs: u64,
 }
 
@@ -143,6 +152,7 @@ impl Projections {
         match method {
             METHOD_REGISTER => self.serve_register(payload),
             METHOD_STATE_OF => self.serve_state_of(payload, known),
+            METHOD_UPDATE => self.serve_update(payload),
             other => Err(format!("unknown session-projections method {other}")),
         }
     }
@@ -154,13 +164,15 @@ impl Projections {
         let key = word(&request, "key")?;
         let raw_version = request.get("stateVersion").cloned().unwrap_or(Value::Null);
         let state_version = parse_state_version(&key, &raw_version)?;
-        let fold: FoldEndpoint = serde_json::from_value(
-            request
-                .get("fold")
-                .cloned()
-                .ok_or_else(|| "register requires a fold endpoint".to_owned())?,
-        )
-        .map_err(|error| format!("register fold endpoint decode: {error}"))?;
+        // The fold endpoint is optional since the 3A push ruling: a
+        // registrant that self-holds its state registers without one
+        // and pushes updates through `update`.
+        let fold: Option<FoldEndpoint> = request
+            .get("fold")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("register fold endpoint decode: {error}"))?;
         match self.registrations.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let existing = entry.get_mut();
@@ -178,10 +190,31 @@ impl Projections {
                 entry.insert(Registration {
                     state_version,
                     fold,
+                    pushed: None,
                     refs: 1,
                 });
             }
         }
+        Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
+    }
+
+    /// The push-mode update face (the 3A ruling): stores the latest
+    /// registrant-held state; the next state-of read answers it.
+    fn serve_update(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("update payload must be JSON: {error}"))?;
+        let key = word(&request, "key")?;
+        let state = request
+            .get("state")
+            .cloned()
+            .ok_or_else(|| "update requires a state".to_owned())?;
+        let Some(registration) = self.registrations.get_mut(&key) else {
+            return Err(format!(
+                "session projection {} is not registered",
+                quote(&key)
+            ));
+        };
+        registration.pushed = Some(state);
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
     }
 
@@ -197,10 +230,25 @@ impl Projections {
             // absence judgment).
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
+        // Push mode (the 3A ruling): the registrant self-holds the
+        // state; the read answers the cell without cold-reading or
+        // relaying, so no foreign instance is required under this
+        // activation's lock.
+        if let Some(state) = &registration.pushed {
+            return Ok(
+                serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default()
+            );
+        }
+        let Some(fold) = &registration.fold else {
+            return Err(format!(
+                "session projection {} has neither a fold endpoint nor a pushed state",
+                quote(&key)
+            ));
+        };
         let Some(log) = self.read.cold_read(&id, known)? else {
             return Err(format!("session \"{id}\" not found"));
         };
-        let state = self.fold.call_fold(&registration.fold, &log)?;
+        let state = self.fold.call_fold(fold, &log)?;
         Ok(serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default())
     }
 }
@@ -278,7 +326,7 @@ fn render_js_value(raw: &Value) -> String {
 mod tests {
     use super::{
         ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, METHOD_REGISTER, METHOD_STATE_OF,
-        Projections,
+        METHOD_UPDATE, Projections,
     };
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -359,6 +407,10 @@ mod tests {
         assert_eq!(
             super::METHOD_STATE_OF,
             fr_wire::services::session_projections::METHOD_STATE_OF
+        );
+        assert_eq!(
+            super::METHOD_UPDATE,
+            fr_wire::services::session_projections::METHOD_UPDATE
         );
     }
 
@@ -483,10 +535,31 @@ mod tests {
         );
         assert_eq!(
             service
-                .serve(1002, b"{}", &known)
+                .serve(1003, b"{}", &known)
                 .expect_err("unknown method"),
-            "unknown session-projections method 1002"
+            "unknown session-projections method 1003"
         );
+        // The 3A push ruling: update stores the registrant-held state
+        // and state-of answers it without a fold relay.
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"plan","stateVersion":3}"#,
+                &known,
+            )
+            .expect("the push-mode registration");
+        service
+            .serve(
+                METHOD_UPDATE,
+                br#"{"key":"plan","state":{"mode":"plan"}}"#,
+                &known,
+            )
+            .expect("the state push");
+        let reply = service
+            .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"plan"}"#, &known)
+            .expect("the pushed read");
+        let parsed: Value = serde_json::from_slice(&reply).expect("the reply decodes");
+        assert_eq!(parsed["state"], serde_json::json!({ "mode": "plan" }));
     }
 }
 

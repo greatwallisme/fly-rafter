@@ -14,13 +14,16 @@
 //! final module layout.
 
 pub mod bindings;
+pub mod bridge;
 pub mod calls;
 pub mod channel;
 pub mod child;
 pub mod config;
 pub mod declarations;
+pub mod diagnostics;
 pub mod escalation;
 pub mod json_text;
+pub mod kernels;
 pub mod lane;
 pub mod ledger;
 pub mod local;
@@ -28,5 +31,8 @@ pub mod outbound;
 pub mod plugin_shell;
 pub mod runtime;
 pub mod wire;
+
+#[cfg(test)]
+pub(crate) mod testutil;
 
 mod export;

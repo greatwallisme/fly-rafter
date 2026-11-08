@@ -79,8 +79,12 @@ impl RequireSeam {
 
     /// Performs one synchronous cross-plugin call (growable buffer
     /// protocol, `STATUS_CAPACITY` doubles up to the 16 MiB ceiling).
+    /// The initial buffer is sized for the known-large endpoint replies
+    /// (the tool list and SDK section ride ~58 KiB today): every
+    /// doubling re-invokes the callee, so a small start multiplies the
+    /// callee's work, not just the transport.
     fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = 4096_usize;
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
             let mut len = 0_usize;

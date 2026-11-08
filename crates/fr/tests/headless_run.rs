@@ -36,6 +36,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-agent-loop",
     "fr-llm-deepseek",
     "fr-headless",
+    "fr-ptc",
 ];
 
 /// The artifact search dirs (the assembly resolver twin).

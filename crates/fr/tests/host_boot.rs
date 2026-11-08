@@ -76,6 +76,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-llm-deepseek",
     "fr-headless",
     "fr-subagent",
+    "fr-ptc",
 ];
 
 /// A throwaway `FR_HOME` (removed on drop).
@@ -209,13 +210,12 @@ fn assembly_manifest_has_no_builtin_sources() {
         .iter()
         .map(|failure| failure.name.as_str())
         .collect();
-    assert_eq!(
-        pending,
-        vec!["fr-ptc"],
+    assert!(
+        pending.is_empty(),
         // fr-llm-retry and fr-working-directory resolved when the 18c/18d
-        // slices built their crates, fr-subagent when Phase 19 did; the
-        // remaining two wait for their own slices.
-        "only the future-crate rows may fail resolution"
+        // slices built their crates, fr-subagent when Phase 19 did, and
+        // fr-ptc when Phase 21 did: every manifest row resolves now.
+        "every manifest row resolves: {pending:?}"
     );
 }
 
