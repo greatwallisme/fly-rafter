@@ -143,13 +143,18 @@ pub struct UreqFetch {
 }
 
 impl UreqFetch {
-    /// Build the backend: no redirects (dsh `redirect: 'error'`), a 10s
-    /// connect timeout (undici's default), and a 200ms read window for
-    /// deadline checks. The read window is an internal granularity, not a
-    /// wire-visible fact.
+    /// Build the backend: no redirects (dsh `redirect: 'error'`) and a
+    /// 10s connect timeout (undici's default). No per-read window by
+    /// default: ureq implements `timeout_per_read` as a hard socket
+    /// read deadline per read call, so any default window kills SSE
+    /// streams whose inter-chunk gaps exceed it (real providers pause
+    /// for seconds mid-thinking; the LLM seam's idle watchdog is the
+    /// correct idle bound). Consumers with per-hop deadlines (the
+    /// web-fetch tool) pass an explicit window via
+    /// [`Self::with_read_window`].
     #[must_use]
     pub fn new() -> Self {
-        Self::with_read_window(Some(Duration::from_millis(200)))
+        Self::with_read_window(None)
     }
 
     /// Build the backend with an explicit read window (the web-fetch
@@ -188,10 +193,12 @@ impl UreqFetch {
     /// serves only the validated address set (dsh `requestPinned`; the
     /// agent is this request's own because pinning is how this package
     /// refuses a DNS answer that changes between validation and
-    /// connection, and it may not apply process-wide).
+    /// connection, and it may not apply process-wide). The per-read
+    /// window defaults to `None` for the same SSE-gap reason as
+    /// [`Self::new`]; deadline-carrying callers pass the hop's window.
     #[must_use]
     pub fn pinned(addresses: Vec<std::net::IpAddr>) -> Self {
-        Self::pinned_with_read_window(addresses, Some(Duration::from_millis(200)))
+        Self::pinned_with_read_window(addresses, None)
     }
 
     /// [`Self::pinned`] with an explicit read window (the web-fetch
@@ -392,5 +399,56 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(redirect.message(), "HTTP redirect refused");
+    }
+
+    /// SSE streams with real-provider inter-chunk gaps survive the
+    /// default backend: ureq's `timeout_per_read` is a hard per-read
+    /// socket deadline, so any default window kills streams whose gaps
+    /// exceed it (the 200ms default died on TTFT/thinking pauses; the
+    /// 2026-11-08 real-LLM smoke). Three 400ms gaps must not abort the
+    /// body read.
+    #[test]
+    fn default_backend_tolerates_slow_sse_gaps() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for request in server.incoming() {
+                let mut socket = request.unwrap();
+                let mut buf = [0u8; 1024];
+                let read = std::io::Read::read(&mut socket, &mut buf).unwrap_or(0);
+                let _ = String::from_utf8_lossy(&buf[..read]);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                for event in [
+                    "data: {\"n\":1}\n\n",
+                    "data: {\"n\":2}\n\n",
+                    "data: {\"n\":3}\n\n",
+                ] {
+                    socket.write_all(event.as_bytes()).unwrap();
+                    socket.flush().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
+            }
+        });
+
+        let fetch = UreqFetch::new();
+        let mut response = fetch
+            .fetch(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("http://127.0.0.1:{port}/stream"),
+                headers: Vec::new(),
+                body: None,
+            })
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let mut body = String::new();
+        response.body.read_to_string(&mut body).unwrap();
+        assert!(
+            body.contains("{\"n\":1}") && body.contains("{\"n\":2}") && body.contains("{\"n\":3}"),
+            "the gap-separated SSE body survives: {body}"
+        );
     }
 }
