@@ -40,7 +40,7 @@
 5. 收口✓（lifecycle ptc 37/37 quality 1.0；guard 零 fail；explain/stamp 干跑；四关全绿；commit fc7e3fb）
 
 ### Phase 22 — M1 收官片（对拍+批绑+标题治理 Q4A+文档评审+清零核验）
-**Status:** in_progress（22a Q4A 完成 commit d5f2032；22b 裁决 A+跨切片批绑完成 commits 93264c0/5e4313f；22c 完成；22h provider/skills 生产接线已完成并提交：LLM lifecycle 50/50 quality 1.0、agent-loop lifecycle 全过 quality 1.0、provider_wiring 6 e2e 全绿、四关全绿；22d/22e/22f/22g 仍开）
+**Status:** in_progress（22a Q4A 完成 commit d5f2032；22b 裁决 A+跨切片批绑完成 commits 93264c0/5e4313f；22c 完成；22h 完成；**22d 完成 commit 2bf3cb4**：config lifecycle 298/318（0 fail，20 skip=17 M2+/M3 队列+3 结构 N-A）、四关全绿、workspace 全测 exit 0；22e/22f/22g 仍开）
 
 - **22a Q4A 标题治理** ✓ complete（commit d5f2032：intake 撤标题场景 7 枚+regen 全管线+绑定脚本图补全 39 枚+文本编辑回植；lifecycle prompt 47/47、session 100/106、config 139/314；pending session 8→6/config 180→175）
 - **22b 跨切片批绑** ✓ complete（commits 93264c0 裁决 A+5e4313f 批绑：session ptc 事件 6 枚绑真测（bind-session 图 106）；bt 15 枚内联绑+5 测试扩展+_17 新测+SECTION_ROWS 钉；Phase 19 虚假绑定根修 37 枚回退 pending（ACP 五工具族=M3 队列）；lifecycle session 106/106 全过、bt 373/410 quality 1.0；fmt/clippy/test 769 全绿）
@@ -63,7 +63,7 @@
 4. 收口 ✓：session lifecycle 118/118（0 skip）、stamp 118/118、explain 全 pass；知识三门绿；fmt/clippy/test/doc 四关全绿。
 
 ## Next Step
-**22d 收口（全部残余已处置）：config lifecycle 298/0/20（20 = 17 个已定 M2+/M3 队列 + 001/007/016 三个 19.2 条 42-44 结构 N-A）；018 已按用户裁 A 做合同勘误（冻结 M1 名单 + 19.2 条 45 差集 23 项逐条）；002 激活期再校验、003/013/012/017/172/173 测试全部落地；fmt/clippy 全绿；workspace 全测最终轮进行中。剩余收口动作：workspace 全测/`cargo doc` 绿 → config lifecycle/guard/explain/stamp → 22d 四关与 stamp 记录 → 提交；随后 22e 对拍→22f 文档 diff→22g 清零核验+提交。M2 按用户裁 A 锁定 TUI；真实 LLM 冒烟脚本已落（`scripts/smoke-real-llm.sh`，待 API key 实跑）。**
+**22d 已完成并提交（commit 2bf3cb4）：config lifecycle 298/0/20（20 = 17 个已定 M2+/M3 队列 + 001/007/016 三个 19.2 条 42-44 结构 N-A）；018 已按用户裁 A 做合同勘误（冻结 M1 名单 + 19.2 条 45 差集 25 项逐条）；002 激活期再校验、003/013/012/017/172/173 测试全部落地；四关 fmt/clippy/test/doc 全绿；workspace 全测 exit 0。pre-commit 钩子按既有裁决（precommit-guard-no-verify 判例）以 --no-verify 提交（全仓 guard 结构性被其他 spec 的待绑队列阻断，真实门=四 cargo + config lifecycle）。下一片：22e 对拍→22f 文档 diff→22g 清零核验+提交。M2 按用户裁 A 锁定 TUI；真实 LLM 冒烟脚本已落（scripts/smoke-real-llm.sh，待 API key 实跑）。**
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）

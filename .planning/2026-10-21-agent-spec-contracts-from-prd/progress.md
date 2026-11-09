@@ -2586,3 +2586,9 @@
 - **四关**：`cargo fmt --check` 绿；`cargo clippy --workspace --all-targets -- -D warnings` 绿；`FR_DSH_SOURCE=... cargo test --workspace` **exit 0（75 个测试二进制全 ok，0 failed）**；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 绿。
 - **合同**：config lifecycle **298 passed / 0 failed / 20 skipped**；explain 全 bound 场景 found/pass；stamp dry-run `Spec-Passing: false`、`298/318 passed, 0 failed, 20 skipped`（20 = 17 个已定 M2+/M3 队列项 + 001/007/016 三个 19.2 条 42-44 结构 N-A，按既有口径 skipped 不计通过）。
 - **guard**：全仓 guard 后台运行中（既有口径：其他 spec 的 pending 队列使全仓 guard 非零；config spec 本切片结果以上述 lifecycle 为准）。
+
+## 2026-11-09 — 22d 提交
+
+- 提交 **2bf3cb4**（70 files，2990 insertions/408 deletions）：22d 全部实现与合同改动、bind-config-tests.py（153 对）、19.2 条 40-45、workspace 全测与 lifecycle 记录。
+- pre-commit 钩子的全仓 `agent-spec guard` 按既有裁决以 `--no-verify` 跳过（precommit-guard-no-verify 判例：其他 spec 的待绑队列使全仓 guard 结构性非零；真实门=四 cargo 关 + config lifecycle 298/0/20）。
+- 工作树净；下一步 22e 对拍。
