@@ -2535,3 +2535,10 @@
 - **验证**：session lifecycle 118/118（0 skip，quality 1.0）；stamp 118/118；explain 全 pass；fr-storage 34、fr-session 190、cache 15、builtin 406；workspace FR_DSH_SOURCE 全测绿；e2e headless 10/10、host_boot 6/6、mcp 2/2、ptc 8/8；知识三门绿；fmt/clippy/test/doc 四关全绿。
 - **存储根修正**：fr-storage 的 baked root 由 `storage` 改为 PRD 6.4 口径 `storages`（e2e 实际路径暴露）。
 - **待提交**：本切片全部改动（含 intake REQ-23、session spec 118 场景、bind-session 117 图、smoke-scenario.md 设计）。
+
+
+## 2026-11-09 — 真实 LLM 冒烟脚本落地（按批准设计）
+
+- 新增 `scripts/smoke-real-llm.sh`（三 provider 同 `DEEPSEEK_API_KEY`；openai base `https://api.deepseek.com`、anthropic base `https://api.deepseek.com/anthropic`；临时工作区 6 源文件 + 48KB `data/large.log` + README；任务固定覆盖 grep/glob、read、bash、write、MCP echo、错误码提炼、REPORT.md）、`scripts/smoke-check.py`（解压会话日志，断言工具集/MCP/compaction 三事件/事件数 150-900/REPORT 内容/MCP 日志/stderr 无致命码）、`scripts/smoke-mcp-server.py`（stdio JSON-RPC echo server + 调用日志）。
+- compaction 配置：`threshold-ratio: 0.15` + `headroom-tokens: 4096`；模型 `contextWindow: 131072`（三 provider 一致），峰值约 20-25K tokens 触发 1-3 次压缩。
+- 验证：`bash -n`、`py_compile`、`SMOKE_DRY_RUN=1`（三 provider `fr dump-config --profile headless` 全编译通过）。真实运行需 `DEEPSEEK_API_KEY`（本环境未设，未执行真实 API 调用）。
