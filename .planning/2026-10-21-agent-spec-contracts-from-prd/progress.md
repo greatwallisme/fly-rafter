@@ -2630,3 +2630,9 @@
 - **quality 七步收尾**：explain 全场景 bound；stamp 干跑 `13/13 passed, Spec-Passing true`（`FR_DSH_SOURCE` 必需，缺席时首查按设计 fail）。
 - **pending 全账**：183 枚 = tui 53 + commands 12 + acp 30 + sdk 29 + builtin ACP 37 + subagent ACP 2 + config（17 队列+3 N-A）；无 M1 场景遗漏。
 - 工作树含 22e/22f 全部实现与 fixtures/scripts/spec 改动，提交待执行。
+
+## 2026-11-09 — 22e/22f/22g 提交
+
+- 提交 **2e6b611**（28 files，1137 insertions/100 deletions）：22e/22f 全部实现、golden fixture/脚本、两测试、quality spec 两场景绑定与 Allowed 扩边、plan/progress 记录。
+- pre-commit 的全仓 `agent-spec guard` 按既有裁决（precommit-guard-no-verify 判例）`--no-verify` 跳过；真实门=四 cargo 关 + 16 M1 lifecycle 直跑（0 fail，仅 183 既定队列 skip）+ guard 手工复跑（0 failed，183 skip 与 pending 全账逐数一致）+ knowledge 三门。
+- M1 收官；下一步 M2 TUI（Phase 23 用户裁 A）。
