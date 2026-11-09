@@ -294,7 +294,7 @@ pub fn convert_messages(turns: &[Turn], ctx: &ConvertContext<'_>) -> Vec<Value> 
                             Value::String(call_id.as_str().to_owned()),
                         );
                         result.insert("content".to_owned(), convert_content_blocks(content, ctx));
-                        if is_error.is_some() {
+                        if *is_error == Some(true) {
                             result.insert("is_error".to_owned(), Value::Bool(true));
                         }
                         results.push(Value::Object(result));
@@ -612,7 +612,7 @@ mod tests {
                 extra: RawObject::new(),
             }),
             tool_call_id: ToolCallId::new(call_id),
-            is_error: is_error.then_some(fr_wire::TrueOnly),
+            is_error: Some(is_error),
             extra: RawObject::new(),
         }
     }

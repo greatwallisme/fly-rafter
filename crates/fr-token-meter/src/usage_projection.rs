@@ -213,8 +213,8 @@ pub fn apply_context_pressure(
 ) -> Result<ContextPressureState, String> {
     let fold = fold_surface_projection(state.claim, event)?;
     let mut next = state.clone();
-    if let SessionEventData::RequestContext(holder) = &event.data {
-        let context_window = holder.context.context_window;
+    if let SessionEventData::RequestContext(context) = &event.data {
+        let context_window = context.context_window;
         if context_window != next.context_window {
             next.context_window = context_window;
         }

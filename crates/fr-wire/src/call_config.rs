@@ -197,6 +197,7 @@ pub struct AdapterDefaults {
 #[serde(rename_all = "camelCase")]
 pub enum SystemPromptUpdate {
     /// The model reads the latest system message at any position.
+    #[serde(rename = "in-history")]
     InHistory,
 }
 

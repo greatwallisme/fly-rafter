@@ -158,11 +158,17 @@ pub struct JobOutcome {
 
 /// The creating tool invocation retained in durable lifecycle records
 /// (dsh `JobToolCall`).
+///
+/// `camelCase` is the durable-event wire; the aliases keep the shell
+/// service's `snake_case` request payload readable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JobToolCall {
     /// Exact invocation, including a PTC sub-call when applicable.
+    #[serde(alias = "call_id")]
     pub call_id: String,
     /// Root model-requested invocation owning this execution.
+    #[serde(alias = "root_call_id")]
     pub root_call_id: String,
 }
 
@@ -236,9 +242,15 @@ pub enum JobSettleCause {
 
 /// Durable registration facts recorded into the owner session's log (dsh
 /// `job/registered`).
+///
+/// Session events are protocol wire, so the keys are dsh-verbatim
+/// `camelCase`; the aliases keep the internal shell service requests
+/// readable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JobRegisteredData {
     /// Unique execution id accepted by job controls.
+    #[serde(alias = "job_id")]
     pub job_id: String,
     /// Original owner; copied history does not transfer ownership.
     pub owner: String,
@@ -247,28 +259,32 @@ pub struct JobRegisteredData {
     /// Producer-supplied label.
     pub label: String,
     /// Unix epoch milliseconds when registration committed.
+    #[serde(alias = "started_at")]
     pub started_at: f64,
     /// Creating tool invocation, when the producer was called through a
     /// tool.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "tool_call")]
     pub tool_call: Option<JobToolCall>,
 }
 
 /// Durable terminal record paired by the same unique job id (dsh
 /// `job/settled`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JobSettledData {
     /// Registration facts.
     #[serde(flatten)]
     pub registered: JobRegisteredData,
     /// Unix epoch milliseconds when the registry committed the terminal
     /// record.
+    #[serde(alias = "finished_at")]
     pub finished_at: f64,
     /// Recorded terminal outcome.
     pub status: JobStatus,
     /// Source of the termination request, or producer completion.
     pub cause: JobSettleCause,
     /// True when done fulfilled; false for rejection or forced failure.
+    #[serde(alias = "producer_reported")]
     pub producer_reported: bool,
     /// Terminal reason, including a recorded kill reason.
     #[serde(skip_serializing_if = "Option::is_none")]

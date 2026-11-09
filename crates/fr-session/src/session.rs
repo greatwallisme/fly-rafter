@@ -937,8 +937,8 @@ mod tests {
 
     use fr_wire::event::{
         AssistantAttemptData, AssistantMessageData, DeveloperMessageData, EndSeedData,
-        RequestContextData, RequestContextHolder, StepBoundsData, SystemMessageData, ToolCallData,
-        ToolResultData, TurnEndData, TurnEndReason, TurnEndReasonKind,
+        RequestContextData, StepBoundsData, SystemMessageData, ToolCallData, ToolResultData,
+        TurnEndData, TurnEndReason, TurnEndReasonKind,
     };
     use fr_wire::ids::ToolCallId;
 
@@ -1570,29 +1570,27 @@ mod tests {
         }
     }
 
-    /// `request/context` (dsh: the data is the `RequestContext` snapshot —
-    /// exactly `{ context }` wrapping `{ provider, model, contextWindow?,
-    /// systemPromptUpdate? }`).
+    /// `request/context` (dsh: the data IS the `RequestContext` snapshot —
+    /// `{ provider, model, contextWindow?, systemPromptUpdate? }`, no
+    /// wrapper; `types.ts:255-265/403`).
     #[test]
     fn request_context_round_trips() {
-        let data = SessionEventData::RequestContext(RequestContextHolder {
-            context: RequestContextData {
-                provider: "deepseek-official".to_owned(),
-                model: "deepseek-chat".to_owned(),
-                context_window: None,
-                system_prompt_update: None,
-            },
+        let data = SessionEventData::RequestContext(RequestContextData {
+            provider: "deepseek-official".to_owned(),
+            model: "deepseek-chat".to_owned(),
+            context_window: None,
+            system_prompt_update: None,
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "request/context");
         crate::admission::validate_event_data(&event)
             .unwrap_or_else(|error| panic!("admission: {error}"));
-        assert_dsh_data_keys(&event, &["context"]);
+        assert_dsh_data_keys(&event, &["model", "provider"]);
         let value = serde_json::to_value(&event).unwrap_or_default();
         let context = value
-            .pointer("/data/context")
+            .pointer("/data")
             .and_then(serde_json::Value::as_object)
-            .expect("context object");
+            .expect("data object");
         let mut keys: Vec<&str> = context.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["model", "provider"]);

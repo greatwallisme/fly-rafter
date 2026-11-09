@@ -7,7 +7,7 @@
 //! fields via `#[serde(flatten)]` — a newer writer's log is never
 //! silently reshaped.
 
-use crate::content::{ContentBlock, RawObject, TrueOnly};
+use crate::content::{ContentBlock, RawObject};
 use crate::ids::{MessageId, ToolCallId};
 use serde::{Deserialize, Serialize};
 
@@ -167,9 +167,10 @@ pub enum KnownMessage {
         source: MessageSource,
         /// Provider-issued id of the tool call this message answers.
         tool_call_id: ToolCallId,
-        /// Whether the tool invocation failed.
+        /// Whether the tool invocation failed (dsh `ToolResultMessage.isError`:
+        /// optional on read, always written by the producer).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        is_error: Option<TrueOnly>,
+        is_error: Option<bool>,
         /// Producer-added message fields, retained verbatim.
         #[serde(flatten)]
         extra: RawObject,
@@ -251,7 +252,7 @@ impl KnownMessage {
     #[must_use]
     pub const fn is_error(&self) -> Option<bool> {
         match self {
-            Self::Tool { is_error, .. } => Some(is_error.is_some()),
+            Self::Tool { is_error, .. } => *is_error,
             _ => None,
         }
     }
@@ -303,7 +304,7 @@ mod tests {
                 extra: RawObject::new(),
             }),
             tool_call_id: ToolCallId::new("c-1"),
-            is_error: Some(TrueOnly),
+            is_error: Some(true),
             extra: RawObject::new(),
         };
         let json = serde_json::to_value(&message).unwrap_or_else(|_| serde_json::Value::Null);
@@ -312,6 +313,22 @@ mod tests {
             Some("c-1")
         );
         assert_eq!(json.get("isError"), Some(&serde_json::Value::Bool(true)));
+        let clean = KnownMessage::Tool {
+            id: MessageId::new("m-3"),
+            content: vec![],
+            source: MessageSource::Known(KnownMessageSource::Tool {
+                call_id: ToolCallId::new("c-2"),
+                extra: RawObject::new(),
+            }),
+            tool_call_id: ToolCallId::new("c-2"),
+            is_error: Some(false),
+            extra: RawObject::new(),
+        };
+        let json = serde_json::to_value(&clean).unwrap_or_else(|_| serde_json::Value::Null);
+        assert_eq!(json.get("isError"), Some(&serde_json::Value::Bool(false)));
+        let back: Message =
+            serde_json::from_value(json).unwrap_or_else(|_| panic!("false isError round-trips"));
+        assert_eq!(back, Message::Known(Box::new(clean)));
     }
 
     #[test]

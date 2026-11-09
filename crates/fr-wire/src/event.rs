@@ -400,14 +400,6 @@ pub struct RequestHeaderData {
     pub starts_series: Option<TrueOnly>,
 }
 
-/// The `request/context` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestContextHolder {
-    /// The route metadata snapshot.
-    pub context: RequestContextData,
-}
-
 /// The `session/end-seed` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -448,8 +440,9 @@ pub enum SessionEventData {
     ToolResult(ToolResultData),
     /// `request/header`.
     RequestHeader(RequestHeaderData),
-    /// `request/context`.
-    RequestContext(RequestContextHolder),
+    /// `request/context`; the data IS the route metadata snapshot (dsh
+    /// `SessionEventMap['request/context']: RequestContext`).
+    RequestContext(RequestContextData),
     /// `session/end-seed`.
     SessionEndSeed(EndSeedData),
     /// An unknown event type, retained verbatim.

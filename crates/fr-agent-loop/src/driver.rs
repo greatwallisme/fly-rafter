@@ -43,10 +43,9 @@ use fr_wire::call_config::{
 };
 use fr_wire::event::{
     AppendOp, AssistantAttemptData, AssistantMessageData, CancelCause, DeveloperMessageData,
-    EpochHeader, RequestContextData, RequestContextHolder, RequestHeaderData, RequestHeaderReason,
-    SessionEvent, SessionEventData, StepBoundsData, SurfaceOp, SystemMessageData, ToolCallData,
-    ToolResultData, ToolResultError, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData,
-    event_type,
+    EpochHeader, RequestContextData, RequestHeaderData, RequestHeaderReason, SessionEvent,
+    SessionEventData, StepBoundsData, SurfaceOp, SystemMessageData, ToolCallData, ToolResultData,
+    ToolResultError, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData, event_type,
 };
 use fr_wire::ids::{MessageId, SessionId, ToolCallId};
 use fr_wire::message::{
@@ -2135,14 +2134,7 @@ impl LoopDriver {
             system_prompt_update: prepared.and_then(|p| p.model.system_prompt_update),
         };
         if self.reads.request_context().as_ref() != Some(&request_context) {
-            self.commit(
-                event_type::REQUEST_CONTEXT,
-                &RequestContextHolder {
-                    context: request_context,
-                },
-                None,
-                None,
-            )?;
+            self.commit(event_type::REQUEST_CONTEXT, &request_context, None, None)?;
         }
         self.poll()?;
         let messages = self
@@ -2702,7 +2694,7 @@ fn tool_result_message(id: MessageId, call: &PlannedCall, result: &ToolExecution
             extra: RawObject::new(),
         }),
         tool_call_id: call.id.clone(),
-        is_error: result.is_error.then_some(TrueOnly),
+        is_error: Some(result.is_error),
         extra: RawObject::new(),
     }))
 }
@@ -3263,7 +3255,7 @@ mod tests {
                 .iter()
                 .rev()
                 .find_map(|event| match &event.data {
-                    SessionEventData::RequestContext(data) => Some(data.context.clone()),
+                    SessionEventData::RequestContext(data) => Some(data.clone()),
                     _ => None,
                 })
         }

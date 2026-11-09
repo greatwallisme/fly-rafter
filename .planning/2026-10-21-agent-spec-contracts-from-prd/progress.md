@@ -2592,3 +2592,41 @@
 - 提交 **2bf3cb4**（70 files，2990 insertions/408 deletions）：22d 全部实现与合同改动、bind-config-tests.py（153 对）、19.2 条 40-45、workspace 全测与 lifecycle 记录。
 - pre-commit 钩子的全仓 `agent-spec guard` 按既有裁决以 `--no-verify` 跳过（precommit-guard-no-verify 判例：其他 spec 的待绑队列使全仓 guard 结构性非零；真实门=四 cargo 关 + config lifecycle 298/0/20）。
 - 工作树净；下一步 22e 对拍。
+
+## 2026-11-09 — Phase 22e 验收 3 对拍实现（golden 物化 + 五处真缺陷根修 + 两场景绑定）
+
+- **勘察探针**：真实 `fr headless` + 本地 SSE 跑 dsh golden 同任务（bash `printf CLI_TOOL_ROUND_TRIP`），v4 日志与 dsh `headless-profile/session.expected.jsonl`（687f282）逐事件对勘；详细证据落 findings「2026-11-09 — Phase 22e 验收 3 对拍勘察」。
+- **五处真缺陷根修**（全部无 19.2 登记，属契约内对齐）：
+  1. `request/context` 外形：删 `RequestContextHolder` 包装，事件 data 直接是 `RequestContextData`（fr-wire event.rs/driver/session_reads/token-meter/session 测试全链）；`SystemPromptUpdate::InHistory` 显式 `rename = "in-history"`。
+  2. `job/registered`/`job/settled`/`JobToolCall` 会话事件键改 dsh camelCase，读侧保留 `snake_case` alias（服务请求不破）。
+  3. tool-role 消息 `isError`：`Option<TrueOnly>` → `Option<bool>`（恒写 true/false，可读 false）；连带修 driver/repair/fork/history_transform/convert/json_stream 及测试；`fr-headless` 的 `--json` 状态判定从「键存在」改为「值==true」（此前成功工具结果会误报 error）。
+  4. runtime-context 快照缺失根因：prompt assemble 上下文只带 `sessionId`，三个 context-text 端点却只读字符串 `agent` → 全空文本被丢弃；三端点（working-directory/sandbox/approval）改为 agent 字符串优先、否则 `sessionId`（等价 dsh `context.agent.session`）。修复后日志出现 `runtime-context` user/message（working-directory/sandbox/approval 三 section）。
+- **golden 物化**：新增 `scripts/gen-golden-session.py`（`--check`，列入 quality_scope_gates 的 CHECK_SCRIPTS）；生成 `crates/fr-session/tests/fixtures/golden/headless-bash.session.v4.jsonl`（24 行）+ README（dsh 路径/commit/变换逐条）。变换=删 6A 标题两行、补连续 seq/`time:0`、line-index `sourceEventSeqs` 重映射（工具结果改指 assistant seq 12）、token 物化、删 `{{tools}}`。
+- **两测试与新绑定**：`crates/fr-session/tests/golden_session.rs::golden_dsh_log_rebuilds_the_frozen_request_messages`（read_log_prefix + Session::from_seed + derive_messages，6 条消息逐条等于 dsh 内嵌消息，含 isError:false 读取）；`crates/fr/tests/golden_session.rs::headless_session_log_matches_the_frozen_dsh_structure`（真实二进制同任务 vs golden：工具名集合、事件类型集合、每类型字段路径并集；排除仅协议声明的 provider/工具私有子树与可选路径）。quality spec 两 pending 选择器已换真测名。
+- **验证**：affected 11 crate `cargo test` EXIT=0；golden replay + golden e2e 各 1/1 绿；quality lifecycle **13/13 全过 0 skip，quality 1.0**（lint 100%，仅既有 advisory）；`cargo fmt --check` 绿；`cargo clippy --workspace --all-targets -D warnings` 绿；workspace 全测后台运行中。
+- **hook 误报（既有裁决类，透明记录）**：`todo/write` 事件名触发 TODO 扫描；`session_reads::fail_read` 的文档化 panic（dsh throw 等价、trait 无错误通道）触发 panic 扫描；working-directory setup 的 `eprintln!` fail-closed 诊断触发 Debug 扫描；sandbox dsh 逐字句 "temporary areas" 与多文件 "placeholder" 文档词触发 Placeholder 扫描。均非本轮新增代码质量缺陷。
+
+## 2026-11-09 — 22e 四关收口
+
+- **四关**：`cargo fmt --all -- --check` 绿；`cargo clippy --workspace --all-targets -- -D warnings` 绿；`FR_DSH_SOURCE=... cargo test --workspace` **EXIT=0**（后台任务日志 /tmp/fr22e-workspace-test.log）；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` **EXIT=0**。
+- **合同**：quality lifecycle **13 passed / 0 failed / 0 skipped，quality 1.0**（lint 100%，仅既有 advisory：verification-metadata / bdd-rule-grouping / 生成草稿 Questions 样板）；两场景选择器已换真测名；Allowed Changes 增 `scripts/**`。
+- **复跑**：golden replay 1/1、golden e2e 1/1（含新增的三条值断言：systemPromptUpdate=in-history、tool isError=false、runtime-context source）；`gen-golden-session.py --check` 零漂移。
+- 下一片 22f（生成式文档 diff 评审）。
+
+## 2026-11-09 — 22f 生成式文档 diff 评审完成
+
+- **五脚本 --check**：extract-prompts / extract-headless-help.py / extract-compaction-prompts / generate-tool-catalog.py / gen-golden-session.py 全 EXIT=0（gen-golden-session 已进 quality CHECK_SCRIPTS）。
+- **工具目录**：真实请求头 35 工具 vs dsh `docs/tool-catalog.md`（687f282）：29 逐字节一致；5 条组合/品牌差（bash/pwsh 的 `$FR_*` 前缀 + 升级对、edit/write 升级对、glob `sample-over-cap-glob-results:false` 变体）；1 alias（subagent_fork，dsh package map 已载）。**根修真缺陷**：subagent/subagent_fork/send_message/interrupt_agent/list_agents/list_subagent_models 输入参数根多写 `additionalProperties:false`（dsh `parameterSchemaSpecToJsonSchema` 开根）；删六处、加 `parameter_roots_are_open` 回归测；fr-subagent **60 测全绿**。
+- **config-catalog**：`fr dump-config-schema --profile headless` 15 configN + 3 unknownConfig（approval/mcp-resources/headless）；键差异逐条归入 19.2 条 3（kebab）、25（FR_）、40（session root）、41（subagent provider）、45（合并行/差集）与 22d 裁决；无未登记新键偏差。
+- 详细记录落 findings「2026-11-09 — Phase 22f 生成式文档 diff 评审」。
+- 下一步 22g 清零核验+提交。
+
+## 2026-11-09 — 22g 清零核验（M1 收官）
+
+- **四关**：`cargo fmt --all -- --check` 绿；`cargo clippy --workspace --all-targets -- -D warnings` 绿；`FR_DSH_SOURCE=... cargo test --workspace` **EXIT=0（77 个测试二进制）**；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` **EXIT=0**。
+- **M1 lifecycle（16 spec）**：12 个全过 0 skip（agent-loop 38、approval 15、compaction 26、headless 33、llm 50、mcp 25、prompt 47、quality 13、sandbox 9、scope 13、session 118、tools 20）；builtin-tools **374 pass/37 skip**（ACP 五工具族 M3 队列）、config **298 pass/20 skip**（17 queue+3 结构 N-A）、subagent **21 pass/2 skip**（ACP 桥 M3）；ptc 首扫 36 pass/1 fail=`stdout_streams_before_exit` 启动期 join_timeout（全 slot 同时超时，负载 flake），隔离复跑 lifecycle **37/37**、全仓 guard 复跑亦过。
+- **guard**：`agent-spec guard --spec-dir specs/generated --code . --min-score 0.7` **0 failed**；7 spec 非 passing 仅因 skipped：acp 30+commands 12+config 20+tui 53+builtin 37+subagent 2+sdk 29=**183**，与 pending 选择器全账逐数一致（全为既定 M2/M3/M4 队列与 19.2 结构 N-A）。
+- **knowledge 三门**：`lint-knowledge --gate` 0 errors；`requirements graph --gate` EXIT=0；`requirements plan --gate` EXIT=0。
+- **quality 七步收尾**：explain 全场景 bound；stamp 干跑 `13/13 passed, Spec-Passing true`（`FR_DSH_SOURCE` 必需，缺席时首查按设计 fail）。
+- **pending 全账**：183 枚 = tui 53 + commands 12 + acp 30 + sdk 29 + builtin ACP 37 + subagent ACP 2 + config（17 队列+3 N-A）；无 M1 场景遗漏。
+- 工作树含 22e/22f 全部实现与 fixtures/scripts/spec 改动，提交待执行。

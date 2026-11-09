@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 use indexmap::IndexMap;
 
-use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject, TrueOnly};
+use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject};
 use fr_wire::event::{
     AppendOp, AssistantMessageData, SessionEvent, SessionEventData, StepBoundsData, SurfaceOp,
     ToolResultData, ToolResultError, TurnEndData, TurnEndReason, TurnEndReasonKind,
@@ -173,7 +173,7 @@ impl ToolCallRecovery {
                     extra: RawObject::new(),
                 }),
                 tool_call_id: call_id.clone(),
-                is_error: Some(TrueOnly),
+                is_error: Some(true),
                 extra: RawObject::new(),
             }));
             results.push(SessionEvent {
@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(id.as_str(), "interrupted-tool-result-call-a-3");
         assert_eq!(call_id.as_str(), "call-a");
         assert_eq!(*tool_call_id, call_id.clone());
-        assert_eq!(*is_error, Some(TrueOnly));
+        assert_eq!(*is_error, Some(true));
         let error = result.error.as_ref().expect("error metadata");
         assert_eq!(error.name, "ToolNotStartedError");
         assert_eq!(error.code, closer_text::TOOL_NOT_STARTED);
@@ -663,7 +663,7 @@ mod tests {
                         extra: RawObject::new(),
                     }),
                     tool_call_id: ToolCallId::new("call-a"),
-                    is_error: Some(TrueOnly),
+                    is_error: Some(true),
                     extra: RawObject::new(),
                 })),
                 error: Some(ToolResultError {

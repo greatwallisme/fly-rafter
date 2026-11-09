@@ -144,9 +144,7 @@ impl SessionReads for SessionReadsClient {
             .read_log()
             .unwrap_or_else(|error| fail_read("request-context", &error));
         events.iter().rev().find_map(|event| match &event.data {
-            fr_wire::event::SessionEventData::RequestContext(holder) => {
-                Some(holder.context.clone())
-            }
+            fr_wire::event::SessionEventData::RequestContext(context) => Some(context.clone()),
             _ => None,
         })
     }

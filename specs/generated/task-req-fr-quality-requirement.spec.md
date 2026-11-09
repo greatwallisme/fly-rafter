@@ -27,6 +27,7 @@ satisfies: [REQ-FR-QUALITY]
 - crates/**
 - Cargo.toml
 - rust-toolchain.toml
+- scripts/**（2026-11-09 22e：golden session 物化脚本 `gen-golden-session.py` 与其 `--check` 门）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -65,13 +66,13 @@ Scenario: Rust 标识符无 camelCase
   那么 零 camelCase 标识符，serde rename 对接的 wire 原值除外
 
 Scenario: golden session 回放一致
-  Test: pending_req_fr_quality_golden_session
+  Test: golden_dsh_log_rebuilds_the_frozen_request_messages
   假设 构造与 dsh 同场景的 v4 会话文件
   当 deriveMessages 重建冻结请求时
   那么 与 dsh 产出的冻结请求一致
 
 Scenario: 会话日志逐事件同型
-  Test: pending_req_fr_quality_requirement
+  Test: headless_session_log_matches_the_frozen_dsh_structure
   假设 同一任务在同模型同参数下分别由 fly-rafter 与 dsh 执行
   当 比对双方会话日志时
   那么 工具名、事件类型与字段名 diff 为空

@@ -61,8 +61,11 @@ child reports results with `send_message`; use `send_message` to steer it while 
 continue its conversation after it finishes.";
 
 /// The `subagent` tool parameters (dsh tool-subagent schema; the fork
-/// twin omits nothing — the two share the three-parameter shape in the
-/// headless composition).
+/// twin shares the three-parameter shape in the headless composition).
+///
+/// The root object is implicitly open: dsh compiles the parameter map with
+/// `parameterSchemaSpecToJsonSchema`, which emits no root
+/// `additionalProperties` override (the JSON Schema open default).
 #[must_use]
 pub fn delegation_parameters() -> Value {
     json!({
@@ -84,7 +87,6 @@ pub fn delegation_parameters() -> Value {
             },
         },
         "required": ["description", "prompt"],
-        "additionalProperties": false,
     })
 }
 
@@ -129,7 +131,6 @@ answer.",
                 },
             },
             "required": ["agent_id", "message"],
-            "additionalProperties": false,
         }),
         output_schema: json!({
             "type": "object",
@@ -162,7 +163,6 @@ started will keep running.",
                 },
             },
             "required": ["agent_id"],
-            "additionalProperties": false,
         }),
         output_schema: json!({
             "type": "object",
@@ -196,7 +196,6 @@ the conversation.",
         session id and depth; entries deeper than 1 accept only interrupt_agent.",
                 },
             },
-            "additionalProperties": false,
         }),
         output_schema: json!({
             "type": "array",
@@ -228,7 +227,6 @@ ids with a delegation tool's `provider`, `model`, and `reasoning_effort` fields.
         that provider's advertised models.",
                 },
             },
-            "additionalProperties": false,
         }),
         output_schema: json!({ "type": "string" }),
         mode: ExecutionMode::Exclusive,
@@ -491,4 +489,32 @@ pub const fn adjacent_tool_name() -> &'static str {
 #[must_use]
 pub const fn service_name() -> &'static str {
     wire::SERVICE_NAME
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tool parameter roots are implicitly open: dsh compiles the
+    /// parameter map through `parameterSchemaSpecToJsonSchema`, which
+    /// emits no root `additionalProperties` override, so a closed root
+    /// here would reject arguments dsh accepts.
+    #[test]
+    fn parameter_roots_are_open() {
+        for (name, parameters) in [
+            ("subagent", delegation_parameters()),
+            ("send_message", send_message_definition().parameters),
+            ("interrupt_agent", interrupt_agent_definition().parameters),
+            ("list_agents", list_agents_definition().parameters),
+            (
+                "list_subagent_models",
+                list_subagent_models_definition().parameters,
+            ),
+        ] {
+            assert!(
+                parameters.get("additionalProperties").is_none(),
+                "{name} root must stay implicitly open"
+            );
+        }
+    }
 }

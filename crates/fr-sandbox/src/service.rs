@@ -166,15 +166,14 @@ impl SandboxPolicyService {
             METHOD_CONTEXT_TEXT => {
                 let request: Value = serde_json::from_slice(payload)
                     .map_err(|error| format!("context-text payload must be JSON: {error}"))?;
-                let agent = match request.get("agent") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(agent)) => Some(agent.clone()),
-                    Some(other) => {
-                        return Err(format!(
-                            "sandbox-policy: agent must be a session id word, got {other}"
-                        ));
-                    }
-                };
+                // dsh reads `context.agent.session`; the assemble context
+                // carries it as `sessionId`, while direct callers may pass
+                // the legacy string `agent`.
+                let agent = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .or_else(|| request.get("sessionId").and_then(Value::as_str))
+                    .map(str::to_owned);
                 let Some(agent) = agent else {
                     // A bare context assembly (no agent) states nothing.
                     // The registry's context resolve reads the reply as

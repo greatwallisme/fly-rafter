@@ -105,7 +105,13 @@ impl ShellState {
             }
             METHOD_FOLD => json!({ "state": fold_log(&request) }),
             METHOD_CONTEXT_TEXT => {
-                let agent = request.get("agent").and_then(Value::as_str);
+                // dsh reads `context.agent.session`; the assemble context
+                // carries it as `sessionId`, while direct callers may pass
+                // the legacy string `agent`.
+                let agent = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .or_else(|| request.get("sessionId").and_then(Value::as_str));
                 let text = self
                     .domain
                     .context_text(agent)

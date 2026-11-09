@@ -511,6 +511,7 @@ const CHECK_SCRIPTS: &[&str] = &[
     "extract-headless-help.py",
     "extract-compaction-prompts",
     "generate-tool-catalog.py",
+    "gen-golden-session.py",
 ];
 
 /// 22c binding: the quality-gate wiring runs the fmt leg for real and

@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn fork_seed_marks_cut_and_closes_open_turn_with_forked_closers() {
         use crate::closer_text::{FORKED_NOT_STARTED, TOOL_NOT_STARTED};
-        use fr_wire::content::{ContentBlock, KnownContentBlock, TrueOnly};
+        use fr_wire::content::{ContentBlock, KnownContentBlock};
         let source = vec![
             turn_start(0, 1),
             step_start(1, 1, 1),
@@ -171,7 +171,7 @@ mod tests {
             result.error.as_ref().map(|error| error.code.as_str()),
             Some(TOOL_NOT_STARTED)
         );
-        assert_eq!(*is_error, Some(TrueOnly));
+        assert_eq!(*is_error, Some(true));
         let SessionEventData::StepEnd(bounds) = &seed[5].data else {
             panic!("step/end second");
         };

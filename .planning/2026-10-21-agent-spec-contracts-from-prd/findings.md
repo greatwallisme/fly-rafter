@@ -3638,3 +3638,66 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
   - 消费点 `index.ts:211-231`：`resolveExecutable(launch.executable)`；`packaged = kind==='embedded'`；argv = `[exe, ...(packaged ? [] : [--max-old-space-size=N]), ...bootstrapArgs]`；embedded 追加 env `DSH_PTC_RUNTIME_NODE=1`、`NODE_OPTIONS=--max-old-space-size=N`；persistent 消费点 `persistent.ts:186-196`（argv 恒含 heapFlag + bootstrapArgs(...,true)）。
 - fr 现状对照：`crates/fr-ptc/src/runtime.rs:1256-1283` 固定 `resolve_node()` + `[exe, --max-old-space-size, --input-type=module, --eval, process_eval_source(...)]`；`crates/fr-ptc/src/child.rs:74-93` 内嵌 JS 资产装配（process/persistent 两入口）；`crates/fr-ptc/src/config.rs:38-39` PtcConfig deny_unknown、无 launch；`crates/fr-ptc/src/plugin_shell.rs:727-774` setup 解析 config 后构造 InMemoryExecution/Bridge。Phase 21 D4 记录：`--eval` 启动对齐 dsh source 模式，免 confine 文件可见性问题（progress.md:3500）。
 - 映射判定：fr host 为 Rust 二进制非 Node 包 → 本地默认 kind=node-script、executable=node（PATH，沿用 D2）；省略 bootstrapPath 的本地 bootstrap 映射 = 现有 `--eval` 内嵌 source（dsh source 模式同构）；显式 bootstrapPath/embedded 直接按 dsh argv/env 形。persistent 仅 node-script（加载期拒嵌入态）。
+
+## 2026-11-09 — Phase 22e 验收 3 对拍勘察（dsh 冻结 golden + 真实 fr 会话探针）
+
+### golden 来源（dsh checkout 687f282，0.2.1-rc.2，工作树净）
+- dsh 仓库自带真实会话 fixture：`apps/cli/tests/profiles/headless/tests/expected/headless-profile/session.expected.jsonl`（26 行：bash 一次工具往返 + 终答；cli-mock adapter，见 `packages/test-support/loader-smoke/tests/fixtures/cli-mock-llm.ts`）。
+- fixture 特性：行内无 `seq`/`time`（比较前剥离）；`{{sessionId}}`/`{{cwd}}`/`{{system}}`/`{{tools}}`/`{{id:1}}` 为占位符；含 6A 排除面 `session/title`、`session/title-llm-request` 两行；step 2 有第二个 `request/header`（cli-mock 在 `agent/request` 里把 reasoningEffort 从 high 改 off，`cli-mock-llm.ts:63-67`，属 fixture-specific，不是 fr 缺陷）。
+- 6A 基准：PRD :648（会话标题生成面排除，两侧禁用）；golden 物化时删两行标题事件并重映射 `sourceEventSeqs`（工具结果 citations 由原始 15 → 物化后 13）。
+
+### 真实 fr 会话探针（target/debug/fr + 本地 SSE + DEEPSEEK_BASE_URL，临时 FR_HOME 保留于 /tmp/fr22e-home-6amxfffy）
+同任务 bash 往返（`printf hello`）产出 v4 日志 23 事件（0 session + 22），与 golden（删标题后 24 行）逐事件字段对勘，发现四类**真实线格式缺陷**（全部无 19.2 登记）：
+
+1. **request/context 外形错误**：fr 落盘 `{"context":{provider,model,contextWindow,systemPromptUpdate}}`（`crates/fr-wire/src/event.rs:406-409` holder + enum :452；构造 `crates/fr-agent-loop/src/driver.rs:2140`；折叠 `session_reads.rs:147`；token-meter `usage_projection.rs:216`；测试注释 `crates/fr-session/src/session.rs:1573-1590` 还把它当成 dsh 形状）。dsh 权威：`packages/core/session/src/types.ts:255-265` RequestContext 直接 `{provider,model,contextWindow?,systemPromptUpdate?}`，事件映射 :403；dsh 测试 `packages/core/agent-loop/tests/request-reconstruction.spec.ts:613` 断言 `{provider,model,systemPromptUpdate:'in-history'}`。
+2. **SystemPromptUpdate 值错误**：fr `#[serde(rename_all="camelCase")] InHistory` → `"inHistory"`（`crates/fr-wire/src/call_config.rs:198-203`）；dsh `types.ts:414` 唯一值 `'in-history'`。
+3. **job/registered、job/settled 字段 snake_case**：fr `JobRegisteredData/JobSettledData/JobToolCall` 无 rename（`crates/fr-shell/src/jobs_types.rs:238-281`），落盘 `job_id/started_at/tool_call/call_id/root_call_id/finished_at/producer_reported`；dsh `packages/jobs/jobs/src/types.ts:16-51` 为 `jobId/startedAt/toolCall/callId/rootCallId/finishedAt/producerReported`。golden 行 17-18 实证。
+4. **tool-role 消息缺 isError**：fr `KnownMessage::Tool.is_error: Option<TrueOnly>` + skip false（`crates/fr-wire/src/message.rs:170-173`，构造 `crates/fr-agent-loop/src/driver.rs:2705`）→ 成功结果不写 `isError:false`，且读取 dsh 日志里 `isError:false` 会失败（TrueOnly 只接受 true）。dsh `packages/llm/llm/src/message.ts:177-180` 为 `isError?: boolean`，`createToolResultMessage` :291-307 恒写；golden 行 19 与 dsh 测试 `tool-calls.spec.ts:691` 均含 false。
+
+另发现**真实装配缺陷**（会导致 golden 的 runtime-context user/message 缺失）：
+
+5. **runtime-context 快照从未进入模型历史**：`SystemPromptClient::assemble_context` 恒 `agent: None`（`crates/fr-agent-loop/src/prompt_client.rs:114-119`），而三个 provider 的 context-text 端点只读字符串 `agent`（wd `plugin_shell.rs:108`、sandbox `service.rs:169-177`、approval `service.rs:170`）→ `context_text(None)` 返回空串（wd `core.rs:509-515`、approval `lib.rs:457`、sandbox 同款）→ system-prompt `render_context_sections` 丢弃空文本（`crates/fr-system-prompt/src/interpolate.rs:233-249`）→ 探针日志无 `runtime-context` user/message，模型看不到 working-directory/sandbox/approval 三句。dsh 用 `context.agent.session` 作 key（working-directory `src/index.ts:95`、sandbox-policy `src/index.ts:146-149`、user-approval `src/index.ts:167-171`）；fr 的等价 key 就是 assemble 上下文里的 `sessionId`（`crates/fr-system-prompt/src/registry.rs:149-159`，driver factory 已传 session id `driver_factory.rs:55`）。修法：三端点优先读字符串 `agent`（既有单元测试路径），否则读 `sessionId`。
+
+### 探针确认已对齐的面（无需改）
+- 事件类型集合（删标题后）一致：session, permission/preset, sandbox/mode, approval/policy, agent/inbox/spliced×2, turn/start, step/start, system/message, user/message, request/header, request/context, assistant/message×2, tool/call, job/registered, job/settled, tool/result, step/end×2, turn/end。
+- 工具名一致（bash）；assistant/message 的 `message/stream/usage/turn/step` 键、tool/result 的 `message/meta/turn/step` 键、system/user/agent-inbox 消息键均已对齐；assistant source 的 `replayState` 是 dsh 合法字段（`packages/llm/llm/src/message.ts:16-22`）。
+- 已知结构差（非 wire 缺陷，不入 19.2）：fr 的三个 permission 事件因 `session/created` 走宿主事件泵异步镜像（fr-permission-presets `plugin_shell.rs:12-15/309-323`），落盘在 request/context 之后；dsh 为同步 listener，落盘在 turn/start 之前。质量维度口径=工具名/事件类型/字段名（不含顺序）。
+
+### 22e 设计定稿（按计划口径，无设计分叉）
+- **golden 物化**：新增 `scripts/gen-golden-session.py`（`$FR_DSH_SOURCE` + `--check`），从 dsh fixture 生成 `crates/fr-session/tests/fixtures/golden/headless-bash.session.v4.jsonl` 与同目录 README：删标题两行、补连续 `seq`/`time=0`、重映射 `sourceEventSeqs`、占位符物化（session-golden、/workspace、固定系统文本、job-golden-1），删除 `header.tools`（dsh 占位符 `{{tools}}` 无法物化；工具面由 catalog 测试覆盖）。
+- **场景 6 绑定**（golden session 回放一致）：`crates/fr-session/tests/golden_session.rs` 用 `read_log_prefix` 读物化 golden + `Session::from_seed` + `derive_messages()`，断言重建的 6 条消息与 golden 内嵌消息（system/user/user/assistant/tool/assistant）逐条相等（含 tool/result 的 `isError:false` 读取）。
+- **场景 7 绑定**（逐事件同型）：`crates/fr/tests/golden_session.rs` 以同任务（同 prompt、bash `printf CLI_TOOL_ROUND_TRIP`、reasoning+tool-call SSE）跑真实 fr 二进制，临时空 cwd（避免 CLAUDE.md 注入） + `FR_PERMISSION_MODE=danger-full-access`；对 fr 落盘日志与 golden 做结构投影比较——事件类型集合、工具名集合、每类型字段路径并集。排除面仅限协议声明的 provider/工具私有子树：`data.header.config`、`data.header.adapterDefaults`、`data.header.tools`、`data.usage`、`data.message.source.replayState`、`data.meta`；可选路径允许集：request/context 的 `contextWindow/systemPromptUpdate`、request/header 的 `startsSeries`、assistant/message 的 `interrupted`、tool/result 的 `error.*`。
+- 顺序与次数不做断言（golden 的第二个 header 是 cli-mock 专属行为；permission 事件顺序差已在上一节定性）。
+
+## 2026-11-09 — Phase 22f 生成式文档 diff 评审（tool-catalog / config-catalog 等价物）
+
+### 方法
+- dsh 权威：checkout 687f282 的 `docs/tool-catalog.md`（工具 name/description/parameters 的运行时生成目录）与 `docs/config-catalog.md`（每包 TS config 声明）。
+- fr 等价物：真实 `fr headless` 请求头的 35 条组装后工具 schema（/tmp/fr22e-probe2/live-tools2.json）；`fr dump-config-schema --profile headless` 的 15 条 config 声明 + 3 条 unknownConfig。
+- 全部生成脚本 `--check`：`extract-prompts`、`extract-headless-help.py`、`extract-compaction-prompts`、`generate-tool-catalog.py`、`gen-golden-session.py` 全 EXIT=0（gen-golden-session 已列入 `generated_docs_replay_without_drift` 的 CHECK_SCRIPTS）。
+
+### 工具目录 diff（35 条实测）
+- **29/35 逐字节一致**（description + parameters，空白归一后）：ask_user_question、create_goal、get_goal、update_goal、exit_plan_mode、grep、job_kill/list/output、read、read_image、schedule_*4、session_*5、skill、todo_write、web_fetch/search、working_directory、subagent、send_message、interrupt_agent、list_agents（后四条为修复后）。
+- **5 条组合/品牌差异（均非 schema 漂移）**：
+  1. `bash`：描述 `$DSH_*`→`$FR_*`（19.2 条 25 受控偏差）+ `justification`/`sandbox_permissions` 升级对（fr 沙箱组合启用；dsh 源 `packages/shell/tool-bash/src/index.ts:391-398` 在沙箱可用时声明，catalog 以 DEFAULT config 启动故未含）。
+  2. `pwsh`：同上（dsh `tool-pwsh` 源同构；fr 另含 Windows 沙箱附录，组合面）。
+  3. `edit`/`write`：仅升级对（dsh `packages/fs/tool-fs/src/sandbox.ts:28-69` 沙箱可用时声明）。
+  4. `glob`：over-cap 描述取 `sample-over-cap-glob-results: false` 的 head 变体（PRD 6.4 + 22d 裁决 2A；dsh catalog 用 true 的 sampled 变体）。
+- **1 条无独立 catalog 节**：`subagent_fork`（dsh package map 记载为 tool-subagent 的 shipped alias，`subagent_fork remains fixed-route`；fr 描述取 dsh `tool-subagent/src/index.ts:117` 的 fork 措辞）。
+- **评审中逮出的真缺陷并已根修**：fr 的 `subagent`/`subagent_fork`/`send_message`/`interrupt_agent`/`list_agents`（及未注册的 `list_subagent_models`）输入参数根对象带 `additionalProperties:false`；dsh 的 `parameterSchemaSpecToJsonSchema`（`packages/core/tools/src/schema.ts:449-458`）编译参数映射时**不加根覆盖**，catalog 实证模型面 schema 为开根。闭根会让模型多给的字段被 fr 拒绝而 dsh 接受，属 wire 行为偏差。修法：删六处根键（`crates/fr-subagent/src/tools.rs`），保留输出 schema 的显式 false；新增回归测 `parameter_roots_are_open`。修复后实测 29 条一致。
+
+### config-catalog diff（15 configN + 3 unknownConfig）
+- fr 行：llm-deepseek/openai/anthropic、sandbox、permission-presets、session、session-projection-cache、agent-loop、system-prompt、tools、tools-builtin、shell、compaction、ptc、subagent；`fr-approval`/`fr-mcp-resources`/`fr-headless` 为 unknownConfig（无投影 schema：approval 单 policy 键由 baked 行消费、mcp-resources 无 config、headless 无 config）。
+- **键名约定**：dsh camelCase → fr kebab-case（19.2 条 3；协议 wire 层不受影响）。
+- **合并行**（19.2 条 45 已记载）：fr-tools-builtin 吸收 tool-bash/pwsh/fs/fs-search/todo/goal/schedule/skill/session-query/subagent-control/web/working-directory 等包；fr-shell 吸收 bash-local/terminals/jobs；fr-compaction 吸收 compaction-basic + tool-result-pruner + spill；fr-ptc 吸收 tools 的 PTC 面 + launch。
+- **裁决偏离（19.2 条 40/41）**：fr-session 的 `root` 可选（dsh 必填）；fr-subagent 单行双 provider + `provider` 必填（dsh 每实例一个 provider）。
+- **22d 用户裁决新增键**：tools-builtin 的 `allow-parallel-in-progress`/`sample-over-cap-glob-results` 必填、subagent `provider`/`tool-name`、ptc `launch`、session `root`；均已在 config spec 场景与 19.2 条 40-45 落账。
+- **dsh 有而 fr 未暴露的键**（逐行核对）：agent-loop `agents`；system-prompt `persona-prefix`/`persona-suffix`/`tool-order`；session-persistence-jsonl `compression`；compaction-basic `model`/`provider`（fr 用 summarization-* 两键，属 dsh 另一包面）；tool-subagent `agent-options`/`agent-preset`/`allowed-agent-presets`/`model-selection-settings`；headless `json`/`session-id`/`task`（fr 为 CLI 参数非 config）。这些均不在 PRD 6.4 默认值清单内，或属 M2+ backlog/19.2 条 45 的合并映射；`compression` 差异的事实：fr 后端两种编码均可读（`persist/backend.rs:33/218-221`），插件固定默认 zstd（`DEFAULT_COMPRESSION`），PRD 6.4 未列该部署开关；配置面不承诺与 dsh 互换已由 19.2 条 3 声明。
+- **无未登记的新 config 键偏差**：无歧义映射行（sandbox、session-projection-cache、tools、session root/list-concurrency、subagent provider/max-depth/tool-name、compaction 核心 8 键）逐键对上；其余差异归入上述 19.2 条目。
+
+### 品牌/身份差异面（已知，逐字其余）
+- 身份句 `You are an AI agent powered by Fly Rafter.`（决策 4）；`FR_` 管理环境前缀（19.2 条 25）；命令 `fr`、家目录 `~/.fly-rafter`、`fr.yml`/`fr.patch.yml`（决策 5/18）；attribution `fly-rafter/<version>` 与重放 kind `fr-openai`/`fr-anthropic`/`fr-foreign`（决策 37）；`fr:` 前缀自有命名（Q58-2 判例）。工具描述除 `$FR_*`/`$env:FR_*` 外逐字。
+
+### 结论与验证
+- 唯一代码改动：subagent 六处参数根开根 + 回归测（`crates/fr-subagent/src/tools.rs`，`parameter_roots_are_open`）；fr-subagent 60 测全绿。
+- 生成物零漂移；工具面 29 一致 + 5 条已定性组合/品牌差 + 1 alias；config 面差异逐条归入 19.2 条 3/25/40/41/45 与 22d 裁决。无需改 PRD/合同。

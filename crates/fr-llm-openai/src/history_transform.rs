@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use fr_llm::adapter::RequestMessage;
 use fr_wire::ids::{MessageId, ToolCallId};
 use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
-use fr_wire::{ContentBlock, KnownContentBlock, RawObject, TrueOnly};
+use fr_wire::{ContentBlock, KnownContentBlock, RawObject};
 
 use crate::hash::short_hash;
 
@@ -44,7 +44,7 @@ pub enum Turn {
         /// The (possibly normalized) call id.
         call_id: ToolCallId,
         /// The error flag, preserved.
-        is_error: Option<TrueOnly>,
+        is_error: Option<bool>,
         /// The transformed content.
         content: Vec<ContentBlock>,
     },
@@ -379,7 +379,7 @@ pub fn transform_history(
                 if !answered.iter().any(|seen| seen == &call_id) {
                     turns.push(Turn::Tool {
                         call_id: ToolCallId::new(call_id),
-                        is_error: Some(TrueOnly),
+                        is_error: Some(true),
                         content: vec![ContentBlock::Known(KnownContentBlock::Text {
                             text: "No result provided".to_owned(),
                         })],
@@ -674,7 +674,7 @@ mod tests {
         else {
             panic!("synthetic result last");
         };
-        assert!(is_error.is_some());
+        assert_eq!(*is_error, Some(true));
         assert!(matches!(
             &content[0],
             ContentBlock::Known(KnownContentBlock::Text { text }) if text == "No result provided"

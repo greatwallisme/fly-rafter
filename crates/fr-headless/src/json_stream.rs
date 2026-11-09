@@ -432,8 +432,9 @@ impl<S: JsonSink> JsonProjection<S> {
                 };
                 let frame = serde_json::json!({
                     "type": "tool_result", "callId": tool_call_id.as_str(),
-                    // `isError` is a true-only marker: presence is the flag.
-                    "status": if is_error.is_some() { "error" } else { "completed" },
+                    // dsh writes `isError` on every tool result; the flag is
+                    // the boolean value, not the key's presence.
+                    "status": if *is_error == Some(true) { "error" } else { "completed" },
                     "result": result_text(content),
                 });
                 self.emit(&frame);
@@ -727,14 +728,11 @@ mod projection_tests {
     }
 
     fn tool_result(is_error: bool) -> SessionEventData {
-        let mut message = serde_json::json!({
+        let message = serde_json::json!({
             "role": "tool", "id": "t1",
             "content": [{ "type": "text", "text": "out" }, { "type": "text", "text": "put" }],
-            "source": { "kind": "tool" }, "toolCallId": "c1"
+            "source": { "kind": "tool" }, "toolCallId": "c1", "isError": is_error
         });
-        if is_error {
-            message["isError"] = serde_json::json!(true);
-        }
         SessionEventData::from_parts(
             "tool/result",
             serde_json::json!({ "turn": 1, "step": 1, "message": message }),

@@ -167,8 +167,14 @@ impl ApprovalService {
             METHOD_CONTEXT_TEXT => {
                 let request: Value = serde_json::from_slice(payload)
                     .map_err(|error| format!("context-text payload must be JSON: {error}"))?;
-                let agent = optional_word(&request, "agent")?;
-                let text = self.domain.context_text(agent.as_deref())?;
+                // dsh reads `context.agent.session`; the assemble context
+                // carries it as `sessionId`, while direct callers may pass
+                // the legacy string `agent`.
+                let agent = request
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .or_else(|| request.get("sessionId").and_then(Value::as_str));
+                let text = self.domain.context_text(agent)?;
                 // The registry's context resolve reads the provider reply
                 // as the bare text (the dsh context text fn returns a
                 // string; the first real assemble caught the wrap).
