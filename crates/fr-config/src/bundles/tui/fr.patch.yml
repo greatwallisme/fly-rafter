@@ -1,0 +1,85 @@
+# TUI entry default bundle (M2): the headless set plus the command framework
+# row and the TUI entry row. One flat insert group (same shape as the dsh base
+# patch). Tool-level config defaults from PRD 6.4 land with each domain crate's
+# config schema and are intentionally absent here.
+# llm-primary carries no provider key: the fr-llm-deepseek adapter IS the
+# provider (PRD 6.4 provider deepseek-official realized by the plugin choice).
+- insert:
+    - id: llm-primary
+      name: fr-llm-deepseek
+      config:
+        model: deepseek-flash
+    # Openai/anthropic faces load dormant: providers empty means no route
+    # is registered until a patch declares one (no built-in catalog).
+    - id: llm-openai
+      name: fr-llm-openai
+      config:
+        providers: {}
+    - id: llm-anthropic
+      name: fr-llm-anthropic
+      config:
+        providers: {}
+    - id: approval-policy
+      name: fr-approval
+      config:
+        policy: !!js "(env.FR_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+    - id: sandbox
+      name: fr-sandbox
+      config:
+        mode: !!js "env.FR_PERMISSION_MODE ?? 'workspace-write'"
+    - id: permission-presets
+      name: fr-permission-presets
+      config:
+        presets:
+          read-only:
+            sandbox: read-only
+            approval: ask
+          workspace-write:
+            sandbox: workspace-write
+            approval: ask
+          danger-full-access:
+            sandbox: danger-full-access
+            approval: never
+    - id: session-persistence
+      name: fr-session
+    # Durable projection checkpoints (REQ-FR-SESSION-23): the two
+    # write-behind throttles are required deployment choices (dsh base
+    # patch 200/5000). The plugin injects storage-domain (manifest row),
+    # session-projections and session-persistence; tools-builtin injects
+    # this row for its seed-pull.
+    - id: session-projection-cache
+      name: fr-session-projection-cache
+      config:
+        write-every-events: 200
+        write-interval-ms: 5000
+    - id: agent-loop
+      name: fr-agent-loop
+    - id: system-prompt
+      name: fr-system-prompt
+    - id: tools
+      name: fr-tools
+      config:
+        mode: native
+    - id: tools-builtin
+      name: fr-tools-builtin
+      config:
+        allow-parallel-in-progress: true
+        sample-over-cap-glob-results: false
+    - id: shell
+      name: fr-shell
+    - id: compaction
+      name: fr-compaction
+      config:
+        max-inline-tokens: 12500
+    - id: mcp-resources
+      name: fr-mcp-resources
+    - id: ptc
+      name: fr-ptc
+    - id: subagent
+      name: fr-subagent
+      config:
+        provider: spawn
+    - id: commands
+      name: fr-commands
+    - id: tui-entry
+      name: fr-tui

@@ -16,8 +16,12 @@ use dougong::{BoxFuture, Context, Next, plugin};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-/// The exit request event (the 18b 退出轨 ruling): payload `{"code": N}`.
+/// The headless exit request event (the 18b 退出轨 ruling): payload
+/// `{"code": N}`.
 pub const EVENT_HEADLESS_EXIT: &str = "headless/exit";
+
+/// The TUI exit request event (the M2 退出轨): payload `{"code": N}`.
+pub const EVENT_TUI_EXIT: &str = "tui/exit";
 
 /// The receiver half of the exit lane: the serve loop races it against
 /// the signal wait.
@@ -35,7 +39,7 @@ impl ExitRequest {
     }
 
     /// A dead lane (both halves dropped): the serve loop detaches the
-    /// tree's lane before its select, so the placeholder never resolves.
+    /// tree's lane before its select, so this receiver never resolves.
     #[must_use]
     pub fn dead() -> Self {
         Self {
@@ -93,12 +97,30 @@ pub async fn spawn_watcher(
         "fr-exit-watcher",
         vec![],
         move |ctx: Context, _config: Value| {
-            let tx = Arc::clone(&tx);
+            let headless_tx = Arc::clone(&tx);
+            let tui_tx = Arc::clone(&tx);
             Box::pin(async move {
                 ctx.on(
                     EVENT_HEADLESS_EXIT,
                     Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
-                        let tx = Arc::clone(&tx);
+                        let tx = Arc::clone(&headless_tx);
+                        Box::pin(async move {
+                            let _ = serve_event(&payload, &tx);
+                            Ok(payload)
+                        }) as BoxFuture<dougong::Result<Value>>
+                    }),
+                )
+                .await
+                .map_err(|error| {
+                    dougong::Error::new(
+                        "exit_watcher_listener_failed",
+                        format!("exit watcher listener: {error}"),
+                    )
+                })?;
+                ctx.on(
+                    EVENT_TUI_EXIT,
+                    Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
+                        let tx = Arc::clone(&tui_tx);
                         Box::pin(async move {
                             let _ = serve_event(&payload, &tx);
                             Ok(payload)
@@ -129,13 +151,14 @@ pub async fn spawn_watcher(
 
 #[cfg(test)]
 mod tests {
-    use super::{EVENT_HEADLESS_EXIT, ExitRequest, serve_event};
+    use super::{EVENT_HEADLESS_EXIT, EVENT_TUI_EXIT, ExitRequest, serve_event};
     use serde_json::json;
     use std::sync::Arc;
 
     #[test]
-    fn exit_event_name_is_pinned() {
+    fn exit_event_names_are_pinned() {
         assert_eq!(EVENT_HEADLESS_EXIT, "headless/exit");
+        assert_eq!(EVENT_TUI_EXIT, "tui/exit");
     }
 
     #[tokio::test]

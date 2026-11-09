@@ -3,7 +3,7 @@
 ## Goal
 将 doc/prd.md（fly-rafter 唯一需求真源）转化为 agent-spec 合约体系（已完成，1193 场景门禁全绿）；随后按 PRD 第 20 节实现 M1（headless）：约 20 个 crate、六条验收标准，质量门四关全绿。
 
-## Phases（Phase 18 18b d 当前进行中）
+## Phases（Phase 25 M2 TUI 进行中）
 
 ### Phase 18b d — runner 集成
 **Status:** complete（commit fb10a2e:lifecycle 32/32 全过 0 败 0 跳 quality 1.0;四关 receipt=0;e2e 进程级 5 场景全绿）
@@ -63,8 +63,23 @@
 3. 测试 ✓：fr-storage 34、fr-session 190、cache 15、builtin 406、各 fold 端点 seeded 测试；workspace 全测绿；e2e 26/26。
 4. 收口 ✓：session lifecycle 118/118（0 skip）、stamp 118/118、explain 全 pass；知识三门绿；fmt/clippy/test/doc 四关全绿。
 
+### Phase 25 — M2 TUI（用户裁 1A/2A/3A/4A/5A/6A：fr-commands + user-questions answerer + fr-tui + `fr tui` 入口 + tmux 脚本）
+**Status:** in_progress（25a 合同 ✓；25b fr-commands ✓；25c 服务面 ✓；25d 投影层 ✓；25e 入口 ✓；25f 剩余=TestBackend 绑定/tmux/七步收口）
+
+- 25b ✓：fr-commands crate（commands 服务 LIST/EXECUTE + 五内置命令逐字 + 事件声明/广播；14 测）
+- 25c ✓：fr-wire（commands/goal 服务面、user-questions 注册 1202/1203、command/executed 事件）；fr-tools-builtin（answerer 注册链与 ask/timed 派发、goal 服务 1600-1606、plan-mode 控制器 + pre-step flush + narration、descriptor provide += goal）；fr-session 无需改（fr-commands ENSURE 声明）
+- 25d ✓：fr-tui 投影层（markdown/diff/complete/env 四模块带出处头移植 + stderr 口径；model/ui/keys/theme 新写；64 测；clippy 零警告）
+- 25e ✓：fr-tui shell（tui-startup/tui-interaction、grants、answerer 端点、事件总线、crossterm 轮询 + tokio select 主循环、非 TTY 拒绝、tui/exit）；EntryKind::Tui + tui bundle + 宿主入口选择/facts relay/exit 双监听；e2e 3/3（help/non-TTY/dump 选 tui bundle）
+- 25f 剩余：① 53 个 tui 场景的 TestBackend 逐项测试与选择器绑定（keys 模型层测试已有，但 spec 要求 TestBackend 断言）；② commands 12 场景 + 新增场景的内置命令 handler 测试（/goal /compact /feedback /permission /plan 经 fake host）；③ approval/question answerer 的 serve 回环集成测试；④ `scripts/tui-smoke.sh`（tmux capture-pane + mock SSE，覆盖 y/a/n、问题 1-9、holdback、终端恢复）；⑤ lifecycle/guard/explain/stamp + workspace test/doc 四关；⑥ 提交。**本轮未提交。**
+
+1. 勘察 ✓（fr 侧 + dsh commands/user-questions/历史 TUI + shadow render 四份调研全落 findings）
+2. 合同 ✓（裁决 Q1A/Q2A/Q3A/Q4A/Q5A/Q6A；intake→PRD→regen→三 spec；`m2-tui-contract-draft.md` 落盘；tui/commands/config lint 100%）
+3. 实现：25b fr-commands → 25c 服务面（fr-wire user-questions/goal + fr-tools-builtin answerer/goal/plan-mode + fr-session 词表）→ 25d fr-tui 投影层 → 25e fr-tui 入口/宿主/tui bundle → 25f 测试与收口
+4. 测试：TestBackend 键位逐项 + 审批/问题对话框 + markdown/holdback + answerer 回环 + 命令五件 + tmux capture-pane 脚本
+5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
+
 ## Next Step
-**Phase 22（M1 收官片）全部完成（commit 2e6b611）：22a-22h 落地，22g 清零核验四关全绿、16 M1 lifecycle 0 fail、guard 0 fail（仅 183 既定队列 skip）、knowledge 三门 0 errors、pending 全账 183 全为裁决队列；quality explain/stamp 13/13 Spec-Passing true。M1 六条验收闭环；下一步按用户裁 A 进入 M2 TUI（fr-commands + user-questions answerer + fr-tui + `fr tui` 入口 + tmux 实机脚本），先做合同与勘察。**
+**Phase 25（M2 TUI）勘察进行中：fr 侧（入口硬编码 headless、user-questions 无 answerer 注册/调度、plan-mode GET/SET 缺、goal 未上 wire、feedback/record 无事件类型、commands/fr-tui crate 未建）已钉 findings；等 dsh commands / user-questions / shadow-tui+历史 TUI 三份只读调研完成后，集中向用户呈报设计裁决点，然后写合同。**
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）

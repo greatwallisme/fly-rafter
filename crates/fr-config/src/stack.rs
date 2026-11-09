@@ -50,11 +50,17 @@ pub const MANIFEST_FILENAME: &str = "profile.yml";
 /// schema (Phase 16) and are intentionally absent here.
 const HEADLESS_BUNDLE_YAML: &str = include_str!("bundles/headless/fr.patch.yml");
 
-/// M1 entry kinds; later milestones extend this set (PRD 20 M2-M5).
+/// TUI entry default bundle (M2): the headless set plus the command
+/// framework row and the `tui-entry` row.
+const TUI_BUNDLE_YAML: &str = include_str!("bundles/tui/fr.patch.yml");
+
+/// Entry kinds; later milestones extend this set (PRD 20 M2-M5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     /// Headless one-shot entry (`fr headless`).
     Headless,
+    /// TUI entry (`fr tui`).
+    Tui,
 }
 
 impl EntryKind {
@@ -64,6 +70,17 @@ impl EntryKind {
     pub const fn bundle_name(self) -> &'static str {
         match self {
             Self::Headless => "headless",
+            Self::Tui => "tui",
+        }
+    }
+
+    /// Maps a profile name to its entry kind (Q1A: the profile name is the
+    /// entry selector; an unlisted name keeps the headless entry).
+    #[must_use]
+    pub fn for_profile(profile: &str) -> Self {
+        match profile {
+            "tui" => Self::Tui,
+            _ => Self::Headless,
         }
     }
 }
@@ -87,11 +104,12 @@ pub struct StackRequest<'a> {
 }
 
 /// Built-in bundle YAML by name (profile manifest `bundles:` references).
-/// M1 ships the headless entry bundle only.
+/// M2 ships the headless and tui entry bundles.
 #[must_use]
 pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
     match name {
         "headless" => Some(HEADLESS_BUNDLE_YAML),
+        "tui" => Some(TUI_BUNDLE_YAML),
         _ => None,
     }
 }
@@ -104,7 +122,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
 #[must_use]
 pub fn profile_template_bundles(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "headless" => Some(&[]),
+        "headless" | "tui" => Some(&[]),
         _ => None,
     }
 }
@@ -488,7 +506,7 @@ pub fn prepare_profile(
 /// Shipped (built-in) profile names — the entry kinds. Replacement targets
 /// colliding with these (case-insensitively) are rejected; kept in sync with
 /// [`profile_template_bundles`], which a unit test asserts below.
-const SHIPPED_PROFILE_NAMES: &[&str] = &["headless"];
+const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui"];
 
 /// Quotes a string the way dsh embeds it in diagnostics (`JSON.stringify`),
 /// so the user-visible text matches byte for byte. `serde_json` applies the
@@ -675,6 +693,7 @@ pub fn load_stack(
     }
     let entry_yaml = match entry {
         EntryKind::Headless => HEADLESS_BUNDLE_YAML,
+        EntryKind::Tui => TUI_BUNDLE_YAML,
     };
     let entry_name = entry.bundle_name().to_owned();
     let mut layers = vec![parse_patch_lines(
@@ -1276,11 +1295,28 @@ mod tests {
     }
 
     #[test]
+    fn entry_kind_maps_profiles_and_bundles() {
+        assert_eq!(EntryKind::for_profile("tui"), EntryKind::Tui);
+        assert_eq!(EntryKind::for_profile("headless"), EntryKind::Headless);
+        assert_eq!(EntryKind::for_profile("work"), EntryKind::Headless);
+        assert_eq!(EntryKind::Tui.bundle_name(), "tui");
+        let tui = builtin_bundle_yaml("tui").expect("tui bundle");
+        assert!(tui.contains("id: tui-entry"));
+        assert!(tui.contains("id: commands"));
+        assert!(!tui.contains("headless-entry"));
+        assert!(
+            builtin_bundle_yaml("headless")
+                .expect("headless bundle")
+                .contains("id: headless-entry")
+        );
+    }
+
+    #[test]
     fn shipped_profile_names_stay_in_sync_with_templates() {
         // The unknown-template diagnostic lists SHIPPED_PROFILE_NAMES and the
         // case-insensitive target check reserves the same names; both must
         // cover exactly the templates [`profile_template_bundles`] ships.
-        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless"]);
+        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless", "tui"]);
         for name in SHIPPED_PROFILE_NAMES {
             assert!(
                 profile_template_bundles(name).is_some(),

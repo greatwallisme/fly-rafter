@@ -1,0 +1,29 @@
+[package]
+name = "fr-commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Slash-command framework and built-in commands (dsh commands 1:1)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["plugin-export"]
+# The dylib export symbol is omitted when the rlib is linked into another
+# plugin's test binary (two `DOUGONG_PLUGIN_EXPORTS` symbols collide).
+plugin-export = []
+
+[dependencies]
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

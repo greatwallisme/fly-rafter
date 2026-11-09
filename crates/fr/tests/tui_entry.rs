@@ -1,0 +1,139 @@
+//! Integration tests: the M2 TUI entry over the real cdylib artifacts
+//! (`fr tui` profile selection, the help face, the non-TTY refusal, and
+//! the tui bundle's layer).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A unique scratch `FR_HOME`, removed on drop.
+struct TempHome(PathBuf);
+
+impl TempHome {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "fr-tui-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp home");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The artifact search dirs (the assembly resolver twin).
+fn artifact_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(paths) = std::env::var_os("FR_PLUGIN_PATH") {
+        dirs.extend(std::env::split_paths(&paths));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs.push(dir.to_path_buf());
+        if let Some(parent) = dir.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs
+}
+
+/// Fails loud with the build instruction when the two M2 artifacts are
+/// missing.
+fn require_artifacts() {
+    let dirs = artifact_dirs();
+    for name in ["fr_tui", "fr_commands"] {
+        assert!(
+            dirs.iter()
+                .any(|dir| dir.join(format!("lib{name}.so")).exists()),
+            "the {name} cdylib artifact is missing; run `cargo build --workspace` before `cargo test`"
+        );
+    }
+}
+
+#[test]
+fn tui_help_prints_usage_and_exits_zero() {
+    require_artifacts();
+    let home = TempHome::new("help");
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .arg("tui")
+        .arg("--help")
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "help exits zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Usage: fr tui [TASK] [--session-id <id>] [--help]"),
+        "the help prints the tui usage: {stdout}"
+    );
+}
+
+#[test]
+fn tui_without_a_tty_fails_closed() {
+    require_artifacts();
+    let home = TempHome::new("no-tty");
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .arg("tui")
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a piped terminal refuses the TUI"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("fr: tui requires an interactive terminal"),
+        "the refusal is explicit: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.is_empty(), "stdout stays data-only: {stdout}");
+}
+
+#[test]
+fn dump_config_selects_the_tui_bundle() {
+    let home = TempHome::new("dump");
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .arg("dump-config")
+        .arg("--profile")
+        .arg("tui")
+        .arg("--default-only")
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the tui dump succeeds: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("tui-entry"),
+        "the tui row is dumped: {stdout}"
+    );
+    assert!(stdout.contains("fr-commands"), "the commands row is dumped");
+    assert!(
+        !stdout.contains("headless-entry"),
+        "the headless entry row is absent"
+    );
+}

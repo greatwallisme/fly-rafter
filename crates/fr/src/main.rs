@@ -18,7 +18,7 @@ use fr_config::{
     prepare_profile, render_dump, schema_lookup,
 };
 
-const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the headless composition (18a: boots and waits for signals)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
+const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless or tui)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -362,11 +362,11 @@ fn dump(invocation: &DumpInvocation, schema_mode: bool) -> fr_config::error::Res
             bundle.reason
         );
     }
-    // M1 ships a single entry, so the dump's entry bundle layer is headless
-    // (decision 27); the entry selection face arrives with M2 entries.
+    // The profile name selects the entry bundle (decision 27; Q1A): the tui
+    // profile dumps the tui bundle, every other name the headless one.
     let layers = collect_dump_layers(
         &home,
-        EntryKind::Headless,
+        EntryKind::for_profile(&invocation.profile),
         &loaded,
         invocation.default_only,
         &invocation.patches,

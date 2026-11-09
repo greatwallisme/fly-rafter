@@ -34,6 +34,8 @@ members = [
     "crates/fr-compaction",
     "crates/fr-tools-builtin",
     "crates/fr-subagent",
+    "crates/fr-commands",
+    "crates/fr-tui",
 ]
 
 [workspace.package]
@@ -74,6 +76,11 @@ libwebp-sys = "0.9"
 # emulator (the @xterm/headless parity).
 portable-pty = "0.9"
 alacritty_terminal = "0.26"
+# Phase 25 M2 TUI stack (PRD 18.2 pinned versions).
+ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
+crossterm = "0.28"
+pulldown-cmark = { version = "0.10", default-features = false }
+unicode-width = "=0.2.0"
 
 # Internal crates
 fr-config = { path = "crates/fr-config" }
@@ -96,6 +103,8 @@ fr-storage = { path = "crates/fr-storage" }
 fr-tools-builtin = { path = "crates/fr-tools-builtin" }
 fr-sandbox = { path = "crates/fr-sandbox" }
 fr-token-meter = { path = "crates/fr-token-meter" }
+fr-commands = { path = "crates/fr-commands" }
+fr-tui = { path = "crates/fr-tui" }
 
 # Lint table aligned with the dougong workspace (PRD 21): the zero-warning
 # gates (fmt / clippy -D warnings / test / doc) must stay reproducible.

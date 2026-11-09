@@ -26,6 +26,7 @@ dsh 依赖 cordis 原生分层补丁能力装配插件；dougong loader 只接�
 - .env 分层 MUST（2026-10-22 用户裁决纳入，Q11A/Q12A/Q13A/Q14A 定稿；bootstrap 49 名全表以 PRD 6.4 为真源）：fr-config 启动期解析环境 = 继承进程 env > 项目 `.env`（自 cwd）> 家目录 `.env`（`<FR_HOME>/.env`）；两文件 MUST 先全部解析校验、后统一应用（任一层 bootstrap 违例则两文件均不应用）；`cwd == FR_HOME` 时家目录层 MUST NOT 重复读取；`.env` 中已设名 MUST NOT 覆盖更高层已存在的值（应用序 project → user，逐名仅在更高层未设时 materialize 进程 env）；bootstrap 专名在任何 `.env` 层拒绝（大小写不敏感）：49 个精确名 = dsh BOOTSTRAP_NAMES（app-boot index.ts:136-157）逐字（DEEPSEEK_BASE_URL 与 DEEPSEEK_SEARCH_BASE_URL 保留原名）+ 四前缀 FR_ / XDG_ / DYLD_ / BASH_FUNC_（DSH_ 品牌映射）；家目录层例外仅 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY 四键（项目层设代理名仍拒绝）；bootstrap 违例 MUST 终止启动（fail-closed）；`.env` 读错误非 ENOENT = stderr 一行警告 + 该层按空层跳过（非致命）；ENOENT = 静默空层；机制为双轨 = materialize 进程 env（unsafe set_var 启动期单线程）+ 返回不可变环境快照（层序 process > project-env > user-env 的 get / get_from 逐名来源查询，消费方后续里程碑接线）；`.env` 解析语法 MUST 对齐 Node util.parseEnv 方言（自实现，以 Node 官方源码为钉测蓝本）；home 解析 = 显式 configured > `$FR_HOME`（trim 后空白视为未设）> `~/.fly-rafter`（~ 前缀展开后归一）；dsh 单层 loadEnv 变体仅测试夹具使用，fr 不实现（负向钉）
 - `!!js` 方言解析与 dump 输出 MUST 结构感知（2026-10-22 Q25B 裁决）：字符串值内容中形如 `key: !!js v` 的文本（块标量、引号多行标量、普通多行标量）MUST 逐字装载，不翻转为单叹号、不作为表达式求值；识别值位（行首 `key: ` 或 `- ` 前缀后）的 `!!js` 照旧归一为表达式求值；识别位之外的结构值位（flow 式、异形键）MUST fail-closed 拒绝且错误含 `outside a recognized value position` 文案；`dump-config` 输出中字符串内容行形如 `key: !js v` MUST 保持单叹号逐字、真实 `!!js` 标签行照常打印 `!!js`，整篇再 parse 等于同参挂载结果（dump == boot 对任意字符串成立）
 - 2026-11-09 22h 用户裁选项1/A/A/A（provider 组合面）：默认 headless bundle 增 `llm-openai` / `llm-anthropic` 两行，初始 `providers: {}`（dormant；默认 `llm-primary` 仍为 fr-llm-deepseek，默认行为不变）；宿主 model facts 改读组合中 id=`llm-primary` 的行，不再硬编码 fr-llm-deepseek；fr-schema 增两 provider rail（`providers` 开放对象，per-route 键按 LLM 合同 D10b），不得改写 deepseek rail；dump-config 顺序保持 llm-primary → llm-openai → llm-anthropic。
+- 入口选择面（2026-11-09 M2 用户裁 Q1A）：profile 名即入口——内置入口名 `headless`/`tui`；boot 与 dump 都由 profile 名派生 `EntryKind`（`headless`→Headless、`tui`→Tui、其余→Headless）；`EntryKind::Tui` 的 `bundle_name="tui"`，`SHIPPED_PROFILE_NAMES=["headless","tui"]`，`builtin_bundle_yaml("tui")`/`profile_template_bundles("tui")` 可用；tui bundle = headless 17 行（llm-primary/llm-openai/llm-anthropic/approval-policy/sandbox/permission-presets/session-persistence/session-projection-cache/agent-loop/system-prompt/tools/tools-builtin/shell/compaction/mcp-resources/ptc/subagent）+ `commands` 行 + `tui-entry` 行（name `fr-tui`），不含 `headless-entry`；entry row facts 烘焙 `{app:{argv},model:{…}}` 与 headless 同形。
 
 ## Boundaries
 
@@ -81,9 +82,20 @@ Scenario: insert 行向根插入并保持首插序
 
 Scenario: profile 清单 bundle 栈按清单序叠加
   Test: pending_req_fr_config_profile_bundle
-  假设 profile.yml 的 bundles 列表为 [a, b] 且两者均为内置命名 bundle
+  假设 profile.yml 的 bundles 列表为 [headless, tui] 且两者均为内置命名 bundle
   当 装载该 profile 时
   那么 bundle 层按清单序（先列者先应用）叠加于入口默认 bundle 之后、profile patch 之前
+
+Scenario: profile 名选择入口 bundle
+  Test: pending_req_fr_config_entry_kind
+  假设 分别选择 profile headless 与 tui
+  当 boot 或 dump-config 装配时
+  那么 layer 1 分别为 headless/tui bundle，EntryKind 分别为 Headless/Tui，tui 入口行 id 为 tui-entry；其他 profile 名仍按 headless
+
+Scenario: tui bundle 冻结装配名单
+  Test: pending_req_fr_config_tui_manifest
+  当 编译 tui 入口装配
+  那么 id 集 = 17 个共享行 + commands + tui-entry，且不含 headless-entry；与冻结名单逐 id 一致
 
 Scenario: profile 清单未知名 skipped 警告非致命
   Test: unknown_manifest_bundle_is_skipped_non_fatal

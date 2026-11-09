@@ -56,6 +56,7 @@ pub mod job_tools;
 pub mod lsp_tools;
 pub mod observation;
 pub mod persistent;
+pub mod plan_controller;
 pub mod plan_mode;
 pub mod plugin_manager_tools;
 pub mod plugin_shell;

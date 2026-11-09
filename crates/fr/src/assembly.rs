@@ -116,19 +116,45 @@ pub struct CompileStage {
     /// ruling): the composed llm row's config joined with the fr-schema
     /// declared defaults.
     pub model_facts: serde_json::Value,
+    /// The entry kind the profile selected (Q1A).
+    pub entry: EntryKind,
 }
 
-/// The entry-facts injection target: the headless bundle's entry row id.
-const ENTRY_ROW_ID: &str = "headless-entry";
+/// The headless entry row id (the entry-facts injection target).
+const HEADLESS_ENTRY_ROW_ID: &str = "headless-entry";
 
-/// The bootstrap-required row ids (dsh required-id audit: agent-loop plus
-/// the current subcommand's entry plugin). Every other row is tolerated:
-/// an activation failure warns, a pending fiber stays pending.
-const REQUIRED_ROWS: [&str; 2] = ["agent-loop", ENTRY_ROW_ID];
+/// The TUI entry row id (the entry-facts injection target).
+const TUI_ENTRY_ROW_ID: &str = "tui-entry";
 
-/// Whether one row id belongs to the bootstrap-required set.
-fn is_required_row(id: &str) -> bool {
-    REQUIRED_ROWS.contains(&id)
+/// The entry row id of one entry kind.
+const fn entry_row_id(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Headless => HEADLESS_ENTRY_ROW_ID,
+        EntryKind::Tui => TUI_ENTRY_ROW_ID,
+    }
+}
+
+/// The entry plugin artifact name of one entry kind.
+const fn entry_plugin_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Headless => "fr-headless",
+        EntryKind::Tui => "fr-tui",
+    }
+}
+
+/// The entry service name the host relays facts through.
+const fn entry_service_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Headless => "headless-startup",
+        EntryKind::Tui => "tui-startup",
+    }
+}
+
+/// Whether one row id belongs to the bootstrap-required set (agent-loop
+/// plus the current entry plugin). Every other row is tolerated: an
+/// activation failure warns, a pending fiber stays pending.
+fn is_required_row(kind: EntryKind, id: &str) -> bool {
+    id == "agent-loop" || id == entry_row_id(kind)
 }
 
 /// The startup warning sink: one stderr line per tolerated slot failure
@@ -161,11 +187,12 @@ pub fn compile_stage(
         detail: summary.clone(),
         summary,
     };
+    let entry = EntryKind::for_profile(invocation.profile());
     let outcome = load_stack(
         "fr",
         home,
         StackRequest {
-            entry: EntryKind::Headless,
+            entry,
             profile: Some(invocation.profile()),
             overlays: invocation.patches(),
             from_default_profile: invocation.from_default_profile(),
@@ -217,9 +244,12 @@ pub fn compile_stage(
     // slot config).
     let entry_row = rows
         .iter_mut()
-        .find(|row| row.id == ENTRY_ROW_ID && !row.disabled)
+        .find(|row| row.id == entry_row_id(entry) && !row.disabled)
         .ok_or_else(|| {
-            fatal("fr: the headless entry row is missing from the composition".to_owned())
+            fatal(format!(
+                "fr: the {} entry row is missing from the composition",
+                entry.bundle_name()
+            ))
         })?;
     entry_row.config = json!({
         "app": { "argv": invocation.app_argv() },
@@ -241,9 +271,10 @@ pub fn compile_stage(
         // The entry row's own failure is fatal; every other unresolved row
         // is a pending-slice warning (decision 16: builtin never; fail-closed
         // per-slot exclusion otherwise).
-        if failure.name == "fr-headless" {
+        if failure.name == entry_plugin_name(entry) {
             return Err(fatal(format!(
-                "fr: the headless entry plugin did not resolve: {}",
+                "fr: the {} entry plugin did not resolve: {}",
+                entry.bundle_name(),
                 failure.reason
             )));
         }
@@ -262,6 +293,7 @@ pub fn compile_stage(
         failures: compiled.failures,
         slot_count,
         model_facts,
+        entry,
     })
 }
 
@@ -377,12 +409,13 @@ pub async fn boot(
     };
     let ctx = EvalContext::process(true);
     let stage = compile_stage(invocation, home, &ctx)?;
+    let entry = stage.entry;
     let _ = stage.slot_count;
     // The required-id audit over the compile stage: a required row that
     // failed to resolve is fatal; every other row warns (PRD 6.3).
     let mut required_failures: Vec<String> = Vec::new();
     for failure in &stage.failures {
-        if is_required_row(&failure.id) {
+        if is_required_row(entry, &failure.id) {
             required_failures.push(format!("{}: {}", failure.id, failure.reason));
         } else {
             warn_startup(&format!(
@@ -412,7 +445,7 @@ pub async fn boot(
     let report = reconciler.apply(&kernel_ctx).await;
     let mut loader_failures: Vec<String> = Vec::new();
     for (name, error) in &report.failures {
-        if is_required_row(name) {
+        if is_required_row(entry, name) {
             loader_failures.push(format!("{name}: {error}"));
         } else {
             warn_startup(&format!(
@@ -428,7 +461,8 @@ pub async fn boot(
     }
     // Every required row must be present in the live tree; a disabled or
     // dropped required row fails the boot.
-    let missing: Vec<&str> = REQUIRED_ROWS
+    let required_rows = ["agent-loop", entry_row_id(entry)];
+    let missing: Vec<&str> = required_rows
         .iter()
         .copied()
         .filter(|id| !reconciler.live().contains_key(*id))
@@ -440,10 +474,10 @@ pub async fn boot(
         )));
     }
     let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
-    join_tree(&reconciler).await?;
-    rearm_parked(&reconciler, deadline).await?;
+    join_tree(&reconciler, entry).await?;
+    rearm_parked(&reconciler, entry, deadline).await?;
     let exit = exit_watcher::spawn_watcher(&kernel_ctx, deadline).await?;
-    relay_facts(&kernel_ctx, invocation, &stage.model_facts).await?;
+    relay_facts(&kernel_ctx, invocation, &stage.model_facts, entry).await?;
     let pump = pump::spawn(kernel_ctx.clone());
     Ok(LiveTree {
         ctx: kernel_ctx,
@@ -460,7 +494,7 @@ pub async fn boot(
 ///
 /// Returns [`BootFatal`] when a slot fails to activate within
 /// [`BOOT_JOIN_BOUND`]; parked slots are left to [`rearm_parked`].
-async fn join_tree(reconciler: &Reconciler) -> Result<(), BootFatal> {
+async fn join_tree(reconciler: &Reconciler, kind: EntryKind) -> Result<(), BootFatal> {
     let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
     let mut failed: Vec<String> = Vec::new();
     for (name, entry) in reconciler.live() {
@@ -468,7 +502,7 @@ async fn join_tree(reconciler: &Reconciler) -> Result<(), BootFatal> {
         match entry.handle.join_with_timeout(remaining).await {
             Ok(()) => {}
             Err(error) => {
-                if is_required_row(name) {
+                if is_required_row(kind, name) {
                     failed.push(format!("{name}: {error}"));
                 } else {
                     warn_startup(&format!(
@@ -502,6 +536,7 @@ async fn join_tree(reconciler: &Reconciler) -> Result<(), BootFatal> {
 /// Returns [`BootFatal`] when a re-armed slot still does not activate.
 async fn rearm_parked(
     reconciler: &Reconciler,
+    kind: EntryKind,
     deadline: tokio::time::Instant,
 ) -> Result<(), BootFatal> {
     let parked: Vec<String> = reconciler
@@ -530,7 +565,7 @@ async fn rearm_parked(
         let _settled = entry.handle.join_with_timeout(remaining).await;
         let state = entry.handle.state();
         if state != dougong::FiberState::Active {
-            if is_required_row(&name) {
+            if is_required_row(kind, &name) {
                 stuck.push(format!("{name}: {state:?}"));
             } else {
                 warn_startup(&format!(
@@ -563,6 +598,7 @@ async fn relay_facts(
     ctx: &Context,
     invocation: &BootInvocation,
     model_facts: &serde_json::Value,
+    entry: EntryKind,
 ) -> Result<(), BootFatal> {
     let fatal = |summary: String| BootFatal {
         detail: summary.clone(),
@@ -575,7 +611,7 @@ async fn relay_facts(
     let bytes = serde_json::to_vec(&facts)
         .map_err(|error| fatal(format!("fr: cannot serialize the entry facts: {error}")))?;
     let invoker = ctx
-        .require::<Invoker>("headless-startup")
+        .require::<Invoker>(entry_service_name(entry))
         .map_err(|error| fatal(format!("fr: entry facts relay failed: {error}")))?;
     invoker
         .call(METHOD_ADOPT_FACTS, bytes)

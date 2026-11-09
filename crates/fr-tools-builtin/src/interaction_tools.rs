@@ -92,8 +92,23 @@ impl std::fmt::Debug for InteractionState {
 }
 
 impl InteractionState {
-    /// The production ask face: the in-crate service with the dsh
-    /// headless seams (no answerer, single live root).
+    /// The production ask face over the registered answerer endpoint
+    /// chain (the M2 TUI surface; single live root).
+    pub fn production_ask_with<F>(answerer: F) -> AskFace
+    where
+        F: Fn(&[Question]) -> Result<Value, UserQuestionError> + Send + Sync + 'static,
+    {
+        Box::new(move |request, _seams| {
+            let seams = AskSeams {
+                answerer: Some(&answerer),
+                ..AskSeams::default()
+            };
+            crate::user_questions::ask(request, &seams)
+        })
+    }
+
+    /// The no-answerer production face (the dsh headless fact: every ask
+    /// resolves `NO_PROVIDER` after the validation chains).
     pub fn production_ask() -> AskFace {
         Box::new(crate::user_questions::ask)
     }

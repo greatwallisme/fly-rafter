@@ -215,6 +215,53 @@ pub mod user_questions {
     /// (dsh `UserQuestionService.askTimed`; the pending result maps the
     /// `ASK_TIMED_OUT` code).
     pub const METHOD_ASK_TIMED: u32 = 1201;
+    /// Append one answerer endpoint to the registration-ordered chain
+    /// (`{endpoint: {service, method}}` → `{token}`; the M2 TUI
+    /// registration face, the fr-approval precedent).
+    pub const METHOD_REGISTER_ANSWERER: u32 = 1202;
+    /// Remove one answerer endpoint by token (`{token}` → `{}`).
+    pub const METHOD_UNREGISTER_ANSWERER: u32 = 1203;
+}
+
+/// The `'goal'` service face (owner crate `fr-tools-builtin`; the dsh
+/// `ctx.goals` seam the `/goal` command consumes).
+///
+/// The selectors sit in the 1600+ band (the disjoint method-space
+/// judgment; free of the tool, fs, session-query, skills and
+/// user-questions bands of the shared builtin artifact).
+pub mod goal {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "goal";
+    /// Shell metadata echo (`{}`).
+    pub const METHOD_DESCRIBE: u32 = 1600;
+    /// Read the session's current goal (`{agent}` → `{goal: View|null}`).
+    pub const METHOD_GET: u32 = 1601;
+    /// Create a goal (`{agent, objective, max_goal_rounds?}` → `{goal: View}`).
+    pub const METHOD_CREATE: u32 = 1602;
+    /// Replace a goal objective (`{agent, id, revision, objective}` → `{goal: View}`).
+    pub const METHOD_EDIT: u32 = 1603;
+    /// Pause a goal (`{agent, id, revision}` → `{goal: View}`).
+    pub const METHOD_PAUSE: u32 = 1604;
+    /// Resume a goal (`{agent, id, revision}` → `{goal: View}`).
+    pub const METHOD_RESUME: u32 = 1605;
+    /// Clear a goal (`{agent, id, revision}` → `{}`).
+    pub const METHOD_CLEAR: u32 = 1606;
+}
+
+/// The `'commands'` service face (owner crate `fr-commands`; the dsh
+/// `ctx.commands` seam).
+pub mod commands {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "commands";
+    /// Shell metadata echo (`{}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// List the effective command descriptors (`{agent?}` →
+    /// `{commands: [{name, description, hint?}]}`, name-ascending).
+    pub const METHOD_LIST: u32 = 1;
+    /// Parse and execute one line (`{agent, rawInput, attachments?}` →
+    /// `{matched: false}` or `{matched: true, commandId, result: {kind,
+    /// text?}}`).
+    pub const METHOD_EXECUTE: u32 = 2;
 }
 
 /// The `'plan-mode'` service face (owner crate `fr-tools-builtin`; the
@@ -865,6 +912,13 @@ pub mod events {
     /// The payload carries `{"agent": <session id>}` (the guard
     /// consumers key their reset chains on it).
     pub const EVENT_USER_ADMITTED: &str = "agent/user-admitted";
+    /// Emit: the command registry changed (the dsh payload-free
+    /// `commands/change` notification; registration and removal).
+    pub const EVENT_COMMANDS_CHANGE: &str = "commands/change";
+    /// Emit: one command settled for its submitting client (the dsh
+    /// client-local `command/executed` acknowledgement; fr carries it
+    /// over the kernel bus with the submitting session id).
+    pub const EVENT_COMMAND_EXECUTED: &str = "command/executed";
 }
 
 /// The `'subagents'` service face (owner crate `fr-subagent`; the dsh

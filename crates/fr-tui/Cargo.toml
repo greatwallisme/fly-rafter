@@ -1,0 +1,37 @@
+[package]
+name = "fr-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Fly Rafter TUI entry: ratatui projection layer and terminal event loop (dsh ui semantics)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["plugin-export"]
+# The dylib export symbol is omitted when the rlib is linked into another
+# plugin's test binary (two `DOUGONG_PLUGIN_EXPORTS` symbols collide).
+plugin-export = []
+
+[dependencies]
+dougong-abi.workspace = true
+fr-wire.workspace = true
+fr-agent-loop.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+pulldown-cmark.workspace = true
+unicode-width.workspace = true
+tokio.workspace = true
+libc.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

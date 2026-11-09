@@ -3701,3 +3701,160 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 ### 结论与验证
 - 唯一代码改动：subagent 六处参数根开根 + 回归测（`crates/fr-subagent/src/tools.rs`，`parameter_roots_are_open`）；fr-subagent 60 测全绿。
 - 生成物零漂移；工具面 29 一致 + 5 条已定性组合/品牌差 + 1 alias；config 面差异逐条归入 19.2 条 3/25/40/41/45 与 22d 裁决。无需改 PRD/合同。
+
+## 2026-11-09 — Phase 25（M2 TUI）勘察：fr 侧界面事实
+
+### 宿主入口与配置层
+- 入口选择尚未存在：`crates/fr-config/src/stack.rs:57-70` `EntryKind` 仅 `Headless`（`bundle_name()` = "headless"），`builtin_bundle_yaml` 仅 "headless"（:105-112），`profile_template_bundles` 仅 "headless"（:121-127）；`crates/fr/src/assembly.rs:122` `ENTRY_ROW_ID="headless-entry"`、:168 `entry: EntryKind::Headless`、:224 入口行 config 烘焙 `{app, model}`。
+- `fr` CLI 为 profile 简写：`crates/fr/src/main.rs:46-56` 首 token 非 `-` 时展开为 `--profile <token>`；`run_boot` 别名即 `fr headless`/`fr tui` 的落点（main.rs:71-127）。当前无 `tui` 相关分支。
+- 退出轨：`crates/fr/src/exit_watcher.rs:22` 仅监听 `headless/exit`（payload `{"code":N}`）；`boot` 在装配完成后 spawn watcher（assembly.rs:437）并 `relay_facts`（:438）。
+- headless bundle：`crates/fr-config/src/bundles/headless/fr.patch.yml`（18 行：llm-primary/llm-openai/llm-anthropic/approval-policy/sandbox/permission-presets/session-persistence/session-projection-cache/agent-loop/system-prompt/tools/tools-builtin/shell/compaction/mcp-resources/ptc/subagent/headless-entry）。M2 需同构 tui bundle（`tui-entry` 行）。
+- 工作区依赖尚无 ratatui/crossterm/pulldown-cmark/unicode-width（`Cargo.toml:38-70`）；tokio 已带 `rt-multi-thread/macros/sync/time/process/io-util/fs/signal`（:60），uuid v4（:66）。
+
+### 会话驱动与事件面（TUI 需要的现有缝）
+- agent 服务（fr-agent-loop）：`agent_service.rs:12-36` SEND/STEER/INJECT/FOLLOWUP/CANCEL/DESCRIBE/STATUS/MAINTENANCE_*/CREATE/RESUME/LIVE；CREATE payload `{sessionId,cwd,provider?,model?,reasoningEffort?,maxTokens?}`（:55-58），payload 解析在 `plugin_shell.rs:700-800`。
+- headless runner 是 TUI 的样板：`crates/fr-headless/src/runner.rs` 的 `create_driver`（:459-477）/`resume_driver`（:437-457）/`live_probe`（:405-416）/`observe`（:419-432，session-query METHOD_OBSERVE 1400）以及事件总线 `RunnerBus`（:88-140）。壳 descriptor 见 `plugin_shell.rs:59-70`（provide headless-startup；inject agent/session-persistence/session-query/subagents；listen agent/status、agent/error、agent/assistant-stream、session/event）。
+- 事件常量：`fr-wire/src/services.rs:837-868`（agent/pre-step、agent/request-error、agent/status、session/event、session/created、compaction/summary-error、agent/error、agent/user-admitted）。
+- 会话事件模型：`fr-wire/src/event.rs:417-453` SessionEventData（turn/start|end、step、user/developer/system/assistant、tool call/result、request header/context、end-seed、Unknown），信封 `:513-529`（type/seq/time/data/sourceEventSeqs/surfaceOp/ignorable）；`command/run`/`command/done` 已在 v4 校验已知集（`fr-session/src/persist/v4_checks.rs:51-52`，关系校验 :1722-1765）。
+- 流式帧：`fr-agent-loop/src/assistant_stream.rs:58-103` AssistantStreamFrame（start/chunk/end；end outcome committed/abandoned）——TUI 的流式 markdown 输入面。
+- 投影读面：`fr-wire/src/services.rs:329-368` session-projections REGISTER 1000/STATE_OF 1001/UPDATE 1004/CHECKPOINT 1006/HYDRATE 1007/VIEW 1008（VIEW `{rows,keys?}` → `{values,asOfSeq}`）——任务面板（todo）、permissions、plan、goal、questions 的快照来源。
+
+### user-questions 与审批（M2 缺口）
+- wire：`fr-wire/src/services.rs:202-218` 仅 ASK 1200 / ASK_TIMED 1201，**无注册 answerer 方法**；plan-mode wire :227-237 GET 1300 / SET 1301 已声明但实现缺席（见下）。
+- 域：`crates/fr-tools-builtin/src/user_questions.rs:298-336` `Answerer<'a> = &dyn Fn(&[Question]) -> Result<Value, UserQuestionError>`，`AskSeams{answerer: Option<..>, caller_live, caller_root}`；`ask()` :388-406 无 answerer → `NO_PROVIDER`（"no user-questions answerer accepted the request"，:242）。
+- 生产壳：`interaction_tools.rs:103-106` `production_ask()` 直接装箱无 answerer 的 `ask`；`AskSeams::default()` 用于三处工具体（:186/:253/:395）。descriptor `plugin_shell.rs:62` provide 含 user-questions 与 plan-mode，但 `call` 调度（:3318-3412）只按 method 区间路由到 fs/tools/skills 等，**ASK/ASK_TIMED 无处理臂**。
+- 审批 answerer 判例（可照抄）：`fr-approval/src/service.rs:18-20` register-answerer `{endpoint:{service,method}}` → `{token}`；`plugin_shell.rs:191-241` WireAnswerer 用 HostLink require 同步回调；即 answerer = 对方提供的服务端点，审批插件反向 require。
+- exit_plan_mode 的 ask 路径：`interaction_tools.rs:316-440`（REVIEW_ID="plan-review"、Approve/Keep planning、ASK_CANCELLED→approved:false、disposed 文案）。
+
+### 命令所需的既有服务
+- permission-presets：`fr-permission-presets/src/service.rs:42` COMMAND=3，payload `{agent,rawInput}` → `{kind,text}`；`lib.rs:526-554` 空输入回 `current preset <name> (available: ...)`、未知 `unknown preset "<name>" (available: ...)`、成功 `preset <name>`。
+- compaction：`fr-compaction/src/plugin_shell.rs:711-769` COMPACT_NOW 走维护窗，错误码 manual busy/cancelled（wire `fr-wire/src/services.rs:808-826`）。
+- goal：域与服务已全量存在但未上 wire：`crates/fr-tools-builtin/src/goal_service.rs`（get :322/edit :384/pause :417/resume :435/complete :472/block :490/clear :519；`BAKED_DEFAULT_MAX_GOAL_ROUNDS`=256 :35）；投影 fold `goal.rs`。wire `services.rs` **无 goal 服务**。
+- plan-mode：`crates/fr-tools-builtin/src/plan_mode.rs` 只有 fold/wire_view/exit 工具支持（:56-234）；`PlanUnitState{active,wanted,running,activeAtLastHeader}`（:56-70）；`command/run|done` 折叠 :102-140；**控制器 GET/SET 未实现**（M1 注释 :8-12 明言留 Phase 18/命令面）。
+- 事件声明：`plugin_shell.rs:892-907` declare_change_event 声明 todo/goal/plan 三事件；fr-commands 需自声明 `command/run`、`command/done`、`feedback/record`（后者 fr-session 当前无类型，`grep feedback` 在 fr-wire/fr-session 无命中）。
+
+### 已确认的 M2 结构缺口（合同必须覆盖）
+1. 宿主入口选择面（EntryKind + entry row id + bundle + required rows + exit 事件）——当前全部硬编码 headless。
+2. user-questions answerer 注册/注销 wire 方法 + fr-tools-builtin ask/timed 调度接真 answerer。
+3. plan-mode 控制器 GET/SET（`/plan` 命令的行为源）。
+4. goal 服务 wire 面（`/goal` 命令的行为源）。
+5. `feedback/record` 会话事件类型（`/feedback`）+ fr-session v4 已知集/关系校验。
+6. `commands` 服务 + 五内置命令 crate（fr-commands，未建）。
+7. fr-tui crate（纯投影 + 入口循环 + 审批/问题对话框 + 四模块搬运 + tmux 脚本）。
+
+（三条只读调研进行中：dsh commands 五包、dsh user-questions answerer/客户端、shadow-tui 四模块 + dsh 历史 TUI。）
+
+## 2026-11-09 — Phase 25 勘察：shadow-tui 四模块 + dsh 历史 TUI（调研回报）
+
+### shadow-tui 四模块（`~/project/shadow/crates/shadow-tui`）
+- 行数实测：`render/markdown.rs` 1440、`render/diff.rs` 289、`complete.rs` **725**（PRD 18.2 写 310）、`env/` **1639**（keyboard 299/lifecycle 740/mod 446/signal 154；PRD 写约 1000）；`render/mod.rs` 21412 不在搬运清单。
+- 依赖：markdown 仅 pulldown-cmark 0.10 + ratatui style/text + unicode-width（全限定调用）；diff/complete 纯 std；env 仅 crossterm 0.28 + tokio signal + libc（keyboard probe）。**四模块互不依赖、不依赖 shadow-core/protocol**；env/lifecycle 唯一 crate 内依赖是 `crate::error::TuiError`（thiserror 包装 io::Error）；env 测试运行时读 shadow-cli 源码做结构性钉，移植时应改为 fr 自己的测试。
+- **无任何出处/许可头注释**（全 crate 无 SPDX/ported-from）；shadow workspace license=Apache-2.0。PRD 18.2/M2 验收 5 要求保留出处头 → fr 移植时须自行撰写（含来源路径与许可）。
+- markdown：`render_markdown_with(source, colors, width)` 返回 `MarkdownRender{lines, table_open}`；表格宽度自适应收缩 + 单元格 wrap；未闭合表格 holdback 已在源实现（源末尾非空行以 `|` 开头但不以 `|` 结尾即 table_open 并截断）。
+- diff：`parse_unified_diff` + `minimal_line_diff`（LCS，4,194,304 cell 上限 + 整体回退），仅分类不含颜色。
+- complete：fuzzy（命令/技能子序列）与路径评分两套 + 完整 `@` mention 语法（字节偏移 API、CJK/IME 边界、转义往返）——725 行的增量主要是 mention 语法，PRD 的 @ 补全需求覆盖它。
+- env：`TermContext::detect`（TTY/TERM/NO_COLOR/COLORTERM/tmux/screen → Mode{Tui,Plain,Headless} + ColorMode{None,16,256,TrueColor}）；`TerminalGuard<C: TerminalControl>` RAII（raw→alt screen→bracketed paste→keyboard enhancement→mouse capture，逆序恢复，Drop 恢复）；kitty CSI u 探测（写 `ESC[?u` 到 **stdout**、O_NONBLOCK 100ms 窗口）；tokio signal 环（SIGHUP/SIGINT/SIGTERM + SIGWINCH）。
+- **与 PRD 18.2 的端口偏差**：PRD 要求交互输出走 stderr、stdout 留给数据（`doc/prd.md:583`），但 shadow 的 env/lifecycle 与 keyboard probe 都写 stdout —— fr-tui 必须改为 stderr（或终端 writer 抽象），这是移植时的必改点。
+- PRD 行数漂移（complete 310→725、env ~1000→1639）属文档快照过时，非行为偏差；写入合同时需裁决处置（勘误或 19.2 登记）。
+
+### dsh 历史 TUI（commit 7248b5ec8f，`packages/ui/tui`，7,676 行源 + 10,321 行测试；10bb9cbf4a 删除）
+- 技术栈 TS + `@earendil-works/pi-tui 0.80.7`；无 band-stack 抽象（固定 Container 栈：header/chat/spacer/todo/compaction 行/单行 prompt context/question band/editor）；无滚动模型、无 auto-follow、无 holdback、无 <8 行降级阶梯、无 help 行/activity 行/排队行/多行 footer。
+- 键位与 PRD 不同：Ctrl+O 全局卡态三循环、Ctrl+R reasoning、Ctrl+L 重绘、Esc running 取消、Ctrl+C running 取消/idle 清输入/再按退出（**无 3 秒窗口**）、Ctrl+D；多行键大多委托 pi-tui Editor；**无 Shift+Tab 权限循环、无 Ctrl+T 任务面板、无 ? 帮助、无 PageUp/PageDown/滚轮、无 kitty 探测**。
+- 审批面**完全缺失**（不 inject approval、无 answerer）；问题对话框存在但不符 PRD（无 1-9 直选、无 Shift+Tab 翻页、无常驻 Other 行、无 review 页、忽略 intent）。→ PRD 18.2 的审批卡与问题交互必须新写。
+- 提交语义（会话语义层，fr 对齐对象）：`agent.acceptsNextStep`（运行中）→ `agent.steer(message)`，idle → `agent.followup(message)`；排队徽标由 `pendingSteering` 集合维护，`agent/inbox/dequeue|discard` 与状态离开 running 时清除（`index.ts:1448-1511,1757-1776`；徽标 `timing.ts:363-365`）。这确定 TUI 的 Enter 语义：**运行中=steer（next-step 排队），空闲=followup（next-turn）**。
+- 命令分发：`/skill:<name>` 先于通用路由；其余 `/` 开头的行走 `ctx.commands.execute(agent, text, signal)`（`index.ts:1428-1446`）；未知命令回 `Unknown command: ...` 呈现为 transcript notice。fr 的 TUI 只需消费 fr-commands 服务，不复制解析。
+- 流式：每个 chunk 全量重渲染 pi-tui Markdown，settled assistant/message 替换；无 holdback。
+- 测试无 tmux/vt100：xterm-headless 快照 27 测 + 40 fixture，其余 in-process fake；fr 的 tmux 脚本是新验收面。
+
+### 对 M2 合同的直接含义
+1. fr-tui 是**重写**，四模块移植 + PRD 18.2 的 band-stack/滚动/审批/问题/holdback/键表全部新写；历史 TUI 只提供会话语义（steer/followup、命令分发、问题队列 FIFO、settle/abort）。
+2. 端口头注释必须新增（shadow 源无），并处理 stdout→stderr 的 PRD 口径；PRD 行数快照需处置。
+3. Enter 语义按 dsh：running→steer，idle→followup（与既有 agent 服务 SEND/STEER/FOLLOWUP 面吻合）。
+4. 问题对话框按 PRD 新写：1-9 直选、Space 多选、Tab/Shift+Tab 翻页、Esc 拒绝、常驻 Other、单选即提交、多题 review 页、intent（plan-review）不丢。
+
+## 2026-11-09 — Phase 25 勘察：dsh commands 五包（调研回报，commit 687f282）
+
+### commands 服务（`packages/interaction/commands/src/index.ts`）
+- 方法面：`register(definition) -> disposer`（含 scoped 层）；`list(agent) -> CommandDescriptor[]`（名称升序、冻结、无 handler/recordInput）；`find`（宿主侧）；`execute(agent, line, submittedAttachments, signal) -> CommandExecution | undefined`；纯函数 `parseCommand(line)`。
+- 解析正则 `^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])`；rawInput = 精确余串（含分隔空白，永不归一）；非命令/未知名不记日志、无事件。
+- 注册校验文案集合逐字（name/description/hint 非空、handler 函数、attachments 布尔）；同层重名两条文案（global 含 `agent.ctx` 指引 / scoped `already registered in this scope`）；scoped 遮蔽 global。
+- 生命周期：handler 前 append `command/run {commandId,name,args?,source:{kind:'user'}}`（`recordInput:false` 时省略 args；handler 仍收到原 rawInput），结算后 `command/done {commandId,kind:'success'|'error',text?,sourceEventSeq?}`；二者 standalone log-only、不占 turn；`commandId = cmd-<8 位 uuid>-<单调序 per service instance>`；handler 抛错/中止先 done error 后重抛；done 在成功路径 append 失败不吞。
+- 附件：先 append run 再拒；未声明 → `/<name> does not accept attachments`；无 store → `/<name>: attachments are unavailable because no attachment store is composed`；声明者走 admit（file receipt 解析 + image 准入 + 原序重建）。
+- `commands/change` 是无载荷广播（注意不是 `command/change`）；事件在每次注册/注销时 emit，监听者异常被 containment。
+- 描述符：`{definitionId?, name, description, input?:{hint, attachments?}}`；补全只有 hint，无 schema/enum。
+
+### 五个内置命令（逐字文案，fr-commands 必须复刻）
+- `/goal`（description "Set or view the goal for a long-running task"；hint `[<objective>|clear|edit <objective>|pause|resume]`；attachments true）：语法分支 show/invalid-edit/create/edit/pause/resume/clear 与全部固定文案（无 goal 块、`No goal to clear.`、`Goal cleared.`、`Goal created`/`Goal updated`/`Goal paused`/`Goal resumed`、重复创建 `<phase>` 文案、GoalError 归一 `The goal command is not valid for the current state. Run /goal to view available commands.`）；renderGoal 块 `title/Status/Blocker/Objective/Rounds/Activation/Commands`；commandHint 四态；附件仅在 create/edit 以 `Reference attachments for the goal objective.` 文本 followup 一次（附件在前、文本在后）。
+- `/compact`（description "Compact older conversation history"；无 input）：非空参数 → `Usage: /compact (no arguments)`；null → `No compactable history yet.`；成功 → `Compacted N history items (~M tokens).` + sourceEventSeq=summarySeq；六码映射文案（busy/cancelled/changed/summary/commit/persistence）与 abort → `Compaction cancelled.`；compactNow 携带 commandId 作为 sourceCommandId。
+- `/feedback`（description "Record feedback about this session"；hint `<text>`；recordInput false）：空白 → `Feedback text is required. Usage: /feedback <text>`；成功 → `Feedback recorded for session <sessionId>\nAnonymous user: <anonymousUserId>.`；append log-only `feedback/record {text?,category?}`（trim；空不写 text）；**匿名 ID 来自 dsh-anonymous-user-id（Node `node:crypto/fs/path`、`$DSH_HOME/.anonymous-user-id`）——与 PRD 19.1「匿名用户 ID」排除项冲突，需用户裁决**。
+- `/permission`（description "Switch the permission preset (sandbox mode + approval policy)"；hint `<preset>`；无 attachments）：空参 → `current preset <name> (available: a, b)`；未知 → `unknown preset "<name>" (available: ...)`；成功 → `preset <name>`（不重复命令名）；apply 通过 setSandboxMode + approval.setPolicy(agent)。
+- `/plan`（description "Enter or leave plan mode"；hint `[off|message]`；attachments true）：`off` 精确（大小写敏感）→ set(false)；四文案 committed/queued/cancelled/noop（noop 分 loggedActive 两分支）；非 off（含空）→ set(true)，message/attachments 经 `agent.steer`（附件在前、trim 文本在后；纯附件允许）；off 带附件 → `Attachments cannot accompany /plan off.`；结果文案 committed/queued 两态。set 状态机：committed/queued/cancelled/noop；开 turn 中挂 pendingIntents，下个 pre-step 提交；narration 两句 `The user switched this session to plan mode.` / `The user switched this session back to the default mode.`。
+- `/help` 不在任何注册表；Web 客户端未知斜杠行会落普通模型输入（README 的“拒绝”说法与 ui-commands 实际路径不符）；历史 TUI 对未命中执行 `Unknown command: <整行>` warning notice。REQ-FR-COMMANDS-7 已定「未命中 → 错误 outcome 且保留草稿与附件」——fr TUI 采用 `Unknown command: <line>` 文案。
+
+### dsh base 装配行（F33）
+`commands` / `command-feedback` / `goal` / `goal-round-driver` / `command-goal` / `plan-mode`（config.section）/ `command-compact` / `permission`（presets 三档 read-only/workspace-write/danger-full-access）。fr M2 合并为 fr-commands 单 crate + fr-tools-builtin 的 goal/plan-mode 服务面。
+
+### 端口事实
+- 无 Node/Web 依赖：command-goal/command-compact/permission-presets/plan-mode 可直移；`commands` 需 Rust uuid + 取消令牌；`command-feedback` 的匿名 ID 是唯一 Node 依赖点（见上冲突）。
+- 客户端契约（TUI 消费）：`list(sessionId)`、`execute(sessionId, line, attachments)`、`commands/change` 订阅、描述符、command/run|done 流节点相关；未知/失败的客户端文案（`unknown or malformed command: <line>`、`command.execute failed: <code>: <message>`）属 Web 面，TUI 用自己的 `Unknown command:`。
+
+### /goal 与 fr 域的对账
+- fr-tools-builtin 已有 `goal_service`（get/create/edit/pause/resume/complete/block/clear + GoalView/GoalError + activation）与 `goal.rs` 投影（stateVersion 6）——只差 wire 服务面与命令文本。
+- fr-permission-presets 的 `/permission` 行为面已存在（service.rs METHOD_COMMAND），文案与 dsh 一致。
+- fr-compaction 的 `/compact` 文本映射已存在（command_face.rs），只差命令注册与调用。
+- plan-mode 控制器（set/pendingIntents/narration）在 fr 未实现；`PlanUnitState` 折叠与 exit 工具已存在。
+
+## 2026-11-09 — Phase 25 勘察：dsh user-questions answerer（调研回报）
+
+### dsh 形态
+- **无 `registerAnswerer` API**：生产注册面是 agent 作用域的 `user-questions/request` waterfall 监听（`ctx.on`），返回答案即 claim，调用 `next()` 委托，无监听者 → `NO_PROVIDER`（文案 "no user-questions answerer accepted the request"）；注册序=派发序，`prepend` 可前置，父作用域监听可见子 agent 的 ask。
+- ask 载荷：`{questions, agent?, signal?, wait?:{callId, timed?}}`；question = `{id, question, detail?, header?, options?:[{label,description?}], multiSelect?, intent?{kind:'plan-review',approve,callId?}}`；答案 = `{answers:[{id, selected:[labels], custom?}]}`（单选+custom → selected 空；多选+custom → 叠加；跳过 → selected 空无 custom）。
+- 时序：`ask()` 先 aborted→ASK_ABORTED、空→EMPTY_QUESTIONS、live-root 两检、intent 两检，再派发；`askTimed()` 先 BAD_TIMEOUT（1..=2^31-1）与 DUPLICATE_WAIT，NO_PROVIDER 时等 wait.done → 超时映射 `{pending:true,callId}`；客户端 claim（attachWait）在本地 deadline 拒绝 ASK_TIMED_OUT；晚答走 `answer(agent, callId, batch)` → steer `user-question-reply` user message（**不是工具结果**），payload `{kind:'answer_to_pending_question', tool:'ask_user_question', callId, questions, answers}`；只有投影里 continued 的 call 可接受晚答，BAD_ANSWER/REPLY_QUEUED 两拒。
+- 错误码全表（EMPTY_QUESTIONS/BAD_INTENT×2/CALLER_NOT_LIVE/DELEGATED_CALLER/NO_PROVIDER/ASK_ABORTED/BAD_ANSWER/BAD_TIMEOUT/DUPLICATE_WAIT/ASK_TIMED_OUT/REPLY_QUEUED）与逐字文案已核；`ASK_CANCELLED` 是 UI 产出（关匿名请求/拒绝计划评审），服务不抛。
+- 投影 `userQuestions` v2：`request/header` 判定 timed schema（含 `timeout` 参数）、`tool/call` 开、`tool/result` pending/TOOL_OUTCOME_UNKNOWN → continued、answer batch/`user-question-reply` → settled；fr 的 `user_questions.rs` 已 1:1 移植该投影。
+- plan-review ask：`REVIEW_ID='plan-review'`、`APPROVE_LABEL='Approve'`、`KEEP_PLANNING_LABEL='Keep planning'`、无 wait（匿名卡，关闭/Request changes → ASK_CANCELLED）、批准须 `selected==['Approve'] && custom==None`。
+
+### 对 fr 的实现含义
+- fr 的跨 dylib 答案器沿用 approval 判例：endpoint `{service, method}` 注册链（注册序），require 同步调用；答复 `{answers:[...]}` 即 claim，`{delegate:true}` 或传输失败委托下一家，全无 → NO_PROVIDER。作用域过滤在 M2 单 agent 结构下 N-A（结构说明随合同）。
+- fr 现状 `AskSeams.answerer` 是单闭包；M2 需扩为注册链（服务方法 REGISTER/UNREGISTER + shell 里的链 + ask/ask_timed 派发）。timed 模式需把 deadline 传给答案器（endpoint payload 带 call_id/timeout_ms），答案器返回 ASK_TIMED_OUT 时 `ask_timed` 映射 pending（dsh 语义补全；当前 arm 对 answerer 错误不映射）。
+- 审批答案器已有完全同构的注册链（fr-approval `METHOD_REGISTER_ANSWERER` `{endpoint}` → `{token}`，endpoint 回 `{answer: word}`），TUI 可一次实现两种答案器端点。
+- 重要线程事实：审批/问题答案器由域插件在工具线程内同步 require 调用；TUI 的 serve 端点必须 park 到 UI 线程取答案后返回，不能在 serve 内再 require 自身（dougong 重入拒绝）。
+
+## 2026-11-09 — Phase 25 勘察：shadow-tui render 参考（调研回报，21,412 行 render/mod.rs 定向读）
+
+### band-stack（PRD 18.2 的参考实现）
+- `Renderer::draw`（mod.rs:6130-6393）11 带：header(1)/分隔线(1)/content（弹性 .max(1)）/docked peek 卡区/activity(1)/输入上分隔线/输入编辑器(clamp 1..5, 随 wrap 实测)/输入下分隔线/queued preview(0/1)/help(5 行, `?` 开)/footer（贪心打包多行）。header 内容仅品牌词。
+- 极矮（<8 行）降级顺序：help→输入行与上下分隔线→queued preview→activity；header/分隔线/footer/content 保留；8 行时 queued preview 先让步（6216-6224）；极矮 footer 不 panic（16549）。
+- dock 预留序（代码为准）：Background → Tasks(Ctrl+T) → /mcp → /status → /vault；卡区底=activity.y（矮屏=footer.y）；`… +N more` 折叠。
+- activity 行：idle `"idle"`；running `"{glyph} {state} {elapsed}"`（45s/2m 5s/1h 2m 3s；>30s 才 warn 色）；glyph 三色模式（无色彩/16/256/TrueColor 呼吸）。
+- queued preview：`"{count} queued · {latest}"`（换行折叠为 `" | "`，显示宽度截断）。
+- help 五行逐字（方向键/Ctrl+Enter 系/Ctrl+C 双击/命令/?）。
+- 块间恒一空行（BLOCK_GAP_ROWS=1）；输入上下分隔线全宽 `"─"`。
+- max_scroll 每帧实测（measured/wrapped 缓存）；`follow` 时每帧 `scroll=max_scroll()`，否则 clamp；滚动回底自动恢复 follow（shadow mod.rs:5476-5512/8215-8221）。
+
+### ApprovalDialog（PRD 18.2 的来源）
+- 结构 `{permission_kind, tool, text}`；标题 `" {tool} ({kind}) "`（队列时 `· 1/N`）。
+- `tool:`/`kind:` 元信息行（容量 ≥6 才显示）；命令全文按显示宽度手动 wrap；预算不足时头部保留 + `… +{hidden} more lines`；选项与 hint 最后让出。
+- 三选项逐字：`Yes, proceed (y)` / `Yes, and don't ask again this session (a)` / `No, don't run it (n)`；选中 `> ` 前缀 + `user_bg` 背景（不是 REVERSE）；hint `enter confirm · up/down select · y/a/n decide · esc deny · ctrl+c cancel request`。
+- 键：y=allow、a=allow-session、n/Esc=deny、Enter=确认高亮、Up/Down 循环、Ctrl+C=cancel request（**不中断 turn**）；approval 独占键盘吞掉其它键；Esc/Ctrl+C 永远可退出。
+- **`a` 语义（Q3 参考事实）**：shadow 的 session allowlist 存 **trimmed evaluated command text**（内存中），匹配 = 精确或前缀且下一字节为空格；不是按工具名，不写配置，换模型/新会话即清（shadow rules.rs:63-76、model.rs:362-368、gates.rs:102-160）。→ 应把 Q3 选项改为 command-text 语义。
+
+### QuestionDialog（PRD 18.2 的来源）
+- 全屏替换（Clear + 整框标题 `" AskUserQuestion "`），编辑器挂起，关闭后逐字节恢复。
+- 页面行=options→**恒有 Other**→多选时 Advance→Chat about this；数字 1-9 直选（Other 行数字当文本）；Space 只切多选（Other 行输入空格）；Enter 激活/提交；Tab/Right=下一页、Shift+Tab/BackTab/Left=上一页；Esc/Ctrl+C=Decline（不中断 turn）；多题结束进 Review 页（Submit/Cancel、未答警告、部分提交）。
+- 无 intent/plan-review 面（fr 必须新写）；答案批 = 每问 `{selected:[labels], custom}`，多选 Other 追加文本，未答跳过。
+- 输入仅在 Other 行；bracketed paste 折成单行；未分类键回落编辑器（与 approval 的独占不同）。
+
+### Model/keys/scroll/palette
+- `Model::apply` 全量折叠（turn/text/reasoning/tool 卡三态/usage/permission 审计/todo/compaction/子代理/错误 notice），未知/乱序降级为 notice 不 panic；`MAX_TIMELINE_BLOCKS=200` 驱逐最老非锚卡；流式文本按 index 排序 flush，turn end 关闭 assistant 块。
+- 工具卡：queued `◌` 静态 / running 闪烁 glyph / 终态 `✓|✗` + ` · 1.5s|870ms`；ToolCallStarted/Finished/Result 三事件驱动时钟。
+- 键路由（shadow-cli，PRD 18.2 对照实现）：Ctrl+C running=Interrupt/idle 双击 3s exit；Esc running=Interrupt；Shift+Tab idle 循环权限（running 忽略）；滚轮 Scroll±1；PageUp/Down ±5；Ctrl+A/E/U、Ctrl+J、Ctrl+O 最新工具卡、Ctrl+T 任务面板、Ctrl+R 子代理视图；空输入 `?` 帮助；Enter 发/`\`+Enter 换行/Ctrl|Alt+Enter 换行；bracketed paste 整段；kitty CSI u 探测。
+- Palette：accent/warn/error/add/remove/user_bg/ok/dim + tool_bash/tool_read/tool_edit 三族；ColorMode None/16/256/TrueColor；`NO_COLOR`/TERM=dumb/tmux 降级；**库输出走 stderr，stdout 留数据**（mod.rs:8967-8973、lib.rs:5-6）——与 PRD 一致，移植 env 时须把 lifecycle/keyboard 的 stdout 写点改 stderr。
+- 滚动：`scroll_by` clamp 并 `follow = scroll >= max`；手动上滚暂停、回底恢复；resize 保位。
+
+### 端口陷阱（fr 必须纠正/显式取舍）
+1. shadow dock 绘制序与注释矛盾（代码 Background→Tasks→Mcp→Status→Vault）；fr 按 PRD/自定顺序实现并钉测。
+2. shadow 的 approval 键盘优先级低于 SubagentView/补全菜单，与“审批独占”注释矛盾；fr 必须审批独占键盘。
+3. shadow approval 的空逻辑行不产生预览行；fr 的“尾部必须可见”要求需按 PRD 处理。
+4. activity warn 阈值严格 >30s（fr 可沿用）。
+5. 历史 TUI 的 Ctrl+O 是三态循环，shadow 的 Ctrl+O 是“最新工具卡”——PRD 取后者。

@@ -15,6 +15,7 @@ use dougong_abi::ABI_VERSION;
 use dougong_abi::HostExports;
 use dougong_abi::PluginExports;
 use dougong_abi::STATUS_CAPACITY;
+use dougong_abi::STATUS_DEFERRED;
 use dougong_abi::STATUS_FAILED;
 use dougong_abi::STATUS_OK;
 use dougong_abi::write_out;
@@ -40,6 +41,9 @@ pub const EV_SESSION_EVENT: u32 = 3;
 /// The session-created event id (the per-session cell reset and default
 /// push leg, REQ-FR-SESSION-23).
 pub const EV_SESSION_CREATED: u32 = 4;
+/// The pre-step waterfall event id (the plan-mode pending-selection
+/// flush and narration continuation, the M2 `/plan` face).
+pub const EV_PRE_STEP: u32 = 5;
 
 /// The kernel event names this artifact listens for (the fr-shell owner
 /// crate keeps the same words; the string stays verbatim).
@@ -52,6 +56,8 @@ pub const EVENT_SESSION_EVENT: &str = fr_wire::services::events::EVENT_SESSION;
 /// The created event (the shared protocol table's word; the host pump
 /// re-emits the fr-session mirror lane under this name).
 pub const EVENT_SESSION_CREATED: &str = fr_wire::services::events::EVENT_SESSION_CREATED;
+/// The pre-step waterfall event (the shared protocol table's word).
+pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 
 /// The static descriptor: one provided service, fourteen injected
 /// seams (the terminals band rides the baked-gated terminal family)
@@ -59,7 +65,7 @@ pub const EVENT_SESSION_CREATED: &str = fr_wire::services::events::EVENT_SESSION
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goal\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -877,6 +883,16 @@ pub struct BuiltinState {
     /// The schedule runtime's wake signal (shutdown arm for the teardown
     /// quiescence).
     schedule_signal: Arc<crate::schedule::RuntimeSignal>,
+    /// The user-question answerer endpoint chain (the M2 registration
+    /// face; the ask face captured a clone at assembly).
+    answerers: Arc<crate::user_questions::Answerers>,
+    /// The plan-mode controller (the `/plan` command's `get`/`set` face
+    /// and the pre-step pending flush).
+    plans: Arc<crate::plan_controller::PlanController>,
+    /// The one-shot narration captured by the pre-step listener and
+    /// appended by its waterfall continuation (the single-active-session
+    /// fact the projection cells already rely on).
+    pre_step_narration: std::sync::Mutex<Option<Value>>,
 }
 
 impl std::fmt::Debug for BuiltinState {
@@ -2890,13 +2906,22 @@ impl BuiltinState {
             link,
             env: Arc::clone(&env_arc),
         };
+        let answerers = Arc::new(crate::user_questions::Answerers::new());
+        let ask_answerers = Arc::clone(&answerers);
+        let ask =
+            crate::interaction_tools::InteractionState::production_ask_with(move |questions| {
+                answer_via_endpoints(link, &ask_answerers, questions)
+            });
         let interactions = Arc::new(crate::interaction_tools::InteractionState {
             questions: crate::user_questions::TimedWaits::default(),
             plans: Box::new(WireGoalSeams { link }),
-            ask: crate::interaction_tools::InteractionState::production_ask(),
+            ask,
             disposed: false,
             user_questions_present: true,
         });
+        let plans = Arc::new(crate::plan_controller::PlanController::new(Box::new(
+            WirePlanSeams { link },
+        )));
         let session_query = Arc::new(crate::session_query_tools::SessionQueryRuntime {
             engine: Arc::new(crate::session_query::SessionQueryEngine::new(
                 Arc::new(WireSessionQuery { link }),
@@ -2992,6 +3017,9 @@ impl BuiltinState {
             worker: Some(worker),
             schedule_worker: Some(schedule_worker),
             schedule_signal: state_signal,
+            answerers,
+            plans,
+            pre_step_narration: std::sync::Mutex::new(None),
         })
     }
 
@@ -3138,6 +3166,339 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
         let parsed: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("projection decode failed: {error}"))?;
         Ok(parsed.get("state").cloned())
+    }
+}
+
+/// Dispatches one question batch through the registered answerer
+/// endpoint chain (the dsh waterfall twin over the dynamic channel).
+///
+/// The first endpoint returning an `answers` array claims the request;
+/// `{"delegate": true}` and any transport/decode failure delegate to
+/// the next endpoint; `{"cancelled": true}` settles as `ASK_CANCELLED`;
+/// an exhausted chain resolves `NO_PROVIDER`.
+fn answer_via_endpoints(
+    link: HostLink,
+    answerers: &crate::user_questions::Answerers,
+    questions: &[crate::user_questions::Question],
+) -> Result<Value, crate::user_questions::UserQuestionError> {
+    let payload = serde_json::to_vec(&json!({ "questions": questions }))
+        .map_err(|_error| crate::user_questions::UserQuestionError::no_provider())?;
+    for endpoint in answerers.endpoints() {
+        let Ok(reply) = link.require(&endpoint.service, endpoint.method, &payload) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+            continue;
+        };
+        if value.get("cancelled").and_then(Value::as_bool) == Some(true) {
+            return Err(crate::user_questions::UserQuestionError::cancelled());
+        }
+        if value.get("answers").is_some_and(Value::is_array) {
+            return Ok(value);
+        }
+    }
+    Err(crate::user_questions::UserQuestionError::no_provider())
+}
+
+/// The plan controller's wire seams (the same session-persistence append
+/// and session-projections relay the goal domain uses, plus the agent
+/// service's non-waking inject for the narration).
+struct WirePlanSeams {
+    link: HostLink,
+}
+
+impl std::fmt::Debug for WirePlanSeams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WirePlanSeams").finish_non_exhaustive()
+    }
+}
+
+impl crate::plan_controller::PlanSeams for WirePlanSeams {
+    fn projection_state(&self, session: &str, key: &str) -> Result<Option<Value>, String> {
+        let bytes = serde_json::to_vec(&json!({ "id": session, "key": key }))
+            .map_err(|error| format!("projection encode failed: {error}"))?;
+        let reply = self.link.require(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            &bytes,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("projection decode failed: {error}"))?;
+        Ok(parsed.get("state").cloned())
+    }
+
+    fn append_plan_mode(&self, session: &str, active: bool) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&json!({
+            "id": session,
+            "type": crate::plan_controller::CHANGE_EVENT,
+            "data": { "active": active },
+        }))
+        .map_err(|error| format!("plan append encode failed: {error}"))?;
+        self.link.require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_APPEND,
+            &bytes,
+        )?;
+        Ok(())
+    }
+
+    fn inject(&self, session: &str, message: Value) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&json!({
+            "sessionId": session,
+            "message": message,
+        }))
+        .map_err(|error| format!("plan inject encode failed: {error}"))?;
+        self.link.require(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_INJECT,
+            &bytes,
+        )?;
+        Ok(())
+    }
+}
+
+/// The goal view's wire rendering (the durable snapshot plus the
+/// counters and activation the `/goal` status block reads).
+fn goal_view_value(view: &crate::goal_service::GoalView) -> Value {
+    let mut value = view.snapshot.to_value();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("roundsStarted".to_owned(), json!(view.rounds_started));
+        object.insert("createdAt".to_owned(), json!(view.created_at));
+        object.insert("updatedAt".to_owned(), json!(view.updated_at));
+        object.insert("activation".to_owned(), json!(view.activation.as_str()));
+    }
+    value
+}
+
+/// One domain-error reply envelope (the structured code stays routable
+/// to the command layer).
+fn goal_error_reply(error: &crate::goal_service::GoalError) -> Value {
+    json!({
+        "error": {
+            "code": error.code,
+            "message": error.message,
+            "name": "GoalError",
+        }
+    })
+}
+
+/// Reads the `{id, revision}` goal reference from a service payload.
+fn goal_ref_of(request: &Value) -> Result<crate::goal::GoalRef, String> {
+    let id = request
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "goal request requires an id".to_owned())?;
+    let revision = request
+        .get("revision")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "goal request requires a revision".to_owned())?;
+    Ok(crate::goal::GoalRef {
+        id: id.to_owned(),
+        revision,
+    })
+}
+
+/// Serves the `'goal'` service face (the `/goal` command's domain
+/// access; the tool bodies keep their open-turn authority gates).
+fn serve_goal(state: &BuiltinState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    use fr_wire::services::goal as wire;
+    if method == wire::METHOD_DESCRIBE {
+        return Ok(json!({
+            "name": PLUGIN_NAME,
+            "service": wire::SERVICE_NAME,
+            "abiVersion": ABI_VERSION,
+        })
+        .to_string()
+        .into_bytes());
+    }
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("goal payload must be JSON: {error}"))?;
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "goal request requires an agent".to_owned())?;
+    let goals = state.tools().goals();
+    let reply = match method {
+        wire::METHOD_GET => match goals.get(agent) {
+            Ok(view) => json!({ "goal": view.as_ref().map(goal_view_value) }),
+            Err(error) => goal_error_reply(&error),
+        },
+        wire::METHOD_CREATE => {
+            let objective = request
+                .get("objective")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "goal create requires an objective".to_owned())?;
+            let create = crate::goal_service::CreateGoalRequest {
+                objective: objective.to_owned(),
+                max_goal_rounds: request.get("max_goal_rounds").and_then(Value::as_i64),
+            };
+            match goals.create(agent, &create) {
+                Ok(view) => json!({ "goal": goal_view_value(&view) }),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
+        wire::METHOD_EDIT => {
+            let reference = goal_ref_of(&request)?;
+            let objective = request.get("objective").and_then(Value::as_str);
+            let edit = crate::goal_service::EditGoalRequest {
+                objective: objective.map(str::to_owned),
+                max_goal_rounds: request.get("max_goal_rounds").and_then(Value::as_i64),
+            };
+            match goals.edit(agent, &reference, &edit) {
+                Ok(view) => json!({ "goal": goal_view_value(&view) }),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
+        wire::METHOD_PAUSE => {
+            let reference = goal_ref_of(&request)?;
+            match goals.pause(agent, &reference) {
+                Ok(view) => json!({ "goal": goal_view_value(&view) }),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
+        wire::METHOD_RESUME => {
+            let reference = goal_ref_of(&request)?;
+            match goals.resume(agent, &reference) {
+                Ok(view) => json!({ "goal": goal_view_value(&view) }),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
+        wire::METHOD_CLEAR => {
+            let reference = goal_ref_of(&request)?;
+            match goals.clear(agent, &reference) {
+                Ok(_) => json!({}),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
+        other => return Err(format!("unknown goal method {other}")),
+    };
+    Ok(reply.to_string().into_bytes())
+}
+
+/// Serves the `'plan-mode'` service face (`/plan`'s get/set).
+fn serve_plan_mode(state: &BuiltinState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    use fr_wire::services::plan_mode as wire;
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("plan-mode payload must be JSON: {error}"))?;
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "plan-mode request requires an agent".to_owned())?;
+    if method == wire::METHOD_GET {
+        return state
+            .plans
+            .get(agent)
+            .map(|view| view.to_string().into_bytes());
+    }
+    let active = request
+        .get("active")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "plan-mode set requires an active boolean".to_owned())?;
+    let outcome = state.plans.set(agent, active)?;
+    Ok(json!({ "outcome": outcome.as_str() })
+        .to_string()
+        .into_bytes())
+}
+
+/// One user-question error envelope (the taxonomy rides as data so the
+/// consumer keeps the machine-routable code).
+fn user_question_error_reply(error: &crate::user_questions::UserQuestionError) -> Value {
+    json!({
+        "error": {
+            "code": error.code,
+            "message": error.message,
+            "name": "UserQuestionError",
+        }
+    })
+}
+
+/// Decodes the ask request shared by the plain and timed faces.
+fn ask_request_of(request: &Value) -> Result<crate::user_questions::AskRequest, String> {
+    let questions = serde_json::from_value::<Vec<crate::user_questions::Question>>(
+        request.get("questions").cloned().unwrap_or(Value::Null),
+    )
+    .map_err(|error| format!("questions must decode: {error}"))?;
+    Ok(crate::user_questions::AskRequest {
+        questions,
+        agent: request
+            .get("agent")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        aborted: request
+            .get("aborted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Serves the `'user-questions'` service face (the ask arms plus the M2
+/// answerer registration).
+fn serve_user_questions(
+    state: &BuiltinState,
+    method: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    use fr_wire::services::user_questions as wire;
+    match method {
+        wire::METHOD_REGISTER_ANSWERER => {
+            #[derive(serde::Deserialize)]
+            struct Request {
+                endpoint: crate::user_questions::AnswererEndpoint,
+            }
+            let request: Request = serde_json::from_slice(payload)
+                .map_err(|error| format!("register-answerer payload must be JSON: {error}"))?;
+            let token = state.answerers.register(request.endpoint);
+            Ok(json!({ "token": token }).to_string().into_bytes())
+        }
+        wire::METHOD_UNREGISTER_ANSWERER => {
+            #[derive(serde::Deserialize)]
+            struct Request {
+                token: u64,
+            }
+            let request: Request = serde_json::from_slice(payload)
+                .map_err(|error| format!("unregister-answerer payload must be JSON: {error}"))?;
+            let removed = state.answerers.unregister(request.token);
+            Ok(json!({ "removed": removed }).to_string().into_bytes())
+        }
+        wire::METHOD_ASK | wire::METHOD_ASK_TIMED => {
+            let request: Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("ask payload must be JSON: {error}"))?;
+            let ask = ask_request_of(&request)?;
+            let answerer = |items: &[crate::user_questions::Question]| {
+                answer_via_endpoints(state.link, &state.answerers, items)
+            };
+            let seams = crate::user_questions::AskSeams {
+                answerer: Some(&answerer),
+                ..crate::user_questions::AskSeams::default()
+            };
+            if method == wire::METHOD_ASK {
+                return Ok(match crate::user_questions::ask(&ask, &seams) {
+                    Ok(answer) => answer.to_string().into_bytes(),
+                    Err(error) => user_question_error_reply(&error).to_string().into_bytes(),
+                });
+            }
+            let call_id = request
+                .get("call_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ask-timed requires a call_id".to_owned())?;
+            let timeout_ms = request
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "ask-timed requires a timeout_ms".to_owned())?;
+            let waits = &state.tools().interactions().questions;
+            let reply =
+                match crate::user_questions::ask_timed(&ask, call_id, timeout_ms, waits, &seams) {
+                    Ok(crate::user_questions::TimedAskResult::Answer(answer)) => {
+                        json!({ "answer": answer })
+                    }
+                    Ok(crate::user_questions::TimedAskResult::Pending { call_id }) => {
+                        json!({ "pending": true, "call_id": call_id })
+                    }
+                    Err(error) => user_question_error_reply(&error),
+                };
+            Ok(reply.to_string().into_bytes())
+        }
+        other => Err(format!("unknown user-questions method {other}")),
     }
 }
 
@@ -3398,6 +3759,19 @@ unsafe extern "C" fn call(
             reads: &reads,
         };
         crate::skill_tools::serve(&deps, method, payload)
+    } else if (fr_wire::services::user_questions::METHOD_ASK
+        ..=fr_wire::services::user_questions::METHOD_UNREGISTER_ANSWERER)
+        .contains(&method)
+    {
+        serve_user_questions(state, method, payload)
+    } else if (fr_wire::services::plan_mode::METHOD_GET..=fr_wire::services::plan_mode::METHOD_SET)
+        .contains(&method)
+    {
+        serve_plan_mode(state, method, payload)
+    } else if (fr_wire::services::goal::METHOD_DESCRIBE..=fr_wire::services::goal::METHOD_CLEAR)
+        .contains(&method)
+    {
+        serve_goal(state, method, payload)
     } else {
         state.tools().serve(method, payload)
     };
@@ -3418,20 +3792,22 @@ unsafe extern "C" fn call(
     }
 }
 
-// The three listened events (emit dispatch): the settlement handler
-// runs the notice machine's judge-and-enqueue fast path (no require, no
-// blocking — the AGENT-LOOP spec invariant); the claimed handler resets
-// the wake budget; the session-mirror handler folds the four projection
-// cells and pushes on change (one blocking require pair — the 3A push
-// ruling; the read side it feeds answers with no fold relay). All write
-// `{}` and answer OK.
+// The listened events: the settlement handler runs the notice machine's
+// judge-and-enqueue fast path (no require, no blocking — the AGENT-LOOP
+// spec invariant); the claimed handler resets the wake budget; the
+// session-mirror handlers fold the four projection cells and push on
+// change (one blocking require pair — the 3A push ruling); the
+// `session/created` handler seeds a new session's cells from the
+// checkpoint cache. Those write `{}` and answer OK. The
+// `agent/pre-step` waterfall flushes the plan-mode pending selection and
+// appends its narration through `on_next`.
 unsafe extern "C" fn on_event(
     handle: *mut c_void,
     event: u32,
     _mode: u32,
     in_data: *const u8,
     in_len: usize,
-    _next_available: u32,
+    next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
@@ -3449,6 +3825,37 @@ unsafe extern "C" fn on_event(
         // for `in_len` readable bytes per the host contract.
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
+    if event == EV_PRE_STEP {
+        // The plan-mode flush rides the waterfall: the boundary append
+        // happens here, the narration joins the chain's decision in
+        // `on_next` (so the default runtime-context tail stays ahead of
+        // it, the dsh listener order).
+        return match handle_pre_step(state, payload) {
+            Ok(()) => {
+                if next_available == 1 {
+                    STATUS_DEFERRED
+                } else {
+                    // No continuation: keep the capture from leaking and
+                    // answer the identity decision built from the
+                    // payload's own batch.
+                    let _ = state.pre_step_narration.lock().map(|mut slot| slot.take());
+                    let decision = identity_pre_step(payload);
+                    // SAFETY: host buffer contract.
+                    if unsafe { write_out(decision.as_bytes(), out, cap, out_len) } {
+                        STATUS_OK
+                    } else {
+                        STATUS_CAPACITY
+                    }
+                }
+            }
+            Err(message) => {
+                let body = json!({ "error": message }).to_string();
+                // SAFETY: host buffer contract.
+                let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+                STATUS_FAILED
+            }
+        };
+    }
     let outcome = match event {
         EV_JOB_SETTLED => handle_job_settled(state, payload),
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
@@ -3474,17 +3881,99 @@ unsafe extern "C" fn on_event(
     }
 }
 
-const unsafe extern "C" fn on_next(
-    _handle: *mut c_void,
+/// The pre-step listener body: flush the session's pending plan
+/// selection and stash the narration for the continuation.
+fn handle_pre_step(state: &BuiltinState, payload: &[u8]) -> Result<(), String> {
+    let parsed: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("{EVENT_PRE_STEP} payload is invalid: {error}"))?;
+    let session = parsed
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{EVENT_PRE_STEP} payload requires sessionId"))?;
+    let narration = state.plans.flush_at_boundary(session)?;
+    *state
+        .pre_step_narration
+        .lock()
+        .map_err(|_poisoned| "pre-step narration lock poisoned".to_owned())? = narration;
+    Ok(())
+}
+
+/// The no-continuation identity decision (the payload's own batch).
+fn identity_pre_step(payload: &[u8]) -> String {
+    let messages = serde_json::from_slice::<Value>(payload)
+        .ok()
+        .and_then(|value| value.get("messages").cloned())
+        .unwrap_or_else(|| json!([]));
+    json!({ "kind": "enter", "messages": messages }).to_string()
+}
+
+unsafe extern "C" fn on_next(
+    handle: *mut c_void,
     _event: u32,
-    _chain_status: i32,
-    _data: *const u8,
-    _len: usize,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    chain_status: i32,
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    STATUS_FAILED
+    if handle.is_null() || chain_status != STATUS_OK {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<BuiltinState>()) };
+    let chain: &[u8] = if len == 0 || data.is_null() {
+        &[]
+    } else {
+        // SAFETY: the host passes one readable continuation payload per
+        // the export-table contract.
+        unsafe { std::slice::from_raw_parts(data, len) }
+    };
+    let narration = state
+        .pre_step_narration
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some(narration) = narration else {
+        // SAFETY: host buffer contract; the echo is the pass-through.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    };
+    let Ok(mut decision) = serde_json::from_slice::<Value>(chain) else {
+        // SAFETY: host buffer contract; an unreadable chain echoes.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    };
+    if decision.get("kind").and_then(Value::as_str) != Some("enter") {
+        // SAFETY: host buffer contract; a rejected step takes no
+        // narration.
+        return if unsafe { write_out(chain, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    }
+    if let Some(object) = decision.as_object_mut() {
+        let messages = object
+            .entry("messages".to_owned())
+            .or_insert_with(|| json!([]));
+        if let Some(messages) = messages.as_array_mut() {
+            messages.push(narration);
+        }
+    }
+    let body = decision.to_string();
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(body.as_bytes(), out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
 }
 
 unsafe extern "C" fn teardown(handle: *mut c_void) {
@@ -5108,11 +5597,15 @@ mod tests {
                 "job/settled": 1,
                 "agent/inbox/claimed": 2,
                 "session/event": 3,
+                "session/created": 4,
+                "agent/pre-step": 5,
             })
         );
         assert_eq!(super::EV_JOB_SETTLED, 1);
         assert_eq!(super::EV_INBOX_CLAIMED, 2);
         assert_eq!(super::EV_SESSION_EVENT, 3);
+        assert_eq!(super::EV_SESSION_CREATED, 4);
+        assert_eq!(super::EV_PRE_STEP, 5);
         assert_eq!(super::EVENT_JOB_SETTLED, "job/settled");
         assert_eq!(super::EVENT_INBOX_CLAIMED, "agent/inbox/claimed");
         assert_eq!(
@@ -5128,6 +5621,7 @@ mod tests {
                 "fs",
                 "user-questions",
                 "plan-mode",
+                "goal",
                 "session-query",
                 "skills"
             ])

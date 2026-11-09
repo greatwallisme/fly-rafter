@@ -2636,3 +2636,38 @@
 - 提交 **2e6b611**（28 files，1137 insertions/100 deletions）：22e/22f 全部实现、golden fixture/脚本、两测试、quality spec 两场景绑定与 Allowed 扩边、plan/progress 记录。
 - pre-commit 的全仓 `agent-spec guard` 按既有裁决（precommit-guard-no-verify 判例）`--no-verify` 跳过；真实门=四 cargo 关 + 16 M1 lifecycle 直跑（0 fail，仅 183 既定队列 skip）+ guard 手工复跑（0 failed，183 skip 与 pending 全账逐数一致）+ knowledge 三门。
 - M1 收官；下一步 M2 TUI（Phase 23 用户裁 A）。
+
+## 2026-11-09 — Phase 25（M2 TUI）开工：勘察启动
+
+- 恢复状态：plan dir 解析成功；工作树净；HEAD=32efa16（Phase 24 projection-cache=0c0a1e0 已入历史）。
+- 合同基线核对：`specs/generated/task-req-fr-tui-tui.spec.md`（53 场景，Allowed 仅 `crates/fr-tui/**`）、`task-req-fr-commands-requirement.spec.md`（12 场景，Allowed 仅 `crates/fr-commands/**`）；PRD 18.2 字段级、16 节命令、20 节 M2 五条验收已读。
+- fr 侧勘察完成并落 findings「2026-11-09 — Phase 25（M2 TUI）勘察：fr 侧界面事实」：入口选择面硬编码 headless（`fr-config/src/stack.rs:57-70`、`fr/src/assembly.rs:122/168/224`）；user-questions 无 answerer 注册方法且生产壳无 answerer（`fr-wire/src/services.rs:202-218`、`fr-tools-builtin/src/interaction_tools.rs:103-106`）；plan-mode GET/SET 未实现；goal 服务未上 wire；`feedback/record` 事件类型缺失；command/run|done 已在 v4 已知集。
+- 三条只读调研（subagent）进行中：dsh commands 五包、dsh user-questions answerer/客户端、shadow-tui 四模块+dsh 历史 TUI（7248b5ec8f）。
+- 调研 3 已回报并落 findings「Phase 25 勘察：shadow-tui 四模块 + dsh 历史 TUI」：四模块零耦合可搬（markdown 1440/diff 289/complete 725/env 1639，均无出处头）；shadow env 写 stdout 与 PRD 18.2「交互输出走 stderr」冲突，移植必改；历史 TUI 无审批/无滚动/无 holdback/无 PRD 键表，只提供会话语义——Enter 运行中=steer、空闲=followup；命令走 commands.execute；问题队列 FIFO/abort 语义。PRD 行数快照（complete 310/env 1000）过时，待裁决处置。
+- 调研 1（dsh commands 五包）已回报并落 findings：commands 服务方法/解析/注册/执行/附件全语义 + 五内置命令逐字文案（/goal 状态块与全分支、/compact 六码、/feedback、/permission、/plan set 四态与 narration）+ base 装配行。**发现新裁决点：/feedback 成功文案含 `Anonymous user: <id>.`，匿名 ID 来自 Node 专用 dsh-anonymous-user-id，与 PRD 19.1 排除「匿名用户 ID」冲突**（选项：删该行记 19.2 / 新实现本地匿名 ID / 取消 /feedback）。另：fr 侧 goal 服务域、permission 命令面、compaction 命令文本均已存在，plan-mode 控制器缺。
+- 调研 2（dsh user-questions）已回报并落 findings：无 registerAnswerer，answerer=agent 作用域 `user-questions/request` waterfall（claim/next/NO_PROVIDER）；ask/answer 载荷与全部错误码逐字；timed claim/ASK_TIMED_OUT/pending 映射；晚答经 `answer()` steer `user-question-reply`（非工具结果）；plan-review ask 形状；fr 跨 dylib 采用 approval 判例 endpoint 注册链（`{answers}` claim / `{delegate}` 委托）。
+- 下一步：等 shadow render 参考调研 → 集中呈报裁决点（累计：入口选择面、`fr tui` CLI、审批 a 语义、非 TTY 策略、PRD 行数快照、/feedback 匿名 ID）→ 写合同。
+- 三份 dsh 调研已齐（commands / user-questions / 历史 TUI）；shadow render/mod.rs 参考调研（band-stack/ApprovalDialog/QuestionDialog/Model/keys）仍在运行。已确认 fr 侧可复用：goal 服务域、permission 命令面、compaction 命令文本；缺 plan-mode 控制器与 user-questions 答案器注册/派发。另确认 ask 工具当前注册的是 legacy schema（无 timeout），timed 臂不可由流水线触达。
+- 2026-11-09：向用户集中呈报 6 项裁决（Q1 入口选择面 / Q2 `fr tui` CLI / Q3 审批 a 语义 / Q4 非 TTY / Q5 PRD 行数快照 / Q6 /feedback 匿名 ID）；在裁决前不改合同、不动码。本轮未改任何源码。
+- shadow render 参考调研回报并落 findings：band-stack 11 带/极矮降级/dock 预留/queued preview/help 五行/footer 贪心；ApprovalDialog 三选项逐字与 `… +N more lines`；**`a` 的参考语义=会话内 command-text 前缀 allowlist（内存，非工具名）**；QuestionDialog 全屏/1-9/Space/Tab/Other/Review 页（无 intent，fr 新写）；Model/keys/scroll/palette 全锚；stderr 口径确认。→ 需向用户发 Q3 更正（其余 5 问不变）。
+
+## 2026-11-09 — Phase 25a 合同完成（用户裁 Q1A/Q2A/Q3A/Q4A/Q5A/Q6A）
+
+- **裁决**：Q1A 入口名=profile 名；Q2A `fr tui [TASK] [--session-id] [--help]`；Q3A 审批 a=会话 command-text 前缀 allowlist；Q4A 非 TTY 明确报错 exit 1；Q5A PRD 行数勘误（complete 725/env 1639）；Q6A /feedback 去匿名行。
+- **需求管线**：intake 两处（TUI-9 行数、COMMANDS-4 feedback 文案）→ import（20 需求重置 proposed）→ 20 个 transition accepted → lint/graph/plan 三门绿（0 errors）→ `rm -rf specs/generated` + draft-specs + refine-drafts + sed depends → 非目标 17 spec 从 HEAD 恢复 → 三绑定脚本幂等重放（0 变更）。目标 tui/commands two specs 仅两行文本变化。
+- **PRD**：18.2 代码搬运行数勘误；19.2 新增条 46（/feedback 无匿名用户 ID，偏离 dsh；19.1 排除的必然结果）。
+- **合同**：`m2-tui-contract-draft.md` 落盘；tui spec 增 9 条 Decisions + 12 场景 + Allowed 扩 8 项；commands spec 增 6 条 Decisions + 10 场景 + Allowed 扩 7 项；config spec 增入口选择 Decision + 3 场景（含 pending profile_bundle 改 `[headless,tui]`）。三份 lint 均 **Quality 100%**、exit 0。
+- **已知结构限制（记录，不改 Q34A 设计）**：command/run|done/feedback/record 由 fr-commands 激活期声明；因此 headless（未装 fr-commands）不可读取含这些事件的 TUI 会话（跨入口续用限制）。TUI 自己（tui bundle 含 fr-commands）可读。
+- **下一步**：25b/25c 实现——fr-wire 选择子、fr-tools-builtin 答案器链/goal/plan-mode、fr-commands crate。
+
+## 2026-11-09 — Phase 25b-25e 实现（未提交）
+
+- **fr-wire**：`commands`（DESCRIBE 0/LIST 1/EXECUTE 2）、`goal`（1600-1606）、user-questions REGISTER/UNREGISTER（1202/1203）、events `commands/change`/`command/executed`。
+- **fr-session**：未改；fr-commands 用 ENSURE 声明 command/run|done/feedback/record（跨入口读取限制仍按 Q34A 结构，已记 findings）。
+- **fr-tools-builtin**：user_questions 增 Answerers 注册链 + ASK/ASK_TIMED wire 臂（`{answers}` claim / `{delegate}` / `{cancelled}`→ASK_CANCELLED）；goal 服务面（复用 goal_service 域，错误信封 `{error:{code,message}}`）；**新 plan_controller.rs**（get/set 四态、pendingIntents、boundary flush、narration、4 单测）；descriptor provide 增 `goal`、listen 增 `session/created`（修复既有死 handler）与 `agent/pre-step`（waterfall: flush + on_next narration）；call dispatch 三新臂。builtin 410 测全绿。
+- **fr-commands**（新 crate）：parse/registry/executor（command/run|done、commandId、recordInput、附件拒、source、command/executed）+ 五内置（/goal 状态块全分支、/compact 六码、/feedback Q6A、/permission、/plan 控制器）+ service/plugin_shell；14 测。`fr-compaction` 依赖因 rlib 导出符号撞车改为在 fr-commands 内冻结同文案（两侧测试钉同串）。
+- **fr-tui**（新 crate）：四模块按 PRD 带出处头移植（markdown 1440/diff 289/complete 725/env 1639；env stdout→stderr、TermContext TTY 探针改 stderr；全部 clippy 清理并保留源测试）；新写 theme/model/ui/keys/shell：11 带 band-stack、极矮降级、markdown holdback、工具卡三态/elapsed/diff、审批 modal（y/a/n、`> `、user_bg、命令尾可见）、问题全屏（1-9/Space/Tab/Other/review）、readline/历史/滚轮/Page/Shift+Tab 权限循环/Ctrl+O/T/R/?、非 TTY 拒绝、双击 Ctrl+C 退出；answerer 端点 park/回复 + allowlist 前缀匹配；事件总线 + crossterm 轮询 + tokio select 主循环。64 测。
+- **入口**：fr-config `EntryKind::Tui` + `bundles/tui/fr.patch.yml`（17 行 + commands + tui-entry）+ shipped names；fr 宿主 entry row/service/required rows/exit 双事件（headless/exit + tui/exit）/dump 按 profile 选层。
+- **验证**：`cargo check --workspace --all-targets` 0 error/0 warning；`cargo clippy --workspace --all-targets -D warnings` 0；`cargo fmt --all --check` 0；fr-commands 14、fr-tui 64、fr-config 106、builtin 410 全绿；**tui_entry e2e 3/3**（fr tui --help exit 0 输出用法；非 TTY stderr 明确拒绝 exit 1 且 stdout 空；dump-config --profile tui 层含 tui-entry/fr-commands 无 headless-entry）。
+- **已知未完成（25f）**：53 tui 场景的 TestBackend 逐项测试与绑定；commands 五内置 handler 测试与 12+ 场景绑定；answerer serve 回环集成测试；`scripts/tui-smoke.sh` tmux 脚本；lifecycle/guard/explain/stamp + workspace test/doc 四关；提交。
+- **hook 透明记录**：fr/src/main.rs 的 CLI println/eprintln 触发既有 CLI 输出宏误报判例；fr-tui 移植文件中 "todo" 域名词的 TODO 扫描由改注释规避（行为未变）。

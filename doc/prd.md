@@ -584,7 +584,7 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 
 **终端生命周期**：TerminalGuard RAII（raw mode + alternate screen + bracketed paste + kitty 探测）；信号处理；SSH/tmux/CI 降级。
 
-**代码搬运（决策 16）**：从 `~/project/shadow/crates/shadow-tui` 拷入四块零耦合模块并保留出处头注释——`src/render/markdown.rs`（1440 行）、`src/render/diff.rs`（289 行）、`src/complete.rs`（310 行 fuzzy 补全）、`src/env/`（约 1000 行：TermContext/TerminalGuard/kitty/信号）。其余（band-stack、Model::apply、键路由、审批卡、问题对话框）按上述规格为 fly-rafter 重写，禁止依赖 shadow-tui crate 本体。
+**代码搬运（决策 16）**：从 `~/project/shadow/crates/shadow-tui` 拷入四块零耦合模块并保留出处头注释——`src/render/markdown.rs`（1440 行）、`src/render/diff.rs`（289 行）、`src/complete.rs`（725 行：fuzzy 补全与 @ mention 语法）、`src/env/`（1639 行：TermContext/TerminalGuard/kitty/信号）。其余（band-stack、Model::apply、键路由、审批卡、问题对话框）按上述规格为 fly-rafter 重写，禁止依赖 shadow-tui crate 本体。
 
 **斜杠与补全**：`/` 命令补全与 `@` 文件补全，fuzzy 评分 + 120ms debounce。
 
@@ -712,6 +712,7 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 43. dylib 镜像驻留的运行时面缺席（2026-11-09 22d 裁决 A，结构 N-A）：dougong D5/R1 规定宿主永不 dlclose 插件镜像（换版本即重启进程），fr 无任何卸载调用；场景「变更补丁行并 reconcile 后镜像驻留」依赖 live patch reconcile，而 fr M1 为启动期一次装配（PRD 6.1 层栈在 boot 完成），无运行时可观察面。fr 不实现 live reload。
 44. isolate 变更语义的载体缺席（2026-11-09 22d 裁决 A，结构 N-A）：fr M1 装配产物 isolate 恒 null（`host_boot` 钉 `spec.isolate.is_none()`，18a 声明面），「isolate 变更触发 retire 加重插」无运行时载体；台账保持，随会话级 realm 装配需求再启。
 45. 默认装配名单与 dsh base 的差集（2026-11-09 22d 裁决 A，M1 范围锚点）：fr M1 默认装配 = 18 个 bundle 行（llm-primary/llm-openai/llm-anthropic/approval-policy/sandbox/permission-presets/session-persistence/session-projection-cache/agent-loop/system-prompt/tools/tools-builtin/shell/compaction/mcp-resources/ptc/subagent/headless-entry）+ 宿主 manifest 设施行（net/attachment/storage/llm/token-meter/guard-timeout/guard-repeat-reminder/llm-retry/working-directory）；该 id 集由 `default_assembly_matches_the_frozen_m1_manifest` 冻结。dsh base 96 个 id 中，M1 未设对应行的 25 个逐条登记如下——19.1 排除（标题/遥测/插件市场/HMR/远程访问）：session-title、session-title-llm、otel、session-telemetry-otel、plugin-manager、tool-plugin-manager、hmr、remote-access；M2+ 映射 backlog（交互式凭证/设置面/命令族/workflow/timer）：credentials、deepseek-account、llm-deepseek-account、settings、config-editor、authorization、commands、command-feedback、command-goal、command-compact、workflow-ptc、tool-workflow、plugin-package-inventory-deepseek、timer；dsh 内部设施结构性缺席：typert、typert-loader、typert-gateway。其余 dsh 包由 M1 合并行覆盖（如 tool-bash/tool-pwsh/jobs 并入 fr-shell 与 fr-tools-builtin，compaction/spill 并入 fr-compaction，web 组并入 fr-tools-builtin）。M2+ 全量品牌映射以本条为逐条对账基线。
+46. /feedback 不产生匿名用户 ID（2026-11-09 M2 用户裁 6A，偏离 dsh）：dsh command-feedback 的成功文案为 `Feedback recorded for session <id>\nAnonymous user: <id>.`，匿名 ID 由 dsh-anonymous-user-id（Node `node:crypto`/`node:fs`/`node:path`、`$DSH_HOME/.anonymous-user-id`）生成；PRD 19.1 已排除匿名用户 ID，且 fr 无反馈上传面、匿名 ID 无消费方，故 fr 的成功文案为 `Feedback recorded for session <id>.`；`feedback/record` 事件仍逐字记录（`{text?, category?}`，log-only）。
 
 ### 19.3 wire 层声明
 

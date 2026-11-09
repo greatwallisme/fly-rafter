@@ -1,0 +1,785 @@
+// Rust guideline compliant 2026-11-09
+//! The band-stack renderer (PRD 18.2): header, timeline, docked task
+//! panel, activity row, input, queued preview, help rows, and the greedy
+//! footer, plus the approval and question overlays.
+//!
+//! `draw` never panics on degenerate frames: every band clamps and the
+//! extreme-short-terminal ladder drops the optional bands in order.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr;
+
+use crate::env::ColorMode;
+use crate::model::{
+    ApprovalDialog, Block as TimelineBlock, Level, Model, QuestionDialog, ToolStatus,
+};
+use crate::render::diff::{DiffLineKind, minimal_line_diff};
+use crate::render::markdown::{MdColors, render_markdown_with};
+use crate::theme::{Palette, tool_color};
+
+/// The maximum input editor rows.
+pub const MAX_INPUT_ROWS: u16 = 5;
+
+/// The five help rows (the PRD key table digest).
+pub const HELP_ROWS: [&str; 5] = [
+    "↑/↓  history · PageUp/PageDown  page · wheel  scroll",
+    "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
+    "Ctrl+C  interrupt · double to exit · Esc  interrupt / close",
+    "Shift+Tab  permission mode · Ctrl+O/T/R  tool/task/subagent",
+    "?  close this help",
+];
+
+/// One styled text fragment.
+fn fg(palette_color: ratatui::style::Color, mode: ColorMode) -> Style {
+    if mode == ColorMode::None {
+        Style::default()
+    } else {
+        Style::new().fg(palette_color)
+    }
+}
+
+/// Draws one frame and refreshes the model's per-frame measured extent.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the band-stack draw is one ordered frame"
+)]
+pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
+    let area = frame.area();
+    let short = area.height < 8;
+    let help_height = if short {
+        0
+    } else if model.help {
+        u16::try_from(HELP_ROWS.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let input_height = if short {
+        0
+    } else {
+        measure_input_rows(&model.input, area.width).clamp(1, MAX_INPUT_ROWS)
+    };
+    let rule_height = u16::from(!short);
+    let queue_height = u16::from(!short && !model.queue.is_empty());
+    let activity_height = u16::from(!short);
+    let footer_lines = footer_lines(model, area.width, palette, mode);
+    let footer_height = u16::try_from(footer_lines.len()).unwrap_or(1);
+    let dock_height = if short || !model.task_panel || model.todos.is_empty() {
+        0
+    } else {
+        u16::try_from(model.todos.len().min(6) + 2).unwrap_or(0)
+    };
+    let chrome = 2
+        + dock_height
+        + activity_height
+        + rule_height
+        + input_height
+        + rule_height
+        + queue_height
+        + help_height
+        + footer_height;
+    let content_height = area.height.saturating_sub(chrome).max(1);
+    let constraints = [
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(content_height),
+        Constraint::Length(dock_height),
+        Constraint::Length(activity_height),
+        Constraint::Length(rule_height),
+        Constraint::Length(input_height),
+        Constraint::Length(rule_height),
+        Constraint::Length(queue_height),
+        Constraint::Length(help_height),
+        Constraint::Length(footer_height),
+    ];
+    let sections = Layout::vertical(constraints).split(area);
+    let content_area = sections[2];
+    let dock_area = sections[3];
+    let activity_area = sections[4];
+    let input_area = sections[6];
+    let queue_area = sections[8];
+    let help_area = sections[9];
+    let footer_area = sections[10];
+
+    // Header.
+    let header = Line::from(vec![
+        Span::styled(
+            " fly-rafter",
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("  {}", model.session_id), fg(palette.dim, mode)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(header),
+        Rect {
+            height: 1,
+            ..sections[0]
+        },
+    );
+    // Header separator.
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(usize::from(area.width)),
+            fg(palette.dim, mode),
+        ))),
+        sections[1],
+    );
+
+    // Timeline.
+    let lines = timeline_lines(model, content_area.width, palette, mode, now_ms);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total = u16::try_from(paragraph.line_count(content_area.width)).unwrap_or(u16::MAX);
+    model.max_scroll = total.saturating_sub(content_area.height);
+    if model.follow {
+        model.scroll = model.max_scroll;
+    } else {
+        model.scroll = model.scroll.min(model.max_scroll);
+    }
+    frame.render_widget(paragraph.scroll((model.scroll, 0)), content_area);
+
+    // Docked task panel.
+    if dock_height > 0 {
+        render_task_panel(frame, dock_area, model, palette, mode);
+    }
+
+    // Activity row.
+    if activity_height > 0 {
+        let (text, style) = if model.running {
+            ("● running", fg(palette.accent, mode))
+        } else {
+            ("· idle", fg(palette.dim, mode))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, style))),
+            activity_area,
+        );
+    }
+
+    // Input rules and editor.
+    if rule_height > 0 {
+        let rule = "─".repeat(usize::from(area.width));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                rule.clone(),
+                fg(palette.dim, mode),
+            ))),
+            sections[5],
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(rule, fg(palette.dim, mode)))),
+            sections[7],
+        );
+    }
+    if input_height > 0 {
+        let input = Paragraph::new(model.input.clone())
+            .style(fg(palette.accent, mode))
+            .wrap(Wrap { trim: false });
+        frame.render_widget(input, input_area);
+        let (row, column) = caret_position(&model.input, model.caret, input_area.width);
+        let row = row.min(input_area.height.saturating_sub(1));
+        let column = column.min(input_area.width.saturating_sub(1));
+        frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
+    }
+
+    // Queued preview.
+    if queue_height > 0 {
+        let latest = model.queue.last().map_or("", |queued| queued.text.as_str());
+        let text = format!(
+            "{} queued · {}",
+            model.queue.len(),
+            latest.replace('\n', " | ")
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, fg(palette.dim, mode)))),
+            queue_area,
+        );
+    }
+
+    // Help rows.
+    if help_height > 0 {
+        let lines: Vec<Line> = HELP_ROWS
+            .iter()
+            .map(|row| Line::from(Span::styled(*row, fg(palette.dim, mode))))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), help_area);
+    }
+
+    // Footer.
+    frame.render_widget(Paragraph::new(footer_lines), footer_area);
+
+    // Overlays (the dialogs own the keyboard while open).
+    if let Some(question) = &model.question {
+        draw_question(frame, area, question, palette, mode);
+    } else if let Some(approval) = &model.approval {
+        draw_approval(frame, area, approval, palette, mode);
+    }
+}
+
+/// Measures the input editor rows at one width (clamped by the caller).
+#[must_use]
+pub fn measure_input_rows(input: &str, width: u16) -> u16 {
+    if width == 0 {
+        return 1;
+    }
+    let mut rows = 1_u16;
+    for line in input.split('\n') {
+        let cells = u16::try_from(UnicodeWidthStr::width(line)).unwrap_or(u16::MAX);
+        rows = rows.saturating_add(cells / width);
+    }
+    rows
+}
+
+/// The caret's (row, column) inside the input area (display cells).
+#[must_use]
+pub fn caret_position(input: &str, caret: usize, width: u16) -> (u16, u16) {
+    let caret = caret.min(input.len());
+    let before = &input[..caret];
+    let mut row = 0_u16;
+    let mut column = 0_u16;
+    for ch in before.chars() {
+        if ch == '\n' {
+            row = row.saturating_add(1);
+            column = 0;
+            continue;
+        }
+        let cells =
+            u16::try_from(unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)).unwrap_or(0);
+        if width > 0 && column + cells >= width {
+            row = row.saturating_add(1);
+            column = 0;
+        }
+        column = column.saturating_add(cells);
+    }
+    (row, column)
+}
+
+/// Builds the timeline lines for one frame.
+fn timeline_lines(
+    model: &Model,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+    now_ms: i64,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let push_block = |lines: &mut Vec<Line<'static>>, block_lines: Vec<Line<'static>>| {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.extend(block_lines);
+    };
+    for block in &model.blocks {
+        let block_lines = match block {
+            TimelineBlock::User(text) => user_lines(text, palette, mode),
+            TimelineBlock::Assistant(text) => markdown_lines(text, width, palette, mode),
+            TimelineBlock::Reasoning(text) => reasoning_lines(text, palette, mode),
+            TimelineBlock::Notice(notice) => {
+                let color = match notice.level {
+                    Level::Info => palette.accent,
+                    Level::Warn => palette.warn,
+                    Level::Error => palette.error,
+                };
+                vec![Line::from(Span::styled(
+                    notice.text.clone(),
+                    fg(color, mode),
+                ))]
+            }
+            TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
+            TimelineBlock::Command { name, done, .. } => {
+                command_lines(name, done.as_ref(), palette, mode)
+            }
+            TimelineBlock::Compaction(text) => {
+                vec![Line::from(Span::styled(
+                    text.clone(),
+                    fg(palette.dim, mode),
+                ))]
+            }
+            TimelineBlock::Steer(text) => vec![Line::from(Span::styled(
+                format!("Steer: {text}"),
+                fg(palette.accent, mode),
+            ))],
+        };
+        push_block(&mut lines, block_lines);
+    }
+    // Live streaming tail (reasoning first, then the holdback markdown).
+    if let Some(reasoning) = model.stream_reasoning() {
+        push_block(&mut lines, reasoning_lines(reasoning, palette, mode));
+    }
+    if let Some(text) = model.stream_text() {
+        push_block(&mut lines, markdown_lines(text, width, palette, mode));
+    }
+    lines
+}
+
+/// A user block (the user background).
+fn user_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'static>> {
+    let style = if mode == ColorMode::None {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+            .bg(palette.user_bg)
+            .add_modifier(Modifier::BOLD)
+    };
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 { "› " } else { "  " };
+            Line::from(Span::styled(format!("{prefix}{line}"), style))
+        })
+        .collect()
+}
+
+/// Markdown-styled lines (the ported renderer, table holdback included).
+fn markdown_lines(
+    text: &str,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let colors = if mode == ColorMode::None {
+        MdColors {
+            code: ratatui::style::Color::Reset,
+            quote: ratatui::style::Color::Reset,
+            accent: ratatui::style::Color::Reset,
+        }
+    } else {
+        MdColors {
+            code: palette.accent,
+            quote: palette.dim,
+            accent: palette.accent,
+        }
+    };
+    render_markdown_with(text, colors, width).lines
+}
+
+/// Reasoning lines (italic gray).
+fn reasoning_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'static>> {
+    let style = if mode == ColorMode::None {
+        Style::default().add_modifier(Modifier::ITALIC)
+    } else {
+        fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
+    };
+    text.lines()
+        .map(|line| Line::from(Span::styled(format!("… {line}"), style)))
+        .collect()
+}
+
+/// One tool card (head plus the expanded/diff body).
+fn tool_lines(
+    model: &Model,
+    card: &crate::model::ToolCard,
+    now_ms: i64,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let status = model.tool_status(card, now_ms);
+    let (marker, tail, color) = match status {
+        ToolStatus::Queued => ("◌", String::new(), palette.dim),
+        ToolStatus::Running => ("●", String::new(), palette.accent),
+        ToolStatus::Ok(elapsed) => ("✓", format!(" · {}", format_elapsed(elapsed)), palette.ok),
+        ToolStatus::Err(elapsed) => (
+            "✗",
+            format!(" · {}", format_elapsed(elapsed)),
+            palette.error,
+        ),
+    };
+    let name_color = tool_color(palette, &card.name);
+    let mut head = vec![
+        Span::styled(format!("{marker} "), fg(color, mode)),
+        Span::styled(
+            card.name.clone(),
+            fg(name_color, mode).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !card.arguments.is_empty() {
+        let summary = first_line(&card.arguments);
+        head.push(Span::styled(format!(" {summary}"), fg(palette.dim, mode)));
+    }
+    head.push(Span::styled(tail, fg(palette.dim, mode)));
+    let mut lines = vec![Line::from(head)];
+    if card.expanded {
+        if let Some(diff) = edit_diff_lines(card, palette, mode) {
+            lines.extend(diff);
+        } else if let Some(result) = &card.result {
+            lines.extend(result_body(result, palette, mode, 200));
+        }
+    } else if card.error == Some(true)
+        && let Some(result) = &card.result
+    {
+        lines.extend(result_body(result, palette, mode, 3));
+    }
+    lines
+}
+
+/// The command row.
+fn command_lines(
+    name: &str,
+    done: Option<&crate::model::Notice>,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled("/", fg(palette.accent, mode)),
+        Span::styled(
+            name.to_owned(),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    if let Some(done) = done
+        && !done.text.is_empty()
+    {
+        let color = match done.level {
+            Level::Info => palette.dim,
+            Level::Warn => palette.warn,
+            Level::Error => palette.error,
+        };
+        lines.push(Line::from(Span::styled(done.text.clone(), fg(color, mode))));
+    }
+    lines
+}
+
+/// The edit/write diff body, when the arguments carry both sides.
+fn edit_diff_lines(
+    card: &crate::model::ToolCard,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Option<Vec<Line<'static>>> {
+    let parsed: serde_json::Value = serde_json::from_str(&card.arguments).ok()?;
+    let old = parsed
+        .get("old_string")
+        .and_then(serde_json::Value::as_str)?;
+    let new = parsed
+        .get("new_string")
+        .and_then(serde_json::Value::as_str)?;
+    let diff = minimal_line_diff(old, new);
+    Some(
+        diff.into_iter()
+            .map(|line| {
+                let (text, color) = match line.kind {
+                    DiffLineKind::Add => (format!("+{}", line.text), palette.add),
+                    DiffLineKind::Remove => (format!("-{}", line.text), palette.remove),
+                    DiffLineKind::HunkHeader => (line.text, palette.accent),
+                    DiffLineKind::Context => (format!(" {}", line.text), palette.dim),
+                    DiffLineKind::Other => (line.text, palette.dim),
+                };
+                Line::from(Span::styled(text, fg(color, mode)))
+            })
+            .collect(),
+    )
+}
+
+/// A result body capped at a number of lines.
+fn result_body(text: &str, palette: &Palette, mode: ColorMode, cap: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = text
+        .lines()
+        .take(cap)
+        .map(|line| Line::from(Span::styled(format!("  {line}"), fg(palette.dim, mode))))
+        .collect();
+    let hidden = text.lines().count().saturating_sub(cap);
+    if hidden > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("  … +{hidden} more lines"),
+            fg(palette.dim, mode),
+        )));
+    }
+    lines
+}
+
+/// The first line of a tool argument/result summary.
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("");
+    if line.chars().count() > 80 {
+        let head: String = line.chars().take(79).collect();
+        format!("{head}…")
+    } else {
+        line.to_owned()
+    }
+}
+
+/// The elapsed formatter (`870ms`/`1.5s`).
+#[must_use]
+pub fn format_elapsed(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!(
+            "{:.1}s",
+            f64::from(u32::try_from(ms).unwrap_or(u32::MAX)) / 1000.0
+        )
+    }
+}
+
+/// The greedy footer rows.
+fn footer_lines(
+    model: &Model,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let mut segments = vec![model.cwd.clone()];
+    if let Some(model_name) = &model.model {
+        let provider = model.provider.as_deref().unwrap_or("");
+        segments.push(format!("{model_name}·{provider}"));
+    }
+    segments.push(format!("mode {}", model.preset));
+    segments.push(format!("↑{} ↓{}", model.usage_in, model.usage_out));
+    if let Some(percent) = model.context_percent {
+        segments.push(format!("ctx {percent:.0}%"));
+    }
+    let separator = "  ·  ";
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut current = String::new();
+    for segment in segments {
+        let candidate = if current.is_empty() {
+            segment.clone()
+        } else {
+            format!("{current}{separator}{segment}")
+        };
+        if UnicodeWidthStr::width(candidate.as_str()) > usize::from(width) && !current.is_empty() {
+            rows.push(Line::from(Span::styled(current, fg(palette.dim, mode))));
+            current = segment;
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        rows.push(Line::from(Span::styled(current, fg(palette.dim, mode))));
+    }
+    rows
+}
+
+/// The docked task panel.
+fn render_task_panel(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let lines: Vec<Line> = model
+        .todos
+        .iter()
+        .take(6)
+        .map(|row| {
+            let marker = match row.status.as_str() {
+                "completed" => "✓",
+                "in_progress" => "●",
+                _ => "○",
+            };
+            Line::from(Span::styled(
+                format!("{marker} {}", row.content),
+                fg(palette.dim, mode),
+            ))
+        })
+        .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(Span::styled(" tasks ", fg(palette.accent, mode)));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The approval modal (bottom-anchored floating card, keyboard-exclusive).
+fn draw_approval(
+    frame: &mut Frame,
+    area: Rect,
+    dialog: &ApprovalDialog,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let width = area.width.saturating_sub(4).clamp(20, 90);
+    let height = area.height.saturating_sub(4).clamp(8, 20);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let rect = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, rect);
+    let title = if dialog.queued > 1 {
+        format!(" {} ({}) · 1/{} ", dialog.tool, dialog.kind, dialog.queued)
+    } else {
+        format!(" {} ({}) ", dialog.tool, dialog.kind)
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(Span::styled(title, fg(palette.accent, mode)));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!("tool: {}", dialog.tool),
+            fg(palette.accent, mode),
+        )),
+        Line::from(Span::styled(
+            format!("kind: {}", dialog.kind),
+            fg(palette.dim, mode),
+        )),
+    ];
+    let capacity = usize::from(inner.height).saturating_sub(8);
+    let mut command_rows: Vec<String> = Vec::new();
+    for logical in dialog
+        .command
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+    {
+        command_rows.push(logical.to_owned());
+    }
+    if command_rows.len() > capacity && capacity > 1 {
+        let kept = capacity - 1;
+        let hidden = command_rows.len() - kept;
+        command_rows.truncate(kept);
+        command_rows.push(format!("… +{hidden} more lines"));
+    }
+    for row in command_rows {
+        lines.push(Line::from(Span::styled(row, fg(palette.dim, mode))));
+    }
+    let options = [
+        "Yes, proceed (y)",
+        "Yes, and don't ask again this session (a)",
+        "No, don't run it (n)",
+    ];
+    for (index, option) in options.iter().enumerate() {
+        let selected = index == dialog.selected;
+        let marker = if selected { "> " } else { "  " };
+        let style = if selected {
+            let mut style = fg(palette.accent, mode).add_modifier(Modifier::BOLD);
+            if mode != ColorMode::None {
+                style = style.bg(palette.user_bg);
+            }
+            style
+        } else {
+            fg(palette.dim, mode)
+        };
+        lines.push(Line::from(Span::styled(format!("{marker}{option}"), style)));
+    }
+    lines.push(Line::from(Span::styled(
+        "enter confirm · up/down select · y/a/n decide · esc deny · ctrl+c cancel request",
+        fg(palette.dim, mode),
+    )));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The full-screen question dialog.
+fn draw_question(
+    frame: &mut Frame,
+    area: Rect,
+    dialog: &QuestionDialog,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(Span::styled(" AskUserQuestion ", fg(palette.accent, mode)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut lines: Vec<Line> = Vec::new();
+    if dialog.on_review() {
+        lines.push(Line::from(Span::styled(
+            "Review answers",
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        )));
+        for (index, question) in dialog.questions.iter().enumerate() {
+            let selected: Vec<&str> = question
+                .options
+                .iter()
+                .enumerate()
+                .filter(|(option, _)| {
+                    dialog
+                        .selected
+                        .get(index)
+                        .and_then(|flags| flags.get(*option))
+                        .copied()
+                        .unwrap_or(false)
+                })
+                .map(|(_, option)| option.label.as_str())
+                .collect();
+            let custom = dialog.other.get(index).map_or("", String::as_str);
+            let answer = if !selected.is_empty() {
+                selected.join(", ")
+            } else if custom.is_empty() {
+                "(No answer provided)".to_owned()
+            } else {
+                custom.to_owned()
+            };
+            let header = question.header.as_deref().unwrap_or(question.id.as_str());
+            lines.push(Line::from(Span::styled(
+                format!("{header}: - {answer}"),
+                fg(palette.dim, mode),
+            )));
+        }
+        let buttons = ["> Submit", "  Cancel"];
+        for (index, button) in buttons.iter().enumerate() {
+            let selected = index == dialog.review_selected;
+            let style = if selected {
+                fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+            } else {
+                fg(palette.dim, mode)
+            };
+            lines.push(Line::from(Span::styled(*button, style)));
+        }
+    } else {
+        let question = &dialog.questions[dialog.page];
+        if let Some(header) = &question.header {
+            lines.push(Line::from(Span::styled(
+                header.clone(),
+                fg(palette.accent, mode),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            question.question.clone(),
+            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+        )));
+        if let Some(detail) = &question.detail {
+            for line in detail.lines().take(8) {
+                lines.push(Line::from(Span::styled(
+                    format!("  {line}"),
+                    fg(palette.dim, mode),
+                )));
+            }
+        }
+        let mut row = 0_usize;
+        for (index, option) in question.options.iter().enumerate() {
+            let selected = dialog
+                .selected
+                .get(dialog.page)
+                .and_then(|flags| flags.get(index))
+                .copied()
+                .unwrap_or(false);
+            let marker = if row == dialog.cursor { "> " } else { "  " };
+            let check = if question.multi_select {
+                if selected { "[x] " } else { "[ ] " }
+            } else {
+                ""
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{marker}{}. {check}{}", index + 1, option.label),
+                fg(palette.accent, mode),
+            )));
+            row += 1;
+        }
+        let other = dialog.other.get(dialog.page).map_or("", String::as_str);
+        let other_marker = if row == dialog.cursor { "> " } else { "  " };
+        let other_text = if other.is_empty() {
+            "Type something."
+        } else {
+            other
+        };
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{other_marker}{}. Other: {other_text}",
+                question.options.len() + 1
+            ),
+            fg(palette.dim, mode),
+        )));
+        lines.push(Line::from(Span::styled(
+            "1-9 select · space toggle · enter activate · tab pages · esc reject",
+            fg(palette.dim, mode),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}

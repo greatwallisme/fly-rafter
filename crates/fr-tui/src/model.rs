@@ -1,0 +1,833 @@
+// Rust guideline compliant 2026-11-09
+//! The TUI projection model: `apply` folds session events, stream frames,
+//! and agent status into the state the renderer reads (the dsh
+//! "event -> model -> render" data flow, rewritten for Fly Rafter).
+//!
+//! The fold is total by construction: malformed or out-of-order payloads
+//! degrade into a notice instead of panicking.
+
+use fr_agent_loop::assistant_stream::AssistantStreamFrame;
+use fr_wire::content::{ContentBlock, KnownContentBlock};
+use fr_wire::event::{SessionEvent, SessionEventData};
+use fr_wire::ids::ToolCallId;
+use fr_wire::message::{KnownMessage, Message};
+use fr_wire::stream::{KnownStreamChunk, StreamChunk};
+use serde_json::Value;
+
+/// A notice severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Level {
+    /// Informational.
+    #[default]
+    Info,
+    /// Warning.
+    Warn,
+    /// Error.
+    Error,
+}
+
+/// One timeline notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The rendered text.
+    pub text: String,
+    /// The severity.
+    pub level: Level,
+}
+
+/// The tool-card lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolStatus {
+    /// Admitted, not started.
+    #[default]
+    Queued,
+    /// Running (the started event arrived).
+    Running,
+    /// Finished successfully (elapsed milliseconds).
+    Ok(u64),
+    /// Finished with an error (elapsed milliseconds).
+    Err(u64),
+}
+
+/// One tool card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCard {
+    /// The provider-issued call id.
+    pub call_id: String,
+    /// The tool name.
+    pub name: String,
+    /// The raw argument JSON string.
+    pub arguments: String,
+    /// The call event time (epoch ms).
+    pub created_ms: i64,
+    /// The first tick that observed the call dispatched (the running clock).
+    pub started_ms: Option<i64>,
+    /// The result event time (epoch ms).
+    pub finished_ms: Option<i64>,
+    /// The settled error flag, when the result arrived.
+    pub error: Option<bool>,
+    /// The settled result text, when it arrived.
+    pub result: Option<String>,
+    /// Whether the card is expanded (Ctrl+O / click).
+    pub expanded: bool,
+}
+
+/// One timeline block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// A user prompt.
+    User(String),
+    /// A settled assistant message.
+    Assistant(String),
+    /// A reasoning block.
+    Reasoning(String),
+    /// A notice.
+    Notice(Notice),
+    /// A tool card.
+    Tool(ToolCard),
+    /// One command's flow row.
+    Command {
+        /// The lifecycle id.
+        command_id: String,
+        /// The command name.
+        name: String,
+        /// The settled result, when it arrived (the row's own kind, text).
+        done: Option<Notice>,
+    },
+    /// A compaction marker.
+    Compaction(String),
+    /// A switch notice (dsh `Steer:`).
+    Steer(String),
+}
+
+/// One queued prompt (the preview line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedPrompt {
+    /// The first line shown by the preview.
+    pub text: String,
+}
+
+/// The live stream buffer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamBuffer {
+    /// The attempt id.
+    pub attempt_id: String,
+    /// Accumulated visible text.
+    pub text: String,
+    /// Accumulated reasoning text.
+    pub reasoning: String,
+}
+
+/// One pending approval dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalDialog {
+    /// The tool about to run.
+    pub tool: String,
+    /// The permission kind (`command`/`network`/`filesystem`).
+    pub kind: String,
+    /// The evaluated command/operation text.
+    pub command: String,
+    /// The highlighted option (0 yes, 1 session, 2 no).
+    pub selected: usize,
+    /// The queue depth including this ask.
+    pub queued: usize,
+    /// The asking session.
+    pub agent: String,
+}
+
+/// One question option.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionOptionView {
+    /// The option label.
+    pub label: String,
+    /// The optional description.
+    pub description: Option<String>,
+}
+
+/// One question in the modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionView {
+    /// The stable id.
+    pub id: String,
+    /// The optional short header.
+    pub header: Option<String>,
+    /// The question text.
+    pub question: String,
+    /// The optional detail text.
+    pub detail: Option<String>,
+    /// The options.
+    pub options: Vec<QuestionOptionView>,
+    /// Whether multiple options may be selected.
+    pub multi_select: bool,
+    /// The plan-review approve label, when the intent names one.
+    pub approve: Option<String>,
+}
+
+/// The full-screen question dialog state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionDialog {
+    /// The questions.
+    pub questions: Vec<QuestionView>,
+    /// The current page (`questions.len()` is the review page).
+    pub page: usize,
+    /// The highlighted row on the page (options, then Other).
+    pub cursor: usize,
+    /// Per-question selected flags.
+    pub selected: Vec<Vec<bool>>,
+    /// Per-question free-text answers.
+    pub other: Vec<String>,
+    /// Whether the Other row is being edited.
+    pub editing_other: bool,
+    /// The review page's highlighted button (0 submit, 1 cancel).
+    pub review_selected: usize,
+    /// The calling session.
+    pub agent: String,
+    /// The call id, when the ask carried one.
+    pub call_id: Option<String>,
+}
+
+impl QuestionDialog {
+    /// The review page marker.
+    #[must_use]
+    pub const fn on_review(&self) -> bool {
+        self.page >= self.questions.len()
+    }
+
+    /// Advances to the next question page (clamped at the review page).
+    pub const fn next_page(&mut self) {
+        if self.page < self.questions.len() {
+            self.page += 1;
+        }
+        self.cursor = 0;
+        self.editing_other = false;
+    }
+
+    /// Steps back one question page.
+    pub const fn prev_page(&mut self) {
+        self.page = self.page.saturating_sub(1);
+        self.cursor = 0;
+        self.editing_other = false;
+    }
+
+    /// The answer batch (`{answers:[{id, selected, custom?}]}`).
+    #[must_use]
+    pub fn answer_batch(&self) -> Value {
+        let mut answers = Vec::new();
+        for (index, question) in self.questions.iter().enumerate() {
+            let selected: Vec<String> = question
+                .options
+                .iter()
+                .enumerate()
+                .filter(|(option, _)| {
+                    self.selected
+                        .get(index)
+                        .and_then(|flags| flags.get(*option))
+                        .copied()
+                        .unwrap_or(false)
+                })
+                .map(|(_, option)| option.label.clone())
+                .collect();
+            let custom = self
+                .other
+                .get(index)
+                .filter(|text| !text.trim().is_empty())
+                .cloned();
+            let mut item = serde_json::json!({ "id": question.id });
+            if question.multi_select {
+                item["selected"] = serde_json::json!(selected);
+            } else {
+                item["selected"] = serde_json::json!(if custom.is_some() {
+                    Vec::<String>::new()
+                } else {
+                    selected
+                });
+            }
+            if let Some(custom) = custom {
+                item["custom"] = serde_json::json!(custom);
+            }
+            answers.push(item);
+        }
+        serde_json::json!({ "answers": answers })
+    }
+}
+
+/// One task-list row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoRow {
+    /// The task content.
+    pub content: String,
+    /// The status word (`pending`/`in_progress`/`completed`).
+    pub status: String,
+}
+
+/// The TUI model.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the model holds the orthogonal UI flags PRD 18.2 names"
+)]
+#[derive(Debug, Clone)]
+pub struct Model {
+    /// The session identity.
+    pub session_id: String,
+    /// The working directory label.
+    pub cwd: String,
+    /// The model id.
+    pub model: Option<String>,
+    /// The provider id.
+    pub provider: Option<String>,
+    /// The active permission preset.
+    pub preset: String,
+    /// The timeline blocks.
+    pub blocks: Vec<Block>,
+    /// The live stream (cleared on settlement).
+    pub stream: Option<StreamBuffer>,
+    /// Whether the agent is running.
+    pub running: bool,
+    /// The queued prompts (FIFO preview).
+    pub queue: Vec<QueuedPrompt>,
+    /// The scroll offset (rows).
+    pub scroll: u16,
+    /// Whether auto-follow is armed.
+    pub follow: bool,
+    /// The last measured maximum scroll (set by the renderer each frame).
+    pub max_scroll: u16,
+    /// The input buffer.
+    pub input: String,
+    /// The caret byte offset.
+    pub caret: usize,
+    /// The prompt history.
+    pub history: Vec<String>,
+    /// The history cursor (`None` while editing the draft).
+    pub history_cursor: Option<usize>,
+    /// The saved draft while browsing history.
+    pub draft: String,
+    /// Whether the help overlay is open (`?`).
+    pub help: bool,
+    /// The task-list snapshot (Ctrl+T task panel).
+    pub todos: Vec<TodoRow>,
+    /// Whether the task panel is open.
+    pub task_panel: bool,
+    /// The plan-mode active flag.
+    pub plan_active: bool,
+    /// The turn/step counters.
+    pub turn: u64,
+    /// The input token total.
+    pub usage_in: u64,
+    /// The output token total.
+    pub usage_out: u64,
+    /// The context-window percentage, when known.
+    pub context_percent: Option<f64>,
+    /// The last `agent/error` message, cleared by a later turn end.
+    pub failure: Option<String>,
+    /// The armed idle-exit state (double Ctrl+C within three seconds).
+    pub exit_armed: bool,
+    /// The session allowlist for the approval `a` answer (command text).
+    pub allow_session: Vec<String>,
+    /// The pending approval dialog.
+    pub approval: Option<ApprovalDialog>,
+    /// The pending question dialog.
+    pub question: Option<QuestionDialog>,
+}
+
+impl Model {
+    /// Builds an empty model for one session.
+    #[must_use]
+    pub fn new(session_id: &str, cwd: &str) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            cwd: cwd.to_owned(),
+            model: None,
+            provider: None,
+            preset: "workspace-write".to_owned(),
+            blocks: Vec::new(),
+            stream: None,
+            running: false,
+            queue: Vec::new(),
+            scroll: 0,
+            follow: true,
+            max_scroll: 0,
+            input: String::new(),
+            caret: 0,
+            history: Vec::new(),
+            history_cursor: None,
+            draft: String::new(),
+            help: false,
+            todos: Vec::new(),
+            task_panel: false,
+            plan_active: false,
+            turn: 0,
+            usage_in: 0,
+            usage_out: 0,
+            context_percent: None,
+            failure: None,
+            exit_armed: false,
+            allow_session: Vec::new(),
+            approval: None,
+            question: None,
+        }
+    }
+
+    /// Folds one session event.
+    pub fn apply_event(&mut self, event: &SessionEvent) {
+        match &event.data {
+            SessionEventData::TurnStart(data) => {
+                self.turn = data.turn;
+                self.running = true;
+            }
+            SessionEventData::TurnEnd(_) => {
+                self.running = false;
+                self.failure = None;
+                self.finish_stream();
+            }
+            SessionEventData::UserMessage(message) => {
+                let text = message_text(message);
+                if !text.is_empty() {
+                    self.queue.pop();
+                    self.blocks.push(Block::User(text));
+                }
+            }
+            SessionEventData::AssistantMessage(data) => {
+                let text = message_text(&data.message);
+                if !text.is_empty() {
+                    self.blocks.push(Block::Assistant(text));
+                }
+                if let Some(usage) = &data.usage {
+                    self.usage_in = self.usage_in.saturating_add(usage.input_tokens);
+                    self.usage_out = self.usage_out.saturating_add(usage.output_tokens);
+                }
+            }
+            SessionEventData::ToolCall(data) => {
+                self.blocks.push(Block::Tool(ToolCard {
+                    call_id: data.call_id.0.clone(),
+                    name: data.name.clone(),
+                    arguments: data.arguments.clone(),
+                    created_ms: event.time,
+                    started_ms: None,
+                    finished_ms: None,
+                    error: None,
+                    result: None,
+                    expanded: false,
+                }));
+            }
+            SessionEventData::ToolResult(data) => {
+                let text = message_text(&data.message);
+                let error = data.error.is_some()
+                    || matches!(
+                        &data.message,
+                        Message::Known(message)
+                            if matches!(message.as_ref(), KnownMessage::Tool { is_error: Some(true), .. })
+                    );
+                if let Some(call_id) = tool_call_id_of(&data.message) {
+                    self.settle_tool(&call_id.0, &text, error, event.time);
+                }
+            }
+            SessionEventData::StepStart(_)
+            | SessionEventData::StepEnd(_)
+            | SessionEventData::AssistantAttempt(_)
+            | SessionEventData::RequestHeader(_)
+            | SessionEventData::RequestContext(_)
+            | SessionEventData::SessionEndSeed(_)
+            | SessionEventData::DeveloperMessage(_)
+            | SessionEventData::SystemMessage(_) => {}
+            SessionEventData::Unknown(unknown) => {
+                self.apply_unknown(&unknown.type_name, &unknown.data)
+            }
+        }
+        self.scroll_to_bottom_if_following();
+    }
+
+    /// Folds the plugin-recorded event types the timeline cares about.
+    fn apply_unknown(&mut self, type_name: &str, data: &serde_json::Map<String, Value>) {
+        match type_name {
+            "command/run" => {
+                let name = data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let command_id = data
+                    .get("commandId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                self.blocks.push(Block::Command {
+                    command_id,
+                    name,
+                    done: None,
+                });
+            }
+            "command/done" => {
+                let command_id = data.get("commandId").and_then(Value::as_str).unwrap_or("");
+                let kind = data
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("success");
+                let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+                let level = if kind == "error" {
+                    Level::Error
+                } else {
+                    Level::Info
+                };
+                for block in self.blocks.iter_mut().rev() {
+                    if let Block::Command {
+                        command_id: id,
+                        done,
+                        ..
+                    } = block
+                        && id == command_id
+                    {
+                        *done = Some(Notice {
+                            text: text.to_owned(),
+                            level,
+                        });
+                        break;
+                    }
+                }
+                if !text.is_empty() {
+                    self.blocks.push(Block::Notice(Notice {
+                        text: text.to_owned(),
+                        level,
+                    }));
+                }
+            }
+            "plan/mode" => {
+                self.plan_active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
+            }
+            "todo/write" => self.apply_todos(data),
+            "permission/preset" => {
+                if let Some(preset) = data.get("preset").and_then(Value::as_str) {
+                    preset.clone_into(&mut self.preset);
+                }
+            }
+            "compaction/summary" => {
+                let count = data
+                    .get("shadowedSeqs")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let tokens = data
+                    .get("shadowedTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                self.blocks.push(Block::Compaction(format!(
+                    "Compacted {count} history items (~{tokens} tokens)."
+                )));
+            }
+            "llm/retry" => {
+                let attempt = data.get("attempt").and_then(Value::as_u64).unwrap_or(0);
+                let max = data.get("maxRetries").and_then(Value::as_u64).unwrap_or(0);
+                self.blocks.push(Block::Notice(Notice {
+                    text: format!(
+                        "Transient stream failure — reconnecting (attempt {attempt}/{max})"
+                    ),
+                    level: Level::Warn,
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// Replaces the task-list snapshot from one `todo/write` payload.
+    fn apply_todos(&mut self, data: &serde_json::Map<String, Value>) {
+        let Some(items) = data.get("todos").and_then(Value::as_array) else {
+            return;
+        };
+        self.todos = items
+            .iter()
+            .filter_map(|item| {
+                Some(TodoRow {
+                    content: item.get("content")?.as_str()?.to_owned(),
+                    status: item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending")
+                        .to_owned(),
+                })
+            })
+            .collect();
+    }
+
+    /// Marks one tool card settled (the first matching card in call order).
+    fn settle_tool(&mut self, call_id: &str, text: &str, error: bool, at_ms: i64) {
+        for block in self.blocks.iter_mut().rev() {
+            if let Block::Tool(card) = block
+                && card.call_id == call_id
+            {
+                card.started_ms.get_or_insert(card.created_ms);
+                card.finished_ms = Some(at_ms);
+                card.error = Some(error);
+                card.result = Some(text.to_owned());
+                return;
+            }
+        }
+        self.blocks.push(Block::Notice(Notice {
+            text: format!("Tool result for unknown call {call_id} ignored"),
+            level: Level::Warn,
+        }));
+    }
+
+    /// Folds one assistant-stream batch.
+    pub fn apply_frames(&mut self, frames: &[AssistantStreamFrame]) {
+        for frame in frames {
+            match frame {
+                AssistantStreamFrame::Start { attempt_id, .. } => {
+                    self.stream = Some(StreamBuffer {
+                        attempt_id: attempt_id.0.clone(),
+                        ..StreamBuffer::default()
+                    });
+                }
+                AssistantStreamFrame::Chunk { chunk, .. } => {
+                    let Some(stream) = self.stream.as_mut() else {
+                        continue;
+                    };
+                    match chunk.as_ref() {
+                        StreamChunk::Known(KnownStreamChunk::TextDelta { text, .. }) => {
+                            stream.text.push_str(text);
+                        }
+                        StreamChunk::Known(KnownStreamChunk::ReasoningDelta { text, .. }) => {
+                            stream.reasoning.push_str(text);
+                        }
+                        _ => {}
+                    }
+                }
+                AssistantStreamFrame::End { .. } => {
+                    // The committed durable message supplies the final text;
+                    // an abandoned attempt has none. Either way the live
+                    // buffer ends here (the assistant/message event follows).
+                    self.stream = None;
+                }
+            }
+        }
+        self.scroll_to_bottom_if_following();
+    }
+
+    /// Records one `agent/status` flip.
+    pub fn apply_status(&mut self, status: &str) {
+        self.running = status == "running";
+        if !self.running {
+            self.finish_stream();
+        }
+    }
+
+    /// Drops the live stream buffer (settlement or turn end).
+    pub fn finish_stream(&mut self) {
+        self.stream = None;
+    }
+
+    /// Adds one notice.
+    pub fn notice(&mut self, text: impl Into<String>, level: Level) {
+        self.blocks.push(Block::Notice(Notice {
+            text: text.into(),
+            level,
+        }));
+        self.scroll_to_bottom_if_following();
+    }
+
+    /// Adds one steer notice (the dsh `Steer: {instruction}` row).
+    pub fn steer(&mut self, text: impl Into<String>) {
+        self.blocks.push(Block::Steer(text.into()));
+        self.scroll_to_bottom_if_following();
+    }
+
+    /// Records one `agent/error` message.
+    pub fn apply_error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.failure = Some(message.clone());
+        self.notice(message, Level::Error);
+    }
+
+    /// Queues one locally submitted prompt (the preview line).
+    pub fn enqueue(&mut self, text: &str) {
+        self.queue.push(QueuedPrompt {
+            text: text.lines().next().unwrap_or("").to_owned(),
+        });
+    }
+
+    /// The live assistant text (the streaming render source).
+    #[must_use]
+    pub fn stream_text(&self) -> Option<&str> {
+        self.stream
+            .as_ref()
+            .map(|stream| stream.text.as_str())
+            .filter(|text| !text.is_empty())
+    }
+
+    /// The live reasoning text.
+    #[must_use]
+    pub fn stream_reasoning(&self) -> Option<&str> {
+        self.stream
+            .as_ref()
+            .map(|stream| stream.reasoning.as_str())
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Advances the running clocks: an unresolved card on a running agent
+    /// flips from queued to running on the first tick that observes it.
+    pub fn tick(&mut self, now_ms: i64) {
+        if !self.running {
+            return;
+        }
+        for block in &mut self.blocks {
+            if let Block::Tool(card) = block
+                && card.finished_ms.is_none()
+                && card.started_ms.is_none()
+            {
+                card.started_ms = Some(now_ms);
+            }
+        }
+    }
+
+    /// The current tool-card state for rendering.
+    #[must_use]
+    pub fn tool_status(&self, card: &ToolCard, now_ms: i64) -> ToolStatus {
+        if let Some(error) = card.error {
+            let started = card.started_ms.unwrap_or(card.created_ms);
+            let elapsed =
+                u64::try_from(card.finished_ms.unwrap_or(now_ms) - started).unwrap_or_default();
+            return if error {
+                ToolStatus::Err(elapsed)
+            } else {
+                ToolStatus::Ok(elapsed)
+            };
+        }
+        if card.started_ms.is_some() {
+            ToolStatus::Running
+        } else {
+            ToolStatus::Queued
+        }
+    }
+
+    /// Scrolls by a delta, pausing auto-follow when leaving the bottom.
+    pub fn scroll_by(&mut self, delta: i32) {
+        let next = i32::from(self.scroll) + delta;
+        let clamped = next.clamp(0, i32::from(self.max_scroll));
+        self.scroll = u16::try_from(clamped).unwrap_or(self.max_scroll);
+        self.follow = self.scroll >= self.max_scroll;
+    }
+
+    /// Re-arms auto-follow at the bottom after a content change.
+    const fn scroll_to_bottom_if_following(&mut self) {
+        if self.follow {
+            self.scroll = self.max_scroll;
+        }
+    }
+}
+
+/// The visible text of one wire message (text and reasoning blocks joined;
+/// non-text blocks render as short markers).
+#[must_use]
+pub fn message_text(message: &Message) -> String {
+    let Message::Known(message) = message else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for block in message.content() {
+        match block {
+            ContentBlock::Known(KnownContentBlock::Text { text }) => parts.push(text.clone()),
+            ContentBlock::Known(KnownContentBlock::Reasoning { text }) => {
+                parts.push(text.clone());
+            }
+            ContentBlock::Known(KnownContentBlock::Image { .. }) => {
+                parts.push("[image]".to_owned())
+            }
+            ContentBlock::Known(KnownContentBlock::File { .. }) => parts.push("[file]".to_owned()),
+            ContentBlock::Known(KnownContentBlock::ToolCall { name, .. }) => {
+                parts.push(format!("[tool call: {name}]"));
+            }
+            ContentBlock::Known(_) | ContentBlock::Other(_) => {}
+        }
+    }
+    parts.join("\n")
+}
+
+/// The call id of one tool result message's source, when present.
+#[must_use]
+pub fn tool_call_id_of(message: &Message) -> Option<&ToolCallId> {
+    let Message::Known(message) = message else {
+        return None;
+    };
+    match message.as_ref() {
+        KnownMessage::Tool {
+            source,
+            tool_call_id,
+            ..
+        } => {
+            let _ = source;
+            Some(tool_call_id)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Block, Level, Model};
+    use fr_wire::event::{SessionEvent, SessionEventData, ToolCallData, event_type};
+    use fr_wire::ids::ToolCallId;
+    use serde_json::json;
+
+    fn event(seq: u64, data: SessionEventData) -> SessionEvent {
+        SessionEvent {
+            seq: fr_wire::ids::SessionSeq::new(seq).expect("seq in range"),
+            time: i64::try_from(seq).unwrap_or(0),
+            data,
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        }
+    }
+
+    #[test]
+    fn tool_calls_fold_into_cards_and_results_settle_them() {
+        let mut model = Model::new("s", "/w");
+        model.apply_event(&event(
+            1,
+            SessionEventData::ToolCall(ToolCallData {
+                turn: 1,
+                step: 1,
+                call_id: ToolCallId("c1".to_owned()),
+                name: "bash".to_owned(),
+                arguments: "{\"command\":\"ls\"}".to_owned(),
+            }),
+        ));
+        let Block::Tool(card) = &model.blocks[0] else {
+            panic!("tool block");
+        };
+        assert_eq!(
+            model.tool_status(card, card.created_ms),
+            super::ToolStatus::Queued
+        );
+        assert_eq!(card.name, "bash");
+    }
+
+    #[test]
+    fn unknown_command_events_fold_into_command_rows() {
+        let mut model = Model::new("s", "/w");
+        let run = SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+            type_name: "command/run".to_owned(),
+            data: json!({"commandId": "cmd-1", "name": "compact"})
+                .as_object()
+                .expect("object")
+                .clone(),
+        });
+        model.apply_event(&event(1, run));
+        let done = SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+            type_name: "command/done".to_owned(),
+            data: json!({"commandId": "cmd-1", "kind": "success", "text": "No compactable history yet."})
+                .as_object()
+                .expect("object")
+                .clone(),
+        });
+        model.apply_event(&event(2, done));
+        assert!(matches!(model.blocks[0], Block::Command { .. }));
+        assert!(
+            matches!(model.blocks[1], Block::Notice(ref notice) if notice.level == Level::Info)
+        );
+    }
+
+    #[test]
+    fn event_type_names_are_available_for_producers() {
+        // The model folds by the wire names; the constant table stays the
+        // single source (a typo would surface here).
+        assert_eq!(event_type::TOOL_CALL, "tool/call");
+    }
+}

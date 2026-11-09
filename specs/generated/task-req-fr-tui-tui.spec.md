@@ -19,13 +19,27 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
 - 渲染 MUST：markdown 经 pulldown-cmark → styled Lines；仅 4 语义色 + bold/italic/underline；表格宽度自适应收缩 + 单元格内 wrap；流式 holdback（未闭合表格整段扣住）；标题去 #；行内 code 着色；无语法高亮；Palette accent/warn/error/add/remove/user_bg/ok/dim + 按工具族着色；ColorMode 协商 None/16/256/TrueColor，尊重 NO_COLOR/TERM=dumb/tmux；diff 渲染 unified（add/remove 色）；工具卡三态（queued 静态 / running 闪烁 / 终态显示耗时）；交互输出全走 stderr，stdout 留给数据。
 - 终端生命周期 MUST：TerminalGuard RAII（raw mode + alternate screen + bracketed paste + kitty 探测）；信号处理；SSH/tmux/CI 降级。
-- 四搬运模块 MUST 保留出处头注释：自 ~/project/shadow/crates/shadow-tui 拷入 src/render/markdown.rs（1440 行）、src/render/diff.rs（289 行）、src/complete.rs（310 行 fuzzy 补全）、src/env/（约 1000 行：TermContext/TerminalGuard/kitty/信号）；其余按规格重写，禁止依赖 shadow-tui crate 本体。
+- 四搬运模块 MUST 保留出处头注释：自 ~/project/shadow/crates/shadow-tui 拷入 src/render/markdown.rs（1440 行）、src/render/diff.rs（289 行）、src/complete.rs（725 行：fuzzy 补全与 @ mention 语法）、src/env/（1639 行：TermContext/TerminalGuard/kitty/信号）；其余按规格重写，禁止依赖 shadow-tui crate 本体。
 - 斜杠与补全 MUST：`/` 命令补全与 `@` 文件补全，fuzzy 评分 + 120ms debounce；键位表逐项有 TestBackend 测试；tmux capture-pane 实机验证脚本入库。
+- 入口与 CLI（2026-11-09 用户裁 Q1A/Q2A）：`fr tui` 等价 `--profile tui`；`EntryKind` 增 `Tui`（bundle `tui`，entry row `tui-entry`，entry service `tui-startup`，required rows `agent-loop`+`tui-entry`）；boot 与 dump 均由 profile 名选入口（`headless`→Headless、`tui`→Tui、其余→Headless）。CLI MUST 为 `fr tui [TASK] [--session-id <id>] [--help]`；TASK 原样作为首条 followup（trim 后空报错；不读 stdin、不解析命令）；`--help` 打印用法到 stdout 并 exit 0（不建会话、不进 raw mode）；`--session-id` 采纳持久会话（TUI 预检四拒 preset/subagent-or-fork/missing-cwd/cwd-mismatch + live 拒 + 复查；不存在回 `session "<id>" does not exist; omit --session-id to start a new Session`；文案以 `the TUI runner` 指代）。
+- 运行形态（同上）：fr-tui 为 cdylib 入口插件；provide `tui-startup` 与 `tui-interaction`；inject `agent,session-persistence,session-query,session-projections,subagents,approval,user-questions,permission-presets,commands,attachments`；listen `agent/status,agent/error,agent/assistant-stream,session/event,session/created,commands/change,command/executed`。setup MUST：复制 HostExports；`grant("approval","tui-interaction")` 与 `grant("user-questions","tui-interaction")`；require 两个 register-answerer（endpoint `{service:"tui-interaction",method:1|2}`）；teardown 反向 unregister 并 join UI 线程。
+- answerer 契面（同上）：approval-ask 回 `{answer:"allowed-once"|"rejected"|"delegate"}`；question-ask 回 `{answers:[{id,selected,custom?}]}` 或 `{delegate:true}`，匿名问题 Esc 回 `{cancelled:true}`（映射 ASK_CANCELLED）。UI 线程为 current_thread tokio runtime；crossterm 轮询线程经 tokio mpsc；主循环 `tokio::select!`（键/事件/审批 ask/问题 ask/补全 debounce/重绘 ticker/shutdown watch）；answerer serve 端点 park 到 UI 线程取答案，不在 serve 内 require 自身。渲染目标 stderr，stdout 运行期零字节。
+- 审批卡（2026-11-09 用户裁 Q3A）：浮动 modal 独占键盘；标题 `"{tool} ({kind})"`；`tool:`/`kind:` 元信息 + 命令全文手动 wrap、尾部必须可见、超长 `… +N more lines`；选项逐字 `Yes, proceed (y)` / `Yes, and don't ask again this session (a)` / `No, don't run it (n)`；选中 `> ` 前缀 + user_bg；Up/Down 循环 + Enter 确认；Esc=deny；Ctrl+C=cancel request（不中断 turn）。`a` MUST 把该 ask 对应工具调用的命令/操作文本（bash/pwsh 取 `command`，edit/write 取 `file_path`，缺失回退工具名）trim 后加入会话 allowlist；后续 ask 精确或「前缀+空格」命中即直接回 allowed-once 不弹卡；allowlist 仅内存，TUI 退出清除。
+- 命令与提交（会话语义对齐 dsh）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，未命中局部渲染 `Unknown command: <line>` 且保留草稿；结果由 `command/done.text` 渲染（不重复渲染 execute 回包），`command/executed` 仅作提交方 ack。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
+- 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/quit`/`/exit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
+- 结构说明：TUI 不提供附件输入（PRD 18.2 无附件面）；commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
 
 ## Boundaries
 
 ### Allowed Changes
-- crates/fr-tui/**
+- crates/fr-tui/**（主 crate：投影层 + 入口循环 + 答案器端点 + 四模块搬运）
+- Cargo.toml（workspace 成员与 ratatui 0.29/crossterm 0.28/pulldown-cmark 0.10/unicode-width 0.2 依赖）
+- crates/fr-config/**（EntryKind::Tui、tui bundle、shipped profile names；Q1A 入口选择面）
+- crates/fr/**（宿主入口选择/facts relay/exit watcher/usage 与 TUI e2e 测试；Q1A/Q2A）
+- crates/fr-wire/**（user-questions register/unregister 选择子、goal 服务面、answerer 端点 DTO、event 常量）
+- crates/fr-tools-builtin/**（user-questions 答案器链与 ask 派发、goal 服务面、plan-mode GET/SET 控制器）
+- crates/fr-session/**（interaction 事件词表：command/run、command/done、feedback/record 的读取面）
+- scripts/**（tmux capture-pane 实机脚本；M2 验收 4）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -348,6 +362,83 @@ Scenario: 键位 滚轮
   假设 TUI 运行中
   当 按下 滚轮
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+
+Scenario: fr tui 启动 tui profile 并创建会话
+  Test: pending_req_fr_tui_entry_boot
+  假设 默认装配含 tui bundle 与 fr-tui 入口行
+  当 运行 fr tui
+  那么 宿主按 profile 名选择 EntryKind::Tui、装载 tui-entry 行并经 tui-startup 交付 app/model facts；TUI 以新 session-<uuid> 创建会话并渲染首帧
+
+Scenario: fr tui --session-id 采纳持久会话
+  Test: pending_req_fr_tui_resume
+  假设 已持久化一个可采纳的根会话
+  当 运行 fr tui --session-id <id>
+  那么 通过 TUI 预检（preset/subagent-or-fork/missing-cwd/cwd-mismatch/live/not-found 六拒）后采纳并渲染历史；被拒时不进 raw mode 且 stderr 输出对应文案
+
+Scenario: fr tui --help 不启动 UI
+  Test: pending_req_fr_tui_help
+  当 运行 fr tui --help
+  那么 stdout 打印用法、exit 0，不创建会话、不进入 raw mode、stdout 其余为空
+
+Scenario: 答案器端点注册与反注册
+  Test: pending_req_fr_tui_answerer_registration
+  假设 fr-tui 激活且 approval/user-questions 已提交
+  当 setup 完成
+  那么 两条 grant 生效、两个 register-answerer 返回 token；teardown 时按 token 反注册并 join UI 线程
+
+Scenario: 审批 ask 回 allowed-once 与 y/a/n 直判
+  Test: pending_req_fr_tui_approval_answer
+  假设 审批 ask 经 tui-interaction 到达
+  当 按 y 或 a
+  那么 端点返回 {answer:"allowed-once"} 且 modal 关闭；按 n 或 Esc 返回 {answer:"rejected"}；Up/Down+Enter 选中对应项
+
+Scenario: a 的会话 allowlist 命中不再弹卡
+  Test: pending_req_fr_tui_approval_session_allow
+  假设 一次审批按 a 已把命令文本加入会话 allowlist
+  当 同一命令（精确或前缀+空格）再次触发 ask
+  那么 不渲染审批 modal，直接回 allowed-once；不同命令仍弹卡
+
+Scenario: 问题 ask 回答案批与取消
+  Test: pending_req_fr_tui_question_answer
+  假设 问题 ask 经 tui-interaction 到达
+  当 用户完成作答
+  那么 端点返回 {answers:[{id,selected,custom?}]}（单选即提交、多选切 Space、数字 1-9 直选、多题 review）；按 Esc 的匿名请求返回 {cancelled:true}（映射 ASK_CANCELLED）
+
+Scenario: plan-review intent 的 Approve 与拒绝
+  Test: pending_req_fr_tui_question_plan_review
+  假设 ask 携带 intent.kind=plan-review 且 detail 为计划全文
+  当 选择 Approve 或 Request changes
+  那么 Approve 返回 selected=[intent.approve]；拒绝返回 {cancelled:true}
+
+Scenario: 命令执行经广播事件渲染
+  Test: pending_req_fr_tui_command_execution
+  假设 输入 /compact 或未知命令
+  当 Enter 提交
+  那么 /compact 经 commands.execute 执行并仅由 command/done.text 渲染结果；未知命令渲染 Unknown command: <line> 且草稿保留
+
+Scenario: Enter 的 followup 与 steer 语义
+  Test: pending_req_fr_tui_submit_targets
+  假设 会话分别处于 idle 与 running
+  当 Enter 提交普通文本
+  那么 idle 发 agent.followup、running 发 agent.steer；队列行显示 N queued · latest 并在 admission/discard 后消减
+
+Scenario: 非 TTY 明确报错
+  Test: pending_req_fr_tui_non_tty
+  假设 stdin/stdout 非 TTY 或 TERM=dumb
+  当 启动 fr tui
+  那么 stderr 输出 fr: tui requires an interactive terminal、exit 1；不启用 raw mode/alternate screen
+
+Scenario: 双击 Ctrl+C 退出与终端恢复
+  Test: pending_req_fr_tui_exit
+  假设 TUI 空闲且终端处于 raw/alternate 状态
+  当 3 秒内双击 Ctrl+C
+  那么 TerminalGuard 逆序恢复、emit tui/exit {code:0}，宿主以 0 退出；全程 stdout 零字节
+
+Scenario: tmux 实机烟雾脚本
+  Test: pending_req_fr_tui_tmux_smoke
+  假设 mock SSE 模型与 tmux 环境
+  当 运行 scripts/tui-smoke.sh
+  那么 capture-pane 断言审批 y/a/n、问题数字直选、流式 markdown/holdback、退出后终端恢复全部通过
 
 ## Questions
 

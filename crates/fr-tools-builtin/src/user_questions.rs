@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -182,6 +183,17 @@ impl UserQuestionError {
         }
     }
 
+    /// `ASK_CANCELLED`: the interactive answerer dismissed the question
+    /// (the dsh client-side rejection the plan review maps to a
+    /// concluded turn).
+    #[must_use]
+    pub fn cancelled() -> Self {
+        Self {
+            message: "the user cancelled ask_user_question".to_owned(),
+            code: "ASK_CANCELLED",
+        }
+    }
+
     /// `EMPTY_QUESTIONS`: the batch carried no question.
     #[must_use]
     pub fn empty_questions() -> Self {
@@ -298,6 +310,80 @@ pub struct AskRequest {
 /// The composed answerer face (the dsh waterfall; the alias keeps the
 /// seam type named).
 pub type Answerer<'a> = &'a dyn Fn(&[Question]) -> Result<Value, UserQuestionError>;
+
+/// One registered answerer endpoint on the wire (the fr-approval
+/// precedent carried over the dynamic channel).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswererEndpoint {
+    /// The providing dougong service name.
+    pub service: String,
+    /// The method selector on that service.
+    pub method: u32,
+}
+
+/// The registration-ordered answerer chain (the dsh waterfall twin over
+/// the dynamic channel).
+///
+/// Dispatch is synchronous and contained: a transport or decode failure
+/// delegates to the next endpoint (a dead interactive UI must not wedge
+/// the tool call), an explicit `{"delegate": true}` reply delegates, and
+/// a `{"cancelled": true}` reply settles as `ASK_CANCELLED`.
+#[derive(Debug, Default)]
+pub struct Answerers {
+    inner: Mutex<Vec<(u64, AnswererEndpoint)>>,
+    next_token: AtomicU64,
+}
+
+impl Answerers {
+    /// An empty chain.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends one endpoint and returns its stable token.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the chain lock is poisoned (a holder panicked).
+    pub fn register(&self, endpoint: AnswererEndpoint) -> u64 {
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed) + 1;
+        self.inner
+            .lock()
+            .expect("answerer chain lock poisoned")
+            .push((token, endpoint));
+        token
+    }
+
+    /// Removes one endpoint by token; answers whether it was present.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the chain lock is poisoned (a holder panicked).
+    pub fn unregister(&self, token: u64) -> bool {
+        let mut chain = self.inner.lock().expect("answerer chain lock poisoned");
+        let before = chain.len();
+        chain.retain(|(id, _)| *id != token);
+        chain.len() != before
+    }
+
+    /// The current endpoints in registration order (a snapshot the
+    /// dispatcher iterates without holding the lock across outbound
+    /// calls).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the chain lock is poisoned (a holder panicked).
+    #[must_use]
+    pub fn endpoints(&self) -> Vec<AnswererEndpoint> {
+        self.inner
+            .lock()
+            .expect("answerer chain lock poisoned")
+            .iter()
+            .map(|(_, endpoint)| endpoint.clone())
+            .collect()
+    }
+}
 
 /// The ask seams: the composed answerer and the agents-registry facts
 /// (the goal-tools authority-family judgment: the pure predicates ride
@@ -1491,5 +1577,26 @@ mod tests {
         assert_eq!(parsed[0].options.as_ref().expect("options")[0].label, "L");
         assert_eq!(parsed[0].detail, None);
         assert_eq!(parsed[0].intent, None);
+    }
+
+    #[test]
+    fn answerer_chain_keeps_registration_order_and_stable_tokens() {
+        let chain = Answerers::new();
+        let first = chain.register(AnswererEndpoint {
+            service: "first".to_owned(),
+            method: 1,
+        });
+        let second = chain.register(AnswererEndpoint {
+            service: "second".to_owned(),
+            method: 2,
+        });
+        assert_ne!(first, second);
+        let endpoints = chain.endpoints();
+        assert_eq!(endpoints[0].service, "first");
+        assert_eq!(endpoints[1].service, "second");
+        assert!(chain.unregister(first));
+        assert!(!chain.unregister(first));
+        assert_eq!(chain.endpoints().len(), 1);
+        assert_eq!(chain.endpoints()[0].service, "second");
     }
 }
