@@ -1464,15 +1464,11 @@ unsafe extern "C" fn setup(
     // `setup`; the vtable is copied by value (v3 contract).
     let host = unsafe { *host };
     let outbound = Outbound::new(host);
-    // The D31 grant behind the completion-notice machine: the tools
-    // plugin's notice worker requires `agent` status/inject/followup
-    // through the grant (runtime grants, not a static inject — an absent
-    // consumer fails the require immediately instead of parking a worker
-    // thread; the 16a watcher judgment). The target must be committed,
-    // so the assembler loads `fr-tools-builtin` before this artifact; a
-    // composition without the consumer keeps the loop alive — the offer
-    // lapses and the notice machine skips fail-closed.
-    let _ignored = outbound.grant("builtin-tools", crate::agent_service::SERVICE_NAME);
+    // The completion-notice machine's `agent` capability is declared as a
+    // descriptor inject on fr-tools-builtin (its notice worker calls
+    // status/inject/followup). The former runtime grant could not be
+    // issued here: the target activation commits after this one, and a
+    // reverse inject would close the subagent cycle.
     // Declare the loop's durable extension event to the process-wide
     // vocabulary aggregate (the Q34A activation-time channel; the
     // fr-approval setup declare is the precedent). The driver writes

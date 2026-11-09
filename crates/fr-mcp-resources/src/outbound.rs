@@ -261,8 +261,11 @@ pub fn register_section(outbound: &Outbound) -> Result<(), String> {
 ///
 /// The transport refusal.
 pub fn unregister_section(outbound: &Outbound) -> Result<(), String> {
-    let body = serde_json::to_vec(&serde_json::json!({ "name": "mcp-resource-servers" }))
-        .map_err(|error| format!("section unregister encode failed: {error}"))?;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "kind": "section",
+        "name": "mcp-resource-servers",
+    }))
+    .map_err(|error| format!("section unregister encode failed: {error}"))?;
     outbound
         .require(
             system_prompt::SERVICE_NAME,

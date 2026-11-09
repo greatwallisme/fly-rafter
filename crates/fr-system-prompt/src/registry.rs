@@ -535,8 +535,20 @@ impl SystemPromptRegistry {
     }
 
     /// Registers one tool-schema provider (dsh `tools`); the token
-    /// unregisters it.
+    /// unregisters it. Registering the same provider endpoint again is
+    /// idempotent: a restarted activation reuses the existing token and
+    /// replaces the registration instead of duplicating its schemas in
+    /// every assembly.
     pub fn register_tools(&mut self, registration: ToolProviderRegistration) -> ToolProviderToken {
+        if let Some((token, _)) = self
+            .tool_providers
+            .iter()
+            .find(|(_, existing)| existing.provider == registration.provider)
+        {
+            let token = *token;
+            self.tool_providers.insert(token, registration);
+            return ToolProviderToken::from_raw(token);
+        }
         let token = ToolProviderToken(self.next_tool_provider);
         self.next_tool_provider += 1;
         self.tool_providers.insert(token.0, registration);
@@ -1140,6 +1152,22 @@ mod tests {
         assert_eq!(assembly.tools[0].name, "bash");
         let rendered = render_prompt(&assembly).expect("render");
         assert!(rendered.contains("working at /w"), "{rendered}");
+    }
+
+    #[test]
+    fn tool_provider_registration_is_idempotent() {
+        let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
+        let first = registry.register_tools(ToolProviderRegistration {
+            provider: endpoint("tools", 10),
+        });
+        let second = registry.register_tools(ToolProviderRegistration {
+            provider: endpoint("tools", 10),
+        });
+        assert_eq!(first, second, "the same endpoint reuses its token");
+        let other = registry.register_tools(ToolProviderRegistration {
+            provider: endpoint("tools", 11),
+        });
+        assert_ne!(first, other);
     }
 
     #[test]

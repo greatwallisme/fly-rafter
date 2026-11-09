@@ -605,9 +605,9 @@ dependencies = [
 
 [[package]]
 name = "dougong"
-version = "0.7.1"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe7b89102921611806e5e979edd5c24e067663f2ac7b1d031480ed980ea1f241"
+checksum = "2fcfd7e43db76b8d6e3fddddb6e457c67781fbc315810f249ee4ea5996d62029"
 dependencies = [
  "parking_lot",
  "serde",
@@ -618,15 +618,15 @@ dependencies = [
 
 [[package]]
 name = "dougong-abi"
-version = "0.7.1"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844d183d8c5f0b6e7c7013d94a9529f3f835a13da762dfe17d242fd40d61ec9e"
+checksum = "254094a3ee8ec99525788849acdc350b68dc81ba7e77a6b219855d6e24ed239b"
 
 [[package]]
 name = "dougong-dylib"
-version = "0.7.1"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b59cbf537011c49ef6845455a1d7caecc2ce0b0b1c052d639430c9660e2f2956"
+checksum = "90135767bd30a5aa213581bb9fc3583d167f31e25fd200b71393707964b7b1cb"
 dependencies = [
  "dougong",
  "dougong-abi",
@@ -638,9 +638,9 @@ dependencies = [
 
 [[package]]
 name = "dougong-loader"
-version = "0.7.1"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "708c3a61a343310ca2582961e6a70f50434e3d1f593b3b398c1657493500f4ef"
+checksum = "8156bfd7b00f6dad54e194e708470604cb0225ac5d03c010b155a39cec0b8e32"
 dependencies = [
  "dougong",
  "dougong-dylib",
@@ -652,9 +652,9 @@ dependencies = [
 
 [[package]]
 name = "dougong-wasm"
-version = "0.7.1"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe1224bd8dd0d156861dc2159d991bf60024a9d7422c1609fc26ec0ee05b5869"
+checksum = "10d0b2d703ad3b14445581a5974e39c170bcf41c98f5eed7a99468ab967609e9"
 dependencies = [
  "dougong",
  "parking_lot",
@@ -715,7 +715,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1599,7 +1599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -2357,7 +2357,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2714,7 +2714,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3534,7 +3534,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -21,14 +21,15 @@
 //! absent or refusing service reads as "no children" (the dsh optional
 //! chaining face).
 //!
-//! Known lane caveat: the pump is an advisory lane, so the JSON
-//! projection's catch-up gate waits for the store's authoritative length
-//! instead of trusting a flush marker (cross-name bus ordering is not
-//! guaranteed). A driver thread that dies without an Idle commit (an
-//! uncontained panic) parks the runner forever, exactly like the dsh
-//! promise never settling — containment is the driver's own contract.
+//! Completion is log-authoritative: collection reads the durable run
+//! slice once and projects the events the advisory pump did not deliver,
+//! in seq order (filling mid-slice gaps and de-duplicating), applies the
+//! failure cure from that log, and summarizes the same slice. A driver
+//! thread that dies without an Idle commit (an uncontained panic) parks
+//! the runner forever, exactly like the dsh promise never settling —
+//! containment is the driver's own contract.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{IsTerminal, Write as _};
 use std::sync::Arc;
 use std::sync::Condvar;
@@ -138,6 +139,13 @@ impl RunnerBus {
             state.closed = true;
         }
         self.signal.notify_all();
+    }
+
+    /// Whether the bus is closed (the composition is tearing down); a
+    /// poisoned lock reports closed so the caller takes the quiet path.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().map_or(true, |state| state.closed)
     }
 
     /// Pops the next event, parking until one arrives; `None` once the
@@ -279,7 +287,13 @@ fn decode_read(reply: &[u8]) -> Result<(Vec<SessionEvent>, u64), String> {
 
 /// Reads the session's durable log length (the dsh `session.seq` read).
 fn read_total(deps: &RunnerDeps, session_id: &str) -> Result<u64, String> {
-    let payload = encode(&serde_json::json!({ "id": session_id }), "log read")?;
+    // An empty range returns the authoritative length without shipping the
+    // whole log (a full read can exceed the cross-plugin reply ceiling on
+    // long sessions).
+    let payload = encode(
+        &serde_json::json!({ "id": session_id, "from": 0, "to": 0 }),
+        "log read",
+    )?;
     let reply = require(
         deps,
         persistence::SERVICE_NAME,
@@ -490,8 +504,20 @@ struct Observer {
     /// The uncured `agent/error` (the dsh failure tracker: cleared by the
     /// first same-session `turn/end` at or past the failure offset).
     failure: Option<(Failure, u64)>,
-    /// The highest session-event seq consumed (the catch-up gate).
-    max_seq_seen: Option<u64>,
+    /// The next run-slice seq the JSON projection expects (the ordered
+    /// gate); `None` in default mode, where nothing is projected live.
+    next_seq: Option<u64>,
+    /// Run-slice events that arrived out of order. The live lane projects
+    /// only a contiguous prefix; the durable log supersedes this map at
+    /// collection time (it also fills mid-slice gaps).
+    pending: BTreeMap<u64, SessionEvent>,
+}
+
+/// Feeds one run-slice event to the JSON projection when the mode has one.
+fn project_event<O: JsonSink>(event: &SessionEvent, sinks: &mut Sinks<'_, O>) {
+    if let Some(projection) = sinks.projection.as_mut() {
+        projection.observe(event);
+    }
 }
 
 impl Observer {
@@ -500,7 +526,6 @@ impl Observer {
         &mut self,
         event: BusEvent,
         session_id: &str,
-        first_seq: u64,
         sinks: &mut Sinks<'_, O>,
         err: &mut E,
     ) {
@@ -543,7 +568,6 @@ impl Observer {
                     return;
                 }
                 let seq = event.seq.get();
-                self.max_seq_seen = Some(self.max_seq_seen.map_or(seq, |seen| seen.max(seq)));
                 // The failure cure: the first same-session terminal at or
                 // past the failure offset (the dsh tracker).
                 if event.event_type() == "turn/end"
@@ -552,16 +576,36 @@ impl Observer {
                 {
                     self.failure = None;
                 }
-                // The projection folds only the run's slice (the events
-                // appended after the runner captured `first_seq`): the
-                // seq gate is the async-lane twin of the dsh subscribe
-                // point.
-                if seq >= first_seq
-                    && let Some(projection) = sinks.projection.as_mut()
-                {
-                    projection.observe(&event);
+                // Ordered projection: the live lane projects only a
+                // contiguous prefix of the run slice; an out-of-order
+                // event waits for its gap, and the durable log fills any
+                // gap that never closes.
+                let Some(next) = self.next_seq else {
+                    return;
+                };
+                if seq < next {
+                    return;
+                }
+                if seq == next {
+                    project_event(&event, sinks);
+                    self.next_seq = Some(next.saturating_add(1));
+                    self.drain_pending(sinks);
+                } else {
+                    self.pending.entry(seq).or_insert(event);
                 }
             }
+        }
+    }
+
+    /// Projects every buffered event that now extends the contiguous
+    /// prefix.
+    fn drain_pending<O: JsonSink>(&mut self, sinks: &mut Sinks<'_, O>) {
+        while let Some(next) = self.next_seq {
+            let Some(event) = self.pending.remove(&next) else {
+                break;
+            };
+            project_event(&event, sinks);
+            self.next_seq = Some(next.saturating_add(1));
         }
     }
 
@@ -577,7 +621,6 @@ impl Observer {
         deps: &RunnerDeps,
         session_id: &str,
         expect_activity: bool,
-        first_seq: u64,
         sinks: &mut Sinks<'_, O>,
         err: &mut E,
     ) -> bool {
@@ -588,7 +631,7 @@ impl Observer {
             let Some(event) = deps.bus.pop_wait() else {
                 return false;
             };
-            self.absorb(event, session_id, first_seq, sinks, err);
+            self.absorb(event, session_id, sinks, err);
         }
         true
     }
@@ -768,7 +811,7 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
         projection: None,
         reasoning: None,
     };
-    if !observer.wait_turn_cycle(deps, &session_id, false, 0, &mut sinks, err) {
+    if !observer.wait_turn_cycle(deps, &session_id, false, &mut sinks, err) {
         return Ok(DriveEnd::Shutdown);
     }
     if values.session_id.is_some() {
@@ -780,6 +823,10 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
         assert_adoptable(&recheck.header, &recheck.events, &session_id, &cwd)?;
     }
     let first_seq = read_total(deps, &session_id)?;
+    // The JSON projection advances in log order from the run's first seq;
+    // default mode projects nothing live (the final answer comes from the
+    // summary).
+    observer.next_seq = values.json.then_some(first_seq);
     if values.json {
         sinks.projection = Some(JsonProjection::new(out, &session_id, &cwd));
     } else {
@@ -800,7 +847,7 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
         require(deps, agent::SERVICE_NAME, agent::METHOD_FOLLOWUP, &payload)?;
         let mut first = true;
         loop {
-            if !observer.wait_turn_cycle(deps, &session_id, first, first_seq, &mut sinks, err) {
+            if !observer.wait_turn_cycle(deps, &session_id, first, &mut sinks, err) {
                 return Ok(Some(DriveEnd::Shutdown));
             }
             first = false;
@@ -825,7 +872,7 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
     if activity? == Some(DriveEnd::Shutdown) {
         return Ok(DriveEnd::Shutdown);
     }
-    let collected = flush_and_collect(deps, &mut observer, &mut sinks, &session_id, first_seq, err);
+    let collected = flush_and_collect(deps, &mut observer, &mut sinks, &session_id, first_seq);
     let result = match collected {
         Ok(None) => Ok(DriveEnd::Shutdown),
         Ok(Some(outcome)) => {
@@ -861,51 +908,81 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
     result
 }
 
-/// The post-quiescence collection face: durability, the projection
-/// catch-up gate, the uncured-failure throw, and the summary. The answer
-/// output and the sink disposal stay with the caller (the dsh face
-/// order: finish, then the error line, then the outer finally).
-fn flush_and_collect<O: JsonSink, E: JsonSink>(
+/// A collection-step failure after the turn settled is the dsh quiet
+/// return when the composition is tearing down; with the bus live it is a
+/// real failure.
+fn shutdown_or_error(deps: &RunnerDeps, message: String) -> Result<Option<RunOutcome>, String> {
+    if deps.bus.is_closed() {
+        Ok(None)
+    } else {
+        Err(message)
+    }
+}
+
+/// The post-quiescence collection face: durability, the ordered projection
+/// replay, the uncured-failure throw, and the summary. The answer output
+/// and the sink disposal stay with the caller (the dsh face order: finish,
+/// then the error line, then the outer finally).
+fn flush_and_collect<O: JsonSink>(
     deps: &RunnerDeps,
     observer: &mut Observer,
     sinks: &mut Sinks<'_, O>,
     session_id: &str,
     first_seq: u64,
-    err: &mut E,
 ) -> Result<Option<RunOutcome>, String> {
     let payload = encode(&serde_json::json!({ "id": session_id }), "flush")?;
-    require(
+    if let Err(message) = require(
         deps,
         persistence::SERVICE_NAME,
         persistence::METHOD_SESSION_FLUSH,
         &payload,
-    )?;
-    // The projection catch-up gate: the pump is an advisory lane, so the
-    // runner waits until the consumed slice reaches the store's
-    // authoritative length before the terminal frame projects.
-    let total = read_total(deps, session_id)?;
-    while observer
-        .max_seq_seen
-        .map_or(total > 0, |seen| seen + 1 < total)
-    {
-        let Some(event) = deps.bus.pop_wait() else {
-            return Ok(None);
-        };
-        observer.absorb(event, session_id, first_seq, sinks, err);
+    ) {
+        return shutdown_or_error(deps, message);
     }
+    // The durable log is the authoritative completion source. The
+    // session/event pump is advisory (order, duplication, and loss are all
+    // tolerated), so the runner reads the run slice itself instead of
+    // waiting for the pump. `from` keeps the read proportional to the run
+    // (a full-log read can exceed the reply ceiling on long sessions); the
+    // reply still carries the authoritative `total`.
+    let payload = encode(
+        &serde_json::json!({ "id": session_id, "from": first_seq }),
+        "log read",
+    )?;
+    let reply = match require(
+        deps,
+        persistence::SERVICE_NAME,
+        persistence::METHOD_SESSION_READ,
+        &payload,
+    ) {
+        Ok(reply) => reply,
+        Err(message) => return shutdown_or_error(deps, message),
+    };
+    let (events, total) = decode_read(&reply)?;
+    // The log is ordered and authoritative: project every event the live
+    // lane did not (filling mid-slice gaps), and apply the failure cure
+    // regardless of the order the bus delivered the failure and terminal.
+    for event in &events {
+        let seq = event.seq.get();
+        if event.event_type() == "turn/end"
+            && let Some((_, at_offset)) = observer.failure
+            && seq >= at_offset
+        {
+            observer.failure = None;
+        }
+        if let Some(next) = observer.next_seq
+            && seq >= next
+        {
+            project_event(event, sinks);
+            observer.next_seq = Some(seq.saturating_add(1));
+        }
+    }
+    observer.pending.clear();
     // An uncured boundary failure ends the run with that failure (the
     // dsh `throw failure.error`; the fail face reports the message).
     if let Some((error, _)) = &observer.failure {
         return Err(error.message.clone());
     }
-    let payload = encode(&serde_json::json!({ "id": session_id }), "log read")?;
-    let reply = require(
-        deps,
-        persistence::SERVICE_NAME,
-        persistence::METHOD_SESSION_READ,
-        &payload,
-    )?;
-    let (events, total) = decode_read(&reply)?;
     summarize(&events, first_seq, total).map(Some)
 }
 
@@ -1690,6 +1767,328 @@ mod tests {
         .expect("the cured failure completes");
         assert_eq!(code, DriveEnd::Code(0));
         assert_eq!(captured(&io.out), "all green\n");
+    }
+
+    /// The durable log alone completes the run: the advisory pump pushes
+    /// only status flips, so a lost `session/event` lane must not park the
+    /// post-turn collection.
+    #[test]
+    fn pump_loss_does_not_block_completion() {
+        let host = Arc::new(ScriptedHost::new());
+        let (deps, bus) = rig(&host);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        script_happy_turn(&host, &bus, &events, None, true);
+        let followup_bus = Arc::clone(&bus);
+        let followup_events = Arc::clone(&events);
+        host.on(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            move |payload| {
+                let request: serde_json::Value =
+                    serde_json::from_slice(payload).map_err(|error| format!("decode: {error}"))?;
+                let session_id = request["sessionId"]
+                    .as_str()
+                    .ok_or("no sessionId")?
+                    .to_owned();
+                followup_bus.push(BusEvent::Status {
+                    session_id: session_id.clone(),
+                    status: fr_agent_loop::phase::AgentStatus::Running,
+                });
+                let slice = vec![
+                    event(0, "turn/start", &serde_json::json!({ "turn": 1 })),
+                    event(
+                        1,
+                        "user/message",
+                        &serde_json::json!({
+                            "turn": 1,
+                            "message": {
+                                "role": "user",
+                                "id": "u1",
+                                "content": [{ "type": "text", "text": "run the tests" }],
+                                "source": { "kind": "user" },
+                            },
+                        }),
+                    ),
+                    event(
+                        2,
+                        "assistant/message",
+                        &serde_json::json!({
+                            "turn": 1, "step": 1,
+                            "message": {
+                                "role": "assistant",
+                                "id": "a1",
+                                "content": [{ "type": "text", "text": "all green" }],
+                                "source": { "kind": "model", "provider": "p", "model": "m" },
+                            },
+                            "stream": [],
+                        }),
+                    ),
+                    event(
+                        3,
+                        "turn/end",
+                        &serde_json::json!({
+                            "turn": 1,
+                            "reason": { "kind": "completed" },
+                        }),
+                    ),
+                ];
+                *followup_events.lock().expect("events lock") = slice;
+                followup_bus.push(BusEvent::Status {
+                    session_id,
+                    status: fr_agent_loop::phase::AgentStatus::Idle,
+                });
+                Ok(serde_json::to_vec(&serde_json::json!({ "queued": true })).expect("reply"))
+            },
+        );
+        let values = values_of(&["run the tests".to_owned()]);
+        let mut io = capture_faces();
+        let code = run_values(
+            &deps,
+            &values,
+            &ModelSelection::default(),
+            || Ok(String::new()),
+            &mut io,
+        )
+        .expect("the durable log completes the run without the pump");
+        assert_eq!(code, DriveEnd::Code(0));
+        assert_eq!(captured(&io.out), "all green\n");
+    }
+
+    /// A mid-slice pump gap closes from the durable log: the skipped event
+    /// still projects, in order and exactly once.
+    #[test]
+    fn json_projection_fills_mid_slice_gaps() {
+        let host = Arc::new(ScriptedHost::new());
+        let (deps, bus) = rig(&host);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        script_happy_turn(&host, &bus, &events, None, true);
+        let followup_bus = Arc::clone(&bus);
+        let followup_events = Arc::clone(&events);
+        host.on(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            move |payload| {
+                let request: serde_json::Value =
+                    serde_json::from_slice(payload).map_err(|error| format!("decode: {error}"))?;
+                let session_id = request["sessionId"]
+                    .as_str()
+                    .ok_or("no sessionId")?
+                    .to_owned();
+                followup_bus.push(BusEvent::Status {
+                    session_id: session_id.clone(),
+                    status: fr_agent_loop::phase::AgentStatus::Running,
+                });
+                let slice = vec![
+                    event(0, "turn/start", &serde_json::json!({ "turn": 1 })),
+                    event(
+                        1,
+                        "user/message",
+                        &serde_json::json!({
+                            "turn": 1,
+                            "message": {
+                                "role": "user",
+                                "id": "u1",
+                                "content": [{ "type": "text", "text": "run the tests" }],
+                                "source": { "kind": "user" },
+                            },
+                        }),
+                    ),
+                    event(
+                        2,
+                        "assistant/message",
+                        &serde_json::json!({
+                            "turn": 1, "step": 1,
+                            "message": {
+                                "role": "assistant",
+                                "id": "a1",
+                                "content": [{ "type": "text", "text": "all green" }],
+                                "source": { "kind": "model", "provider": "p", "model": "m" },
+                            },
+                            "stream": [],
+                        }),
+                    ),
+                    event(
+                        3,
+                        "turn/end",
+                        &serde_json::json!({
+                            "turn": 1,
+                            "reason": { "kind": "completed" },
+                        }),
+                    ),
+                ];
+                *followup_events.lock().expect("events lock") = slice.clone();
+                // The pump delivers the opening and the assistant event only;
+                // seq 1 and seq 3 never arrive live.
+                followup_bus.push(BusEvent::SessionEvent {
+                    session_id: session_id.clone(),
+                    event: slice[0].clone(),
+                });
+                followup_bus.push(BusEvent::SessionEvent {
+                    session_id: session_id.clone(),
+                    event: slice[2].clone(),
+                });
+                followup_bus.push(BusEvent::Status {
+                    session_id,
+                    status: fr_agent_loop::phase::AgentStatus::Idle,
+                });
+                Ok(serde_json::to_vec(&serde_json::json!({ "queued": true })).expect("reply"))
+            },
+        );
+        let values = values_of(&["--json".to_owned(), "run the tests".to_owned()]);
+        let mut io = capture_faces();
+        let code = run_values(
+            &deps,
+            &values,
+            &ModelSelection::default(),
+            || Ok(String::new()),
+            &mut io,
+        )
+        .expect("the durable log fills the gap");
+        assert_eq!(code, DriveEnd::Code(0));
+        let lines: Vec<serde_json::Value> = captured(&io.out)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json line"))
+            .collect();
+        let texts: Vec<&str> = lines
+            .iter()
+            .filter(|line| line["type"] == "text")
+            .map(|line| line["text"].as_str().expect("text"))
+            .collect();
+        assert_eq!(texts, ["all green"], "the gap-filled text projects once");
+        assert_eq!(lines.last().expect("final")["type"], "final");
+    }
+
+    /// The durable terminal cures a boundary failure even when the failure
+    /// event arrives after it on the bus.
+    #[test]
+    fn late_failure_is_cured_by_the_log_terminal() {
+        let host = Arc::new(ScriptedHost::new());
+        let (deps, bus) = rig(&host);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        script_happy_turn(&host, &bus, &events, None, true);
+        let followup_bus = Arc::clone(&bus);
+        let followup_events = Arc::clone(&events);
+        host.on(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            move |payload| {
+                let request: serde_json::Value =
+                    serde_json::from_slice(payload).map_err(|error| format!("decode: {error}"))?;
+                let session_id = request["sessionId"]
+                    .as_str()
+                    .ok_or("no sessionId")?
+                    .to_owned();
+                followup_bus.push(BusEvent::Status {
+                    session_id: session_id.clone(),
+                    status: fr_agent_loop::phase::AgentStatus::Running,
+                });
+                let slice = vec![
+                    event(0, "turn/start", &serde_json::json!({ "turn": 1 })),
+                    event(
+                        1,
+                        "user/message",
+                        &serde_json::json!({
+                            "turn": 1,
+                            "message": {
+                                "role": "user",
+                                "id": "u1",
+                                "content": [{ "type": "text", "text": "run the tests" }],
+                                "source": { "kind": "user" },
+                            },
+                        }),
+                    ),
+                    event(
+                        2,
+                        "assistant/message",
+                        &serde_json::json!({
+                            "turn": 1, "step": 1,
+                            "message": {
+                                "role": "assistant",
+                                "id": "a1",
+                                "content": [{ "type": "text", "text": "all green" }],
+                                "source": { "kind": "model", "provider": "p", "model": "m" },
+                            },
+                            "stream": [],
+                        }),
+                    ),
+                    event(
+                        3,
+                        "turn/end",
+                        &serde_json::json!({
+                            "turn": 1,
+                            "reason": { "kind": "completed" },
+                        }),
+                    ),
+                ];
+                *followup_events.lock().expect("events lock") = slice.clone();
+                for item in &slice {
+                    followup_bus.push(BusEvent::SessionEvent {
+                        session_id: session_id.clone(),
+                        event: item.clone(),
+                    });
+                }
+                let failure = decode_failure(
+                    &serde_json::to_vec(&serde_json::json!({
+                        "sessionId": session_id,
+                        "turn": 1,
+                        "step": 1,
+                        "error": { "message": "late failure", "code": "TRANSPORT" },
+                        "seq": 2,
+                    }))
+                    .expect("failure payload"),
+                )
+                .expect("decode");
+                followup_bus.push(failure);
+                followup_bus.push(BusEvent::Status {
+                    session_id,
+                    status: fr_agent_loop::phase::AgentStatus::Idle,
+                });
+                Ok(serde_json::to_vec(&serde_json::json!({ "queued": true })).expect("reply"))
+            },
+        );
+        let values = values_of(&["run the tests".to_owned()]);
+        let mut io = capture_faces();
+        let code = run_values(
+            &deps,
+            &values,
+            &ModelSelection::default(),
+            || Ok(String::new()),
+            &mut io,
+        )
+        .expect("the log terminal cures the late failure");
+        assert_eq!(code, DriveEnd::Code(0));
+        assert_eq!(captured(&io.out), "all green\n");
+    }
+
+    /// A collection-step failure during teardown is the quiet return, not
+    /// an exit-1 failure.
+    #[test]
+    fn teardown_during_collection_returns_quietly() {
+        let host = Arc::new(ScriptedHost::new());
+        let (deps, bus) = rig(&host);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        script_happy_turn(&host, &bus, &events, None, true);
+        let flush_bus = Arc::clone(&bus);
+        host.on(
+            persistence::SERVICE_NAME,
+            persistence::METHOD_SESSION_FLUSH,
+            move |_| {
+                flush_bus.close();
+                Err("provider_gone".to_owned())
+            },
+        );
+        let values = values_of(&["run the tests".to_owned()]);
+        let mut io = capture_faces();
+        let code = run_values(
+            &deps,
+            &values,
+            &ModelSelection::default(),
+            || Ok(String::new()),
+            &mut io,
+        )
+        .expect("teardown is quiet");
+        assert_eq!(code, DriveEnd::Shutdown);
+        assert_eq!(captured(&io.out), "");
     }
 
     #[test]

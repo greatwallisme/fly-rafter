@@ -2442,3 +2442,25 @@
 - **UserInput parity**（4c2a3bb）：openai/anthropic transform_history 补 UserInput 臂+双钉测；harness 换 UserInput 面直驱真端点双 PROBE_OK。
 - **ensure 幂等声明通道**（4c2a3bb）：METHOD_DECLARE_EVENT_TYPES_ENSURE=1005（1004 撞 session_projections::METHOD_UPDATE——单 dylib 共享 dispatch 空间，e2e 实证抓出改号）；session 三层幂等落地；agent-loop 换 ensure 删字串吸收；session spec 增场景 lifecycle passed 1.0。
 - **终态**：装配冒烟 payload_codec 0/already-declared 0/ensure ok×2/exit 0/答对；四关全绿 70 套件；e2e 9/9。
+
+## 2026-11-09 — 真实 LLM 报错/挂起双根因根修 + dougong 0.7.2 发布
+
+用户报告：默认输出分不清哪行是答复；稍复杂问题报错。现场取证：`~/.fly-rafter/sessions` 6 个真实会话 2 个失败于 `unknown generation`；8 次 `你好，你是谁` 复现 2 次 exit 1 + 5 次 turn 完成后 45s 不退出。
+
+- **根因 A（dougong ABI，已根修+发布）**：`Exports::call_full` / `dispatch_event` / `deliver_next` 以 4096 字节起步，`STATUS_CAPACITY` 后倍增并**重新调用 provider 导出**；provider 的 `call` 先执行方法后 `write_out`（fr-llm-deepseek `plugin_shell.rs:452-471`），于是 drain 第一次已消费/退休、第二次必 `unknown generation`；未 done 时静默丢块。caller 侧 `settle_require` 写 caller 缓冲失败返回 CAPACITY，调用方重试 `host_require` 再次执行 provider。**同一缺陷解释 CLAUDE.md 注入重复 3 条**：`session-persistence append` 回包含事件（6769B > 4096），重试导致同一 id 重复落盘。修复（commit 83e1601）：provider 首调即 16MiB ABI 回包上限（`REPLY_POOL` 池化），CAPACITY@ceiling 硬错；caller 侧 CAPACITY 重试命中线程局部 `PENDING_REPLY`（激活+请求键），有副作用方法只执行一次；dispatch await 模式同轨。钉测：`call_full_executes_the_method_once` / `require_capacity_retry_reuses_the_reply` / `call_offers_the_reply_ceiling_and_never_retries`。**发布**：master 83e1601 + tag `v0.7.2` 已 push GitHub；crates.io 五件 0.7.2（dougong-abi → dougong → dougong-dylib → dougong-wasm → dougong-loader）全部 Published；fr 五依赖与 lockfile 切 0.7.2。
+- **根因 B（fr-headless 收尾挂起，已根修）**：活栈钉死 `flush_and_collect` 在 `runner.rs:891` 等 advisory `session/event` 泵追平 store total；泵丢一条事件即永久 park（驱动线程已在 `wait_idle`，turn 已 completed）。修复：flush 后一次权威 `SESSION_READ`，按 max_seq_seen 回放缺口事件（同时喂失败 cure 与 JSON 投影），不再等泵；钉测 `pump_loss_does_not_block_completion`（脚本宿主只推状态、不推 session/event）。
+- **根因 C（日志刷屏，已根修）**：dougong 内置 `StderrLogger` 全量写 stderr，单词回答 46KB/326 行 `[info]`。fr 新增 `crates/fr/src/logging.rs` 的 `FilteredLogger` 并在 `assembly.rs` boot 装入 root logger：默认 `warn`，`FR_LOG=error|warn|info|debug|trace` 显式放开；未知值 fail-closed。
+- **遗留进程**：PID 2337174（2026-11-06 启动，`--json --session-id ... say hi again`，挂 2 天 16 小时）已 gdb 抓全线程栈后终止；栈指向 `permission-presets::pin_initial_permission` → `host_require` → `settle_require` 永久 park（旧工件，已被 0.7.2 与 runner 修复覆盖）。
+- **实机验收（dougong 0.7.2 + fr 新二进制）**：8 次短问候 + 3 次约 300 字回答全部 exit 0，`unknown generation` 0，`[info]` 0，无超时（此前 2/8 错、5/8 挂）；最新会话 CLAUDE.md 仅 1 条（重复消失）。
+- **dougong 四关**：fmt/clippy/test/doc 全绿（dougong-dylib 83 测）。
+
+## 2026-11-09 — fr 只读审核 11 项收口 + dougong 0.7.3
+
+- **审核执行**：fr 用修复后的工具链（`request/header.tools_len=35`，95 次 `tool/call`/`tool/result`）只读审查，产出 D1-D11；审核进程未改工作区。权限链只走只读命令（`approval/policy=ask`，无 `approval/asked`），写审批面仍未实测。
+- **D2（高，dougong 0.7.3）**：失败 detail 与原 status 一并延迟；钉测 `require_capacity_retry_keeps_the_failure_detail`。GitHub tag `v0.7.3` + crates.io 五件 0.7.3；fr 依赖/lock 已切 0.7.3。
+- **D1**：provider-ready payload 增 `service`，wake 键 `(service, generation)`；两条 provider 同发 `gen-0` 的撞车钉测。**D6**：abort 位消费（不再忙转）+ 消费者消失补发 abort。**D7**：generation worker panic 以 `consume_fr_error(Finish error)` 结算（钉测）。
+- **D3/D4/D5/D8（fr-headless）**：JSON 投影改有序水位 + pending 补洞 + 去重；flush 用权威日志做 cure（迟到失败钉测）；teardown 的 flush/read 失败按 bus closed 静默返回（钉测）；`read_total` 用空区间、收尾按 `from=first_seq` 读运行切片。
+- **D9**：system-prompt tool-provider 注册按 endpoint 幂等（重激活不重复 schema）；mcp `unregister` 补 `kind`；fr-tools grant 失败原因落 stderr；completion-notice 的 `agent` 能力改 builtin-tools 描述符 inject（删除 agent-loop 反向 grant，启动 `grant rejected` 清零，依赖图无环）。
+- **D10**：agent-loop 初值 256KiB（0.7.3 后实机 read 工具与 headless_run 9/host_boot 6/ptc_run 8 全绿，32KiB 边界实证消失）；runner/fr-wire/fr-compaction 注释同步。
+- **D11**：`FR_LOG` 增 `off`、错误回显原值（非小写化）。
+- **验证**：fr 四关全绿（workspace 全测/doc）；lifecycle headless 33/33、llm 43/43、prompt 47/47、mcp 25/25、agent-loop 34/34；builtin-tools 373/410（37 skip=M3 ACP/子代理 selector 队列，非回归）；真实只读 read 任务 exit 0；沙箱外写审批实测 fail-closed（`approval/asked` → `outcome: unavailable` → 工具拒绝 → DENIED，探针文件不存在）。

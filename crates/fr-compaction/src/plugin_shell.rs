@@ -236,11 +236,11 @@ impl HostLink {
         self.require_with_initial(service, method, payload, INITIAL_REPLY_CAPACITY)
     }
 
-    /// The require leg over an explicit initial capacity. A
-    /// `STATUS_CAPACITY` retry re-executes the service method (the
-    /// kernel's `require_impl` runs the invocation once per call), so a
-    /// mutating call must start large enough to fit its reply in the
-    /// first pass — the append face sizes from its request length.
+    /// The require leg over an explicit initial capacity. Since dougong
+    /// 0.7.3 a `STATUS_CAPACITY` retry is served from the deferred reply
+    /// (the kernel no longer re-runs a mutating method); the explicit
+    /// initial remains an optimization for known-large replies — the
+    /// append face sizes from its request length.
     ///
     /// # Errors
     ///

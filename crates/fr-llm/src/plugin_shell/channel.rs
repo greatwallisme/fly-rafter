@@ -167,15 +167,29 @@ impl ProxyWake {
         self.signal.notify_all();
     }
 
-    /// Parks until a bit is raised; clears `ready` on return. Returns
-    /// whether the abort bit was raised.
+    /// Parks until a bit is raised; clears both bits on return. Consuming
+    /// the abort bit keeps the proxy from spinning on a sticky flag after
+    /// the one relay (`abort_relayed`); it re-parks until the face settles.
     fn wait(&self) -> bool {
         let mut state = self.state.lock().expect("proxy wake lock poisoned");
         while !state.ready && !state.aborted {
             state = self.signal.wait(state).expect("proxy wake lock poisoned");
         }
         state.ready = false;
-        state.aborted
+        let aborted = state.aborted;
+        state.aborted = false;
+        aborted
+    }
+
+    /// Non-blocking probe for tests: clears both bits and reports whether
+    /// either was raised.
+    #[cfg(test)]
+    fn try_wait(&self) -> bool {
+        let mut state = self.state.lock().expect("proxy wake lock poisoned");
+        let raised = state.ready || state.aborted;
+        state.ready = false;
+        state.aborted = false;
+        raised
     }
 }
 
@@ -185,7 +199,7 @@ impl ProxyWake {
 #[derive(Default)]
 pub(super) struct ChannelRegistry {
     link: Mutex<Option<RequireLink>>,
-    wakes: Mutex<HashMap<String, Arc<ProxyWake>>>,
+    wakes: Mutex<HashMap<(String, String), Arc<ProxyWake>>>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -213,12 +227,31 @@ impl ChannelRegistry {
 
     /// Raises the ready bit of one face generation (the `on_event` fast
     /// path: payload parse and this map probe only — never a `require`).
-    pub(super) fn mark_ready(&self, generation_id: &str) {
+    pub(super) fn mark_ready(&self, service: &str, generation_id: &str) {
         let wake = {
             let wakes = self.wakes.lock().expect("channel registry lock poisoned");
-            wakes.get(generation_id).map(std::sync::Arc::clone)
+            wakes
+                .get(&(service.to_owned(), generation_id.to_owned()))
+                .map(std::sync::Arc::clone)
         };
         if let Some(wake) = wake {
+            wake.mark_ready();
+        }
+    }
+
+    /// Fallback for a provider-ready payload without a service (a legacy
+    /// artifact): wake every matching generation id. Current provider
+    /// shells tag the service, so this arm is only a compatibility path.
+    pub(super) fn mark_ready_any(&self, generation_id: &str) {
+        let wakes: Vec<Arc<ProxyWake>> = {
+            let wakes = self.wakes.lock().expect("channel registry lock poisoned");
+            wakes
+                .iter()
+                .filter(|((_, id), _)| id == generation_id)
+                .map(|(_, wake)| std::sync::Arc::clone(wake))
+                .collect()
+        };
+        for wake in wakes {
             wake.mark_ready();
         }
     }
@@ -228,18 +261,18 @@ impl ChannelRegistry {
     /// race (any event fired before registration corresponds to output
     /// already buffered on the face, which the unconditional first drain
     /// picks up).
-    fn register_wake(&self, generation_id: &str, wake: Arc<ProxyWake>) {
+    fn register_wake(&self, service: &str, generation_id: &str, wake: Arc<ProxyWake>) {
         self.wakes
             .lock()
             .expect("channel registry lock poisoned")
-            .insert(generation_id.to_owned(), wake);
+            .insert((service.to_owned(), generation_id.to_owned()), wake);
     }
 
-    fn remove_wake(&self, generation_id: &str) {
+    fn remove_wake(&self, service: &str, generation_id: &str) {
         self.wakes
             .lock()
             .expect("channel registry lock poisoned")
-            .remove(generation_id);
+            .remove(&(service.to_owned(), generation_id.to_owned()));
     }
 
     fn push_worker(&self, worker: std::thread::JoinHandle<()>) {
@@ -435,7 +468,7 @@ impl GenerationSource for ChannelSource {
         }
         let worker = std::thread::Builder::new()
             .name("fr-llm-channel-proxy".to_owned())
-            .spawn(move || proxy_run(&worker_registry, service, &wake, &options, forwarder));
+            .spawn(move || proxy_run(&worker_registry, &service, &wake, &options, forwarder));
         if let Ok(handle) = worker {
             registry.push_worker(handle);
         }
@@ -611,13 +644,13 @@ fn terminal_error_chunk(message: &str) -> fr_wire::StreamChunk {
 /// calls; the wake bit paces the drain loop (never a sleep).
 fn proxy_run(
     registry: &Arc<ChannelRegistry>,
-    service: String,
+    service: &str,
     wake: &Arc<ProxyWake>,
     options: &GenerateOptions,
     forwarder: Forwarder,
 ) {
     let source = ChannelSource {
-        service,
+        service: service.to_owned(),
         registry: Arc::clone(registry),
     };
     let generation_id = match source.begin(options) {
@@ -631,7 +664,7 @@ fn proxy_run(
             return;
         }
     };
-    registry.register_wake(&generation_id, Arc::clone(wake));
+    registry.register_wake(service, &generation_id, Arc::clone(wake));
     let mut abort_relayed = false;
     let mut consumer_gone = false;
     loop {
@@ -642,6 +675,7 @@ fn proxy_run(
                         // The consumer dropped the stream: relay the abort
                         // and leave the face settlement to the face's own
                         // teardown (dsh caller-abort semantics).
+                        let _ = source.abort(&generation_id);
                         consumer_gone = true;
                         break;
                     }
@@ -667,7 +701,7 @@ fn proxy_run(
             let _ = source.abort(&generation_id);
         }
     }
-    registry.remove_wake(&generation_id);
+    registry.remove_wake(service, &generation_id);
     // A parked consumer must observe the disconnect.
     forwarder.finish();
 }
@@ -680,7 +714,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{Forwarder, ProxyStream, Stream, WakerSlot};
+    use super::{ChannelRegistry, Forwarder, ProxyStream, ProxyWake, Stream, WakerSlot};
 
     /// A waker that probes the channel at the instant it is woken: the
     /// order contract is observable only from the consumer's side.
@@ -765,5 +799,36 @@ mod tests {
             Pin::new(&mut stream).poll_next(&mut cx),
             Poll::Ready(None)
         ));
+    }
+
+    /// Two provider faces minting the same per-instance generation id keep
+    /// separate wakes: a notification for one service never wakes the other.
+    #[test]
+    fn wake_keys_include_the_service() {
+        let registry = ChannelRegistry::new();
+        let first = Arc::new(ProxyWake::new());
+        let second = Arc::new(ProxyWake::new());
+        registry.register_wake("llm-a", "gen-0", Arc::clone(&first));
+        registry.register_wake("llm-b", "gen-0", Arc::clone(&second));
+        registry.mark_ready("llm-a", "gen-0");
+        assert!(first.try_wait());
+        assert!(!second.try_wait(), "the other service's wake stays parked");
+        registry.mark_ready("llm-b", "gen-0");
+        assert!(!first.try_wait());
+        assert!(second.try_wait());
+        registry.remove_wake("llm-a", "gen-0");
+        registry.mark_ready("llm-a", "gen-0");
+        assert!(!first.try_wait());
+    }
+
+    /// The abort bit wakes the proxy once; a later ready wait observes a
+    /// ready bit, not a stale abort.
+    #[test]
+    fn abort_bit_is_consumed() {
+        let wake = ProxyWake::new();
+        wake.mark_aborted();
+        assert!(wake.wait());
+        wake.mark_ready();
+        assert!(!wake.wait(), "the stale abort was cleared");
     }
 }

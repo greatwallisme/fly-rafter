@@ -53,7 +53,7 @@ pub const EVENT_SESSION_EVENT: &str = fr_wire::services::events::EVENT_SESSION;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"agent\",\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -1654,6 +1654,27 @@ fn register_tools(
             )?;
         }
     }
+    // The model-facing schema provider: the prompt assembly consults this
+    // endpoint for every tool schema. Without it the assembly's tool list
+    // is empty, the provider request carries no `tools`, and the model
+    // emits provider-native tool markup (DeepSeek DSML) as plain text
+    // instead of structured tool calls. The tools fabric's wire-schema
+    // projection (method 10) returns exactly the `ToolProviderResult`
+    // shape; the tools activation's `system-prompt` grant authorizes the
+    // assembly's own require.
+    let schema_provider = serde_json::to_vec(&json!({
+        "provider": {
+            "service": fr_wire::services::tools::SERVICE_NAME,
+            "method": fr_wire::services::tools::METHOD_WIRE_SCHEMAS,
+        },
+    }))
+    .ok()?;
+    step(
+        link,
+        fr_wire::services::system_prompt::SERVICE_NAME,
+        fr_wire::services::system_prompt::METHOD_REGISTER_TOOLS,
+        &schema_provider,
+    )?;
     register_spill_listeners(link);
     register_finalize_listeners(link);
     Some(())
@@ -3781,6 +3802,24 @@ mod tests {
             let calls = far.calls.lock().expect("calls");
             calls.clone()
         };
+        // The model-facing schema provider is part of the registration:
+        // the prompt assembly otherwise sees an empty tool list and the
+        // model emits provider-native tool markup as text.
+        let provider = recorded
+            .iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::system_prompt::SERVICE_NAME
+                    && *method == fr_wire::services::system_prompt::METHOD_REGISTER_TOOLS
+            })
+            .expect("the model-facing schema provider registers");
+        assert_eq!(
+            provider.2["provider"]["service"],
+            fr_wire::services::tools::SERVICE_NAME
+        );
+        assert_eq!(
+            provider.2["provider"]["method"].as_u64(),
+            Some(u64::from(fr_wire::services::tools::METHOD_WIRE_SCHEMAS))
+        );
         let mut names: Vec<String> = recorded
             .iter()
             .filter(|(service, method, _)| {

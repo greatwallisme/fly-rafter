@@ -204,6 +204,29 @@ impl HostSeam {
             Err(format!("emit {event} failed with host status {status}"))
         }
     }
+
+    /// Registers one activation-scoped grant (the D31 primitive): the
+    /// target activation may call this activation's `granted` service.
+    pub(crate) fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
+        // SAFETY: same vtable lifetime contract as `require`; both names
+        // are read-only byte strings for the call.
+        let status = unsafe {
+            (self.host.grant)(
+                self.host.host_handle,
+                target.as_ptr(),
+                target.len(),
+                granted.as_ptr(),
+                granted.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "grant {granted} to {target} failed with host status {status}"
+            ))
+        }
+    }
 }
 
 /// The registry notification bridge: mirrors `tools/change` and

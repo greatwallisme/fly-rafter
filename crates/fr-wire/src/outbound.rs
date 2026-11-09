@@ -8,22 +8,18 @@
 //! - [`INITIAL_REPLY_CAPACITY`]: the general default. The known-large
 //!   replies (the tool list rides ~58 KiB, the SDK section ~29 KiB)
 //!   fit the first attempt at 256 KiB.
-//! - [`AGENT_LOOP_INITIAL_REPLY_CAPACITY`]: the agent-loop vtable
-//!   face. The 2026-11-08 bisect pinned a host boundary on this face:
-//!   the in-process boot (`host_boot`) hangs when the first require
-//!   attempts a buffer at or above 64 KiB (32 KiB passes; 64/256 KiB
-//!   hang), and replies in the 16-32 KiB range must fit the first
-//!   attempt because growth across the boundary hangs too. Both the
-//!   `ptc_run` e2e suite and `host_boot` are green only at 32 KiB. The
-//!   mechanism sits in the dougong host's vtable require path;
-//!   raising this past 32 KiB needs a dougong amendment, not a
-//!   fr-side change.
+//! - [`AGENT_LOOP_INITIAL_REPLY_CAPACITY`]: the agent-loop face's initial
+//!   cap. The historical 32 KiB value came from a 2026-11-08 bisect of a
+//!   host buffer-growth hang; dougong 0.7.3's single-shot provider buffer
+//!   and deferred-reply slot removed the re-execution behind that hang,
+//!   and a 2026-11-09 real tool run passes with the general 256 KiB cap.
+//!   The single-execution guarantee no longer depends on the initial size
+//!   (CAPACITY retries are served from the deferred reply).
 
 /// The default initial `out` buffer for one outbound vtable call
 /// (require/dispatch/emit-shaped faces whose largest known replies are
 /// the tool list and the SDK section text).
 pub const INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
 
-/// The agent-loop face's initial `out` buffer (the empirical host
-/// boundary; see the module docs).
-pub const AGENT_LOOP_INITIAL_REPLY_CAPACITY: usize = 32 * 1024;
+/// The agent-loop face's initial `out` buffer (see the module docs).
+pub const AGENT_LOOP_INITIAL_REPLY_CAPACITY: usize = 256 * 1024;

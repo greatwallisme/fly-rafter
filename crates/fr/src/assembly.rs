@@ -14,9 +14,10 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use dougong::{Context, Invoker};
+use dougong::{Context, Invoker, LoggerHandle};
 use dougong_loader::{Config, Reconciler};
 use fr_config::{
     EntryKind, EvalContext, FlatRow, PathResolver, StackRequest, compile_to_loader_doc, compose,
@@ -364,6 +365,15 @@ pub async fn boot(
     let _ = stage.failures;
     let _ = stage.config;
     let kernel_ctx = Context::new();
+    // The kernel's default sink writes every record; the CLI keeps warnings
+    // and errors on stderr unless FR_LOG raises the level explicitly.
+    let log_level = crate::logging::level_from_env().map_err(fatal)?;
+    kernel_ctx
+        .set(
+            "logger",
+            LoggerHandle::new(Arc::new(crate::logging::FilteredLogger::stderr(log_level))),
+        )
+        .map_err(|error| fatal(format!("fr: cannot install the log filter: {error}")))?;
     let mut reconciler = Reconciler::new(HashMap::new(), None);
     reconciler.replace(stage.config);
     let report = reconciler.apply(&kernel_ctx).await;

@@ -247,7 +247,10 @@ impl ShellState {
     #[must_use]
     pub fn new(host: Option<fr_llm::generation::EmitVtable>) -> Self {
         let notify = host.map_or_else(fr_llm::generation::quiet_notify, |vtable| {
-            vtable.notify_seam_with_event(fr_wire::services::llm::EVENT_PROVIDER_CHUNK_READY)
+            vtable.notify_seam_for_service(
+                fr_wire::services::llm::EVENT_PROVIDER_CHUNK_READY,
+                FACE_SERVICE,
+            )
         });
         Self {
             service: fr_llm::generation::GenerationService::new(notify),

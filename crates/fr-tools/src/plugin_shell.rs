@@ -23,14 +23,16 @@ use crate::types::ToolPresentationMode;
 pub use crate::service::SERVICE_NAME;
 
 /// The descriptor the loader consumes: the `tools` service over the
-/// dynamic channel, no injected dependencies (policy endpoints reach
-/// this plugin through runtime grants, not static declarations), no
-/// listeners. The version is sourced from crate metadata so it cannot
+/// dynamic channel. `system-prompt` is injected only to order this
+/// activation after the prompt service, which setup then grants the
+/// schema read (the model-facing tool provider); policy endpoints still
+/// reach this plugin through runtime grants, not static declarations.
+/// No listeners. The version is sourced from crate metadata so it cannot
 /// drift.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-tools\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"tools\"],\"inject\":[],\"listen\":{}}"
+    "\",\"provide\":[\"tools\"],\"inject\":[\"system-prompt\"],\"listen\":{}}"
 )
 .as_bytes();
 
@@ -182,6 +184,22 @@ unsafe extern "C" fn setup(
         // activation-failure surface (the fr-mcp judgment).
         return std::ptr::null_mut();
     };
+    if let Some(seam) = &seam {
+        // The prompt assembly reads this service's wire schemas through
+        // the system-prompt activation's own vtable. The capability must
+        // exist before the builtin-tools provider registration points
+        // here; a refused grant leaves the model without tool schemas,
+        // so the activation fails closed (the system-prompt commits
+        // before this activation in the composition order).
+        if let Err(error) = seam.grant(fr_wire::services::system_prompt::SERVICE_NAME, SERVICE_NAME)
+        {
+            // Refuse the activation rather than booting a tools face whose
+            // prompt assembly cannot read the schemas; the reason must not
+            // be swallowed by the generic "setup returned null" report.
+            eprintln!("fr: tools: {error}");
+            return std::ptr::null_mut();
+        }
+    }
     Box::into_raw(Box::new(ShellState::new(seam, config))).cast::<std::ffi::c_void>()
 }
 
@@ -309,7 +327,7 @@ mod tests {
         assert_eq!(parsed["name"], PLUGIN_NAME);
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["provide"][0], "tools");
-        assert_eq!(parsed["inject"], serde_json::json!([]));
+        assert_eq!(parsed["inject"], serde_json::json!(["system-prompt"]));
         assert_eq!(parsed["listen"], serde_json::json!({}));
     }
 

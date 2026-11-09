@@ -378,6 +378,12 @@ pub struct ChunkReadyPayload {
     /// The session the generation was started for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The provider face service that minted the generation. Generation
+    /// ids are per service instance (`gen-0`, ...), so two provider
+    /// instances can mint the same id; the service disambiguates the
+    /// proxy wake key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     /// The generation that has buffered output.
     pub generation_id: String,
 }
@@ -685,13 +691,31 @@ impl EmitVtable {
     pub fn notify_seam_with_event(&self, event: &'static str) -> Notify {
         let emit = *self;
         Arc::new(move |session: Option<&str>, generation: &str| {
-            emit.publish(event, session, generation);
+            emit.publish(event, session, generation, None);
         })
     }
 
-    fn publish(&self, event: &'static str, session: Option<&str>, generation: &str) {
+    /// Builds the notification seam for one provider face service: the
+    /// payload carries the service so two provider instances that both
+    /// mint `gen-0` cannot cross wires.
+    #[must_use]
+    pub fn notify_seam_for_service(&self, event: &'static str, service: &'static str) -> Notify {
+        let emit = *self;
+        Arc::new(move |session: Option<&str>, generation: &str| {
+            emit.publish(event, session, generation, Some(service));
+        })
+    }
+
+    fn publish(
+        &self,
+        event: &'static str,
+        session: Option<&str>,
+        generation: &str,
+        service: Option<&str>,
+    ) {
         let payload = ChunkReadyPayload {
             session_id: session.map(str::to_owned),
+            service: service.map(str::to_owned),
             generation_id: generation.to_owned(),
         };
         let Ok(body) = serde_json::to_vec(&payload) else {
@@ -1049,21 +1073,41 @@ impl GenerationHub {
         let notified_session = session.clone();
         let push_fifo = Arc::clone(&fifo);
         let finish_fifo = Arc::clone(&fifo);
+        // A panic in the adapter stream or a buffer closure must settle the
+        // FIFO with a terminal error; letting the thread die silently would
+        // leave the consumer parked on a `done` that never arrives.
+        let panic_fifo = Arc::clone(&fifo);
+        let panic_notify = Arc::clone(&notify);
+        let panic_id = notified_id.clone();
+        let panic_session = notified_session.clone();
         let spawned = std::thread::Builder::new()
             .name("fr-llm-generation".to_owned())
             .spawn(move || {
-                drive_stream(
-                    stream,
-                    |chunk| {
-                        let chunk = consume_fr_error(chunk);
-                        push_fifo.push(chunk);
-                        notify(notified_session.as_deref(), &notified_id);
-                    },
-                    || {
-                        finish_fifo.finish();
-                        notify(notified_session.as_deref(), &notified_id);
-                    },
-                );
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    drive_stream(
+                        stream,
+                        |chunk| {
+                            let chunk = consume_fr_error(chunk);
+                            push_fifo.push(chunk);
+                            notify(notified_session.as_deref(), &notified_id);
+                        },
+                        || {
+                            finish_fifo.finish();
+                            notify(notified_session.as_deref(), &notified_id);
+                        },
+                    );
+                }));
+                if outcome.is_err() {
+                    // The normal worker arm maps the internal `fr-error`
+                    // record to the loop-facing Finish settlement; the
+                    // panic arm must do the same or the consumer sees only
+                    // an inert `Other` chunk and never a terminal reason.
+                    panic_fifo.push(consume_fr_error(fr_error_chunk(&transport_error(
+                        "generation worker panicked",
+                    ))));
+                    panic_fifo.finish();
+                    panic_notify(panic_session.as_deref(), &panic_id);
+                }
             });
         match spawned {
             Ok(worker) => {
@@ -2381,12 +2425,21 @@ mod tests {
             realm_require: quiet_realm_require,
         });
         vtable.notify_seam()(Some("s1"), "gen-0");
+        {
+            let log = seen.lock().expect("emit log");
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].0, CHUNK_READY_EVENT);
+            assert_eq!(
+                String::from_utf8_lossy(&log[0].1),
+                "{\"sessionId\":\"s1\",\"generationId\":\"gen-0\"}"
+            );
+        }
+        vtable.notify_seam_for_service(CHUNK_READY_EVENT, "llm-deepseek")(Some("s1"), "gen-0");
         let log = seen.lock().expect("emit log");
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].0, CHUNK_READY_EVENT);
+        assert_eq!(log.len(), 2);
         assert_eq!(
-            String::from_utf8_lossy(&log[0].1),
-            "{\"sessionId\":\"s1\",\"generationId\":\"gen-0\"}"
+            String::from_utf8_lossy(&log[1].1),
+            "{\"sessionId\":\"s1\",\"service\":\"llm-deepseek\",\"generationId\":\"gen-0\"}"
         );
     }
 
@@ -2769,5 +2822,34 @@ mod tests {
         let defaults = record.adapter_defaults.expect("defaults present");
         assert!(defaults.reasoning_effort.is_none());
         assert!(defaults.max_tokens.is_none());
+    }
+
+    /// A panicking adapter stream settles the generation with a terminal
+    /// transport error instead of leaving the consumer parked forever.
+    #[test]
+    fn worker_panic_settles_the_generation() {
+        struct PanicStream;
+        impl Stream for PanicStream {
+            type Item = StreamChunk;
+            fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                panic!("adapter stream panic");
+            }
+        }
+        let service = GenerationService::new(super::quiet_notify());
+        let id = service.hub.spawn(
+            Some("s-panic".to_owned()),
+            AbortSignal::new(),
+            Box::pin(PanicStream),
+        );
+        let reply = drain_until_done(&service, &id);
+        assert!(reply.done);
+        let message = reply.chunks.iter().find_map(|chunk| match chunk {
+            StreamChunk::Known(fr_wire::stream::KnownStreamChunk::Finish {
+                reason: FinishReason::Known(FinishReasonKind::Error { failure }),
+                ..
+            }) => Some(failure.message.clone()),
+            _ => None,
+        });
+        assert_eq!(message.as_deref(), Some("generation worker panicked"));
     }
 }

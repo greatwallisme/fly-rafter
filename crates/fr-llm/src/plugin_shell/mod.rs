@@ -320,10 +320,13 @@ unsafe extern "C" fn on_event(
     STATUS_OK
 }
 
-/// The provider pull-now wake handler: parse `{sessionId, generationId}`
-/// and raise the matching proxy's ready bit. Unknown ids drop on the
-/// floor (the notification is advisory; the proxy's unconditional first
-/// drain covers everything buffered before registration).
+/// The provider pull-now wake handler: parse `{sessionId, service?,
+/// generationId}` and raise the matching proxy's ready bit. The service
+/// disambiguates provider instances that mint the same per-instance
+/// generation ids; a payload without one takes the legacy any-match path.
+/// Unknown ids drop on the floor (the notification is advisory; the
+/// proxy's unconditional first drain covers everything buffered before
+/// registration).
 fn handle_provider_ready(state: &ShellState, payload: &[u8]) {
     let Ok(document) = serde_json::from_slice::<Value>(payload) else {
         return;
@@ -331,7 +334,10 @@ fn handle_provider_ready(state: &ShellState, payload: &[u8]) {
     let Some(generation_id) = document.get("generationId").and_then(Value::as_str) else {
         return;
     };
-    state.registry.mark_ready(generation_id);
+    match document.get("service").and_then(Value::as_str) {
+        Some(service) => state.registry.mark_ready(service, generation_id),
+        None => state.registry.mark_ready_any(generation_id),
+    }
 }
 
 const unsafe extern "C" fn on_next(
@@ -627,7 +633,7 @@ mod tests {
         else {
             return STATUS_FAILED;
         };
-        registry.mark_ready(generation_id);
+        registry.mark_ready_any(generation_id);
         STATUS_OK
     }
 

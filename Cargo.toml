@@ -46,10 +46,10 @@ keywords = ["agent", "ai", "plugin-system", "cli"]
 categories = ["development-tools"]
 
 [workspace.dependencies]
-dougong = "0.7.1"
-dougong-abi = "0.7.1"
-dougong-dylib = "0.7.1"
-dougong-loader = "0.7.1"
+dougong = "0.7.3"
+dougong-abi = "0.7.3"
+dougong-dylib = "0.7.3"
+dougong-loader = "0.7.3"
 libc = "0.2"
 zstd = "0.14"
 zstd-safe = "8"
