@@ -255,11 +255,10 @@ pub fn compile_stage(
 /// are kebab-case (the row config face); the reply document is the
 /// host-value face the runner reads.
 fn model_facts(rows: &[FlatRow]) -> serde_json::Value {
-    let rail_row = rows
-        .iter()
-        .find(|row| row.name == "fr-llm-deepseek")
-        .map(|row| &row.config);
-    let declared = |key: &str| fr_schema::string_default("fr-llm-deepseek", key);
+    let primary = rows.iter().find(|row| row.id == "llm-primary");
+    let rail_row = primary.map(|row| &row.config);
+    let rail_name = primary.map_or("fr-llm-deepseek", |row| row.name.as_str());
+    let declared = |key: &str| fr_schema::string_default(rail_name, key);
     let row_value = |key: &str| {
         rail_row
             .and_then(|config| config.get(key))
@@ -599,4 +598,54 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
     });
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, retire).await;
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_facts;
+    use fr_config::FlatRow;
+    use serde_json::json;
+
+    fn row(id: &str, name: &str, config: serde_json::Value) -> FlatRow {
+        FlatRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            config,
+            disabled: false,
+        }
+    }
+
+    /// The model facts follow the row id `llm-primary`, not the plugin
+    /// name: a patched primary provider changes the entry facts while the
+    /// dormant rows do not.
+    #[test]
+    fn model_facts_read_the_primary_llm_row() {
+        let rows = vec![
+            row(
+                "llm-primary",
+                "fr-llm-openai",
+                json!({"provider": "openai", "model": "mock-model"}),
+            ),
+            row(
+                "llm-anthropic",
+                "fr-llm-anthropic",
+                json!({"providers": {}}),
+            ),
+        ];
+        let facts = model_facts(&rows);
+        assert_eq!(facts["provider"], "openai");
+        assert_eq!(facts["model"], "mock-model");
+
+        let rows = vec![
+            row(
+                "llm-primary",
+                "fr-llm-deepseek",
+                json!({"model": "deepseek-flash"}),
+            ),
+            row("llm-openai", "fr-llm-openai", json!({"providers": {}})),
+        ];
+        let facts = model_facts(&rows);
+        assert_eq!(facts["provider"], "deepseek-official");
+        assert_eq!(facts["model"], "deepseek-flash");
+    }
 }

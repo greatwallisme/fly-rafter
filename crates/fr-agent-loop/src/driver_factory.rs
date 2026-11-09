@@ -13,6 +13,7 @@ use crate::llm_client::LlmClient;
 use crate::outbound::Outbound;
 use crate::prompt_client::{InstructionsClient, SystemPromptClient};
 use crate::session_reads::SessionReadsClient;
+use crate::skill_client::SkillsClient;
 use crate::tools_client::ToolsClient;
 use fr_wire::ids::MessageId;
 
@@ -42,11 +43,11 @@ pub fn validated_max_tokens(max_tokens: Option<u64>) -> Result<Option<u64>, Stri
 /// `'session-persistence'` (reads), `'system-prompt'` (prompt plus the
 /// workspace-instructions compose leg — the dsh mounts
 /// `agent-instructions` unconditionally), `'llm'`, and `'tools'`. The
-/// `'skills'` pre-step bridge stays unwired: the service is not in this
-/// artifact's inject list (the dsh loop inject list omits skills the
-/// same way — the transform is a composition-level mount). The parallel
-/// cap is the baked dsh default (the dylib descriptor is static, so no
-/// runtime configuration channel exists).
+/// `'skills'` pre-step bridge rides the provider's D31 grant (tools-builtin
+/// grants `agent` the `skills` face; the descriptor inject list stays
+/// unchanged to keep the declaration graph acyclic). The parallel cap is
+/// the baked dsh default (the dylib descriptor is static, so no runtime
+/// configuration channel exists).
 #[must_use]
 pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> DriverDeps {
     DriverDeps {
@@ -55,9 +56,10 @@ pub fn production_deps(outbound: Outbound, session_id: &str, cwd: &str) -> Drive
         llm: Box::new(LlmClient::new(outbound)),
         tools: Box::new(ToolsClient::new(outbound, session_id)),
         instructions: Some(Box::new(InstructionsClient::new(outbound, session_id, cwd))),
-        // No `'skills'` inject: the transform is a composition-level
-        // mount (the dsh loop inject list omits skills identically).
-        skills: None,
+        // The skills transform rides the provider's grant (tools-builtin
+        // grants `agent` the `skills` face); the descriptor inject list
+        // stays unchanged, so the declaration graph has no cycle.
+        skills: Some(Box::new(SkillsClient::new(outbound))),
         // The wall clock for stream chunk timestamps (the fr-session
         // shell's millisecond judgment).
         clock: Box::new(|| {
@@ -108,7 +110,52 @@ pub fn spawn_driver(
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_MAX_PARALLEL_TOOL_CALLS, validated_max_tokens};
+    use super::{DEFAULT_MAX_PARALLEL_TOOL_CALLS, production_deps, validated_max_tokens};
+    use crate::outbound::Outbound;
+    use dougong_abi::{HostExports, STATUS_FAILED, STATUS_OK};
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn failed_require(
+        _host: *mut c_void,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        _out: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        STATUS_FAILED
+    }
+
+    unsafe extern "C" fn quiet_emit(
+        _host: *mut c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _payload: *const u8,
+        _payload_len: usize,
+    ) -> i32 {
+        STATUS_OK
+    }
+
+    /// The production driver carries the skills pre-step: the provider's
+    /// grant is the capability source, so the field must be `Some`.
+    #[test]
+    fn production_driver_carries_the_skills_pre_step() {
+        let outbound = Outbound::new(HostExports {
+            host_handle: std::ptr::null_mut(),
+            require: failed_require,
+            emit: quiet_emit,
+            grant: crate::outbound::quiet_grant,
+            dispatch: crate::outbound::noop_dispatch,
+            realm_spawn: crate::outbound::quiet_realm_spawn,
+            realm_retire: crate::outbound::quiet_realm_retire,
+            realm_require: crate::outbound::quiet_realm_require,
+        });
+        let deps = production_deps(outbound, "session", "/tmp");
+        assert!(deps.skills.is_some());
+    }
 
     #[test]
     fn the_parallel_cap_carries_the_dsh_default() {

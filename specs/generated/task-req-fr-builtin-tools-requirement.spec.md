@@ -22,6 +22,7 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - working-directory 域抽移 MUST（2026-11-05 18d 执行决策 47-3A）：域（workingDirectory 投影 stateVersion 1、ensure 存在臂+null 回填臂+消失恢复腿、set 空拒+目录腿+commit 同值早退、recovered/changed 两通知变体逐字、context 文本 ensure+取文本合一、`working-directory/change` 事件声明）=独立 fr-working-directory 插件：provide `working-directory` 服务（get/set/ensure/fold/context-text），inject `fs`/`session-persistence`/`agent`/`session-projections`/`system-prompt`（dsh session/working-directory index.ts:63 三项 inject+ambient agent 的 fr 声明纪律同形）；投影 fold 注册+context textProvider 注册+事件声明随域迁移至该插件激活序列；fs 腿经 fr-wire fs 面 resolve/stat/process_path（dsh ctx.fs.resolve+stat+processPath 对应）。Allowed += crates/fr-working-directory/**。
 - working_directory 工具留位 MUST（Q93-A 聚合判例；dsh tool-working-directory index.ts:13 inject ['tools','workingDirectory'] 的 fr 映射）：工具本体/registration/schema/catalog 说明留 fr-tools-builtin；descriptor inject 增 `working-directory`；工具 set/ensure 两腿与 bash/skill/persistent 等域内 ensure 消费经 Seams `working_directory_ensure`/`working_directory_set` 走 wire require 到 fr-working-directory 服务（dsh 逐字文案经 require 错误链透传）。
 - fr-working-directory config rail MUST：fr-schema 增 `fr-working-directory` 行=可选单键 `default-directory`（dsh defaultDirectory kebab 投影，绝对目录）；dylib 激活无 config 通道→缺省值烘焙 process.cwd()（fr-shell 键表文档载判例）。
+- skills 面接线 MUST（2026-11-09 22h 用户裁选项1）：fr-tools-builtin 移除 `agent` 声明 inject；fr-agent-loop descriptor 声明 `skills`，并在 setup 以 D31 grant 把 `agent` 授予 builtin-tools（完成通知消费）。grant 目标未提交时 setup 按既有失败路径 fail-closed。
 
 ## Boundaries
 
@@ -2502,6 +2503,12 @@ Scenario: list_subagent_models 行为 1
   假设 工具 list_subagent_models 执行时
   当 达到触发条件时
   那么 目录仅 advisory
+
+Scenario: agent-loop 授予反向消费者 agent 面
+  Test: skills_grant_breaks_the_declaration_cycle
+  假设 fr-agent-loop 与 fr-tools-builtin 同时装配，agent-loop 声明 skills
+  当 boot 完成时
+  那么 agent-loop 的 grant 使 builtin-tools/working-directory/approval 可 require agent，装配无声明环
 
 ## Questions
 

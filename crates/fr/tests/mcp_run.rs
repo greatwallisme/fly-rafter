@@ -43,6 +43,8 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-tools-builtin",
     "fr-agent-loop",
     "fr-llm-deepseek",
+    "fr-llm-openai",
+    "fr-llm-anthropic",
     "fr-headless",
     "fr-ptc",
 ];

@@ -40,7 +40,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-approval\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"approval\"],\"inject\":[\"system-prompt\",",
-    "\"session-persistence\",\"tools\",\"agent\"],\"listen\":{}}"
+    "\"session-persistence\",\"tools\"],\"listen\":{}}"
 )
 .as_bytes();
 
@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(parsed["provide"], json!(["approval"]));
         assert_eq!(
             parsed["inject"],
-            json!(["system-prompt", "session-persistence", "tools", "agent"])
+            json!(["system-prompt", "session-persistence", "tools"])
         );
         assert_eq!(parsed["listen"], json!({}));
     }

@@ -81,7 +81,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-agent-loop\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"agent\"],\"inject\":[\"llm\",\"tools\",\"system-prompt\",",
-    "\"session-persistence\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
+    "\"session-persistence\",\"skills\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
 )
 .as_bytes();
 
@@ -763,7 +763,7 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
                 "name": PLUGIN_NAME,
                 "service": SERVICE_NAME,
                 "injects": [
-                    "llm", "tools", "system-prompt", "session-persistence"
+                    "llm", "tools", "system-prompt", "session-persistence", "skills"
                 ],
                 "abiVersion": ABI_VERSION,
             }))
@@ -1464,11 +1464,19 @@ unsafe extern "C" fn setup(
     // `setup`; the vtable is copied by value (v3 contract).
     let host = unsafe { *host };
     let outbound = Outbound::new(host);
-    // The completion-notice machine's `agent` capability is declared as a
-    // descriptor inject on fr-tools-builtin (its notice worker calls
-    // status/inject/followup). The former runtime grant could not be
-    // issued here: the target activation commits after this one, and a
-    // reverse inject would close the subagent cycle.
+    // The D31 grants that close the skills declaration cycle: this
+    // activation now declares `skills` (provided by fr-tools-builtin), so
+    // the two consumers that used to declare `agent` in reverse —
+    // fr-tools-builtin (completion notices) and fr-working-directory
+    // (agent inject) — receive the capability through this grant instead.
+    // The targets are committed by the inject chain (skills →
+    // tools-builtin → working-directory), so the timing holds.
+    for target in ["builtin-tools", "working-directory", "approval"] {
+        if let Err(error) = outbound.grant(target, fr_wire::services::agent::SERVICE_NAME) {
+            eprintln!("fr-agent-loop: grant {target} <- agent failed: {error:?}");
+            return std::ptr::null_mut();
+        }
+    }
     // Declare the loop's durable extension event to the process-wide
     // vocabulary aggregate (the Q34A activation-time channel; the
     // fr-approval setup declare is the precedent). The driver writes
@@ -1705,7 +1713,13 @@ mod tests {
         assert_eq!(parsed["provide"], serde_json::json!(["agent"]));
         assert_eq!(
             parsed["inject"],
-            serde_json::json!(["llm", "tools", "system-prompt", "session-persistence"])
+            serde_json::json!([
+                "llm",
+                "tools",
+                "system-prompt",
+                "session-persistence",
+                "skills"
+            ])
         );
         assert_eq!(
             parsed["listen"],

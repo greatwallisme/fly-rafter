@@ -35,10 +35,14 @@ use fr_sandbox::seam::{ConfinedArgv, SandboxExecutionPolicy, SandboxMode, Sandbo
 pub const PLUGIN_NAME: &str = "fr-shell";
 
 /// The static descriptor: four provided services over one export
-/// table, four injected seams, no listeners.
+/// table, three injected seams, no listeners. The former `agent` inject
+/// was unused by the owner-liveness closure (the M1 closure answers
+/// live unconditionally), so it was removed in the 2026-11-09 22h cycle
+/// cut: it closed the agent-loop → skills → tools-builtin → shell →
+/// agent declaration cycle once skills became a declared inject.
 const DESCRIPTOR: &str = "{\"name\":\"fr-shell\",\"provide\":[\"shell\",\"subprocess\",\"jobs\
-\",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\",\"agent\
-\"],\"listen\":{}}";
+\",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\"\
+],\"listen\":{}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).

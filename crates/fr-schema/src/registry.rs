@@ -689,6 +689,8 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ),
         ("fr-compaction", compaction_row()),
         ("fr-llm-deepseek", llm_deepseek_row()),
+        ("fr-llm-openai", llm_provider_row("fr-llm-openai")),
+        ("fr-llm-anthropic", llm_provider_row("fr-llm-anthropic")),
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
         ("fr-subagent", subagent_row()),
@@ -871,6 +873,64 @@ fn llm_deepseek_row() -> Schema {
         properties,
         additional_properties: true,
         description: None,
+    }
+}
+
+/// The `fr-llm-openai` / `fr-llm-anthropic` declaration: one open
+/// `providers` dict of per-route profile objects. The profile keys are
+/// owned by the provider's `resolve_route_profile` (dsh `llm-pi-ai`
+/// `providers` dict, LLM contract D10b); the rail validates the outer
+/// shape and keeps unknown profile keys to the provider's own parser so
+/// the diagnostic text stays single-sourced.
+fn llm_provider_row(plugin: &str) -> Schema {
+    let profile = Schema::Object {
+        properties: Properties::try_from(Vec::new())
+            .expect("the provider profile rail declares no fixed keys"),
+        additional_properties: true,
+        description: Some(
+            "One hand-declared provider route profile (api/base-url/models/api-key-env/compat/retry-policy; provider-owned keys, LLM contract D10b)."
+                .to_owned(),
+        ),
+    };
+    let default_provider = if plugin == "fr-llm-openai" {
+        "openai"
+    } else {
+        "anthropic"
+    };
+    let properties = Properties::try_from(vec![
+        string_property(
+            "provider",
+            &[],
+            default_provider,
+            "The provider route key this adapter serves as the primary agent route.",
+        ),
+        optional_string_property(
+            "model",
+            "The default model id the primary agent route starts with; hand-declared with the route's models.",
+        ),
+        optional_enum_property(
+            "reasoning-effort",
+            &["off", "low", "high", "max"],
+            "Default thinking effort; absent means the adapter's own default applies.",
+        ),
+        Property {
+            name: "providers".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(profile),
+                description: Some(
+                    "Provider route key to profile; empty keeps the plugin dormant.".to_owned(),
+                ),
+            },
+        },
+    ])
+    .expect("the provider rail carries unique keys");
+    Schema::Object {
+        properties,
+        additional_properties: false,
+        description: Some(format!(
+            "The {plugin} provider-routes rail; profiles are hand-declared, no built-in catalog (PRD decision 37/42)."
+        )),
     }
 }
 
@@ -2479,6 +2539,36 @@ mod tests {
         );
         // The undeclared deployment keys stay open (additionalProperties).
         assert!(violations_empty(schema, &serde_json::json!({"models": []})));
+    }
+
+    #[test]
+    fn provider_rails_validate_the_providers_object() {
+        let schema = lookup("fr-llm-openai").expect("the openai rail");
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({
+                "provider": "openai",
+                "model": "mock-model",
+                "providers": {"openai": {"api": "openai-completions"}}
+            })
+        ));
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({"providers": {}})
+        ));
+        assert_eq!(
+            first_message(schema, &serde_json::json!({"providers": []})),
+            "expected object"
+        );
+        assert_eq!(
+            first_message(schema, &serde_json::json!({"unknown": 1})),
+            "unknown key `unknown`"
+        );
+        let anthropic = lookup("fr-llm-anthropic").expect("the anthropic rail");
+        assert!(violations_empty(
+            anthropic,
+            &serde_json::json!({"providers": {"anthropic": {"api": "anthropic-messages"}}})
+        ));
     }
 }
 

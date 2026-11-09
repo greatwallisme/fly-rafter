@@ -675,6 +675,30 @@ pub mod llm_deepseek {
     pub const PROVIDER_KEY: &str = "deepseek-official";
 }
 
+/// The `'llm-openai'` generation-face service (owner crate
+/// `fr-llm-openai`; the runtime-registry registration names it as the
+/// face behind the `openai` provider route).
+pub mod llm_openai {
+    /// The provided service name the runtime-registry registration
+    /// points at.
+    pub const SERVICE_NAME: &str = "llm-openai";
+    /// The default provider key the route registers under; routes are
+    /// hand-declared in the plugin's `providers` config.
+    pub const PROVIDER_KEY: &str = "openai";
+}
+
+/// The `'llm-anthropic'` generation-face service (owner crate
+/// `fr-llm-anthropic`; the runtime-registry registration names it as the
+/// face behind the `anthropic` provider route).
+pub mod llm_anthropic {
+    /// The provided service name the runtime-registry registration
+    /// points at.
+    pub const SERVICE_NAME: &str = "llm-anthropic";
+    /// The default provider key the route registers under; routes are
+    /// hand-declared in the plugin's `providers` config.
+    pub const PROVIDER_KEY: &str = "anthropic";
+}
+
 /// The `'token-meter'` service face (owner crate `fr-token-meter`).
 ///
 /// The PRD 4.5 row and 19.2 entry 37 erratum: the replay-metering

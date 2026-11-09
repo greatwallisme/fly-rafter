@@ -25,6 +25,7 @@ dsh 依赖 cordis 原生分层补丁能力装配插件；dougong loader 只接�
 - patch 行内 env 缺省表达式 MUST 以受限子集（CONFIG-4）表达 dsh !!js 形态的对应语义：`env.FR_PERMISSION_MODE ?? workspace-write` 与 `danger-full-access` 的相等比较求值结果 MUST 与 dsh `process.env.DSH_PERMISSION_MODE ?? 'workspace-write'` 逐值一致（dsh cordis.patch.yml:246,262）。
 - .env 分层 MUST（2026-10-22 用户裁决纳入，Q11A/Q12A/Q13A/Q14A 定稿；bootstrap 49 名全表以 PRD 6.4 为真源）：fr-config 启动期解析环境 = 继承进程 env > 项目 `.env`（自 cwd）> 家目录 `.env`（`<FR_HOME>/.env`）；两文件 MUST 先全部解析校验、后统一应用（任一层 bootstrap 违例则两文件均不应用）；`cwd == FR_HOME` 时家目录层 MUST NOT 重复读取；`.env` 中已设名 MUST NOT 覆盖更高层已存在的值（应用序 project → user，逐名仅在更高层未设时 materialize 进程 env）；bootstrap 专名在任何 `.env` 层拒绝（大小写不敏感）：49 个精确名 = dsh BOOTSTRAP_NAMES（app-boot index.ts:136-157）逐字（DEEPSEEK_BASE_URL 与 DEEPSEEK_SEARCH_BASE_URL 保留原名）+ 四前缀 FR_ / XDG_ / DYLD_ / BASH_FUNC_（DSH_ 品牌映射）；家目录层例外仅 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY 四键（项目层设代理名仍拒绝）；bootstrap 违例 MUST 终止启动（fail-closed）；`.env` 读错误非 ENOENT = stderr 一行警告 + 该层按空层跳过（非致命）；ENOENT = 静默空层；机制为双轨 = materialize 进程 env（unsafe set_var 启动期单线程）+ 返回不可变环境快照（层序 process > project-env > user-env 的 get / get_from 逐名来源查询，消费方后续里程碑接线）；`.env` 解析语法 MUST 对齐 Node util.parseEnv 方言（自实现，以 Node 官方源码为钉测蓝本）；home 解析 = 显式 configured > `$FR_HOME`（trim 后空白视为未设）> `~/.fly-rafter`（~ 前缀展开后归一）；dsh 单层 loadEnv 变体仅测试夹具使用，fr 不实现（负向钉）
 - `!!js` 方言解析与 dump 输出 MUST 结构感知（2026-10-22 Q25B 裁决）：字符串值内容中形如 `key: !!js v` 的文本（块标量、引号多行标量、普通多行标量）MUST 逐字装载，不翻转为单叹号、不作为表达式求值；识别值位（行首 `key: ` 或 `- ` 前缀后）的 `!!js` 照旧归一为表达式求值；识别位之外的结构值位（flow 式、异形键）MUST fail-closed 拒绝且错误含 `outside a recognized value position` 文案；`dump-config` 输出中字符串内容行形如 `key: !js v` MUST 保持单叹号逐字、真实 `!!js` 标签行照常打印 `!!js`，整篇再 parse 等于同参挂载结果（dump == boot 对任意字符串成立）
+- 2026-11-09 22h 用户裁选项1/A/A/A（provider 组合面）：默认 headless bundle 增 `llm-openai` / `llm-anthropic` 两行，初始 `providers: {}`（dormant；默认 `llm-primary` 仍为 fr-llm-deepseek，默认行为不变）；宿主 model facts 改读组合中 id=`llm-primary` 的行，不再硬编码 fr-llm-deepseek；fr-schema 增两 provider rail（`providers` 开放对象，per-route 键按 LLM 合同 D10b），不得改写 deepseek rail；dump-config 顺序保持 llm-primary → llm-openai → llm-anthropic。
 
 ## Boundaries
 
@@ -1922,6 +1923,32 @@ Scenario: dump 内容行单叹号 js 逐字且整篇再 parse 等于挂载
   假设 某行字符串值内容含形如 key: !js v 的行，且同树另有真实 !!js 表达式
   当 render_dump 输出时
   那么 内容行保持单叹号逐字，表达式行打印 !!js，输出经结构感知解析等于合成树
+
+### Rule: provider-composition — 三 provider 默认组合与模型轨（2026-11-09 22h 用户裁选项1）
+
+Scenario: 默认 bundle 含三 provider 行
+  Test: default_bundle_carries_three_provider_rows
+  假设 以默认 headless bundle 组合
+  当 读取编译后行集合时
+  那么 含 llm-primary=fr-llm-deepseek、llm-openai=fr-llm-openai、llm-anthropic=fr-llm-anthropic，后两者 config.providers 为空对象
+
+Scenario: 模型事实读主行
+  Test: model_facts_read_the_primary_llm_row
+  假设 组合含 llm-primary 与两 dormant provider 行
+  当 修改 llm-primary 的 provider/model，或修改 openai 行
+  那么 入口 model facts 只跟随 llm-primary；openai 行变化不改变默认
+
+Scenario: provider schema rail 生效
+  Test: provider_rails_validate_the_providers_object
+  假设 fr-schema 注册 fr-llm-openai 与 fr-llm-anthropic 两 rail
+  当 校验合法 providers 对象与非法类型/未知键时
+  那么 合法对象通过，非法形状按 rail 失败并进入装配 failures；deepseek rail 行为不变
+
+Scenario: dump-config 渲染三 provider 行
+  Test: dump_config_renders_the_three_provider_rows
+  假设 默认 headless 组合
+  当 运行 dump-config 时
+  那么 输出按 llm-primary、llm-openai、llm-anthropic 顺序渲染三行，providers 空对象逐字可再 parse
 
 ## Questions
 

@@ -41,6 +41,7 @@ satisfies: [REQ-FR-LLM]
 - 2026-11-04 18b Q7A 裁决（runtime-registry 通道侧注册协议）：`'llm'` 服务增 `REGISTER_ROUTE=9` 臂（`{provider, service}` 路由行：provider 键 → provider 插件自 provide 的生成面服务名）；provider 插件 setup 期经 `require('llm', REGISTER_ROUTE)` 注册（内核 park-and-converge 处理激活序，manifest 依赖序判例同轨）；BEGIN 对已注册路由构造 channel-proxy GenerationSource（插件自有 worker 线程 require 拉取 ↔ Stream 面适配，Q69-B 线程形判例同构；generation trio 留 fr-llm）；Q73-A `'fr-error'` 记录消费映射（→ LlmError 抛出语义）随本面落地；力学强制备案：`Arc<dyn GenerationSource>` 不过 C-ABI、dylib 激活不收槽位 config（18a 执法事实），注册是 provider→服务映射的唯一通道；fr-llm-openai/fr-llm-anthropic 同协议随各自切片。Allowed += crates/fr-wire/src/services.rs（跨插件契约常量单文件，Q61A 判例同形）。
 - 2026-10-27 切片 6 批 0 裁决（用户 A1/A2 通过 + D15=(a) OAuth stealth 值检测面 1:1 移植（sk-ant-oat 值检测切 Bearer/claude-cli UA/x-app: cli/Claude Code system 首块/工具名 17 词表双向归一/claude-code+oauth 两 beta）+ D16-D24/C1 追认；PRD 决策 45）：A1 采样参数 Then 增 anthropic 臂（透传 temperature/max_tokens、拒绝 stop UNSUPPORTED_OPTION）；A2 toolUpdate 勘误——fr-llm-anthropic 的 in-history 结构性不可达（双 withhold 旗标 + Q57-B 无 catalog），三 provider 一律基线折叠，延迟装载/双占位符/inline-tools beta/tool_addition·tool_removal wire 块不实现（死臂注释载明真源）；D16 pi-ai provider-auth env 链（AUTH_TOKEN/OAUTH_TOKEN/API_KEY/federation 五 env，catalog 路由专属）不移植，鉴权=api-key-env 单路缺省名 ANTHROPIC_API_KEY、无 key 报 'No API key for provider: anthropic' 逐字（D10 同构）；D17 github-copilot 分支不移植；D18 retryProviderRequest=maxRetries 0 单次直通+signal aborted→'Request aborted' 映射（重试归 recovery 层，D11 同构）；D19 X-Stainless 头族对发（19.2 条 23 增 anthropic 臂：X-Stainless-Timeout 恒发秒截断缺省 '600' 与 openai 条件发系 SDK 真源差异；Retry-Count 恒 0）；D20 会话亲和头恒不发（双 withhold+非 openrouter 默认 false），sessionId 无 wire 面；D21 cacheRetention 全语义移植（short 缺省/long→ttl '1h' 条件 supportsLongCacheRetention/none 不发；system+末 tool+末消息末块三点位）；D22 thinking 可达臂全移植（budget 链+adaptive=forceAdaptiveThinking offer+effort 五级 low..max+thinkingBudgets profile 键+off→disabled 条件 thinkingLevelMap.off!==null+interleaved-thinking beta+fine-grained beta 条件默认不发），不可达臂死臂注释（managed-effort/server-side-fallback/inline-tools）；D23 strict tools（supportsStrictTools offer 默认 false+11 关键字+minItems 0/1+format 白名单 10+legacy input_schema 归一）；D24 显式 anthropic-beta 头覆写路径保留；C1 协议无关件复制进 crate（slice 5 先例）+cdylib/rlib 双输出。批 0 真源备案：三层=壳+pi-ai anthropic-messages.ts 1639 行+@anthropic-ai/sdk 0.129.0（vendor sha256 dafba13…，无 dsh 补丁）；betas 为头非体（SDK resources/beta/messages/messages.ts:91/:126）；URL 恒 /v1/messages?beta=true；非 2xx 在 SDK fetch 层抛 APIError（'${status} ${error.message}' 文案族）。
 - 2026-10-27 Q84-B2 裁决（用户批准，fr-agent-loop 切片 7 消费面；PRD 决策 46）：'llm' 服务面流式消费三方法 + 通知事件——begin（启 generation：冻结请求快照、provider 自有 worker 线程发起传输、立即返回 generation_id，call 内零网络等待）/drain（非阻塞：返回 {session_id, generation_id, chunks, done} 批量拉走 per-generation FIFO 缓冲，空即空批）/abort（置 abort 标志即返，worker 线程异步取消传输并按 dsh caller-abort 语义结算）+ 通知事件 `llm/chunk-ready` 载荷 {session_id, generation_id}（极小；乱序/重复/丢失皆无害；每次缓冲追加含终态结算时发射）。快路径不变量随载：三方法全部内存操作级，网络流恒在 worker 线程。共享实现落 fr-llm rlib 助手（三 crate 已链接 fr-llm，零新依赖边），逐 provider plugin_shell 挂接；1:1 口径：chunk 序/结算/abort 行为面逐字对齐 dsh（adapter stream() 的 ChannelStream 消费面为进程内对应物），方法名与事件名属 fr 自有织物命名（snake/kebab），非协议 wire 层。仅 Decisions 增行，40 场景与钉测零触碰（B2 为加法性服务层）。
+- 2026-11-09 22h 用户裁选项1/A/A/A（provider 生产接线）：fr-llm-openai / fr-llm-anthropic 壳 descriptor provide `llm-openai`/`llm-anthropic`、inject `llm/attachments/fs`；setup 解析 `providers` 配置并注册 adapter、`REGISTER_ROUTE`、grant；缺省路由键 `openai`/`anthropic`；默认 headless bundle 含两行 dormant（`providers: {}`），默认 `llm-primary` 仍为 deepseek；空配置/无 key 不得启动失败（key 请求期解析，MISSING_CREDENTIAL）；真实 fr 装配 e2e 走 mock SSE。Boundaries 增 fr-config bundle / fr-schema registry / fr assembly / fr tests（cross-spec 允许面）。
 
 ## Boundaries
 
@@ -52,6 +53,10 @@ satisfies: [REQ-FR-LLM]
 - crates/fr-wire/src/stream.rs
 - crates/fr-wire/src/services.rs（2026-11-04 18b Q7A：注册协议 wire 常量单文件，Q61A 判例同形）
 - crates/fr-timeout/**
+- crates/fr-config/src/bundles/headless/**
+- crates/fr-schema/src/registry.rs
+- crates/fr/src/assembly.rs
+- crates/fr/tests/provider_wiring.rs
 - /Cargo.toml
 - /Cargo.lock
 
@@ -347,6 +352,50 @@ satisfies: [REQ-FR-LLM]
   假设 provider 流终结前发 Other('fr-error') 记录（Q73-A）
   当 runtime 消费该流时
   那么 以 LlmError 抛出语义结算
+
+### Rule: provider-production-wiring — 三 provider 生产装配接线（2026-11-09 22h 用户裁选项1）
+
+场景: openai 壳注册生产路由
+  测试: openai_shell_registers_the_production_route
+  假设 fr-llm-openai 以非空 providers 配置激活，provider 键 openai、面部服务 llm-openai
+  当 setup 完成时
+  那么 descriptor provide 含 llm-openai，adapter 已注册到 generation service，REGISTER_ROUTE 载荷为 {provider:"openai",service:"llm-openai"}，grant 使 llm 可 require 该面
+
+场景: anthropic 壳注册生产路由
+  测试: anthropic_shell_registers_the_production_route
+  假设 fr-llm-anthropic 以非空 providers 配置激活，provider 键 anthropic、面部服务 llm-anthropic
+  当 setup 完成时
+  那么 descriptor provide 含 llm-anthropic，adapter 已注册到 generation service，REGISTER_ROUTE 载荷为 {provider:"anthropic",service:"llm-anthropic"}，grant 使 llm 可 require 该面
+
+场景: 空配置 provider 保持 dormant
+  测试: empty_provider_config_keeps_the_plugin_dormant
+  假设 fr-llm-openai 或 fr-llm-anthropic 以 providers:{} 激活
+  当 setup 完成并收到该 provider 的 BEGIN 时
+  那么 setup 成功且不注册 route，BEGIN 回 NO_ADAPTER 文档，进程不 panic
+
+场景: 无 key 请求期 fail-closed
+  测试: missing_key_settles_as_event_with_sdk_text
+  假设 provider 配置了 api-key-env 而环境缺少该键
+  当 请求期解析凭据时
+  那么 回 MISSING_CREDENTIAL 文档，错误不静默放行
+
+场景: openai 真实装配可服务
+  测试: openai_route_serves_a_turn_through_the_real_assembly
+  假设 真实 fr 装配含 fr-llm-openai 行并以 patch 填入 openai providers，mock SSE 服务器返回合法流
+  当 fr headless 发起一次任务时
+  那么 turn 完成且请求协议、路由键、chunk 结算与 openai 合同一致
+
+场景: anthropic 真实装配可服务
+  测试: anthropic_route_serves_a_turn_through_the_real_assembly
+  假设 真实 fr 装配含 fr-llm-anthropic 行并以 patch 填入 anthropic providers，mock SSE 服务器返回合法流
+  当 fr headless 发起一次任务时
+  那么 turn 完成且请求协议、路由键、chunk 结算与 anthropic 合同一致
+
+场景: 默认模型事实留在主 provider
+  测试: model_facts_read_the_primary_llm_row
+  假设 默认 headless 装配含 llm-primary=fr-llm-deepseek 与两行 dormant provider
+  当 读取入口 model facts 时
+  那么 provider 为 deepseek-official、model 为 deepseek-flash，openai/anthropic 行不改变默认
 
 ## Questions
 

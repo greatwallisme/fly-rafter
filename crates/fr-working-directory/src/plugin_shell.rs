@@ -44,7 +44,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-working-directory\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"working-directory\"],\"inject\":[",
-    "\"session-persistence\",\"agent\",\"session-projections\",",
+    "\"session-persistence\",\"session-projections\",",
     "\"system-prompt\"],\"listen\":{}}"
 )
 .as_bytes();
@@ -413,7 +413,6 @@ mod tests {
             descriptor["inject"],
             json!([
                 "session-persistence",
-                "agent",
                 "session-projections",
                 "system-prompt"
             ])

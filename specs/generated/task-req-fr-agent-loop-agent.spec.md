@@ -33,6 +33,7 @@ fly-rafter 是字面全插件系统：agent 主循环不是宿主内置，而是
 - 重试状态与事件权 MUST（2026-11-05 18c 裁决）：llmRetry=fr-llm-retry 自持 (session,turn,step,provider,policyKey) 键控表（fr-compaction 自持会话表判例；dsh sessionProjections 通用投影服务不建——消费方到场纪律），首见会话冷读折叠重建（`llm/retry` 事件数据自带 turn/step/provider/policyKey/retry/retryId 全字段=精确 dsh fold 语义含重启恢复；同 (retry,retryId) 幂等守卫 1:1）；事件类型所有权=激活期 persistence DECLARE_EVENT_TYPES 声明 `llm/retry`+`llm/retry-started`（Q34A 通道）；retryId=uuid v4（dsh RetryId 品牌串，同链复用）。
 - fiber_realm 落地 MUST（2026-11-06 18e 裁决，决策 47-1A 兑现）：fr-agent-loop 单工件双角色——加载激活为父（全局 `agent` 面：CREATE/RESUME/LIVE + 会话方法按 sessionId→(realm,child) 注册表 realm_require 原号路由）；CREATE/RESUME 臂经插件自有线程（scope spawn+join，realm-partner 判例安全条件成文：join 窗内子只触全局服务、永不 require 父 `agent`）realm_spawn 自身工件入新 realm（realm=0 取 fresh）；工件路径=镜像宿主解析器（FR_PLUGIN_PATH 各目录→exe 目录→exe 父目录找 libfr_agent_loop.so，缺席 fail-closed 拒）；spawn 后 realm_require 子 METHOD_REALM_ADOPT=13（载荷 {"role":"child"}）握手，角色采用制：Undefined 首 CREATE/RESUME→Parent、首 ADOPT→Child；未采用/父收到会话方法按 realm 查表，未注册会话拒 `agent "X" is not registered`；REALM_ADOPT 在已采用角色上拒绝（二次握手/父激活）；子在其 realm 内以本地臂服务路由进的 CREATE/RESUME（持久层+驱动 attach 不变）；子 CREATE/RESUME 失败 realm_retire 不留残（child 句柄注册表内持）；会话方法在子=今日本地快路径（wire 号与语义不变）；descriptor 共享监听，父壳幻影邮箱可忽略（每 session id 一个，teardown 随 state 释放）；teardown 内核级联处置子（子=父 fiber effect），子 teardown=广播+join 子驱动线程。循环实现仍仅在 fr-agent-loop dylib 工件，宿主零循环逻辑。wire 常量双源同增（fr-wire services.rs agent 面+agent_service.rs+互钉测试）。Allowed 不变（crates/fr-agent-loop/** 与 fr-wire/src/services.rs 已含）。
 - header 判定对齐 MUST（2026-11-06 18f Q1A 归属核对）：`log_request_header` 的 change 判定与 `tools_changed` 两处比较切换为 dsh `headerEquals` 语义（fr-session `header_equals`：tool schema JSON.stringify 键序敏感、config 四控制字段、absent≡empty）；请求 header 判定三态（initial/resume/change/series）与工具 schema 仅顺序不同=change 由 driver 测试钉住。Allowed += crates/fr-session/**（header_equals 消费面）。
+- skills 预步生产接线 MUST（2026-11-09 22h 用户裁选项1）：fr-agent-loop descriptor inject 增 `skills`（子 realm 驱动直接消费，避免 grant 只授权父激活的缺陷）；反向消费者 fr-tools-builtin / fr-working-directory / fr-approval 的 `agent` 声明 inject 移除，fr-shell 的无用 `agent` inject 移除；fr-agent-loop setup 以 D31 grant 把 `agent` 授予 builtin-tools / working-directory / approval。`production_deps.skills` 改为 `Some(SkillsClient)`，走 `require("skills", METHOD_PRE_STEP=1500)`；预步时点（waterfall 后、instructions 前，仅 Enter）与失败语义（step 边界失败，不静默）不变。Allowed += crates/fr-tools-builtin/src/plugin_shell.rs、crates/fr-working-directory/src/plugin_shell.rs、crates/fr-approval/src/plugin_shell.rs、crates/fr-shell/src/plugin_shell.rs、crates/fr/tests/skills_wiring.rs。
 
 ## Boundaries
 
@@ -41,6 +42,11 @@ fly-rafter 是字面全插件系统：agent 主循环不是宿主内置，而是
 - crates/fr-wire/src/services.rs（跨插件契约常量单文件，Q61A 判例同形）
 - crates/fr-llm-retry/**
 - crates/fr-session/**（2026-11-06 18f Q1A：headerEquals 语义消费面）
+- crates/fr-tools-builtin/src/plugin_shell.rs（2026-11-09 22h：移除 agent inject，agent-loop grant 反向授予）
+- crates/fr-working-directory/src/plugin_shell.rs（移除 agent inject）
+- crates/fr-approval/src/plugin_shell.rs（移除 agent inject）
+- crates/fr-shell/src/plugin_shell.rs（移除无用 agent inject）
+- crates/fr/tests/skills_wiring.rs（真实装配预步 e2e）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -253,6 +259,32 @@ Scenario: 驱动边界失败发 agent/error
   假设 turn 循环内错误逸出到驱动边界
   当 containment 记录失败时
   那么 emit `agent/error` 载荷含 sessionId、turn、step、error、seq，running 相位取当前 turn/step、否则 lastTurn/0
+
+### Rule: skills-production-wiring — skills 预步生产消费（2026-11-09 22h 用户裁选项1）
+
+Scenario: 生产驱动携带 skills 预步
+  Test: production_driver_carries_the_skills_pre_step
+  假设 以 production_deps 构造 LoopDriver
+  当 检查 skills 字段时
+  那么 skills 为 Some(SkillsClient)，其 require 目标为服务 skills、方法号 1500
+
+Scenario: grant 破除声明环
+  Test: skills_grant_breaks_the_declaration_cycle
+  假设 fr-agent-loop 与 fr-tools-builtin 同时装配，agent-loop descriptor 含 skills，反向消费者经 agent-loop 的 grant
+  当 boot 完成时
+  那么 装配无 declaration cycle，agent-loop 可 require skills，反向 agent 消费者可 require agent
+
+Scenario: 技能目录到达首个请求
+  Test: skill_catalog_reaches_the_first_request
+  假设 真实装配含一个项目 .fr/skills 技能，用户发起 turn
+  当 预步运行并冻结首个请求时
+  那么 request messages 含 available_skills system-reminder 且技能名出现
+
+Scenario: 预步失败使 step 失败
+  Test: skills_transform_failure_fails_the_step_boundary
+  假设 skills 服务返回错误
+  当 预步运行时
+  那么 step 边界失败并保留 skills service call failed 诊断，不静默跳过
 
 ## Questions
 

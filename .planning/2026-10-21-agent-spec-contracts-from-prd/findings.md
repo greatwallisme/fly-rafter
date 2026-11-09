@@ -3562,3 +3562,54 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - **新发现 parity gap（未修，记录待办）**：`RequestMessage::UserInput` 被 fr-llm-openai/fr-llm-anthropic 的 transform_history 静默丢弃（filter_map 只留 Durable-Known → 空 messages 400），而 fr-llm-deepseek serialize.rs:97 显式映射（Some(Incoming::User)）。生产路径 deriveMessages 恒产 Durable 故未触发，但 API 面存在即缺陷。
 - **噪音 bug 两枚（定位完，未修）**：①`agent/inbox/spliced` already declared=fiber_realm 双激活重复 declare 被 plugin_shell.rs:1491 按设计吸收（Q34A），[error] 系 fr 宿主对 absorbed require 的日志噪音；②`llm/provider-chunk-ready` 空 payload EOF=fr/fr-llm-deepseek 发射侧均发合法 ChunkReadyPayload JSON（generation.rs:692），空 payload 起源在 dougong 0.7.0 内核事件投递层（events.rs listener 前 payload_codec decode），功能正确（唤醒到达、流完成）。两枚均涉内核/契约层，按 3-strike 纪律停手呈报。
 - **网络事实**：api.deepseek.com 直连与代理（127.0.0.1:7890）均通（curl 200 双验证）；DEEPSEEK_API_URL（.env）非 fr 读取名（fr 用 DEEPSEEK_BASE_URL，默认 https://api.deepseek.com/anthropic 即官方 Anthropic 端点）。
+
+## 2026-11-09 M1 完成度复核：openai/anthropic 生产接线缺口（只读）
+
+- **触发**：用户转述 fr 自评审（会话 session-2972025c，44 step，无最终 text 块，结论停在 reasoning）报告“openai 和 anthropic 还没有接线”。本回合只读核验源码/合约/规格，未运行 cargo（避免写 target/）。
+- **结论**：评审断言为真；M1 未完成——计划自身 Phase 22 为 in_progress，22d/22e/22f/22g 未做。
+- **证据链**：
+  1. PRD 20 M1 范围含“三 provider”，范围列要求“以上全部插件以 dylib 工件经真实装载走通”（doc/prd.md:720）；PRD 13.2 表列三插件（:463-470）；LLM 合同 Decision 亦要求三 provider 第一天交付（specs/generated/task-req-fr-llm-provider.spec.md）。
+  2. 默认 headless bundle 的 llm 行只有 `fr-llm-deepseek`（crates/fr-config/src/bundles/headless/fr.patch.yml:5-11）；宿主编排清单也无 openai/anthropic（crates/fr/src/manifest.rs:40-70 仅 fr-llm 及设施行）。
+  3. openai/anthropic 壳为桩：descriptor `provide: []`、inject 仅 llm（crates/fr-llm-openai/src/plugin_shell.rs:35-39；crates/fr-llm-anthropic/src/plugin_shell.rs:35-39）；setup 只建 GenerationService + emit vtable，不注册 adapter/route（openai :148-164；anthropic :148-164）；ShellState 注释自述“production registration is the runtime-registry slice”（openai :103-105；anthropic 同）。
+  4. deepseek 生产 face 对照：descriptor provide `llm-deepseek` + inject llm/attachments/fs（crates/fr-llm-deepseek/src/plugin_shell.rs:49-53）；setup 调 register_production_adapter + require_route（:411-421），前者注册 adapter（:270-280），后者 REGISTER_ROUTE + grant（:289-315）。
+  5. schema/宿主模型轨也只认 deepseek：fr-schema 注册表仅 `fr-llm-deepseek` 行（crates/fr-schema/src/registry.rs:691）；宿主 model facts 只 find/read `fr-llm-deepseek`（crates/fr/src/assembly.rs:260-274）。
+  6. 该缺口已被记录但未排期：progress.md:2434“openai/anthropic M1 壳为桩（dispatch 未接线）已如实呈报”；2026-11-08 真实验证是 adapter harness 直驱（findings.md:3561），不是宿主装配。
+- **为何合约全绿仍未抓到**：LLM 合同 43/43 绑定的是 adapter 行为/装配结算；壳测试自行 `state.service().register_source(...)` 后直驱 trio（crates/fr-llm-openai/src/plugin_shell.rs:98-105 注释同），没有任何场景断言“真实 fr 装配中 openai/anthropic 路由可 begin”。因此 spec 绿与生产可接线是两件事。
+- **同类第二缺口（评审同批，已复核）**：skills 预步生产为 None——fr-agent-loop descriptor inject 无 skills（crates/fr-agent-loop/src/plugin_shell.rs:80-84），production_deps 恒 `skills: None`（crates/fr-agent-loop/src/driver_factory.rs:51-60）；fr-tools-builtin 虽 provide `skills` 并 serve METHOD_PRE_STEP（crates/fr-tools-builtin/src/plugin_shell.rs:56；skill_tools.rs:833），但全仓无生产消费者调用该方法（仅服务定义/测试）。是否属 M1 必达需裁决（PRD 17 的 `skill` 工具在 M1 工具表内；PRD 19.2 条 36 只备案服务方法号，未说生产不接线）。
+- **M1 量化**：合约场景 1293（real 953 / pending 340）；M1 约 1026（1293 − tui 53 − acp 30 − sdk 29 − commands 12 − config M2+/M3 约 104 − builtin M3 37 − subagent M3 2），real 953（92.9%），pending 73（config 71 + quality 2）。Phase 22 剩余 22d/22e/22f/22g（task_plan.md:48-51）。六条验收：1/2/4/5 有落地记录；3 待 22e；6 记录称四关全绿但本回合未复跑。
+- **判断**：按六条验收标准，M1 处于“收官前”（验收 3 未完成）；按 PRD 20 范围，M1 明确未完成（2/3 provider 未生产接线；skills 预步同类）。不能宣称 M1 完成。
+- **待裁决（不擅自改计划）**：1) 是否新增 M1 收口子片“provider 生产接线”（两壳注册 adapter+route+grant；默认 bundle/schema/模型轨扩展；三 provider 各一条真实 `fr` 装配 e2e）；2) 若不做，是否按 PRD 19.2 新增偏差条目并经用户确认（M1 只装 deepseek，另两 provider 仅库/测试面），PRD 20 范围同步修订；3) skills 预步是否并入同一收口子片，或单列偏差/后置——若后置须给完整终态选项，禁用分期话术。
+- **本回合未做**：未跑 cargo/lifecycle/guard（只读）；未改代码；未改合约。
+
+## 2026-11-09 fr 最新日志终评（session-2972025c seq 473）
+
+- fr 最终 text 块 5,580 字，结论：M1 headless 约 90%，完整产品约 25%-30%，全部合约绑定 953/1293≈74%，M1 绑定 953/1026≈93%。
+- 量化核验（本回合独立复算）：32 个 workspace crate；452 个 `.rs`、288,782 行；2,297 个 `#[test]` + 2 个 `#[tokio::test]`；无 fr-tui/fr-acp/fr-sdk/fr-commands crate；CLI usage 仅 headless + dump-config/dump-config-schema。
+- 终评列出的关键缺口与上节一致：22d/22e/22f/22g 未做；openai/anthropic 仅 adapter 面、生产装配未接线；skills 预步生产为 None；验收 3（dsh 会话结构对拍）未完成；M2/M3/M4 0%，M5 延后。
+- 终评还列了较小遗留：tools#18 缺 `sub_call_id`、e2e 每步 2-5 秒装配开销、fr-shell PTY 偶发 flake、Windows 路径/写租约后置、默认 30 工具且 str_replace_editor/PTY/lsp/cordis_inspect/workspace-dependencies/plugin_manager 为 opt-in 关闭。
+- 该日志为只读检查未跑 cargo；90%/25%-30% 是评估值，非门禁输出。
+- “现在能干什么”的事实边界：只有 headless 单入口 + deepseek 生产路由；默认 30 工具 + MCP/PTC/subagent/审批/沙箱/会话 v4 可用；无 TUI/ACP/SDK/Web，不能当完整产品用。
+
+## 2026-11-09 TUI vs WebUI 入口评估（用户问“哪一个更好实现，非劣质产品”）
+
+- **结论：TUI 明显更好实现，且是当前唯一具备“非劣质”动工条件的入口；WebUI 不是不能做，而是 PRD 18.5 只有能力清单、技术栈未定、详案附录未出，直接动工必然劣质。**
+- **规格成熟度**：TUI 为 PRD 18.2 字段级规格 + 53 个场景 + 固定技术栈（ratatui 0.29/crossterm 0.28/pulldown-cmark 0.10/unicode-width 0.2；`doc/prd.md:556-589`）；WebUI 为 PRD 18.5 能力清单 + 1 个场景，明确“动工前另出详案附录”（`doc/prd.md:623-625`；`doc/requirements-deferred-web.md`）。
+- **参考实现与复用**：TUI 可搬 shadow-tui 四块零耦合模块（markdown 1,440 行、diff 289 行、complete 725 行、env 约 1,639 行；`~/project/shadow/crates/shadow-tui/src`），参考实现共 27,455 行；TUI crate 是纯投影层，直接消费现有会话/agent 事件。**dsh HEAD 无 TUI**：最后完整 TUI 树在 commit `7248b5ec8f`（`packages/ui/tui`，7,676 行/23 文件 + 12,365 行测试；TypeScript + `@earendil-works/pi-tui` 0.80.7），已被 `10bb9cbf4a`（2026-08-04 “remove TUI package”）删除；PRD 18.2 的 TUI 是 Rust/ratatui 重写 + shadow-tui 四模块，不是 dsh 代码移植。历史 TUI 参考还缺 PRD 要求的审批卡、数字 1-9 直选、未闭合表格 holdback（dsh 无 approval answerer；问题对话框只有 Up/Down/Space/Enter/Tab/Esc/PageUp/PageDown），这些必须按 PRD 新写。WebUI 的 dsh 参考是 HEAD 上真实在跑的实现：`apps/web` 60,944 行/227 文件 + `packages/client` 1,362 文件/147,833 行 TS+TSX/30,036 行 CSS + `packages/api` 108 文件/22,530 行 + `packages/host` 28 文件/4,363 行；协议是 HTTP POST 信封 + WebSocket `/api/remote.mux`（非 JSON-RPC/SSE），auth 为进程 token→HMAC signed cookie；行为可参考但代码/前端生态不可直接搬。
+- **工具链与质量门**：TUI 全在 Cargo 内（新增四个已钉版本依赖），测试为 ratatui `TestBackend` + `vt100` + tmux capture-pane，能进现有 fmt/clippy/test/doc 四关。WebUI 必须引入 Node/pnpm/Vite/Playwright/浏览器 e2e（dsh `apps/web/package.json` 实证），现有 Rust-only 四关无法覆盖，需新增前端构建与浏览器测试流水线，flake 与供应链面显著扩大。
+- **集成前置缺口**：TUI 侧 approval 已有 `METHOD_REGISTER_ANSWERER`（`crates/fr-approval/src/service.rs:40`，TUI 可注册 answerer endpoint）；但 user-questions 服务面只有 `METHOD_ASK`/`METHOD_ASK_TIMED`（`crates/fr-wire/src/services.rs:202-220`），生产 answerer 为 `None`（`crates/fr-tools-builtin/src/user_questions.rs:328`），TUI 的 ask_user_question 界面需要新增跨边界 answerer 注册；`fr-commands` crate 尚未建立（`crates/` 无该目录），TUI 的 `/` 命令补全需要它或一个命令注册面。WebUI 除同样缺口外，还需 HTTP server、WS/SSE 流、附件上传、会话列表/续用/fork、设置、auth/origin 与浏览器 e2e。
+- **规模判断（非承诺工时）**：TUI 目标为 Rust 重写（shadow-tui 参考 27,455 行；dsh 历史 TUI 7,676 行 + 12,365 行 TS 测试不可复用），属“中-大”；WebUI 为 HEAD 真实实现（client 源 147,833 行 TS/TSX + 30,036 行 CSS + 189 个浏览器 e2e/53,700 行 + API 22,530 行 + host 4,363 行），属“大-很大”。同等质量标准下 WebUI 至少是 TUI 的 2-3 倍风险面。
+- **治理事实**：PRD 决策记录第 9 条冻结入口顺序 headless → TUI → ACP → SDK → Web（`doc/prd.md:764`）；Web 已由用户 2026-10-21 裁决延后（M5，详案附录先评审）。选 WebUI 先于 TUI 需要显式重开该裁决并改 PRD/M5，不是实现层选择。
+- **用户裁 A（2026-11-09）**：锁定 TUI 为 M2 下一入口（PRD 顺序不变）；Web 保持 M5 延后/详案附录先行。M2 完整终态=`fr-commands` + user-questions answerer 注册面 + `fr-tui` 全量 53 场景 + `fr tui` profile/CLI + tmux 实机脚本。当前先做 22h M1 收口。
+
+## 2026-11-09 22h 实现记录：provider 生产接线 + skills 破环（已提交）
+
+- **provider 生产接线**：`fr-llm-openai`/`fr-llm-anthropic` 壳新增 `FACE_SERVICE`/`PROVIDER_KEY`、`production_profiles(config)`（解析 `providers` dict → `resolve_route_profile`）、`register_production_adapter`（构造 `OpenAiAdapter`/`AnthropicAdapter`，`GenerationService::register_source`，逐 route `REGISTER_ROUTE`，再 `grant("llm", face)`）；descriptor 改 `provide:["llm-openai"/"llm-anthropic"]`、`inject:["llm","attachments","fs"]`；空 `providers:{}` 保持 dormant。默认 bundle 增两行 `providers:{}`；fr-schema 增两 rail（`providers` open dict + provider/model/reasoning-effort）；`assembly.rs` model facts 改 `rows.iter().find(|row| row.id=="llm-primary")`，默认仍 deepseek-official/deepseek-flash。真实装配 e2e：`crates/fr/tests/provider_wiring.rs` 的 openai/anthropic 两测（mock SSE）全绿。
+- **skills 破环根因（实测纠正）**：先前只把 `tools-builtin` 的 `grant("agent","skills")` 当解，子 realm 驱动线程 `require("skills")` 仍回 `undeclared_dependency`（“cannot get property \"skills\" without inject”，skill e2e 实测）。grant 只授权父 `agent` 激活，子 realm 的 agent activation 不继承。正确机制：
+  1. `fr-agent-loop` descriptor inject 增 `skills`（`plugin_shell.rs`），子 realm 驱动声明式消费；
+  2. `fr-agent-loop` setup `outbound.grant(target, agent)` 给 `builtin-tools`、`working-directory`、`approval`；
+  3. `fr-tools-builtin`/`fr-working-directory`/`fr-approval` descriptor 删除 `agent` inject（其 agent 调用改由 grant 授权）；
+  4. `fr-shell` 的 `agent` inject 删除——owner-liveness closure 是硬编码 `|_| true`（`plugin_shell.rs`），该 inject 本就无用，且它闭合了 `agent-loop → skills → tools-builtin → shell → agent` 环；
+  5. `production_deps.skills = Some(SkillsClient::new(outbound))`（`driver_factory.rs`），unit test `production_driver_carries_the_skills_pre_step`。
+- **验证**：`provider_wiring.rs` 6/6（bundle 三行、dump 顺序、openai/anthropic 真实 turn、skills grant 破环、skill catalog 到首请求）；`host_boot` 6/6；LLM lifecycle 50/50 quality 1.0；agent-loop lifecycle 全过 quality 1.0；workspace `FR_DSH_SOURCE` cargo test 全绿；fmt/clippy all-targets `-D warnings`/doc 全绿。config/builtin lifecycle 仍因 22d/22e 既有 pending 队列非全绿（非 22h 回归）。
+- **合同同步**：LLM/config/agent-loop/builtin 四 spec 增 22h Decisions/Rule/Allowed Changes；LLM 的 `provider_request_without_a_key_fails_closed` 绑定改为既有 adapter 测 `missing_key_settles_as_event_with_sdk_text`；`default_model_facts...` 绑定 `model_facts_read_the_primary_llm_row`；agent-loop 的 `skills_pre_step_failure...` 绑定既有 `skills_transform_failure_fails_the_step_boundary`。
+- **已提交**：22h 单提交；下一片 22d。

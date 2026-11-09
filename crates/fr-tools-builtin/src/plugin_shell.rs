@@ -53,7 +53,7 @@ pub const EVENT_SESSION_EVENT: &str = fr_wire::services::events::EVENT_SESSION;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"agent\",\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -2760,14 +2760,13 @@ impl BuiltinState {
         // endpoints; the projection relay consumes the fold endpoint.
         link.grant("tools", "builtin-tools").ok()?;
         link.grant("session-projections", "builtin-tools").ok()?;
-        // The 2026-11-04 cycle-cut ruling: the loop reads the skill
-        // catalog lazily (the dsh soft read), so the capability rides a
-        // grant instead of a descriptor inject — a declared inject would
-        // gate the loop's activation on this crate while this crate gates
-        // on shell, which gates on the loop (the first true co-load caught
-        // the declared cycle). The timing holds: the loop's remaining
-        // injects are acyclic, so it commits before shell, shell before
-        // this crate, and the grant's target is committed here.
+        // The 2026-11-09 22h cycle-cut ruling: fr-agent-loop declares
+        // `skills` (this crate's face), so this crate's former `agent`
+        // inject is replaced by fr-agent-loop's D31 grant — the cycle
+        // agent-loop → skills → tools-builtin → agent closes at the
+        // grant. The loop-side descriptor inject is the capability the
+        // child realm driver consumes directly; the reverse consumer
+        // (this crate's completion notices) rides the grant.
         // The 2026-11-05 18d cycle-cut ruling (the declared-inject
         // twin of the two rulings above): fr-working-directory consumes
         // this crate's `fs` service, and this crate declares
@@ -2777,7 +2776,6 @@ impl BuiltinState {
         // working-directory inject gates this setup on the target's
         // commit, so the grant's target is committed here.
         link.grant("working-directory", "fs").ok()?;
-        link.grant("agent", "skills").ok()?;
         // The 2026-11-05 first-real-turn ruling (user-approved; the
         // mechanism per this file's own D31 judgments): the prompt
         // assembly requires the registered sections' textProvider

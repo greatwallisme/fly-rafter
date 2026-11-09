@@ -13,6 +13,9 @@
 //! helper hooked per provider shell), and the adapter-registration seam
 //! the runtime-registry slice owns.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
@@ -23,21 +26,35 @@ pub const INJECTED_SERVICE: &str = "llm";
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-llm-anthropic";
 
+/// The generation-face service this shell provides (the runtime-registry
+/// route target).
+pub const FACE_SERVICE: &str = fr_wire::services::llm_anthropic::SERVICE_NAME;
+
+/// The provider key the default route registers under.
+pub const PROVIDER_KEY: &str = fr_wire::services::llm_anthropic::PROVIDER_KEY;
+
 /// Method selector: shell metadata echo (`{}`).
 pub const METHOD_DESCRIBE: u32 = 1;
 
-pub use fr_llm::generation::{METHOD_ABORT, METHOD_BEGIN, METHOD_DRAIN, METHOD_PREPARE_CALL};
+pub use fr_llm::generation::{
+    METHOD_ABORT, METHOD_BEGIN, METHOD_DRAIN, METHOD_IMAGE_REQUEST_PRICING, METHOD_PREPARE_CALL,
+    METHOD_RESOLVE_MODEL_INFO,
+};
 
-/// The descriptor the loader consumes: no provided service, the `llm`
-/// service injected over the dynamic channel, no listeners in this slice.
-/// The version is sourced from crate metadata so it cannot drift from the
-/// artifact.
+/// The descriptor the loader consumes: the `llm-anthropic` generation
+/// face provided, the `llm` service injected over the dynamic channel
+/// plus the two providers the access resolver reads, no listeners in this
+/// slice. The version is sourced from crate metadata so it cannot drift
+/// from the artifact.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-llm-anthropic\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[],\"inject\":[\"llm\"],\"listen\":{}}"
+    "\",\"provide\":[\"llm-anthropic\"],\"inject\":[\"llm\",\"attachments\",\"fs\"],\"listen\":{}}"
 )
 .as_bytes();
+
+/// Upper bound for one access-resolution round trip (the shared ceiling).
+const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// Serves one method invocation against the shell state: a pure
 /// (JSON-in, JSON-out) function so the shell surface stays testable.
@@ -56,7 +73,12 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             }))
             .unwrap_or_default())
         }
-        METHOD_PREPARE_CALL | METHOD_BEGIN | METHOD_DRAIN | METHOD_ABORT => {
+        METHOD_PREPARE_CALL
+        | METHOD_BEGIN
+        | METHOD_DRAIN
+        | METHOD_ABORT
+        | METHOD_RESOLVE_MODEL_INFO
+        | METHOD_IMAGE_REQUEST_PRICING => {
             match fr_llm::generation::serve(&state.service, method, payload) {
                 Ok(reply) => Ok(reply),
                 Err(fr_llm::generation::ServiceError::Llm(failure)) => {
@@ -88,7 +110,10 @@ impl ShellState {
     #[must_use]
     pub fn new(host: Option<fr_llm::generation::EmitVtable>) -> Self {
         let notify = host.map_or_else(fr_llm::generation::quiet_notify, |vtable| {
-            vtable.notify_seam()
+            vtable.notify_seam_for_service(
+                fr_wire::services::llm::EVENT_PROVIDER_CHUNK_READY,
+                FACE_SERVICE,
+            )
         });
         Self {
             service: fr_llm::generation::GenerationService::new(notify),
@@ -101,6 +126,232 @@ impl ShellState {
     pub const fn service(&self) -> &fr_llm::generation::GenerationService {
         &self.service
     }
+
+    /// Parses the plugin's `providers` config and registers the
+    /// production adapter, one route per hand-declared provider key.
+    /// Empty config keeps the plugin dormant (no route, no grant).
+    fn register_production_adapter(
+        &self,
+        host: HostExports,
+        config: &[u8],
+    ) -> Result<bool, String> {
+        let profiles = production_profiles(config)?;
+        if profiles.is_empty() {
+            return Ok(false);
+        }
+        let profiles = Arc::new(profiles);
+        let profiles_view = Arc::clone(&profiles);
+        let options = crate::adapter::AnthropicAdapterOptions {
+            profiles: Arc::new(move || (*profiles_view).clone()),
+            resolve_api_key: Arc::new(|provider, profile| {
+                crate::adapter::resolve_env_api_key(
+                    &|name| std::env::var(name).ok(),
+                    provider,
+                    profile,
+                )
+            }),
+            fetch: Arc::new(fr_net::http::UreqFetch::new()),
+            attachments: None,
+            image_access: Some(wire_image_access(host)),
+            now_ms: Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| {
+                        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+                    })
+            }),
+        };
+        let adapter = Arc::new(crate::adapter::AnthropicAdapter::new(options));
+        for provider in profiles.keys() {
+            self.service.register_source(
+                provider,
+                Arc::new(fr_llm::generation::AdapterSource::new(Arc::clone(&adapter))),
+            );
+        }
+        let link = AccessLink { host };
+        for provider in profiles.keys() {
+            require_route(&link, provider)?;
+        }
+        link.grant(INJECTED_SERVICE, FACE_SERVICE)?;
+        Ok(true)
+    }
+}
+
+/// One copied host vtable with the synchronous require/grant the
+/// production registration and the access resolver need (callable from
+/// any adapter thread until `teardown` returns).
+#[derive(Debug, Clone, Copy)]
+struct AccessLink {
+    host: HostExports,
+}
+
+// SAFETY: the ABI vtable contract states every entry is callable from any
+// plugin thread, concurrently, with host-side panic containment; the copy
+// stays valid until this activation's `teardown` returns.
+unsafe impl Send for AccessLink {}
+// SAFETY: sharing one copy only issues concurrent vtable calls, which the
+// same contract explicitly allows.
+unsafe impl Sync for AccessLink {}
+
+impl AccessLink {
+    /// Grants one committed target activation access to a provided
+    /// service (the D31 registration primitive; no call, no buffer).
+    fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until this activation's
+        // `teardown` returns; both names are read-only byte strings for
+        // the call.
+        let status = unsafe {
+            (self.host.grant)(
+                self.host.host_handle,
+                target_service.as_ptr(),
+                target_service.len(),
+                granted_service.as_ptr(),
+                granted_service.len(),
+            )
+        };
+        if status == dougong_abi::STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!("grant failed with host status {status}"))
+        }
+    }
+
+    /// Performs one synchronous cross-plugin call (growable buffer
+    /// protocol; `STATUS_CAPACITY` doubles up to the shared ceiling).
+    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
+        loop {
+            let mut buf = vec![0_u8; cap];
+            let mut len = 0_usize;
+            // SAFETY: the copied vtable is live until this activation's
+            // `teardown` returns; buffers are caller-owned per the
+            // export-table contract.
+            let status = unsafe {
+                (self.host.require)(
+                    self.host.host_handle,
+                    service.as_ptr(),
+                    service.len(),
+                    method,
+                    payload.as_ptr(),
+                    payload.len(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut len,
+                )
+            };
+            if status == STATUS_CAPACITY {
+                if cap >= MAX_REPLY_CAPACITY {
+                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                }
+                cap = cap.saturating_mul(2);
+                continue;
+            }
+            buf.truncate(len);
+            if status == STATUS_OK {
+                return Ok(buf);
+            }
+            return Err(format!(
+                "require {service}.{method} failed with host status {status}: {}",
+                String::from_utf8_lossy(&buf)
+            ));
+        }
+    }
+
+    /// Resolves the provider path of one durable image reference through
+    /// the `attachments` face; `None` when the backend declines (the dsh
+    /// `imageHostPath` `undefined`).
+    fn image_host_path(&self, reference: &fr_wire::ImageAttachmentRef) -> Option<String> {
+        let payload = serde_json::json!({ "ref": reference });
+        let bytes = serde_json::to_vec(&payload).ok()?;
+        let reply = self
+            .require(
+                fr_wire::services::attachments::SERVICE_NAME,
+                fr_wire::services::attachments::METHOD_IMAGE_HOST_PATH,
+                &bytes,
+            )
+            .ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
+        parsed.get("path")?.as_str().map(str::to_owned)
+    }
+
+    /// Maps one host path into the execution world through the `fs`
+    /// face (the dsh `processPathFromHostPath`); `None` when unresolvable.
+    fn process_path_from_host_path(&self, host_path: &str) -> Option<String> {
+        let payload = serde_json::json!({ "hostPath": host_path });
+        let bytes = serde_json::to_vec(&payload).ok()?;
+        let reply = self
+            .require(
+                fr_wire::services::fs::SERVICE_NAME,
+                fr_wire::services::fs::METHOD_PROCESS_PATH_FROM_HOST_PATH,
+                &bytes,
+            )
+            .ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
+        parsed.get("path")?.as_str().map(str::to_owned)
+    }
+}
+
+/// Builds the wire-backed execution-world access resolver (the dsh
+/// adapter `imageAccess` closure: `resolveAttachments` + the runtime's
+/// `resolveImageAccess`).
+#[must_use]
+pub fn wire_image_access(host: HostExports) -> crate::adapter::ImageAccessCallback {
+    let link = AccessLink { host };
+    Arc::new(move |reference: &fr_wire::ImageAttachmentRef| {
+        let host_path = link.image_host_path(reference)?;
+        let readonly_path = link.process_path_from_host_path(&host_path)?;
+        Some(fr_llm::projection::ImageAttachmentAccess { readonly_path })
+    })
+}
+
+/// Announces one provider route to the `llm` runtime (the
+/// runtime-registry registration; the caller runs inside `setup`, where
+/// the injected `llm` service is committed by the activation gating).
+///
+/// # Errors
+///
+/// The require failure text (a refused route fails the activation loudly
+/// instead of booting a face the runtime cannot find).
+fn require_route(link: &AccessLink, provider: &str) -> Result<(), String> {
+    let payload = serde_json::json!({
+        "provider": provider,
+        "service": FACE_SERVICE,
+    });
+    let bytes = serde_json::to_vec(&payload)
+        .map_err(|error| format!("fr-llm-anthropic: route encode failed: {error}"))?;
+    link.require(
+        INJECTED_SERVICE,
+        fr_wire::services::llm::METHOD_REGISTER_ROUTE,
+        &bytes,
+    )?;
+    Ok(())
+}
+
+/// Parses the plugin config into the hand-declared route profiles. An
+/// absent/empty `providers` object yields an empty map (dormant plugin).
+fn production_profiles(
+    config: &[u8],
+) -> Result<BTreeMap<String, crate::config::ResolvedRouteProfile>, String> {
+    let value: serde_json::Value = if config.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice(config)
+            .map_err(|error| format!("fr-llm-anthropic: config must be JSON: {error}"))?
+    };
+    let Some(providers) = value.get("providers") else {
+        return Ok(BTreeMap::new());
+    };
+    let providers = providers
+        .as_object()
+        .ok_or_else(|| "fr-llm-anthropic: providers must be an object".to_owned())?;
+    let mut profiles = BTreeMap::new();
+    for (provider, raw) in providers {
+        profiles.insert(
+            provider.clone(),
+            crate::config::resolve_route_profile(provider, raw)?,
+        );
+    }
+    Ok(profiles)
 }
 
 impl std::fmt::Debug for ShellState {
@@ -147,8 +398,8 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // `teardown` returns, and the hub joins every worker before then).
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     let emit = if host.is_null() {
         None
@@ -157,7 +408,30 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(fr_llm::generation::EmitVtable::new(unsafe { *host }))
     };
-    Box::into_raw(Box::new(ShellState::new(emit))).cast::<std::ffi::c_void>()
+    let state = ShellState::new(emit);
+    if host.is_null() {
+        // No host: no runtime to register into (the unit-test shell).
+        return Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
+    }
+    // SAFETY: non-null by the arm above; the copy is the sanctioned pattern.
+    let copied = unsafe { *host };
+    let config: &[u8] = if config_len == 0 || config.is_null() {
+        &[]
+    } else {
+        // SAFETY: the host contract delivers `config_len` readable bytes.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    if let Err(error) = state.register_production_adapter(copied, config) {
+        report_setup_failure(&error);
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()
+}
+
+/// Prints one single-line activation failure (the stderr face; the boot
+/// diagnostics surface it in the loader's activation report).
+fn report_setup_failure(error: &str) {
+    eprintln!("fr-llm-anthropic: activation failed: {error}");
 }
 
 unsafe extern "C" fn call(
@@ -307,9 +581,195 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_slice(super::DESCRIPTOR).expect("json");
         assert_eq!(parsed["name"], PLUGIN_NAME);
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(parsed["provide"], serde_json::json!([]));
-        assert_eq!(parsed["inject"][0], "llm");
+        assert_eq!(parsed["provide"], serde_json::json!(["llm-anthropic"]));
+        assert_eq!(
+            parsed["inject"],
+            serde_json::json!(["llm", "attachments", "fs"])
+        );
         assert_eq!(parsed["listen"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn production_profiles_parse_the_providers_object() {
+        let config = br#"{"providers":{"anthropic":{"api":"anthropic-messages","base-url":"http://127.0.0.1:1/v1","models":[{"id":"mock-model"}]}}}"#;
+        let profiles = super::production_profiles(config).expect("profiles");
+        assert!(profiles.contains_key("anthropic"));
+    }
+
+    #[test]
+    fn empty_provider_config_keeps_the_plugin_dormant() {
+        let profiles = super::production_profiles(br#"{"providers":{}}"#).expect("empty");
+        assert!(profiles.is_empty());
+    }
+
+    /// The production setup registers the hand-declared route and the
+    /// grant; a prepared call then reaches the adapter without a network
+    /// attempt (the route exists).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fake host mirrors the full HostExports surface; splitting it would scatter the ABI fixture"
+    )]
+    #[test]
+    fn anthropic_shell_registers_the_production_route() {
+        use dougong_abi::{HostExports, STATUS_OK, write_out};
+
+        struct Host {
+            routes: std::sync::Mutex<Vec<(String, String)>>,
+            grants: std::sync::Mutex<Vec<(String, String)>>,
+        }
+
+        unsafe extern "C" fn host_require(
+            handle: *mut std::ffi::c_void,
+            service: *const u8,
+            service_len: usize,
+            _method: u32,
+            in_data: *const u8,
+            in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the test host passes its own `Host` pointer.
+            let host = unsafe { &*(handle.cast::<Host>()) };
+            // SAFETY: the host contract supplies the declared bytes.
+            let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+            let service = String::from_utf8_lossy(service);
+            if service == fr_wire::services::llm::SERVICE_NAME {
+                // SAFETY: the host contract supplies `in_len` readable bytes.
+                let payload: serde_json::Value =
+                    serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                        .unwrap_or_default();
+                let provider = payload["provider"].as_str().unwrap_or_default();
+                let route_service = payload["service"].as_str().unwrap_or_default();
+                host.routes
+                    .lock()
+                    .expect("routes")
+                    .push((provider.to_owned(), route_service.to_owned()));
+                let body = b"{}";
+                // SAFETY: the host contract supplies the out buffer.
+                if unsafe { write_out(body, out, cap, out_len) } {
+                    return STATUS_OK;
+                }
+                return dougong_abi::STATUS_CAPACITY;
+            }
+            host.routes
+                .lock()
+                .expect("routes")
+                .push((service.into_owned(), "unexpected".to_owned()));
+            dougong_abi::STATUS_FAILED
+        }
+
+        unsafe extern "C" fn host_grant(
+            handle: *mut std::ffi::c_void,
+            target: *const u8,
+            target_len: usize,
+            granted: *const u8,
+            granted_len: usize,
+        ) -> i32 {
+            // SAFETY: the test host passes its own `Host` pointer.
+            let host = unsafe { &*(handle.cast::<Host>()) };
+            // SAFETY: the host contract supplies the declared bytes.
+            let target = unsafe { std::slice::from_raw_parts(target, target_len) };
+            // SAFETY: same contract.
+            let granted = unsafe { std::slice::from_raw_parts(granted, granted_len) };
+            host.grants.lock().expect("grants").push((
+                String::from_utf8_lossy(target).into_owned(),
+                String::from_utf8_lossy(granted).into_owned(),
+            ));
+            STATUS_OK
+        }
+
+        unsafe extern "C" fn quiet_emit(
+            _handle: *mut std::ffi::c_void,
+            _event: *const u8,
+            _event_len: usize,
+            _payload: *const u8,
+            _payload_len: usize,
+        ) -> i32 {
+            STATUS_OK
+        }
+
+        unsafe extern "C" fn quiet_dispatch(
+            _handle: *mut std::ffi::c_void,
+            _event: *const u8,
+            _event_len: usize,
+            _mode: u32,
+            _payload: *const u8,
+            _payload_len: usize,
+            _out: *mut u8,
+            _cap: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            STATUS_OK
+        }
+
+        unsafe extern "C" fn quiet_realm_spawn(
+            _handle: *mut std::ffi::c_void,
+            _realm: u64,
+            _path: *const u8,
+            _path_len: usize,
+            _out: *mut u8,
+            _cap: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            STATUS_OK
+        }
+
+        unsafe extern "C" fn quiet_realm_retire(
+            _handle: *mut std::ffi::c_void,
+            _handle_id: u64,
+        ) -> i32 {
+            STATUS_OK
+        }
+
+        unsafe extern "C" fn quiet_realm_require(
+            _handle: *mut std::ffi::c_void,
+            _handle_id: u64,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            _out: *mut u8,
+            _cap: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            STATUS_OK
+        }
+
+        let host = Box::leak(Box::new(Host {
+            routes: std::sync::Mutex::new(Vec::new()),
+            grants: std::sync::Mutex::new(Vec::new()),
+        }));
+        let exports = HostExports {
+            host_handle: std::ptr::from_ref(host)
+                .cast::<std::ffi::c_void>()
+                .cast_mut(),
+            require: host_require,
+            grant: host_grant,
+            emit: quiet_emit,
+            dispatch: quiet_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+        };
+        let state = ShellState::new(None);
+        let config = br#"{"providers":{"anthropic":{"api":"anthropic-messages","base-url":"http://127.0.0.1:1/v1","models":[{"id":"mock-model"}]}}}"#;
+        assert!(
+            state
+                .register_production_adapter(exports, config)
+                .expect("register")
+        );
+        assert_eq!(
+            host.routes.lock().expect("routes").as_slice(),
+            [("anthropic".to_owned(), "llm-anthropic".to_owned())]
+        );
+        assert_eq!(
+            host.grants.lock().expect("grants").as_slice(),
+            [("llm".to_owned(), "llm-anthropic".to_owned())]
+        );
+        let prepared = br#"{"config":{"provider":"anthropic","model":"mock-model"}}"#;
+        dispatch(&state, super::METHOD_PREPARE_CALL, prepared).expect("prepared call");
     }
 }
 

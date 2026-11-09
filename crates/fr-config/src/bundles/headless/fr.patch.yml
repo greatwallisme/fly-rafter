@@ -9,6 +9,16 @@
       name: fr-llm-deepseek
       config:
         model: deepseek-flash
+    # Openai/anthropic faces load dormant: providers empty means no route
+    # is registered until a patch declares one (no built-in catalog).
+    - id: llm-openai
+      name: fr-llm-openai
+      config:
+        providers: {}
+    - id: llm-anthropic
+      name: fr-llm-anthropic
+      config:
+        providers: {}
     - id: approval-policy
       name: fr-approval
       config:
