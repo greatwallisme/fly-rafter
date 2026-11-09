@@ -11,6 +11,7 @@
 //!
 //! This module is the crate's only `dougong-abi` consumer.
 
+use std::io::Write;
 use std::sync::Arc;
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
@@ -41,10 +42,57 @@ const EVENT_ERROR_ID: u32 = 2;
 /// scoped structured-output two-phase commit's observation arm).
 const EVENT_TOOLS_RESULT_ID: u32 = 3;
 
+/// The parsed row config (the fr-subagent rail vocabulary): the
+/// provider the `subagent` tool starts runs on. The single fr row
+/// mounts both in-process providers; the fork twin stays fixed
+/// (PRD 19.2 item 41).
+struct RowConfig {
+    provider: String,
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; the provider is required
+    /// (fail-closed, mirroring the rail), absent or JSON `null` is a
+    /// refusal.
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.is_empty() {
+            return Err("fr-subagent config: provider is required".to_owned());
+        }
+        let value: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|error| format!("fr-subagent config: {error}"))?;
+        if value.is_null() {
+            return Err("fr-subagent config: provider is required".to_owned());
+        }
+        let provider = match value.get("provider") {
+            Some(serde_json::Value::String(provider)) if !provider.is_empty() => provider.clone(),
+            Some(_) => return Err("fr-subagent config: provider must be a string".to_owned()),
+            None => return Err("fr-subagent config: provider is required".to_owned()),
+        };
+        if provider != "spawn" && provider != "fork" {
+            return Err(format!(
+                "fr-subagent config: provider {provider:?} is not one of \"spawn\" or \"fork\""
+            ));
+        }
+        Ok(Self { provider })
+    }
+}
+
+/// The provider the delegation method starts runs on: the configured
+/// default for the `subagent` tool, the fixed fork provider for the
+/// fork twin.
+const fn provider_for(method: u32, default_provider: &str) -> &str {
+    if method == wire::METHOD_SUBAGENT_TOOL_EXECUTE {
+        default_provider
+    } else {
+        "fork"
+    }
+}
+
 /// The shell state: the runtime service face over the continuation
 /// manager plus the copied outbound seam for the lifecycle emits.
 pub struct ShellState {
     runtime: Runtime,
+    default_provider: String,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -162,11 +210,7 @@ impl ShellState {
             .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
         match method {
             wire::METHOD_SUBAGENT_TOOL_EXECUTE | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE => {
-                let provider = if method == wire::METHOD_SUBAGENT_TOOL_EXECUTE {
-                    "spawn"
-                } else {
-                    "fork"
-                };
+                let provider = provider_for(method, &self.default_provider);
                 let args = call.get("arguments").cloned().unwrap_or(Value::Null);
                 let prompt = args
                     .get("prompt")
@@ -504,12 +548,29 @@ pub(crate) unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut u
 
 pub(crate) unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     if host.is_null() {
         return std::ptr::null_mut();
     }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for
+        // this call; absent config arrives as null (the fr-ptc judgment).
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-subagent", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row without a known provider declines activation fail-closed.
+        return std::ptr::null_mut();
+    };
     // SAFETY: the host exports pointer is valid for the duration of
     // setup; the vtable is copied by value (v3 contract).
     let host = unsafe { *host };
@@ -523,21 +584,31 @@ pub(crate) unsafe extern "C" fn setup(
         },
     ));
     if let Err(error) = register_all(&outbound, &manager) {
-        eprintln!("fr: subagent: {error}");
+        report_setup_failure(&error);
         return std::ptr::null_mut();
     }
     if let Err(error) = register_builtin_providers(&manager) {
-        eprintln!("fr: subagent: {error}");
+        report_setup_failure(&error);
         return std::ptr::null_mut();
     }
     // The runtime owns the manager by value; the shell reaches the
     // manager's watch-face methods through the runtime.
     let Ok(manager) = Arc::try_unwrap(manager) else {
-        eprintln!("fr: subagent: manager Arc held during setup");
+        report_setup_failure("manager Arc held during setup");
         return std::ptr::null_mut();
     };
     let runtime = Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
-    Box::into_raw(Box::new(ShellState { runtime })).cast::<std::ffi::c_void>()
+    Box::into_raw(Box::new(ShellState {
+        runtime,
+        default_provider: row.provider,
+    }))
+    .cast::<std::ffi::c_void>()
+}
+
+/// The activation-failure diagnostic sink (one stderr line, the
+/// deployment warning surface).
+fn report_setup_failure(message: &str) {
+    let _ = writeln!(std::io::stderr(), "fr: subagent: {message}");
 }
 
 /// The spawn provider's detached contribution: a fresh child starts
@@ -712,4 +783,52 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // SAFETY: the handle was produced by `setup` and is torn down
     // exactly once. No plugin-owned threads exist to join.
     drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowConfig, provider_for, wire};
+
+    #[test]
+    fn row_config_requires_a_known_provider() {
+        assert_eq!(
+            RowConfig::parse(br#"{"provider":"spawn"}"#)
+                .expect("spawn provider")
+                .provider,
+            "spawn"
+        );
+        assert_eq!(
+            RowConfig::parse(br#"{"provider":"fork"}"#)
+                .expect("fork provider")
+                .provider,
+            "fork"
+        );
+        for bytes in [
+            b"".as_slice(),
+            b"null".as_slice(),
+            b"{}".as_slice(),
+            br#"{"provider":""}"#.as_slice(),
+            br#"{"provider":"acp"}"#.as_slice(),
+            br#"{"provider":7}"#.as_slice(),
+        ] {
+            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn default_provider_selects_the_subagent_tool() {
+        assert_eq!(
+            provider_for(wire::METHOD_SUBAGENT_TOOL_EXECUTE, "fork"),
+            "fork"
+        );
+        assert_eq!(
+            provider_for(wire::METHOD_SUBAGENT_TOOL_EXECUTE, "spawn"),
+            "spawn"
+        );
+        assert_eq!(
+            provider_for(wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE, "spawn"),
+            "fork",
+            "the fork twin keeps its fixed provider"
+        );
+    }
 }

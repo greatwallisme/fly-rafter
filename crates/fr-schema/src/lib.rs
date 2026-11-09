@@ -24,3 +24,28 @@ pub use registry::{lookup, string_default};
 pub use schema::{
     DeclarationError, Finite, Properties, Property, Schema, Violation, to_json_schema, validate,
 };
+
+/// Validates one plugin row config against its declared rail.
+///
+/// This is the activation-side re-validation: plugin artifacts link
+/// this crate for the same check the assembly performed (PRD 6.3). A
+/// plugin without a declaration passes (the dsh absent semantics).
+///
+/// # Errors
+///
+/// Returns the joined violation messages when the config violates the
+/// declared rail, so the activation failure carries the reason.
+pub fn validate_plugin_config(plugin: &str, value: &serde_json::Value) -> Result<(), String> {
+    let Some(schema) = lookup(plugin) else {
+        return Ok(());
+    };
+    let violations = validate(schema, value);
+    if violations.is_empty() {
+        return Ok(());
+    }
+    let details: Vec<&str> = violations
+        .iter()
+        .map(|violation| violation.message.as_str())
+        .collect();
+    Err(format!("{plugin} config: {}", details.join("; ")))
+}

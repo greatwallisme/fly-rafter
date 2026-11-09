@@ -13,6 +13,8 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 # Contract vocabulary: the target/abort types come from the LlmAdapter seam
 # (fr-llm), the attachment reference from the shared wire shapes.
 fr-llm.workspace = true

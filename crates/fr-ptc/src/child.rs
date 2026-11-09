@@ -15,6 +15,8 @@
 //! glue inlines `maxMessageBytes` the same way (dsh `launch.ts` line
 //! 73).
 
+use crate::config::{LaunchConfig, LaunchKind};
+
 /// The shared assets in concatenation order (dependency order: every
 /// file's runtime calls resolve through `Ptc` lookups that preceding
 /// files have already populated).
@@ -92,6 +94,42 @@ pub fn persistent_eval_source(max_message_bytes: u32) -> String {
     )
 }
 
+/// The dsh `bootstrapArgs` twin: the arguments following the resolved
+/// executable (and, for node-script, the heap flag).
+///
+/// # Errors
+///
+/// Returns the dsh refusal when a persistent process selects the
+/// embedded carrier.
+pub fn bootstrap_args(
+    launch: &LaunchConfig,
+    max_message_bytes: u32,
+    persistent: bool,
+) -> Result<Vec<String>, String> {
+    match launch.kind {
+        LaunchKind::Embedded => {
+            if persistent {
+                return Err("Persistent PTC requires a node-script launch".to_owned());
+            }
+            Ok(vec![max_message_bytes.to_string()])
+        }
+        LaunchKind::NodeScript => Ok(launch.bootstrap_path.as_ref().map_or_else(
+            || {
+                vec![
+                    "--input-type=module".to_owned(),
+                    "--eval".to_owned(),
+                    if persistent {
+                        persistent_eval_source(max_message_bytes)
+                    } else {
+                        process_eval_source(max_message_bytes)
+                    },
+                ]
+            },
+            |path| vec![path.clone(), max_message_bytes.to_string()],
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +200,51 @@ mod tests {
                 assert!(source.contains(marker), "missing {marker}");
             }
         }
+    }
+
+    #[test]
+    fn bootstrap_args_follow_the_launch_kind() {
+        // Embedded: one argv carrying the frame limit; the heap flag
+        // rides NODE_OPTIONS instead (dsh launch.ts:48).
+        let embedded = LaunchConfig {
+            kind: LaunchKind::Embedded,
+            executable: "/opt/worker".to_owned(),
+            bootstrap_path: None,
+        };
+        assert_eq!(
+            bootstrap_args(&embedded, 2_048, false),
+            Ok(vec!["2048".to_owned()])
+        );
+        assert_eq!(
+            bootstrap_args(&embedded, 2_048, true).unwrap_err(),
+            "Persistent PTC requires a node-script launch"
+        );
+
+        // node-script with an explicit preinstalled bootstrap passes the
+        // path and the frame limit.
+        let explicit = LaunchConfig {
+            kind: LaunchKind::NodeScript,
+            executable: "node".to_owned(),
+            bootstrap_path: Some("/opt/ptc/process.js".to_owned()),
+        };
+        assert_eq!(
+            bootstrap_args(&explicit, 2_048, false),
+            Ok(vec!["/opt/ptc/process.js".to_owned(), "2048".to_owned()])
+        );
+
+        // Omission maps the package bootstrap into the execution world:
+        // the source form inlines the frame limit (dsh launch.ts:66-74).
+        let source = LaunchConfig {
+            kind: LaunchKind::NodeScript,
+            executable: "node".to_owned(),
+            bootstrap_path: None,
+        };
+        let args = bootstrap_args(&source, 2_048, false).expect("source carrier");
+        assert_eq!(args[0], "--input-type=module");
+        assert_eq!(args[1], "--eval");
+        assert!(args[2].contains("Ptc.runNodeMain"));
+        assert!(args[2].contains("2048"));
+        let persistent = bootstrap_args(&source, 2_048, true).expect("persistent source");
+        assert!(persistent[2].contains("Ptc.runPersistentMain"));
     }
 }

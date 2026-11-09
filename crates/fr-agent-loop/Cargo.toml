@@ -13,6 +13,8 @@ description.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 dougong-abi = { workspace = true }
 # rlib face only: the pure folds `canonical_header` and `ToolCallRecovery`
 # (dsh agent.ts imports both from the dsh-session package; linked-copy rule,

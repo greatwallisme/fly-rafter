@@ -179,6 +179,12 @@ unsafe extern "C" fn setup(
         // duration of the call.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-tools", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
     let Ok(config) = RowConfig::parse(config_bytes) else {
         // The refusal reaches the operator through the host's
         // activation-failure surface (the fr-mcp judgment).
@@ -196,7 +202,10 @@ unsafe extern "C" fn setup(
             // Refuse the activation rather than booting a tools face whose
             // prompt assembly cannot read the schemas; the reason must not
             // be swallowed by the generic "setup returned null" report.
-            eprintln!("fr: tools: {error}");
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("fr: tools: {error}\n"),
+            );
             return std::ptr::null_mut();
         }
     }

@@ -950,6 +950,72 @@ mod tests {
     }
 
     #[test]
+    fn headless_bundle_carries_the_frozen_defaults() {
+        let outcome = load_stack(
+            "fr",
+            Path::new("/nonexistent-fr-home"),
+            StackRequest {
+                entry: EntryKind::Headless,
+                profile: None,
+                overlays: &[],
+                from_default_profile: None,
+            },
+            &|_| {},
+            &EvalContext::neutral(),
+        )
+        .unwrap_or_else(|e| panic!("entry-only stack failed: {e}"));
+        let composed = compose(&outcome.layers);
+        let config_of = |id: &str| {
+            composed
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("row {id} missing"))
+                .config
+                .clone()
+        };
+        assert_eq!(
+            config_of("compaction")["max-inline-tokens"],
+            serde_json::json!(12_500),
+            "REQ-FR-COMPACTION-10 freezes the spill cap"
+        );
+        assert_eq!(
+            config_of("tools-builtin")["sample-over-cap-glob-results"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            config_of("tools-builtin")["allow-parallel-in-progress"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            config_of("subagent")["provider"],
+            serde_json::json!("spawn")
+        );
+        assert_eq!(
+            config_of("sandbox")["mode"],
+            serde_json::json!("workspace-write"),
+            "the neutral context resolves the bundle expression to the PRD 6.4 default"
+        );
+        assert_eq!(
+            config_of("approval-policy")["policy"],
+            serde_json::json!("ask")
+        );
+        assert_eq!(
+            config_of("tools"),
+            serde_json::json!({"mode": "native"}),
+            "the tools row keeps only its own presentation key"
+        );
+        assert_eq!(
+            config_of("session-projection-cache")["write-every-events"],
+            serde_json::json!(200)
+        );
+        assert_eq!(
+            config_of("session-projection-cache")["write-interval-ms"],
+            serde_json::json!(5_000)
+        );
+    }
+
+    #[test]
     fn entry_bundle_compiles_to_valid_loader_doc() {
         let outcome = load_stack(
             "fr",

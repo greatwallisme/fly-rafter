@@ -310,8 +310,8 @@ fn startup_failure_writes_diagnostic_log() {
     assert_eq!(output.status.code(), Some(1), "fatal boot exits 1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("did not activate"),
-        "the stderr summary names the declined slot: {stderr}"
+        stderr.contains("required slots failed") && stderr.contains("agent-loop"),
+        "the stderr summary names the required failures: {stderr}"
     );
     assert!(
         stderr.contains("Full diagnostics:"),
@@ -484,5 +484,133 @@ fn event_pump_delivers_listened_events() {
         );
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0);
+    });
+}
+
+/// The required-id audit: a failed required row (agent-loop) fails the
+/// boot with its name in the diagnostic, while a non-required row only
+/// warns and the boot continues far enough to report (PRD 6.3).
+#[test]
+fn required_slot_failure_fails_startup_while_non_required_warns() {
+    require_artifacts();
+    let home = TempHome::new("required-id");
+    let patch = home.path().join("overlay.yml");
+    std::fs::write(
+        &patch,
+        "- id: agent-loop\n  disabled: true\n- id: subagent\n  config:\n    provider: acp\n",
+    )
+    .expect("overlay patch written");
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .args([
+            "--profile",
+            "headless",
+            "--patch",
+            patch.to_str().expect("patch path"),
+        ])
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(output.status.code(), Some(1), "a required failure exits 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("agent-loop"),
+        "the required failure names agent-loop: {stderr}"
+    );
+    assert!(
+        stderr.contains("non-required"),
+        "the invalid subagent row only warns: {stderr}"
+    );
+}
+
+/// The missing-inject policy: a non-required plugin whose inject never
+/// commits stays pending (tolerated); the same shape on a required plugin
+/// is fatal (PRD 6.3).
+#[test]
+fn missing_inject_pends_non_required_and_fails_required() {
+    require_artifacts();
+    let tolerated_home = TempHome::new("pending-inject");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    // Disabling the token-meter provider parks the non-required
+    // compaction plugin; the boot must tolerate it.
+    let tolerated = tolerated_home.path().join("no-token-meter.yml");
+    // The manifest rows are appended after the patch layers, so a direct
+    // id override cannot reach them; a disabled insert naming the same
+    // plugin suppresses the manifest row (the name-dedup arm).
+    std::fs::write(
+        &tolerated,
+        "- insert:\n    - id: token-meter-off\n      name: fr-token-meter\n      disabled: true\n",
+    )
+    .expect("overlay written");
+    runtime.block_on(async {
+        let invocation = BootInvocation::new("headless", None, vec![tolerated.clone()]);
+        let mut live = boot(&invocation, tolerated_home.path())
+            .await
+            .expect("a non-required parked slot is tolerated");
+        assert_eq!(
+            live.reconciler.live()["compaction"].handle.state(),
+            dougong::FiberState::Pending,
+            "the compaction slot stays parked"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "the tolerated tree shuts down cleanly");
+    });
+
+    // Disabling the tools provider parks the required agent-loop; the
+    // boot must fail and name it. A fresh home isolates the persisted
+    // session vocabulary from the first boot.
+    let fatal_home = TempHome::new("pending-inject-fatal");
+    let fatal = fatal_home.path().join("no-tools.yml");
+    std::fs::write(&fatal, "- id: tools\n  disabled: true\n").expect("overlay written");
+    runtime.block_on(async {
+        let invocation = BootInvocation::new("headless", None, vec![fatal.clone()]);
+        let error = boot(&invocation, fatal_home.path())
+            .await
+            .expect_err("a required parked slot is fatal");
+        assert!(
+            error.summary.contains("agent-loop"),
+            "the failure names agent-loop: {}",
+            error.summary
+        );
+    });
+}
+
+/// Repeated convergence is idempotent: the second apply of the same
+/// document reports only unchanged slots (PRD 6.2 / REQ-FR-CONFIG-10).
+#[test]
+fn repeated_convergence_reports_only_unchanged() {
+    require_artifacts();
+    let home = TempHome::new("unchanged");
+    let ctx = EvalContext::process(true);
+    let stage =
+        compile_stage(&invocation(&[]), home.path(), &ctx).expect("the composition compiles");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let kernel_ctx = dougong::Context::new();
+        let mut reconciler =
+            dougong_loader::Reconciler::new(std::collections::HashMap::new(), None);
+        reconciler.replace(stage.config);
+        let first = reconciler.apply(&kernel_ctx).await;
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        assert!(!first.inserted.is_empty(), "the first pass inserts");
+        let second = reconciler.apply(&kernel_ctx).await;
+        assert!(
+            second.inserted.is_empty()
+                && second.updated.is_empty()
+                && second.retired.is_empty()
+                && second.failures.is_empty(),
+            "the second pass changes nothing: {second:?}"
+        );
+        assert_eq!(
+            second.unchanged.len(),
+            first.inserted.len(),
+            "every live slot reports unchanged"
+        );
     });
 }

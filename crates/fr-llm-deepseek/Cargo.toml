@@ -13,6 +13,8 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 fr-llm.workspace = true
 fr-wire.workspace = true
 fr-timeout.workspace = true

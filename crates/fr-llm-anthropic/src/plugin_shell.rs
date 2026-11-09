@@ -421,6 +421,21 @@ unsafe extern "C" fn setup(
         // SAFETY: the host contract delivers `config_len` readable bytes.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
+    let config_value: serde_json::Value = if config.is_empty() {
+        serde_json::Value::Null
+    } else {
+        match serde_json::from_slice(config) {
+            Ok(value) => value,
+            Err(error) => {
+                report_setup_failure(&error.to_string());
+                return std::ptr::null_mut();
+            }
+        }
+    };
+    if let Err(error) = fr_schema::validate_plugin_config("fr-llm-anthropic", &config_value) {
+        report_setup_failure(&error);
+        return std::ptr::null_mut();
+    }
     if let Err(error) = state.register_production_adapter(copied, config) {
         report_setup_failure(&error);
         return std::ptr::null_mut();

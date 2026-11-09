@@ -512,6 +512,12 @@ unsafe extern "C" fn setup(
         // SAFETY: the setup contract keeps `config` readable for the call.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-session-projection-cache", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
     let Some(state) = ShellState::setup(host, config_bytes) else {
         return std::ptr::null_mut();
     };

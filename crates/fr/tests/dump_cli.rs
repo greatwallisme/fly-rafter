@@ -408,3 +408,44 @@ fn yaml_dump_reports_skipped_bundle() {
         run.stdout
     );
 }
+
+/// The default assembly's id set is the frozen M1 manifest (PRD 19.2
+/// item 45); the unrecorded defaults are covered by the value tests.
+#[test]
+fn default_assembly_matches_the_frozen_m1_manifest() {
+    let home = TempHome::new("frozen-manifest");
+    let dump = run(
+        &["dump-config", "--profile", "headless", "--default-only"],
+        &home,
+    );
+    assert_eq!(dump.status, 0, "stderr: {}", dump.stderr);
+    let ids: Vec<&str> = dump
+        .stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("- id: "))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "llm-primary",
+            "llm-openai",
+            "llm-anthropic",
+            "approval-policy",
+            "sandbox",
+            "permission-presets",
+            "session-persistence",
+            "session-projection-cache",
+            "agent-loop",
+            "system-prompt",
+            "tools",
+            "tools-builtin",
+            "shell",
+            "compaction",
+            "mcp-resources",
+            "ptc",
+            "subagent",
+            "headless-entry",
+        ],
+        "the default assembly id set is the frozen M1 manifest (PRD 19.2 item 45)"
+    );
+}

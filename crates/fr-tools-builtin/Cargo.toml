@@ -13,6 +13,8 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 # The working-directory service face constants (the tools_client
 # judgment: the wire vocabulary stays single-sourced in the owner crate).
 fr-working-directory = { workspace = true }

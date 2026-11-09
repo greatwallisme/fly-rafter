@@ -177,9 +177,24 @@ pub(crate) unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut u
 
 pub(crate) unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
+    if !host.is_null() {
+        let config_bytes: &[u8] = if config.is_null() {
+            b"null"
+        } else {
+            // SAFETY: the activation contract keeps `config` readable
+            // for this call; absent config arrives as null.
+            unsafe { std::slice::from_raw_parts(config, config_len) }
+        };
+        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+            return std::ptr::null_mut();
+        };
+        if fr_schema::validate_plugin_config("fr-working-directory", &config_value).is_err() {
+            return std::ptr::null_mut();
+        }
+    }
     if host.is_null() {
         return std::ptr::null_mut();
     }

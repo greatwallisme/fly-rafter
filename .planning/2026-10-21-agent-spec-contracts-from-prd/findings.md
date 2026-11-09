@@ -3628,3 +3628,13 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - 模型名：`deepseek-flash`（现由 DeepSeek-V4.1-Flash-1017 承载，legacy `deepseek-v4-flash` 仍接受）、`deepseek-v4-pro`；Anthropic 侧 Claude 名映射：claude-opus* → deepseek-v4-pro，claude-haiku*/claude-sonnet* → deepseek-v4-flash；未知模型名回退 deepseek-v4-flash。
 - 对 fr 冒烟的含义：fr-llm-openai profile `base-url: https://api.deepseek.com`（或 `/v1`）→ `/chat/completions`；fr-llm-anthropic profile `base-url: https://api.deepseek.com/anthropic` → `/v1/messages?beta=true`；两 adapter harness 可共用 `DEEPSEEK_API_KEY`。
 - 来源：https://api-docs.deepseek.com/ 、https://api-docs.deepseek.com/guides/anthropic_api
+
+## 2026-11-09 — 22d Q4：dsh ptc launch 双载体逐行勘察
+
+- 真源 `packages/ptc-runtime/ptc-runtime-node/src/launch.ts`（75 行）：
+  - `LaunchConfig` union：node-script `{kind, executable, bootstrapPath?}`；embedded `{kind, executable}`（:8-20）。
+  - `resolveLaunch(config?)`：省略 → `{kind: 'pkg' in process ? 'embedded' : 'node-script', executable: process.execPath}`；`executable` 非空否则 `ptc-runtime-node: launch.executable must be non-empty`；node-script 的 `bootstrapPath` 必须绝对否则 `ptc-runtime-node: launch.bootstrapPath must be absolute`（:27-34）。
+  - `bootstrapArgs(fs, config, maxMessageBytes, persistent=false)`：embedded → `[maxMessageBytes]`，persistent 抛 `Persistent PTC requires a node-script launch`（:46-48）；node-script 显式 bootstrapPath → `[bootstrapPath, maxMessageBytes]`（:59）；省略 → 包内 bootstrap 映射（built：`fs.processPathFromHostPath(process.js)`，不可映射抛 `PTC runtime bootstrap is unavailable in the subprocess execution world: <path>`；source：`--input-type=module --eval <source>` 导入 control.ts/process.ts；:60-74）。
+  - 消费点 `index.ts:211-231`：`resolveExecutable(launch.executable)`；`packaged = kind==='embedded'`；argv = `[exe, ...(packaged ? [] : [--max-old-space-size=N]), ...bootstrapArgs]`；embedded 追加 env `DSH_PTC_RUNTIME_NODE=1`、`NODE_OPTIONS=--max-old-space-size=N`；persistent 消费点 `persistent.ts:186-196`（argv 恒含 heapFlag + bootstrapArgs(...,true)）。
+- fr 现状对照：`crates/fr-ptc/src/runtime.rs:1256-1283` 固定 `resolve_node()` + `[exe, --max-old-space-size, --input-type=module, --eval, process_eval_source(...)]`；`crates/fr-ptc/src/child.rs:74-93` 内嵌 JS 资产装配（process/persistent 两入口）；`crates/fr-ptc/src/config.rs:38-39` PtcConfig deny_unknown、无 launch；`crates/fr-ptc/src/plugin_shell.rs:727-774` setup 解析 config 后构造 InMemoryExecution/Bridge。Phase 21 D4 记录：`--eval` 启动对齐 dsh source 模式，免 confine 文件可见性问题（progress.md:3500）。
+- 映射判定：fr host 为 Rust 二进制非 Node 包 → 本地默认 kind=node-script、executable=node（PATH，沿用 D2）；省略 bootstrapPath 的本地 bootstrap 映射 = 现有 `--eval` 内嵌 source（dsh source 模式同构）；显式 bootstrapPath/embedded 直接按 dsh argv/env 形。persistent 仅 node-script（加载期拒嵌入态）。

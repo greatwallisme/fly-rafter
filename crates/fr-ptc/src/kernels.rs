@@ -34,15 +34,14 @@ use serde_json::{Value, json};
 
 use crate::bindings::{NamespaceDecl, validate_bindings};
 use crate::channel::{ByteTransport, Frame, WriteQueue, send_frame};
-use crate::child::persistent_eval_source;
-use crate::config::PtcConfig;
+use crate::child::bootstrap_args;
+use crate::config::{LaunchKind, PtcConfig};
 use crate::json_text::json_value_bytes_up_to;
 use crate::ledger::{LedgerFailure, LedgerFailureKind, LedgerOutcome, OutputLedger};
 use crate::runtime::{
     BindingNamespace, Cancellation, ConfineError, DriverEvent, ExecSeams, ExitOutcome,
-    PolicyRequest, ResolveNodeError, RunOutcome, RunSandbox, RunSpec, SpawnRequest, SpawnedChild,
-    Terminator, boot_payload, child_environment, config_u64, pump_control, pump_output,
-    signal_name,
+    PolicyRequest, RunOutcome, RunSandbox, RunSpec, SpawnRequest, SpawnedChild, Terminator,
+    boot_payload, child_environment, config_u64, pump_control, pump_output, signal_name,
 };
 
 /// Why a persistent admission was refused (the dsh thrown messages,
@@ -872,14 +871,18 @@ impl Kernel {
         &self,
         spec: &RunSpec,
     ) -> Result<crate::runtime::ConfinedArgv, LedgerFailure> {
-        let executable = match self.seams.resolve_node() {
+        let launch = &self.config.launch;
+        let executable = match self.seams.resolve_executable(&launch.executable) {
             Ok(executable) => executable,
             Err(error) => {
                 let kind = match error {
-                    ResolveNodeError::NotFound(_) | ResolveNodeError::PermissionDenied(_) => {
+                    crate::runtime::ResolveExecutableError::NotFound(_)
+                    | crate::runtime::ResolveExecutableError::PermissionDenied(_) => {
                         LedgerFailureKind::SandboxUnavailable
                     }
-                    ResolveNodeError::Other(_) => LedgerFailureKind::WorkerExit,
+                    crate::runtime::ResolveExecutableError::Other(_) => {
+                        LedgerFailureKind::WorkerExit
+                    }
                 };
                 return Err(LedgerFailure {
                     kind,
@@ -895,15 +898,21 @@ impl Kernel {
         }
         let frame_limit =
             u32::try_from(config_u64(self.config.max_message_bytes)).unwrap_or(u32::MAX);
-        let source = persistent_eval_source(frame_limit);
         let heap_mb = self.config.max_old_generation_size_mb.trunc();
-        let argv = vec![
-            executable.to_string_lossy().into_owned(),
-            format!("--max-old-space-size={heap_mb}"),
-            "--input-type=module".to_owned(),
-            "--eval".to_owned(),
-            source,
-        ];
+        let heap_flag = format!("--max-old-space-size={heap_mb}");
+        let mut argv = vec![executable.to_string_lossy().into_owned()];
+        if launch.kind == LaunchKind::NodeScript {
+            argv.push(heap_flag);
+        }
+        match bootstrap_args(launch, frame_limit, true) {
+            Ok(bootstrap) => argv.extend(bootstrap),
+            Err(message) => {
+                return Err(LedgerFailure {
+                    kind: LedgerFailureKind::WorkerExit,
+                    message,
+                });
+            }
+        }
         let confined = if spec.policy.mode == "danger-full-access" {
             None
         } else {
@@ -948,7 +957,13 @@ impl Kernel {
         let request = SpawnRequest {
             argv: launch.argv.clone(),
             cwd: spec.cwd.clone(),
-            env: child_environment(),
+            env: child_environment(
+                &self.config.launch,
+                &format!(
+                    "--max-old-space-size={}",
+                    self.config.max_old_generation_size_mb.trunc()
+                ),
+            ),
             grace_ms: self.config.grace_ms,
         };
         match self.seams.spawn(&request) {

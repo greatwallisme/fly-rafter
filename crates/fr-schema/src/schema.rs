@@ -168,6 +168,9 @@ pub enum Schema {
     Array {
         /// Element schema.
         items: Box<Self>,
+        /// Declared default value, projected to the `default` annotation
+        /// (the dsh array-default rows, e.g. the repeat thresholds).
+        default: Option<serde_json::Value>,
         /// Projected to the `description` annotation.
         description: Option<String>,
     },
@@ -469,10 +472,14 @@ fn project_core(schema: &Schema, required: bool) -> Value {
             insert_annotations(&mut object, None, description.as_deref());
             (object, "object")
         }
-        Schema::Array { items, description } => {
+        Schema::Array {
+            items,
+            default,
+            description,
+        } => {
             let mut object = type_object("array");
             object.insert("items".into(), project_core(items, false));
-            insert_annotations(&mut object, None, description.as_deref());
+            insert_annotations(&mut object, default.clone(), description.as_deref());
             (object, "array")
         }
         Schema::Dict {
@@ -753,6 +760,7 @@ mod tests {
                         required: false,
                         schema: Schema::Array {
                             items: Box::new(string_schema()),
+                            default: None,
                             description: None,
                         },
                     }],
@@ -881,6 +889,7 @@ mod tests {
                 default: None,
                 description: None,
             }),
+            default: None,
             description: None,
         };
         assert_eq!(
@@ -946,6 +955,7 @@ mod tests {
                             default: None,
                             description: None,
                         }),
+                        default: None,
                         description: None,
                     },
                 },
@@ -1027,6 +1037,7 @@ mod tests {
         assert_eq!(violations[0].message, "expected string");
         let array = Schema::Array {
             items: Box::new(string_schema()),
+            default: None,
             description: None,
         };
         assert_eq!(validate(&array, &json!([null])), Vec::new());

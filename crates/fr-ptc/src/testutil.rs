@@ -24,7 +24,7 @@ use serde_json::Value;
 use crate::channel::ByteTransport;
 use crate::runtime::{
     ConfineError, ConfinedArgv, ExecSeams, ExitOutcome, ExitWaiter, PolicyRequest,
-    ResolveNodeError, RunnerFailureRule, SpawnRequest, SpawnedChild, Terminator,
+    ResolveExecutableError, RunnerFailureRule, SpawnRequest, SpawnedChild, Terminator,
 };
 
 /// One boolean wake latch: the flag a held reader, the exit
@@ -427,7 +427,7 @@ impl Drop for ChildDouble {
 /// recordings.
 #[derive(Debug, Default)]
 pub(crate) struct ScriptedSeams {
-    pub(crate) node: Option<Result<PathBuf, ResolveNodeError>>,
+    pub(crate) node: Option<Result<PathBuf, ResolveExecutableError>>,
     pub(crate) confined: Option<Result<ConfinedArgv, ConfineError>>,
     pub(crate) spawn_error: Option<std::io::Error>,
     pub(crate) spawn_failure: bool,
@@ -478,8 +478,8 @@ impl ScriptedSeams {
 }
 
 impl ExecSeams for ScriptedSeams {
-    fn resolve_node(&self) -> Result<PathBuf, ResolveNodeError> {
-        self.node.clone().expect("scripted node resolution")
+    fn resolve_executable(&self, _name: &str) -> Result<PathBuf, ResolveExecutableError> {
+        self.node.clone().expect("scripted executable resolution")
     }
 
     fn spawn(&self, request: &SpawnRequest) -> Result<SpawnedChild, std::io::Error> {

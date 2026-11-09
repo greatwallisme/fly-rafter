@@ -15,6 +15,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 dougong-abi.workspace = true
 fr-sandbox.workspace = true
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 fr-timeout.workspace = true
 fr-wire.workspace = true
 serde.workspace = true
@@ -28,7 +30,8 @@ alacritty_terminal.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-fr-schema.workspace = true
+# The composite PRD 6.4 default-table test loads the config tree.
+fr-config.workspace = true
 
 [lints]
 workspace = true

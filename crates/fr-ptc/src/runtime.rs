@@ -33,8 +33,8 @@ use serde_json::{Value, json};
 
 use crate::bindings::{NamespaceDecl, validate_bindings};
 use crate::channel::{ByteTransport, ChannelError, Frame, FrameParser, WriteQueue, send_frame};
-use crate::child::process_eval_source;
-use crate::config::PtcConfig;
+use crate::child::bootstrap_args;
+use crate::config::{LaunchConfig, LaunchKind, PtcConfig};
 use crate::json_text::json_value_bytes_up_to;
 use crate::ledger::{LedgerFailure, LedgerFailureKind, OutputLedger};
 use crate::wire::{decode_wire, encode_wire};
@@ -103,15 +103,15 @@ pub struct RunOutcome {
     pub sandbox: RunSandbox,
 }
 
-/// Why the Node executable could not be resolved (decision D2: the
-/// `ENOENT`/`EACCES` arms settle the run as `sandbox-unavailable`).
+/// Why the configured executable could not be resolved (decision D2:
+/// the `ENOENT`/`EACCES` arms settle the run as `sandbox-unavailable`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResolveNodeError {
+pub enum ResolveExecutableError {
     /// No executable file found on `PATH`.
-    #[error("node executable \"{0}\" not found on PATH")]
+    #[error("executable \"{0}\" not found on PATH")]
     NotFound(String),
     /// A candidate was found but is not executable.
-    #[error("node candidate \"{0}\" is not executable")]
+    #[error("executable candidate \"{0}\" is not executable")]
     PermissionDenied(String),
     /// Any other resolution failure.
     #[error("{0}")]
@@ -410,14 +410,15 @@ pub trait SandboxHooks: Send + Sync {
 /// two classifiers over the `sandbox` service; the spawn plumbing is
 /// local to this crate).
 pub trait ExecSeams: Send + Sync {
-    /// Resolves the Node executable at run time (decision D2: PATH
-    /// lookup, `ENOENT`/`EACCES` arms settle `sandbox-unavailable`).
+    /// Resolves the configured launch executable at run time (decision
+    /// D2: PATH lookup for bare names, absolute paths accepted,
+    /// `ENOENT`/`EACCES` arms settle `sandbox-unavailable`).
     ///
     /// # Errors
     ///
     /// Returns the resolution refusal (`NotFound`, `PermissionDenied`,
     /// or any other detail) verbatim for the run settlement.
-    fn resolve_node(&self) -> Result<PathBuf, ResolveNodeError>;
+    fn resolve_executable(&self, name: &str) -> Result<PathBuf, ResolveExecutableError>;
     /// Spawns the child process.
     ///
     /// # Errors
@@ -1212,10 +1213,11 @@ impl RunDriver {
     }
 }
 
-/// The child environment (dsh index.ts lines 224-226): only the
+/// The child environment (dsh index.ts lines 224-230): only the
 /// startup whitelist crosses, plus the private control marker the
-/// child's opener consumes before program code runs.
-pub(crate) fn child_environment() -> Vec<(String, String)> {
+/// child's opener consumes before program code runs. The embedded arm
+/// additionally carries the dsh worker selector and the heap flag.
+pub(crate) fn child_environment(launch: &LaunchConfig, heap_flag: &str) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"]
         .iter()
         .filter_map(|name| {
@@ -1225,6 +1227,10 @@ pub(crate) fn child_environment() -> Vec<(String, String)> {
         })
         .collect();
     env.push(("DSH_SUBPROCESS_CONTROL".to_owned(), "pipe".to_owned()));
+    if launch.kind == LaunchKind::Embedded {
+        env.push(("DSH_PTC_RUNTIME_NODE".to_owned(), "1".to_owned()));
+        env.push(("NODE_OPTIONS".to_owned(), heap_flag.to_owned()));
+    }
     env
 }
 
@@ -1253,14 +1259,16 @@ fn pre_spawn(
             message: reason,
         });
     }
-    let executable = match seams.resolve_node() {
+    let launch = &config.launch;
+    let executable = match seams.resolve_executable(&launch.executable) {
         Ok(executable) => executable,
         Err(error) => {
             let kind = match error {
-                ResolveNodeError::NotFound(_) | ResolveNodeError::PermissionDenied(_) => {
+                ResolveExecutableError::NotFound(_)
+                | ResolveExecutableError::PermissionDenied(_) => {
                     LedgerFailureKind::SandboxUnavailable
                 }
-                ResolveNodeError::Other(_) => LedgerFailureKind::WorkerExit,
+                ResolveExecutableError::Other(_) => LedgerFailureKind::WorkerExit,
             };
             return PrespawnOutcome::Settled(LedgerFailure {
                 kind,
@@ -1269,15 +1277,21 @@ fn pre_spawn(
         }
     };
     let frame_limit = u32::try_from(config_u64(config.max_message_bytes)).unwrap_or(u32::MAX);
-    let source = process_eval_source(frame_limit);
     let heap_mb = config.max_old_generation_size_mb.trunc();
-    let argv = vec![
-        executable.to_string_lossy().into_owned(),
-        format!("--max-old-space-size={heap_mb}"),
-        "--input-type=module".to_owned(),
-        "--eval".to_owned(),
-        source,
-    ];
+    let heap_flag = format!("--max-old-space-size={heap_mb}");
+    let mut argv = vec![executable.to_string_lossy().into_owned()];
+    if launch.kind == LaunchKind::NodeScript {
+        argv.push(heap_flag.clone());
+    }
+    match bootstrap_args(launch, frame_limit, false) {
+        Ok(bootstrap) => argv.extend(bootstrap),
+        Err(message) => {
+            return PrespawnOutcome::Settled(LedgerFailure {
+                kind: LedgerFailureKind::WorkerExit,
+                message,
+            });
+        }
+    }
     if let Some(reason) = early_cancel_reason(spec) {
         return PrespawnOutcome::Settled(LedgerFailure {
             kind: LedgerFailureKind::Abort,
@@ -1317,7 +1331,7 @@ fn pre_spawn(
     let request = SpawnRequest {
         argv: launch_argv,
         cwd: spec.cwd.clone(),
-        env: child_environment(),
+        env: child_environment(launch, &heap_flag),
         grace_ms: config.grace_ms,
     };
     match seams.spawn(&request) {
@@ -2063,6 +2077,65 @@ mod tests {
     }
 
     #[test]
+    fn launch_variants_shape_the_spawn_argv_and_env() {
+        let run_case = |launch: crate::config::LaunchConfig| {
+            let config = PtcConfig {
+                launch,
+                ..PtcConfig::default()
+            };
+            let (child, halves) = ChildDouble::new(
+                ScriptedReader::eof(),
+                ScriptedReader::eof(),
+                ScriptedExit::on_terminate(Some(0)),
+            );
+            child.send(&json!({ "type": "ready" }));
+            child.send(&json!({ "type": "done" }));
+            let seams = ScriptedSeams::with_child(halves);
+            let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
+            assert!(outcome.error.is_none(), "clean run: {outcome:?}");
+            let mut calls = seams.spawn_calls();
+            let spawn = calls.remove(0);
+            (spawn.argv, spawn.env)
+        };
+
+        // node-script with an explicit preinstalled bootstrap: the heap
+        // flag stays in argv and the bootstrap path precedes the frame
+        // limit (dsh launch.ts:59 + index.ts:217).
+        let (argv, env) = run_case(crate::config::LaunchConfig {
+            kind: LaunchKind::NodeScript,
+            executable: "node".to_owned(),
+            bootstrap_path: Some("/opt/ptc/process.js".to_owned()),
+        });
+        assert_eq!(
+            argv,
+            vec![
+                "/usr/bin/node",
+                "--max-old-space-size=512",
+                "/opt/ptc/process.js",
+                "134217728",
+            ]
+        );
+        assert!(
+            env.iter().all(|(key, _)| key != "DSH_PTC_RUNTIME_NODE"),
+            "the script carrier does not select the embedded worker"
+        );
+
+        // embedded: one argv carrying the frame limit; the heap flag and
+        // the worker selector ride the environment.
+        let (argv, env) = run_case(crate::config::LaunchConfig {
+            kind: LaunchKind::Embedded,
+            executable: "node".to_owned(),
+            bootstrap_path: None,
+        });
+        assert_eq!(argv, vec!["/usr/bin/node", "134217728"]);
+        assert!(env.contains(&("DSH_PTC_RUNTIME_NODE".to_owned(), "1".to_owned())));
+        assert!(env.contains(&(
+            "NODE_OPTIONS".to_owned(),
+            "--max-old-space-size=512".to_owned()
+        )));
+    }
+
+    #[test]
     fn missing_node_fails_call() {
         let config = PtcConfig::default();
         let (_child, halves) = ChildDouble::new(
@@ -2071,14 +2144,14 @@ mod tests {
             ScriptedExit::immediate(Some(0)),
         );
         let seams = Arc::new(ScriptedSeams {
-            node: Some(Err(ResolveNodeError::NotFound("node".to_owned()))),
+            node: Some(Err(ResolveExecutableError::NotFound("node".to_owned()))),
             halves: Mutex::new(std::collections::VecDeque::from([halves])),
             ..ScriptedSeams::default()
         });
         let outcome = execute(&spec(vec![], None), &config, seams.as_ref());
         let error = outcome.error.expect("missing-node outcome");
         assert_eq!(error.kind, LedgerFailureKind::SandboxUnavailable);
-        assert_eq!(error.message, "node executable \"node\" not found on PATH");
+        assert_eq!(error.message, "executable \"node\" not found on PATH");
         assert!(seams.spawn_calls().is_empty(), "fail-closed before spawn");
     }
 

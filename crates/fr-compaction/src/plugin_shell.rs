@@ -500,23 +500,6 @@ impl ShellState {
         self.warned_pressure_targets.len()
     }
 
-    /// Assembles the shell over the activation's copied vtable with the
-    /// default configuration (dougong delivers no config to dylib
-    /// artifacts — the baked-config judgment; the assembly's overrides
-    /// land with Phase 18).
-    ///
-    /// # Panics
-    ///
-    /// Panics when the default configuration refuses to resolve — a
-    /// crate-level bug (the defaults are always valid).
-    #[must_use]
-    pub fn new(host: dougong_abi::HostExports) -> Self {
-        let link = HostLink::new(host);
-        let config = resolve_config(&serde_json::Value::Null)
-            .expect("the default compaction configuration always resolves");
-        Self::assembled(link, config)
-    }
-
     /// Assembles the shell over explicit pieces (the tests drive the
     /// handlers without the loader). The spill backend roots at the
     /// configured root or the per-process private default; the startup
@@ -2074,18 +2057,39 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const dougong_abi::HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     if host.is_null() {
         // Without the vtable the listeners cannot reach any consumed
         // service: fail the activation loudly instead of half-alive.
         return std::ptr::null_mut();
     }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for
+        // this call; absent config arrives as null (the fr-ptc judgment).
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-compaction", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Ok(resolved) = resolve_config(&config_value) else {
+        // A row the resolver refuses declines activation fail-closed.
+        return std::ptr::null_mut();
+    };
     // SAFETY: the host exports pointer is valid for the duration of
     // `setup`; the vtable is copied by value (v3 contract).
     let exports = unsafe { *host };
-    Box::into_raw(Box::new(ShellState::new(exports))).cast::<std::os::raw::c_void>()
+    Box::into_raw(Box::new(ShellState::assembled(
+        HostLink::new(exports),
+        resolved,
+    )))
+    .cast::<std::os::raw::c_void>()
 }
 
 unsafe extern "C" fn call(

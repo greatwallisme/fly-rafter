@@ -13,6 +13,7 @@
 //! dsh `bin.ts:43-47` + `startup-diagnostics.ts` twin).
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,6 +121,22 @@ pub struct CompileStage {
 /// The entry-facts injection target: the headless bundle's entry row id.
 const ENTRY_ROW_ID: &str = "headless-entry";
 
+/// The bootstrap-required row ids (dsh required-id audit: agent-loop plus
+/// the current subcommand's entry plugin). Every other row is tolerated:
+/// an activation failure warns, a pending fiber stays pending.
+const REQUIRED_ROWS: [&str; 2] = ["agent-loop", ENTRY_ROW_ID];
+
+/// Whether one row id belongs to the bootstrap-required set.
+fn is_required_row(id: &str) -> bool {
+    REQUIRED_ROWS.contains(&id)
+}
+
+/// The startup warning sink: one stderr line per tolerated slot failure
+/// (the non-required arm of the required-id audit).
+fn warn_startup(message: &str) {
+    let _ = writeln!(std::io::stderr(), "{message}");
+}
+
 /// Compiles the composition into the loader document: fr-config layer
 /// stack → compose → manifest merge → entry-facts injection →
 /// `compile_to_loader_doc` → typed loader config.
@@ -153,17 +170,17 @@ pub fn compile_stage(
             overlays: invocation.patches(),
             from_default_profile: invocation.from_default_profile(),
         },
-        &|message| eprintln!("{message}"),
+        &|message| warn_startup(message),
         ctx,
     )
     .map_err(|error| fatal(format!("fr: cannot assemble the profile: {error}")))?;
     for bundle in &outcome.skipped_bundles {
-        eprintln!(
+        warn_startup(&format!(
             "fr: skipping profile bundle {}: {}",
             serde_json::to_string(bundle.name.as_str())
                 .expect("serde_json cannot fail to serialize a string"),
             bundle.reason
-        );
+        ));
     }
     let composed = compose(&outcome.layers);
     let mut rows = composed.rows;
@@ -232,10 +249,10 @@ pub fn compile_stage(
         }
     }
     for failure in &compiled.failures {
-        eprintln!(
+        warn_startup(&format!(
             "fr: pending plugin row {}: {}",
             failure.name, failure.reason
-        );
+        ));
     }
     let config = Config::parse(&compiled.doc)
         .map_err(|error| fatal(format!("fr: loader document rejected: {error}")))?;
@@ -361,8 +378,25 @@ pub async fn boot(
     let ctx = EvalContext::process(true);
     let stage = compile_stage(invocation, home, &ctx)?;
     let _ = stage.slot_count;
-    let _ = stage.failures;
-    let _ = stage.config;
+    // The required-id audit over the compile stage: a required row that
+    // failed to resolve is fatal; every other row warns (PRD 6.3).
+    let mut required_failures: Vec<String> = Vec::new();
+    for failure in &stage.failures {
+        if is_required_row(&failure.id) {
+            required_failures.push(format!("{}: {}", failure.id, failure.reason));
+        } else {
+            warn_startup(&format!(
+                "fr: slot {} did not resolve: {} (non-required; continuing)",
+                failure.id, failure.reason
+            ));
+        }
+    }
+    if !required_failures.is_empty() {
+        return Err(fatal(format!(
+            "fr: required slots failed: {}",
+            required_failures.join("; ")
+        )));
+    }
     let kernel_ctx = Context::new();
     // The kernel's default sink writes every record; the CLI keeps warnings
     // and errors on stderr unless FR_LOG raises the level explicitly.
@@ -376,15 +410,33 @@ pub async fn boot(
     let mut reconciler = Reconciler::new(HashMap::new(), None);
     reconciler.replace(stage.config);
     let report = reconciler.apply(&kernel_ctx).await;
-    if !report.failures.is_empty() {
-        let names: Vec<String> = report
-            .failures
-            .iter()
-            .map(|(name, error)| format!("{name}: {error}"))
-            .collect();
+    let mut loader_failures: Vec<String> = Vec::new();
+    for (name, error) in &report.failures {
+        if is_required_row(name) {
+            loader_failures.push(format!("{name}: {error}"));
+        } else {
+            warn_startup(&format!(
+                "fr: slot {name} failed to load: {error} (non-required; continuing)"
+            ));
+        }
+    }
+    if !loader_failures.is_empty() {
         return Err(fatal(format!(
-            "fr: loader rejected the boot: {}",
-            names.join("; ")
+            "fr: required slots failed: {}",
+            loader_failures.join("; ")
+        )));
+    }
+    // Every required row must be present in the live tree; a disabled or
+    // dropped required row fails the boot.
+    let missing: Vec<&str> = REQUIRED_ROWS
+        .iter()
+        .copied()
+        .filter(|id| !reconciler.live().contains_key(*id))
+        .collect();
+    if !missing.is_empty() {
+        return Err(fatal(format!(
+            "fr: required slots missing from the composition: {}",
+            missing.join(", ")
         )));
     }
     let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
@@ -410,18 +462,33 @@ pub async fn boot(
 /// [`BOOT_JOIN_BOUND`]; parked slots are left to [`rearm_parked`].
 async fn join_tree(reconciler: &Reconciler) -> Result<(), BootFatal> {
     let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
+    let mut failed: Vec<String> = Vec::new();
     for (name, entry) in reconciler.live() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        entry
-            .handle
-            .join_with_timeout(remaining)
-            .await
-            .map_err(|error| BootFatal {
-                summary: format!("fr: slot {name} did not activate: {error}"),
-                detail: format!("fr: slot {name} did not activate within the boot bound: {error}"),
-            })?;
+        match entry.handle.join_with_timeout(remaining).await {
+            Ok(()) => {}
+            Err(error) => {
+                if is_required_row(name) {
+                    failed.push(format!("{name}: {error}"));
+                } else {
+                    warn_startup(&format!(
+                        "fr: slot {name} did not activate: {error} (non-required; continuing)"
+                    ));
+                }
+            }
+        }
+        // A settled join that is still Pending is a transient park: the
+        // re-arm sweep settles it (the 2026-11-04 wake-race finding); a
+        // required slot still parked afterwards is fatal there.
     }
-    Ok(())
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let summary = format!("fr: required slots failed: {}", failed.join("; "));
+    Err(BootFatal {
+        detail: summary.clone(),
+        summary,
+    })
 }
 
 /// One deterministic re-arm sweep: a parked slot whose provider has since
@@ -443,6 +510,7 @@ async fn rearm_parked(
         .filter(|(_, entry)| entry.handle.state() != dougong::FiberState::Active)
         .map(|(name, _)| name.clone())
         .collect();
+    let mut stuck: Vec<String> = Vec::new();
     for name in parked {
         let entry = &reconciler.live()[&name];
         // The list above is a snapshot: an earlier restart in this sweep
@@ -459,25 +527,29 @@ async fn rearm_parked(
         }
         let _restarted = entry.handle.restart().await;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        entry
-            .handle
-            .join_with_timeout(remaining)
-            .await
-            .map_err(|error| BootFatal {
-                summary: format!("fr: slot {name} did not activate: {error}"),
-                detail: format!("fr: slot {name} did not activate within the boot bound: {error}"),
-            })?;
+        let _settled = entry.handle.join_with_timeout(remaining).await;
         let state = entry.handle.state();
         if state != dougong::FiberState::Active {
-            return Err(BootFatal {
-                summary: format!("fr: slot {name} did not activate (state {state:?})"),
-                detail: format!(
-                    "fr: slot {name} stayed {state:?} after the re-arm sweep — a declared inject never committed"
-                ),
-            });
+            if is_required_row(&name) {
+                stuck.push(format!("{name}: {state:?}"));
+            } else {
+                warn_startup(&format!(
+                    "fr: slot {name} stays {state:?} after the re-arm sweep (non-required; pending tolerated)"
+                ));
+            }
         }
     }
-    Ok(())
+    if stuck.is_empty() {
+        return Ok(());
+    }
+    let summary = format!(
+        "fr: required slots failed: {} (pending after the re-arm sweep)",
+        stuck.join(", ")
+    );
+    Err(BootFatal {
+        detail: summary.clone(),
+        summary,
+    })
 }
 
 /// Delivers the app argv snapshot through the entry plugin's own service

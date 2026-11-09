@@ -813,6 +813,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_first_party_artifact_enters_failures() {
+        let temp = TempArtifacts::new("missing-artifact", &[]);
+        let yaml = "- insert:\n    - id: demo\n      name: fr-demo\n";
+        let lines = parse_lines(yaml).unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let composed = compose(&[lines]);
+        let outcome = compile_to_loader_doc(
+            &composed.rows,
+            &temp.resolver(),
+            &first_party_is_fr_prefix,
+            &no_schemas,
+        )
+        .unwrap_or_else(|e| panic!("compile failed: {e}"));
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.failures[0].id, "demo");
+        assert!(
+            outcome.failures[0].reason.contains("fr-demo"),
+            "{:?}",
+            outcome.failures
+        );
+        assert!(
+            !outcome.doc.contains("fr-demo"),
+            "the unresolved row is excluded from the document"
+        );
+    }
+
+    #[test]
     fn first_party_wasm_resolution_is_rejected() {
         let temp = TempArtifacts::new("trust", &["fr_demo.wasm"]);
         let yaml = "- insert:\n    - id: demo\n      name: fr-demo\n";

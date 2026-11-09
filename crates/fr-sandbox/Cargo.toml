@@ -24,6 +24,8 @@ name = "fr-windows-acl-run"
 path = "src/bin/fr-windows-acl-run.rs"
 
 [dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 dougong-abi.workspace = true
 fr-wire.workspace = true
 serde.workspace = true

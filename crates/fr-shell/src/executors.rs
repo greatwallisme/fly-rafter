@@ -1919,6 +1919,20 @@ mod tests {
         }
     }
 
+    /// The default bundle's bash row overrides the package timeout
+    /// (PRD 6.4: the two layers coexist).
+    #[test]
+    fn bundle_row_overrides_the_bash_timeout() {
+        let bundle = ExecutorConfigs::bundle();
+        assert_eq!(bundle.bash.timeout_ms, 60_000.0);
+        assert_eq!(bundle.bash.max_timeout_ms, 600_000.0);
+        assert_eq!(bundle.bash.max_output_bytes, 64_000.0);
+        assert_eq!(
+            bundle.pwsh.timeout_ms, 120_000.0,
+            "the pwsh row keeps the package default"
+        );
+    }
+
     /// Resolve fills the defaults, caps the override, and validates the
     /// stdout budget.
     #[test]

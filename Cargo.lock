@@ -809,6 +809,7 @@ dependencies = [
  "dougong-abi",
  "fr-llm",
  "fr-llm-retry",
+ "fr-schema",
  "fr-session",
  "fr-system-prompt",
  "fr-tools",
@@ -836,6 +837,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-llm",
+ "fr-schema",
  "fr-wire",
  "image",
  "libwebp-sys",
@@ -849,6 +851,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-llm",
+ "fr-schema",
  "fr-session",
  "fr-wire",
  "libc",
@@ -877,6 +880,7 @@ name = "fr-guard-repeat-reminder"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-timeout",
  "fr-tools",
  "fr-wire",
@@ -928,6 +932,7 @@ dependencies = [
  "fr-attachment",
  "fr-llm",
  "fr-net",
+ "fr-schema",
  "fr-timeout",
  "fr-wire",
  "futures-core",
@@ -943,6 +948,7 @@ dependencies = [
  "fr-attachment",
  "fr-llm",
  "fr-net",
+ "fr-schema",
  "fr-timeout",
  "fr-wire",
  "futures-core",
@@ -960,6 +966,7 @@ dependencies = [
  "fr-attachment",
  "fr-llm",
  "fr-net",
+ "fr-schema",
  "fr-timeout",
  "fr-wire",
  "futures-core",
@@ -973,6 +980,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-llm",
+ "fr-schema",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1017,6 +1025,7 @@ name = "fr-permission-presets"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1027,6 +1036,7 @@ name = "fr-ptc"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-shell",
  "fr-timeout",
  "libc",
@@ -1040,6 +1050,7 @@ name = "fr-sandbox"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
  "libc",
  "serde",
@@ -1063,6 +1074,8 @@ dependencies = [
  "dougong",
  "dougong-abi",
  "dougong-dylib",
+ "fr-config",
+ "fr-schema",
  "fr-wire",
  "indexmap",
  "libc",
@@ -1079,6 +1092,7 @@ name = "fr-session-projection-cache"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
  "serde",
  "serde_json",
@@ -1090,6 +1104,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "dougong-abi",
+ "fr-config",
  "fr-sandbox",
  "fr-schema",
  "fr-timeout",
@@ -1106,6 +1121,7 @@ name = "fr-storage"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "libc",
  "serde",
  "serde_json",
@@ -1117,6 +1133,7 @@ name = "fr-subagent"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
  "fr-working-directory",
  "serde",
@@ -1129,6 +1146,7 @@ name = "fr-system-prompt"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
  "indexmap",
  "serde",
@@ -1157,6 +1175,7 @@ name = "fr-tools"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-timeout",
  "fr-wire",
  "indexmap",
@@ -1172,6 +1191,7 @@ dependencies = [
  "encoding_rs",
  "fr-net",
  "fr-sandbox",
+ "fr-schema",
  "fr-session",
  "fr-session-projection-cache",
  "fr-wire",
@@ -1204,6 +1224,7 @@ name = "fr-working-directory"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
  "serde",
  "serde_json",

@@ -2542,3 +2542,47 @@
 - 新增 `scripts/smoke-real-llm.sh`（三 provider 同 `DEEPSEEK_API_KEY`；openai base `https://api.deepseek.com`、anthropic base `https://api.deepseek.com/anthropic`；临时工作区 6 源文件 + 48KB `data/large.log` + README；任务固定覆盖 grep/glob、read、bash、write、MCP echo、错误码提炼、REPORT.md）、`scripts/smoke-check.py`（解压会话日志，断言工具集/MCP/compaction 三事件/事件数 150-900/REPORT 内容/MCP 日志/stderr 无致命码）、`scripts/smoke-mcp-server.py`（stdio JSON-RPC echo server + 调用日志）。
 - compaction 配置：`threshold-ratio: 0.15` + `headroom-tokens: 4096`；模型 `contextWindow: 131072`（三 provider 一致），峰值约 20-25K tokens 触发 1-3 次压缩。
 - 验证：`bash -n`、`py_compile`、`SMOKE_DRY_RUN=1`（三 provider `fr dump-config --profile headless` 全编译通过）。真实运行需 `DEEPSEEK_API_KEY`（本环境未设，未执行真实 API 调用）。
+
+## 2026-11-09 — 22d 裁决落定（1A/2A/3A + Q4 双载体全实现）
+
+- 用户裁决：1A=fr-session 增可选 `root` 键（显式值优先，缺省保持烘焙链 `FR_SESSIONS_ROOT > FR_HOME/sessions > ~/.fly-rafter/sessions`；两场景改写「可选+缺省」；dsh「必填」偏离记 19.2）。2A=fr-tools-builtin rail 增必填 `sample-over-cap-glob-results`（默认 bundle 设 false；rails+测试）。3A=fr-subagent rail 增必填 `provider`（spawn|fork，bundle 设 spawn，作为 subagent 工具缺省绑定；fork 工具固定 fork；19.2 记单行双 provider 近似）。**Q4：A/B 两个简化方案均不接受**——按 dsh 双载体完整实现 `launch`。
+- Q4 dsh 真源定形（`packages/ptc-runtime/ptc-runtime-node/src/launch.ts`）：`resolveLaunch` 默认 = `{kind: 'pkg' in process ? 'embedded' : 'node-script', executable: process.execPath}`（launch.ts:27-34）；校验 executable 非空、bootstrapPath 必须绝对（:29-31）。`bootstrapArgs`：embedded → `[String(maxMessageBytes)]` 且 persistent 拒（:46-48）；node-script + 显式 bootstrapPath → `[bootstrapPath, String(maxMessageBytes)]`（:59）；node-script 省略 bootstrapPath → 映射包内 bootstrap（built 走 `processPathFromHostPath(process.js)`，source 走 `--input-type=module --eval <source>`，:60-74）。spawn 面（index.ts:211-231）：`packaged = kind==='embedded'`；argv = `[exe, ...(packaged?[]:[--max-old-space-size=N]), ...bootstrapArgs]`；embedded 额外 env `DSH_PTC_RUNTIME_NODE=1` + `NODE_OPTIONS=heapFlag`。persistent 嵌入态加载期拒 `Persistent PTC requires a node-script launch`（persistent.ts:302）。
+- fr 落点：fr host 非 Node 包 → 本地默认 = node-script + node（PATH 解析，沿用 D2）；省略 bootstrapPath 的本地映射 = 现有内嵌 JS `--eval` 载波（Phase 21 D4 判例，避免 confine 文件可见性问题）；显式 bootstrapPath/embedded 按 dsh argv/env 逐形；PtcConfig 增 launch（kebab 键 `launch.kind/executable/bootstrap-path`）+ 加载期校验；fr-schema rail 增 launch 对象（kind 枚举、executable 必填、bootstrap-path 可选）+ 插件侧跨字段校验。
+- 另：config spec 175 pending 基线复核在案；projection-cache 默认场景已由 Phase 24 解决（rail `registry.rs:960-973` + bundle `fr.patch.yml:50-54` + cache 测试）。
+
+## 2026-11-09 — 22d 实现与批绑（1A/2A/3A + launch 双载体）
+
+- **合同**：intake session root 场景改「可选（缺省 <FR_HOME>/sessions；显式值优先）」；PRD 19.2 增条 40（root 可选，dsh 必填偏离）与条 41（tool-subagent 单行双 provider 近似）；import→accepted→draft-specs→refine→sed 全管线；非 config spec 从 HEAD 恢复；config spec 从 HEAD 恢复后仅改 root 两行（22h 内联 provider-composition 4 场景保留）；bind-session/prompt 重放 0 变更。
+- **fr-schema**：新增 rail `fr-agent-loop`（max-parallel-tool-calls 10）、`fr-system-prompt`（identity/runtime-context/markers/max-bytes 65536/max-source-bytes）、`fr-tools`（mode native + max-parallel-sub-calls 10）、`fr-attachment`（home + 5 图限）、`fr-permission-presets`（presets dict + default-preset）、`fr-sandbox`（mode read-only + workspace-root）、`fr-session`（root 可选 + list-concurrency 3）、`fr-guard-repeat-reminder`（thresholds array min2 + arguments-preview-chars 500）、`fr-storage`（backend json）；扩展 fr-shell `bash-local` 组（cwd/120000/600000/64000）、fr-compaction pruner/spill 6 键、fr-tools-builtin `promote-on-timeout`/必填 `sample-over-cap-glob-results`、fr-subagent 必填 `provider` + `tool-name`、fr-llm-deepseek `api-key-env`、fr-ptc `launch` 组。新增 `required_enum_property` 助手。测试 fr-schema 77 全绿（含 12 个新 rail 钉测）。
+- **bundle**：compaction 增 `max-inline-tokens: 12500`（REQ-FR-COMPACTION-10 缺口）；tools 行删 `max-parallel-tool-calls`（该键属 agent-loop）；tools-builtin 增 `sample-over-cap-glob-results: false`；subagent 增 `provider: spawn`。fr-config 新增 `headless_bundle_carries_the_frozen_defaults`（12500/false/true/spawn/tools 仅 mode/projection-cache 200+5000/sandbox workspace-write/approval ask）与 env 双轨、bootstrap 专名两测；`missing_first_party_artifact_enters_failures` 新增。fr-config 105 测试全绿。
+- **fr-ptc launch（Q4）**：`LaunchKind{NodeScript,Embedded}` + `LaunchConfig{kind,executable,bootstrap-path}`（kebab，deny_unknown）；PtcConfig.launch 默认本地载波（node-script + `node`）；加载期校验 executable 非空、bootstrap-path 绝对、persistent+embedded 拒（dsh 文案逐字）；`child::bootstrap_args` 三形（embedded [max]、node-script 显式 [path,max]、省略 `--input-type=module --eval source`）；runtime/kernels argv 按 kind（embedded 无 heap flag、env 加 DSH_PTC_RUNTIME_NODE=1 + NODE_OPTIONS）；`ExecSeams::resolve_node`→`resolve_executable(name)`（3 实现更新）；测试 86 全绿。
+- **fr-session**：setup 解析 config `root`（可选 string，空白视同缺省），`try_new_with_root` 使 service 与 cold-read 同根；`resolve_sessions_root_from` 纯函数测试。fr-session 193+1+1 全绿。
+- **fr-subagent**：setup 解析 config `provider`（必填、spawn|fork，未知拒载）；ShellState.default_provider 决定 `subagent` 工具 provider，fork 工具恒 fork；`provider_for` 纯函数 + RowConfig 测试。fr-subagent 59 全绿。
+- **fr-compaction**：setup 接 ABI v7 config（`resolve_config(&value)` + `ShellState::assembled`），spill 键真正生效；130 测试全绿（含 FR_DSH_SOURCE 钉测）。
+- **fr-shell**：新增 `bundle_row_overrides_the_bash_timeout`（60000/120000 双层）。90 全绿。
+- **绑定**：bind-config-tests.py 增 147 对（agent-loop/agent-instructions/system-prompt/tools/attachment/bash-local/compaction/pruner/headless/mcp/permission/ptc launch+executionMode/repeat/sandbox/session/spill/subagent/tool-bash/fs-search/str-replace/tool-subagent + 顶层默认值 + 可证 requirement 场景）；pending 175→28（17 队列 + 11 残余）。
+- **验证**：config lifecycle 290 passed / 0 failed / 28 skipped；fmt/clippy（七 crate --all-targets -D warnings）全绿；fr host e2e serial 64 全绿（headless 10、host_boot 6、mcp 2、ptc 8、provider 6、dump 12、quality 等）；workspace 其余 crate 未全跑（下一收口轮）。
+- **残余 11**：001（M1 仅 headless 一个内置 bundle）、002（插件侧 fr-schema 链接副本再校验未接线）、003/013（跨 crate 复合默认值测试）、007（无 unload 路径可观察）、012（profile 选择缩写测试）、016（M1 isolate 恒 null，结构 N-A）、017/018（reconciler unchanged/名单 diff 无 fr 测试）、172/173（启动必需 id/缺注入 pending 策略测试）。待裁决处置。
+
+## 2026-11-09 — 22d 续：002 激活期 fr-schema 链接副本再校验接线
+
+- fr-schema 新增 `validate_plugin_config(plugin, &Value)`（查无 rail 放行；违例合并文案）；20 个 rail 插件 setup 接入：fr-ptc/fr-session/fr-subagent/fr-compaction/fr-tools 在既有 config 解析旁加 rail 校验；fr-shell/fr-tools-builtin/fr-llm-deepseek/fr-llm-openai/fr-llm-anthropic/fr-llm-retry/fr-working-directory/fr-session-projection-cache/fr-attachment/fr-guard-repeat-reminder/fr-storage/fr-permission-presets/fr-sandbox/fr-agent-loop/fr-system-prompt 在 setup 顶部（真 host 臂）解析并校验，失败返回 null fail-closed。Cargo.toml 全部加 `fr-schema.workspace`。
+- 测试：fr-session `activation_revalidation_refuses_foreign_keys` 直接调 setup：外键 config（插件自有 RowConfig 忽略）被 rail 拒绝返回 null，合法 config 激活；绑定场景「激活期链接副本再校验 fail-closed」。pending 27（17 队列 + 10 残余）。
+- 验证：workspace clippy --all-targets -D warnings 绿；fr e2e serial 64 全绿（含 boot 真实 dylib 配置校验）；workspace 全测后台运行中。
+
+## 2026-11-09 — 22d 残余 10 项处置（用户裁 A：补齐可执行测试）
+
+- **003/013 复合默认值**：`crates/fr-shell/tests/config_defaults.rs`（provider/model/sandbox/workspace-write + bash bundle 60000）、`crates/fr-session/tests/config_defaults.rs`（FR_HOME/sessions + repeat 阈值 rail 默认 [3,5,8] + glob false/todo true）；fr-shell/fr-session 各加 fr-config dev-dep；fr-schema `Schema::Array` 增 `default` 注解（repeat 阈值 [3,5,8] 投影）。
+- **012 profile 选择缩写**：headless e2e `profile_flag_and_shorthand_select_the_same_profile`（`dump-config --profile work` 加载 patch + `fr work --help` 缩写启动）。
+- **017 unchanged**：host_boot `repeated_convergence_reports_only_unchanged`（同一文档二次 apply 仅 unchanged，无 insert/update/retire/failures）。
+- **018 合同勘误（用户裁 A）**：intake 场景改为「与冻结的 M1 默认装配名单比对，id 集合一致且未记载默认值命中；与 dsh base 全量差集按 19.2 条 45 登记」；PRD 19.2 条 45 逐条列 25 个未覆盖 dsh id（19.1 排除 8 / M2+ backlog 14 / 结构性缺席 3）+ 合并行映射说明；dump_cli `default_assembly_matches_the_frozen_m1_manifest` 冻结 18 个 bundle id。
+- **172/173 启动策略（实现 + e2e）**：fr/src/assembly.rs 增 required-id 审计（REQUIRED_ROWS = agent-loop + headless-entry）：编译失败/reconciler 失败/缺失/join 失败/重臂后仍 pending 的必需行 → BootFatal（列出失败）；非必需行 → 单条 stderr 警告继续；缺注入的非必需 pending 容忍。host_boot 两测：`required_slot_failure_fails_startup_while_non_required_warns`（禁 agent-loop + 非法 subagent provider：exit 1 且含 agent-loop 与非必需警告）、`missing_inject_pends_non_required_and_fails_required`（禁 token-meter 抑制 manifest 行 → compaction 非必需 pending 容忍、boot Ok；禁 tools → agent-loop 必需 pending 致命）。既有 `startup_failure_writes_diagnostic_log` 断言改为 required slots failed + agent-loop。
+- **001/007/016**：PRD 19.2 条 42-44 记结构 N-A（M1 单内置 bundle；无 live patch reconcile；isolate 恒 null）。
+- **验证**：config lifecycle **298 passed / 0 failed / 20 skipped**（17 队列 + 001/007/016 已记 19.2）；fmt/clippy --workspace --all-targets -D warnings 绿；host_boot 9 测、dump_cli 12 测、fr-shell/fr-session config_defaults 各 1 测全绿；workspace 全测最终轮后台运行中（前一轮 policy 后 exit 0）。
+- **注**：升级 fr-schema Array 结构后 fr-session/fr-shell 的 rlib 特性门实验已回退（workspace 特性合并会重新启用导出符号导致 duplicate symbol；复合测试改为插件 crate 自身承载，每测试二进制只链一个插件 rlib）。
+
+## 2026-11-09 — 22d 四关与合同收口验证
+
+- **四关**：`cargo fmt --check` 绿；`cargo clippy --workspace --all-targets -- -D warnings` 绿；`FR_DSH_SOURCE=... cargo test --workspace` **exit 0（75 个测试二进制全 ok，0 failed）**；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` 绿。
+- **合同**：config lifecycle **298 passed / 0 failed / 20 skipped**；explain 全 bound 场景 found/pass；stamp dry-run `Spec-Passing: false`、`298/318 passed, 0 failed, 20 skipped`（20 = 17 个已定 M2+/M3 队列项 + 001/007/016 三个 19.2 条 42-44 结构 N-A，按既有口径 skipped 不计通过）。
+- **guard**：全仓 guard 后台运行中（既有口径：其他 spec 的 pending 队列使全仓 guard 非零；config spec 本切片结果以上述 lifecycle 为准）。

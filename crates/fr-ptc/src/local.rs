@@ -20,12 +20,9 @@ use std::path::{Path, PathBuf};
 
 use crate::runtime::{
     ConfineError, ConfinedArgv, ExecSeams, ExitOutcome, ExitWaiter, PolicyRequest,
-    ResolveNodeError, RunnerFailureRule, SandboxHooks, SpawnRequest, SpawnedChild, Terminator,
+    ResolveExecutableError, RunnerFailureRule, SandboxHooks, SpawnRequest, SpawnedChild,
+    Terminator,
 };
-
-/// The executable name resolved on `PATH` (the dsh `launch.executable`
-/// local-carrier default).
-const NODE_EXECUTABLE: &str = "node";
 
 /// The inherited descriptor the child's opener adopts (dsh
 /// `SUBPROCESS_CONTROL_FD`).
@@ -52,8 +49,8 @@ impl LocalExecSeams {
 }
 
 impl ExecSeams for LocalExecSeams {
-    fn resolve_node(&self) -> Result<PathBuf, ResolveNodeError> {
-        resolve_on_path(NODE_EXECUTABLE)
+    fn resolve_executable(&self, name: &str) -> Result<PathBuf, ResolveExecutableError> {
+        resolve_on_path(name)
     }
 
     fn spawn(&self, request: &SpawnRequest) -> Result<SpawnedChild, std::io::Error> {
@@ -91,9 +88,9 @@ impl ExecSeams for LocalExecSeams {
 /// Resolves one executable name on the `PATH` directories (the dsh
 /// `resolveExecutable` semantics: first executable file wins;
 /// `ENOENT`/`EACCES` arms report the resolution refusal).
-fn resolve_on_path(name: &str) -> Result<PathBuf, ResolveNodeError> {
+fn resolve_on_path(name: &str) -> Result<PathBuf, ResolveExecutableError> {
     let Some(path_value) = std::env::var_os("PATH") else {
-        return Err(ResolveNodeError::NotFound(name.to_owned()));
+        return Err(ResolveExecutableError::NotFound(name.to_owned()));
     };
     let mut denied = None;
     for directory in std::env::split_paths(&path_value) {
@@ -113,9 +110,9 @@ fn resolve_on_path(name: &str) -> Result<PathBuf, ResolveNodeError> {
         return Ok(candidate);
     }
     denied.map_or_else(
-        || Err(ResolveNodeError::NotFound(name.to_owned())),
+        || Err(ResolveExecutableError::NotFound(name.to_owned())),
         |candidate| {
-            Err(ResolveNodeError::PermissionDenied(
+            Err(ResolveExecutableError::PermissionDenied(
                 candidate.display().to_string(),
             ))
         },
@@ -245,7 +242,7 @@ mod tests {
         // touching the rest of the system.
         let result = resolve_on_path("definitely-not-a-real-node-binary-name");
         match result {
-            Err(ResolveNodeError::NotFound(name)) => {
+            Err(ResolveExecutableError::NotFound(name)) => {
                 assert_eq!(name, "definitely-not-a-real-node-binary-name");
             }
             other => panic!("expected the NotFound arm, got {other:?}"),

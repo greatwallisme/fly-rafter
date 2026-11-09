@@ -169,6 +169,37 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     3_000.0,
                     "Grace before teardown escalates to SIGKILL, in milliseconds.",
                 ),
+                group_property(
+                    "bash-local",
+                    "Foreground bash executor budgets (the dsh dsh-bash-local package config).",
+                    vec![
+                        optional_string_property(
+                            "cwd",
+                            "Default working directory for commands; omission uses the launch directory.",
+                        ),
+                        number_property(
+                            "timeout-ms",
+                            None,
+                            None,
+                            120_000.0,
+                            "Default foreground timeout in milliseconds.",
+                        ),
+                        number_property(
+                            "max-timeout-ms",
+                            None,
+                            None,
+                            600_000.0,
+                            "Upper bound for per-call timeout overrides, in milliseconds.",
+                        ),
+                        number_property(
+                            "max-output-bytes",
+                            None,
+                            None,
+                            64_000.0,
+                            "Per-stream in-memory output cap; overflow spills to a temp file.",
+                        ),
+                    ],
+                ),
             ]),
         ),
         (
@@ -302,6 +333,15 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     "enable-run-in-background",
                     true,
                     "Whether terminal sends accept the background variant that returns a job id.",
+                ),
+                boolean_default_property(
+                    "promote-on-timeout",
+                    true,
+                    "Keep a foreground command that reaches its timeout running as a background job instead of killing it.",
+                ),
+                boolean_property(
+                    "sample-over-cap-glob-results",
+                    "Whether an over-cap glob page is sampled across top-level entries instead of taking the modification-time head.",
                 ),
                 integer_property(
                     "max-result-bytes",
@@ -696,6 +736,15 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-subagent", subagent_row()),
         ("fr-ptc", ptc_row()),
         ("fr-session-projection-cache", projection_cache_row()),
+        ("fr-agent-loop", agent_loop_row()),
+        ("fr-system-prompt", system_prompt_row()),
+        ("fr-tools", tools_row()),
+        ("fr-attachment", attachment_row()),
+        ("fr-permission-presets", permission_presets_row()),
+        ("fr-sandbox", sandbox_row()),
+        ("fr-session", session_row()),
+        ("fr-guard-repeat-reminder", repeat_reminder_row()),
+        ("fr-storage", storage_row()),
     ]
 }
 
@@ -714,13 +763,25 @@ fn working_directory_row() -> Schema {
     )])
 }
 
-/// The `fr-subagent` declaration (dsh `subagent` Config 1:1): the two
-/// host capacity keys (dsh `maxDepth` default 1, `maxActiveSubagents`
-/// default 8). The plugin bakes the dsh defaults — the dylib activation
-/// has no config channel (the fr-shell key-table carrier judgment) — so
-/// the rail documents the surface and rejects foreign keys at assembly.
+/// The `fr-subagent` declaration (dsh `subagent` Config 1:1): the
+/// provider binding, the model-facing tool name, and the two host
+/// capacity keys (dsh `maxDepth` default 1, `maxActiveSubagents` default
+/// 8). The single fr row mounts both in-process providers; `provider`
+/// selects the `subagent` tool's default provider while the fork twin
+/// stays fixed (PRD 19.2 item 41).
 fn subagent_row() -> Schema {
     object(vec![
+        required_enum_property(
+            "provider",
+            &["spawn", "fork"],
+            "The registered provider the subagent tool starts runs on.",
+        ),
+        string_property(
+            "tool-name",
+            &[],
+            "subagent",
+            "Model-facing tool name; each loaded instance must use a distinct name.",
+        ),
         integer_property(
             "max-depth",
             0,
@@ -798,6 +859,25 @@ fn ptc_row() -> Schema {
             3_000,
             "Managed process termination and output-drain grace in milliseconds.",
         ),
+        group_property(
+            "launch",
+            "Worker invocation in the subprocess execution world; omission selects the local carrier (node-script with the node executable).",
+            vec![
+                required_enum_property(
+                    "kind",
+                    &["node-script", "embedded"],
+                    "Start a Node executable with a JavaScript bootstrap, or a packaged executable embedding the private worker.",
+                ),
+                required_string_property(
+                    "executable",
+                    "Executable name or path resolved by the subprocess provider.",
+                ),
+                optional_string_property(
+                    "bootstrap-path",
+                    "Absolute preinstalled bootstrap for node-script; omission maps the package bootstrap into the execution world.",
+                ),
+            ],
+        ),
     ])
 }
 
@@ -867,6 +947,12 @@ fn llm_deepseek_row() -> Schema {
         optional_string_property(
             "base-url",
             "Endpoint base; `$DEEPSEEK_BASE_URL` (trusted layers) overrides at activation.",
+        ),
+        string_property(
+            "api-key-env",
+            &[],
+            "DEEPSEEK_API_KEY",
+            "Environment variable carrying the DeepSeek API key.",
         ),
     ])
     .expect("the rail declaration carries unique keys");
@@ -972,6 +1058,236 @@ fn projection_cache_row() -> Schema {
     ])
 }
 
+/// The `fr-agent-loop` row (dsh `dsh-agent-loop` Config, the capacity
+/// keys): the loop scheduler's per-step parallel cap. The `agents`
+/// startup table belongs to the M2+ multi-agent surface and stays
+/// undeclared until that carrier lands.
+fn agent_loop_row() -> Schema {
+    object(vec![integer_property(
+        "max-parallel-tool-calls",
+        1,
+        Some(MAX_SAFE_INTEGER),
+        10,
+        "Maximum parallel-safe calls in flight per agent step; 1 is serial.",
+    )])
+}
+
+/// The `fr-system-prompt` row: the dsh `dsh-system-prompt` presentation
+/// switches plus the `dsh-agent-instructions` loader keys (the single
+/// system-prompt plugin carries both faces).
+fn system_prompt_row() -> Schema {
+    object(vec![
+        boolean_default_property(
+            "include-harness-identity",
+            true,
+            "Include the fixed harness identity before the deployment persona.",
+        ),
+        boolean_default_property(
+            "include-runtime-context",
+            true,
+            "Include optional runtime-context snapshots in model history; required context remains.",
+        ),
+        optional_string_array_property(
+            "project-root-markers",
+            "Directory entries that identify the project root while walking upward from the current working directory.",
+        ),
+        number_property(
+            "max-bytes",
+            None,
+            None,
+            65_536.0,
+            "UTF-8 byte cap for one rendered baseline or dynamic batch; non-positive or non-finite disables loading.",
+        ),
+        optional_unbounded_number_property(
+            "max-source-bytes",
+            "Maximum UTF-8 bytes read from one instruction file; larger files are ignored.",
+        ),
+    ])
+}
+
+/// The `fr-tools` row (dsh `dsh-tools` Config): the presentation mode and
+/// the PTC sub-call concurrency cap.
+fn tools_row() -> Schema {
+    object(vec![
+        string_property(
+            "mode",
+            &["native", "ptc"],
+            "native",
+            "Model presentation: every visible schema, or only run_code plus the generated SDK prompt.",
+        ),
+        integer_property(
+            "max-parallel-sub-calls",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            10,
+            "Concurrency cap for a run_code program's overlapping sub-calls.",
+        ),
+    ])
+}
+
+/// The `fr-attachment` row (dsh `dsh-attachment-local` Config): the local
+/// backend home and the image admission limits (the normalized-image
+/// keys stay undeclared until their consumer lands).
+fn attachment_row() -> Schema {
+    object(vec![
+        optional_string_property(
+            "home",
+            "Explicit harness home; omitted follows FR_HOME, then ~/.fr.",
+        ),
+        integer_property(
+            "max-image-bytes",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            20_971_520,
+            "Maximum encoded bytes accepted for one submitted image.",
+        ),
+        integer_property(
+            "max-images-per-message",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            20,
+            "Maximum image count accepted in one submitted message.",
+        ),
+        integer_property(
+            "max-message-image-bytes",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            209_715_200,
+            "Maximum aggregate encoded image bytes accepted in one submitted message.",
+        ),
+        integer_property(
+            "max-image-pixels",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            64_000_000,
+            "Maximum intrinsic width multiplied by height accepted for one submitted image.",
+        ),
+        integer_property(
+            "max-image-dimension",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            8_192,
+            "Maximum intrinsic width and maximum intrinsic height accepted for one submitted image.",
+        ),
+    ])
+}
+
+/// The `fr-permission-presets` row (dsh `dsh-permission-presets` Config):
+/// the preset table and the composition default.
+fn permission_presets_row() -> Schema {
+    let preset = object(vec![
+        required_enum_property(
+            "sandbox",
+            &["read-only", "workspace-write", "danger-full-access"],
+            "The sandbox/mode value the preset writes through.",
+        ),
+        required_enum_property(
+            "approval",
+            &["ask", "never"],
+            "The approval/policy value the preset writes through.",
+        ),
+        optional_string_property("name", "Display label a client shows for this preset."),
+        optional_string_property(
+            "description",
+            "One user-facing sentence on what the preset means.",
+        ),
+    ]);
+    object(vec![
+        Property {
+            name: "presets".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(preset),
+                description: Some(
+                    "Preset table: name to sandbox/approval bundle; omission keeps the baked workspace-write and danger-full-access table."
+                        .to_owned(),
+                ),
+            },
+        },
+        optional_string_property(
+            "default-preset",
+            "Default for new sessions; omission derives it from the composed sandbox and approval defaults.",
+        ),
+    ])
+}
+
+/// The `fr-sandbox` row (dsh `dsh-sandbox-policy` Config): the shared
+/// default mode and the agentless fallback root.
+fn sandbox_row() -> Schema {
+    object(vec![
+        string_property(
+            "mode",
+            &["read-only", "workspace-write", "danger-full-access"],
+            "read-only",
+            "File-sandbox mode a session starts from (the fail-safe default).",
+        ),
+        optional_string_property(
+            "workspace-root",
+            "Absolute fallback root for agentless calls and sessions without a cwd.",
+        ),
+    ])
+}
+
+/// The `fr-session` row (dsh `dsh-session-persistence-jsonl` Config): the
+/// optional explicit root and the listing concurrency.
+fn session_row() -> Schema {
+    object(vec![
+        optional_string_property(
+            "root",
+            "Root directory for all session files; omission uses FR_SESSIONS_ROOT, then <FR_HOME>/sessions.",
+        ),
+        integer_property(
+            "list-concurrency",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            3,
+            "Maximum directory, header, and stat reads in flight across all concurrent listings.",
+        ),
+    ])
+}
+
+/// The `fr-guard-repeat-reminder` row (dsh `dsh-repeat-tool-reminder`
+/// Config): the trigger ladder and the detailed-reminder argument cap.
+fn repeat_reminder_row() -> Schema {
+    object(vec![
+        Property {
+            name: "thresholds".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(Schema::Integer {
+                    min: Some(2),
+                    max: None,
+                    default: None,
+                    description: None,
+                }),
+                default: Some(serde_json::json!([3, 5, 8])),
+                description: Some(
+                    "Consecutive-repeat counts that trigger a reminder; values below 2 are refused."
+                        .to_owned(),
+                ),
+            },
+        },
+        integer_property(
+            "arguments-preview-chars",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            500,
+            "Maximum characters of canonical arguments quoted in the detailed reminder.",
+        ),
+    ])
+}
+
+/// The `fr-storage` row (dsh `dsh-storage-domain` Config): fr ships the
+/// JSON backend only, so the default route is fixed.
+fn storage_row() -> Schema {
+    object(vec![string_property(
+        "backend",
+        &["json"],
+        "json",
+        "Default backend name for every domain without an explicit route.",
+    )])
+}
+
 fn compaction_row() -> Schema {
     let mut model_policy_properties = vec![
         required_string_property("provider", "Registered provider route to match."),
@@ -984,6 +1300,7 @@ fn compaction_row() -> Schema {
         required: false,
         schema: Schema::Array {
             items: Box::new(object(model_policy_properties)),
+            default: None,
             description: Some(
                 "Exact provider/model overrides; duplicate targets fail plugin load.".to_owned(),
             ),
@@ -992,6 +1309,45 @@ fn compaction_row() -> Schema {
     properties.push(optional_boolean_property(
         "auto",
         "Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to true.",
+    ));
+    // The dsh compaction-tool-result-pruner, spill-local and spill-policy
+    // package keys ride the one-crate namespace (PRD 4.5).
+    properties.push(integer_property(
+        "threshold-chars",
+        1,
+        Some(MAX_SAFE_INTEGER),
+        8_192,
+        "Prune when total tool-result text exceeds this many Unicode code points.",
+    ));
+    properties.push(integer_property(
+        "head-chars",
+        1,
+        Some(MAX_SAFE_INTEGER),
+        4_096,
+        "Maximum leading Unicode code points retained by the pruner.",
+    ));
+    properties.push(integer_property(
+        "tail-chars",
+        1,
+        Some(MAX_SAFE_INTEGER),
+        1_024,
+        "Maximum trailing Unicode code points retained by the pruner.",
+    ));
+    properties.push(optional_integer_property(
+        "max-inline-tokens",
+        0,
+        "Maximum estimated tokens in a retained result; omission disables spill retention.",
+    ));
+    properties.push(optional_string_property(
+        "spill-root",
+        "Root directory for spill files; omission uses a private per-process temp directory.",
+    ));
+    properties.push(integer_property(
+        "cleanup-period-days",
+        0,
+        Some(MAX_SAFE_INTEGER),
+        30,
+        "Age in days after which a spill file is eligible for the startup cleanup sweep; 0 disables cleanup.",
     ));
     object(properties)
 }
@@ -1176,6 +1532,24 @@ fn required_string_property(name: &str, description: &str) -> Property {
     }
 }
 
+/// One required enumeration string property without a default (the dsh
+/// `z.union([...]).required()` rows; requiredness rides the wrapping
+/// `Property.required`).
+fn required_enum_property(name: &str, candidates: &[&str], description: &str) -> Property {
+    Property {
+        name: name.to_owned(),
+        required: true,
+        schema: Schema::String {
+            candidates: candidates
+                .iter()
+                .map(|candidate| (*candidate).to_owned())
+                .collect(),
+            default: None,
+            description: Some(description.to_owned()),
+        },
+    }
+}
+
 /// One optional enumeration string property without a default (the dsh
 /// `z.union([...])` optional rows).
 fn optional_enum_property(name: &str, candidates: &[&str], description: &str) -> Property {
@@ -1276,6 +1650,7 @@ fn optional_string_array_property(name: &str, description: &str) -> Property {
                 default: None,
                 description: None,
             }),
+            default: None,
             description: Some(description.to_owned()),
         },
     }
@@ -1355,23 +1730,57 @@ mod tests {
             .iter()
             .map(|property| property.name.as_str())
             .collect();
-        assert_eq!(names, vec!["max-depth", "max-active-subagents"]);
+        assert_eq!(
+            names,
+            vec!["provider", "tool-name", "max-depth", "max-active-subagents"]
+        );
+        // The provider binding is required and closed to the two
+        // in-process providers; the tool name defaults to `subagent`.
+        assert!(
+            !violations_empty(schema, &serde_json::json!({})),
+            "the provider is required"
+        );
+        assert!(
+            !violations_empty(schema, &serde_json::json!({"provider": "acp"})),
+            "the provider vocabulary is closed"
+        );
+        let projected = to_json_schema(schema);
+        let rows = projected
+            .pointer("/anyOf/0/properties")
+            .expect("projection properties");
+        assert_eq!(
+            rows.get("tool-name").and_then(|row| row.get("default")),
+            Some(&serde_json::json!("subagent"))
+        );
         // The dsh defaults: maxDepth 1, maxActiveSubagents 8
         // (subagent/src/index.ts `static Config`).
-        assert!(violations_empty(schema, &serde_json::json!({})));
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({"provider": "spawn"})
+        ));
         assert_eq!(integer_default(schema, "max-depth"), Some(1));
         assert_eq!(integer_default(schema, "max-active-subagents"), Some(8));
         assert!(
-            first_message(schema, &serde_json::json!({ "maxDepth": 2 })).contains("unknown"),
+            first_message(
+                schema,
+                &serde_json::json!({ "provider": "spawn", "maxDepth": 2 })
+            )
+            .contains("unknown"),
             "a camelCase key names the rail (kebab-case is the wire spelling)"
         );
         assert_eq!(
-            first_message(schema, &serde_json::json!({ "max-depth": -1 })),
+            first_message(
+                schema,
+                &serde_json::json!({ "provider": "spawn", "max-depth": -1 })
+            ),
             "below minimum",
             "below the dsh min refuses on the key"
         );
         assert_eq!(
-            first_message(schema, &serde_json::json!({ "max-active-subagents": 0 })),
+            first_message(
+                schema,
+                &serde_json::json!({ "provider": "spawn", "max-active-subagents": 0 })
+            ),
             "below minimum",
             "below the dsh min refuses on the key"
         );
@@ -1416,6 +1825,7 @@ mod tests {
                 "prompt-tail-grace-ms",
                 "timeout-ms",
                 "dispose-grace-ms",
+                "bash-local",
             ]
         );
         // Defaults project and an empty config validates against them.
@@ -1516,14 +1926,14 @@ mod tests {
         assert!(
             violations_empty(
                 schema,
-                &serde_json::json!({"allow-parallel-in-progress": true})
+                &serde_json::json!({"allow-parallel-in-progress": true, "sample-over-cap-glob-results": false})
             ),
             "the true choice validates"
         );
         assert!(
             violations_empty(
                 schema,
-                &serde_json::json!({"allow-parallel-in-progress": false})
+                &serde_json::json!({"allow-parallel-in-progress": false, "sample-over-cap-glob-results": false})
             ),
             "the false choice validates"
         );
@@ -1573,7 +1983,7 @@ mod tests {
         assert!(
             violations_empty(
                 schema,
-                &serde_json::json!({"allow-parallel-in-progress": true})
+                &serde_json::json!({"allow-parallel-in-progress": true, "sample-over-cap-glob-results": false})
             ),
             "absence of the optional wake cap validates"
         );
@@ -1653,8 +2063,8 @@ mod tests {
             violations_empty(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "delivery-history-days": 3_650,
                     "delivery-history-records": 10_000,
                 })
@@ -1983,7 +2393,7 @@ mod tests {
         let out_of_range = validate(
             schema,
             &serde_json::json!({
-                "allow-parallel-in-progress": true,
+                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "web-deepseek-api": { "count": 51 },
             }),
         );
@@ -1996,7 +2406,7 @@ mod tests {
         let bad_enum = validate(
             schema,
             &serde_json::json!({
-                "allow-parallel-in-progress": true,
+                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "web-search-perplexity": { "search-recency": "hour" },
             }),
         );
@@ -2009,7 +2419,7 @@ mod tests {
         let unknown_key = validate(
             schema,
             &serde_json::json!({
-                "allow-parallel-in-progress": true,
+                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "web": { "searchProvider": "exa" },
             }),
         );
@@ -2023,7 +2433,7 @@ mod tests {
         let accepted = validate(
             schema,
             &serde_json::json!({
-                "allow-parallel-in-progress": true,
+                "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 "tool-web": { "search-timeout-ms": 60_000.0 },
             }),
         );
@@ -2038,8 +2448,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "max-search-results": 0,
                 })
             ),
@@ -2049,8 +2459,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "search-timeout-ms": 0,
                 })
             ),
@@ -2060,8 +2470,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "search-timeout-ms": 2_147_483_648i64,
                 })
             ),
@@ -2071,8 +2481,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "journal-mode": "memory",
                 })
             ),
@@ -2082,8 +2492,8 @@ mod tests {
             violations_empty(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "max-search-results": 1,
                     "search-timeout-ms": 30_000,
                     "journal-mode": "wal",
@@ -2105,8 +2515,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "max-limit": 9_007_199_254_740_992i64,
                 })
             ),
@@ -2116,8 +2526,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "prepared-session-cache-size": 9_007_199_254_740_992i64,
                 })
             ),
@@ -2127,8 +2537,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "default-limit": 1.5,
                 })
             ),
@@ -2161,8 +2571,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "mode": "fast",
                 })
             ),
@@ -2172,8 +2582,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "timeout": "120s",
                 })
             ),
@@ -2183,7 +2593,7 @@ mod tests {
             violations_empty(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                 })
             ),
             "the minimal builtin row validates (the plan-mode section is baked, not configured)"
@@ -2194,8 +2604,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "snippet-chars": 0,
                 })
             ),
@@ -2205,8 +2615,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "persisted-read-concurrency": 0,
                 })
             ),
@@ -2216,8 +2626,8 @@ mod tests {
             first_message(
                 schema,
                 &serde_json::json!({
-                    "allow-parallel-in-progress": true,
-                    "allow-parallel-in-progress": true,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
+                    "allow-parallel-in-progress": true, "sample-over-cap-glob-results": false,
                     "persisted-read-concurrency": 9_007_199_254_740_992i64,
                 })
             ),
@@ -2255,12 +2665,12 @@ mod tests {
         }
         assert!(violations_empty(
             schema,
-            &serde_json::json!({"allow-parallel-in-progress": true, "backend-type": "pty-x", "timeout-ms": 1000.0, "max-output-chars": 100.0, "description": "x"})
+            &serde_json::json!({"allow-parallel-in-progress": true, "sample-over-cap-glob-results": false, "backend-type": "pty-x", "timeout-ms": 1000.0, "max-output-chars": 100.0, "description": "x"})
         ));
         assert_eq!(
             first_message(
                 schema,
-                &serde_json::json!({"allow-parallel-in-progress": true, "max-result-bytes": 63})
+                &serde_json::json!({"allow-parallel-in-progress": true, "sample-over-cap-glob-results": false, "max-result-bytes": 63})
             ),
             "below minimum"
         );
@@ -2486,6 +2896,12 @@ mod tests {
                 "max-overflow-retries",
                 "model-policies",
                 "auto",
+                "threshold-chars",
+                "head-chars",
+                "tail-chars",
+                "max-inline-tokens",
+                "spill-root",
+                "cleanup-period-days",
             ]
         );
         // Every key is optional; the defaults live in resolution.
@@ -2673,6 +3089,7 @@ mod ptc_row_tests {
                 "max-message-bytes",
                 "max-pending-calls",
                 "grace-ms",
+                "launch",
             ]
         );
         let default_of = |name: &str| {
@@ -2708,5 +3125,455 @@ mod ptc_row_tests {
             &vec!["per-call".to_owned(), "persistent-in-memory".to_owned()]
         );
         assert_eq!(default.as_deref(), Some("per-call"));
+    }
+}
+
+#[cfg(test)]
+mod rail_defaults_tests {
+    use super::lookup;
+    use crate::schema::{Schema, to_json_schema, validate};
+
+    fn violations(schema: &Schema, value: &serde_json::Value) -> usize {
+        validate(schema, value).len()
+    }
+
+    fn defaults(schema: &Schema) -> serde_json::Value {
+        let projected = to_json_schema(schema);
+        projected
+            .pointer("/anyOf/0/properties")
+            .cloned()
+            .expect("the projection carries properties")
+    }
+
+    fn default_of(schema: &Schema, key: &str) -> serde_json::Value {
+        defaults(schema)
+            .get(key)
+            .unwrap_or_else(|| panic!("projection carries {key}"))
+            .get("default")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    fn names(schema: &Schema) -> Vec<String> {
+        let Schema::Object { properties, .. } = schema else {
+            panic!("the rail declaration is an object");
+        };
+        properties
+            .iter()
+            .map(|property| property.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn agent_loop_config_pins_the_parallel_cap() {
+        let schema = lookup("fr-agent-loop").expect("the agent-loop declaration");
+        assert_eq!(names(schema), vec!["max-parallel-tool-calls"]);
+        assert_eq!(
+            default_of(schema, "max-parallel-tool-calls"),
+            serde_json::json!(10)
+        );
+        assert_eq!(violations(schema, &serde_json::json!({})), 0);
+        assert!(
+            violations(schema, &serde_json::json!({"max-parallel-tool-calls": 0})) > 0,
+            "a zero cap is below the minimum"
+        );
+        assert!(
+            violations(schema, &serde_json::json!({"maxParallelToolCalls": 4})) > 0,
+            "the rail spells keys in kebab-case"
+        );
+    }
+
+    #[test]
+    fn system_prompt_config_pins_the_presentation_and_instruction_bounds() {
+        let schema = lookup("fr-system-prompt").expect("the system-prompt declaration");
+        assert_eq!(
+            names(schema),
+            vec![
+                "include-harness-identity",
+                "include-runtime-context",
+                "project-root-markers",
+                "max-bytes",
+                "max-source-bytes",
+            ]
+        );
+        assert_eq!(
+            default_of(schema, "include-harness-identity"),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            default_of(schema, "include-runtime-context"),
+            serde_json::json!(true)
+        );
+        assert_eq!(default_of(schema, "max-bytes"), serde_json::json!(65_536.0));
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "project-root-markers": [".git"],
+                    "max-bytes": 4_096,
+                    "max-source-bytes": 1_024,
+                })
+            ),
+            0
+        );
+        assert!(violations(schema, &serde_json::json!({"project-root-markers": ".git"})) > 0);
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"includeHarnessIdentity": false})
+            ) > 0,
+            "the rail spells keys in kebab-case"
+        );
+    }
+
+    #[test]
+    fn tools_config_pins_mode_and_sub_call_cap() {
+        let schema = lookup("fr-tools").expect("the tools declaration");
+        assert_eq!(names(schema), vec!["mode", "max-parallel-sub-calls"]);
+        assert_eq!(default_of(schema, "mode"), serde_json::json!("native"));
+        assert_eq!(
+            default_of(schema, "max-parallel-sub-calls"),
+            serde_json::json!(10)
+        );
+        assert_eq!(
+            violations(schema, &serde_json::json!({})),
+            0,
+            "the omitted presentation defaults to native"
+        );
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({"mode": "ptc", "max-parallel-sub-calls": 1})
+            ),
+            0
+        );
+        assert!(violations(schema, &serde_json::json!({"mode": "other"})) > 0);
+        assert!(violations(schema, &serde_json::json!({"max-parallel-sub-calls": 0})) > 0);
+    }
+
+    #[test]
+    fn attachment_config_pins_the_image_limits() {
+        let schema = lookup("fr-attachment").expect("the attachment declaration");
+        assert_eq!(
+            names(schema),
+            vec![
+                "home",
+                "max-image-bytes",
+                "max-images-per-message",
+                "max-message-image-bytes",
+                "max-image-pixels",
+                "max-image-dimension",
+            ]
+        );
+        for (key, expected) in [
+            ("max-image-bytes", 20_971_520),
+            ("max-images-per-message", 20),
+            ("max-message-image-bytes", 209_715_200),
+            ("max-image-pixels", 64_000_000),
+            ("max-image-dimension", 8_192),
+        ] {
+            assert_eq!(
+                default_of(schema, key),
+                serde_json::json!(expected),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "home": "/srv/frhome",
+                    "max-image-bytes": 1_024,
+                })
+            ),
+            0
+        );
+        assert!(violations(schema, &serde_json::json!({"max-image-bytes": 0})) > 0);
+        assert!(violations(schema, &serde_json::json!({"maxImageBytes": 1_024})) > 0);
+    }
+
+    #[test]
+    fn permission_presets_config_pins_the_table() {
+        let schema = lookup("fr-permission-presets").expect("the permission-presets declaration");
+        assert_eq!(names(schema), vec!["presets", "default-preset"]);
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "presets": {
+                        "workspace-write": {"sandbox": "workspace-write", "approval": "ask"},
+                        "danger-full-access": {"sandbox": "danger-full-access", "approval": "never"},
+                    },
+                    "default-preset": "workspace-write",
+                })
+            ),
+            0
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "presets": {"broken": {"sandbox": "workspace-write"}}
+                })
+            ) > 0,
+            "a preset without its approval bundle refuses"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "presets": {"broken": {"sandbox": "read-everything", "approval": "ask"}}
+                })
+            ) > 0,
+            "an unknown sandbox mode refuses"
+        );
+    }
+
+    #[test]
+    fn sandbox_config_pins_the_default_mode() {
+        let schema = lookup("fr-sandbox").expect("the sandbox declaration");
+        assert_eq!(names(schema), vec!["mode", "workspace-root"]);
+        assert_eq!(default_of(schema, "mode"), serde_json::json!("read-only"));
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({"mode": "workspace-write", "workspace-root": "/ws"})
+            ),
+            0
+        );
+        assert!(violations(schema, &serde_json::json!({"mode": "open"})) > 0);
+        assert!(violations(schema, &serde_json::json!({"workspaceRoot": "/ws"})) > 0);
+    }
+
+    #[test]
+    fn session_config_pins_root_and_list_concurrency() {
+        let schema = lookup("fr-session").expect("the session declaration");
+        assert_eq!(names(schema), vec!["root", "list-concurrency"]);
+        assert_eq!(default_of(schema, "list-concurrency"), serde_json::json!(3));
+        assert_eq!(violations(schema, &serde_json::json!({})), 0);
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({"root": "/srv/sessions", "list-concurrency": 1})
+            ),
+            0
+        );
+        assert!(violations(schema, &serde_json::json!({"root": 7})) > 0);
+        assert!(violations(schema, &serde_json::json!({"list-concurrency": 0})) > 0);
+    }
+
+    #[test]
+    fn repeat_reminder_config_pins_the_ladder() {
+        let schema = lookup("fr-guard-repeat-reminder").expect("the repeat-reminder declaration");
+        assert_eq!(names(schema), vec!["thresholds", "arguments-preview-chars"]);
+        assert_eq!(
+            default_of(schema, "thresholds"),
+            serde_json::json!([3, 5, 8])
+        );
+        assert_eq!(
+            default_of(schema, "arguments-preview-chars"),
+            serde_json::json!(500)
+        );
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({"thresholds": [3, 5, 8], "arguments-preview-chars": 1})
+            ),
+            0
+        );
+        assert!(
+            violations(schema, &serde_json::json!({"thresholds": [1]})) > 0,
+            "a threshold below 2 refuses"
+        );
+        assert!(violations(schema, &serde_json::json!({"arguments-preview-chars": 0})) > 0);
+    }
+
+    #[test]
+    fn storage_config_pins_the_json_backend() {
+        let schema = lookup("fr-storage").expect("the storage declaration");
+        assert_eq!(names(schema), vec!["backend"]);
+        assert_eq!(default_of(schema, "backend"), serde_json::json!("json"));
+        assert_eq!(violations(schema, &serde_json::json!({})), 0);
+        assert!(violations(schema, &serde_json::json!({"backend": "sqlite"})) > 0);
+    }
+
+    #[test]
+    fn ptc_config_pins_the_launch_object() {
+        let schema = lookup("fr-ptc").expect("the ptc declaration");
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "launch": {
+                        "kind": "node-script",
+                        "executable": "/opt/node",
+                        "bootstrap-path": "/opt/process.js",
+                    }
+                })
+            ),
+            0
+        );
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({"launch": {"kind": "embedded", "executable": "/opt/worker"}})
+            ),
+            0
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"launch": {"kind": "node-script"}})
+            ) > 0,
+            "executable is required"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"launch": {"kind": "pkg", "executable": "/opt/node"}})
+            ) > 0,
+            "only the two dsh carrier kinds are declared"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "launch": {"kind": "embedded", "executable": "/opt/worker", "bootstrap-path": "/x.js"}
+                })
+            ) == 0,
+            "the rail admits the shared union shape; the plugin owns the cross-field rule"
+        );
+    }
+
+    #[test]
+    fn builtin_config_pins_search_and_background_defaults() {
+        let schema = lookup("fr-tools-builtin").expect("the builtin-tools declaration");
+        assert_eq!(
+            default_of(schema, "enable-run-in-background"),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            default_of(schema, "promote-on-timeout"),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            default_of(schema, "max-output-chars"),
+            serde_json::json!(16_000.0)
+        );
+        // The required search switch: absence refuses; both booleans pass.
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"allow-parallel-in-progress": true})
+            ) > 0,
+            "sample-over-cap-glob-results is required"
+        );
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "allow-parallel-in-progress": true,
+                    "sample-over-cap-glob-results": false,
+                    "promote-on-timeout": true,
+                })
+            ),
+            0
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"sample-over-cap-glob-results": "yes"})
+            ) > 0
+        );
+    }
+
+    #[test]
+    fn compaction_config_pins_the_pruner_and_spill_defaults() {
+        let schema = lookup("fr-compaction").expect("the compaction declaration");
+        for (key, expected) in [
+            ("threshold-chars", 8_192),
+            ("head-chars", 4_096),
+            ("tail-chars", 1_024),
+            ("cleanup-period-days", 30),
+        ] {
+            assert_eq!(
+                default_of(schema, key),
+                serde_json::json!(expected),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({"max-inline-tokens": 12_500, "spill-root": "/var/spill"})
+            ),
+            0
+        );
+        assert!(violations(schema, &serde_json::json!({"threshold-chars": 0})) > 0);
+        assert!(violations(schema, &serde_json::json!({"max-inline-tokens": -1})) > 0);
+    }
+
+    #[test]
+    fn deepseek_config_pins_the_api_key_env_default() {
+        let schema = lookup("fr-llm-deepseek").expect("the deepseek declaration");
+        assert_eq!(
+            default_of(schema, "api-key-env"),
+            serde_json::json!("DEEPSEEK_API_KEY")
+        );
+        assert_eq!(
+            violations(schema, &serde_json::json!({"api-key-env": "CUSTOM_KEY"})),
+            0
+        );
+    }
+}
+
+#[cfg(test)]
+mod shell_group_tests {
+    use super::lookup;
+    use crate::schema::{to_json_schema, validate};
+
+    /// The `bash-local` nested group pins the dsh `dsh-bash-local`
+    /// package defaults (PRD 6.4's 120000/600000/64000 layer).
+    #[test]
+    fn shell_config_pins_the_bash_local_group() {
+        let schema = lookup("fr-shell").expect("the fr-shell declaration");
+        let projected = to_json_schema(schema);
+        let group = projected
+            .pointer("/anyOf/0/properties/bash-local/anyOf/0/properties")
+            .cloned()
+            .unwrap_or_else(|| panic!("the bash-local group projects: {projected}"));
+        for (key, expected) in [
+            ("timeout-ms", serde_json::json!(120_000.0)),
+            ("max-timeout-ms", serde_json::json!(600_000.0)),
+            ("max-output-bytes", serde_json::json!(64_000.0)),
+        ] {
+            assert_eq!(
+                group.get(key).and_then(|row| row.get("default")),
+                Some(&expected),
+                "{key}"
+            );
+        }
+        let ok = serde_json::json!({
+            "bash-local": {
+                "cwd": "/repo",
+                "timeout-ms": 60_000,
+                "max-timeout-ms": 600_000,
+                "max-output-bytes": 64_000,
+            }
+        });
+        assert!(
+            validate(schema, &ok).is_empty(),
+            "the group config validates"
+        );
+        let bad = serde_json::json!({"bash-local": {"cwd": 7}});
+        assert!(
+            !validate(schema, &bad).is_empty(),
+            "a non-string cwd refuses"
+        );
+        let foreign = serde_json::json!({"bash-local": {"unknown": 1}});
+        assert!(
+            !validate(schema, &foreign).is_empty(),
+            "the nested group stays closed"
+        );
     }
 }

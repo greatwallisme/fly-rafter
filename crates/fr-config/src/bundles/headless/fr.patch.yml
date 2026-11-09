@@ -59,21 +59,25 @@
     - id: tools
       name: fr-tools
       config:
-        max-parallel-tool-calls: 10
         mode: native
     - id: tools-builtin
       name: fr-tools-builtin
       config:
         allow-parallel-in-progress: true
+        sample-over-cap-glob-results: false
     - id: shell
       name: fr-shell
     - id: compaction
       name: fr-compaction
+      config:
+        max-inline-tokens: 12500
     - id: mcp-resources
       name: fr-mcp-resources
     - id: ptc
       name: fr-ptc
     - id: subagent
       name: fr-subagent
+      config:
+        provider: spawn
     - id: headless-entry
       name: fr-headless

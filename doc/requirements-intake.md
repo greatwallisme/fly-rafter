@@ -376,8 +376,8 @@ Rule: REQ-FR-CONFIG-10 — 默认装配树同型
 
 场景: 装配树名单 diff
   假设 以默认装配导出 dump-config
-  当 与 base cordis.patch.yml 插件 id 集合按品牌映射比对时
-  那么 集合一致且未记载默认值逐项命中
+  当 与冻结的 M1 默认装配名单比对时
+  那么 id 集合一致且未记载默认值逐项命中；与 dsh base 全量集合的差集按 PRD 19.2 条 45 逐条登记
 
 Rule: REQ-FR-CONFIG-6 — 默认值全表枚举（枚举生成）
 
@@ -1076,12 +1076,12 @@ Rule: REQ-FR-CONFIG-6 — 插件 config 目录枚举（catalog 生成）
 场景: config dsh-session-persistence-jsonl root 默认
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
-  那么 配置行 [root:-必填（无默认，防 cwd 漂移）] 的默认值按目录行实现
+  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的默认值按目录行实现
 
 场景: config dsh-session-persistence-jsonl root 约束
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
-  那么 配置行 [root:-必填（无默认，防 cwd 漂移）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-persistence-jsonl listConcurrency 默认
   假设 插件 dsh-session-persistence-jsonl 已注册

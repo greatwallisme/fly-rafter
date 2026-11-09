@@ -862,6 +862,78 @@ mod tests {
     }
 
     #[test]
+    fn layered_materializes_and_snapshots_in_one_pass() {
+        let project = TempLayer::new("dual-proj");
+        let home = TempLayer::new("dual-home");
+        project.write_env("X=x-value\nSHARED=proj\n");
+        home.write_env("Y=y-value\nSHARED=home\n");
+        let mut sink = MapSink::new(&[("ONLY_PROC", "p")]);
+        let snapshot = load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink)
+            .expect("layers load");
+        // The materialize track: project before user, a higher layer is
+        // never overridden.
+        assert_eq!(sink.values.get("X").map(String::as_str), Some("x-value"));
+        assert_eq!(sink.values.get("Y").map(String::as_str), Some("y-value"));
+        assert_eq!(
+            sink.values.get("SHARED").map(String::as_str),
+            Some("proj"),
+            "the project layer outranks the home layer"
+        );
+        // The snapshot track: per-name provenance follows process >
+        // project-env > user-env.
+        let x = snapshot.get("X").expect("project value");
+        assert_eq!(x.source, EnvSource::ProjectEnv);
+        assert_eq!(
+            x.path.as_deref(),
+            Some(project.path.join(ENV_FILENAME).as_path())
+        );
+        let y = snapshot.get("Y").expect("user value");
+        assert_eq!(y.source, EnvSource::UserEnv);
+        let shared = snapshot.get("SHARED").expect("project wins");
+        assert_eq!(shared.source, EnvSource::ProjectEnv);
+    }
+
+    #[test]
+    fn bootstrap_names_are_rejected_everywhere_except_home_proxies() {
+        // The FR_ prefix and the bootstrap names refuse in any .env
+        // layer.
+        for content in ["FR_SESSIONS_ROOT=/x\n", "PATH=/x\n"] {
+            let project = TempLayer::new("boot-proj");
+            let home = TempLayer::new("boot-home");
+            project.write_env(content);
+            let mut sink = MapSink::new(&[]);
+            let error = load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink)
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::EnvBootstrap(_)),
+                "{content:?} refuses"
+            );
+            assert!(sink.values.is_empty(), "nothing materializes on refusal");
+        }
+        // The home layer accepts the proxy four.
+        let project = TempLayer::new("boot-proj2");
+        let home = TempLayer::new("boot-home2");
+        home.write_env("HTTPS_PROXY=http://h:1\n");
+        project.write_env("PLAIN=1\n");
+        let mut sink = MapSink::new(&[]);
+        load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink)
+            .expect("the home-layer proxy is exempt");
+        assert_eq!(
+            sink.values.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://h:1")
+        );
+        // The project layer still refuses the same name.
+        let project = TempLayer::new("boot-proj3");
+        let home = TempLayer::new("boot-home3");
+        project.write_env("HTTPS_PROXY=http://p:1\n");
+        let mut sink = MapSink::new(&[]);
+        assert!(
+            load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink).is_err(),
+            "a project-layer proxy refuses"
+        );
+    }
+
+    #[test]
     fn layered_three_layer_precedence_and_no_override() {
         let project = TempLayer::new("prec-proj");
         let home = TempLayer::new("prec-home");

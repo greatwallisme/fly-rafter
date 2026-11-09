@@ -25,6 +25,7 @@
 //! vocabulary and registry need no locking (the same contract the ABI
 //! export-table documentation gives `setup`/`call` interleaving).
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -224,17 +225,54 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// The parsed row config (the fr-session rail vocabulary): the optional
+/// explicit session root. Omitted, null, or blank values fall back to
+/// the baked environment chain (PRD 19.2 item 40).
+struct RowConfig {
+    root: Option<String>,
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent or JSON `null` yields the
+    /// empty row. Unknown keys are ignored (the fr-tools precedent: the
+    /// assembly rail owns the closed-object gate).
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.is_empty() {
+            return Ok(Self { root: None });
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|error| format!("fr-session config: {error}"))?;
+        if value.is_null() {
+            return Ok(Self { root: None });
+        }
+        let root = match value.get("root") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(root)) => Some(root.clone()),
+            Some(_) => return Err("fr-session config: root must be a string".to_owned()),
+        };
+        Ok(Self { root })
+    }
+}
+
 impl ShellState {
     /// Assembles the state over the vocabulary and the projections
     /// service; `None` declines the activation fail-closed (the relay's
     /// fold call needs the copied vtable — the approval-shell judgment:
-    /// a half-wired seam must not exist).
+    /// a half-wired seam must not exist). The baked environment chain
+    /// resolves the sessions root.
     #[must_use]
     pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+        Self::try_new_with_root(link, None)
+    }
+
+    /// Assembles the state over an explicit root override (the row
+    /// `root` key); an absent or blank value keeps the baked chain.
+    #[must_use]
+    pub fn try_new_with_root(link: Option<HostLink>, explicit_root: Option<&str>) -> Option<Self> {
         let link = link?;
         let vocabulary = EventVocabulary::core();
         // The session-persistence band rides the same assembled runtime the
-        // rlib face tests drive: baked root, core vocabulary, the wall
+        // rlib face tests drive: resolved root, core vocabulary, the wall
         // clock, and a stderr warn hook (2026-11-04 co-load wiring ruling).
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| {
             std::time::SystemTime::now()
@@ -244,21 +282,17 @@ impl ShellState {
                 })
         });
         let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|message: String| {
-            eprintln!("fr: session: {message}");
+            // The deployment warning sink: one diagnostic line per
+            // refusal, never a control-flow path.
+            let _ = writeln!(std::io::stderr(), "fr: session: {message}");
         });
-        let service = crate::service::SessionService::new(
-            &baked_sessions_root(),
-            vocabulary.clone(),
-            clock,
-            warn,
-        )
-        .ok()?;
+        let root = resolve_sessions_root(explicit_root);
+        let service =
+            crate::service::SessionService::new(&root, vocabulary.clone(), clock, warn).ok()?;
         Some(Self {
             vocabulary,
             projections: Projections::new(
-                Arc::new(WireColdRead {
-                    root: baked_sessions_root(),
-                }),
+                Arc::new(WireColdRead { root }),
                 Arc::new(WireFoldCaller { link }),
             ),
             service,
@@ -286,17 +320,30 @@ impl ShellState {
     }
 }
 
-/// The deployment's baked sessions root (the baked-config judgment:
-/// `FR_SESSIONS_ROOT` wins, else the Fly Rafter home plus `sessions`).
-fn baked_sessions_root() -> PathBuf {
-    let sessions_root = std::env::var("FR_SESSIONS_ROOT").ok();
-    let home = std::env::var("FR_HOME").ok();
-    let os_home = std::env::var("HOME").ok();
-    baked_sessions_root_from(
-        sessions_root.as_deref(),
-        home.as_deref(),
-        os_home.as_deref(),
+/// Resolves the sessions root: an explicit row value wins, otherwise the
+/// baked environment chain applies (PRD 19.2 item 40).
+fn resolve_sessions_root(explicit_root: Option<&str>) -> PathBuf {
+    resolve_sessions_root_from(
+        explicit_root,
+        std::env::var("FR_SESSIONS_ROOT").ok().as_deref(),
+        std::env::var("FR_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
     )
+}
+
+/// The pure form of the root resolution: a blank explicit value counts
+/// as absent (the `FR_HOME` blank-unset judgment), then `FR_SESSIONS_ROOT`
+/// wins, else the Fly Rafter home plus `sessions`.
+fn resolve_sessions_root_from(
+    explicit_root: Option<&str>,
+    sessions_root: Option<&str>,
+    home: Option<&str>,
+    os_home: Option<&str>,
+) -> PathBuf {
+    if let Some(root) = explicit_root.filter(|root| !root.trim().is_empty()) {
+        return PathBuf::from(root);
+    }
+    baked_sessions_root_from(sessions_root, home, os_home)
 }
 
 /// The pure form of the baked root (dsh `dshHomePath('sessions')`: the
@@ -450,8 +497,8 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // `teardown`, before the documented UB window opens.
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     let link = if host.is_null() {
         None
@@ -460,7 +507,24 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(link) else {
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for
+        // this call; absent config arrives as null (the fr-ptc judgment).
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-session", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A malformed row config declines activation fail-closed.
+        return std::ptr::null_mut();
+    };
+    let Some(state) = ShellState::try_new_with_root(link, row.root.as_deref()) else {
         // Decline activation (null handle): the relay cannot exist
         // without its fold-call leg.
         return std::ptr::null_mut();
@@ -627,7 +691,7 @@ mod tests {
     use super::{
         DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DESCRIBE,
         METHOD_PROJECTIONS_REGISTER, METHOD_PROJECTIONS_STATE_OF, METHOD_PROJECTIONS_UPDATE,
-        ShellState, baked_sessions_root_from, dispatch,
+        RowConfig, ShellState, baked_sessions_root_from, dispatch, resolve_sessions_root_from,
     };
     use crate::persist::{JsonlBackend, SESSION_FORMAT_VERSION};
     use crate::projections::{ColdLog, ColdLogRead, FoldCaller, Projections};
@@ -834,6 +898,97 @@ mod tests {
             baked_sessions_root_from(None, None, None),
             PathBuf::from(".fly-rafter/sessions")
         );
+    }
+
+    #[test]
+    fn sessions_root_prefers_explicit_and_falls_back() {
+        assert_eq!(
+            resolve_sessions_root_from(
+                Some("/srv/explicit"),
+                Some("/srv/env"),
+                Some("/x/home"),
+                Some("/u")
+            ),
+            PathBuf::from("/srv/explicit")
+        );
+        assert_eq!(
+            resolve_sessions_root_from(Some("   "), Some("/srv/env"), None, None),
+            PathBuf::from("/srv/env"),
+            "a blank explicit value counts as absent"
+        );
+        assert_eq!(
+            resolve_sessions_root_from(None, None, Some("/x/fr-home"), Some("/u")),
+            PathBuf::from("/x/fr-home/sessions")
+        );
+    }
+
+    #[test]
+    fn session_row_config_parses_root() {
+        for bytes in [b"".as_slice(), b"null".as_slice(), b"{}".as_slice()] {
+            assert_eq!(RowConfig::parse(bytes).expect("absent root").root, None);
+        }
+        let row = RowConfig::parse(br#"{"root":"/srv/sessions"}"#).expect("explicit root");
+        assert_eq!(row.root.as_deref(), Some("/srv/sessions"));
+        assert!(
+            RowConfig::parse(br#"{"root":7}"#).is_err(),
+            "non-string roots refuse"
+        );
+        // Unknown keys ride the assembly rail's closed-object gate.
+        assert_eq!(
+            RowConfig::parse(br#"{"list-concurrency":4}"#)
+                .expect("unknown key")
+                .root,
+            None
+        );
+    }
+
+    /// The activation body re-validates the row against the linked
+    /// fr-schema copy (PRD 6.3 dual-side validation): a foreign key the
+    /// plugin's own reader ignores still declines the activation.
+    #[test]
+    fn activation_revalidation_refuses_foreign_keys() {
+        let host = Box::leak(Box::new(FoldHost {
+            requires: Mutex::new(Vec::new()),
+            state: json!({}),
+        })) as &'static FoldHost;
+        let exports = HostExports {
+            host_handle: std::ptr::from_ref(host)
+                .cast::<std::os::raw::c_void>()
+                .cast_mut(),
+            require: fold_require,
+            emit: ok_emit,
+            grant: ok_grant,
+            dispatch: noop_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+        };
+        let foreign = br#"{"root":"/srv","foreign":1}"#;
+        // SAFETY: the exports vtable is valid for the call and the
+        // config bytes outlive it.
+        let state = unsafe {
+            super::setup(
+                std::ptr::from_ref(&exports),
+                foreign.as_ptr(),
+                foreign.len(),
+            )
+        };
+        assert!(
+            state.is_null(),
+            "the linked rail refuses the foreign key before activation"
+        );
+
+        let root = TempRoot::new("activation");
+        let valid = serde_json::json!({"root": root.path().to_string_lossy()});
+        let bytes = serde_json::to_vec(&valid).expect("config bytes");
+        // SAFETY: the exports vtable is valid for the call and the
+        // config bytes outlive it.
+        let state =
+            unsafe { super::setup(std::ptr::from_ref(&exports), bytes.as_ptr(), bytes.len()) };
+        assert!(!state.is_null(), "the valid row activates");
+        // SAFETY: the handle came from the setup call above and is
+        // torn down exactly once.
+        unsafe { super::teardown(state) };
     }
 
     /// A fake host whose require captures the fold payload and replies a

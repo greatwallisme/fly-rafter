@@ -13,6 +13,8 @@ description = "Fly Rafter session log: admission, surface, derivations"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
 fr-wire = { workspace = true }
 indexmap = { workspace = true }
 libc = { workspace = true }
@@ -31,5 +33,7 @@ workspace = true
 
 [dev-dependencies]
 dougong = { workspace = true }
+# The composite PRD 6.4 default-table test loads the config tree.
+fr-config.workspace = true
 dougong-dylib = { workspace = true }
 tokio = { workspace = true }

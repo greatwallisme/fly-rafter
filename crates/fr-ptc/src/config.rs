@@ -29,6 +29,49 @@ impl ExecutionMode {
     }
 }
 
+/// The worker invocation kind (the dsh `LaunchConfig` discriminated
+/// union).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchKind {
+    /// Start a separately installed Node executable and JavaScript
+    /// bootstrap.
+    NodeScript,
+    /// Start the private PTC worker embedded in a packaged executable.
+    Embedded,
+}
+
+/// The deployment-owned worker invocation (dsh `LaunchConfig`).
+///
+/// `bootstrap_path` is only meaningful for [`LaunchKind::NodeScript`];
+/// the embedded arm ignores it (the dsh union strips the unknown key).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct LaunchConfig {
+    /// The launch kind selected by this deployment.
+    pub kind: LaunchKind,
+    /// Executable name or path resolved by the subprocess provider.
+    pub executable: String,
+    /// Absolute preinstalled bootstrap for `node-script`; omission maps
+    /// the package bootstrap into the execution world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_path: Option<String>,
+}
+
+impl Default for LaunchConfig {
+    /// The local carrier default (dsh `resolveLaunch()` for a plain Node
+    /// host: `node-script` with the running executable). fr's host is a
+    /// Rust binary, so the analogue resolves the `node` name on PATH
+    /// (decision D2).
+    fn default() -> Self {
+        Self {
+            kind: LaunchKind::NodeScript,
+            executable: "node".to_owned(),
+            bootstrap_path: None,
+        }
+    }
+}
+
 /// The resolved configuration: every field required, mirroring the dsh
 /// `ResolvedConfig = Required<Config>` after the loader defaults.
 ///
@@ -55,12 +98,15 @@ pub struct PtcConfig {
     pub max_pending_calls: f64,
     /// Managed process termination and output-drain grace in milliseconds.
     pub grace_ms: f64,
+    /// The worker invocation in the subprocess execution world; omission
+    /// selects the local carrier.
+    pub launch: LaunchConfig,
 }
 
 impl Default for PtcConfig {
     /// The loader defaults, verbatim from dsh `NodeConfig` (config.ts
     /// lines 31-44): `per-call`, 120s, 600s, 64MiB, 512MiB, 128MiB,
-    /// 128 pending calls, 3s grace.
+    /// 128 pending calls, 3s grace, and the local launch carrier.
     fn default() -> Self {
         Self {
             execution_mode: ExecutionMode::PerCall,
@@ -71,6 +117,7 @@ impl Default for PtcConfig {
             max_message_bytes: 134_217_728.0,
             max_pending_calls: 128.0,
             grace_ms: 3_000.0,
+            launch: LaunchConfig::default(),
         }
     }
 }
@@ -95,6 +142,17 @@ pub enum ConfigError {
     /// A count or heap field failed its safe-integer gate.
     #[error("ptc-runtime-node: {0} must be an integer")]
     SafeInteger(&'static str),
+    /// The launch executable was empty (dsh `resolveLaunch`).
+    #[error("ptc-runtime-node: launch.executable must be non-empty")]
+    LaunchExecutable,
+    /// The node-script bootstrap path was not absolute (dsh
+    /// `resolveLaunch`).
+    #[error("ptc-runtime-node: launch.bootstrapPath must be absolute")]
+    LaunchBootstrapPath,
+    /// The persistent REPL mode cannot run on the embedded carrier (dsh
+    /// `InMemoryExecution` constructor).
+    #[error("Persistent PTC requires a node-script launch")]
+    PersistentLaunch,
 }
 
 impl PtcConfig {
@@ -108,6 +166,22 @@ impl PtcConfig {
     /// then the timer ceiling over the three delay fields, then the
     /// three integer gates.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        // The dsh constructor resolves the launch before validating the
+        // numeric table (index.ts:56), so the launch refusals lead.
+        if self.launch.executable.is_empty() {
+            return Err(ConfigError::LaunchExecutable);
+        }
+        if self.launch.kind == LaunchKind::NodeScript
+            && let Some(path) = &self.launch.bootstrap_path
+            && !std::path::Path::new(path).is_absolute()
+        {
+            return Err(ConfigError::LaunchBootstrapPath);
+        }
+        if self.execution_mode == ExecutionMode::PersistentInMemory
+            && self.launch.kind == LaunchKind::Embedded
+        {
+            return Err(ConfigError::PersistentLaunch);
+        }
         for (key, value) in self.numeric_fields() {
             if !value.is_finite() || *value <= 0.0 {
                 return Err(ConfigError::NotPositiveFinite(key));
@@ -319,5 +393,61 @@ mod row_tests {
             PtcConfig::from_row_config(br#"{"timeout-ms":-1}"#).is_err(),
             "invalid values fail closed"
         );
+    }
+
+    #[test]
+    fn launch_config_parses_and_validates() {
+        // Omission selects the local carrier (node-script with the node
+        // name resolved on PATH).
+        let config = PtcConfig::from_row_config(b"{}").expect("defaults");
+        assert_eq!(config.launch.kind, LaunchKind::NodeScript);
+        assert_eq!(config.launch.executable, "node");
+        assert_eq!(config.launch.bootstrap_path, None);
+
+        // An explicit node-script bootstrap passes through verbatim.
+        let config = PtcConfig::from_row_config(
+            br#"{"launch":{"kind":"node-script","executable":"/opt/node","bootstrap-path":"/opt/process.js"}}"#,
+        )
+        .expect("explicit bootstrap");
+        assert_eq!(config.launch.executable, "/opt/node");
+        assert_eq!(
+            config.launch.bootstrap_path.as_deref(),
+            Some("/opt/process.js")
+        );
+
+        // The embedded carrier is accepted for per-call execution.
+        let config = PtcConfig::from_row_config(
+            br#"{"launch":{"kind":"embedded","executable":"/opt/worker"}}"#,
+        )
+        .expect("embedded");
+        assert_eq!(config.launch.kind, LaunchKind::Embedded);
+
+        // Refusals: empty executable, relative bootstrap, the
+        // persistent-embedded combination, unknown kind and key.
+        assert_eq!(
+            PtcConfig::from_row_config(br#"{"launch":{"kind":"node-script","executable":""}}"#)
+                .unwrap_err(),
+            "ptc-runtime-node: launch.executable must be non-empty"
+        );
+        assert_eq!(
+            PtcConfig::from_row_config(
+                br#"{"launch":{"kind":"node-script","executable":"node","bootstrap-path":"relative.js"}}"#
+            )
+            .unwrap_err(),
+            "ptc-runtime-node: launch.bootstrapPath must be absolute"
+        );
+        assert_eq!(
+            PtcConfig::from_row_config(
+                br#"{"execution-mode":"persistent-in-memory","launch":{"kind":"embedded","executable":"/opt/worker"}}"#
+            )
+            .unwrap_err(),
+            "Persistent PTC requires a node-script launch"
+        );
+        for bytes in [
+            br#"{"launch":{"kind":"bogus","executable":"node"}}"#.as_slice(),
+            br#"{"launch":{"kind":"node-script","executable":"node","unknown":1}}"#.as_slice(),
+        ] {
+            assert!(PtcConfig::from_row_config(bytes).is_err(), "{bytes:?}");
+        }
     }
 }

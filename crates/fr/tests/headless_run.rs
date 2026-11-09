@@ -516,6 +516,49 @@ fn provider_retry_retries_within_the_policy_and_throws_past_the_limit() {
     assert_eq!(count_type(&log, "assistant/message"), 0, "no commit");
 }
 
+/// The profile selection face: `--profile <name>` and the positional
+/// shorthand select the same profile (dsh args.ts:205-208 twin).
+#[test]
+fn profile_flag_and_shorthand_select_the_same_profile() {
+    require_artifacts();
+    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let home = TempHome::new("profile-select");
+    let dir = home.path().join("profiles/work");
+    std::fs::create_dir_all(&dir).expect("profile dir");
+    std::fs::write(dir.join("profile.yml"), "bundles: []\n").expect("manifest");
+    std::fs::write(
+        dir.join("fr.patch.yml"),
+        "- id: llm-primary\n  config:\n    model: from-work\n",
+    )
+    .expect("profile patch");
+
+    // The flag form: dump-config loads the named profile's patch.
+    let dump = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .args(["dump-config", "--profile", "work"])
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the dump runs");
+    assert_eq!(dump.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&dump.stdout);
+    assert!(
+        stdout.contains("from-work"),
+        "the work profile patch applies: {stdout}"
+    );
+
+    // The shorthand form: `fr work` expands to `--profile work` and boots
+    // the headless composition far enough to answer the entry help.
+    let output = Command::new(env!("CARGO_BIN_EXE_fr"))
+        .args(["work", "--help"])
+        .env("FR_HOME", home.path())
+        .output()
+        .expect("the boot runs");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).starts_with("Usage:"),
+        "the shorthand reaches the entry"
+    );
+}
+
 #[test]
 fn help_prints_the_usage_and_exits_zero() {
     require_artifacts();

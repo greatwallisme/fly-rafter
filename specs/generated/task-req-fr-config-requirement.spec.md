@@ -194,7 +194,7 @@ Scenario: 同一声明派生校验与 JSON Schema 投影
   那么 两者出自同一声明：validate 拒绝枚举外与结构违例值，投影产出 2020-12 关键词面 JSON Schema
 
 Scenario: 激活期链接副本再校验 fail-closed
-  Test: pending_req_fr_config_fail_closed
+  Test: activation_revalidation_refuses_foreign_keys
   假设 插件工件激活体收到违反其 schema 的 config
   当 激活体顶部以 fr-schema 链接副本再校验时
   那么 校验失败按插件装载失败 fail-closed，服务不激活
@@ -319,25 +319,25 @@ Scenario: dump 之外的根调用面
   那么 -V/--version 输出版本号退出码 0，-h/--help 输出用法退出码 0，其余以用法错误行退出码 1 拒绝
 
 Scenario: 未配置时关键默认值生效
-  Test: pending_req_fr_config_requirement
+  Test: unconfigured_startup_resolves_the_critical_defaults
   假设 全默认配置启动
   当 读取解析后的配置时
   那么 provider 为 deepseek-official、model 为 deepseek-flash、权限模式为 workspace-write、bash timeout-ms 为 60000
 
 Scenario: FR_PERMISSION_MODE 覆盖默认权限模式
-  Test: pending_req_fr_config_fr_permission_mode
+  Test: the_baked_default_maps_the_bundle_expression
   假设 FR_PERMISSION_MODE 为 read-only
   当 解析权限模式时
   那么 生效 read-only 而非默认 workspace-write
 
 Scenario: 宿主按子命令装配对应入口 profile
-  Test: pending_req_fr_config_profile
+  Test: headless_assembly_boots_real_dylibs
   假设 调用 fr headless
   当 装配时
   那么 装配 headless 入口 profile，宿主二进制不含 agent 循环实现
 
 Scenario: 事件泵转发入口信号
-  Test: pending_req_fr_config_requirement
+  Test: event_pump_delivers_listened_events
   假设 headless 任务、TUI 按键或 ACP/SDK 协议帧到达
   当 事件泵运转时
   那么 信号被转发到对应入口插件的监听器
@@ -355,41 +355,41 @@ Scenario: dylib 镜像永不卸载
   那么 代码镜像保持驻留不卸载，换版本要求重启进程
 
 Scenario: 第一方 dylib 工件缺失启动失败
-  Test: pending_req_fr_config_dylib
+  Test: missing_first_party_artifact_enters_failures
   假设 patch 行 name 为 fr-session 且解析路径不存在对应 .so
   当 装配收敛时
   那么 该行进入 failures 并按启动失败策略处理，其余槽不受影响
 
 Scenario: 装配产物不含 builtin source
-  Test: pending_req_fr_config_builtin_source
+  Test: assembly_manifest_has_no_builtin_sources
   假设 默认 headless 装配展开完成
   当 检查编译产物全部 source.kind 时
   那么 全部为 dylib，无任何 builtin 条目
 
 Scenario: 会话 realm 域内解析不外泄
-  Test: pending_req_fr_config_realm
+  Test: headless_spawn_places_the_child_session_in_its_own_realm
   假设 会话 realm 内放置了同名插件
   当 会话内 require 该服务时
   那么 先命中域内实现，域内 provide 不外泄到全局默认
 
 Scenario: 插件经 Invoker 通道接入
-  Test: pending_req_fr_config_invoker
+  Test: dylib_artifact_loads_and_serves_the_vocabulary_service
   当 插件（第一方 dylib 或第三方 wasm）跨边界提供服务时
   那么 经事件名加 JSON 载荷 schema 加方法号常量表的 Invoker 契约接入，且 descriptor 声明与能力自检通过
 
 Scenario: profile 选择与缩写
-  Test: pending_req_fr_config_profile
+  Test: profile_flag_and_shorthand_select_the_same_profile
   假设 定义了名为 work 的 profile
   当 分别以 --profile work 与位置参数缩写 fr work 启动时
 
 Scenario: 全表默认值逐项生效
-  Test: pending_req_fr_config_requirement
+  Test: unconfigured_startup_resolves_the_full_default_table
   假设 全默认配置启动
   当 逐项读取会话存储路径、重复工具提醒阈值、glob 与 todo 配置时
   那么 全部与 PRD 6.4 表一致
 
 Scenario: dump-config 插件树与 dsh base patch 同型
-  Test: pending_req_fr_config_dump_config_dsh_base_patch
+  Test: dump_config_and_schema_generated_from_real_assembly
   假设 默认装配导出 fr dump-config
   当 与 dsh packages/bundle/base/cordis.patch.yml 展开的插件树同型比对时
   那么 插件名集合与默认配置逐行同型（品牌键除外）
@@ -401,7 +401,7 @@ Scenario: disabled 行使插件不装载
   那么 该插件不装载且编译产物不含该行实例
 
 Scenario: dylib 与 wasm source 行装载
-  Test: pending_req_fr_config_dylib_wasm_source
+  Test: compiles_resolved_rows_and_excludes_disabled
   假设 装配分别包含第一方 dylib 行与第三方 wasm 行
   当 收敛时
   那么 两种 source 按各自形态装载且能力边界生效
@@ -413,103 +413,103 @@ Scenario: isolate 变更触发 retire 加重插
   那么 该插件先 retire 再重插，其余行不受影响
 
 Scenario: 重复收敛产出 unchanged
-  Test: pending_req_fr_config_unchanged
+  Test: repeated_convergence_reports_only_unchanged
   假设 同一文档连续两次收敛
   当 第二次收敛时
   那么 Report 仅含 unchanged，无 insert/update/retire
 
 Scenario: 装配树名单 diff
-  Test: pending_req_fr_config_diff
+  Test: default_assembly_matches_the_frozen_m1_manifest
   假设 以默认装配导出 dump-config
-  当 与 base cordis.patch.yml 插件 id 集合按品牌映射比对时
-  那么 集合一致且未记载默认值逐项命中
+  当 与冻结的 M1 默认装配名单比对时
+  那么 id 集合一致且未记载默认值逐项命中；与 dsh base 全量集合的差集按 PRD 19.2 条 45 逐条登记
 
 Scenario: 默认值 provider
-  Test: pending_req_fr_config_provider
+  Test: entry_facts_injected_through_document_rows
   假设 全默认配置启动
   当 读取 provider 时
   那么 值为 deepseek-official
 
 Scenario: 默认值 model
-  Test: pending_req_fr_config_model
+  Test: entry_facts_injected_through_document_rows
   假设 全默认配置启动
   当 读取 model 时
   那么 值为 deepseek-flash
 
 Scenario: 默认值 permission-mode
-  Test: pending_req_fr_config_permission_mode
+  Test: the_baked_default_maps_the_bundle_expression
   假设 全默认配置启动
   当 读取 permission-mode 时
   那么 值为 workspace-write
 
 Scenario: 默认值 approval-policy
-  Test: pending_req_fr_config_approval_policy
+  Test: the_baked_default_follows_the_bundle_expression
   假设 全默认配置启动
   当 读取 approval-policy 时
   那么 值为 ask
 
 Scenario: 默认值 bash timeout-ms
-  Test: pending_req_fr_config_bash_timeout_ms
+  Test: bundle_row_overrides_the_bash_timeout
   假设 全默认配置启动
   当 读取 bash timeout-ms 时
   那么 值为 60000
 
 Scenario: 默认值 repeat-thresholds
-  Test: pending_req_fr_config_repeat_thresholds
+  Test: gentle_then_detailed_escalation
   假设 全默认配置启动
   当 读取 repeat-thresholds 时
   那么 值为 [3,5,8]
 
 Scenario: 默认值 argumentsPreviewChars
-  Test: pending_req_fr_config_argumentspreviewchars
+  Test: repeat_reminder_config_pins_the_ladder
   假设 全默认配置启动
   当 读取 argumentsPreviewChars 时
   那么 值为 500
 
 Scenario: 默认值 sample-over-cap-glob-results
-  Test: pending_req_fr_config_sample_over_cap_glob_results
+  Test: headless_bundle_carries_the_frozen_defaults
   假设 全默认配置启动
   当 读取 sample-over-cap-glob-results 时
   那么 值为 false
 
 Scenario: 默认值 allow-parallel-in-progress
-  Test: pending_req_fr_config_allow_parallel_in_progress
+  Test: headless_bundle_carries_the_frozen_defaults
   假设 全默认配置启动
   当 读取 allow-parallel-in-progress 时
   那么 值为 true
 
 Scenario: 默认值 pruner threshold
-  Test: pending_req_fr_config_pruner_threshold
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 全默认配置启动
   当 读取 pruner threshold 时
   那么 值为 8192
 
 Scenario: 默认值 pruner head
-  Test: pending_req_fr_config_pruner_head
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 全默认配置启动
   当 读取 pruner head 时
   那么 值为 4096
 
 Scenario: 默认值 pruner tail
-  Test: pending_req_fr_config_pruner_tail
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 全默认配置启动
   当 读取 pruner tail 时
   那么 值为 1024
 
 Scenario: 默认值 spill max-inline-tokens
-  Test: pending_req_fr_config_spill_max_inline_tokens
+  Test: headless_bundle_carries_the_frozen_defaults
   假设 全默认配置启动
   当 读取 spill max-inline-tokens 时
   那么 值为 12500
 
 Scenario: 默认值 agent-instructions maxBytes
-  Test: pending_req_fr_config_agent_instructions_maxbytes
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 全默认配置启动
   当 读取 agent-instructions maxBytes 时
   那么 值为 65536
 
 Scenario: 默认值 projection-cache
-  Test: pending_req_fr_config_projection_cache
+  Test: headless_bundle_carries_the_frozen_defaults
   假设 全默认配置启动
   当 读取 projection-cache 时
   那么 值为 200 事件 5000ms
@@ -533,73 +533,73 @@ Scenario: 默认值 tool-web searchTimeoutMs
   那么 值为 60000
 
 Scenario: 默认值 tools 默认 mode
-  Test: pending_req_fr_config_tools_mode
+  Test: tools_config_pins_mode_and_sub_call_cap
   假设 全默认配置启动
   当 读取 tools 默认 mode 时
   那么 值为 native
 
 Scenario: 默认值 storage-domain backend
-  Test: pending_req_fr_config_storage_domain_backend
+  Test: storage_config_pins_the_json_backend
   假设 全默认配置启动
   当 读取 storage-domain backend 时
   那么 值为 json
 
 Scenario: 默认值 PTC execution-mode
-  Test: pending_req_fr_config_ptc_execution_mode
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC execution-mode 时
   那么 值为 per-call
 
 Scenario: 默认值 PTC timeoutMs
-  Test: pending_req_fr_config_ptc_timeoutms
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC timeoutMs 时
   那么 值为 120000
 
 Scenario: 默认值 PTC maxTimeoutMs
-  Test: pending_req_fr_config_ptc_maxtimeoutms
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC maxTimeoutMs 时
   那么 值为 600000
 
 Scenario: 默认值 PTC maxOutputBytes
-  Test: pending_req_fr_config_ptc_maxoutputbytes
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC maxOutputBytes 时
   那么 值为 64MiB
 
 Scenario: 默认值 PTC maxOldGenerationSizeMb
-  Test: pending_req_fr_config_ptc_maxoldgenerationsizemb
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC maxOldGenerationSizeMb 时
   那么 值为 512
 
 Scenario: 默认值 PTC maxMessageBytes
-  Test: pending_req_fr_config_ptc_maxmessagebytes
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC maxMessageBytes 时
   那么 值为 128MiB
 
 Scenario: 默认值 PTC maxPendingCalls
-  Test: pending_req_fr_config_ptc_maxpendingcalls
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC maxPendingCalls 时
   那么 值为 128
 
 Scenario: 默认值 PTC graceMs
-  Test: pending_req_fr_config_ptc_gracems
+  Test: config_defaults_match_dsh
   假设 全默认配置启动
   当 读取 PTC graceMs 时
   那么 值为 3000
 
 Scenario: 默认值 max-parallel-sub-calls
-  Test: pending_req_fr_config_max_parallel_sub_calls
+  Test: default_sub_call_cap_matches_the_dsh_default
   假设 全默认配置启动
   当 读取 max-parallel-sub-calls 时
   那么 值为 10
 
 Scenario: 默认值 maxParallelToolCalls
-  Test: pending_req_fr_config_maxparalleltoolcalls
+  Test: the_parallel_cap_carries_the_dsh_default
   假设 全默认配置启动
   当 读取 maxParallelToolCalls 时
   那么 值为 10
@@ -611,31 +611,31 @@ Scenario: 默认值 ACP session-list-page-size
   那么 值为 100
 
 Scenario: 默认值 retry maxRetries
-  Test: pending_req_fr_config_retry_maxretries
+  Test: retry_policy_defaults_and_local_delay
   假设 全默认配置启动
   当 读取 retry maxRetries 时
   那么 值为 5
 
 Scenario: 默认值 retry backoff initial
-  Test: pending_req_fr_config_retry_backoff_initial
+  Test: retry_policy_defaults_and_local_delay
   假设 全默认配置启动
   当 读取 retry backoff initial 时
   那么 值为 500ms
 
 Scenario: 默认值 retry backoff max
-  Test: pending_req_fr_config_retry_backoff_max
+  Test: retry_policy_defaults_and_local_delay
   假设 全默认配置启动
   当 读取 retry backoff max 时
   那么 值为 10000ms
 
 Scenario: config dsh-agent-loop maxParallelToolCalls 默认
-  Test: pending_req_fr_config_config_dsh_agent_loop_maxparalleltoolcalls
+  Test: agent_loop_config_pins_the_parallel_cap
   假设 插件 dsh-agent-loop 已注册
   当 读取解析后配置时
   那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的默认值按目录行实现
 
 Scenario: config dsh-agent-loop maxParallelToolCalls 约束
-  Test: pending_req_fr_config_config_dsh_agent_loop_maxparalleltoolcalls
+  Test: agent_loop_config_pins_the_parallel_cap
   假设 插件 dsh-agent-loop 已注册
   当 校验与生效时
   那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -653,289 +653,289 @@ Scenario: config dsh-agent-loop agents 约束
   那么 配置行 [agents:启动时创建/恢复的 agents] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-agent-instructions projectRootMarkers 默认
-  Test: pending_req_fr_config_config_dsh_agent_instructions_projectrootmarkers
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
   那么 配置行 [projectRootMarkers:string[]（.git 等）] 的默认值按目录行实现
 
 Scenario: config dsh-agent-instructions projectRootMarkers 约束
-  Test: pending_req_fr_config_config_dsh_agent_instructions_projectrootmarkers
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
   那么 配置行 [projectRootMarkers:string[]（.git 等）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-agent-instructions maxBytes 默认
-  Test: pending_req_fr_config_config_dsh_agent_instructions_maxbytes
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
   那么 配置行 [maxBytes:number（非正/非有限禁用加载）] 的默认值按目录行实现
 
 Scenario: config dsh-agent-instructions maxBytes 约束
-  Test: pending_req_fr_config_config_dsh_agent_instructions_maxbytes
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
   那么 配置行 [maxBytes:number（非正/非有限禁用加载）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-agent-instructions maxSourceBytes 默认
-  Test: pending_req_fr_config_config_dsh_agent_instructions_maxsourcebytes
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
   那么 配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的默认值按目录行实现
 
 Scenario: config dsh-agent-instructions maxSourceBytes 约束
-  Test: pending_req_fr_config_config_dsh_agent_instructions_maxsourcebytes
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
   那么 配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-agent-tool-presentation / dsh-tools mode 默认
-  Test: pending_req_fr_config_config_dsh_agent_tool_presentation_dsh_tools_mode
+  Test: tools_config_pins_mode_and_sub_call_cap
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 读取解析后配置时
   那么 配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的默认值按目录行实现
 
 Scenario: config dsh-agent-tool-presentation / dsh-tools mode 约束
-  Test: pending_req_fr_config_config_dsh_agent_tool_presentation_dsh_tools_mode
+  Test: tools_config_pins_mode_and_sub_call_cap
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 校验与生效时
   那么 配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-agent-tool-presentation / dsh-tools maxParallelSubCalls 默认
-  Test: pending_req_fr_config_config_dsh_agent_tool_presentation_dsh_tools_maxparallelsubcalls
+  Test: tools_config_pins_mode_and_sub_call_cap
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 读取解析后配置时
   那么 配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的默认值按目录行实现
 
 Scenario: config dsh-agent-tool-presentation / dsh-tools maxParallelSubCalls 约束
-  Test: pending_req_fr_config_config_dsh_agent_tool_presentation_dsh_tools_maxparallelsubcalls
+  Test: tools_config_pins_mode_and_sub_call_cap
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 校验与生效时
   那么 配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-attachment-local dshHome 默认
-  Test: pending_req_fr_config_config_dsh_attachment_local_dshhome
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
   那么 配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的默认值按目录行实现
 
 Scenario: config dsh-attachment-local dshHome 约束
-  Test: pending_req_fr_config_config_dsh_attachment_local_dshhome
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
   那么 配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-attachment-local maxImageBytes 默认
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagebytes
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
   那么 配置行 [maxImageBytes:20MiB] 的默认值按目录行实现
 
 Scenario: config dsh-attachment-local maxImageBytes 约束
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagebytes
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
   那么 配置行 [maxImageBytes:20MiB] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-attachment-local maxImagesPerMessage 默认
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagespermessage
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
   那么 配置行 [maxImagesPerMessage:20] 的默认值按目录行实现
 
 Scenario: config dsh-attachment-local maxImagesPerMessage 约束
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagespermessage
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
   那么 配置行 [maxImagesPerMessage:20] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-attachment-local maxMessageImageBytes 默认
-  Test: pending_req_fr_config_config_dsh_attachment_local_maxmessageimagebytes
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
   那么 配置行 [maxMessageImageBytes:200MiB] 的默认值按目录行实现
 
 Scenario: config dsh-attachment-local maxMessageImageBytes 约束
-  Test: pending_req_fr_config_config_dsh_attachment_local_maxmessageimagebytes
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
   那么 配置行 [maxMessageImageBytes:200MiB] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-attachment-local maxImagePixels 默认
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagepixels
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
   那么 配置行 [maxImagePixels:64000000] 的默认值按目录行实现
 
 Scenario: config dsh-attachment-local maxImagePixels 约束
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagepixels
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
   那么 配置行 [maxImagePixels:64000000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-attachment-local maxImageDimension 默认
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagedimension
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
   那么 配置行 [maxImageDimension:8192px] 的默认值按目录行实现
 
 Scenario: config dsh-attachment-local maxImageDimension 约束
-  Test: pending_req_fr_config_config_dsh_attachment_local_maximagedimension
+  Test: attachment_config_pins_the_image_limits
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
   那么 配置行 [maxImageDimension:8192px] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-bash-local（执行器默认值真源） cwd 默认
-  Test: pending_req_fr_config_config_dsh_bash_local_cwd
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
   那么 配置行 [cwd:Volatile:process.cwd()] 的默认值按目录行实现
 
 Scenario: config dsh-bash-local（执行器默认值真源） cwd 约束
-  Test: pending_req_fr_config_config_dsh_bash_local_cwd
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
   那么 配置行 [cwd:Volatile:process.cwd()] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-bash-local（执行器默认值真源） timeoutMs 默认
-  Test: pending_req_fr_config_config_dsh_bash_local_timeoutms
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
   那么 配置行 [timeoutMs:Volatile:120000] 的默认值按目录行实现
 
 Scenario: config dsh-bash-local（执行器默认值真源） timeoutMs 约束
-  Test: pending_req_fr_config_config_dsh_bash_local_timeoutms
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
   那么 配置行 [timeoutMs:Volatile:120000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-bash-local（执行器默认值真源） maxTimeoutMs 默认
-  Test: pending_req_fr_config_config_dsh_bash_local_maxtimeoutms
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
   那么 配置行 [maxTimeoutMs:Volatile:600000] 的默认值按目录行实现
 
 Scenario: config dsh-bash-local（执行器默认值真源） maxTimeoutMs 约束
-  Test: pending_req_fr_config_config_dsh_bash_local_maxtimeoutms
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
   那么 配置行 [maxTimeoutMs:Volatile:600000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-bash-local（执行器默认值真源） maxOutputBytes 默认
-  Test: pending_req_fr_config_config_dsh_bash_local_maxoutputbytes
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
   那么 配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的默认值按目录行实现
 
 Scenario: config dsh-bash-local（执行器默认值真源） maxOutputBytes 约束
-  Test: pending_req_fr_config_config_dsh_bash_local_maxoutputbytes
+  Test: shell_config_pins_the_bash_local_group
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
   那么 配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-basic auto 默认
-  Test: pending_req_fr_config_config_dsh_compaction_basic_auto
+  Test: uses_low_friction_service_wide_defaults
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
   那么 配置行 [auto:true] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-basic auto 约束
-  Test: pending_req_fr_config_config_dsh_compaction_basic_auto
+  Test: rejects_invalid_top_level_values
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
   那么 配置行 [auto:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-basic thresholdRatio 默认
-  Test: pending_req_fr_config_config_dsh_compaction_basic_thresholdratio
+  Test: uses_low_friction_service_wide_defaults
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
   那么 配置行 [thresholdRatio:0.8] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-basic thresholdRatio 约束
-  Test: pending_req_fr_config_config_dsh_compaction_basic_thresholdratio
+  Test: rejects_invalid_top_level_values
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
   那么 配置行 [thresholdRatio:0.8] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-basic headroomTokens 默认
-  Test: pending_req_fr_config_config_dsh_compaction_basic_headroomtokens
+  Test: uses_low_friction_service_wide_defaults
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
   那么 配置行 [headroomTokens:65536] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-basic headroomTokens 约束
-  Test: pending_req_fr_config_config_dsh_compaction_basic_headroomtokens
+  Test: rejects_invalid_top_level_values
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
   那么 配置行 [headroomTokens:65536] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-basic retainRatio 默认
-  Test: pending_req_fr_config_config_dsh_compaction_basic_retainratio
+  Test: uses_low_friction_service_wide_defaults
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
   那么 配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-basic retainRatio 约束
-  Test: pending_req_fr_config_config_dsh_compaction_basic_retainratio
+  Test: rejects_invalid_top_level_values
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
   那么 配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-basic compactionRetries 默认
-  Test: pending_req_fr_config_config_dsh_compaction_basic_compactionretries
+  Test: uses_low_friction_service_wide_defaults
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
   那么 配置行 [compactionRetries:1] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-basic compactionRetries 约束
-  Test: pending_req_fr_config_config_dsh_compaction_basic_compactionretries
+  Test: rejects_invalid_top_level_values
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
   那么 配置行 [compactionRetries:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-basic maxOverflowRetries 默认
-  Test: pending_req_fr_config_config_dsh_compaction_basic_maxoverflowretries
+  Test: uses_low_friction_service_wide_defaults
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
   那么 配置行 [maxOverflowRetries:1（0 禁恢复）] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-basic maxOverflowRetries 约束
-  Test: pending_req_fr_config_config_dsh_compaction_basic_maxoverflowretries
+  Test: rejects_invalid_top_level_values
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
   那么 配置行 [maxOverflowRetries:1（0 禁恢复）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-tool-result-pruner thresholdChars 默认
-  Test: pending_req_fr_config_config_dsh_compaction_tool_result_pruner_thresholdchars
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
   那么 配置行 [thresholdChars:8192（Unicode 码点）] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-tool-result-pruner thresholdChars 约束
-  Test: pending_req_fr_config_config_dsh_compaction_tool_result_pruner_thresholdchars
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
   那么 配置行 [thresholdChars:8192（Unicode 码点）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-tool-result-pruner headChars 默认
-  Test: pending_req_fr_config_config_dsh_compaction_tool_result_pruner_headchars
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
   那么 配置行 [headChars:4096] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-tool-result-pruner headChars 约束
-  Test: pending_req_fr_config_config_dsh_compaction_tool_result_pruner_headchars
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
   那么 配置行 [headChars:4096] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-compaction-tool-result-pruner tailChars 默认
-  Test: pending_req_fr_config_config_dsh_compaction_tool_result_pruner_tailchars
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
   那么 配置行 [tailChars:1024] 的默认值按目录行实现
 
 Scenario: config dsh-compaction-tool-result-pruner tailChars 约束
-  Test: pending_req_fr_config_config_dsh_compaction_tool_result_pruner_tailchars
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
   那么 配置行 [tailChars:1024] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -965,37 +965,37 @@ Scenario: config dsh-credentials-local debounceMs 约束
   那么 配置行 [debounceMs:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-headless task 默认
-  Test: pending_req_fr_config_config_dsh_headless_task
+  Test: bare_hyphen_is_the_stdin_marker
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
   那么 配置行 [task:-（省略来自 stdin）] 的默认值按目录行实现
 
 Scenario: config dsh-headless task 约束
-  Test: pending_req_fr_config_config_dsh_headless_task
+  Test: double_dash_turns_the_rest_into_operands
   假设 插件 dsh-headless 已注册
   当 校验与生效时
   那么 配置行 [task:-（省略来自 stdin）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-headless sessionId 默认
-  Test: pending_req_fr_config_config_dsh_headless_sessionid
+  Test: task_words_join_and_json_defaults_off
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
   那么 配置行 [sessionId:-（无存储会话则失败）] 的默认值按目录行实现
 
 Scenario: config dsh-headless sessionId 约束
-  Test: pending_req_fr_config_config_dsh_headless_sessionid
+  Test: session_id_keeps_whitespace_but_rejects_blank
   假设 插件 dsh-headless 已注册
   当 校验与生效时
   那么 配置行 [sessionId:-（无存储会话则失败）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-headless json 默认
-  Test: pending_req_fr_config_config_dsh_headless_json
+  Test: task_words_join_and_json_defaults_off
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
   那么 配置行 [json:false] 的默认值按目录行实现
 
 Scenario: config dsh-headless json 约束
-  Test: pending_req_fr_config_config_dsh_headless_json
+  Test: boolean_flag_with_attached_value_is_unknown_but_raw_scan_stays_off
   假设 插件 dsh-headless 已注册
   当 校验与生效时
   那么 配置行 [json:false] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1049,13 +1049,13 @@ Scenario: config dsh-jobs-local pumpPollMs 约束
   那么 配置行 [pumpPollMs:150] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-llm-deepseek-api-key apiKeyEnv 默认
-  Test: pending_req_fr_config_config_dsh_llm_deepseek_api_key_apikeyenv
+  Test: deepseek_config_pins_the_api_key_env_default
   假设 插件 dsh-llm-deepseek-api-key 已注册
   当 读取解析后配置时
   那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的默认值按目录行实现
 
 Scenario: config dsh-llm-deepseek-api-key apiKeyEnv 约束
-  Test: pending_req_fr_config_config_dsh_llm_deepseek_api_key_apikeyenv
+  Test: deepseek_config_pins_the_api_key_env_default
   假设 插件 dsh-llm-deepseek-api-key 已注册
   当 校验与生效时
   那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1085,49 +1085,49 @@ Scenario: config dsh-lsp-stdio servers 约束
   那么 配置行 [servers:Record 非空] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-mcp-client（stdio 与 streamable-http 两变体） serverName 默认
-  Test: pending_req_fr_config_config_dsh_mcp_client_stdio_streamable_http_servername
+  Test: server_name_pattern_and_uniqueness_enforced
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 读取解析后配置时
   那么 配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的默认值按目录行实现
 
 Scenario: config dsh-mcp-client（stdio 与 streamable-http 两变体） serverName 约束
-  Test: pending_req_fr_config_config_dsh_mcp_client_stdio_streamable_http_servername
+  Test: server_name_pattern_and_uniqueness_enforced
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 校验与生效时
   那么 配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-mcp-client（stdio 与 streamable-http 两变体） maxInstructionBytes 默认
-  Test: pending_req_fr_config_config_dsh_mcp_client_stdio_streamable_http_maxinstructionbytes
+  Test: kebab_case_stdio_config_decodes_with_defaults
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 读取解析后配置时
   那么 配置行 [maxInstructionBytes:32768] 的默认值按目录行实现
 
 Scenario: config dsh-mcp-client（stdio 与 streamable-http 两变体） maxInstructionBytes 约束
-  Test: pending_req_fr_config_config_dsh_mcp_client_stdio_streamable_http_maxinstructionbytes
+  Test: camel_case_keys_refuse
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 校验与生效时
   那么 配置行 [maxInstructionBytes:32768] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-permission-presets presets 默认
-  Test: pending_req_fr_config_config_dsh_permission_presets_presets
+  Test: permission_presets_config_pins_the_table
   假设 插件 dsh-permission-presets 已注册
   当 读取解析后配置时
   那么 配置行 [presets:Record（默认 workspace-write=workspace-write+ask、danger-full-access=danger+never；custom/auto 保留）] 的默认值按目录行实现
 
 Scenario: config dsh-permission-presets presets 约束
-  Test: pending_req_fr_config_config_dsh_permission_presets_presets
+  Test: permission_presets_config_pins_the_table
   假设 插件 dsh-permission-presets 已注册
   当 校验与生效时
   那么 配置行 [presets:Record（默认 workspace-write=workspace-write+ask、danger-full-access=danger+never；custom/auto 保留）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-permission-presets defaultPreset 默认
-  Test: pending_req_fr_config_config_dsh_permission_presets_defaultpreset
+  Test: permission_presets_config_pins_the_table
   假设 插件 dsh-permission-presets 已注册
   当 读取解析后配置时
   那么 配置行 [defaultPreset:Volatile] 的默认值按目录行实现
 
 Scenario: config dsh-permission-presets defaultPreset 约束
-  Test: pending_req_fr_config_config_dsh_permission_presets_defaultpreset
+  Test: permission_presets_config_pins_the_table
   假设 插件 dsh-permission-presets 已注册
   当 校验与生效时
   那么 配置行 [defaultPreset:Volatile] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1145,73 +1145,73 @@ Scenario: config dsh-plan-mode section 约束
   那么 配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-ptc-runtime-node launch 默认
-  Test: pending_req_fr_config_config_dsh_ptc_runtime_node_launch
+  Test: launch_config_parses_and_validates
   假设 插件 dsh-ptc-runtime-node 已注册
   当 读取解析后配置时
   那么 配置行 [launch:node-script|embedded] 的默认值按目录行实现
 
 Scenario: config dsh-ptc-runtime-node launch 约束
-  Test: pending_req_fr_config_config_dsh_ptc_runtime_node_launch
+  Test: launch_config_parses_and_validates
   假设 插件 dsh-ptc-runtime-node 已注册
   当 校验与生效时
   那么 配置行 [launch:node-script|embedded] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-ptc-runtime-node executionMode 默认
-  Test: pending_req_fr_config_config_dsh_ptc_runtime_node_executionmode
+  Test: ptc_config_pins_the_dsh_runtime_defaults
   假设 插件 dsh-ptc-runtime-node 已注册
   当 读取解析后配置时
   那么 配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的默认值按目录行实现
 
 Scenario: config dsh-ptc-runtime-node executionMode 约束
-  Test: pending_req_fr_config_config_dsh_ptc_runtime_node_executionmode
+  Test: ptc_config_pins_the_dsh_runtime_defaults
   假设 插件 dsh-ptc-runtime-node 已注册
   当 校验与生效时
   那么 配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-repeat-tool-reminder thresholds 默认
-  Test: pending_req_fr_config_config_dsh_repeat_tool_reminder_thresholds
+  Test: repeat_reminder_config_pins_the_ladder
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 读取解析后配置时
   那么 配置行 [thresholds:[3,5,8]] 的默认值按目录行实现
 
 Scenario: config dsh-repeat-tool-reminder thresholds 约束
-  Test: pending_req_fr_config_config_dsh_repeat_tool_reminder_thresholds
+  Test: repeat_reminder_config_pins_the_ladder
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 校验与生效时
   那么 配置行 [thresholds:[3,5,8]] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-repeat-tool-reminder argumentsPreviewChars 默认
-  Test: pending_req_fr_config_config_dsh_repeat_tool_reminder_argumentspreviewchars
+  Test: repeat_reminder_config_pins_the_ladder
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 读取解析后配置时
   那么 配置行 [argumentsPreviewChars:500] 的默认值按目录行实现
 
 Scenario: config dsh-repeat-tool-reminder argumentsPreviewChars 约束
-  Test: pending_req_fr_config_config_dsh_repeat_tool_reminder_argumentspreviewchars
+  Test: repeat_reminder_config_pins_the_ladder
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 校验与生效时
   那么 配置行 [argumentsPreviewChars:500] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-sandbox-policy mode 默认
-  Test: pending_req_fr_config_config_dsh_sandbox_policy_mode
+  Test: sandbox_config_pins_the_default_mode
   假设 插件 dsh-sandbox-policy 已注册
   当 读取解析后配置时
   那么 配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的默认值按目录行实现
 
 Scenario: config dsh-sandbox-policy mode 约束
-  Test: pending_req_fr_config_config_dsh_sandbox_policy_mode
+  Test: sandbox_config_pins_the_default_mode
   假设 插件 dsh-sandbox-policy 已注册
   当 校验与生效时
   那么 配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-sandbox-policy workspaceRoot 默认
-  Test: pending_req_fr_config_config_dsh_sandbox_policy_workspaceroot
+  Test: sandbox_config_pins_the_default_mode
   假设 插件 dsh-sandbox-policy 已注册
   当 读取解析后配置时
   那么 配置行 [workspaceRoot:process.cwd()] 的默认值按目录行实现
 
 Scenario: config dsh-sandbox-policy workspaceRoot 约束
-  Test: pending_req_fr_config_config_dsh_sandbox_policy_workspaceroot
+  Test: sandbox_config_pins_the_default_mode
   假设 插件 dsh-sandbox-policy 已注册
   当 校验与生效时
   那么 配置行 [workspaceRoot:process.cwd()] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1253,25 +1253,25 @@ Scenario: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 约束
   那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-session-persistence-jsonl root 默认
-  Test: pending_req_fr_config_config_dsh_session_persistence_jsonl_root
+  Test: session_config_pins_root_and_list_concurrency
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
-  那么 配置行 [root:-必填（无默认，防 cwd 漂移）] 的默认值按目录行实现
+  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的默认值按目录行实现
 
 Scenario: config dsh-session-persistence-jsonl root 约束
-  Test: pending_req_fr_config_config_dsh_session_persistence_jsonl_root
+  Test: session_config_pins_root_and_list_concurrency
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
-  那么 配置行 [root:-必填（无默认，防 cwd 漂移）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-session-persistence-jsonl listConcurrency 默认
-  Test: pending_req_fr_config_config_dsh_session_persistence_jsonl_listconcurrency
+  Test: session_config_pins_root_and_list_concurrency
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
   那么 配置行 [listConcurrency:3] 的默认值按目录行实现
 
 Scenario: config dsh-session-persistence-jsonl listConcurrency 约束
-  Test: pending_req_fr_config_config_dsh_session_persistence_jsonl_listconcurrency
+  Test: session_config_pins_root_and_list_concurrency
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
   那么 配置行 [listConcurrency:3] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1361,49 +1361,49 @@ Scenario: config dsh-skill-filesystem providerName 约束
   那么 配置行 [providerName:'filesystem'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-spill-local cleanupPeriodDays 默认
-  Test: pending_req_fr_config_config_dsh_spill_local_cleanupperioddays
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-spill-local 已注册
   当 读取解析后配置时
   那么 配置行 [cleanupPeriodDays:30（0 禁清理）] 的默认值按目录行实现
 
 Scenario: config dsh-spill-local cleanupPeriodDays 约束
-  Test: pending_req_fr_config_config_dsh_spill_local_cleanupperioddays
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-spill-local 已注册
   当 校验与生效时
   那么 配置行 [cleanupPeriodDays:30（0 禁清理）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-spill-policy maxInlineTokens 默认
-  Test: pending_req_fr_config_config_dsh_spill_policy_maxinlinetokens
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-spill-policy 已注册
   当 读取解析后配置时
   那么 配置行 [maxInlineTokens:-（省略禁保留）] 的默认值按目录行实现
 
 Scenario: config dsh-spill-policy maxInlineTokens 约束
-  Test: pending_req_fr_config_config_dsh_spill_policy_maxinlinetokens
+  Test: compaction_config_pins_the_pruner_and_spill_defaults
   假设 插件 dsh-spill-policy 已注册
   当 校验与生效时
   那么 配置行 [maxInlineTokens:-（省略禁保留）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-subagent maxActiveSubagents 默认
-  Test: pending_req_fr_config_config_dsh_subagent_maxactivesubagents
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-subagent 已注册
   当 读取解析后配置时
   那么 配置行 [maxActiveSubagents:Volatile:8] 的默认值按目录行实现
 
 Scenario: config dsh-subagent maxActiveSubagents 约束
-  Test: pending_req_fr_config_config_dsh_subagent_maxactivesubagents
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-subagent 已注册
   当 校验与生效时
   那么 配置行 [maxActiveSubagents:Volatile:8] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-subagent maxDepth 默认
-  Test: pending_req_fr_config_config_dsh_subagent_maxdepth
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-subagent 已注册
   当 读取解析后配置时
   那么 配置行 [maxDepth:Volatile:1] 的默认值按目录行实现
 
 Scenario: config dsh-subagent maxDepth 约束
-  Test: pending_req_fr_config_config_dsh_subagent_maxdepth
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-subagent 已注册
   当 校验与生效时
   那么 配置行 [maxDepth:Volatile:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1421,25 +1421,25 @@ Scenario: config dsh-subagent-acp providerName 约束
   那么 配置行 [providerName:'acp'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-system-prompt includeHarnessIdentity 默认
-  Test: pending_req_fr_config_config_dsh_system_prompt_includeharnessidentity
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-system-prompt 已注册
   当 读取解析后配置时
   那么 配置行 [includeHarnessIdentity:true] 的默认值按目录行实现
 
 Scenario: config dsh-system-prompt includeHarnessIdentity 约束
-  Test: pending_req_fr_config_config_dsh_system_prompt_includeharnessidentity
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-system-prompt 已注册
   当 校验与生效时
   那么 配置行 [includeHarnessIdentity:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-system-prompt includeRuntimeContext 默认
-  Test: pending_req_fr_config_config_dsh_system_prompt_includeruntimecontext
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-system-prompt 已注册
   当 读取解析后配置时
   那么 配置行 [includeRuntimeContext:true] 的默认值按目录行实现
 
 Scenario: config dsh-system-prompt includeRuntimeContext 约束
-  Test: pending_req_fr_config_config_dsh_system_prompt_includeruntimecontext
+  Test: system_prompt_config_pins_the_presentation_and_instruction_bounds
   假设 插件 dsh-system-prompt 已注册
   当 校验与生效时
   那么 配置行 [includeRuntimeContext:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1505,25 +1505,25 @@ Scenario: config dsh-tool-ask-user timeout 约束
   那么 配置行 [timeout:120s] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-bash / dsh-tool-pwsh enableRunInBackground 默认
-  Test: pending_req_fr_config_config_dsh_tool_bash_dsh_tool_pwsh_enableruninbackground
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 读取解析后配置时
   那么 配置行 [enableRunInBackground:true] 的默认值按目录行实现
 
 Scenario: config dsh-tool-bash / dsh-tool-pwsh enableRunInBackground 约束
-  Test: pending_req_fr_config_config_dsh_tool_bash_dsh_tool_pwsh_enableruninbackground
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 校验与生效时
   那么 配置行 [enableRunInBackground:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-bash / dsh-tool-pwsh promoteOnTimeout 默认
-  Test: pending_req_fr_config_config_dsh_tool_bash_dsh_tool_pwsh_promoteontimeout
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 读取解析后配置时
   那么 配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的默认值按目录行实现
 
 Scenario: config dsh-tool-bash / dsh-tool-pwsh promoteOnTimeout 约束
-  Test: pending_req_fr_config_config_dsh_tool_bash_dsh_tool_pwsh_promoteontimeout
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 校验与生效时
   那么 配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1565,13 +1565,13 @@ Scenario: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent maxOutputCh
   那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-fs-search sampleOverCapGlobResults 默认
-  Test: pending_req_fr_config_config_dsh_tool_fs_search_sampleovercapglobresults
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-fs-search 已注册
   当 读取解析后配置时
   那么 配置行 [sampleOverCapGlobResults:必填] 的默认值按目录行实现
 
 Scenario: config dsh-tool-fs-search sampleOverCapGlobResults 约束
-  Test: pending_req_fr_config_config_dsh_tool_fs_search_sampleovercapglobresults
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-fs-search 已注册
   当 校验与生效时
   那么 配置行 [sampleOverCapGlobResults:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1673,37 +1673,37 @@ Scenario: config dsh-tool-session-query searchTimeoutMs 约束
   那么 配置行 [searchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-str-replace-editor maxOutputChars 默认
-  Test: pending_req_fr_config_config_dsh_tool_str_replace_editor_maxoutputchars
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-str-replace-editor 已注册
   当 读取解析后配置时
   那么 配置行 [maxOutputChars:16000] 的默认值按目录行实现
 
 Scenario: config dsh-tool-str-replace-editor maxOutputChars 约束
-  Test: pending_req_fr_config_config_dsh_tool_str_replace_editor_maxoutputchars
+  Test: builtin_config_pins_search_and_background_defaults
   假设 插件 dsh-tool-str-replace-editor 已注册
   当 校验与生效时
   那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-subagent provider 默认
-  Test: pending_req_fr_config_config_dsh_tool_subagent_provider
+  Test: row_config_requires_a_known_provider
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
   那么 配置行 [provider:必填] 的默认值按目录行实现
 
 Scenario: config dsh-tool-subagent provider 约束
-  Test: pending_req_fr_config_config_dsh_tool_subagent_provider
+  Test: row_config_requires_a_known_provider
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
   那么 配置行 [provider:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-subagent toolName 默认
-  Test: pending_req_fr_config_config_dsh_tool_subagent_toolname
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
   那么 配置行 [toolName:'subagent'（实例名互异）] 的默认值按目录行实现
 
 Scenario: config dsh-tool-subagent toolName 约束
-  Test: pending_req_fr_config_config_dsh_tool_subagent_toolname
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
   那么 配置行 [toolName:'subagent'（实例名互异）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1817,13 +1817,13 @@ Scenario: config dsh-web-deepseek-api / dsh-web-fetch-http sendOriginalQuestion 
   那么 配置行 [sendOriginalQuestion:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: 必需 id 失败拒启动与其余继续
-  Test: pending_req_fr_config_id
+  Test: required_slot_failure_fails_startup_while_non_required_warns
   假设 agent-loop 激活失败、另一非必需工具插件同时失败
   当 启动结算时
   那么 以 StartupError 拒启动并列出失败与等待清单（含 agent-loop），而非必需者仅单条警告
 
 Scenario: 缺注入服务 pending
-  Test: pending_req_fr_config_pending
+  Test: missing_inject_pends_non_required_and_fails_required
   假设 某可选插件声明的注入服务未由任何插件提供
   当 装载时
   那么 该插件 fiber 置 pending 容忍不中止装配；同情形发生在必需 id 上则致命
@@ -1853,7 +1853,7 @@ Scenario: 已设名不被覆盖
   那么 项目 .env 的值被忽略、不替换既有值
 
 Scenario: bootstrap 专名拒绝与代理例外
-  Test: pending_req_fr_config_bootstrap
+  Test: bootstrap_names_are_rejected_everywhere_except_home_proxies
   假设 项目 .env 试图设 FR_SESSIONS_ROOT 与 PATH，家目录 .env 试图设 HTTPS_PROXY
   当 解析各层时
   那么 前两者在任何 .env 层均拒绝（FR_ 前缀与 bootstrap 专名）；家目录层的 HTTPS_PROXY 依例外接受，项目层设代理四键仍拒绝
@@ -1883,7 +1883,7 @@ Scenario: cwd 即家目录时家层不读
   那么 家目录层不读取，仅项目层生效一次
 
 Scenario: materialize 与环境快照双轨
-  Test: pending_req_fr_config_materialize
+  Test: layered_materializes_and_snapshots_in_one_pass
   假设 项目 .env 设未被进程环境定义的变量 X
   当 分层解析完成后
   那么 进程 env 可读到 X，且返回的快照按 process > project-env > user-env 层序提供逐名来源查询

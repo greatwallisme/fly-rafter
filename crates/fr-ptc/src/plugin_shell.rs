@@ -746,6 +746,12 @@ pub(crate) unsafe extern "C" fn setup(
         // duration of the call.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-ptc", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
     let Ok(config) = PtcConfig::from_row_config(config_bytes) else {
         // The refusal text reaches the operator through the host's
         // activation-failure surface (the fr-mcp judgment).
@@ -990,5 +996,10 @@ mod tests {
             PTC_ONLY_INSTRUCTION,
             "`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program."
         );
+    }
+
+    #[test]
+    fn default_sub_call_cap_matches_the_dsh_default() {
+        assert_eq!(super::DEFAULT_MAX_PARALLEL_SUB_CALLS, 10);
     }
 }

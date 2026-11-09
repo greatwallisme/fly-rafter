@@ -1129,9 +1129,12 @@ mod tests {
     /// The in-memory table's seams never spawn in these tests.
     struct LocalSeamsStub;
     impl ExecSeams for LocalSeamsStub {
-        fn resolve_node(&self) -> Result<std::path::PathBuf, crate::runtime::ResolveNodeError> {
-            Err(crate::runtime::ResolveNodeError::NotFound(
-                "node".to_owned(),
+        fn resolve_executable(
+            &self,
+            name: &str,
+        ) -> Result<std::path::PathBuf, crate::runtime::ResolveExecutableError> {
+            Err(crate::runtime::ResolveExecutableError::NotFound(
+                name.to_owned(),
             ))
         }
         fn spawn(
