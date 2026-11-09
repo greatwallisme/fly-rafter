@@ -223,15 +223,15 @@ pub mod user_questions {
     pub const METHOD_UNREGISTER_ANSWERER: u32 = 1203;
 }
 
-/// The `'goal'` service face (owner crate `fr-tools-builtin`; the dsh
+/// The `'goals'` service face (owner crate `fr-tools-builtin`; the dsh
 /// `ctx.goals` seam the `/goal` command consumes).
 ///
 /// The selectors sit in the 1600+ band (the disjoint method-space
 /// judgment; free of the tool, fs, session-query, skills and
 /// user-questions bands of the shared builtin artifact).
-pub mod goal {
+pub mod goals {
     /// The provided service name consumers inject.
-    pub const SERVICE_NAME: &str = "goal";
+    pub const SERVICE_NAME: &str = "goals";
     /// Shell metadata echo (`{}`).
     pub const METHOD_DESCRIBE: u32 = 1600;
     /// Read the session's current goal (`{agent}` → `{goal: View|null}`).
@@ -352,6 +352,12 @@ pub mod approval {
     /// Shell metadata echo.
     pub const METHOD_DESCRIBE: u32 = 0;
     /// One turn-enclosed approval ask.
+    ///
+    /// The request carries `agent`, `tool_name`, optional `call_id`,
+    /// `reason`, the additive `subject` (the evaluated command/operation
+    /// text the prompt and the session allowlist key use), and
+    /// `display_reason`; the answerer endpoint receives the same fields
+    /// and answers `{answer}`.
     pub const METHOD_REQUEST: u32 = 1;
     /// The live policy switch with its user notice.
     pub const METHOD_SET_POLICY: u32 = 2;

@@ -3,7 +3,7 @@
 ## Goal
 将 doc/prd.md（fly-rafter 唯一需求真源）转化为 agent-spec 合约体系（已完成，1193 场景门禁全绿）；随后按 PRD 第 20 节实现 M1（headless）：约 20 个 crate、六条验收标准，质量门四关全绿。
 
-## Phases（Phase 25 M2 TUI 进行中）
+## Phases（M2 TUI 完成，下一里程碑 M3 ACP）
 
 ### Phase 18b d — runner 集成
 **Status:** complete（commit fb10a2e:lifecycle 32/32 全过 0 败 0 跳 quality 1.0;四关 receipt=0;e2e 进程级 5 场景全绿）
@@ -64,13 +64,17 @@
 4. 收口 ✓：session lifecycle 118/118（0 skip）、stamp 118/118、explain 全 pass；知识三门绿；fmt/clippy/test/doc 四关全绿。
 
 ### Phase 25 — M2 TUI（用户裁 1A/2A/3A/4A/5A/6A：fr-commands + user-questions answerer + fr-tui + `fr tui` 入口 + tmux 脚本）
-**Status:** in_progress（25a 合同 ✓；25b fr-commands ✓；25c 服务面 ✓；25d 投影层 ✓；25e 入口 ✓；25f 剩余=TestBackend 绑定/tmux/七步收口）
+**Status:** complete（25a-25f；TUI lifecycle 67/67、commands 21/21 全过 0 skip；四关全绿；guard 0 failed；explain/stamp 干跑 Spec-Passing true；2026-11-09 用户裁 A 审批 subject DTO）
 
 - 25b ✓：fr-commands crate（commands 服务 LIST/EXECUTE + 五内置命令逐字 + 事件声明/广播；14 测）
 - 25c ✓：fr-wire（commands/goal 服务面、user-questions 注册 1202/1203、command/executed 事件）；fr-tools-builtin（answerer 注册链与 ask/timed 派发、goal 服务 1600-1606、plan-mode 控制器 + pre-step flush + narration、descriptor provide += goal）；fr-session 无需改（fr-commands ENSURE 声明）
 - 25d ✓：fr-tui 投影层（markdown/diff/complete/env 四模块带出处头移植 + stderr 口径；model/ui/keys/theme 新写；64 测；clippy 零警告）
 - 25e ✓：fr-tui shell（tui-startup/tui-interaction、grants、answerer 端点、事件总线、crossterm 轮询 + tokio select 主循环、非 TTY 拒绝、tui/exit）；EntryKind::Tui + tui bundle + 宿主入口选择/facts relay/exit 双监听；e2e 3/3（help/non-TTY/dump 选 tui bundle）
-- 25f 剩余：① 53 个 tui 场景的 TestBackend 逐项测试与选择器绑定（keys 模型层测试已有，但 spec 要求 TestBackend 断言）；② commands 12 场景 + 新增场景的内置命令 handler 测试（/goal /compact /feedback /permission /plan 经 fake host）；③ approval/question answerer 的 serve 回环集成测试；④ `scripts/tui-smoke.sh`（tmux capture-pane + mock SSE，覆盖 y/a/n、问题 1-9、holdback、终端恢复）；⑤ lifecycle/guard/explain/stamp + workspace test/doc 四关；⑥ 提交。**本轮未提交。**
+- 25f 剩余（2026-11-09 恢复勘察后细化）：**本轮未提交。**
+  - **f1 实现缺口根修**（合同场景要求，lifecycle 纪律=修码不改合同）：① 行尾 `\`+Enter 换行（现仅 Ctrl/Alt+Enter、Ctrl+J）；② ↑/↓ 仅首/末行翻历史；③ Shift+Tab running 忽略；④ 审批卡超长改为保留尾部+顶部 `… +N more lines`（现保留头部，违反“尾部必须可见”）；⑤ running 工具卡闪烁 glyph（现静态 ●）；⑥ `/` 与 `@` 补全 120ms debounce + 候选菜单 + fuzzy 排序（现完全未接线）；⑦ kitty CSI u 探测接线（`probe_keyboard_enhancement` 现未调用）；⑧ 子代理视图（Ctrl+R 现为占位 notice，改为折叠 `subagent/catalog` 的 docked 面板）；⑨ plan-review intent 拒绝语义（非 approve 选项/Esc → `{cancelled:true}`）；⑩ 队列 discard 折叠（`agent/inbox/discarded`）。
+  - **f2 测试**：① 53 个 tui 场景逐项测试（TestBackend/keys/model/env；共享场景 ≤2 绑定）；② commands 12 场景经 fake host 的内置命令 handler 测试；③ answerer serve 回环（fake HostExports：grant/register → ask park → UI reply → teardown unregister/join）；④ `crates/fr/tests/tui_smoke.rs` 驱动 tmux 脚本。
+  - **f3 脚本**：`scripts/tui-smoke.sh` + Python mock SSE server（y/a/n、问题 1-9、流式 markdown holdback、双击 Ctrl+C 退出、stdout 零字节、终端恢复）。
+  - **f4 收口**：选择器绑定 → lifecycle/guard/explain/stamp + workspace fmt/clippy/test/doc 四关 → 提交。**✓ 全部完成**（bind-tui-tests.py 67+21；TUI 67/67、commands 21/21；四关 EXIT=0；guard 0 failed；explain/stamp Spec-Passing true；合同 Allowed 扩 fr-approval/** + 新场景 subject；goals 服务名勘误回 dsh 逐字）。
 
 1. 勘察 ✓（fr 侧 + dsh commands/user-questions/历史 TUI + shadow render 四份调研全落 findings）
 2. 合同 ✓（裁决 Q1A/Q2A/Q3A/Q4A/Q5A/Q6A；intake→PRD→regen→三 spec；`m2-tui-contract-draft.md` 落盘；tui/commands/config lint 100%）
@@ -79,7 +83,7 @@
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
 
 ## Next Step
-**Phase 25（M2 TUI）勘察进行中：fr 侧（入口硬编码 headless、user-questions 无 answerer 注册/调度、plan-mode GET/SET 缺、goal 未上 wire、feedback/record 无事件类型、commands/fr-tui crate 未建）已钉 findings；等 dsh commands / user-questions / shadow-tui+历史 TUI 三份只读调研完成后，集中向用户呈报设计裁决点，然后写合同。**
+**M2 TUI 已收官（Phase 25 complete）。下一里程碑按 PRD 第 20 节为 M3 ACP 入口：先勘察 dsh `packages/acp` 与 PRD 18.3 字段级条款，列出裁决点后写合同。**
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）

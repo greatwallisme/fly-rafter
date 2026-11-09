@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# M2 TUI acceptance 4 (PRD 18.2 / 20): tmux capture-pane smoke over the real
+# `fr tui` binary and a scripted Messages SSE endpoint. Covers the
+# ask_user_question digits, the approval card y/a/n with the session
+# allowlist prefix skip, the streaming markdown table holdback, a clean
+# double-Ctrl+C exit, the empty stdout stream, and terminal restoration.
+#
+# Requires: target/debug/fr (cargo build --workspace), tmux, python3.
+# Opt-in only; cargo test drives it through crates/fr/tests/tui_smoke.rs.
+#
+# Usage: scripts/tui-smoke.sh
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+FR_BIN=${FR_BIN:-$ROOT/target/debug/fr}
+SERVER=$ROOT/scripts/tui-smoke-server.py
+
+command -v tmux >/dev/null || { echo "missing tmux" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "missing python3" >&2; exit 2; }
+[[ -x "$FR_BIN" ]] || { echo "missing fr binary at $FR_BIN; run: cargo build --workspace" >&2; exit 2; }
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/fr-tui-smoke-XXXXXX")
+SESSION="fr-tui-smoke-$$"
+SERVER_PID=""
+
+cleanup() {
+    tmux kill-session -t "$SESSION" 2>/dev/null || true
+    if [[ -n "$SERVER_PID" ]]; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+    if [[ "${TUI_SMOKE_KEEP:-0}" != "1" ]]; then
+        rm -rf "$WORK"
+    else
+        echo "kept smoke workspace: $WORK" >&2
+    fi
+}
+trap cleanup EXIT
+
+python3 "$SERVER" --port-file "$WORK/port" 2>"$WORK/server.log" &
+SERVER_PID=$!
+for _ in $(seq 1 100); do
+    [[ -s "$WORK/port" ]] && break
+    sleep 0.05
+done
+if [[ ! -s "$WORK/port" ]]; then
+    echo "the scripted endpoint never wrote its port" >&2
+    cat "$WORK/server.log" >&2 || true
+    exit 1
+fi
+PORT=$(cat "$WORK/port")
+mkdir -p "$WORK/ws" "$WORK/home"
+
+snapshot() { tmux capture-pane -p -t "$SESSION" 2>/dev/null || true; }
+
+wait_for() {
+    local pattern=$1 tries=${2:-250}
+    for _ in $(seq 1 "$tries"); do
+        if snapshot | grep -qF -- "$pattern"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "timed out waiting for: $pattern" >&2
+    snapshot >&2
+    return 1
+}
+
+expect_visible() {
+    local pattern=$1
+    if ! snapshot | grep -qF -- "$pattern"; then
+        echo "missing from the pane: $pattern" >&2
+        snapshot >&2
+        return 1
+    fi
+}
+
+expect_absent() {
+    local pattern=$1
+    if snapshot | grep -qF -- "$pattern"; then
+        echo "unexpectedly visible: $pattern" >&2
+        snapshot >&2
+        return 1
+    fi
+}
+
+tmux new-session -d -s "$SESSION" -x 100 -y 32 "bash --noprofile --norc"
+tmux send-keys -t "$SESSION" "cd $WORK/ws" C-m
+tmux send-keys -t "$SESSION" \
+    "export FR_HOME=$WORK/home DEEPSEEK_API_KEY=smoke DEEPSEEK_BASE_URL=http://127.0.0.1:$PORT TERM=xterm-256color" C-m
+tmux send-keys -t "$SESSION" \
+    "( $FR_BIN tui >$WORK/stdout.bin; echo \$? >$WORK/exit.code ); printf 'TTY_RESTORED\n'" C-m
+
+# 1. The first prompt starts the turn; the scripted model then asks the
+#    question. The full-screen dialog carries 1-9 digits and Other.
+wait_for "idle"
+tmux send-keys -t "$SESSION" "run the TUI smoke scenario" C-m
+wait_for "AskUserQuestion"
+expect_visible "Pick a color"
+expect_visible "1. Red"
+expect_visible "2. Blue"
+expect_visible "Other"
+tmux send-keys -t "$SESSION" "1"
+
+# 2. Approval y: the card meta and the three verbatim options.
+wait_for "echo smoke-one"
+expect_visible "Yes, proceed (y)"
+expect_visible "Yes, and don't ask again this session (a)"
+expect_visible "No, don't run it (n)"
+expect_visible "tool: bash"
+tmux send-keys -t "$SESSION" "y"
+
+# 3. Approval a: the command enters the session allowlist.
+wait_for "echo smoke-two"
+expect_absent "echo smoke-two --more"
+tmux send-keys -t "$SESSION" "a"
+
+# 4. The prefix command is auto-allowed (no card); the next distinct command
+#    asks, which proves the allowlist skip without a key press.
+wait_for "printf smoke-denied"
+tmux send-keys -t "$SESSION" "n"
+
+# 5. Streaming markdown holdback: the half table is withheld, then appears
+#    once the closing chunk arrives.
+wait_for "Here is the table:"
+expect_absent "half | table"
+wait_for "All done."
+expect_visible "half"
+expect_visible "a"
+
+# 6. Idle double Ctrl+C exits with code 0 and restores the terminal; stdout
+#    stays data-only for the whole run.
+wait_for "idle"
+tmux send-keys -t "$SESSION" C-c
+sleep 0.2
+tmux send-keys -t "$SESSION" C-c
+wait_for "TTY_RESTORED"
+
+if [[ "$(cat "$WORK/exit.code" 2>/dev/null || echo missing)" != "0" ]]; then
+    echo "the TUI exited non-zero: $(cat "$WORK/exit.code" 2>/dev/null || echo missing)" >&2
+    snapshot >&2
+    exit 1
+fi
+if [[ -s "$WORK/stdout.bin" ]]; then
+    echo "the TUI wrote to stdout: $(wc -c < "$WORK/stdout.bin") bytes" >&2
+    exit 1
+fi
+
+echo "tui smoke: ok"

@@ -136,6 +136,10 @@ pub struct ApprovalAsk {
     pub call_id: Option<String>,
     /// The asker's human-readable explanation of why it is asking.
     pub reason: Option<String>,
+    /// The tool call's evaluated command/operation text (the subject the
+    /// escalation prompt shows; the TUI's session allowlist key). Additive
+    /// DTO field: absent for askers that carry no subject.
+    pub subject: Option<String>,
     /// Localized presentation only; never persisted in audit events.
     pub display_reason: Option<Value>,
 }
@@ -563,6 +567,7 @@ mod tests {
             tool_name: tool.to_owned(),
             call_id: None,
             reason: None,
+            subject: None,
             display_reason: None,
         }
     }

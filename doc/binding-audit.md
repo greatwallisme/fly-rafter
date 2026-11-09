@@ -336,3 +336,16 @@ TOOLS spec 22 条 plugin_manager 场景（12 个选择器）全绑真实测试�
 - **TOOLS 22 条 → 5 钉测**：「调度与呈现」→`plugin_manager_registration_pins_the_row`（行 pin+gate off+string output+四缺席键+card 值）；「越界拒绝」→`argument_gates_carry_the_dsh_texts`（五门文案）；「section 缺席」→`prompt_sections_pin_the_twelve_tools`；18 条参数形状/约束→`plugin_manager_pins_the_catalog_table`（十行全形状+enum+description 非空+string output）；「行为 1」→`approval_gate_runs_before_any_file_touch`（审批先行+拒批零文件触）。
 - **测试基线**：fr-tools-builtin 342→358（plugin_manager_tools 域 14+schema pin 1+plugin pin 1）；clippy 全绿（E0658 表达式位置属性/分页可选整数判定序/insert 根提升/name-less 胜者四起勘误当场修）。
 - **M1 结构性缺席档载**：①FR_PROFILE 由 Phase 18 装配器设置（M1 无 boot=工具启用面恒 PROFILE_REQUIRED 拒绝，备案条 29）；②dsh composeEntries 的 telemetry 注入行与 overlay 层不可见（bundle 载体同属条 27/29 破缺档）。
+
+## 二十二、M2 TUI/commands 绑定审计（53→67 tui + 21 commands，2026-11-09）
+
+TUI 与 commands 两份任务合约的全部场景经 `scripts/bind-tui-tests.py` 一次性绑定（幂等；draft-specs 重生成后可复放）。lifecycle 基线：TUI **67/67 passed / 0 failed / 0 skipped**，commands **21/21 passed / 0 failed / 0 skipped**；lint 两份均 Quality 100%。
+
+- **共享选择器验证（绑定纪律第 6 条，>2 场景映射）**：
+  - `up_and_down_browse_prompt_history` 同时钉「上下方向翻 prompt 历史带 draft 保护」「键位 上方向」「键位 下方向」：测试内 Up 先进入历史、Down 回到底部恢复 draft，两方向各断言一次，三个场景的 Then 均被同一组断言覆盖（方向键语义共享一个历史入口）。
+  - `pageup_pagedown_page_by_five` 同时钉「PageUp PageDown 与滚轮滚动」「键位 PageUp」「键位 PageDown」：主场景的“或滚轮”分支由独立 `wheel_scrolls_one_row` 钉住；PageUp/PageDown 各自断言 ±5，两键语义共享同一翻页入口。
+  - `tmux_smoke_covers_approvals_questions_holdback_and_exit` 同时钉「fr tui 启动 tui profile 并创建会话」「双击 Ctrl+C 退出与终端恢复」「tmux 实机烟雾脚本」：同一脚本一次真实启动 `fr tui`（profile 选择/会话创建/首帧）、走完审批 y/a/n、问题数字直选、holdback、双击 Ctrl+C exit 0、stdout 零字节与 TTY 恢复；三个场景的 Given/Then 是同一进程生命周期的不同截面，拆分测试只会重复整段 tmux 驱动。
+- **合同修订（2026-11-09 用户裁 A）**：审批 ask DTO 增 additive `subject`。根因=answerer serve 端点 park 期间持 fr-tui 实例锁，该实例入站事件派发（含 tool/call）冻结，命令文本不可能先于 ask 到达；`a` 的 command-text allowlist 在真实链路不可达。落地：fr-tools-builtin 以求值文本填充 subject（bash/pwsh `command`，edit/write `file_path`），fr-approval 的 `ApprovalAsk`/`WireAnswerer` 透传，fr-tui 优先消费（回退折叠卡片→工具名）。TUI/commands 合同 Allowed 扩 `crates/fr-approval/**`，并新增场景「审批 ask 携带 command subject」绑 `request_forwards_the_subject_to_the_answerer`。
+- **服务名勘误（PRD 4.4 硬约束）**：fr 原实现把 dsh `goals` 缝命名为 `goal`（25c 合同沿用了错误名）。本轮按 PRD 4.4“服务缝名与 dsh 逐字一致”更正为 `goals`：fr-wire 模块/常量、fr-tools-builtin provide、fr-commands inject 与调用、commands 合同文本、PRD 4.4 列表（并补 M2 新增 `commands` 缝）、`FR_WIRE_SERVICE_NAMES` 冻结名单同步。无行为变化，属命名勘误非 19.2 偏差。
+- **测试基线**：fr-tui 80 lib + 54 scenarios + 1 tmux e2e；fr-commands 14 lib + 12 builtins e2e；fr-approval 33（含 subject 透传）；fr-tools-builtin 412（+subject 断言）。四关：fmt/clippy --workspace --all-targets -D warnings/`FR_DSH_SOURCE` workspace test EXIT=0/doc EXIT=0。guard：0 failed；非 passing 仅 5 份既定队列 spec（acp 30/config 22/builtin 37/subagent 2/sdk 29 skipped）。explain 全 pass；stamp 干跑两份 Spec-Passing true。
+- **已知结构性限制（沿用 25a 记录）**：command/run|done/feedback/record 由 fr-commands 激活期声明，headless 未装 fr-commands 不可读含这些事件的 TUI 会话（Q34A 结构，M2 不改）。

@@ -90,6 +90,21 @@ pub trait ApprovalSeam: Send + Sync {
     /// A transport failure (mapped to `unavailable` by the caller —
     /// the ask never throws).
     fn request(&self, ask: &fr_sandbox::escalation::EscalationAsk) -> Result<String, String>;
+
+    /// Asks with the evaluated command/operation text the prompt and the
+    /// session allowlist need (the additive answerer DTO field). The
+    /// default ignores the subject for askers that carry none.
+    ///
+    /// # Errors
+    ///
+    /// The same transport failures as [`ApprovalSeam::request`].
+    fn request_with_subject(
+        &self,
+        ask: &fr_sandbox::escalation::EscalationAsk,
+        _subject: Option<&str>,
+    ) -> Result<String, String> {
+        self.request(ask)
+    }
 }
 
 /// The composed cross-plugin seam the shell-tool bodies run through.
@@ -610,14 +625,17 @@ pub fn build_request(
 /// The approver bridge: the approval seam folded into the escalation
 /// facet [`fr_sandbox::escalation::EscalationApprover`] consumes (every
 /// transport failure resolves `unavailable` — the ask never throws).
-pub(crate) struct SeamApprover<'a>(pub(crate) &'a dyn ApprovalSeam);
+pub(crate) struct SeamApprover<'a> {
+    pub(crate) seam: &'a dyn ApprovalSeam,
+    pub(crate) subject: Option<&'a str>,
+}
 
 impl fr_sandbox::escalation::EscalationApprover for SeamApprover<'_> {
     fn request(
         &self,
         ask: &fr_sandbox::escalation::EscalationAsk,
     ) -> fr_sandbox::escalation::EscalationOutcome {
-        let Ok(word) = self.0.request(ask) else {
+        let Ok(word) = self.seam.request_with_subject(ask, self.subject) else {
             return fr_sandbox::escalation::EscalationOutcome::Unavailable;
         };
         fr_sandbox::escalation::EscalationOutcome::parse(&word)
@@ -715,7 +733,10 @@ through",
         )
     })?;
     let approval = fr_sandbox::escalation::EscalationApproval {
-        approver: Some(&SeamApprover(seams.approval())),
+        approver: Some(&SeamApprover {
+            seam: seams.approval(),
+            subject: Some(args.command.as_str()),
+        }),
         agent: Some(agent_word),
         call_id,
         tool_name: variant.name(),
@@ -1275,6 +1296,7 @@ mod tests {
         started: Mutex<Vec<(String, String)>>,
         kills: Mutex<Vec<(String, Option<String>)>>,
         removed: Mutex<Vec<String>>,
+        subjects: Mutex<Vec<Option<String>>>,
         existing_dir: &'static str,
         /// The wait-call count at which the scripted job flips to its
         /// killed-abort view (the watcher's kill landing between
@@ -1306,6 +1328,7 @@ mod tests {
                 started: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
                 removed: Mutex::new(Vec::new()),
+                subjects: Mutex::new(Vec::new()),
                 existing_dir: "/ws",
                 flip_after: None,
                 wait_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1331,6 +1354,7 @@ mod tests {
                 started: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
                 removed: Mutex::new(Vec::new()),
+                subjects: Mutex::new(Vec::new()),
                 existing_dir: "/ws",
                 flip_after: None,
                 wait_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1372,6 +1396,7 @@ mod tests {
                 started: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
                 removed: Mutex::new(Vec::new()),
+                subjects: Mutex::new(Vec::new()),
                 existing_dir: "/ws",
                 flip_after: None,
                 wait_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1387,6 +1412,18 @@ mod tests {
 
     impl ApprovalSeam for ScriptSeams {
         fn request(&self, _ask: &fr_sandbox::escalation::EscalationAsk) -> Result<String, String> {
+            Ok(self.approval_word.clone())
+        }
+
+        fn request_with_subject(
+            &self,
+            _ask: &fr_sandbox::escalation::EscalationAsk,
+            subject: Option<&str>,
+        ) -> Result<String, String> {
+            self.subjects
+                .lock()
+                .expect("subjects")
+                .push(subject.map(str::to_owned));
             Ok(self.approval_word.clone())
         }
     }
@@ -1756,6 +1793,11 @@ mod tests {
         let (started, call) = &seams.started.lock().expect("started")[0];
         assert!(started.starts_with("bash:make"), "got {started}");
         assert_eq!(call, "c9");
+        assert_eq!(
+            seams.subjects.lock().expect("subjects").clone(),
+            vec![Some("make".to_owned())],
+            "the escalation ask carries the evaluated command as its subject"
+        );
     }
 
     /// The value validation refusals ride the dsh texts verbatim.

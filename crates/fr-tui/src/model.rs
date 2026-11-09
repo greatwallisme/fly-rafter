@@ -14,6 +14,35 @@ use fr_wire::message::{KnownMessage, Message};
 use fr_wire::stream::{KnownStreamChunk, StreamChunk};
 use serde_json::Value;
 
+use crate::complete::{
+    CompletionItem, CompletionState, at_mention_at, mention_escape, slash_query,
+};
+
+/// The completion debounce from PRD 18.2 (milliseconds).
+pub const COMPLETION_DEBOUNCE_MS: i64 = 120;
+
+/// The two completion trigger families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionKind {
+    /// A `/` command-name query.
+    Command,
+    /// An `@` file-mention query.
+    File,
+}
+
+/// One pending completion query and the byte range a candidate replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionQuery {
+    /// Which candidate universe applies.
+    pub kind: CompletionKind,
+    /// The text after the trigger (`/` or `@` removed).
+    pub query: String,
+    /// Replace range start (the trigger byte).
+    pub start: usize,
+    /// Replace range end (the token end).
+    pub end: usize,
+}
+
 /// A notice severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Level {
@@ -161,6 +190,9 @@ pub struct QuestionView {
     pub multi_select: bool,
     /// The plan-review approve label, when the intent names one.
     pub approve: Option<String>,
+    /// Whether the ask carries the `plan-review` intent (a non-approve
+    /// answer cancels the review).
+    pub plan_review: bool,
 }
 
 /// The full-screen question dialog state.
@@ -260,6 +292,17 @@ pub struct TodoRow {
     pub status: String,
 }
 
+/// One durable child row (the parent's `subagent/catalog` fold).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRow {
+    /// The child session identity.
+    pub id: String,
+    /// The durable creation label, when the row carries one.
+    pub label: Option<String>,
+    /// The discovery mode (`one-shot`/`continuable`/`external`/`unknown`).
+    pub mode: String,
+}
+
 /// The TUI model.
 #[expect(
     clippy::struct_excessive_bools,
@@ -307,6 +350,16 @@ pub struct Model {
     pub todos: Vec<TodoRow>,
     /// Whether the task panel is open.
     pub task_panel: bool,
+    /// The durable direct-child catalog (Ctrl+R subagent panel).
+    pub subagents: Vec<SubagentRow>,
+    /// Whether the subagent panel is open.
+    pub subagent_panel: bool,
+    /// The open completion menu, when candidates are offered.
+    pub completion: Option<CompletionState>,
+    /// The active completion query and its replacement range.
+    pub completion_query: Option<CompletionQuery>,
+    /// The debounce deadline for the active query (epoch ms).
+    completion_due_ms: Option<i64>,
     /// The plan-mode active flag.
     pub plan_active: bool,
     /// The turn/step counters.
@@ -354,6 +407,11 @@ impl Model {
             help: false,
             todos: Vec::new(),
             task_panel: false,
+            subagents: Vec::new(),
+            subagent_panel: false,
+            completion: None,
+            completion_query: None,
+            completion_due_ms: None,
             plan_active: false,
             turn: 0,
             usage_in: 0,
@@ -397,17 +455,24 @@ impl Model {
                 }
             }
             SessionEventData::ToolCall(data) => {
-                self.blocks.push(Block::Tool(ToolCard {
-                    call_id: data.call_id.0.clone(),
-                    name: data.name.clone(),
-                    arguments: data.arguments.clone(),
-                    created_ms: event.time,
-                    started_ms: None,
-                    finished_ms: None,
-                    error: None,
-                    result: None,
-                    expanded: false,
-                }));
+                // A card observed from the live log before the event lane
+                // delivered the same call must not be duplicated.
+                let known = self.blocks.iter().any(
+                    |block| matches!(block, Block::Tool(card) if card.call_id == data.call_id.0),
+                );
+                if !known {
+                    self.blocks.push(Block::Tool(ToolCard {
+                        call_id: data.call_id.0.clone(),
+                        name: data.name.clone(),
+                        arguments: data.arguments.clone(),
+                        created_ms: event.time,
+                        started_ms: None,
+                        finished_ms: None,
+                        error: None,
+                        result: None,
+                        expanded: false,
+                    }));
+                }
             }
             SessionEventData::ToolResult(data) => {
                 let text = message_text(&data.message);
@@ -430,7 +495,7 @@ impl Model {
             | SessionEventData::DeveloperMessage(_)
             | SessionEventData::SystemMessage(_) => {}
             SessionEventData::Unknown(unknown) => {
-                self.apply_unknown(&unknown.type_name, &unknown.data)
+                self.apply_unknown(&unknown.type_name, &unknown.data);
             }
         }
         self.scroll_to_bottom_if_following();
@@ -494,6 +559,10 @@ impl Model {
                 self.plan_active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
             }
             "todo/write" => self.apply_todos(data),
+            "subagent/catalog" => self.apply_catalog_row(data),
+            "agent/inbox/discarded" => {
+                self.apply_inbox_discarded(&Value::Object(data.clone()));
+            }
             "permission/preset" => {
                 if let Some(preset) = data.get("preset").and_then(Value::as_str) {
                     preset.clone_into(&mut self.preset);
@@ -526,7 +595,7 @@ impl Model {
         }
     }
 
-    /// Replaces the task-list snapshot from one `todo/write` payload.
+    /// Replaces the task-list snapshot from one task-list write payload.
     fn apply_todos(&mut self, data: &serde_json::Map<String, Value>) {
         let Some(items) = data.get("todos").and_then(Value::as_array) else {
             return;
@@ -544,6 +613,115 @@ impl Model {
                 })
             })
             .collect();
+    }
+
+    /// Upserts one `subagent/catalog` row into the panel snapshot.
+    fn apply_catalog_row(&mut self, data: &serde_json::Map<String, Value>) {
+        let Some(id) = data.get("childId").and_then(Value::as_str) else {
+            return;
+        };
+        let row = SubagentRow {
+            id: id.to_owned(),
+            label: data.get("label").and_then(Value::as_str).map(str::to_owned),
+            mode: data
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned(),
+        };
+        match self.subagents.iter_mut().find(|entry| entry.id == id) {
+            Some(entry) => *entry = row,
+            None => self.subagents.push(row),
+        }
+    }
+
+    /// Removes one discarded inbox message from the queued preview.
+    ///
+    /// The payload carries the whole wire message; a text match removes
+    /// the exact preview line, and any other shape removes the newest
+    /// queued row (the discard always consumed one submission).
+    pub fn apply_inbox_discarded(&mut self, payload: &Value) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let text = payload
+            .get("message")
+            .cloned()
+            .and_then(|message| serde_json::from_value::<Message>(message).ok())
+            .map(|message| message_text(&message))
+            .unwrap_or_default();
+        let first = text.lines().next().unwrap_or("");
+        if let Some(index) = self.queue.iter().rposition(|queued| queued.text == first) {
+            self.queue.remove(index);
+        } else {
+            self.queue.pop();
+        }
+    }
+
+    /// Recomputes the completion query and re-arms the debounce when the
+    /// query changed (`now_ms` is the loop clock; tests pass a fake one).
+    pub fn refresh_completion(&mut self, now_ms: i64) {
+        let next = current_completion_query(self);
+        if next == self.completion_query {
+            return;
+        }
+        self.completion_query = next;
+        self.completion = None;
+        self.completion_due_ms = self
+            .completion_query
+            .as_ref()
+            .map(|_| now_ms.saturating_add(COMPLETION_DEBOUNCE_MS));
+    }
+
+    /// Returns the query once its debounce elapsed and no menu is open
+    /// (the caller computes the candidate universe and calls
+    /// [`Model::set_completion`]).
+    pub fn poll_completion(&mut self, now_ms: i64) -> Option<CompletionQuery> {
+        let due = self.completion_due_ms?;
+        if now_ms < due || self.completion.is_some() {
+            return None;
+        }
+        self.completion_query.clone()
+    }
+
+    /// Installs the ranked candidates for the active query (empty closes).
+    pub fn set_completion(&mut self, items: Vec<CompletionItem>) {
+        self.completion = if items.is_empty() {
+            None
+        } else {
+            Some(CompletionState::new(items))
+        };
+        self.completion_due_ms = None;
+    }
+
+    /// Closes the menu and forgets the pending query.
+    pub fn close_completion(&mut self) {
+        self.completion = None;
+        self.completion_query = None;
+        self.completion_due_ms = None;
+    }
+
+    /// Applies the selected candidate to the input buffer; returns the
+    /// applied label, or `None` when nothing is selected.
+    pub fn apply_completion(&mut self) -> Option<String> {
+        let selected = self.completion.as_ref()?.selected_label()?.to_owned();
+        let query = self.completion_query.clone()?;
+        let replacement = match query.kind {
+            CompletionKind::Command => format!("{selected} "),
+            CompletionKind::File => format!("@{} ", mention_escape(&selected)),
+        };
+        self.input
+            .replace_range(query.start..query.end, &replacement);
+        self.caret = query.start + replacement.len();
+        self.close_completion();
+        Some(selected)
+    }
+
+    /// Drops the open menu after an input edit (the next tick re-arms).
+    pub fn invalidate_completion(&mut self) {
+        self.completion = None;
+        self.completion_query = None;
+        self.completion_due_ms = None;
     }
 
     /// Marks one tool card settled (the first matching card in call order).
@@ -712,6 +890,30 @@ impl Model {
     }
 }
 
+/// Derives the active completion query from the buffer and caret.
+fn current_completion_query(model: &Model) -> Option<CompletionQuery> {
+    if let Some(query) = slash_query(&model.input) {
+        let trimmed = model.input.trim_start();
+        let start = model.input.len() - trimmed.len();
+        return Some(CompletionQuery {
+            kind: CompletionKind::Command,
+            query,
+            start,
+            end: model.input.len(),
+        });
+    }
+    let mention = at_mention_at(&model.input, model.caret)?;
+    if !mention.looks_like_a_path() {
+        return None;
+    }
+    Some(CompletionQuery {
+        kind: CompletionKind::File,
+        query: mention.path.clone(),
+        start: mention.start,
+        end: mention.end,
+    })
+}
+
 /// The visible text of one wire message (text and reasoning blocks joined;
 /// non-text blocks render as short markers).
 #[must_use]
@@ -727,9 +929,11 @@ pub fn message_text(message: &Message) -> String {
                 parts.push(text.clone());
             }
             ContentBlock::Known(KnownContentBlock::Image { .. }) => {
-                parts.push("[image]".to_owned())
+                parts.push("[image]".to_owned());
             }
-            ContentBlock::Known(KnownContentBlock::File { .. }) => parts.push("[file]".to_owned()),
+            ContentBlock::Known(KnownContentBlock::File { .. }) => {
+                parts.push("[file]".to_owned());
+            }
             ContentBlock::Known(KnownContentBlock::ToolCall { name, .. }) => {
                 parts.push(format!("[tool call: {name}]"));
             }

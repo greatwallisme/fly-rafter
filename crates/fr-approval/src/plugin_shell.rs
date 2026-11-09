@@ -222,6 +222,7 @@ impl Answerer for WireAnswerer {
             "tool_name": ask.tool_name,
             "call_id": ask.call_id,
             "reason": ask.reason,
+            "subject": ask.subject,
             "display_reason": ask.display_reason,
         });
         let bytes = serde_json::to_vec(&payload)

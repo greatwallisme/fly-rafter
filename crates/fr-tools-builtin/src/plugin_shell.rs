@@ -65,7 +65,7 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goal\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -294,11 +294,20 @@ impl crate::tools::RouteHeaderSeam for WireSeams {
 
 impl crate::tools::ApprovalSeam for WireSeams {
     fn request(&self, ask: &fr_sandbox::escalation::EscalationAsk) -> Result<String, String> {
+        self.request_with_subject(ask, None)
+    }
+
+    fn request_with_subject(
+        &self,
+        ask: &fr_sandbox::escalation::EscalationAsk,
+        subject: Option<&str>,
+    ) -> Result<String, String> {
         let payload = json!({
             "agent": ask.agent,
             "tool_name": ask.tool_name,
             "call_id": ask.call_id,
             "reason": ask.reason,
+            "subject": subject,
             "display_reason": { "en": ask.display_reason.en, "zh": ask.display_reason.zh },
         });
         let bytes = serde_json::to_vec(&payload)
@@ -3301,7 +3310,7 @@ fn goal_ref_of(request: &Value) -> Result<crate::goal::GoalRef, String> {
 /// Serves the `'goal'` service face (the `/goal` command's domain
 /// access; the tool bodies keep their open-turn authority gates).
 fn serve_goal(state: &BuiltinState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    use fr_wire::services::goal as wire;
+    use fr_wire::services::goals as wire;
     if method == wire::METHOD_DESCRIBE {
         return Ok(json!({
             "name": PLUGIN_NAME,
@@ -3768,7 +3777,7 @@ unsafe extern "C" fn call(
         .contains(&method)
     {
         serve_plan_mode(state, method, payload)
-    } else if (fr_wire::services::goal::METHOD_DESCRIBE..=fr_wire::services::goal::METHOD_CLEAR)
+    } else if (fr_wire::services::goals::METHOD_DESCRIBE..=fr_wire::services::goals::METHOD_CLEAR)
         .contains(&method)
     {
         serve_goal(state, method, payload)
@@ -5621,7 +5630,7 @@ mod tests {
                 "fs",
                 "user-questions",
                 "plan-mode",
-                "goal",
+                "goals",
                 "session-query",
                 "skills"
             ])

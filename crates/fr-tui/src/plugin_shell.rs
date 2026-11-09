@@ -12,6 +12,7 @@
 //! reply with the user's decision.
 
 use std::io::Write as _;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,10 +23,12 @@ use dougong_abi::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::complete::{CompletionItem, fuzzy_score, rank_files};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
-    ApprovalDialog, Block, Model, QuestionDialog, QuestionOptionView, QuestionView,
+    ApprovalDialog, Block, CompletionKind, CompletionQuery, Model, QuestionDialog,
+    QuestionOptionView, QuestionView,
 };
 use crate::theme::Palette;
 use crate::ui;
@@ -69,7 +72,7 @@ const DESCRIPTOR: &[u8] = concat!(
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
-     \"command/executed\":7}}"
+     \"command/executed\":7,\"agent/inbox/discarded\":8}}"
 )
 .as_bytes();
 
@@ -205,6 +208,8 @@ pub enum BusEvent {
         /// The settled result.
         result: Value,
     },
+    /// One discarded inbox message (the queued preview shrinks).
+    InboxDiscarded(Value),
 }
 
 /// One ask delivered to the UI thread.
@@ -229,6 +234,9 @@ pub enum AskKind {
         kind: String,
         /// The invoking call id, when present.
         call_id: Option<String>,
+        /// The evaluated command/operation text (the ask DTO's additive
+        /// subject; the prompt text and the allowlist key).
+        subject: Option<String>,
         /// The optional reason.
         reason: Option<String>,
     },
@@ -299,7 +307,7 @@ impl ShellState {
         let stop = Arc::clone(&self.stop);
         let spawned = std::thread::Builder::new()
             .name("fr-tui:ui".to_owned())
-            .spawn(move || run_ui(link, &facts, bus_rx, ask_rx, stop));
+            .spawn(move || run_ui(link, &facts, bus_rx, ask_rx, &stop));
         match spawned {
             Ok(handle) => *ui = Some(handle),
             Err(error) => {
@@ -355,6 +363,7 @@ fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
             name: value.get("name")?.as_str()?.to_owned(),
             result: value.get("result")?.clone(),
         }),
+        8 => Some(BusEvent::InboxDiscarded(value)),
         _ => None,
     }
 }
@@ -419,6 +428,10 @@ fn serve_interaction(state: &ShellState, method: u32, payload: &[u8]) -> Result<
                 kind: "command".to_owned(),
                 call_id: request
                     .get("call_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                subject: request
+                    .get("subject")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 reason: request
@@ -510,6 +523,10 @@ fn question_view_of(item: &Value) -> Option<QuestionView> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         approve,
+        plan_review: item
+            .pointer("/intent/kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind == "plan-review"),
     })
 }
 
@@ -793,12 +810,16 @@ const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
     clippy::similar_names,
     reason = "argv/args are the conventional CLI terms"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the entry setup is one ordered boot sequence (args, session, terminal, loop)"
+)]
 fn run_ui(
     link: HostLink,
     facts: &Value,
     mut bus_rx: UnboundedReceiver<BusEvent>,
     mut ask_rx: UnboundedReceiver<Ask>,
-    stop: Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
 ) {
     let argv: Vec<String> = facts
         .pointer("/app/argv")
@@ -877,6 +898,49 @@ fn run_ui(
     };
     let palette = Palette::default();
     let color = context.color_mode();
+    let mut guard = match TerminalGuard::enter(
+        env::CrosstermControl,
+        context.use_alternate_screen(),
+        context.use_bracketed_paste(),
+        false,
+        true,
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            let _ = writeln_stderr(&format!("fr: cannot enter the terminal modes: {error}"));
+            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            return;
+        }
+    };
+    // The kitty CSI-u probe runs in raw mode before the crossterm reader
+    // starts; a failed negotiation keeps the legacy key encoding.
+    if env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
+        && runtime.block_on(env::probe_keyboard_enhancement())
+    {
+        let _ignored = guard.enable_keyboard_enhancement();
+    }
+    let backend = ratatui::backend::CrosstermBackend::new(std::io::stderr());
+    let mut terminal = match ratatui::Terminal::new(backend) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let _ = writeln_stderr(&format!("fr: cannot create the terminal: {error}"));
+            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            return;
+        }
+    };
+    let (key_tx, mut key_rx) = unbounded_channel::<UiEvent>();
+    let poll_stop = Arc::clone(stop);
+    let poller = match std::thread::Builder::new()
+        .name("fr-tui:poll".to_owned())
+        .spawn(move || poll_keys(&key_tx, &poll_stop))
+    {
+        Ok(poller) => poller,
+        Err(error) => {
+            let _ = writeln_stderr(&format!("fr: cannot spawn the key reader: {error}"));
+            link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+            return;
+        }
+    };
     let result = runtime.block_on(ui_loop(
         link,
         &args,
@@ -886,12 +950,15 @@ fn run_ui(
         provider.map(str::to_owned),
         &mut bus_rx,
         &mut ask_rx,
-        stop,
+        &mut key_rx,
+        &mut terminal,
+        Arc::clone(stop),
         palette,
         color,
-        context.use_alternate_screen(),
-        context.use_bracketed_paste(),
     ));
+    stop.store(true, Ordering::SeqCst);
+    let _ = poller.join();
+    let _ = guard.restore();
     let code = match result {
         Ok(code) => code,
         Err(message) => {
@@ -1015,10 +1082,340 @@ struct CommandReply {
     reply: Result<Value, String>,
 }
 
+/// The select loop's owned state: the model plus the two parked answerer
+/// reply lanes and the idle-exit arm timestamp.
+///
+/// Every `apply_*` method is one exact source handler the loop calls; the
+/// tests drive the same methods without a terminal, so the loop plumbing
+/// and the tested behavior cannot drift apart.
+struct UiCore {
+    model: Model,
+    pending_approval: Option<std::sync::mpsc::Sender<Value>>,
+    pending_question: Option<std::sync::mpsc::Sender<Value>>,
+    last_exit_arm: Option<i64>,
+}
+
+impl UiCore {
+    fn new(
+        session_id: &str,
+        cwd: &str,
+        model_name: Option<String>,
+        provider: Option<String>,
+    ) -> Self {
+        let mut model = Model::new(session_id, cwd);
+        model.model = model_name;
+        model.provider = provider;
+        Self {
+            model,
+            pending_approval: None,
+            pending_question: None,
+            last_exit_arm: None,
+        }
+    }
+
+    /// Folds one kernel/session bus event.
+    fn apply_bus(&mut self, event: BusEvent) {
+        match event {
+            BusEvent::Status { session_id, status } => {
+                if session_id == self.model.session_id {
+                    self.model.apply_status(&status);
+                }
+            }
+            BusEvent::Error {
+                session_id,
+                message,
+            } => {
+                if session_id == self.model.session_id {
+                    self.model.apply_error(message);
+                }
+            }
+            BusEvent::Frames(frames) => self.model.apply_frames(frames.as_slice()),
+            BusEvent::SessionEvent { session_id, event } => {
+                if session_id == self.model.session_id {
+                    self.model.apply_event(&event);
+                }
+            }
+            // The registry broadcast and the submitter-side ack only; the
+            // result text renders once, from the durable `command/done`
+            // session event (decision 28).
+            BusEvent::CommandsChanged | BusEvent::CommandExecuted { .. } => {}
+            BusEvent::InboxDiscarded(payload) => self.model.apply_inbox_discarded(&payload),
+        }
+    }
+
+    /// Parks one ask immediately (the tests' direct entry point).
+    #[cfg(test)]
+    fn apply_ask(&mut self, ask: Ask) {
+        let _ = self.try_apply_ask(ask);
+    }
+
+    /// Tries to apply one ask; an approval whose subject and tool card
+    /// are both missing returns the ask for a later retry.
+    fn try_apply_ask(&mut self, ask: Ask) -> Option<Ask> {
+        let Ask { kind, reply } = ask;
+        match kind {
+            AskKind::Approval {
+                agent,
+                tool,
+                kind,
+                call_id,
+                subject,
+                reason,
+            } => {
+                let _ = reason;
+                let resolved = if let Some(subject) = subject {
+                    // The ask DTO carries the evaluated command text: the
+                    // serve arm parks the driver, so the event lane cannot
+                    // deliver the tool card first.
+                    Some(subject)
+                } else if call_id.is_some() {
+                    match resolve_command_card(&self.model, call_id.as_deref()) {
+                        Some(command) => Some(command),
+                        None => {
+                            return Some(Ask {
+                                kind: AskKind::Approval {
+                                    agent,
+                                    tool,
+                                    kind,
+                                    call_id,
+                                    subject: None,
+                                    reason,
+                                },
+                                reply,
+                            });
+                        }
+                    }
+                } else {
+                    Some(tool.clone())
+                };
+                let command = resolved.unwrap_or_else(|| tool.clone());
+                if allowlist_hit(&self.model, &command) {
+                    let _ = reply.send(json!({ "answer": "allowed-once" }));
+                    return None;
+                }
+                self.model.approval = Some(ApprovalDialog {
+                    tool,
+                    kind,
+                    command,
+                    selected: 0,
+                    queued: 1,
+                    agent,
+                });
+                self.pending_approval = Some(reply);
+            }
+            AskKind::Question {
+                agent,
+                call_id,
+                questions,
+            } => {
+                let selected: Vec<Vec<bool>> = questions
+                    .iter()
+                    .map(|question| vec![false; question.options.len()])
+                    .collect();
+                self.model.question = Some(QuestionDialog {
+                    selected,
+                    other: vec![String::new(); questions.len()],
+                    questions,
+                    page: 0,
+                    cursor: 0,
+                    editing_other: false,
+                    review_selected: 0,
+                    agent: agent.unwrap_or_default(),
+                    call_id,
+                });
+                self.pending_question = Some(reply);
+            }
+        }
+        None
+    }
+
+    /// Routes one key and settles the modal reply lanes.
+    fn apply_key(&mut self, key: crossterm::event::KeyEvent, now_ms: i64) -> KeyAction {
+        let action = handle_key(&mut self.model, key);
+        match &action {
+            KeyAction::ArmExit => {
+                self.model.exit_armed = true;
+                self.last_exit_arm = Some(now_ms);
+            }
+            KeyAction::AnswerApproval(choice) => {
+                if let Some(reply) = self.pending_approval.take() {
+                    let answer = match choice {
+                        ApprovalChoice::Rejected => "rejected",
+                        ApprovalChoice::AllowedOnce | ApprovalChoice::AllowedSession => {
+                            "allowed-once"
+                        }
+                    };
+                    let _ = reply.send(json!({ "answer": answer }));
+                }
+            }
+            KeyAction::AnswerQuestion(batch) => {
+                if let Some(reply) = self.pending_question.take() {
+                    let _ = reply.send(batch.clone());
+                }
+            }
+            KeyAction::CancelQuestion => {
+                if let Some(reply) = self.pending_question.take() {
+                    let _ = reply.send(json!({ "cancelled": true }));
+                }
+            }
+            _ => {}
+        }
+        action
+    }
+
+    /// Renders one command reply and clears a matched input line.
+    fn apply_command_reply(&mut self, reply: CommandReply) {
+        match reply.reply {
+            Ok(value) if value.get("matched").and_then(Value::as_bool) == Some(true) => {
+                self.model.input.clear();
+                self.model.caret = 0;
+                self.model.invalidate_completion();
+                self.model.history.push(reply.line);
+            }
+            Ok(_) => self.model.notice(
+                format!("Unknown command: {}", reply.line),
+                crate::model::Level::Error,
+            ),
+            Err(message) => self.model.notice(message, crate::model::Level::Error),
+        }
+    }
+
+    /// Advances the ticker: running clocks, the exit window, and the
+    /// completion debounce.
+    fn tick(&mut self, now_ms: i64) {
+        self.model.tick(now_ms);
+        if self.model.exit_armed
+            && self
+                .last_exit_arm
+                .is_some_and(|armed| now_ms - armed > EXIT_WINDOW_MS)
+        {
+            self.model.exit_armed = false;
+            self.last_exit_arm = None;
+        }
+    }
+
+    /// Settles every parked ask before leaving so no tool call hangs.
+    fn settle(&mut self) {
+        if let Some(reply) = self.pending_approval.take() {
+            let _ = reply.send(json!({ "answer": "delegate" }));
+        }
+        if let Some(reply) = self.pending_question.take() {
+            let _ = reply.send(json!({ "delegate": true }));
+        }
+    }
+}
+
+/// Computes the candidate universe for one due completion query.
+fn completion_items(
+    link: &HostLink,
+    session: &str,
+    cwd: &str,
+    query: &CompletionQuery,
+) -> Vec<CompletionItem> {
+    match query.kind {
+        CompletionKind::Command => command_completion_items(link, session, &query.query),
+        CompletionKind::File => file_completion_items(Path::new(cwd), &query.query),
+    }
+}
+
+/// The commands service descriptors ranked for one `/` query.
+fn command_completion_items(link: &HostLink, session: &str, query: &str) -> Vec<CompletionItem> {
+    let Ok(bytes) = serde_json::to_vec(&json!({ "agent": session })) else {
+        return Vec::new();
+    };
+    let Ok(reply) = link.require(
+        fr_wire::services::commands::SERVICE_NAME,
+        fr_wire::services::commands::METHOD_LIST,
+        &bytes,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return Vec::new();
+    };
+    let mut scored: Vec<(i64, String, String)> = value
+        .get("commands")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let name = row.get("name")?.as_str()?;
+                    let score = fuzzy_score(name, query)?;
+                    let description = row
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some((score, format!("/{name}"), description))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    scored
+        .into_iter()
+        .map(|(_, label, description)| CompletionItem { label, description })
+        .collect()
+}
+
+/// The bounded project-file universe ranked for one `@` query.
+fn file_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
+    let paths = collect_project_paths(root, 4, 2_000);
+    rank_files(&paths, query)
+        .into_iter()
+        .map(|path| CompletionItem {
+            label: path,
+            description: String::new(),
+        })
+        .collect()
+}
+
+/// Walks one project tree with a depth and count bound (the completion
+/// candidate universe; VCS and build output dirs stay out).
+fn collect_project_paths(root: &Path, max_depth: usize, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0_usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if matches!(name.as_str(), ".git" | "target" | "node_modules") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if kind.is_dir() {
+                out.push(format!("{relative}/"));
+                if depth + 1 < max_depth {
+                    stack.push((path, depth + 1));
+                }
+            } else if kind.is_file() {
+                out.push(relative);
+            }
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// The main UI loop.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the loop threads the entry facts, the two channels, and the render settings"
+    reason = "the loop threads the entry facts, the channels, and the render settings"
 )]
 #[expect(
     clippy::too_many_lines,
@@ -1037,42 +1434,33 @@ async fn ui_loop(
     provider: Option<String>,
     bus_rx: &mut UnboundedReceiver<BusEvent>,
     ask_rx: &mut UnboundedReceiver<Ask>,
+    key_rx: &mut UnboundedReceiver<UiEvent>,
+    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stderr>>,
     stop: Arc<AtomicBool>,
     palette: Palette,
     color: ColorMode,
-    use_alt_screen: bool,
-    use_bracketed_paste: bool,
 ) -> Result<u32, String> {
-    let mut model = Model::new(&session_id, &cwd);
-    model.model = model_name;
-    model.provider = provider;
-    let mut guard = TerminalGuard::enter(
-        env::CrosstermControl,
-        use_alt_screen,
-        use_bracketed_paste,
-        false,
-        true,
-    )
-    .map_err(|error| format!("cannot enter the terminal modes: {error}"))?;
-    let backend = ratatui::backend::CrosstermBackend::new(std::io::stderr());
-    let mut terminal = ratatui::Terminal::new(backend)
-        .map_err(|error| format!("cannot create the terminal: {error}"))?;
-    let (key_tx, mut key_rx) = unbounded_channel::<UiEvent>();
-    let poll_stop = Arc::clone(&stop);
-    let poller = std::thread::Builder::new()
-        .name("fr-tui:poll".to_owned())
-        .spawn(move || poll_keys(&key_tx, &poll_stop))
-        .map_err(|error| format!("cannot spawn the key reader: {error}"))?;
+    let mut core = UiCore::new(&session_id, &cwd, model_name, provider);
     let (cmd_tx, mut cmd_rx) = unbounded_channel::<CommandReply>();
-    let mut pending_approval: Option<std::sync::mpsc::Sender<Value>> = None;
-    let mut pending_question: Option<std::sync::mpsc::Sender<Value>> = None;
     let mut exit_code = 0_u32;
-    let mut last_exit_arm: Option<i64> = None;
     let mut ticker = tokio::time::interval(TICK);
+    // Approval asks whose tool card has not been folded yet (the ask lane
+    // can beat the session-event lane; retried after every bus event).
+    let mut deferred: Vec<Ask> = Vec::new();
+    let retry_deferred = |core: &mut UiCore, deferred: &mut Vec<Ask>| {
+        if deferred.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(deferred);
+        *deferred = pending
+            .into_iter()
+            .filter_map(|ask| core.try_apply_ask(ask))
+            .collect();
+    };
     if let Some(task) = &args.task
         && !task.trim().is_empty()
     {
-        submit_prompt(&link, &mut model, task, false)?;
+        submit_prompt(&link, &mut core.model, task, false)?;
     }
     let now_ms = || {
         i64::try_from(
@@ -1089,57 +1477,28 @@ async fn ui_loop(
         }
         tokio::select! {
             Some(event) = bus_rx.recv() => {
-                apply_bus_event(event, &mut model);
+                core.apply_bus(event);
+                retry_deferred(&mut core, &mut deferred);
             }
             Some(ask) = ask_rx.recv() => {
-                match ask.kind {
-                    AskKind::Approval { agent, tool, kind, call_id, reason } => {
-                        let _ = reason;
-                        let command = resolve_command(&model, call_id.as_deref(), &tool);
-                        if allowlist_hit(&model, &command) {
-                            let _ = ask.reply.send(json!({ "answer": "allowed-once" }));
-                        } else {
-                            model.approval = Some(ApprovalDialog {
-                                tool,
-                                kind,
-                                command,
-                                selected: 0,
-                                queued: 1,
-                                agent,
-                            });
-                            pending_approval = Some(ask.reply);
-                        }
-                    }
-                    AskKind::Question { agent, call_id, questions } => {
-                        let selected: Vec<Vec<bool>> = questions
-                            .iter()
-                            .map(|question| vec![false; question.options.len()])
-                            .collect();
-                        model.question = Some(QuestionDialog {
-                            selected,
-                            other: vec![String::new(); questions.len()],
-                            questions,
-                            page: 0,
-                            cursor: 0,
-                            editing_other: false,
-                            review_selected: 0,
-                            agent: agent.unwrap_or_default(),
-                            call_id,
-                        });
-                        pending_question = Some(ask.reply);
-                    }
+                if let Some(pending) = core.try_apply_ask(ask) {
+                    deferred.push(pending);
                 }
             }
             Some(event) = key_rx.recv() => {
                 match event {
-                    UiEvent::Paste(text) => handle_paste(&mut model, &text),
-                    UiEvent::Scroll(delta) => model.scroll_by(delta),
+                    UiEvent::Paste(text) => handle_paste(&mut core.model, &text),
+                    UiEvent::Scroll(delta) => core.model.scroll_by(delta),
                     UiEvent::Key(key) => {
-                        let action = handle_key(&mut model, key);
+                        let action = core.apply_key(key, now_ms());
                         match action {
-                            KeyAction::None => {}
+                            KeyAction::None
+                            | KeyAction::ArmExit
+                            | KeyAction::AnswerApproval(_)
+                            | KeyAction::AnswerQuestion(_)
+                            | KeyAction::CancelQuestion => {}
                             KeyAction::Submit(text) => {
-                                submit_prompt(&link, &mut model, &text, true)?;
+                                submit_prompt(&link, &mut core.model, &text, true)?;
                             }
                             KeyAction::Command(line) => {
                                 let tx = cmd_tx.clone();
@@ -1157,82 +1516,32 @@ async fn ui_loop(
                                 exit_code = code;
                                 break;
                             }
-                            KeyAction::ArmExit => {
-                                model.exit_armed = true;
-                                last_exit_arm = Some(now_ms());
-                            }
                             KeyAction::CyclePreset => {
-                                if let Some(preset) = cycle_preset(&link, &mut model, &session_id) {
-                                    model.notice(format!("preset {preset}"), crate::model::Level::Info);
+                                if let Some(preset) = cycle_preset(&link, &mut core.model, &session_id) {
+                                    core.model.notice(format!("preset {preset}"), crate::model::Level::Info);
                                 }
-                            }
-                            KeyAction::AnswerApproval(choice) => {
-                                if let Some(reply) = pending_approval.take() {
-                                    let answer = match choice {
-                                        ApprovalChoice::Rejected => "rejected",
-                                        ApprovalChoice::AllowedOnce | ApprovalChoice::AllowedSession => "allowed-once",
-                                    };
-                                    let _ = reply.send(json!({ "answer": answer }));
-                                }
-                            }
-                            KeyAction::AnswerQuestion(batch) => {
-                                if let Some(reply) = pending_question.take() {
-                                    let _ = reply.send(batch);
-                                }
-                            }
-                            KeyAction::CancelQuestion => {
-                                if let Some(reply) = pending_question.take() {
-                                    let _ = reply.send(json!({ "cancelled": true }));
-                                }
-                            }
-                            KeyAction::ToggleSubagents => {
-                                model.notice("no delegation to show (Ctrl-R lists running subagents)", crate::model::Level::Info);
                             }
                         }
                     }
                 }
             }
-            Some(reply) = cmd_rx.recv() => {
-                match reply.reply {
-                    Ok(value) if value.get("matched").and_then(Value::as_bool) == Some(true) => {
-                        model.input.clear();
-                        model.caret = 0;
-                        model.history.push(reply.line);
-                    }
-                    Ok(_) => {
-                        model.notice(format!("Unknown command: {}", reply.line), crate::model::Level::Error);
-                    }
-                    Err(message) => {
-                        model.notice(message, crate::model::Level::Error);
-                    }
-                }
-            }
+            Some(reply) = cmd_rx.recv() => core.apply_command_reply(reply),
             _ = ticker.tick() => {
                 let now = now_ms();
-                model.tick(now);
-                if model.exit_armed
-                    && last_exit_arm.is_some_and(|armed| now - armed > EXIT_WINDOW_MS)
-                {
-                    model.exit_armed = false;
-                    last_exit_arm = None;
+                core.tick(now);
+                core.model.refresh_completion(now);
+                if let Some(query) = core.model.poll_completion(now) {
+                    let items = completion_items(&link, &session_id, &cwd, &query);
+                    core.model.set_completion(items);
                 }
             }
             else => break,
         }
         terminal
-            .draw(|frame| ui::draw(frame, &mut model, &palette, color, now_ms()))
+            .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
             .map_err(|error| format!("draw failed: {error}"))?;
     }
-    // Settle every parked ask before leaving so no tool call hangs.
-    if let Some(reply) = pending_approval.take() {
-        let _ = reply.send(json!({ "answer": "delegate" }));
-    }
-    if let Some(reply) = pending_question.take() {
-        let _ = reply.send(json!({ "delegate": true }));
-    }
-    stop.store(true, Ordering::SeqCst);
-    let _ = poller.join();
-    let _ = guard.restore();
+    core.settle();
     Ok(exit_code)
 }
 
@@ -1265,53 +1574,6 @@ fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
     }
 }
 
-/// Applies one bus event to the model.
-fn apply_bus_event(event: BusEvent, model: &mut Model) {
-    match event {
-        BusEvent::Status { session_id, status } => {
-            if session_id == model.session_id {
-                model.apply_status(&status);
-            }
-        }
-        BusEvent::Error {
-            session_id,
-            message,
-        } => {
-            if session_id == model.session_id {
-                model.apply_error(message);
-            }
-        }
-        BusEvent::Frames(frames) => model.apply_frames(frames.as_slice()),
-        BusEvent::SessionEvent { session_id, event } => {
-            if session_id == model.session_id {
-                model.apply_event(&event);
-            }
-        }
-        BusEvent::CommandsChanged => {}
-        BusEvent::CommandExecuted {
-            session_id,
-            name,
-            result,
-        } => {
-            if session_id == model.session_id {
-                let kind = result
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("success");
-                let text = result.get("text").and_then(Value::as_str).unwrap_or("");
-                let level = if kind == "error" {
-                    crate::model::Level::Error
-                } else {
-                    crate::model::Level::Info
-                };
-                if !text.is_empty() {
-                    model.notice(format!("/{name}: {text}"), level);
-                }
-            }
-        }
-    }
-}
-
 /// Submits one prompt: idle follows up, running steers (the dsh semantics).
 fn submit_prompt(
     link: &HostLink,
@@ -1331,6 +1593,8 @@ fn submit_prompt(
         "sessionId": model.session_id,
         "message": {
             "role": "user",
+            // The inbox splice validation requires a stable message id.
+            "id": uuid::Uuid::new_v4().to_string(),
             "content": [{ "type": "text", "text": text }],
             "source": { "kind": "user" },
         },
@@ -1343,6 +1607,7 @@ fn submit_prompt(
     if clear {
         model.input.clear();
         model.caret = 0;
+        model.invalidate_completion();
     }
     Ok(())
 }
@@ -1396,11 +1661,10 @@ fn cycle_preset(link: &HostLink, model: &mut Model, session: &str) -> Option<Str
     success.then(|| next.to_owned())
 }
 
-/// Resolves the approval's command/operation text from the model's cards.
-fn resolve_command(model: &Model, call_id: Option<&str>, tool: &str) -> String {
-    let Some(call_id) = call_id else {
-        return tool.to_owned();
-    };
+/// Resolves the approval's command/operation text from the folded tool
+/// card; `None` means the card has not arrived yet.
+fn resolve_command_card(model: &Model, call_id: Option<&str>) -> Option<String> {
+    let call_id = call_id?;
     for block in model.blocks.iter().rev() {
         if let Block::Tool(card) = block
             && card.call_id == call_id
@@ -1408,13 +1672,13 @@ fn resolve_command(model: &Model, call_id: Option<&str>, tool: &str) -> String {
             let parsed: Value = serde_json::from_str(&card.arguments).unwrap_or(Value::Null);
             for key in ["command", "file_path", "path"] {
                 if let Some(text) = parsed.get(key).and_then(Value::as_str) {
-                    return text.trim().to_owned();
+                    return Some(text.trim().to_owned());
                 }
             }
-            return card.name.clone();
+            return Some(card.name.clone());
         }
     }
-    tool.to_owned()
+    None
 }
 
 /// Whether the session allowlist covers one command text.
@@ -1428,8 +1692,23 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, DESCRIPTOR, parse_args};
-    use serde_json::Value;
+    use super::{
+        Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
+        INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, ShellState, UiCore,
+        adopt_session, collect_project_paths, cycle_preset, parse_args, serve_interaction, setup,
+        submit_prompt, teardown,
+    };
+    use crate::keys::{ApprovalChoice, KeyAction};
+    use crate::model::{Block, Model};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use dougong_abi::HostExports;
+    use fr_wire::event::{SessionEvent, SessionEventData, ToolCallData, UnknownEventData};
+    use fr_wire::ids::{SessionSeq, ToolCallId};
+    use serde_json::{Value, json};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::channel;
 
     #[test]
     fn descriptor_declares_the_entry_and_interaction_faces() {
@@ -1460,5 +1739,951 @@ mod tests {
         );
         parse_args(&["--bogus".to_owned()]).expect_err("unknown flag");
         parse_args(&["--session-id".to_owned(), " ".to_owned()]).expect_err("blank id");
+    }
+
+    /// One recorded fake host: the calls, grants, and emissions the shell
+    /// makes, plus a per-method script queue for the responses.
+    #[derive(Debug, Default)]
+    struct FakeLink {
+        calls: Mutex<Vec<(String, u32, Value)>>,
+        grants: Mutex<Vec<(String, String)>>,
+        emits: Mutex<Vec<(String, Value)>>,
+        scripts: Mutex<VecDeque<((String, u32), Value)>>,
+        tokens: AtomicU64,
+    }
+
+    impl FakeLink {
+        fn script(&self, service: &str, method: u32, reply: Value) {
+            self.scripts
+                .lock()
+                .expect("scripts")
+                .push_back(((service.to_owned(), method), reply));
+        }
+
+        fn calls(&self) -> Vec<(String, u32, Value)> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    fn write_reply(value: &Value, out: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
+        let bytes = serde_json::to_vec(value).unwrap_or_default();
+        // SAFETY: the host supplied the caller-owned out buffer per the
+        // export-table contract.
+        if unsafe { dougong_abi::write_out(&bytes, out, cap, out_len) } {
+            dougong_abi::STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    fn default_reply(link: &FakeLink, service: &str, method: u32, payload: &Value) -> Value {
+        use fr_wire::services::{agent, approval, session_query, user_questions};
+        match (service, method) {
+            (
+                approval::SERVICE_NAME,
+                approval::METHOD_REGISTER_ANSWERER | approval::METHOD_UNREGISTER_ANSWERER,
+            )
+            | (
+                user_questions::SERVICE_NAME,
+                user_questions::METHOD_REGISTER_ANSWERER
+                | user_questions::METHOD_UNREGISTER_ANSWERER,
+            ) => {
+                if method == approval::METHOD_UNREGISTER_ANSWERER
+                    || method == user_questions::METHOD_UNREGISTER_ANSWERER
+                {
+                    json!({ "removed": true })
+                } else {
+                    json!({ "token": link.tokens.fetch_add(1, Ordering::Relaxed) + 1 })
+                }
+            }
+            (agent::SERVICE_NAME, agent::METHOD_LIVE) => json!({ "live": false }),
+            (agent::SERVICE_NAME, agent::METHOD_CREATE | agent::METHOD_RESUME) => {
+                json!({ "sessionId": payload.get("sessionId").cloned().unwrap_or(Value::Null) })
+            }
+            (session_query::SERVICE_NAME, session_query::METHOD_OBSERVE) => {
+                json!({ "header": null })
+            }
+            _ => json!({}),
+        }
+    }
+
+    unsafe extern "C" fn fake_require(
+        host: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the host handle is the FakeLink pointer supplied in
+        // `host_exports`, alive for the call.
+        let link = unsafe { &*host.cast::<FakeLink>() };
+        let service = if service.is_null() || service_len == 0 {
+            String::new()
+        } else {
+            // SAFETY: the caller passes a service-name byte slice.
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(service, service_len) })
+                .into_owned()
+        };
+        let payload: Value = if in_len == 0 || in_data.is_null() {
+            Value::Null
+        } else {
+            // SAFETY: the caller passes a payload byte slice.
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                .unwrap_or(Value::Null)
+        };
+        link.calls
+            .lock()
+            .expect("calls")
+            .push((service.clone(), method, payload.clone()));
+        let scripted = {
+            let mut scripts = link.scripts.lock().expect("scripts");
+            scripts
+                .iter()
+                .position(|((name, selector), _)| name == &service && *selector == method)
+                .map(|index| scripts.remove(index).expect("scripted reply").1)
+        };
+        let reply = scripted.unwrap_or_else(|| default_reply(link, &service, method, &payload));
+        write_reply(&reply, out, cap, out_len)
+    }
+
+    unsafe extern "C" fn fake_emit(
+        host: *mut std::ffi::c_void,
+        event: *const u8,
+        event_len: usize,
+        payload: *const u8,
+        payload_len: usize,
+    ) -> i32 {
+        // SAFETY: the host handle follows the export contract.
+        let link = unsafe { &*host.cast::<FakeLink>() };
+        // SAFETY: the event-name slice follows the export contract.
+        let name = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(event, event_len) })
+            .into_owned();
+        // SAFETY: the payload slice follows the export contract.
+        let value: Value =
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+                .unwrap_or(Value::Null);
+        link.emits.lock().expect("emits").push((name, value));
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn fake_grant(
+        host: *mut std::ffi::c_void,
+        target: *const u8,
+        target_len: usize,
+        granted: *const u8,
+        granted_len: usize,
+    ) -> i32 {
+        // SAFETY: the host handle follows the export contract.
+        let link = unsafe { &*host.cast::<FakeLink>() };
+        // SAFETY: the target-name slice follows the export contract.
+        let target =
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(target, target_len) })
+                .into_owned();
+        // SAFETY: the granted-name slice follows the export contract.
+        let granted =
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(granted, granted_len) })
+                .into_owned();
+        link.grants.lock().expect("grants").push((target, granted));
+        dougong_abi::STATUS_OK
+    }
+
+    const unsafe extern "C" fn noop_dispatch(
+        _host: *mut std::ffi::c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _mode: u32,
+        _payload: *const u8,
+        _payload_len: usize,
+        _out: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_FAILED
+    }
+
+    const unsafe extern "C" fn quiet_realm_spawn(
+        _host: *mut std::ffi::c_void,
+        _realm: u64,
+        _path: *const u8,
+        _path_len: usize,
+        _out: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    const unsafe extern "C" fn quiet_realm_retire(
+        _host: *mut std::ffi::c_void,
+        _child: u64,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    const unsafe extern "C" fn quiet_realm_require(
+        _host: *mut std::ffi::c_void,
+        _realm: u64,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        _out: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    fn host_exports(link: &FakeLink) -> HostExports {
+        HostExports {
+            grant: fake_grant,
+            dispatch: noop_dispatch,
+            host_handle: std::ptr::from_ref(link).cast_mut().cast(),
+            require: fake_require,
+            emit: fake_emit,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(ch: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+    }
+
+    fn unknown(seq: u64, type_name: &str, data: Value) -> SessionEvent {
+        let Value::Object(data) = data else {
+            panic!("unknown-event data must be an object");
+        };
+        SessionEvent {
+            seq: SessionSeq::new(seq).expect("seq"),
+            time: i64::try_from(seq).unwrap_or(0),
+            data: SessionEventData::Unknown(UnknownEventData {
+                type_name: type_name.to_owned(),
+                data,
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        }
+    }
+
+    #[test]
+    fn setup_registers_and_teardown_unregisters_the_answerers() {
+        let link = FakeLink::default();
+        let host = host_exports(&link);
+        // SAFETY: the fake vtable stays alive for the activation.
+        let handle = unsafe { setup(std::ptr::from_ref(&host), std::ptr::null(), 0) };
+        assert!(!handle.is_null(), "activation commits");
+        let grants = link.grants.lock().expect("grants").clone();
+        assert_eq!(
+            grants,
+            vec![
+                ("approval".to_owned(), "tui-interaction".to_owned()),
+                ("user-questions".to_owned(), "tui-interaction".to_owned()),
+            ]
+        );
+        let registers: Vec<(String, u32, Value)> = link
+            .calls()
+            .into_iter()
+            .filter(|(service, method, _)| {
+                (service == "approval" && *method == 4)
+                    || (service == "user-questions" && *method == 1202)
+            })
+            .collect();
+        assert_eq!(registers.len(), 2);
+        assert_eq!(
+            registers[0].2["endpoint"],
+            json!({"service": "tui-interaction", "method": 11})
+        );
+        assert_eq!(
+            registers[1].2["endpoint"],
+            json!({"service": "tui-interaction", "method": 12})
+        );
+        // SAFETY: one activation, one teardown.
+        unsafe { teardown(handle) };
+        let unregisters: Vec<(String, u32, Value)> = link
+            .calls()
+            .into_iter()
+            .filter(|(service, method, _)| {
+                (service == "approval" && *method == 5)
+                    || (service == "user-questions" && *method == 1203)
+            })
+            .collect();
+        assert_eq!(unregisters.len(), 2);
+        assert_eq!(unregisters[0].2["token"], json!(1));
+        assert_eq!(unregisters[1].2["token"], json!(2));
+    }
+
+    #[test]
+    fn serve_interaction_round_trips_an_approval_answer() {
+        let link = FakeLink::default();
+        let state = ShellState::new(HostLink::new(host_exports(&link)));
+        let mut ask_rx = state
+            .ask_rx
+            .lock()
+            .expect("ask rx")
+            .take()
+            .expect("ui lane");
+        let responder = std::thread::spawn(move || {
+            let ask = ask_rx.blocking_recv().expect("approval ask");
+            let AskKind::Approval {
+                agent,
+                tool,
+                kind,
+                call_id,
+                subject,
+                ..
+            } = ask.kind
+            else {
+                panic!("approval ask kind");
+            };
+            assert_eq!(agent, "s1");
+            assert_eq!(tool, "bash");
+            assert_eq!(kind, "command");
+            assert_eq!(call_id.as_deref(), Some("c1"));
+            assert_eq!(subject.as_deref(), Some("cargo test"));
+            ask.reply
+                .send(json!({"answer": "allowed-once"}))
+                .expect("reply lane");
+        });
+        let payload = br#"{"agent":"s1","tool_name":"bash","call_id":"c1","subject":"cargo test"}"#;
+        let reply = serve_interaction(&state, INTERACTION_METHOD_APPROVAL, payload).expect("serve");
+        let value: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(value, json!({"answer": "allowed-once"}));
+        responder.join().expect("responder joins");
+        assert_eq!(
+            link.calls(),
+            Vec::new(),
+            "the serve arm never requires itself"
+        );
+    }
+
+    #[test]
+    fn serve_interaction_round_trips_a_question_batch() {
+        let link = FakeLink::default();
+        let state = ShellState::new(HostLink::new(host_exports(&link)));
+        let mut ask_rx = state
+            .ask_rx
+            .lock()
+            .expect("ask rx")
+            .take()
+            .expect("ui lane");
+        let responder = std::thread::spawn(move || {
+            let ask = ask_rx.blocking_recv().expect("question ask");
+            let AskKind::Question { questions, .. } = ask.kind else {
+                panic!("question ask kind");
+            };
+            assert_eq!(questions.len(), 1);
+            assert_eq!(questions[0].id, "q1");
+            assert_eq!(questions[0].options.len(), 2);
+            ask.reply
+                .send(json!({"answers": [{"id": "q1", "selected": ["Red"]}]}))
+                .expect("reply lane");
+        });
+        let payload = br#"{"questions":[{"id":"q1","question":"Pick","options":[{"label":"Red"},{"label":"Blue"}]}]}"#;
+        let reply = serve_interaction(&state, INTERACTION_METHOD_QUESTION, payload).expect("serve");
+        let value: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            value,
+            json!({"answers": [{"id": "q1", "selected": ["Red"]}]})
+        );
+        responder.join().expect("responder joins");
+    }
+
+    #[test]
+    fn serve_interaction_delegates_when_the_ui_lane_is_closed() {
+        let link = FakeLink::default();
+        let state = ShellState::new(HostLink::new(host_exports(&link)));
+        drop(state.ask_rx.lock().expect("ask rx").take());
+        let reply = serve_interaction(&state, INTERACTION_METHOD_APPROVAL, b"{}").expect("serve");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({"answer": "delegate"})
+        );
+        let reply = serve_interaction(&state, INTERACTION_METHOD_QUESTION, b"{}").expect("serve");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({"delegate": true})
+        );
+    }
+
+    #[test]
+    fn ui_core_merges_every_source_through_the_loop_channels() {
+        let mut core = UiCore::new("s1", "/work", Some("m".to_owned()), Some("p".to_owned()));
+        core.apply_bus(BusEvent::Status {
+            session_id: "s1".to_owned(),
+            status: "running".to_owned(),
+        });
+        assert!(core.model.running);
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event: unknown(
+                1,
+                "command/run",
+                json!({"commandId": "c1", "name": "compact"}),
+            ),
+        });
+        assert!(matches!(
+            core.model.blocks.last(),
+            Some(Block::Command { .. })
+        ));
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event: unknown(
+                2,
+                "command/done",
+                json!({"commandId": "c1", "kind": "success", "text": "ok"}),
+            ),
+        });
+        assert!(matches!(
+            core.model.blocks.last(),
+            Some(Block::Notice(notice)) if notice.text == "ok"
+        ));
+        core.model.input = "/compact".to_owned();
+        core.model.caret = 8;
+        core.apply_command_reply(CommandReply {
+            line: "/compact".to_owned(),
+            reply: Ok(json!({"matched": true, "commandId": "c1", "result": {"kind": "success", "text": "ok"}})),
+        });
+        assert_eq!(core.model.input, "");
+        assert_eq!(core.model.history, vec!["/compact".to_owned()]);
+        core.apply_bus(BusEvent::Status {
+            session_id: "s1".to_owned(),
+            status: "idle".to_owned(),
+        });
+        assert!(!core.model.running);
+
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: None,
+                subject: None,
+                reason: None,
+            },
+            reply: tx,
+        });
+        assert!(core.model.approval.is_some());
+        assert_eq!(
+            core.apply_key(key(KeyCode::Char('y')), 1_000),
+            KeyAction::AnswerApproval(ApprovalChoice::AllowedOnce)
+        );
+        assert_eq!(
+            rx.recv().expect("approval reply"),
+            json!({"answer": "allowed-once"})
+        );
+
+        assert_eq!(core.apply_key(ctrl('c'), 2_000), KeyAction::ArmExit);
+        assert_eq!(core.apply_key(ctrl('c'), 2_000), KeyAction::Exit(0));
+        core.tick(2_001);
+        assert!(core.model.exit_armed);
+    }
+
+    #[test]
+    fn approval_allowlist_short_circuits_the_modal() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        core.model.blocks.push(Block::Tool(crate::model::ToolCard {
+            call_id: "c1".to_owned(),
+            name: "bash".to_owned(),
+            arguments: json!({"command": "cargo test"}).to_string(),
+            created_ms: 0,
+            started_ms: None,
+            finished_ms: None,
+            error: None,
+            result: None,
+            expanded: false,
+        }));
+        core.model.allow_session = vec!["cargo test".to_owned()];
+
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: None,
+                reason: None,
+            },
+            reply: tx,
+        });
+        assert!(
+            core.model.approval.is_none(),
+            "no modal on an allowlist hit"
+        );
+        assert_eq!(rx.recv().expect("reply"), json!({"answer": "allowed-once"}));
+
+        core.model.allow_session.clear();
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: None,
+                reason: None,
+            },
+            reply: tx,
+        });
+        let dialog = core.model.approval.as_ref().expect("modal on a miss");
+        assert_eq!(dialog.command, "cargo test");
+        assert_eq!(
+            core.apply_key(key(KeyCode::Char('n')), 0),
+            KeyAction::AnswerApproval(ApprovalChoice::Rejected)
+        );
+        assert_eq!(rx.recv().expect("reply"), json!({"answer": "rejected"}));
+    }
+
+    #[test]
+    fn double_ctrl_c_within_the_window_exits_and_expiry_rearms() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        assert_eq!(core.apply_key(ctrl('c'), 1_000), KeyAction::ArmExit);
+        assert!(core.model.exit_armed);
+        core.tick(4_001);
+        assert!(!core.model.exit_armed, "the three-second window lapses");
+        assert_eq!(core.apply_key(ctrl('c'), 4_002), KeyAction::ArmExit);
+        assert_eq!(core.apply_key(ctrl('c'), 4_003), KeyAction::Exit(0));
+    }
+
+    #[test]
+    fn submit_targets_followup_when_idle_and_steer_when_running() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        submit_prompt(&host, &mut model, "first", true).expect("followup");
+        let calls = link.calls();
+        assert_eq!(calls[0].1, fr_wire::services::agent::METHOD_FOLLOWUP);
+        assert_eq!(model.queue.len(), 1);
+        assert_eq!(model.input, "");
+
+        model.running = true;
+        submit_prompt(&host, &mut model, "second", true).expect("steer");
+        let calls = link.calls();
+        assert_eq!(calls[1].1, fr_wire::services::agent::METHOD_STEER);
+        assert_eq!(model.queue.len(), 2);
+
+        let discarded = json!({
+            "message": {
+                "role": "user",
+                "id": "m2",
+                "content": [{"type": "text", "text": "second"}],
+                "source": {"kind": "user"}
+            }
+        });
+        model.apply_inbox_discarded(&discarded);
+        assert_eq!(model.queue.len(), 1);
+        assert_eq!(model.queue[0].text, "first");
+
+        let message: fr_wire::message::Message = serde_json::from_value(json!({
+            "role": "user",
+            "id": "m1",
+            "content": [{"type": "text", "text": "first"}],
+            "source": {"kind": "user"}
+        }))
+        .expect("wire message");
+        model.apply_event(&SessionEvent {
+            seq: SessionSeq::new(3).expect("seq"),
+            time: 3,
+            data: SessionEventData::UserMessage(message),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        });
+        assert_eq!(model.queue.len(), 0, "admission consumes the preview");
+    }
+
+    #[test]
+    fn command_results_render_once_from_the_done_event() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        core.model.input = "/nope".to_owned();
+        core.model.caret = 5;
+        core.apply_command_reply(CommandReply {
+            line: "/nope".to_owned(),
+            reply: Ok(json!({"matched": false})),
+        });
+        assert_eq!(
+            core.model.input, "/nope",
+            "an unknown command keeps the draft"
+        );
+        assert!(matches!(
+            core.model.blocks.last(),
+            Some(Block::Notice(notice)) if notice.text == "Unknown command: /nope"
+        ));
+
+        core.model.blocks.clear();
+        core.apply_bus(BusEvent::CommandExecuted {
+            session_id: "s1".to_owned(),
+            name: "compact".to_owned(),
+            result: json!({"kind": "success", "text": "No compactable history yet."}),
+        });
+        assert!(core.model.blocks.is_empty(), "the ack renders nothing");
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event: unknown(9, "command/done", json!({"commandId": "c1", "kind": "success", "text": "No compactable history yet."})),
+        });
+        let rendered = core
+            .model
+            .blocks
+            .iter()
+            .filter(|block| matches!(block, Block::Notice(_)))
+            .count();
+        assert_eq!(rendered, 1, "the durable done event is the only render");
+    }
+
+    #[test]
+    fn adopt_session_preflight_rejections() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE,
+            json!({"live": true}),
+        );
+        let error = adopt_session(&host, "s1", "/work").expect_err("live");
+        assert!(error.contains("live in this process"), "{error}");
+
+        let error = adopt_session(&host, "s1", "/work").expect_err("missing");
+        assert!(error.contains("does not exist"), "{error}");
+
+        let header = |extra: Value| {
+            let mut value = json!({
+                "version": 4,
+                "id": "s1",
+                "createdAt": 0,
+                "cwd": "/work",
+                "isSeeded": false,
+            });
+            value
+                .as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            value
+        };
+        let observe = (
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+        );
+        link.script(
+            observe.0,
+            observe.1,
+            json!({"header": header(json!({"agentPreset": "custom"}))}),
+        );
+        let error = adopt_session(&host, "s1", "/work").expect_err("preset");
+        assert!(error.contains("agent preset"), "{error}");
+
+        link.script(
+            observe.0,
+            observe.1,
+            json!({"header": header(json!({"origin": "subagent"}))}),
+        );
+        let error = adopt_session(&host, "s1", "/work").expect_err("subagent");
+        assert!(error.contains("subagent or forked"), "{error}");
+
+        let mut no_cwd = header(json!({}));
+        no_cwd.as_object_mut().expect("object").remove("cwd");
+        link.script(observe.0, observe.1, json!({"header": no_cwd}));
+        let error = adopt_session(&host, "s1", "/work").expect_err("cwd missing");
+        assert!(error.contains("recorded no working directory"), "{error}");
+
+        link.script(
+            observe.0,
+            observe.1,
+            json!({"header": header(json!({"cwd": "/other"}))}),
+        );
+        let error = adopt_session(&host, "s1", "/work").expect_err("cwd mismatch");
+        assert!(error.contains(r#"was recorded in "/other""#), "{error}");
+
+        link.script(observe.0, observe.1, json!({"header": header(json!({}))}));
+        adopt_session(&host, "s1", "/work").expect("adopted");
+        assert!(link.calls().iter().any(|(service, method, _)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_RESUME
+        }));
+    }
+
+    #[test]
+    fn shift_tab_cycles_through_the_three_presets() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        model.preset = "workspace-write".to_owned();
+        for expected in ["danger-full-access", "read-only", "workspace-write"] {
+            link.script(
+                fr_wire::services::permission_presets::SERVICE_NAME,
+                fr_wire::services::permission_presets::METHOD_COMMAND,
+                json!({"kind": "success", "text": format!("preset {expected}")}),
+            );
+            assert_eq!(
+                cycle_preset(&host, &mut model, "s1").as_deref(),
+                Some(expected)
+            );
+            assert_eq!(model.preset, expected);
+        }
+        link.script(
+            fr_wire::services::permission_presets::SERVICE_NAME,
+            fr_wire::services::permission_presets::METHOD_COMMAND,
+            json!({"kind": "error", "text": "refused"}),
+        );
+        assert_eq!(cycle_preset(&host, &mut model, "s1"), None);
+        assert_eq!(
+            model.preset, "workspace-write",
+            "a refusal keeps the preset"
+        );
+    }
+
+    #[test]
+    fn approval_answers_ride_the_endpoint_replies() {
+        for (code, expected) in [
+            (KeyCode::Char('y'), json!({"answer": "allowed-once"})),
+            (KeyCode::Char('a'), json!({"answer": "allowed-once"})),
+            (KeyCode::Char('n'), json!({"answer": "rejected"})),
+            (KeyCode::Esc, json!({"answer": "rejected"})),
+        ] {
+            let mut core = UiCore::new("s1", "/work", None, None);
+            let (tx, rx) = channel();
+            core.apply_ask(Ask {
+                kind: AskKind::Approval {
+                    agent: "s1".to_owned(),
+                    tool: "bash".to_owned(),
+                    kind: "command".to_owned(),
+                    call_id: None,
+                    subject: Some("cargo test".to_owned()),
+                    reason: None,
+                },
+                reply: tx,
+            });
+            let _action = core.apply_key(key(code), 0);
+            assert_eq!(rx.recv().expect("reply"), expected, "key {code:?}");
+            assert!(core.model.approval.is_none());
+            if code == KeyCode::Char('a') {
+                assert_eq!(core.model.allow_session, vec!["cargo test".to_owned()]);
+            }
+        }
+
+        // Up/Down + Enter selects the highlighted option.
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: None,
+                subject: Some("cargo test".to_owned()),
+                reason: None,
+            },
+            reply: tx,
+        });
+        core.apply_key(key(KeyCode::Down), 0);
+        let _action = core.apply_key(key(KeyCode::Enter), 0);
+        assert_eq!(rx.recv().expect("reply"), json!({"answer": "allowed-once"}));
+        assert_eq!(core.model.allow_session, vec!["cargo test".to_owned()]);
+    }
+
+    #[test]
+    fn question_answers_and_cancellation_ride_the_endpoint_replies() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Question {
+                agent: Some("s1".to_owned()),
+                call_id: None,
+                questions: vec![crate::model::QuestionView {
+                    id: "q1".to_owned(),
+                    header: None,
+                    question: "Pick".to_owned(),
+                    detail: None,
+                    options: vec![crate::model::QuestionOptionView {
+                        label: "Red".to_owned(),
+                        description: None,
+                    }],
+                    multi_select: false,
+                    approve: None,
+                    plan_review: false,
+                }],
+            },
+            reply: tx,
+        });
+        let _action = core.apply_key(key(KeyCode::Char('1')), 0);
+        let reply = rx.recv().expect("answer batch");
+        assert_eq!(reply.pointer("/answers/0/selected/0"), Some(&json!("Red")));
+        assert!(core.model.question.is_none());
+
+        let (tx, cancelled) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Question {
+                agent: Some("s1".to_owned()),
+                call_id: None,
+                questions: vec![crate::model::QuestionView {
+                    id: "q1".to_owned(),
+                    header: None,
+                    question: "Pick".to_owned(),
+                    detail: None,
+                    options: vec![],
+                    multi_select: false,
+                    approve: None,
+                    plan_review: false,
+                }],
+            },
+            reply: tx,
+        });
+        let _action = core.apply_key(key(KeyCode::Esc), 0);
+        assert_eq!(
+            cancelled.recv().expect("cancel reply"),
+            json!({"cancelled": true})
+        );
+    }
+
+    #[test]
+    fn approval_subject_resolves_without_the_tool_card() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        let ask = Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: Some("echo smoke-two --more".to_owned()),
+                reason: None,
+            },
+            reply: tx,
+        };
+        assert!(core.try_apply_ask(ask).is_none());
+        let dialog = core
+            .model
+            .approval
+            .as_ref()
+            .expect("modal from the subject");
+        assert_eq!(dialog.command, "echo smoke-two --more");
+        assert_eq!(
+            core.apply_key(key(KeyCode::Char('a')), 0),
+            KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
+        );
+        assert_eq!(rx.recv().expect("reply"), json!({"answer": "allowed-once"}));
+        assert_eq!(
+            core.model.allow_session,
+            vec!["echo smoke-two --more".to_owned()]
+        );
+
+        // A same-prefix command skips the modal next time.
+        core.model.approval = None;
+        let (tx, skipped) = channel();
+        let ask = Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c2".to_owned()),
+                subject: Some("echo smoke-two --more again".to_owned()),
+                reason: None,
+            },
+            reply: tx,
+        };
+        assert!(core.try_apply_ask(ask).is_none());
+        assert!(
+            core.model.approval.is_none(),
+            "the prefix hits the allowlist"
+        );
+        assert_eq!(
+            skipped.recv().expect("reply"),
+            json!({"answer": "allowed-once"})
+        );
+    }
+
+    #[test]
+    fn a_deferred_approval_resolves_once_the_tool_card_folds() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        let ask = Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: None,
+                reason: None,
+            },
+            reply: tx,
+        };
+        let deferred = core.try_apply_ask(ask).expect("the card is missing yet");
+        assert!(core.model.approval.is_none());
+        core.apply_bus(BusEvent::SessionEvent {
+            session_id: "s1".to_owned(),
+            event: SessionEvent {
+                seq: SessionSeq::new(1).expect("seq"),
+                time: 1,
+                data: SessionEventData::ToolCall(ToolCallData {
+                    turn: 1,
+                    step: 1,
+                    call_id: ToolCallId("c1".to_owned()),
+                    name: "bash".to_owned(),
+                    arguments: json!({"command": "echo smoke-two --more"}).to_string(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            },
+        });
+        assert!(core.try_apply_ask(deferred).is_none());
+        let dialog = core.model.approval.as_ref().expect("modal after the fold");
+        assert_eq!(dialog.command, "echo smoke-two --more");
+
+        // The session allowlist prefix skips the modal next time.
+        core.model.approval = None;
+        core.model.allow_session = vec!["echo smoke-two".to_owned()];
+        let (tx, rx_skip) = channel();
+        let ask = Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: Some("c1".to_owned()),
+                subject: None,
+                reason: None,
+            },
+            reply: tx,
+        };
+        assert!(core.try_apply_ask(ask).is_none());
+        assert!(core.model.approval.is_none());
+        assert_eq!(
+            rx_skip.recv().expect("reply"),
+            json!({"answer": "allowed-once"})
+        );
+        assert!(rx.try_recv().is_err(), "the deferred reply lane is unused");
+    }
+
+    #[test]
+    fn completion_file_walk_is_bounded_and_skips_build_output() {
+        let root = std::env::temp_dir().join(format!("fr-tui-completion-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        std::fs::create_dir_all(root.join("target")).expect("target dir");
+        std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").expect("src file");
+        std::fs::write(root.join("README.md"), "# readme").expect("readme");
+        std::fs::write(root.join("target/skip.rs"), "skip").expect("target file");
+        std::fs::write(root.join(".git/skip"), "skip").expect("git file");
+
+        let paths = collect_project_paths(&root, 4, 2_000);
+        assert!(paths.contains(&"src/main.rs".to_owned()));
+        assert!(paths.contains(&"README.md".to_owned()));
+        assert!(paths.contains(&"src/".to_owned()));
+        assert!(!paths.iter().any(|path| path.starts_with("target/")));
+        assert!(!paths.iter().any(|path| path.starts_with(".git/")));
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

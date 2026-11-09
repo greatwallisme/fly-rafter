@@ -46,6 +46,11 @@ mod tests {
         let parsed = parse_command("/goal create the thing").expect("command");
         assert_eq!(parsed.name, "goal");
         assert_eq!(parsed.raw_input, " create the thing");
+        let parsed = parse_command("/goal  two spaces").expect("command");
+        assert_eq!(
+            parsed.raw_input, "  two spaces",
+            "rawInput is never normalized"
+        );
         let parsed = parse_command("/goal").expect("bare command");
         assert_eq!(parsed.raw_input, "");
         let parsed = parse_command("/goal\ncreate").expect("newline boundary");
@@ -65,6 +70,7 @@ mod tests {
             "/goal/path",
             "/goal🔥",
             "/1bad",
+            "please /compact the logs",
         ] {
             assert!(parse_command(line).is_none(), "{line}");
         }

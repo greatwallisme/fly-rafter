@@ -49,22 +49,27 @@ fn fg(palette_color: ratatui::style::Color, mode: ColorMode) -> Style {
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
-    let short = area.height < 8;
-    let help_height = if short {
-        0
-    } else if model.help {
+    // The extreme-short ladder (PRD 18.2): below 8 rows the optional
+    // bands yield in order — queued preview, help, activity, input.
+    let tight = area.height < 8;
+    let short = tight;
+    let queue_allowed = !(tight && area.height < 8);
+    let help_allowed = !(tight && area.height < 7);
+    let activity_allowed = !(tight && area.height < 6);
+    let input_allowed = !(tight && area.height < 5);
+    let help_height = if help_allowed && model.help {
         u16::try_from(HELP_ROWS.len()).unwrap_or(0)
     } else {
         0
     };
-    let input_height = if short {
-        0
-    } else {
+    let input_height = if input_allowed {
         measure_input_rows(&model.input, area.width).clamp(1, MAX_INPUT_ROWS)
+    } else {
+        0
     };
-    let rule_height = u16::from(!short);
-    let queue_height = u16::from(!short && !model.queue.is_empty());
-    let activity_height = u16::from(!short);
+    let rule_height = u16::from(input_height > 0);
+    let queue_height = u16::from(queue_allowed && !model.queue.is_empty());
+    let activity_height = u16::from(activity_allowed);
     let footer_lines = footer_lines(model, area.width, palette, mode);
     let footer_height = u16::try_from(footer_lines.len()).unwrap_or(1);
     let dock_height = if short || !model.task_panel || model.todos.is_empty() {
@@ -72,13 +77,31 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         u16::try_from(model.todos.len().min(6) + 2).unwrap_or(0)
     };
+    let subagent_height = if short || !model.subagent_panel || model.subagents.is_empty() {
+        0
+    } else {
+        u16::try_from(model.subagents.len().min(6) + 2).unwrap_or(0)
+    };
+    let completion_height = if short {
+        0
+    } else {
+        u16::try_from(
+            model
+                .completion
+                .as_ref()
+                .map_or(0, |menu| menu.items.len().min(8)),
+        )
+        .unwrap_or(0)
+    };
     let chrome = 2
         + dock_height
+        + subagent_height
         + activity_height
         + rule_height
         + input_height
         + rule_height
         + queue_height
+        + completion_height
         + help_height
         + footer_height;
     let content_height = area.height.saturating_sub(chrome).max(1);
@@ -87,22 +110,26 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         Constraint::Length(1),
         Constraint::Length(content_height),
         Constraint::Length(dock_height),
+        Constraint::Length(subagent_height),
         Constraint::Length(activity_height),
         Constraint::Length(rule_height),
         Constraint::Length(input_height),
         Constraint::Length(rule_height),
         Constraint::Length(queue_height),
+        Constraint::Length(completion_height),
         Constraint::Length(help_height),
         Constraint::Length(footer_height),
     ];
     let sections = Layout::vertical(constraints).split(area);
     let content_area = sections[2];
     let dock_area = sections[3];
-    let activity_area = sections[4];
-    let input_area = sections[6];
-    let queue_area = sections[8];
-    let help_area = sections[9];
-    let footer_area = sections[10];
+    let subagent_area = sections[4];
+    let activity_area = sections[5];
+    let input_area = sections[7];
+    let queue_area = sections[9];
+    let completion_area = sections[10];
+    let help_area = sections[11];
+    let footer_area = sections[12];
 
     // Header.
     let header = Line::from(vec![
@@ -145,6 +172,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         render_task_panel(frame, dock_area, model, palette, mode);
     }
 
+    // Docked subagent catalog (Ctrl+R).
+    if subagent_height > 0 {
+        render_subagent_panel(frame, subagent_area, model, palette, mode);
+    }
+
     // Activity row.
     if activity_height > 0 {
         let (text, style) = if model.running {
@@ -166,11 +198,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
                 rule.clone(),
                 fg(palette.dim, mode),
             ))),
-            sections[5],
+            sections[6],
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(rule, fg(palette.dim, mode)))),
-            sections[7],
+            sections[8],
         );
     }
     if input_height > 0 {
@@ -182,6 +214,31 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         let row = row.min(input_area.height.saturating_sub(1));
         let column = column.min(input_area.width.saturating_sub(1));
         frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
+    }
+
+    // Completion menu (the `/` and `@` candidates).
+    if completion_height > 0
+        && let Some(menu) = &model.completion
+    {
+        let lines: Vec<Line> = menu
+            .items
+            .iter()
+            .take(usize::from(completion_height))
+            .enumerate()
+            .map(|(index, item)| {
+                let marker = if index == menu.selected { "> " } else { "  " };
+                let style = if index == menu.selected {
+                    fg(palette.accent, mode).add_modifier(Modifier::BOLD)
+                } else {
+                    fg(palette.dim, mode)
+                };
+                Line::from(vec![
+                    Span::styled(format!("{marker}{}", item.label), style),
+                    Span::styled(format!("  {}", item.description), fg(palette.dim, mode)),
+                ])
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), completion_area);
     }
 
     // Queued preview.
@@ -224,12 +281,14 @@ pub fn measure_input_rows(input: &str, width: u16) -> u16 {
     if width == 0 {
         return 1;
     }
-    let mut rows = 1_u16;
+    let mut rows = 0_u16;
     for line in input.split('\n') {
         let cells = u16::try_from(UnicodeWidthStr::width(line)).unwrap_or(u16::MAX);
-        rows = rows.saturating_add(cells / width);
+        // Every logical line occupies at least one row; wrapped content
+        // adds its full rows on top.
+        rows = rows.saturating_add(1 + cells / width);
     }
-    rows
+    rows.max(1)
 }
 
 /// The caret's (row, column) inside the input area (display cells).
@@ -378,7 +437,16 @@ fn tool_lines(
     let status = model.tool_status(card, now_ms);
     let (marker, tail, color) = match status {
         ToolStatus::Queued => ("◌", String::new(), palette.dim),
-        ToolStatus::Running => ("●", String::new(), palette.accent),
+        // PRD 18.2 "running 闪烁": a 500ms on/off phase flips the glyph.
+        ToolStatus::Running => (
+            if (now_ms / 500).rem_euclid(2) == 0 {
+                "●"
+            } else {
+                "◉"
+            },
+            String::new(),
+            palette.accent,
+        ),
         ToolStatus::Ok(elapsed) => ("✓", format!(" · {}", format_elapsed(elapsed)), palette.ok),
         ToolStatus::Err(elapsed) => (
             "✗",
@@ -582,6 +650,33 @@ fn render_task_panel(
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// The docked subagent catalog (Ctrl+R).
+fn render_subagent_panel(
+    frame: &mut Frame,
+    area: Rect,
+    model: &Model,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let lines: Vec<Line> = model
+        .subagents
+        .iter()
+        .take(6)
+        .map(|row| {
+            let label = row.label.as_deref().unwrap_or("");
+            Line::from(Span::styled(
+                format!("{} · {} {}", row.id, row.mode, label),
+                fg(palette.dim, mode),
+            ))
+        })
+        .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(Span::styled(" subagents ", fg(palette.accent, mode)));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
 /// The approval modal (bottom-anchored floating card, keyboard-exclusive).
 fn draw_approval(
     frame: &mut Frame,
@@ -628,10 +723,13 @@ fn draw_approval(
         command_rows.push(logical.to_owned());
     }
     if command_rows.len() > capacity && capacity > 1 {
+        // The command tail must stay visible (PRD 18.2): keep the last
+        // rows and elide the head above them.
         let kept = capacity - 1;
         let hidden = command_rows.len() - kept;
-        command_rows.truncate(kept);
-        command_rows.push(format!("… +{hidden} more lines"));
+        let tail = command_rows.split_off(command_rows.len() - kept);
+        command_rows = vec![format!("… +{hidden} more lines")];
+        command_rows.extend(tail);
     }
     for row in command_rows {
         lines.push(Line::from(Span::styled(row, fg(palette.dim, mode))));
@@ -663,6 +761,10 @@ fn draw_approval(
 }
 
 /// The full-screen question dialog.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the dialog renders its per-question and review pages in one ordered pass"
+)]
 fn draw_question(
     frame: &mut Frame,
     area: Rect,

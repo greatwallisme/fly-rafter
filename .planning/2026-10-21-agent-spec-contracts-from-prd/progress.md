@@ -2671,3 +2671,18 @@
 - **验证**：`cargo check --workspace --all-targets` 0 error/0 warning；`cargo clippy --workspace --all-targets -D warnings` 0；`cargo fmt --all --check` 0；fr-commands 14、fr-tui 64、fr-config 106、builtin 410 全绿；**tui_entry e2e 3/3**（fr tui --help exit 0 输出用法；非 TTY stderr 明确拒绝 exit 1 且 stdout 空；dump-config --profile tui 层含 tui-entry/fr-commands 无 headless-entry）。
 - **已知未完成（25f）**：53 tui 场景的 TestBackend 逐项测试与绑定；commands 五内置 handler 测试与 12+ 场景绑定；answerer serve 回环集成测试；`scripts/tui-smoke.sh` tmux 脚本；lifecycle/guard/explain/stamp + workspace test/doc 四关；提交。
 - **hook 透明记录**：fr/src/main.rs 的 CLI println/eprintln 触发既有 CLI 输出宏误报判例；fr-tui 移植文件中 "todo" 域名词的 TODO 扫描由改注释规避（行为未变）。
+
+## 2026-11-09 — Phase 25f 恢复与勘察
+
+- 恢复状态：plan dir 解析（`.planning/2026-10-21-agent-spec-contracts-from-prd`）；工作树净；HEAD=f36c808（25a-25e 已提交）。
+- 逐项读码核对 25f 剩余：测试面未落地之外，发现合同要求的实现缺口——行尾 `\`+Enter 未实现、↑/↓ 无首/末行门控、Shift+Tab 无 running 门控、审批卡截断保留头部（PRD 要求尾部可见）、running 工具卡无闪烁、补全 debounce/菜单完全未接线、kitty 探测未调用、Ctrl+R 为占位 notice、plan-review 拒绝未映射 `{cancelled:true}`、队列 discard 未折叠。
+- 结论：按 lifecycle 纪律修码不改合同；25f 拆为 f1 实现缺口根修 → f2 测试/绑定 → f3 tmux 脚本 → f4 四关与七步收口。已更新 task_plan.md 25f 明细。
+
+## 2026-11-09 — Phase 25f 完成（M2 TUI 收官）
+
+- **f1 实现缺口根修**：行尾 `\`+Enter 换行；↑/↓ 首/末行门控；Shift+Tab running 忽略；审批卡超长保留尾部+顶部 `… +N more lines`；running 工具卡 500ms 闪烁 glyph；`/`+`@` 补全 120ms debounce+候选菜单+Tab 应用（fuzzy 排序）；kitty CSI-u 探测接线（失败降级传统键）；Ctrl+R 子代理 catalog docked 面板（折叠 `subagent/catalog`）；plan-review 非 approve 选择/自定义/Esc → `{cancelled:true}`；队列 `agent/inbox/discarded` 折叠消减；`measure_input_rows` 修正显式换行行数（真实 bug）；`command/executed` 不再重复渲染结果（仅 command/done 渲染，决策 28）；TUI 消息补 `id`（inbox splice 校验）。
+- **实例锁事实与用户裁 A**：answerer serve park 持有 fr-tui 实例锁 → 该实例入站事件（含 tool/call）冻结，UI 线程任何 host require 也阻塞（实测 session-query OBSERVE hang）；命令文本不可能在弹卡前到达。用户裁 **A**：审批 ask DTO 增 additive `subject`——fr-tools-builtin 以求值文本填充（bash/pwsh command，edit/write file_path），fr-approval `ApprovalAsk`/`WireAnswerer` 透传，TUI 优先消费（回退卡片→工具名）。合同 Allowed 扩 `crates/fr-approval/**`，新增场景绑 `request_forwards_the_subject_to_the_answerer`。
+- **服务名勘误**：dsh `goals` 缝被 25c 误命名为 `goal`；按 PRD 4.4 逐字约束改回 `goals`（fr-wire 模块/常量、两壳 descriptor、commands 合同文本、PRD 4.4 列表并补 `commands` 缝、`FR_WIRE_SERVICE_NAMES` 冻结名单）。
+- **测试**：fr-tui 80 lib + 54 scenarios（TestBackend/keys/model/env）+ 1 tmux e2e；fr-commands 14 lib + 12 builtins e2e（fake host 全五内置 + 服务面 + 事件）；fr-approval 33（subject 透传钉测）；fr-tools-builtin 412（subject 断言 + plan controller 叙事假件修正为真实语义）；`scripts/tui-smoke.sh`+`scripts/tui-smoke-server.py`（真实 `fr tui`+tmux：问题数字直选、审批 y/a/n+allowlist 前缀跳过、流式 holdback、双击 Ctrl+C exit 0、stdout 零字节、TTY 恢复）。
+- **收口**：`scripts/bind-tui-tests.py` 幂等绑定 TUI 67/67、commands 21/21（0 skip）；lint 均 Quality 100%；四关 fmt/clippy --workspace --all-targets -D warnings/`FR_DSH_SOURCE` workspace test EXIT=0/doc EXIT=0；guard 0 failed（非 passing 仅 5 份既定队列 spec）；knowledge 三门 0 errors；explain 全 pass；stamp 干跑两份 Spec-Passing true。合同修订与共享选择器验证记录入 `doc/binding-audit.md` 第二十二节。
+- **待提交**。

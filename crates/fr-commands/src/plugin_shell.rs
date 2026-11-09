@@ -26,7 +26,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-commands\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"commands\"],\"inject\":[\"agent\",\"session-persistence\",\
-     \"attachments\",\"permission-presets\",\"compaction\",\"plan-mode\",\"goal\"],\
+     \"attachments\",\"permission-presets\",\"compaction\",\"plan-mode\",\"goals\"],\
      \"listen\":{}}"
 )
 .as_bytes();
@@ -203,17 +203,14 @@ unsafe extern "C" fn setup(
         return std::ptr::null_mut();
     }
     let mut executor = Executor::new(true);
-    let mut count = 0_usize;
-    for definition in crate::builtins::definitions() {
-        if executor.registry_mut().register_global(definition).is_err() {
-            return std::ptr::null_mut();
-        }
-        count += 1;
-    }
     // One registration-change notification per built-in (the dsh
     // `commands/change` broadcast; the payload is empty).
-    for _ in 0..count {
+    if crate::builtins::register_builtins_with(executor.registry_mut(), || {
         link.emit(fr_wire::services::events::EVENT_COMMANDS_CHANGE, "{}");
+    })
+    .is_err()
+    {
+        return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(ShellState { link, executor })).cast::<std::os::raw::c_void>()
 }
@@ -326,7 +323,7 @@ mod tests {
                 "permission-presets",
                 "compaction",
                 "plan-mode",
-                "goal"
+                "goals"
             ])
         );
         assert_eq!(parsed["listen"], serde_json::json!({}));

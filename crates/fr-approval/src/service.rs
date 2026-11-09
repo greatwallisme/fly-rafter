@@ -117,6 +117,7 @@ impl ApprovalService {
                     tool_name: word(&request, "tool_name")?,
                     call_id: optional_word(&request, "call_id")?,
                     reason: optional_word(&request, "reason")?,
+                    subject: optional_word(&request, "subject")?,
                     display_reason: request.get("display_reason").cloned(),
                 };
                 let outcome = self.domain.request(&ask)?;
@@ -358,6 +359,59 @@ mod tests {
             events[1]["data"].get("displayReason").is_none(),
             "display reason never persists"
         );
+    }
+
+    #[test]
+    fn request_forwards_the_subject_to_the_answerer() {
+        let log = Arc::new(FakeLog::default());
+        let domain = Approval::new(
+            ApprovalPolicy::Ask,
+            Arc::clone(&log) as Arc<dyn SessionLog>,
+            Arc::new(FakeInject::default()) as Arc<dyn AgentInject>,
+        );
+        let captured: Arc<Mutex<Option<ApprovalAsk>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&captured);
+        let factory = Arc::new(move |_endpoint: AnswererEndpoint| {
+            Arc::new(CaptureAnswerer(Arc::clone(&slot))) as Arc<dyn crate::Answerer>
+        });
+        let service = ApprovalService::new(domain, factory);
+        let _unused = log.append("s1", "turn/start", json!({ "turn": 1 }));
+        let _token = call(
+            &service,
+            METHOD_REGISTER_ANSWERER,
+            &json!({ "endpoint": { "service": "tui-interaction", "method": 11 } }),
+        )
+        .expect("register");
+        let reply = call(
+            &service,
+            METHOD_REQUEST,
+            &json!({
+                "agent": "s1",
+                "tool_name": "bash",
+                "call_id": "c1",
+                "reason": "escalation",
+                "subject": "echo smoke-two",
+            }),
+        )
+        .expect("request");
+        assert_eq!(reply["outcome"], "allowed-once");
+        let ask = captured
+            .lock()
+            .expect("capture")
+            .clone()
+            .expect("the answerer saw the ask");
+        assert_eq!(ask.subject.as_deref(), Some("echo smoke-two"));
+        assert_eq!(ask.call_id.as_deref(), Some("c1"));
+    }
+
+    /// Records the ask and claims it with `allowed-once`.
+    struct CaptureAnswerer(Arc<Mutex<Option<ApprovalAsk>>>);
+
+    impl crate::Answerer for CaptureAnswerer {
+        fn answer(&self, ask: &ApprovalAsk) -> Result<Answer, String> {
+            *self.0.lock().expect("capture") = Some(ask.clone());
+            Ok(Answer::Final(ApprovalOutcome::AllowedOnce))
+        }
     }
 
     #[test]

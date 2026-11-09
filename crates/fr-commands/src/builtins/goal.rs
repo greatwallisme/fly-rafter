@@ -164,8 +164,13 @@ fn render_goal(title: &str, view: &Value) -> CommandResult {
 
 /// One goal-service operation.
 fn goal_op(host: &dyn CommandHost, method: u32, payload: &Value) -> Result<Value, OpError> {
-    let reply = call(host, fr_wire::services::goal::SERVICE_NAME, method, payload)
-        .map_err(OpError::Transport)?;
+    let reply = call(
+        host,
+        fr_wire::services::goals::SERVICE_NAME,
+        method,
+        payload,
+    )
+    .map_err(OpError::Transport)?;
     match crate::builtins::Reply::of(reply) {
         crate::builtins::Reply::Value(value) => Ok(value),
         crate::builtins::Reply::Domain(_) => Err(OpError::Domain),
@@ -176,7 +181,7 @@ fn goal_op(host: &dyn CommandHost, method: u32, payload: &Value) -> Result<Value
 fn goal_get(host: &dyn CommandHost, agent: &str) -> Result<Option<Value>, OpError> {
     let value = goal_op(
         host,
-        fr_wire::services::goal::METHOD_GET,
+        fr_wire::services::goals::METHOD_GET,
         &json!({ "agent": agent }),
     )?;
     Ok(value.get("goal").filter(|goal| !goal.is_null()).cloned())
@@ -228,7 +233,7 @@ fn create_branch(
         invocation,
         goal_op(
             invocation.host,
-            fr_wire::services::goal::METHOD_CREATE,
+            fr_wire::services::goals::METHOD_CREATE,
             &json!({ "agent": invocation.agent, "objective": objective }),
         ),
         "Goal created",
@@ -252,7 +257,7 @@ fn edit_branch(
         invocation,
         goal_op(
             invocation.host,
-            fr_wire::services::goal::METHOD_EDIT,
+            fr_wire::services::goals::METHOD_EDIT,
             &json!({
                 "agent": invocation.agent,
                 "id": id,
@@ -277,7 +282,7 @@ fn pause_branch(
         invocation,
         goal_op(
             invocation.host,
-            fr_wire::services::goal::METHOD_PAUSE,
+            fr_wire::services::goals::METHOD_PAUSE,
             &json!({ "agent": invocation.agent, "id": id, "revision": revision }),
         ),
         "Goal paused",
@@ -297,7 +302,7 @@ fn resume_branch(
         invocation,
         goal_op(
             invocation.host,
-            fr_wire::services::goal::METHOD_RESUME,
+            fr_wire::services::goals::METHOD_RESUME,
             &json!({ "agent": invocation.agent, "id": id, "revision": revision }),
         ),
         "Goal resumed",
@@ -315,7 +320,7 @@ fn clear_branch(
     let (id, revision) = reference(view)?;
     match goal_op(
         invocation.host,
-        fr_wire::services::goal::METHOD_CLEAR,
+        fr_wire::services::goals::METHOD_CLEAR,
         &json!({ "agent": invocation.agent, "id": id, "revision": revision }),
     ) {
         Ok(_) => Ok(CommandResult::success("Goal cleared.")),

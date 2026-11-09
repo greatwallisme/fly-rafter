@@ -101,6 +101,8 @@ pub fn send_user_message(
             "sessionId": session,
             "message": {
                 "role": "user",
+                // The inbox splice validation requires a stable message id.
+                "id": uuid::Uuid::new_v4().to_string(),
                 "content": content,
                 "source": source,
             },
@@ -121,14 +123,28 @@ pub fn definitions() -> Vec<CommandDefinition> {
     ]
 }
 
+/// Registers every built-in into the global layer, calling `on_change`
+/// once per successful registration (the `commands/change` broadcast).
+///
+/// # Errors
+///
+/// A duplicate or validation refusal.
+pub fn register_builtins_with(
+    registry: &mut Registry,
+    mut on_change: impl FnMut(),
+) -> Result<(), String> {
+    for definition in definitions() {
+        registry.register_global(definition)?;
+        on_change();
+    }
+    Ok(())
+}
+
 /// Registers every built-in into the global layer.
 ///
 /// # Errors
 ///
 /// A duplicate or validation refusal.
 pub fn register_builtins(registry: &mut Registry) -> Result<(), String> {
-    for definition in definitions() {
-        registry.register_global(definition)?;
-    }
-    Ok(())
+    register_builtins_with(registry, || ())
 }

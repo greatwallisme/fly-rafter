@@ -11,6 +11,10 @@ description = "Slash-command framework and built-in commands (dsh commands 1:1)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the `cdylib, rlib` dependency's unhashed rlib path
+# (E0463 with 0 tests to run). Skipping the empty stage loses nothing.
+doctest = false
 
 [features]
 default = ["plugin-export"]

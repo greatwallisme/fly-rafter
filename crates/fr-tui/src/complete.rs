@@ -198,7 +198,7 @@ fn consume_mention_body(text: &str, body_start: usize) -> (usize, String) {
 /// A completion candidate is written into the operator's line and the submit
 /// face parses that line with this same module, so the writer and the reader
 /// must agree on every reserved character. Both ride
-/// [`is_reserved_after_backslash`], so the two cannot drift: escape exactly the
+/// `is_reserved_after_backslash`, so the two cannot drift: escape exactly the
 /// characters the reader un-escapes.
 #[must_use]
 pub fn mention_escape(path: &str) -> String {

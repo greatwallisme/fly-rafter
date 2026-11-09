@@ -21,7 +21,7 @@ satisfies: [REQ-FR-COMMANDS]
 - crate 形态（2026-11-09 M2 裁决）：新建 `fr-commands`（cdylib 插件）；domain（parse/registry/execute/五内置）+ service（DESCRIBE 0 / LIST 1 / EXECUTE 2）+ plugin_shell（provide `commands`；inject `agent,session-persistence,attachments,permission-presets,compaction,plan-mode,goal`；declare `command/run,command/done,feedback/record`）。
 - 服务面 MUST：`LIST {agent?}` → `{commands:[{name,description,hint?}]}` 按名称升序；`EXECUTE {agent,rawInput,attachments?}` → `{matched:false}`（解析/未知名未命中，不写日志）或 `{matched:true,commandId,result:{kind,text?}}`；描述符只含 definitionId/name/description/input{hint,attachments?}。
 - 事件 MUST：`command/run` 载荷 `{commandId,name,args?,source:{kind:'user'}}`（recordInput:false 省略 args）；`command/done` 载荷 `{commandId,kind,text?,sourceEventSeq?}`；二者 standalone log-only 不占 turn；`commands/change` 为无载荷注册/注销广播（监听者异常 containment）；`command/executed {sessionId,name,result}` 为提交方 ack（内核 emit，仅 TUI 消费）。
-- 内置命令的服务来源 MUST：/goal → `goal` 服务 get/create/edit/pause/resume/clear（fr-tools-builtin 新增 wire 面，复用既有 goal_service 域）；/compact → compaction COMPACT_NOW 并映射六码；/permission → permission-presets COMMAND；/plan → plan-mode GET/SET（fr-tools-builtin 新增控制器：committed/queued/cancelled/noop 四态 + pendingIntents + narration 两句）；/feedback → session-persistence append `feedback/record {text?,category?}`（Q6A：成功文案无匿名行）。
+- 内置命令的服务来源 MUST：/goal → `goals` 服务 get/create/edit/pause/resume/clear（fr-tools-builtin 新增 wire 面，复用既有 goal_service 域）；/compact → compaction COMPACT_NOW 并映射六码；/permission → permission-presets COMMAND；/plan → plan-mode GET/SET（fr-tools-builtin 新增控制器：committed/queued/cancelled/noop 四态 + pendingIntents + narration 两句）；/feedback → session-persistence append `feedback/record {text?,category?}`（Q6A：成功文案无匿名行）。
 - 附件语义 MUST：声明 `input.attachments:true` 的命令（/goal、/plan）接受附件；其余命令先 append run 再回 `/<name> does not accept attachments`；无 attachment store 回 `/<name>: attachments are unavailable because no attachment store is composed`；/goal 的 create/edit 以 `Reference attachments for the goal objective.` followup 一次（附件在前、文本在后）。
 
 ## Boundaries
@@ -45,125 +45,125 @@ satisfies: [REQ-FR-COMMANDS]
 ## Completion Criteria
 
 Scenario: 正则与 rawInput 保真
-  Test: pending_req_fr_commands_rawinput
+  Test: preserves_the_raw_remainder_verbatim
   假设 输入分别为 /goal 上下文含双空格、/goal、/1bad、裸 /
   当 parseCommand 结算时
   那么 首例 name 为 goal 且 rawInput 原样含双空格；/goal 命中空参；/1bad 与裸 / 不命中且不记日志、交模型普通输入
 
 Scenario: 重名与遮蔽
-  Test: pending_req_fr_commands_requirement
+  Test: registry_layers_shadow_and_refuse_duplicates
   假设 同层注册重复名、另一 agent 层注册同名命令
   当 注册与列举时
   那么 同层报 already registered；scoped 层遮蔽 global；list 名称序；变更发 commands/change
 
 Scenario: run 与 done 配对
-  Test: pending_req_fr_commands_run_done
+  Test: run_and_done_pair_on_success_and_throw
   假设 一次成功命令与一次抛错命令
   当 结算时
   那么 成功者先后产生 command/run 与 kind success 的 command/done（log-only 无 turn）；抛错者产生 kind error 后错误继续传播；commandId 形如 cmd-<8位>-<序>
 
 Scenario: 附件拒绝文案
-  Test: pending_req_fr_commands_requirement
+  Test: attachment_refusals_settle_after_the_run
   假设 向无附件命令带附件、或在无 attachment store 部署带附件
   当 执行时
   那么 分别报 does not accept attachments 与 attachments are unavailable 逐字文案
 
 Scenario: /goal 语法族
-  Test: pending_req_fr_commands_goal
+  Test: goal_syntax_family_maps_every_branch
   假设 依次输入空参、clear（无 goal）、非法 edit、二次创建
   当 分发时
   那么 空参渲染完整状态块；clear 无 goal 回 No goal to clear.；非法 edit 报 usage；已设 goal 报固定错误；GoalError 回固定指引文案
 
 Scenario: /goal 附件规则
-  Test: pending_req_fr_commands_goal
+  Test: goal_attachments_ride_exactly_one_followup
   假设 create 带附件与非 create 子命令带附件
   当 分发时
   那么 前者以 Reference attachments for the goal objective. followup 入队，后者报错
 
 Scenario: /compact 全分支
-  Test: pending_req_fr_commands_compact
+  Test: compact_branches_map_to_the_fixed_texts
   假设 空闲无历史、空闲有历史、带参数、压缩被取消四种输入
   当 分发时
   那么 分别回 No compactable history yet.、Compacted N history items (~M tokens).、Usage: /compact (no arguments)、Compaction cancelled.
 
 Scenario: /feedback 与 /permission
-  Test: pending_req_fr_commands_feedback_permission
+  Test: feedback_and_permission_map_the_service_replies
   假设 /feedback 空白与有文本、/permission 空参与未知名
   当 分发时
   那么 feedback 报必填文案或成功文案并落 log-only 记录；permission 报当前 preset 表或 unknown preset 文案，合法名切换成功回 preset X
 
 Scenario: /plan 文案族
-  Test: pending_req_fr_commands_plan
+  Test: plan_command_maps_outcomes_and_steers_messages
   假设 依次 /plan off（活动/非活动/待进入取消）、/plan 开启消息、/plan off 带附件
   当 分发时
   那么 off 文案族按态回正确一条；非 off 消息经 agent.steer 以用户消息转发并回开启文案；off 带附件报 Attachments cannot accompany /plan off.
 
 Scenario: /help 未注册
-  Test: pending_req_fr_commands_help
+  Test: help_is_not_registered_and_non_command_lines_never_execute
   当 输入 /help 时
   那么 宿主注册表无 help 命令，按未知命令路径处理
 
 Scenario: 任务文本不触发命令分发
-  Test: pending_req_fr_commands_requirement
+  Test: help_is_not_registered_and_non_command_lines_never_execute
   假设 任务文本以 /compact 开头
   当 headless 处理时
   那么 整段文本作为任务交给模型，不触发命令分发
 
 Scenario: 未命中保草稿
-  Test: pending_req_fr_commands_requirement
+  Test: command_results_render_once_from_the_done_event
   假设 入口提交 /unknown cmd 带草稿与附件
   当 结算时
   那么 报错误 outcome 且草稿与附件保留不丢失；命中的命令恒报成功并以广播事件渲染结果
 
 Scenario: 服务 list 描述符与排序
-  Test: pending_req_fr_commands_list
+  Test: service_list_returns_sorted_descriptors_without_handlers
   假设 注册了 goal/compact/plan 等命令
   当 调用 commands.LIST
   那么 返回按名称升序的描述符数组，每项含 name/description 与可选 hint，不含 handler/recordInput
 
 Scenario: 未命中不写日志
-  Test: pending_req_fr_commands_unmatched
+  Test: admission_misses_write_nothing
   假设 输入 /unknown 或语法未命中行
   当 调用 commands.EXECUTE
   那么 返回 {matched:false} 且会话日志不新增任何事件
 
 Scenario: recordInput:false 省略 args
-  Test: pending_req_fr_commands_record_input
+  Test: record_input_false_omits_args_but_delivers_the_raw_input
   假设 执行 /feedback 有文本
   当 检查 command/run
   那么 载荷省略 args，但 handler 收到原 rawInput；feedback/record 只出现一次文本
 
 Scenario: command/run 携带 source
-  Test: pending_req_fr_commands_source
+  Test: logs_a_paired_run_and_done_and_acknowledges_the_client
   当 执行任一命中命令
   那么 command/run 的 source 为 {kind:'user'}，且 handler 不能改写
 
 Scenario: commands/change 广播
-  Test: pending_req_fr_commands_change
+  Test: request_change_broadcast_is_one_per_registration
   假设 注册与注销命令
   当 变更发生时
   那么 发出无载荷的 commands/change；监听者抛错/拒绝被 containment 不影响注册
 
 Scenario: command/executed 提交方 ack
-  Test: pending_req_fr_commands_executed
+  Test: executed_ack_matches_the_done_settlement
   假设 一次成功与一次 error 结算
   当 execute 返回后
   那么 内核 emit command/executed {sessionId,name,result}，result.kind 与 text 同 command/done
 
 Scenario: /feedback 成功文案无匿名行
-  Test: pending_req_fr_commands_feedback_text
+  Test: feedback_and_permission_map_the_service_replies
   假设 /feedback 输入非空文本
   当 结算时
   那么 成功文本为 Feedback recorded for session <id>.，不含 Anonymous user 行；feedback/record 记录 text
 
 Scenario: /goal 经 goal 服务全分支
-  Test: pending_req_fr_commands_goal_service
+  Test: goal_status_block_covers_every_phase
   假设 goal 服务返回 active/paused/blocked/complete 与各类 GoalError
   当 分发 /goal 各分支
   那么 状态块六段与四态 commandHint 逐字；GoalError 归一固定指引文案；create/edit 附件的 followup 只发一次
 
 Scenario: /plan 控制器的 pending 与 narration
-  Test: pending_req_fr_commands_plan_controller
+  Test: plan_pending_and_narration
   假设 会话 turn 开/闭与 loggedActive 两态组合
   当 执行 /plan on/off
   那么 set 返回 committed/queued/cancelled/noop 并映射四文案；queued 在下一 pre-step 提交；narration 两句逐字；off 带附件拒绝

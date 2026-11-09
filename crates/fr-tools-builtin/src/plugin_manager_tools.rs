@@ -871,7 +871,10 @@ Host code runs outside the workspace sandbox."
         subject: "plugin management operation",
     };
     let approval_request = fr_sandbox::escalation::EscalationApproval {
-        approver: Some(&crate::tools::SeamApprover(approval)),
+        approver: Some(&crate::tools::SeamApprover {
+            seam: approval,
+            subject: None,
+        }),
         agent,
         call_id,
         tool_name: "plugin_manager",

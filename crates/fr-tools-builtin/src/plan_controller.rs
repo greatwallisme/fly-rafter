@@ -268,16 +268,16 @@ impl PlanController {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlanController, PlanSeams, SetOutcome};
+    use super::{ENTER_NARRATION, LEAVE_NARRATION, PlanController, PlanSeams, SetOutcome};
     use serde_json::{Value, json};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    #[derive(Debug, Default)]
+    #[derive(Debug, Default, Clone)]
     struct FakeSeams {
-        plan: Mutex<Option<Value>>,
-        turn: Mutex<Option<Value>>,
-        appended: Mutex<Vec<bool>>,
-        injected: Mutex<Vec<Value>>,
+        plan: Arc<Mutex<Option<Value>>>,
+        turn: Arc<Mutex<Option<Value>>>,
+        appended: Arc<Mutex<Vec<bool>>>,
+        injected: Arc<Mutex<Vec<Value>>>,
     }
 
     impl PlanSeams for FakeSeams {
@@ -291,9 +291,16 @@ mod tests {
 
         fn append_plan_mode(&self, _session: &str, active: bool) -> Result<(), String> {
             self.appended.lock().expect("appended").push(active);
-            *self.plan.lock().expect("plan") = Some(json!({
+            let mut plan = self.plan.lock().expect("plan");
+            // A plan/mode append changes the logged mode only; the last
+            // header fact updates at the next request header.
+            let told = plan
+                .as_ref()
+                .and_then(|state| state.get("activeAtLastHeader").cloned())
+                .unwrap_or(Value::Null);
+            *plan = Some(json!({
                 "active": active,
-                "activeAtLastHeader": active,
+                "activeAtLastHeader": told,
             }));
             Ok(())
         }
@@ -306,13 +313,13 @@ mod tests {
 
     fn seams(active: bool, open_turn: bool, told: Option<bool>) -> FakeSeams {
         FakeSeams {
-            plan: Mutex::new(Some(json!({
+            plan: Arc::new(Mutex::new(Some(json!({
                 "active": active,
                 "activeAtLastHeader": told,
-            }))),
-            turn: Mutex::new(Some(json!({
+            })))),
+            turn: Arc::new(Mutex::new(Some(json!({
                 "openTurnStartSeq": open_turn.then_some(7),
-            }))),
+            })))),
             ..FakeSeams::default()
         }
     }
@@ -320,12 +327,99 @@ mod tests {
     #[test]
     fn set_commits_immediately_between_turns_and_narrates() {
         let fake = seams(false, false, Some(false));
+        let probe = fake.clone();
         let controller = PlanController::new(Box::new(fake));
         assert_eq!(
             controller.set("s", true).expect("set"),
             SetOutcome::Committed
         );
         assert_eq!(controller.get("s").expect("get"), json!({ "active": true }));
+        let injected = probe.injected.lock().expect("injected").clone();
+        assert_eq!(injected.len(), 1);
+        assert_eq!(
+            injected[0].pointer("/content/0/text"),
+            Some(&json!(ENTER_NARRATION))
+        );
+        assert_eq!(
+            injected[0].pointer("/source/kind"),
+            Some(&json!("plan-mode"))
+        );
+    }
+
+    #[test]
+    fn plan_pending_and_narration() {
+        // Committed enter: the header told the model the default mode, so
+        // the enter narration rides the same call.
+        let fake = seams(false, false, Some(false));
+        let probe = fake.clone();
+        let controller = PlanController::new(Box::new(fake));
+        assert_eq!(
+            controller.set("s", true).expect("commit on"),
+            SetOutcome::Committed
+        );
+        let injected = probe.injected.lock().expect("injected").clone();
+        assert_eq!(injected.len(), 1);
+        assert_eq!(
+            injected[0].pointer("/content/0/text"),
+            Some(&json!(ENTER_NARRATION))
+        );
+        assert_eq!(
+            injected[0].pointer("/source/kind"),
+            Some(&json!("plan-mode"))
+        );
+
+        // Committed off: the leave narration.
+        let fake = seams(true, false, Some(true));
+        let probe = fake.clone();
+        let controller = PlanController::new(Box::new(fake));
+        assert_eq!(
+            controller.set("s", false).expect("commit off"),
+            SetOutcome::Committed
+        );
+        let injected = probe.injected.lock().expect("injected").clone();
+        assert_eq!(
+            injected[0].pointer("/content/0/text"),
+            Some(&json!(LEAVE_NARRATION))
+        );
+
+        // Queued entry: the boundary flush appends and narrates the enter.
+        let fake = seams(false, true, Some(false));
+        let controller = PlanController::new(Box::new(fake));
+        assert_eq!(
+            controller.set("s", true).expect("queue on"),
+            SetOutcome::Queued
+        );
+        assert_eq!(
+            controller.get("s").expect("get"),
+            json!({"active": false, "pending": true})
+        );
+        let flushed = controller.flush_at_boundary("s").expect("flush on");
+        assert_eq!(
+            flushed
+                .as_ref()
+                .and_then(|message| message.pointer("/content/0/text")),
+            Some(&json!(ENTER_NARRATION))
+        );
+        assert_eq!(controller.get("s").expect("get"), json!({"active": true}));
+
+        // Cancelled: a queued selection reversed back to the logged mode
+        // before the boundary; the following repeat is a noop.
+        let fake = seams(false, true, Some(false));
+        let probe = fake.clone();
+        let controller = PlanController::new(Box::new(fake));
+        assert_eq!(
+            controller.set("s", true).expect("queue"),
+            SetOutcome::Queued
+        );
+        assert_eq!(
+            controller.set("s", false).expect("cancel"),
+            SetOutcome::Cancelled
+        );
+        assert_eq!(controller.set("s", false).expect("noop"), SetOutcome::Noop);
+        assert!(
+            probe.injected.lock().expect("injected").is_empty(),
+            "a cancelled selection narrates nothing"
+        );
     }
 
     #[test]
@@ -337,9 +431,15 @@ mod tests {
             controller.get("s").expect("get"),
             json!({ "active": true, "pending": false })
         );
-        // The boundary append flushes the pending target; the narration
-        // is suppressed because the last header already told the model.
-        assert_eq!(controller.flush_at_boundary("s").expect("flush"), None);
+        // The boundary append flushes the pending target; the last header
+        // told the model the opposite mode, so the narration rides out.
+        let flushed = controller.flush_at_boundary("s").expect("flush");
+        assert_eq!(
+            flushed
+                .as_ref()
+                .and_then(|message| message.pointer("/content/0/text")),
+            Some(&json!(LEAVE_NARRATION))
+        );
         assert_eq!(
             controller.get("s").expect("get"),
             json!({ "active": false })

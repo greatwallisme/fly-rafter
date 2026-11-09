@@ -28,6 +28,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 命令与提交（会话语义对齐 dsh）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，未命中局部渲染 `Unknown command: <line>` 且保留草稿；结果由 `command/done.text` 渲染（不重复渲染 execute 回包），`command/executed` 仅作提交方 ack。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
 - 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/quit`/`/exit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
 - 结构说明：TUI 不提供附件输入（PRD 18.2 无附件面）；commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
+- 审批 ask DTO 的 subject（2026-11-09 用户裁 A）：answerer 的 serve 端点 park 期间持有 fr-tui 实例锁，该实例的入站事件派发（含 tool/call 会话事件）被冻结，命令文本不可能先于 ask 到达。因此 approval.request 与 answerer 端点载荷 MUST 携带 additive `subject`：fr-tools-builtin 以工具调用的求值文本填充（bash/pwsh 取 `command`，edit/write 取 `file_path`，无则缺省），fr-approval 原样透传，TUI 优先以 subject 作为审批卡命令全文与 `a` 的会话 allowlist 键；subject 缺省时回退折叠卡片，再回退工具名。
 
 ## Boundaries
 
@@ -37,8 +38,9 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - crates/fr-config/**（EntryKind::Tui、tui bundle、shipped profile names；Q1A 入口选择面）
 - crates/fr/**（宿主入口选择/facts relay/exit watcher/usage 与 TUI e2e 测试；Q1A/Q2A）
 - crates/fr-wire/**（user-questions register/unregister 选择子、goal 服务面、answerer 端点 DTO、event 常量）
-- crates/fr-tools-builtin/**（user-questions 答案器链与 ask 派发、goal 服务面、plan-mode GET/SET 控制器）
+- crates/fr-tools-builtin/**（user-questions 答案器链与 ask 派发、goal 服务面、plan-mode GET/SET 控制器、审批 subject 透传）
 - crates/fr-session/**（interaction 事件词表：command/run、command/done、feedback/record 的读取面）
+- crates/fr-approval/**（审批 ask DTO 的 subject 字段解析与 answerer 端点透传；2026-11-09 用户裁 A）
 - scripts/**（tmux capture-pane 实机脚本；M2 验收 4）
 
 ### Forbidden
@@ -51,391 +53,397 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 ## Completion Criteria
 
 Scenario: 事件 fold 进状态只读渲染
-  Test: pending_req_fr_tui_fold
+  Test: event_fold_renders_only_from_the_event_sequence
   假设 会话事件依次到达
   当 Model 逐事件 apply 且 draw 渲染时
   那么 渲染输出由事件序列唯一决定（TestBackend 断言）
 
 Scenario: 多事件源单循环汇聚
-  Test: pending_req_fr_tui_requirement
+  Test: ui_core_merges_every_source_through_the_loop_channels
   假设 按键、会话事件、审批、问题、补全 debounce、重绘 ticker 与 shutdown watch 多源并发
   当 任一源触发时
   那么 全部经主循环 select 处理且通信全走 channel
 
 Scenario: 极矮终端按序降级
-  Test: pending_req_fr_tui_requirement
+  Test: short_terminal_degrades_in_order_without_panicking
   假设 终端高度小于 8 行
   当 渲染时
   那么 按排队行、help、activity、输入框顺序降级且不 panic
 
 Scenario: 手动滚动暂停与恢复 auto-follow
-  Test: pending_req_fr_tui_auto_follow
+  Test: manual_scroll_pauses_and_resumes_auto_follow
   假设 用户滚动离开时间线底部后滚回
   当 新事件到达时
   那么 离开底部期间不跟随，回到底部后恢复自动跟随
 
 Scenario: docked 卡不遮挡时间线
-  Test: pending_req_fr_tui_docked
+  Test: docked_cards_do_not_cover_the_timeline
   当 工具卡以 docked 形式展示时
   那么 时间线完整可见，仅审批与问题 modal 为 overlay
 
 Scenario: footer 贪心打包
-  Test: pending_req_fr_tui_footer
+  Test: footer_packs_segments_greedily_into_rows
   假设 统计项较多
   当 渲染 footer 时
   那么 统计项贪心打包占多行
 
 Scenario: Ctrl+C 中断运行中会话
-  Test: pending_req_fr_tui_ctrl_c
+  Test: ctrl_c_interrupts_while_running_and_double_tap_exits_idle
   假设 会话 running
   当 按下 Ctrl+C
   那么 发送中断且输入恢复可编辑
 
 Scenario: idle 双击 Ctrl+C 退出
-  Test: pending_req_fr_tui_idle_ctrl_c
+  Test: double_ctrl_c_within_the_window_exits_and_expiry_rearms
   假设 空闲状态且 3 秒内第二次 Ctrl+C
   当 第二次按下时
   那么 退出 TUI
 
 Scenario: 多行输入与整段粘贴
-  Test: pending_req_fr_tui_requirement
+  Test: multiline_keys_and_whole_paste
   假设 输入框有焦点
   当 Ctrl+J、行尾反斜杠加 Enter 或 bracketed paste 时
   那么 换行插入或整段粘贴生效
 
 Scenario: Shift+Tab 循环权限模式
-  Test: pending_req_fr_tui_shift_tab
+  Test: shift_tab_cycles_through_the_three_presets
   当 连续按 Shift+Tab 时
   那么 按 read-only、workspace-write、danger-full-access 循环切换
 
 Scenario: 上下方向翻 prompt 历史带 draft 保护
-  Test: pending_req_fr_tui_prompt_draft
+  Test: up_and_down_browse_prompt_history
   假设 输入框有未发送草稿
   当 翻历史后再回到底部时
   那么 草稿内容恢复不丢失
 
 Scenario: PageUp PageDown 与滚轮滚动
-  Test: pending_req_fr_tui_pageup_pagedown
+  Test: pageup_pagedown_page_by_five
   当 按 PageUp/PageDown 或滚动滚轮时
   那么 时间线翻页或滚动，翻页步长 5 行
 
 Scenario: y a n 单键直判
-  Test: pending_req_fr_tui_y_a_n
+  Test: approval_y_a_n_are_single_key_decisions
   假设 审批 modal 打开
   当 按下 y、a 或 n
   那么 立即结算对应审批选项且无需 Enter
 
 Scenario: Esc 永远可退出审批 modal
-  Test: pending_req_fr_tui_esc_modal
+  Test: esc_and_ctrl_c_always_close_the_approval_modal
   假设 审批 modal 打开
   当 按 Esc 或 Ctrl+C 时
   那么 modal 关闭且键盘焦点回归主循环
 
 Scenario: 超长命令全文标注
-  Test: pending_req_fr_tui_requirement
+  Test: long_approval_command_keeps_the_tail_visible
   假设 审批对象命令超过卡高
   当 渲染审批卡时
   那么 命令全文手动 wrap、尾部必须可见且超长部分带省略标注
 
 Scenario: 数字直选与多选
-  Test: pending_req_fr_tui_requirement
+  Test: question_pages_space_and_review
   假设 ask_user_question 对话框打开
   当 数字 1-9 直选、Space 多选切换、Enter 激活时
   那么 选择生效，Esc 拒绝，Tab 与 Shift+Tab 翻问题页，Other 自由输入行常驻
 
 Scenario: 未闭合表格 holdback
-  Test: pending_req_fr_tui_holdback
+  Test: unclosed_table_is_held_back_until_closed
   假设 流式输出中出现未闭合表格
   当 渲染时间线时
   那么 该表格整段扣住，闭合后一并输出
 
 Scenario: NO_COLOR 降级
-  Test: pending_req_fr_tui_no_color
+  Test: no_color_mode_renders_without_any_foreground
   假设 NO_COLOR 已设置
   当 渲染时
   那么 以无色彩模式输出
 
 Scenario: 工具卡三态
-  Test: pending_req_fr_tui_requirement
+  Test: tool_card_renders_queued_running_and_settled_states
   假设 工具卡经历 queued、running 与终态
   当 各状态渲染时
   那么 分别呈现静态、闪烁与耗时三种形态
 
 Scenario: TerminalGuard RAII 恢复
-  Test: pending_req_fr_tui_terminalguard_raii
+  Test: terminal_guard_restores_every_mode_in_reverse_order
   假设 TUI 异常退出
   当 TerminalGuard drop 时
   那么 raw mode 与 alternate screen 恢复，bracketed paste 复位
 
 Scenario: CI 环境降级
-  Test: pending_req_fr_tui_ci
+  Test: ci_and_non_tty_environments_degrade
   假设 运行在 CI 或非交互终端
   当 TUI 启动时
   那么 按降级路径运行或明确报错，不破坏终端
 
 Scenario: 四搬运模块保留出处头注释
-  Test: pending_req_fr_tui_requirement
+  Test: ported_modules_keep_their_provenance_headers
   当 检查 markdown.rs、diff.rs、complete.rs 与 env 目录文件头时
   那么 均保留 shadow-tui 出处注释且代码不依赖 shadow-tui crate 本体
 
 Scenario: 命令与文件补全 debounce
-  Test: pending_req_fr_tui_debounce
+  Test: completion_debounce_ranks_command_and_file_candidates
   假设 输入以 / 或 @ 开头
   当 补全 debounce 120ms 到期时
   那么 按 fuzzy 评分排序输出候选
 
 Scenario: Enter 发送与 ? 帮助
-  Test: pending_req_fr_tui_enter
+  Test: enter_sends_and_question_mark_opens_help
   假设 输入框有内容或为空
   当 分别按 Enter 与 ? 时
   那么 有内容则发送，空输入时 ? 打开帮助 overlay
 
 Scenario: Ctrl+O T R 面板
-  Test: pending_req_fr_tui_ctrl_o_t_r
+  Test: ctrl_o_t_r_toggle_the_three_panels
   当 分别按 Ctrl+O、Ctrl+T、Ctrl+R 时
   那么 展开最新工具卡、任务面板与子代理实时视图
 
 Scenario: kitty 协议探测降级
-  Test: pending_req_fr_tui_kitty
+  Test: kitty_probe_degrades_to_the_legacy_key_encoding
   假设 终端不支持 kitty keyboard protocol
   当 启动探测 CSI u 失败时
   那么 回退传统按键语义且 Ctrl+Enter 降级可用
 
 Scenario: 不复刻 dsh pi-tui 交互形态
-  Test: pending_req_fr_tui_dsh_pi_tui
+  Test: dsh_pi_tui_controls_are_not_fr_acceptance
   假设 以 dsh 最后版 TUI（packages/ui/tui，上游 commit 10bb9cbf4a 已删除）的键位与布局对照 fr TUI
   当 评审 TUI 行为时
   那么 对齐对象为 PRD 18.2 自有规格（ratatui band-stack、PRD 键位表、shadow-tui 范式）；dsh TUI 键位（如 Ctrl+L 重绘、Ctrl+O 三态循环）不构成 fr 验收依据，仅会话语义层（命令解析、审批、问题、steer/followup）与 dsh 对齐
 
 Scenario: 键位 Enter
-  Test: pending_req_fr_tui_enter
+  Test: enter_submits_the_input
   假设 TUI 运行中
   当 按下 Enter
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+Enter
-  Test: pending_req_fr_tui_ctrl_enter
+  Test: ctrl_enter_and_alt_enter_insert_newlines
   假设 TUI 运行中
   当 按下 Ctrl+Enter
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Alt+Enter
-  Test: pending_req_fr_tui_alt_enter
+  Test: ctrl_enter_and_alt_enter_insert_newlines
   假设 TUI 运行中
   当 按下 Alt+Enter
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+J
-  Test: pending_req_fr_tui_ctrl_j
+  Test: ctrl_j_inserts_a_newline
   假设 TUI 运行中
   当 按下 Ctrl+J
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 行尾反斜杠加 Enter
-  Test: pending_req_fr_tui_enter
+  Test: trailing_backslash_enter_inserts_a_newline
   假设 TUI 运行中
   当 按下 行尾反斜杠加 Enter
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Backspace
-  Test: pending_req_fr_tui_backspace
+  Test: backspace_and_delete_remove_characters
   假设 TUI 运行中
   当 按下 Backspace
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Delete
-  Test: pending_req_fr_tui_delete
+  Test: backspace_and_delete_remove_characters
   假设 TUI 运行中
   当 按下 Delete
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 左方向
-  Test: pending_req_fr_tui_requirement
+  Test: left_and_right_move_the_caret
   假设 TUI 运行中
   当 按下 左方向
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 右方向
-  Test: pending_req_fr_tui_requirement
+  Test: left_and_right_move_the_caret
   假设 TUI 运行中
   当 按下 右方向
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Home
-  Test: pending_req_fr_tui_home
+  Test: home_and_end_move_within_the_line
   假设 TUI 运行中
   当 按下 Home
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 End
-  Test: pending_req_fr_tui_end
+  Test: home_and_end_move_within_the_line
   假设 TUI 运行中
   当 按下 End
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+A
-  Test: pending_req_fr_tui_ctrl_a
+  Test: ctrl_a_and_e_move_the_caret
   假设 TUI 运行中
   当 按下 Ctrl+A
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+E
-  Test: pending_req_fr_tui_ctrl_e
+  Test: ctrl_a_and_e_move_the_caret
   假设 TUI 运行中
   当 按下 Ctrl+E
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+U
-  Test: pending_req_fr_tui_ctrl_u
+  Test: ctrl_u_clears_the_line
   假设 TUI 运行中
   当 按下 Ctrl+U
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 上方向
-  Test: pending_req_fr_tui_requirement
+  Test: up_and_down_browse_prompt_history
   假设 TUI 运行中
   当 按下 上方向
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 下方向
-  Test: pending_req_fr_tui_requirement
+  Test: up_and_down_browse_prompt_history
   假设 TUI 运行中
   当 按下 下方向
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+C
-  Test: pending_req_fr_tui_ctrl_c
+  Test: ctrl_c_interrupts_or_arms_exit
   假设 TUI 运行中
   当 按下 Ctrl+C
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Esc
-  Test: pending_req_fr_tui_esc
+  Test: esc_interrupts_a_running_turn
   假设 TUI 运行中
   当 按下 Esc
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 PageUp
-  Test: pending_req_fr_tui_pageup
+  Test: pageup_pagedown_page_by_five
   假设 TUI 运行中
   当 按下 PageUp
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 PageDown
-  Test: pending_req_fr_tui_pagedown
+  Test: pageup_pagedown_page_by_five
   假设 TUI 运行中
   当 按下 PageDown
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Shift+Tab
-  Test: pending_req_fr_tui_shift_tab
+  Test: shift_tab_signals_the_preset_cycle
   假设 TUI 运行中
   当 按下 Shift+Tab
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+O
-  Test: pending_req_fr_tui_ctrl_o
+  Test: ctrl_o_toggles_the_latest_tool
   假设 TUI 运行中
   当 按下 Ctrl+O
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+T
-  Test: pending_req_fr_tui_ctrl_t
+  Test: ctrl_t_toggles_the_task_panel
   假设 TUI 运行中
   当 按下 Ctrl+T
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 Ctrl+R
-  Test: pending_req_fr_tui_ctrl_r
+  Test: ctrl_r_toggles_the_subagent_panel
   假设 TUI 运行中
   当 按下 Ctrl+R
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 ?
-  Test: pending_req_fr_tui_requirement
+  Test: question_mark_toggles_help_on_empty_input
   假设 TUI 运行中
   当 按下 ?
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 Scenario: 键位 滚轮
-  Test: pending_req_fr_tui_requirement
+  Test: wheel_scrolls_one_row
   假设 TUI 运行中
   当 按下 滚轮
   那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
 
+Scenario: 审批 ask 携带 command subject
+  Test: request_forwards_the_subject_to_the_answerer
+  假设 审批 ask 由升级路径产生且 serve 端点的实例锁冻结了事件派发
+  当 fr-tools-builtin 构造 approval.request 且 fr-approval 转发 answerer 端点时
+  那么请求与端点载荷均携带 subject，TUI 以 subject 作为弹卡命令文本与 a 的 allowlist 键
+
 Scenario: fr tui 启动 tui profile 并创建会话
-  Test: pending_req_fr_tui_entry_boot
+  Test: tmux_smoke_covers_approvals_questions_holdback_and_exit
   假设 默认装配含 tui bundle 与 fr-tui 入口行
   当 运行 fr tui
   那么 宿主按 profile 名选择 EntryKind::Tui、装载 tui-entry 行并经 tui-startup 交付 app/model facts；TUI 以新 session-<uuid> 创建会话并渲染首帧
 
 Scenario: fr tui --session-id 采纳持久会话
-  Test: pending_req_fr_tui_resume
+  Test: adopt_session_preflight_rejections
   假设 已持久化一个可采纳的根会话
   当 运行 fr tui --session-id <id>
   那么 通过 TUI 预检（preset/subagent-or-fork/missing-cwd/cwd-mismatch/live/not-found 六拒）后采纳并渲染历史；被拒时不进 raw mode 且 stderr 输出对应文案
 
 Scenario: fr tui --help 不启动 UI
-  Test: pending_req_fr_tui_help
+  Test: tui_help_prints_usage_and_exits_zero
   当 运行 fr tui --help
   那么 stdout 打印用法、exit 0，不创建会话、不进入 raw mode、stdout 其余为空
 
 Scenario: 答案器端点注册与反注册
-  Test: pending_req_fr_tui_answerer_registration
+  Test: setup_registers_and_teardown_unregisters_the_answerers
   假设 fr-tui 激活且 approval/user-questions 已提交
   当 setup 完成
   那么 两条 grant 生效、两个 register-answerer 返回 token；teardown 时按 token 反注册并 join UI 线程
 
 Scenario: 审批 ask 回 allowed-once 与 y/a/n 直判
-  Test: pending_req_fr_tui_approval_answer
+  Test: approval_answers_ride_the_endpoint_replies
   假设 审批 ask 经 tui-interaction 到达
   当 按 y 或 a
   那么 端点返回 {answer:"allowed-once"} 且 modal 关闭；按 n 或 Esc 返回 {answer:"rejected"}；Up/Down+Enter 选中对应项
 
 Scenario: a 的会话 allowlist 命中不再弹卡
-  Test: pending_req_fr_tui_approval_session_allow
+  Test: approval_subject_resolves_without_the_tool_card
   假设 一次审批按 a 已把命令文本加入会话 allowlist
   当 同一命令（精确或前缀+空格）再次触发 ask
   那么 不渲染审批 modal，直接回 allowed-once；不同命令仍弹卡
 
 Scenario: 问题 ask 回答案批与取消
-  Test: pending_req_fr_tui_question_answer
+  Test: question_answers_and_cancellation_ride_the_endpoint_replies
   假设 问题 ask 经 tui-interaction 到达
   当 用户完成作答
   那么 端点返回 {answers:[{id,selected,custom?}]}（单选即提交、多选切 Space、数字 1-9 直选、多题 review）；按 Esc 的匿名请求返回 {cancelled:true}（映射 ASK_CANCELLED）
 
 Scenario: plan-review intent 的 Approve 与拒绝
-  Test: pending_req_fr_tui_question_plan_review
+  Test: plan_review_approve_and_reject
   假设 ask 携带 intent.kind=plan-review 且 detail 为计划全文
   当 选择 Approve 或 Request changes
   那么 Approve 返回 selected=[intent.approve]；拒绝返回 {cancelled:true}
 
 Scenario: 命令执行经广播事件渲染
-  Test: pending_req_fr_tui_command_execution
+  Test: command_results_render_once_from_the_done_event
   假设 输入 /compact 或未知命令
   当 Enter 提交
   那么 /compact 经 commands.execute 执行并仅由 command/done.text 渲染结果；未知命令渲染 Unknown command: <line> 且草稿保留
 
 Scenario: Enter 的 followup 与 steer 语义
-  Test: pending_req_fr_tui_submit_targets
+  Test: submit_targets_followup_when_idle_and_steer_when_running
   假设 会话分别处于 idle 与 running
   当 Enter 提交普通文本
   那么 idle 发 agent.followup、running 发 agent.steer；队列行显示 N queued · latest 并在 admission/discard 后消减
 
 Scenario: 非 TTY 明确报错
-  Test: pending_req_fr_tui_non_tty
+  Test: tui_without_a_tty_fails_closed
   假设 stdin/stdout 非 TTY 或 TERM=dumb
   当 启动 fr tui
   那么 stderr 输出 fr: tui requires an interactive terminal、exit 1；不启用 raw mode/alternate screen
 
 Scenario: 双击 Ctrl+C 退出与终端恢复
-  Test: pending_req_fr_tui_exit
+  Test: tmux_smoke_covers_approvals_questions_holdback_and_exit
   假设 TUI 空闲且终端处于 raw/alternate 状态
   当 3 秒内双击 Ctrl+C
   那么 TerminalGuard 逆序恢复、emit tui/exit {code:0}，宿主以 0 退出；全程 stdout 零字节
 
 Scenario: tmux 实机烟雾脚本
-  Test: pending_req_fr_tui_tmux_smoke
+  Test: tmux_smoke_covers_approvals_questions_holdback_and_exit
   假设 mock SSE 模型与 tmux 环境
   当 运行 scripts/tui-smoke.sh
   那么 capture-pane 断言审批 y/a/n、问题数字直选、流式 markdown/holdback、退出后终端恢复全部通过

@@ -8,7 +8,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::model::Model;
+use crate::model::{Model, QuestionDialog};
 
 /// One approval decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +48,6 @@ pub enum KeyAction {
     AnswerQuestion(serde_json::Value),
     /// Decline the pending question (the `ASK_CANCELLED` arm).
     CancelQuestion,
-    /// Toggle the subagent view (the loop reads the catalog).
-    ToggleSubagents,
 }
 
 /// Routes one key press.
@@ -66,6 +64,31 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
     }
     if model.approval.is_some() {
         return handle_approval_key(model, key);
+    }
+    if model.completion.is_some() {
+        match key.code {
+            KeyCode::Up => {
+                if let Some(menu) = model.completion.as_mut() {
+                    menu.move_up();
+                }
+                return KeyAction::None;
+            }
+            KeyCode::Down => {
+                if let Some(menu) = model.completion.as_mut() {
+                    menu.move_down();
+                }
+                return KeyAction::None;
+            }
+            KeyCode::Tab => {
+                let _applied = model.apply_completion();
+                return KeyAction::None;
+            }
+            KeyCode::Esc => {
+                model.close_completion();
+                return KeyAction::None;
+            }
+            _ => {}
+        }
     }
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -84,6 +107,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 KeyAction::None
             }
         }
+        KeyCode::BackTab if model.running => KeyAction::None,
         KeyCode::BackTab => KeyAction::CyclePreset,
         KeyCode::PageUp => {
             model.scroll_by(-5);
@@ -102,7 +126,8 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            KeyAction::ToggleSubagents
+            model.subagent_panel = !model.subagent_panel;
+            KeyAction::None
         }
         KeyCode::Char('?') if model.input.is_empty() => {
             model.help = !model.help;
@@ -110,6 +135,10 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         }
         KeyCode::Enter if is_newline_enter(key) => {
             insert_newline(model, key.modifiers.contains(KeyModifiers::ALT));
+            KeyAction::None
+        }
+        KeyCode::Enter if model.caret == model.input.len() && model.input.ends_with('\\') => {
+            insert_newline(model, true);
             KeyAction::None
         }
         KeyCode::Enter => submit(model),
@@ -131,6 +160,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 .map_or(0, |index| index + 1);
             model.input.replace_range(line_start..model.caret, "");
             model.caret = line_start;
+            model.invalidate_completion();
             KeyAction::None
         }
         KeyCode::Backspace => {
@@ -161,10 +191,12 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 .map_or(model.input.len(), |index| model.caret + index);
             KeyAction::None
         }
+        KeyCode::Up if model.input[..model.caret].contains('\n') => KeyAction::None,
         KeyCode::Up => {
             history_previous(model);
             KeyAction::None
         }
+        KeyCode::Down if model.input[model.caret..].contains('\n') => KeyAction::None,
         KeyCode::Down => {
             history_next(model);
             KeyAction::None
@@ -184,6 +216,7 @@ pub fn handle_paste(model: &mut Model, text: &str) {
     }
     model.input.insert_str(model.caret, text);
     model.caret += text.len();
+    model.invalidate_completion();
 }
 
 /// Whether this Enter variant means a newline.
@@ -218,6 +251,7 @@ fn submit(model: &Model) -> KeyAction {
 fn insert(model: &mut Model, ch: char) {
     model.input.insert(model.caret, ch);
     model.caret += ch.len_utf8();
+    model.invalidate_completion();
 }
 
 /// Deletes the character before the caret (a grapheme boundary is enough).
@@ -226,6 +260,7 @@ fn delete_before(model: &mut Model) {
     if previous < model.caret {
         model.input.replace_range(previous..model.caret, "");
         model.caret = previous;
+        model.invalidate_completion();
     }
 }
 
@@ -234,6 +269,7 @@ fn delete_at(model: &mut Model) {
     let next = next_boundary(&model.input, model.caret);
     if next > model.caret {
         model.input.replace_range(model.caret..next, "");
+        model.invalidate_completion();
     }
 }
 
@@ -269,6 +305,7 @@ fn history_previous(model: &mut Model) {
     if let Some(index) = model.history_cursor {
         model.input = model.history[index].clone();
         model.caret = model.input.len();
+        model.invalidate_completion();
     }
 }
 
@@ -280,11 +317,13 @@ fn history_next(model: &mut Model) {
             model.history_cursor = Some(index + 1);
             model.input = model.history[index + 1].clone();
             model.caret = model.input.len();
+            model.invalidate_completion();
         }
         Some(_) => {
             model.history_cursor = None;
             model.input = std::mem::take(&mut model.draft);
             model.caret = model.input.len();
+            model.invalidate_completion();
         }
     }
 }
@@ -429,7 +468,7 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             }
             KeyCode::Enter if dialog.editing_other => {
                 dialog.editing_other = false;
-                advance_after_other(model).map_or(KeyAction::None, KeyAction::AnswerQuestion)
+                advance_after_other(model).map_or(KeyAction::None, QuestionOutcome::into_action)
             }
             KeyCode::Char(ch) if dialog.editing_other => {
                 dialog.other[page].push(ch);
@@ -446,6 +485,11 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                         selected[dialog.cursor] = !selected[dialog.cursor];
                         KeyAction::None
                     } else {
+                        let rejects = plan_review_rejects(dialog, page, dialog.cursor);
+                        if rejects {
+                            model.question = None;
+                            return KeyAction::CancelQuestion;
+                        }
                         let selected = &mut dialog.selected[page];
                         for flag in selected.iter_mut() {
                             *flag = false;
@@ -453,7 +497,7 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                         selected[dialog.cursor] = true;
                         dialog.other[page].clear();
                         advance_after_other(model)
-                            .map_or(KeyAction::None, KeyAction::AnswerQuestion)
+                            .map_or(KeyAction::None, QuestionOutcome::into_action)
                     }
                 } else {
                     dialog.editing_other = true;
@@ -463,6 +507,22 @@ fn handle_question_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             _ => KeyAction::None,
         }
     }
+}
+
+/// Whether a plan-review selection is a rejection (anything but the
+/// intent's approve label, including the Other row).
+fn plan_review_rejects(dialog: &QuestionDialog, page: usize, row: usize) -> bool {
+    let Some(question) = dialog.questions.get(page) else {
+        return false;
+    };
+    if !question.plan_review {
+        return false;
+    }
+    let label = question
+        .options
+        .get(row)
+        .map(|option| option.label.as_str());
+    question.approve.as_deref() != label
 }
 
 /// Activates one numbered row.
@@ -476,6 +536,10 @@ fn activate_row(model: &mut Model, row: usize) -> KeyAction {
         dialog.editing_other = true;
         return KeyAction::None;
     }
+    if plan_review_rejects(dialog, page, row) {
+        model.question = None;
+        return KeyAction::CancelQuestion;
+    }
     if dialog.questions[page].multi_select {
         let selected = &mut dialog.selected[page];
         selected[row] = !selected[row];
@@ -487,28 +551,72 @@ fn activate_row(model: &mut Model, row: usize) -> KeyAction {
     }
     selected[row] = true;
     dialog.other[page].clear();
-    advance_after_other(model).map_or(KeyAction::None, KeyAction::AnswerQuestion)
+    advance_after_other(model).map_or(KeyAction::None, QuestionOutcome::into_action)
+}
+
+/// One question submission outcome (an answer batch or a rejection).
+enum QuestionOutcome {
+    /// The batch the answerer endpoint returns.
+    Answer(serde_json::Value),
+    /// The plan-review rejection (mapped to `{cancelled:true}`).
+    Cancel,
+}
+
+impl QuestionOutcome {
+    /// Maps the outcome onto the loop action.
+    fn into_action(self) -> KeyAction {
+        match self {
+            Self::Answer(batch) => KeyAction::AnswerQuestion(batch),
+            Self::Cancel => KeyAction::CancelQuestion,
+        }
+    }
 }
 
 /// Advances to the next question, or the review page, or submits a single
 /// question immediately (the dsh single-question submit-on-select rule).
-fn advance_after_other(model: &mut Model) -> Option<serde_json::Value> {
-    let dialog = model.question.as_mut()?;
-    if dialog.page + 1 < dialog.questions.len() {
-        dialog.page += 1;
+fn advance_after_other(model: &mut Model) -> Option<QuestionOutcome> {
+    let cancel = {
+        let dialog = model.question.as_mut()?;
+        if dialog.page + 1 < dialog.questions.len() {
+            dialog.page += 1;
+            dialog.cursor = 0;
+            dialog.editing_other = false;
+            return None;
+        }
+        dialog.page = dialog.questions.len();
         dialog.cursor = 0;
-        dialog.editing_other = false;
-        return None;
-    }
-    dialog.page = dialog.questions.len();
-    dialog.cursor = 0;
-    dialog.review_selected = 0;
-    if dialog.questions.len() == 1 {
-        let batch = dialog.answer_batch();
+        dialog.review_selected = 0;
+        if dialog.questions.len() != 1 {
+            return None;
+        }
+        let question = &dialog.questions[0];
+        question.plan_review && {
+            let approve_index = question
+                .options
+                .iter()
+                .position(|option| question.approve.as_deref() == Some(option.label.as_str()));
+            let approved = approve_index.is_some_and(|index| {
+                dialog
+                    .selected
+                    .first()
+                    .and_then(|flags| flags.get(index))
+                    .copied()
+                    .unwrap_or(false)
+            });
+            let custom = dialog
+                .other
+                .first()
+                .is_some_and(|text| !text.trim().is_empty());
+            !approved || custom
+        }
+    };
+    if cancel {
         model.question = None;
-        return Some(batch);
+        return Some(QuestionOutcome::Cancel);
     }
-    None
+    let batch = model.question.as_ref()?.answer_batch();
+    model.question = None;
+    Some(QuestionOutcome::Answer(batch))
 }
 
 #[cfg(test)]

@@ -1,0 +1,1310 @@
+//! PRD 18.2 `TestBackend` scenarios: the projection fold, band-stack
+//! layout, key table, approval/question modals, holdback, color modes,
+//! completion, and terminal lifecycle — every assertion reads the rendered
+//! buffer or the model the renderer folded.
+
+use std::sync::{Arc, Mutex};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use fr_tui::complete::CompletionItem;
+use fr_tui::env::{
+    ColorMode, Mode, TermContext, TerminalControl, TerminalGuard, csi_u_response_supported,
+    keyboard_probe_applicable,
+};
+use fr_tui::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
+use fr_tui::model::{
+    ApprovalDialog, Block, Level, Model, QuestionDialog, QuestionOptionView, QuestionView,
+    StreamBuffer, ToolCard, ToolStatus,
+};
+use fr_tui::theme::Palette;
+use fr_tui::ui;
+use fr_wire::event::{
+    AssistantMessageData, SessionEvent, SessionEventData, ToolCallData, ToolResultData,
+    UnknownEventData,
+};
+use fr_wire::ids::{SessionSeq, ToolCallId};
+use fr_wire::message::Message;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::style::Color;
+use serde_json::{Value, json};
+
+fn event(seq: u64, data: SessionEventData) -> SessionEvent {
+    event_at(seq, i64::try_from(seq).unwrap_or(0), data)
+}
+
+fn event_at(seq: u64, time: i64, data: SessionEventData) -> SessionEvent {
+    SessionEvent {
+        seq: SessionSeq::new(seq).expect("seq"),
+        time,
+        data,
+        ignorable: None,
+        surface_op: None,
+        source_event_seqs: None,
+    }
+}
+
+fn unknown(seq: u64, type_name: &str, data: Value) -> SessionEvent {
+    let Value::Object(data) = data else {
+        unreachable!("unknown-event data must be an object");
+    };
+    event(
+        seq,
+        SessionEventData::Unknown(UnknownEventData {
+            type_name: type_name.to_owned(),
+            data,
+        }),
+    )
+}
+
+fn user_message(text: &str) -> Message {
+    serde_json::from_value(json!({
+        "role": "user",
+        "id": format!("m-{text}"),
+        "content": [{"type": "text", "text": text}],
+        "source": {"kind": "user"},
+    }))
+    .expect("user message")
+}
+
+fn assistant_message(text: &str) -> Message {
+    serde_json::from_value(json!({
+        "role": "assistant",
+        "id": format!("a-{text}"),
+        "content": [{"type": "text", "text": text}],
+        "source": {"kind": "model", "provider": "deepseek-official", "model": "deepseek-flash"},
+    }))
+    .expect("assistant message")
+}
+
+fn tool_result(call_id: &str, text: &str, error: bool) -> Message {
+    serde_json::from_value(json!({
+        "role": "tool",
+        "id": format!("t-{call_id}"),
+        "content": [{"type": "text", "text": text}],
+        "source": {"kind": "tool", "callId": call_id},
+        "toolCallId": call_id,
+        "isError": error,
+    }))
+    .expect("tool message")
+}
+
+fn screen(model: &mut Model, width: u16, height: u16, mode: ColorMode, now_ms: i64) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| ui::draw(frame, model, &Palette::default(), mode, now_ms))
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+const fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+const fn ctrl(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+}
+
+const fn alt(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::ALT)
+}
+
+fn approval(command: &str, selected: usize) -> ApprovalDialog {
+    ApprovalDialog {
+        tool: "bash".to_owned(),
+        kind: "command".to_owned(),
+        command: command.to_owned(),
+        selected,
+        queued: 1,
+        agent: "s1".to_owned(),
+    }
+}
+
+fn option(label: &str) -> QuestionOptionView {
+    QuestionOptionView {
+        label: label.to_owned(),
+        description: None,
+    }
+}
+
+fn question_dialog(questions: Vec<QuestionView>) -> QuestionDialog {
+    QuestionDialog {
+        selected: questions
+            .iter()
+            .map(|question| vec![false; question.options.len()])
+            .collect(),
+        other: vec![String::new(); questions.len()],
+        questions,
+        page: 0,
+        cursor: 0,
+        editing_other: false,
+        review_selected: 0,
+        agent: "s1".to_owned(),
+        call_id: None,
+    }
+}
+
+fn question(id: &str, options: Vec<QuestionOptionView>) -> QuestionView {
+    QuestionView {
+        id: id.to_owned(),
+        header: None,
+        question: format!("Pick {id}"),
+        detail: None,
+        options,
+        multi_select: false,
+        approve: None,
+        plan_review: false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Projection and band-stack
+// ---------------------------------------------------------------------------
+
+#[test]
+fn event_fold_renders_only_from_the_event_sequence() {
+    let mut first = Model::new("s1", "/work");
+    first.apply_event(&event(
+        1,
+        SessionEventData::UserMessage(user_message("hello")),
+    ));
+    first.apply_event(&event(
+        2,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 1,
+            message: assistant_message("**answer**"),
+            stream: Vec::new(),
+            usage: None,
+            interrupted: None,
+        }),
+    ));
+    let blocks = first.blocks.clone();
+    let rendered = screen(&mut first, 60, 30, ColorMode::None, 0);
+    assert!(rendered.contains("hello"));
+    assert!(rendered.contains("answer"));
+    assert_eq!(first.blocks, blocks, "draw is read-only over the fold");
+
+    let mut second = Model::new("s1", "/work");
+    second.apply_event(&event(
+        1,
+        SessionEventData::UserMessage(user_message("different")),
+    ));
+    let other = screen(&mut second, 60, 30, ColorMode::None, 0);
+    assert_ne!(rendered, other, "the event sequence decides the frame");
+}
+
+#[test]
+fn short_terminal_degrades_in_order_without_panicking() {
+    for height in 1..8 {
+        let mut model = Model::new("s1", "/work");
+        model.input = "typed".to_owned();
+        model.caret = 5;
+        model.help = true;
+        model.queue.push(fr_tui::model::QueuedPrompt {
+            text: "queued".to_owned(),
+        });
+        let frame = screen(&mut model, 40, height, ColorMode::None, 0);
+        if height < 8 {
+            assert!(!frame.contains("queued"), "queue yields first at {height}");
+        }
+        if height < 7 {
+            assert!(
+                !frame.contains(ui::HELP_ROWS[0]),
+                "help yields second at {height}"
+            );
+        }
+        if height < 6 {
+            assert!(!frame.contains("idle"), "activity yields third at {height}");
+        }
+        if height < 5 {
+            assert!(!frame.contains("typed"), "input yields last at {height}");
+        }
+    }
+}
+
+#[test]
+fn footer_packs_segments_greedily_into_rows() {
+    let mut model = Model::new("s1", "/very/long/working/directory/path");
+    model.model = Some("deepseek-flash".to_owned());
+    model.provider = Some("deepseek-official".to_owned());
+    model.usage_in = 1234;
+    model.usage_out = 567;
+    model.context_percent = Some(42.0);
+    let frame = screen(&mut model, 28, 30, ColorMode::None, 0);
+    assert!(frame.contains("/very/long"));
+    assert!(frame.contains("ctx 42%"));
+    let cwd_row = frame
+        .lines()
+        .find(|line| line.contains("/very/long"))
+        .expect("cwd row");
+    assert!(
+        !cwd_row.contains("ctx 42%"),
+        "the footer wrapped to another row"
+    );
+}
+
+#[test]
+fn manual_scroll_pauses_and_resumes_auto_follow() {
+    let mut model = Model::new("s1", "/work");
+    for index in 0..40 {
+        model.blocks.push(Block::User(format!("row {index}")));
+    }
+    let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
+    assert!(model.max_scroll > 0);
+    assert!(model.follow);
+    model.scroll_by(-5);
+    assert!(!model.follow, "leaving the bottom pauses follow");
+    let paused = model.scroll;
+    model.blocks.push(Block::User("new row".to_owned()));
+    let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
+    assert_eq!(
+        model.scroll, paused,
+        "content arrival does not yank the viewport"
+    );
+    model.scroll_by(i32::from(model.max_scroll));
+    assert!(model.follow, "scrolling back to the bottom re-arms follow");
+    model.blocks.push(Block::User("another row".to_owned()));
+    let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
+    assert_eq!(model.scroll, model.max_scroll);
+}
+
+#[test]
+fn docked_cards_do_not_cover_the_timeline() {
+    let mut model = Model::new("s1", "/work");
+    model
+        .blocks
+        .push(Block::User("timeline stays visible".to_owned()));
+    model.todos.push(fr_tui::model::TodoRow {
+        content: "first task".to_owned(),
+        status: "in_progress".to_owned(),
+    });
+    model.task_panel = true;
+    let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(frame.contains("timeline stays visible"));
+    assert!(frame.contains("first task"));
+    assert!(frame.contains("tasks"));
+    assert!(model.approval.is_none(), "only the modals overlay");
+}
+
+#[test]
+fn subagent_catalog_folds_into_the_ctrl_r_panel() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&unknown(
+        1,
+        "subagent/catalog",
+        json!({
+            "version": 0,
+            "childId": "child-1",
+            "childCreatedAt": 5,
+            "mode": "one-shot",
+            "label": "research",
+        }),
+    ));
+    assert_eq!(model.subagents.len(), 1);
+    model.apply_event(&unknown(
+        2,
+        "subagent/catalog",
+        json!({
+            "version": 0,
+            "childId": "child-1",
+            "childCreatedAt": 5,
+            "mode": "continuable",
+            "label": "research",
+        }),
+    ));
+    assert_eq!(model.subagents.len(), 1, "the row upserts by child id");
+    assert_eq!(
+        model.subagents[0],
+        fr_tui::model::SubagentRow {
+            id: "child-1".to_owned(),
+            label: Some("research".to_owned()),
+            mode: "continuable".to_owned(),
+        }
+    );
+    assert_eq!(handle_key(&mut model, ctrl('r')), KeyAction::None);
+    assert!(model.subagent_panel);
+    let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(frame.contains("subagents"));
+    assert!(frame.contains("child-1"));
+    assert!(frame.contains("continuable"));
+}
+
+// ---------------------------------------------------------------------------
+// Key table
+// ---------------------------------------------------------------------------
+
+#[test]
+fn enter_sends_and_question_mark_opens_help() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "hello".to_owned();
+    model.caret = 5;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter)),
+        KeyAction::Submit("hello".to_owned())
+    );
+    model.input.clear();
+    model.caret = 0;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('?'))),
+        KeyAction::None
+    );
+    assert!(model.help);
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains(ui::HELP_ROWS[0]));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('?'))),
+        KeyAction::None
+    );
+    assert!(!model.help);
+    model.input = "text".to_owned();
+    model.caret = 4;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('?'))),
+        KeyAction::None
+    );
+    assert_eq!(model.input, "text?", "a non-empty input types the literal");
+}
+
+#[test]
+fn multiline_keys_and_whole_paste() {
+    let mut model = Model::new("s1", "/work");
+    handle_key(&mut model, ctrl('j'));
+    assert_eq!(model.input, "\n");
+    handle_key(&mut model, alt(KeyCode::Enter));
+    assert_eq!(model.input, "\n\n");
+    model.input.clear();
+    model.caret = 0;
+    model.input = "abc\\".to_owned();
+    model.caret = 4;
+    assert_eq!(handle_key(&mut model, key(KeyCode::Enter)), KeyAction::None);
+    assert_eq!(model.input, "abc\n", "the trailing backslash is consumed");
+    handle_paste(&mut model, "line one\nline two");
+    assert!(model.input.contains("line one\nline two"));
+    assert_eq!(model.input.lines().count(), 3);
+    assert_eq!(ui::measure_input_rows(&model.input, 40), 3);
+    let frame = screen(&mut model, 40, 30, ColorMode::None, 0);
+    assert!(frame.contains("line one"));
+    assert!(frame.contains("line two"));
+}
+
+#[test]
+fn readline_editing_moves_the_caret() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "hello".to_owned();
+    model.caret = 5;
+    handle_key(&mut model, key(KeyCode::Home));
+    assert_eq!(model.caret, 0);
+    handle_key(&mut model, key(KeyCode::End));
+    assert_eq!(model.caret, 5);
+    handle_key(&mut model, key(KeyCode::Left));
+    assert_eq!(model.caret, 4);
+    handle_key(&mut model, key(KeyCode::Right));
+    assert_eq!(model.caret, 5);
+    handle_key(&mut model, ctrl('a'));
+    assert_eq!(model.caret, 0);
+    handle_key(&mut model, ctrl('e'));
+    assert_eq!(model.caret, 5);
+    handle_key(&mut model, key(KeyCode::Backspace));
+    assert_eq!(model.input, "hell");
+    model.caret = 0;
+    handle_key(&mut model, key(KeyCode::Delete));
+    assert_eq!(model.input, "ell");
+    model.input = "abc".to_owned();
+    model.caret = 3;
+    handle_key(&mut model, ctrl('u'));
+    assert_eq!(model.input, "");
+}
+
+#[test]
+fn history_flips_only_on_the_first_and_last_lines() {
+    let mut model = Model::new("s1", "/work");
+    model.history = vec!["one".to_owned(), "two".to_owned()];
+    model.input = "draft".to_owned();
+    model.caret = 5;
+    handle_key(&mut model, key(KeyCode::Up));
+    handle_key(&mut model, key(KeyCode::Up));
+    assert_eq!(model.input, "one");
+    handle_key(&mut model, key(KeyCode::Down));
+    handle_key(&mut model, key(KeyCode::Down));
+    assert_eq!(model.input, "draft", "the draft is restored");
+    model.input = "a\nb".to_owned();
+    model.caret = 3;
+    assert_eq!(handle_key(&mut model, key(KeyCode::Up)), KeyAction::None);
+    assert_eq!(model.input, "a\nb", "not on the first line");
+    model.caret = 0;
+    assert_eq!(handle_key(&mut model, key(KeyCode::Down)), KeyAction::None);
+    assert_eq!(model.input, "a\nb", "not on the last line");
+}
+
+#[test]
+fn pageup_pagedown_and_wheel_scroll_by_five_and_one() {
+    let mut model = Model::new("s1", "/work");
+    for index in 0..60 {
+        model.blocks.push(Block::User(format!("row {index}")));
+    }
+    let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
+    let bottom = model.max_scroll;
+    handle_key(&mut model, key(KeyCode::PageUp));
+    assert_eq!(model.scroll, bottom.saturating_sub(5));
+    handle_key(&mut model, key(KeyCode::PageDown));
+    assert_eq!(model.scroll, bottom);
+    model.scroll_by(-1);
+    assert_eq!(
+        model.scroll,
+        bottom.saturating_sub(1),
+        "the wheel moves one row"
+    );
+}
+
+#[test]
+fn ctrl_c_interrupts_while_running_and_double_tap_exits_idle() {
+    let mut model = Model::new("s1", "/work");
+    model.running = true;
+    model.input = "draft".to_owned();
+    model.caret = 5;
+    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Interrupt);
+    assert_eq!(model.input, "draft", "the draft survives the interrupt");
+    model.running = false;
+    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::ArmExit);
+    model.exit_armed = true;
+    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Exit(0));
+}
+
+#[test]
+fn shift_tab_cycles_only_when_idle() {
+    let mut model = Model::new("s1", "/work");
+    model.running = true;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::BackTab)),
+        KeyAction::None
+    );
+    model.running = false;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::BackTab)),
+        KeyAction::CyclePreset
+    );
+}
+
+#[test]
+fn ctrl_o_t_r_toggle_the_three_panels() {
+    let mut model = Model::new("s1", "/work");
+    model.blocks.push(Block::Tool(ToolCard {
+        call_id: "c1".to_owned(),
+        name: "bash".to_owned(),
+        arguments: "{\"command\":\"ls\"}".to_owned(),
+        created_ms: 0,
+        started_ms: None,
+        finished_ms: None,
+        error: None,
+        result: None,
+        expanded: false,
+    }));
+    assert_eq!(handle_key(&mut model, ctrl('o')), KeyAction::None);
+    let Block::Tool(card) = &model.blocks[0] else {
+        unreachable!("tool card");
+    };
+    assert!(card.expanded);
+    assert_eq!(handle_key(&mut model, ctrl('t')), KeyAction::None);
+    assert!(model.task_panel);
+    assert_eq!(handle_key(&mut model, ctrl('r')), KeyAction::None);
+    assert!(model.subagent_panel);
+}
+
+#[test]
+fn dsh_pi_tui_controls_are_not_fr_acceptance() {
+    let mut model = Model::new("s1", "/work");
+    // The deleted dsh TUI bound Ctrl+L to a repaint and cycled the tool
+    // card on Ctrl+O; the fr key table binds neither.
+    assert_eq!(handle_key(&mut model, ctrl('l')), KeyAction::None);
+    assert_eq!(model.input, "");
+    model.blocks.push(Block::Tool(ToolCard {
+        call_id: "c1".to_owned(),
+        name: "bash".to_owned(),
+        arguments: String::new(),
+        created_ms: 0,
+        started_ms: None,
+        finished_ms: None,
+        error: None,
+        result: None,
+        expanded: false,
+    }));
+    assert_eq!(handle_key(&mut model, ctrl('o')), KeyAction::None);
+    let Block::Tool(card) = &model.blocks[0] else {
+        unreachable!("tool card");
+    };
+    assert!(card.expanded, "Ctrl+O is the PRD latest-card toggle");
+}
+
+#[test]
+fn kitty_probe_degrades_to_the_legacy_key_encoding() {
+    assert!(!keyboard_probe_applicable(false, false));
+    assert!(keyboard_probe_applicable(true, true));
+    assert!(csi_u_response_supported(b"\x1b[?1;2$u"));
+    assert!(!csi_u_response_supported(b""));
+    let mut model = Model::new("s1", "/work");
+    let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_enter), KeyAction::None);
+    assert_eq!(model.input, "\n", "Ctrl+Enter still inserts a newline");
+}
+
+#[test]
+fn enter_submits_the_input() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "run it".to_owned();
+    model.caret = 6;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter)),
+        KeyAction::Submit("run it".to_owned())
+    );
+}
+
+#[test]
+fn ctrl_enter_and_alt_enter_insert_newlines() {
+    let mut model = Model::new("s1", "/work");
+    let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut model, ctrl_enter), KeyAction::None);
+    assert_eq!(model.input, "\n");
+    assert_eq!(handle_key(&mut model, alt(KeyCode::Enter)), KeyAction::None);
+    assert_eq!(model.input, "\n\n");
+}
+
+#[test]
+fn ctrl_j_inserts_a_newline() {
+    let mut model = Model::new("s1", "/work");
+    handle_key(&mut model, ctrl('j'));
+    assert_eq!(model.input, "\n");
+}
+
+#[test]
+fn trailing_backslash_enter_inserts_a_newline() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "line\\".to_owned();
+    model.caret = model.input.len();
+    assert_eq!(handle_key(&mut model, key(KeyCode::Enter)), KeyAction::None);
+    assert_eq!(model.input, "line\n");
+}
+
+#[test]
+fn backspace_and_delete_remove_characters() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "abc".to_owned();
+    model.caret = 3;
+    handle_key(&mut model, key(KeyCode::Backspace));
+    assert_eq!(model.input, "ab");
+    model.caret = 0;
+    handle_key(&mut model, key(KeyCode::Delete));
+    assert_eq!(model.input, "b");
+}
+
+#[test]
+fn left_and_right_move_the_caret() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "abc".to_owned();
+    model.caret = 3;
+    handle_key(&mut model, key(KeyCode::Left));
+    assert_eq!(model.caret, 2);
+    handle_key(&mut model, key(KeyCode::Right));
+    assert_eq!(model.caret, 3);
+}
+
+#[test]
+fn home_and_end_move_within_the_line() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "ab\ncd".to_owned();
+    model.caret = 5;
+    handle_key(&mut model, key(KeyCode::Home));
+    assert_eq!(model.caret, 3);
+    handle_key(&mut model, key(KeyCode::End));
+    assert_eq!(model.caret, 5);
+}
+
+#[test]
+fn ctrl_a_and_e_move_the_caret() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "abc".to_owned();
+    model.caret = 3;
+    handle_key(&mut model, ctrl('a'));
+    assert_eq!(model.caret, 0);
+    handle_key(&mut model, ctrl('e'));
+    assert_eq!(model.caret, 3);
+}
+
+#[test]
+fn ctrl_u_clears_the_line() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "abc".to_owned();
+    model.caret = 3;
+    handle_key(&mut model, ctrl('u'));
+    assert_eq!(model.input, "");
+}
+
+#[test]
+fn up_and_down_browse_prompt_history() {
+    let mut model = Model::new("s1", "/work");
+    model.history = vec!["one".to_owned(), "two".to_owned()];
+    model.input = "draft".to_owned();
+    model.caret = 5;
+    handle_key(&mut model, key(KeyCode::Up));
+    assert_eq!(model.input, "two");
+    handle_key(&mut model, key(KeyCode::Down));
+    assert_eq!(model.input, "draft");
+}
+
+#[test]
+fn question_mark_toggles_help_on_empty_input() {
+    let mut model = Model::new("s1", "/work");
+    handle_key(&mut model, key(KeyCode::Char('?')));
+    assert!(model.help);
+    handle_key(&mut model, key(KeyCode::Char('?')));
+    assert!(!model.help);
+}
+
+#[test]
+fn wheel_scrolls_one_row() {
+    let mut model = Model::new("s1", "/work");
+    for index in 0..40 {
+        model.blocks.push(Block::User(format!("row {index}")));
+    }
+    let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
+    let bottom = model.max_scroll;
+    model.scroll_by(-1);
+    assert_eq!(model.scroll, bottom.saturating_sub(1));
+}
+
+#[test]
+fn pageup_pagedown_page_by_five() {
+    let mut model = Model::new("s1", "/work");
+    for index in 0..60 {
+        model.blocks.push(Block::User(format!("row {index}")));
+    }
+    let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
+    let bottom = model.max_scroll;
+    handle_key(&mut model, key(KeyCode::PageUp));
+    assert_eq!(model.scroll, bottom.saturating_sub(5));
+    handle_key(&mut model, key(KeyCode::PageDown));
+    assert_eq!(model.scroll, bottom);
+}
+
+#[test]
+fn shift_tab_signals_the_preset_cycle() {
+    let mut model = Model::new("s1", "/work");
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::BackTab)),
+        KeyAction::CyclePreset
+    );
+}
+
+#[test]
+fn ctrl_c_interrupts_or_arms_exit() {
+    let mut model = Model::new("s1", "/work");
+    model.running = true;
+    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Interrupt);
+    model.running = false;
+    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::ArmExit);
+    model.exit_armed = true;
+    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Exit(0));
+}
+
+#[test]
+fn esc_interrupts_a_running_turn() {
+    let mut model = Model::new("s1", "/work");
+    model.running = true;
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc)),
+        KeyAction::Interrupt
+    );
+}
+
+#[test]
+fn ctrl_o_toggles_the_latest_tool() {
+    let mut model = Model::new("s1", "/work");
+    model.blocks.push(Block::Tool(ToolCard {
+        call_id: "c1".to_owned(),
+        name: "bash".to_owned(),
+        arguments: String::new(),
+        created_ms: 0,
+        started_ms: None,
+        finished_ms: None,
+        error: None,
+        result: None,
+        expanded: false,
+    }));
+    handle_key(&mut model, ctrl('o'));
+    let Block::Tool(card) = &model.blocks[0] else {
+        unreachable!("tool card");
+    };
+    assert!(card.expanded);
+}
+
+#[test]
+fn ctrl_t_toggles_the_task_panel() {
+    let mut model = Model::new("s1", "/work");
+    handle_key(&mut model, ctrl('t'));
+    assert!(model.task_panel);
+}
+
+#[test]
+fn ctrl_r_toggles_the_subagent_panel() {
+    let mut model = Model::new("s1", "/work");
+    handle_key(&mut model, ctrl('r'));
+    assert!(model.subagent_panel);
+}
+
+// ---------------------------------------------------------------------------
+// Approval and question dialogs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn approval_y_a_n_are_single_key_decisions() {
+    let mut model = Model::new("s1", "/work");
+    model.approval = Some(approval("cargo test", 0));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('y'))),
+        KeyAction::AnswerApproval(ApprovalChoice::AllowedOnce)
+    );
+    assert!(model.approval.is_none());
+    model.approval = Some(approval("cargo test", 0));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('a'))),
+        KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
+    );
+    assert_eq!(model.allow_session, vec!["cargo test".to_owned()]);
+    model.approval = Some(approval("cargo test", 0));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('n'))),
+        KeyAction::AnswerApproval(ApprovalChoice::Rejected)
+    );
+    model.approval = Some(approval("cargo test", 0));
+    handle_key(&mut model, key(KeyCode::Down));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter)),
+        KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
+    );
+}
+
+#[test]
+fn esc_and_ctrl_c_always_close_the_approval_modal() {
+    let mut model = Model::new("s1", "/work");
+    model.approval = Some(approval("cargo test", 0));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc)),
+        KeyAction::AnswerApproval(ApprovalChoice::Rejected)
+    );
+    assert!(model.approval.is_none());
+    model.approval = Some(approval("cargo test", 0));
+    assert_eq!(
+        handle_key(&mut model, ctrl('c')),
+        KeyAction::AnswerApproval(ApprovalChoice::Rejected)
+    );
+    assert!(model.approval.is_none());
+    assert!(!model.running, "Ctrl+C cancels the ask, not the turn");
+}
+
+#[test]
+fn approval_card_renders_meta_and_the_three_options() {
+    let mut model = Model::new("s1", "/work");
+    model.approval = Some(approval("cargo test", 0));
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("tool: bash"));
+    assert!(frame.contains("kind: command"));
+    assert!(frame.contains("> Yes, proceed (y)"));
+    assert!(frame.contains("Yes, and don't ask again this session (a)"));
+    assert!(frame.contains("No, don't run it (n)"));
+    assert!(frame.contains("esc deny"));
+}
+
+#[test]
+fn long_approval_command_keeps_the_tail_visible() {
+    let mut model = Model::new("s1", "/work");
+    let command = (1..=30)
+        .map(|line| format!("command-line-{line:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    model.approval = Some(approval(&command, 0));
+    let frame = screen(&mut model, 80, 20, ColorMode::None, 0);
+    assert!(frame.contains("command-line-30"), "the tail is visible");
+    assert!(!frame.contains("command-line-01"), "the head is elided");
+    assert!(frame.contains("more lines"), "the elision is labelled");
+}
+
+#[test]
+fn question_digits_select_and_single_questions_submit() {
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(question_dialog(vec![question(
+        "q1",
+        vec![option("Red"), option("Blue")],
+    )]));
+    let action = handle_key(&mut model, key(KeyCode::Char('1')));
+    let KeyAction::AnswerQuestion(batch) = action else {
+        unreachable!("single select submits");
+    };
+    assert_eq!(batch.pointer("/answers/0/selected/0"), Some(&json!("Red")));
+    assert!(model.question.is_none());
+    let frame = {
+        let mut view = Model::new("s1", "/work");
+        view.question = Some(question_dialog(vec![question(
+            "q1",
+            vec![option("Red"), option("Blue")],
+        )]));
+        screen(&mut view, 80, 30, ColorMode::None, 0)
+    };
+    assert!(frame.contains("AskUserQuestion"));
+    assert!(frame.contains("1. Red"));
+    assert!(frame.contains("2. Blue"));
+    assert!(frame.contains("Other"));
+    assert!(frame.contains("1-9 select"));
+}
+
+#[test]
+fn question_pages_space_and_review() {
+    let mut first = question("q1", vec![option("A")]);
+    first.multi_select = true;
+    let second = question("q2", vec![option("C")]);
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(question_dialog(vec![first, second]));
+
+    handle_key(&mut model, key(KeyCode::Char(' ')));
+    let dialog = model.question.as_ref().expect("open");
+    assert!(dialog.selected[0][0], "space toggles the multi-select row");
+    handle_key(&mut model, key(KeyCode::Tab));
+    assert_eq!(model.question.as_ref().expect("open").page, 1);
+    handle_key(&mut model, key(KeyCode::BackTab));
+    assert_eq!(model.question.as_ref().expect("open").page, 0);
+    handle_key(&mut model, key(KeyCode::Right));
+    handle_key(&mut model, key(KeyCode::Char('1')));
+    let dialog = model.question.as_ref().expect("open");
+    assert!(dialog.on_review(), "two questions end on the review page");
+    let action = handle_key(&mut model, key(KeyCode::Enter));
+    let KeyAction::AnswerQuestion(batch) = action else {
+        unreachable!("review submit answers");
+    };
+    assert_eq!(batch.pointer("/answers/0/selected/0"), Some(&json!("A")));
+    assert_eq!(batch.pointer("/answers/1/selected/0"), Some(&json!("C")));
+}
+
+#[test]
+fn question_other_row_takes_free_text() {
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(question_dialog(vec![question("q1", vec![option("A")])]));
+    handle_key(&mut model, key(KeyCode::Char('2')));
+    assert!(model.question.as_ref().expect("open").editing_other);
+    for ch in "custom".chars() {
+        handle_key(&mut model, key(KeyCode::Char(ch)));
+    }
+    let action = handle_key(&mut model, key(KeyCode::Enter));
+    let KeyAction::AnswerQuestion(batch) = action else {
+        unreachable!("other submits");
+    };
+    assert_eq!(batch.pointer("/answers/0/custom"), Some(&json!("custom")));
+}
+
+#[test]
+fn question_escape_rejects() {
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(question_dialog(vec![question("q1", vec![option("A")])]));
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc)),
+        KeyAction::CancelQuestion
+    );
+    assert!(model.question.is_none());
+}
+
+#[test]
+fn plan_review_approve_and_reject() {
+    let build = || {
+        let mut review = question(
+            "plan-review",
+            vec![option("Approve"), option("Keep planning")],
+        );
+        review.plan_review = true;
+        review.approve = Some("Approve".to_owned());
+        question_dialog(vec![review])
+    };
+
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(build());
+    let action = handle_key(&mut model, key(KeyCode::Char('1')));
+    let KeyAction::AnswerQuestion(batch) = action else {
+        unreachable!("approve answers");
+    };
+    assert_eq!(
+        batch.pointer("/answers/0/selected/0"),
+        Some(&json!("Approve"))
+    );
+
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(build());
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('2'))),
+        KeyAction::CancelQuestion,
+        "request changes cancels the review"
+    );
+
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(build());
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Esc)),
+        KeyAction::CancelQuestion
+    );
+
+    let mut model = Model::new("s1", "/work");
+    model.question = Some(build());
+    handle_key(&mut model, key(KeyCode::Char('3')));
+    for ch in "change".chars() {
+        handle_key(&mut model, key(KeyCode::Char(ch)));
+    }
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter)),
+        KeyAction::CancelQuestion,
+        "a custom plan-review answer is also a rejection"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: holdback, color, cards, queues
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unclosed_table_is_held_back_until_closed() {
+    let mut model = Model::new("s1", "/work");
+    model.stream = Some(StreamBuffer {
+        attempt_id: "a1".to_owned(),
+        text: "before the table\n| head | value |\n| --- | --- |\n| half | hidden".to_owned(),
+        reasoning: String::new(),
+    });
+    let held = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(held.contains("before the table"));
+    assert!(!held.contains("hidden"), "the half table stays off screen");
+    model.stream = Some(StreamBuffer {
+        attempt_id: "a1".to_owned(),
+        text: "before the table\n| head | value |\n| --- | --- |\n| a | b |\n".to_owned(),
+        reasoning: String::new(),
+    });
+    let closed = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(closed.contains("head"));
+    assert!(closed.contains('a'));
+}
+
+#[test]
+fn no_color_mode_renders_without_any_foreground() {
+    let mut model = Model::new("s1", "/work");
+    model.blocks.push(Block::User("prompt".to_owned()));
+    model.blocks.push(Block::Notice(fr_tui::model::Notice {
+        text: "notice".to_owned(),
+        level: Level::Warn,
+    }));
+    let backend = TestBackend::new(60, 20);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| ui::draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            assert_eq!(
+                buffer[(x, y)].fg,
+                Color::Reset,
+                "cell ({x},{y}) carries no color"
+            );
+        }
+    }
+}
+
+#[test]
+fn tool_card_renders_queued_running_and_settled_states() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::ToolCall(ToolCallData {
+            turn: 1,
+            step: 1,
+            call_id: ToolCallId("c1".to_owned()),
+            name: "bash".to_owned(),
+            arguments: "{\"command\":\"ls\"}".to_owned(),
+        }),
+    ));
+    let queued = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(queued.contains('◌'));
+    model.running = true;
+    model.tick(2_000);
+    let running_a = screen(&mut model, 60, 30, ColorMode::None, 2_000);
+    let running_b = screen(&mut model, 60, 30, ColorMode::None, 2_500);
+    assert_ne!(running_a, running_b, "the running glyph blinks");
+    assert!(running_a.contains('●') || running_a.contains('◉'));
+    model.running = false;
+    model.apply_event(&event_at(
+        2,
+        3_000,
+        SessionEventData::ToolResult(ToolResultData {
+            turn: 1,
+            step: 1,
+            message: tool_result("c1", "ok", false),
+            error: None,
+            meta: None,
+        }),
+    ));
+    let settled = screen(&mut model, 60, 30, ColorMode::None, 3_000);
+    assert!(settled.contains('✓'));
+    assert!(settled.contains("1.0s"), "the elapsed time is shown");
+    let Block::Tool(card) = &model.blocks[0] else {
+        unreachable!("tool card");
+    };
+    assert_eq!(model.tool_status(card, 3_000), ToolStatus::Ok(1_000));
+}
+
+#[test]
+fn queue_preview_shows_the_count_and_latest_text() {
+    let mut model = Model::new("s1", "/work");
+    model.enqueue("first");
+    model.queue.push(fr_tui::model::QueuedPrompt {
+        text: "second\nfolded".to_owned(),
+    });
+    let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(frame.contains("2 queued"));
+    assert!(frame.contains("second | folded"));
+}
+
+#[test]
+fn command_rows_render_run_and_done_from_the_log() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&unknown(
+        1,
+        "command/run",
+        json!({"commandId": "c1", "name": "compact"}),
+    ));
+    model.apply_event(&unknown(
+        2,
+        "command/done",
+        json!({"commandId": "c1", "kind": "success", "text": "Compacted 4 history items (~240000 tokens)."}),
+    ));
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("/compact"));
+    assert!(frame.contains("Compacted 4 history items"));
+}
+
+// ---------------------------------------------------------------------------
+// Completion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn completion_debounce_ranks_command_and_file_candidates() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "/co".to_owned();
+    model.caret = 3;
+    model.refresh_completion(1_000);
+    assert_eq!(
+        model.poll_completion(1_050),
+        None,
+        "the debounce has not elapsed"
+    );
+    let query = model.poll_completion(1_120).expect("due after 120ms");
+    assert_eq!(query.kind, fr_tui::model::CompletionKind::Command);
+    assert_eq!(query.query, "co");
+    model.set_completion(vec![
+        CompletionItem {
+            label: "/compact".to_owned(),
+            description: "Compact older conversation history".to_owned(),
+        },
+        CompletionItem {
+            label: "/copy".to_owned(),
+            description: "Copy".to_owned(),
+        },
+    ]);
+    let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(frame.contains("/compact"));
+    assert!(frame.contains("/copy"));
+    assert_eq!(handle_key(&mut model, key(KeyCode::Down)), KeyAction::None);
+    assert_eq!(handle_key(&mut model, key(KeyCode::Tab)), KeyAction::None);
+    assert_eq!(model.input, "/copy ");
+
+    model.input = "see @src/comp".to_owned();
+    model.caret = model.input.len();
+    model.refresh_completion(2_000);
+    let query = model.poll_completion(2_120).expect("file query due");
+    assert_eq!(query.kind, fr_tui::model::CompletionKind::File);
+    model.set_completion(vec![CompletionItem {
+        label: "src/compact.rs".to_owned(),
+        description: String::new(),
+    }]);
+    assert!(model.apply_completion().is_some());
+    assert_eq!(model.input, "see @src/compact.rs ");
+}
+
+// ---------------------------------------------------------------------------
+// Terminal lifecycle
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Clone)]
+struct RecordingControl {
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl TerminalControl for RecordingControl {
+    fn enable_raw_mode(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("raw-on");
+        Ok(())
+    }
+    fn disable_raw_mode(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("raw-off");
+        Ok(())
+    }
+    fn enter_alternate_screen(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("alt-on");
+        Ok(())
+    }
+    fn leave_alternate_screen(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("alt-off");
+        Ok(())
+    }
+    fn enable_bracketed_paste(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("paste-on");
+        Ok(())
+    }
+    fn disable_bracketed_paste(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("paste-off");
+        Ok(())
+    }
+    fn enable_keyboard_enhancement(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("kitty-on");
+        Ok(())
+    }
+    fn disable_keyboard_enhancement(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("kitty-off");
+        Ok(())
+    }
+    fn enable_mouse_capture(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("mouse-on");
+        Ok(())
+    }
+    fn disable_mouse_capture(&mut self) -> std::io::Result<()> {
+        self.calls.lock().expect("calls").push("mouse-off");
+        Ok(())
+    }
+}
+
+#[test]
+fn terminal_guard_restores_every_mode_in_reverse_order() {
+    let control = RecordingControl::default();
+    let probe = control.clone();
+    let mut guard = TerminalGuard::enter(control, true, true, true, true).expect("enter");
+    assert!(guard.raw_mode_active());
+    assert!(guard.alternate_screen_active());
+    assert!(guard.bracketed_paste_active());
+    assert!(guard.keyboard_enhancement_active());
+    guard.restore().expect("restore");
+    guard.restore().expect("restore is idempotent");
+    assert_eq!(
+        probe.calls.lock().expect("calls").clone(),
+        vec![
+            "raw-on",
+            "alt-on",
+            "paste-on",
+            "kitty-on",
+            "mouse-on",
+            "kitty-off",
+            "paste-off",
+            "mouse-off",
+            "alt-off",
+            "raw-off",
+        ]
+    );
+}
+
+#[test]
+fn terminal_guard_drop_restores_after_a_panic_path() {
+    let control = RecordingControl::default();
+    let probe = control.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = TerminalGuard::enter(control, true, false, false, false).expect("enter");
+        unreachable!("simulated renderer failure");
+    }));
+    assert!(result.is_err());
+    let calls = probe.calls.lock().expect("calls").clone();
+    assert_eq!(calls, vec!["raw-on", "alt-on", "alt-off", "raw-off"]);
+}
+
+#[test]
+fn ci_and_non_tty_environments_degrade() {
+    let headless = TermContext::new(
+        false,
+        false,
+        Some("xterm".to_owned()),
+        None,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(headless.mode(), Mode::Headless);
+    assert!(!headless.is_interactive());
+    let dumb = TermContext::new(
+        true,
+        true,
+        Some("dumb".to_owned()),
+        None,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(dumb.mode(), Mode::Plain);
+    assert_eq!(dumb.color_mode(), ColorMode::None);
+    let no_color = TermContext::new(
+        true,
+        true,
+        Some("xterm-256color".to_owned()),
+        None,
+        true,
+        false,
+        false,
+    );
+    assert_eq!(no_color.mode(), Mode::Tui);
+    assert_eq!(no_color.color_mode(), ColorMode::None);
+    let truecolor = TermContext::new(
+        true,
+        true,
+        Some("xterm".to_owned()),
+        Some("truecolor".to_owned()),
+        false,
+        false,
+        false,
+    );
+    assert_eq!(truecolor.color_mode(), ColorMode::TrueColor);
+}
+
+#[test]
+fn ported_modules_keep_their_provenance_headers() {
+    for source in [
+        include_str!("../src/complete.rs"),
+        include_str!("../src/render/markdown.rs"),
+        include_str!("../src/render/diff.rs"),
+        include_str!("../src/env/mod.rs"),
+        include_str!("../src/env/lifecycle.rs"),
+        include_str!("../src/env/keyboard.rs"),
+        include_str!("../src/env/signal.rs"),
+    ] {
+        let first = source.lines().next().unwrap_or("");
+        assert!(
+            first.contains("Ported from shadow-tui"),
+            "missing provenance header: {first}"
+        );
+    }
+    let manifest = include_str!("../Cargo.toml");
+    assert!(
+        !manifest.contains("shadow"),
+        "the crate must not depend on shadow-tui"
+    );
+    let workspace = include_str!("../../../Cargo.toml");
+    assert!(
+        !workspace.contains("shadow"),
+        "the workspace must not depend on shadow-tui"
+    );
+}
