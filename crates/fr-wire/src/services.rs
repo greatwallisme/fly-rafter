@@ -334,8 +334,8 @@ pub mod session_projections {
     pub const METHOD_REGISTER: u32 = 1000;
     /// Read one unit's state (`{id, key}`) — the registry relay.
     pub const METHOD_STATE_OF: u32 = 1001;
-    /// Pushes one registrant-held state (`{key, state}`; the 3A
-    /// push-ruling face).
+    /// Pushes one registrant-held cell (`{id, key, state, seq}`; the 3A
+    /// push-ruling face, per-session since REQ-FR-SESSION-23).
     ///
     /// A foldless registration pairs with updates here, and state-of
     /// answers the latest pushed cell with no fold relay (the
@@ -343,6 +343,28 @@ pub mod session_projections {
     /// shared fr-session artifact hands 1002-1003 to the persistence
     /// band's persisted face (list/cold-read).
     pub const METHOD_UPDATE: u32 = 1004;
+    /// Checkpoint every registered unit for one session
+    /// (`{id}` → `{rows: {key: {ver, seq, val}}}`).
+    ///
+    /// Push units answer their current per-session cell; fold units
+    /// materialize through their fold endpoint when no cell exists. The
+    /// selector sits past the persistence band's ensure arm (1005).
+    pub const METHOD_CHECKPOINT: u32 = 1006;
+    /// Seed and advance projection cells from stored checkpoint rows
+    /// (`{id, rows, header, inheritedEventCount, events}` →
+    /// `{rows, asOfSeq}`).
+    ///
+    /// Fold units advance through their fold endpoint (the seed rides
+    /// the payload); push units stay at the row's watermark and the
+    /// registrant owns the tail replay (REQ-FR-SESSION-23).
+    pub const METHOD_HYDRATE: u32 = 1007;
+    /// View stored checkpoint rows as one version-filtered block
+    /// (`{rows, keys?}` → `{values, asOfSeq}`).
+    ///
+    /// Only rows whose `ver` matches the live unit's stateVersion are
+    /// served; `asOfSeq` is the lowest served watermark (the listing
+    /// hint face, REQ-FR-SESSION-23).
+    pub const METHOD_VIEW: u32 = 1008;
 }
 
 /// The `'permission-presets'` service face (owner crate
@@ -823,6 +845,9 @@ pub mod events {
     /// Emit: one session event landed (the dsh `session/event`; the
     /// fr-session store feed's kernel mirror).
     pub const EVENT_SESSION: &str = "session/event";
+    /// Emit: one session was created (the fr-session store feed's
+    /// `created` edge; the per-session projection-cell reset point).
+    pub const EVENT_SESSION_CREATED: &str = "session/created";
     /// Waterfall: a summary failed and recovery may durably repair it
     /// (the dsh `compaction/summary-error`; the compaction plugin
     /// dispatches it, the image-offload plugin answers it).

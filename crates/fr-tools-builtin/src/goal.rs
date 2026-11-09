@@ -711,6 +711,64 @@ impl GoalProjection {
 }
 
 impl GoalProjectionState {
+    /// Parses one wire-shaped checkpoint state (the inverse of
+    /// [`Self::to_value`]; the seed-pull face, REQ-FR-SESSION-23).
+    ///
+    /// # Errors
+    ///
+    /// Returns the field-shape refusal text.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err("goal checkpoint state must be an object".to_owned());
+        };
+        let current = match object.get("current") {
+            None | Some(Value::Null) => None,
+            Some(current) => {
+                let goal = current
+                    .get("goal")
+                    .ok_or_else(|| "goal checkpoint current.goal is missing".to_owned())
+                    .and_then(GoalSnapshot::from_value)?;
+                let rounds_started = current
+                    .get("roundsStarted")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "goal checkpoint roundsStarted must be an integer".to_owned())?;
+                let created_at = current
+                    .get("createdAt")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "goal checkpoint createdAt must be an integer".to_owned())?;
+                let updated_at = current
+                    .get("updatedAt")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| "goal checkpoint updatedAt must be an integer".to_owned())?;
+                Some(GoalProjection {
+                    goal,
+                    rounds_started,
+                    created_at,
+                    updated_at,
+                })
+            }
+        };
+        let seen_goal_ids = object
+            .get("seenGoalIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let failure = object
+            .get("failure")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(Self {
+            current,
+            seen_goal_ids,
+            failure,
+        })
+    }
+
     /// The wire object (the dsh key order).
     #[must_use]
     pub fn to_value(&self) -> Value {

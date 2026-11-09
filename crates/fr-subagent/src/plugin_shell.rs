@@ -436,9 +436,23 @@ fn fold_catalog(request: &Value) -> Value {
         .get("inheritedEventCount")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    let mut state: Option<Value> = Some(json!({ "inheritedEventCount": inherited }));
+    let seed = request
+        .get("seed")
+        .filter(|value| !value.is_null())
+        .cloned();
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+    let mut state: Option<Value> =
+        seed.or_else(|| Some(json!({ "inheritedEventCount": inherited })));
     if let Some(events) = request.get("events").and_then(Value::as_array) {
         for event in events {
+            if from_seq.is_some_and(|from| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            }) {
+                continue;
+            }
             state = Some(crate::catalog::fold(state, event, inherited));
         }
     }
@@ -447,9 +461,22 @@ fn fold_catalog(request: &Value) -> Value {
 
 /// Folds one pure projection over the relay's cold-log request.
 fn fold_projection(request: &Value, fold: fn(Option<Value>, &Value) -> Value) -> Value {
-    let mut state: Option<Value> = request.get("state").cloned();
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+    let mut state: Option<Value> = request
+        .get("seed")
+        .or_else(|| request.get("state"))
+        .filter(|value| !value.is_null())
+        .cloned();
     if let Some(events) = request.get("events").and_then(Value::as_array) {
         for event in events {
+            if from_seq.is_some_and(|from| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            }) {
+                continue;
+            }
             state = Some(fold(state, event));
         }
     }

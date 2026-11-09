@@ -210,8 +210,35 @@ pub fn apply_permission_event(
 /// Propagates the first knob-data refusal (see
 /// [`apply_permission_event`]).
 pub fn fold_permissions(events: &[Value]) -> Result<PermissionProjectionState, String> {
-    let mut state = PermissionProjectionState::default();
+    fold_permissions_from(None, None, events)
+}
+
+/// Folds a stored checkpoint seed plus the events after its watermark.
+///
+/// The seeded-tail face (REQ-FR-SESSION-23): an absent or malformed seed
+/// falls back to the full-log fold; an absent `from_seq` folds every
+/// supplied event.
+///
+/// # Errors
+///
+/// Propagates the first knob-data refusal.
+pub fn fold_permissions_from(
+    seed: Option<&Value>,
+    from_seq: Option<i64>,
+    events: &[Value],
+) -> Result<PermissionProjectionState, String> {
+    let mut state = seed
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
     for event in events {
+        if from_seq.is_some_and(|from| {
+            event
+                .get("seq")
+                .and_then(Value::as_i64)
+                .is_some_and(|seq| seq <= from)
+        }) {
+            continue;
+        }
         apply_permission_event(&mut state, event)?;
     }
     Ok(state)
@@ -775,7 +802,7 @@ mod tests {
     use super::{
         AUTO_PRESET, ApprovalPolicy, ApprovalSetPolicy, CUSTOM_PRESET, CommandOutcome,
         PermissionPresets, PresetSpec, SandboxMode, baked_default_approval_policy_from,
-        baked_presets, fold_permissions,
+        baked_presets, fold_permissions, fold_permissions_from,
     };
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -833,6 +860,26 @@ mod tests {
     }
 
     // The fold: four arms, overwrite semantics, unrelated passthrough.
+
+    #[test]
+    fn fold_from_seeds_and_skips_the_checkpoint_prefix() {
+        let first = json!({
+            "type": "permission/preset", "seq": 1, "data": {"preset": "read-only"},
+        });
+        let second = json!({
+            "type": "permission/preset", "seq": 2, "data": {"preset": "danger-full-access"},
+        });
+        let seed_state = fold_permissions(std::slice::from_ref(&first)).expect("seed");
+        let seed = serde_json::to_value(&seed_state).expect("seed encodes");
+        let state = fold_permissions_from(Some(&seed), Some(1), &[first.clone(), second.clone()])
+            .expect("seeded tail");
+        assert_eq!(state.knobs.preset.as_deref(), Some("danger-full-access"));
+        let tail = fold_permissions_from(None, Some(1), &[first.clone(), second])
+            .expect("tail from default");
+        assert_eq!(tail.knobs.preset.as_deref(), Some("danger-full-access"));
+        let empty = fold_permissions_from(None, Some(1), &[first]).expect("empty tail");
+        assert_eq!(empty.knobs.preset, None, "the prefix is skipped");
+    }
 
     #[test]
     fn fold_applies_the_four_event_arms() {

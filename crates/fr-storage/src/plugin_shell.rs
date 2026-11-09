@@ -72,7 +72,7 @@ pub struct StorageState {
 }
 
 /// The baked storage root (`FR_STORAGE_ROOT` wins, else the Fly Rafter
-/// home plus `storage`; an unresolvable home degrades to the relative
+/// home plus `storages`; an unresolvable home degrades to the relative
 /// default, whose reads find no logs — the fr-session chain).
 #[must_use]
 pub fn baked_storage_root_from(
@@ -88,7 +88,7 @@ pub fn baked_storage_root_from(
         (None, Some(os_home)) => PathBuf::from(os_home).join(".fly-rafter"),
         (None, None) => PathBuf::from(".fly-rafter"),
     };
-    base.join("storage")
+    base.join("storages")
 }
 
 /// The deployment's baked storage root from the process environment.

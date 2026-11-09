@@ -51,6 +51,23 @@ pub const METHOD_STATE_OF: u32 = 1001;
 /// selector sits at 1004 because the persistence band owns 1002-1003 on
 /// this shared artifact (the fr-wire table carries the same judgment).
 pub const METHOD_UPDATE: u32 = 1004;
+/// Method selector: checkpoint every registered unit for one session
+/// (`{id}` → `{rows: {key: {ver, seq, val}}}`).
+///
+/// Push units answer their per-session cell; fold units materialize
+/// through the fold endpoint when no cell exists. The selector sits past
+/// the persistence band's ensure arm (1005).
+pub const METHOD_CHECKPOINT: u32 = 1006;
+/// Method selector: seed and advance cells from stored checkpoint rows
+/// (`{id, rows, header, inheritedEventCount, events}` →
+/// `{rows, asOfSeq}`).
+///
+/// Push units stay at the row watermark; their registrant owns the tail
+/// replay (REQ-FR-SESSION-23).
+pub const METHOD_HYDRATE: u32 = 1007;
+/// Method selector: view stored checkpoint rows as one version-filtered
+/// block (`{rows, keys?}` → `{values, asOfSeq}`).
+pub const METHOD_VIEW: u32 = 1008;
 
 /// One registration's pure folding endpoint on the registrant's service
 /// (full log to state; no outbound requires inside).
@@ -96,23 +113,38 @@ pub trait FoldCaller: Send + Sync {
     /// # Errors
     ///
     /// Returns the transport or decode refusal text.
-    fn call_fold(&self, endpoint: &FoldEndpoint, log: &ColdLog) -> Result<Value, String>;
+    fn call_fold(
+        &self,
+        endpoint: &FoldEndpoint,
+        log: &ColdLog,
+        seed: Option<&Value>,
+        from_seq: Option<i64>,
+    ) -> Result<Value, String>;
+}
+
+/// One pushed cell for one (session, unit) pair: the registrant-held
+/// state and the highest event seq it has folded.
+#[derive(Debug, Clone, PartialEq)]
+struct Cell {
+    state: Value,
+    observed_seq: i64,
 }
 
 /// One registered unit: the fold endpoint (relay mode) or the pushed
-/// state cell (push mode, the 3A ruling), plus the sharing count.
+/// cells (push mode, the 3A ruling), plus the sharing count.
 #[derive(Debug)]
 struct Registration {
     state_version: u64,
     fold: Option<FoldEndpoint>,
-    pushed: Option<serde_json::Value>,
     refs: u64,
 }
 
 /// The `'session-projections'` service over one registry and the two
-/// seams.
+/// seams (REQ-FR-SESSION-23: per-session cells with observed seqs).
 pub struct Projections {
     registrations: HashMap<String, Registration>,
+    /// Pushed cells keyed by session id, then unit key.
+    cells: HashMap<String, HashMap<String, Cell>>,
     read: Arc<dyn ColdLogRead>,
     fold: Arc<dyn FoldCaller>,
 }
@@ -121,6 +153,7 @@ impl std::fmt::Debug for Projections {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Projections")
             .field("registrations", &self.registrations)
+            .field("sessions", &self.cells.len())
             .finish_non_exhaustive()
     }
 }
@@ -131,6 +164,7 @@ impl Projections {
     pub fn new(read: Arc<dyn ColdLogRead>, fold: Arc<dyn FoldCaller>) -> Self {
         Self {
             registrations: HashMap::new(),
+            cells: HashMap::new(),
             read,
             fold,
         }
@@ -153,6 +187,9 @@ impl Projections {
             METHOD_REGISTER => self.serve_register(payload),
             METHOD_STATE_OF => self.serve_state_of(payload, known),
             METHOD_UPDATE => self.serve_update(payload),
+            METHOD_CHECKPOINT => self.serve_checkpoint(payload, known),
+            METHOD_HYDRATE => self.serve_hydrate(payload),
+            METHOD_VIEW => self.serve_view(payload),
             other => Err(format!("unknown session-projections method {other}")),
         }
     }
@@ -190,7 +227,6 @@ impl Projections {
                 entry.insert(Registration {
                     state_version,
                     fold,
-                    pushed: None,
                     refs: 1,
                 });
             }
@@ -198,28 +234,42 @@ impl Projections {
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
     }
 
-    /// The push-mode update face (the 3A ruling): stores the latest
-    /// registrant-held state; the next state-of read answers it.
+    /// The push-mode update face (the 3A ruling, per-session since
+    /// REQ-FR-SESSION-23): stores the registrant-held cell for one
+    /// session; the next state-of/checkpoint read answers it.
     fn serve_update(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
             .map_err(|error| format!("update payload must be JSON: {error}"))?;
+        let id = word(&request, "id")?;
         let key = word(&request, "key")?;
         let state = request
             .get("state")
             .cloned()
             .ok_or_else(|| "update requires a state".to_owned())?;
-        let Some(registration) = self.registrations.get_mut(&key) else {
+        let seq = request.get("seq").and_then(Value::as_i64).unwrap_or(-1);
+        if !self.registrations.contains_key(&key) {
             return Err(format!(
                 "session projection {} is not registered",
                 quote(&key)
             ));
-        };
-        registration.pushed = Some(state);
+        }
+        self.cells.entry(id).or_default().insert(
+            key,
+            Cell {
+                state,
+                observed_seq: seq,
+            },
+        );
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
     }
 
-    /// The state-of face: the third-party relay (Q110′A′).
-    fn serve_state_of(&self, payload: &[u8], known: &EventVocabulary) -> Result<Vec<u8>, String> {
+    /// The state-of face: the per-session cell when pushed, else the
+    /// fold relay (Q110′A′).
+    fn serve_state_of(
+        &mut self,
+        payload: &[u8],
+        known: &EventVocabulary,
+    ) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
             .map_err(|error| format!("state-of payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
@@ -230,27 +280,249 @@ impl Projections {
             // absence judgment).
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
-        // Push mode (the 3A ruling): the registrant self-holds the
-        // state; the read answers the cell without cold-reading or
-        // relaying, so no foreign instance is required under this
-        // activation's lock.
-        if let Some(state) = &registration.pushed {
+        if let Some(cell) = self.cells.get(&id).and_then(|cells| cells.get(&key)) {
             return Ok(
-                serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default()
+                serde_json::to_vec(&serde_json::json!({ "state": cell.state })).unwrap_or_default(),
             );
         }
-        let Some(fold) = &registration.fold else {
-            return Err(format!(
-                "session projection {} has neither a fold endpoint nor a pushed state",
-                quote(&key)
-            ));
+        let Some(fold) = registration.fold.clone() else {
+            // A push registration without a cell yet: the registrant has
+            // not observed this session. The wire form omits the state.
+            return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
         let Some(log) = self.read.cold_read(&id, known)? else {
             return Err(format!("session \"{id}\" not found"));
         };
-        let state = self.fold.call_fold(fold, &log)?;
+        let state = self.fold.call_fold(&fold, &log, None, None)?;
+        let seq = last_event_seq(&log);
+        self.cells.entry(id).or_default().insert(
+            key,
+            Cell {
+                state: state.clone(),
+                observed_seq: seq,
+            },
+        );
         Ok(serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default())
     }
+
+    /// Checkpoints every registered unit for one session
+    /// (REQ-FR-SESSION-23): push units answer their current cell, fold
+    /// units materialize through their fold endpoint when no cell exists.
+    fn serve_checkpoint(
+        &mut self,
+        payload: &[u8],
+        known: &EventVocabulary,
+    ) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("checkpoint payload must be JSON: {error}"))?;
+        let id = word(&request, "id")?;
+        let keys: Vec<String> = self.registrations.keys().cloned().collect();
+        let mut rows = serde_json::Map::new();
+        for key in keys {
+            let cell = match self.cells.get(&id).and_then(|cells| cells.get(&key)) {
+                Some(cell) => Some(cell.clone()),
+                None => self.materialize(&id, &key, known)?,
+            };
+            let Some(cell) = cell else {
+                continue;
+            };
+            let Some(registration) = self.registrations.get(&key) else {
+                continue;
+            };
+            rows.insert(
+                key,
+                serde_json::json!({
+                    "ver": registration.state_version,
+                    "seq": cell.observed_seq,
+                    "val": cell.state,
+                }),
+            );
+        }
+        Ok(
+            serde_json::to_vec(&serde_json::json!({ "rows": Value::Object(rows) }))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Seeds cells from stored checkpoint rows and advances fold units
+    /// through their fold endpoint (REQ-FR-SESSION-23). Push units stay
+    /// at the row's watermark; their registrant owns the tail replay.
+    fn serve_hydrate(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("hydrate payload must be JSON: {error}"))?;
+        let id = word(&request, "id")?;
+        let rows = request
+            .get("rows")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let log = ColdLog {
+            header: request.get("header").cloned().unwrap_or(Value::Null),
+            inherited_event_count: request
+                .get("inheritedEventCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            events: request
+                .get("events")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        let keys: Vec<String> = self.registrations.keys().cloned().collect();
+        let mut served = serde_json::Map::new();
+        let mut as_of_seq: Option<i64> = None;
+        for key in keys {
+            let Some(registration) = self.registrations.get(&key) else {
+                continue;
+            };
+            let state_version = registration.state_version;
+            let has_fold = registration.fold.is_some();
+            let row_state = rows.get(&key).and_then(|row| {
+                let version = row.get("ver").and_then(Value::as_u64);
+                if version != Some(state_version) {
+                    return None;
+                }
+                Some((
+                    row.get("val").cloned().unwrap_or(Value::Null),
+                    row.get("seq").and_then(Value::as_i64).unwrap_or(-1),
+                ))
+            });
+            let cell = if has_fold {
+                let (seed, from_seq) = row_state
+                    .as_ref()
+                    .map_or((None, None), |(value, seq)| (Some(value), Some(*seq)));
+                self.materialize_from_log(&key, &log, seed, from_seq)?
+            } else {
+                row_state.map(|(state, observed_seq)| Cell {
+                    state,
+                    observed_seq,
+                })
+            };
+            let Some(cell) = cell else {
+                continue;
+            };
+            self.cells
+                .entry(id.clone())
+                .or_default()
+                .insert(key.clone(), cell.clone());
+            as_of_seq = Some(as_of_seq.map_or(cell.observed_seq, |seq| seq.min(cell.observed_seq)));
+            served.insert(
+                key,
+                serde_json::json!({
+                    "ver": state_version,
+                    "seq": cell.observed_seq,
+                    "val": cell.state,
+                }),
+            );
+        }
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "rows": Value::Object(served),
+            "asOfSeq": as_of_seq.unwrap_or(-1),
+        }))
+        .unwrap_or_default())
+    }
+
+    /// Views stored checkpoint rows as one version-filtered block
+    /// (REQ-FR-SESSION-23): only rows whose `ver` matches the live unit's
+    /// stateVersion are served, and `asOfSeq` is the lowest served
+    /// watermark.
+    fn serve_view(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("view payload must be JSON: {error}"))?;
+        let rows = request
+            .get("rows")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let keys: Option<Vec<String>> = request.get("keys").and_then(Value::as_array).map(|keys| {
+            keys.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+        let mut values = serde_json::Map::new();
+        let mut as_of_seq: Option<i64> = None;
+        for (key, row) in rows {
+            if keys
+                .as_ref()
+                .is_some_and(|selected| !selected.contains(&key))
+            {
+                continue;
+            }
+            let Some(registration) = self.registrations.get(&key) else {
+                continue;
+            };
+            if row.get("ver").and_then(Value::as_u64) != Some(registration.state_version) {
+                continue;
+            }
+            let seq = row.get("seq").and_then(Value::as_i64).unwrap_or(-1);
+            as_of_seq = Some(as_of_seq.map_or(seq, |current| current.min(seq)));
+            values.insert(key, row.get("val").cloned().unwrap_or(Value::Null));
+        }
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "values": Value::Object(values),
+            "asOfSeq": as_of_seq.unwrap_or(-1),
+        }))
+        .unwrap_or_default())
+    }
+
+    /// Materializes one fold unit from the stored log and caches it.
+    fn materialize(
+        &mut self,
+        id: &str,
+        key: &str,
+        known: &EventVocabulary,
+    ) -> Result<Option<Cell>, String> {
+        let Some(registration) = self.registrations.get(key) else {
+            return Ok(None);
+        };
+        let Some(fold) = registration.fold.clone() else {
+            return Ok(None);
+        };
+        let Some(log) = self.read.cold_read(id, known)? else {
+            return Ok(None);
+        };
+        let state = self.fold.call_fold(&fold, &log, None, None)?;
+        let cell = Cell {
+            state,
+            observed_seq: last_event_seq(&log),
+        };
+        self.cells
+            .entry(id.to_owned())
+            .or_default()
+            .insert(key.to_owned(), cell.clone());
+        Ok(Some(cell))
+    }
+
+    /// Materializes one fold unit from a caller-supplied log.
+    fn materialize_from_log(
+        &self,
+        key: &str,
+        log: &ColdLog,
+        seed: Option<&Value>,
+        from_seq: Option<i64>,
+    ) -> Result<Option<Cell>, String> {
+        let Some(registration) = self.registrations.get(key) else {
+            return Ok(None);
+        };
+        let Some(fold) = &registration.fold else {
+            return Ok(None);
+        };
+        let state = self.fold.call_fold(fold, log, seed, from_seq)?;
+        Ok(Some(Cell {
+            state,
+            observed_seq: last_event_seq(log),
+        }))
+    }
+}
+
+/// The highest `seq` in one log, or -1 when the log is empty.
+fn last_event_seq(log: &ColdLog) -> i64 {
+    log.events
+        .iter()
+        .filter_map(|event| event.get("seq").and_then(Value::as_i64))
+        .max()
+        .unwrap_or(-1)
 }
 
 /// Decodes one required string field.
@@ -325,8 +597,8 @@ fn render_js_value(raw: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, METHOD_REGISTER, METHOD_STATE_OF,
-        METHOD_UPDATE, Projections,
+        ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, METHOD_CHECKPOINT, METHOD_HYDRATE,
+        METHOD_REGISTER, METHOD_STATE_OF, METHOD_UPDATE, METHOD_VIEW, Projections,
     };
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -350,14 +622,25 @@ mod tests {
     struct RecordingFold {
         state: Value,
         seen: std::sync::Mutex<Vec<(FoldEndpoint, ColdLog)>>,
+        seeds: std::sync::Mutex<Vec<(Option<Value>, Option<i64>)>>,
     }
 
     impl FoldCaller for RecordingFold {
-        fn call_fold(&self, endpoint: &FoldEndpoint, log: &ColdLog) -> Result<Value, String> {
+        fn call_fold(
+            &self,
+            endpoint: &FoldEndpoint,
+            log: &ColdLog,
+            seed: Option<&Value>,
+            from_seq: Option<i64>,
+        ) -> Result<Value, String> {
             self.seen
                 .lock()
                 .expect("lock")
                 .push((endpoint.clone(), log.clone()));
+            self.seeds
+                .lock()
+                .expect("lock")
+                .push((seed.cloned(), from_seq));
             Ok(self.state.clone())
         }
     }
@@ -366,6 +649,7 @@ mod tests {
         let fold = Arc::new(RecordingFold {
             state,
             seen: std::sync::Mutex::new(Vec::new()),
+            seeds: std::sync::Mutex::new(Vec::new()),
         });
         (
             Projections::new(
@@ -411,6 +695,14 @@ mod tests {
         assert_eq!(
             super::METHOD_UPDATE,
             fr_wire::services::session_projections::METHOD_UPDATE
+        );
+        assert_eq!(
+            super::METHOD_CHECKPOINT,
+            fr_wire::services::session_projections::METHOD_CHECKPOINT
+        );
+        assert_eq!(
+            super::METHOD_HYDRATE,
+            fr_wire::services::session_projections::METHOD_HYDRATE
         );
     }
 
@@ -551,7 +843,7 @@ mod tests {
         service
             .serve(
                 METHOD_UPDATE,
-                br#"{"key":"plan","state":{"mode":"plan"}}"#,
+                br#"{"id":"s1","key":"plan","state":{"mode":"plan"},"seq":3}"#,
                 &known,
             )
             .expect("the state push");
@@ -560,6 +852,214 @@ mod tests {
             .expect("the pushed read");
         let parsed: Value = serde_json::from_slice(&reply).expect("the reply decodes");
         assert_eq!(parsed["state"], serde_json::json!({ "mode": "plan" }));
+    }
+
+    #[test]
+    fn checkpoint_answers_per_session_rows_and_keeps_sessions_isolated() {
+        let log = ColdLog {
+            header: json!({ "id": "s1" }),
+            inherited_event_count: 0,
+            events: vec![
+                json!({ "type": "a", "seq": 1 }),
+                json!({ "type": "b", "seq": 3 }),
+            ],
+        };
+        let fold = Arc::new(RecordingFold {
+            state: json!({ "folded": true }),
+            seen: std::sync::Mutex::new(Vec::new()),
+            seeds: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut service = Projections::new(
+            Arc::new(FixedRead { log: Some(log) }),
+            Arc::clone(&fold) as Arc<dyn FoldCaller>,
+        );
+        let known = crate::vocabulary::EventVocabulary::core();
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"todos","stateVersion":2}"#,
+                &known,
+            )
+            .expect("push registration");
+        register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
+        service
+            .serve(
+                METHOD_UPDATE,
+                br#"{"id":"s1","key":"todos","state":{"a":1},"seq":2}"#,
+                &known,
+            )
+            .expect("s1 push");
+        service
+            .serve(
+                METHOD_UPDATE,
+                br#"{"id":"s2","key":"todos","state":{"b":2},"seq":1}"#,
+                &known,
+            )
+            .expect("s2 push");
+        let reply = service
+            .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#, &known)
+            .expect("s1 checkpoint");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["rows"]["todos"],
+            json!({ "ver": 2, "seq": 2, "val": { "a": 1 } })
+        );
+        assert_eq!(
+            parsed["rows"]["permissions"],
+            json!({ "ver": 2, "seq": 3, "val": { "folded": true } }),
+            "the fold unit materializes at the log end"
+        );
+        let reply = service
+            .serve(METHOD_CHECKPOINT, br#"{"id":"s2"}"#, &known)
+            .expect("s2 checkpoint");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["rows"]["todos"],
+            json!({ "ver": 2, "seq": 1, "val": { "b": 2 } }),
+            "the other session's cell is untouched"
+        );
+        let mut read = |id: &str| -> Value {
+            let payload = json!({ "id": id, "key": "todos" });
+            let reply = service
+                .serve(METHOD_STATE_OF, payload.to_string().as_bytes(), &known)
+                .expect("state-of");
+            serde_json::from_slice(&reply).expect("json")
+        };
+        assert_eq!(read("s1")["state"], json!({ "a": 1 }));
+        assert_eq!(read("s2")["state"], json!({ "b": 2 }));
+    }
+
+    #[test]
+    fn hydrate_seeds_push_rows_and_advances_fold_units() {
+        let fold = Arc::new(RecordingFold {
+            state: json!({ "folded": true }),
+            seen: std::sync::Mutex::new(Vec::new()),
+            seeds: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut service = Projections::new(
+            Arc::new(FixedRead { log: None }),
+            Arc::clone(&fold) as Arc<dyn FoldCaller>,
+        );
+        let known = crate::vocabulary::EventVocabulary::core();
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"todos","stateVersion":2}"#,
+                &known,
+            )
+            .expect("push registration");
+        register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
+        let payload = json!({
+            "id": "s1",
+            "header": {},
+            "inheritedEventCount": 0,
+            "events": [
+                { "type": "a", "seq": 2 },
+                { "type": "b", "seq": 3 }
+            ],
+            "rows": {
+                "todos": { "ver": 2, "seq": 2, "val": { "a": 1 } },
+                "permissions": { "ver": 1, "seq": 1, "val": { "old": true } }
+            }
+        });
+        let reply = service
+            .serve(METHOD_HYDRATE, payload.to_string().as_bytes(), &known)
+            .expect("hydrate");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["rows"]["todos"],
+            json!({ "ver": 2, "seq": 2, "val": { "a": 1 } }),
+            "the push row seeds at its watermark"
+        );
+        assert_eq!(
+            parsed["rows"]["permissions"],
+            json!({ "ver": 2, "seq": 3, "val": { "folded": true } }),
+            "the version-mismatched fold row refolds the log"
+        );
+        assert_eq!(parsed["asOfSeq"], json!(2), "the lowest served watermark");
+        let read = service
+            .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"todos"}"#, &known)
+            .expect("state-of");
+        let parsed: Value = serde_json::from_slice(&read).expect("json");
+        assert_eq!(parsed["state"], json!({ "a": 1 }));
+    }
+
+    #[test]
+    fn view_serves_only_version_matching_rows_at_the_lowest_watermark() {
+        let (mut service, _fold) = projections(None, json!("unused"));
+        let known = crate::vocabulary::EventVocabulary::core();
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"todos","stateVersion":2}"#,
+                &known,
+            )
+            .expect("push registration");
+        register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
+        let payload = json!({
+            "rows": {
+                "todos": {"ver": 2, "seq": 4, "val": {"a": 1}},
+                "permissions": {"ver": 1, "seq": 9, "val": {"old": true}},
+                "unknown": {"ver": 2, "seq": 1, "val": {"x": 1}}
+            }
+        });
+        let reply = service
+            .serve(METHOD_VIEW, payload.to_string().as_bytes(), &known)
+            .expect("view");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["values"], json!({"todos": {"a": 1}}));
+        assert_eq!(parsed["asOfSeq"], json!(4), "the lowest served watermark");
+    }
+
+    #[test]
+    fn hydrate_passes_the_seed_and_watermark_to_fold_units() {
+        let fold = Arc::new(RecordingFold {
+            state: json!({ "tail": true }),
+            seen: std::sync::Mutex::new(Vec::new()),
+            seeds: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut service = Projections::new(
+            Arc::new(FixedRead { log: None }),
+            Arc::clone(&fold) as Arc<dyn FoldCaller>,
+        );
+        let known = crate::vocabulary::EventVocabulary::core();
+        register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
+        let payload = json!({
+            "id": "s1",
+            "header": {},
+            "inheritedEventCount": 0,
+            "events": [{"type": "a", "seq": 1}, {"type": "b", "seq": 2}],
+            "rows": {"permissions": {"ver": 2, "seq": 1, "val": "seeded"}},
+        });
+        let reply = service
+            .serve(METHOD_HYDRATE, payload.to_string().as_bytes(), &known)
+            .expect("hydrate");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["rows"]["permissions"]["val"],
+            json!({ "tail": true }),
+            "the fold unit advances to the log end"
+        );
+        let seeds = fold.seeds.lock().expect("lock");
+        assert_eq!(seeds.as_slice(), &[(Some(json!("seeded")), Some(1))]);
+    }
+
+    #[test]
+    fn checkpoint_skips_push_units_without_a_cell() {
+        let (mut service, _fold) = projections(None, json!("unused"));
+        let known = crate::vocabulary::EventVocabulary::core();
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"todos","stateVersion":2}"#,
+                &known,
+            )
+            .expect("push registration");
+        let reply = service
+            .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#, &known)
+            .expect("checkpoint");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["rows"], json!({}), "no cell, no row");
     }
 }
 

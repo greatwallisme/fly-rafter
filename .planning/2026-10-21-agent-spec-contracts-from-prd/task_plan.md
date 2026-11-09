@@ -52,8 +52,16 @@
 - **22f 生成式文档 diff 评审**：全生成脚本 --check 绿+与 dsh 同名产物 diff 评审记录落 findings（已知品牌/身份句差异面）
 - **22g 清零核验**：四关+workspace test（FR_DSH_SOURCE）+lifecycle 全 M1 spec+guard+knowledge 三门+pending 全账对数（仅存裁决队列项）+progress/plan 收官+提交
 
+### Phase 24 — fr-session-projection-cache（2026-11-09 用户裁：新开功能切片）
+**Status:** complete（REQ-FR-SESSION-23；session lifecycle 118/118 quality 1.0；stamp 118/118；四关全绿；workspace FR_DSH_SOURCE 全绿；e2e headless 10/10、host_boot 6/6、mcp 2/2、ptc 8/8）
+
+1. 合同 ✓：intake SESSION 块新增 REQ-FR-SESSION-23 + 11 场景 → import/accepted/三门/draft-specs/refine；非 session spec 从 HEAD 恢复（regen 冲内联绑定旧账），session spec 手工回植 18f/ensure 文本 + 23 条款/场景。
+2. 实现 ✓：fr-storage 增 per-record 布局（`{version,record}` 文档、safe-key、compatibleVersions、foreign 读 absent）+ storage 根修正为 PRD 口径 `storages`；fr-session 投影注册表改 per-session cells（id+key+observedSeq），新增 checkpoint/hydrate/view（1006-1008），fold 契约扩 seed/fromSeq（permission-presets/working-directory/sandbox/subagent/token-meter 六族接 seed 尾折）；新 crate fr-session-projection-cache（config/identity/core/worker/plugin_shell，storage-domain 开户 per-record v7、写后 worker、created/event/disposed 监听、flush-all）；builtin 增 inject/listen、push 带 id/seq、created 播种、seed-pull、turn/end 生产者 checkpoint；bundle 行（200/5000）+ fr-schema rail；fr-subagent 补 session-projections grant；宿主 shutdown final_drain + cache flush-all。
+3. 测试 ✓：fr-storage 34、fr-session 190、cache 15、builtin 406、各 fold 端点 seeded 测试；workspace 全测绿；e2e 26/26。
+4. 收口 ✓：session lifecycle 118/118（0 skip）、stamp 118/118、explain 全 pass；知识三门绿；fmt/clippy/test/doc 四关全绿。
+
 ## Next Step
-**22h 完成（已提交）：LLM lifecycle 50/50 quality 1.0、agent-loop lifecycle 全过 quality 1.0、provider_wiring 6 e2e 全绿、四关全绿。下一步 22d config 默认值批绑：pending 175 逐枚三分类——M1 已落地→绑真测；M2+/M3 面（tui/acp/sdk/commands 约 104）→保持 pending 记队列；其余默认值绑 fr-schema rail 钉测/e2e。之后 22e 验收 3 对拍→22f 生成式文档 diff 评审→22g 清零核验+提交。M2 按用户裁 A 锁定 TUI（fr-commands + user-questions answerer + fr-tui 53 场景）。**
+**Phase 24 完成（待提交）：projection-cache 切片收口，session lifecycle 118/118。下一步回到 22d config 默认值批绑（pending 175 逐枚三分类：M1 已落地→绑真测；M2+/M3 面→保持 pending 记队列；其余默认值绑 fr-schema rail 钉测/e2e），随后 22e 对拍→22f 文档 diff→22g 清零核验+提交。M2 按用户裁 A 锁定 TUI；真实 LLM 冒烟场景按 `.planning/.../smoke-scenario.md`（20-25K tokens、threshold-ratio 0.15、工具/MCP/压缩覆盖）在收口后落脚本。**
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）

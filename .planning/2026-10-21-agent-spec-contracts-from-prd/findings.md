@@ -3613,3 +3613,18 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 - **验证**：`provider_wiring.rs` 6/6（bundle 三行、dump 顺序、openai/anthropic 真实 turn、skills grant 破环、skill catalog 到首请求）；`host_boot` 6/6；LLM lifecycle 50/50 quality 1.0；agent-loop lifecycle 全过 quality 1.0；workspace `FR_DSH_SOURCE` cargo test 全绿；fmt/clippy all-targets `-D warnings`/doc 全绿。config/builtin lifecycle 仍因 22d/22e 既有 pending 队列非全绿（非 22h 回归）。
 - **合同同步**：LLM/config/agent-loop/builtin 四 spec 增 22h Decisions/Rule/Allowed Changes；LLM 的 `provider_request_without_a_key_fails_closed` 绑定改为既有 adapter 测 `missing_key_settles_as_event_with_sdk_text`；`default_model_facts...` 绑定 `model_facts_read_the_primary_llm_row`；agent-loop 的 `skills_pre_step_failure...` 绑定既有 `skills_transform_failure_fails_the_step_boundary`。
 - **已提交**：22h 单提交；下一片 22d。
+
+
+## 2026-11-09 DeepSeek OpenAI/Anthropic 兼容端点核实（用户指令）
+
+用户提示：openai/anthropic 冒烟测试都用 DeepSeek 的 API key，DeepSeek 同时支持两种格式，仅 endpoint 不同。已按官方文档核实（api-docs.deepseek.com 首页 + /guides/anthropic_api）：
+
+| 面 | base_url | SDK 拼接后的完整端点 | 鉴权 |
+|---|---|---|---|
+| OpenAI 格式 | `https://api.deepseek.com`（`https://api.deepseek.com/v1` 为兼容别名） | `POST /chat/completions`（Responses API 为 `POST /responses`） | `Authorization: Bearer $DEEPSEEK_API_KEY` |
+| Anthropic 格式 | `https://api.deepseek.com/anthropic` | `POST /v1/messages`（fr-llm-anthropic 拼 `/v1/messages?beta=true`） | `x-api-key: $DEEPSEEK_API_KEY`（官方表：x-api-key Fully Supported；anthropic-version / anthropic-beta Ignored） |
+
+- 同一 `DEEPSEEK_API_KEY` 两格式通用；两套 SDK 只需改 base_url + model。
+- 模型名：`deepseek-flash`（现由 DeepSeek-V4.1-Flash-1017 承载，legacy `deepseek-v4-flash` 仍接受）、`deepseek-v4-pro`；Anthropic 侧 Claude 名映射：claude-opus* → deepseek-v4-pro，claude-haiku*/claude-sonnet* → deepseek-v4-flash；未知模型名回退 deepseek-v4-flash。
+- 对 fr 冒烟的含义：fr-llm-openai profile `base-url: https://api.deepseek.com`（或 `/v1`）→ `/chat/completions`；fr-llm-anthropic profile `base-url: https://api.deepseek.com/anthropic` → `/v1/messages?beta=true`；两 adapter harness 可共用 `DEEPSEEK_API_KEY`。
+- 来源：https://api-docs.deepseek.com/ 、https://api-docs.deepseek.com/guides/anthropic_api

@@ -265,18 +265,44 @@ impl ShellState {
             METHOD_MEASURE => self.serve_measure(payload),
             METHOD_ESTIMATE_MESSAGE => serve_estimate_message(payload),
             METHOD_ESTIMATE_CONTENT => serve_estimate_content(payload),
-            METHOD_FOLD_TOKEN_USAGE => serve_fold(payload, |events| {
+            METHOD_FOLD_TOKEN_USAGE => serve_fold(payload, |seed, events| {
+                let seed = seed
+                    .and_then(|value| {
+                        serde_json::from_value::<crate::usage_projection::TokenUsageState>(
+                            value.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
                 Ok(
-                    serde_json::to_value(crate::usage_projection::fold_token_usage(events))
-                        .unwrap_or(Value::Null),
+                    serde_json::to_value(crate::usage_projection::fold_token_usage_from(
+                        seed, events,
+                    ))
+                    .unwrap_or(Value::Null),
                 )
             }),
-            METHOD_FOLD_CONTEXT_PRESSURE => serve_fold(payload, |events| {
-                crate::usage_projection::fold_context_pressure(events)
+            METHOD_FOLD_CONTEXT_PRESSURE => serve_fold(payload, |seed, events| {
+                let seed = seed
+                    .and_then(|value| {
+                        serde_json::from_value::<crate::usage_projection::ContextPressureState>(
+                            value.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                crate::usage_projection::fold_context_pressure_from(seed, events)
                     .and_then(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
             }),
-            METHOD_FOLD_CONTEXT_BREAKDOWN => serve_fold(payload, |events| {
-                crate::breakdown_projection::fold_context_breakdown(events)
+            METHOD_FOLD_CONTEXT_BREAKDOWN => serve_fold(payload, |seed, events| {
+                let seed = seed
+                    .and_then(|value| {
+                        serde_json::from_value::<crate::breakdown_projection::ContextBreakdownState>(
+                            value.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                crate::breakdown_projection::fold_context_breakdown_from(seed, events)
                     .map(|state| serde_json::to_value(state).unwrap_or(Value::Null))
             }),
             other => Err(format!("unknown token-meter method {other}")),
@@ -453,22 +479,31 @@ fn serve_estimate_content(payload: &[u8]) -> Result<Vec<u8>, String> {
 /// answers the unit state (Q110′A′: no outbound requires inside).
 fn serve_fold(
     payload: &[u8],
-    fold: impl Fn(&[SessionEvent]) -> Result<Value, String>,
+    fold: impl Fn(Option<&Value>, &[SessionEvent]) -> Result<Value, String>,
 ) -> Result<Vec<u8>, String> {
     let request: Value = serde_json::from_slice(payload)
         .map_err(|error| format!("fold payload must be JSON: {error}"))?;
+    let seed = request.get("seed").filter(|value| !value.is_null());
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
     let events = request
         .get("events")
         .and_then(Value::as_array)
         .ok_or_else(|| "fold payload requires an events array".to_owned())?;
     let events: Vec<SessionEvent> = events
         .iter()
+        .filter(|raw| {
+            !from_seq.is_some_and(|from| {
+                raw.get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            })
+        })
         .map(|raw| {
             serde_json::from_value(raw.clone())
                 .map_err(|error| format!("session event decode failed: {error}"))
         })
         .collect::<Result<_, _>>()?;
-    let state = fold(&events)?;
+    let state = fold(seed, &events)?;
     Ok(serde_json::to_vec(&json!({ "state": state })).unwrap_or_default())
 }
 

@@ -272,11 +272,22 @@ pub fn apply_context_breakdown(
 ///
 /// Returns the first placement refusal the log raises.
 pub fn fold_context_breakdown(events: &[SessionEvent]) -> Result<ContextBreakdownState, String> {
+    fold_context_breakdown_from(ContextBreakdownState::default(), events)
+}
+
+/// Folds one checkpoint seed plus the supplied tail events (the
+/// seeded-tail face, REQ-FR-SESSION-23).
+///
+/// # Errors
+///
+/// Returns the breakdown fold refusal.
+pub fn fold_context_breakdown_from(
+    seed: ContextBreakdownState,
+    events: &[SessionEvent],
+) -> Result<ContextBreakdownState, String> {
     events
         .iter()
-        .try_fold(ContextBreakdownState::default(), |state, event| {
-            apply_context_breakdown(&state, event)
-        })
+        .try_fold(seed, |state, event| apply_context_breakdown(&state, event))
 }
 
 #[cfg(test)]

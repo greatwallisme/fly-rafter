@@ -29,30 +29,48 @@ async fn pump_loop(ctx: Context) {
     let mut tick = interval(PUMP_TICK);
     loop {
         tick.tick().await;
-        let Ok(invoker) = ctx.require::<Invoker>("session-persistence") else {
-            continue;
-        };
-        let Ok(reply) = invoker.call(8, b"{}".to_vec()).await else {
-            continue;
-        };
-        let Ok(envelopes) = serde_json::from_slice::<Value>(&reply) else {
-            continue;
-        };
-        for record in envelopes
-            .get("records")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(kind) = record.get("kind").and_then(Value::as_str) else {
-                continue;
-            };
+        for (name, payload) in drain_records(&ctx).await {
             // Re-emit verbatim: the record payload crosses unchanged (the
             // fr-session Q43-A contract names the pump as the relay).
-            ctx.emit(
-                &format!("session/{kind}"),
-                record.get("payload").cloned().unwrap_or(Value::Null),
-            );
+            ctx.emit(&name, payload);
         }
     }
+}
+
+/// The final drain at shutdown.
+///
+/// The mirror lane's remaining records are dispatched with `serial`, which
+/// awaits every listener. A fire-and-forget tick can lose the last
+/// turn/end or disposed edge to process exit; the projection cache's
+/// durable checkpoint must observe it (REQ-FR-SESSION-23).
+pub async fn final_drain(ctx: &Context) {
+    for (name, payload) in drain_records(ctx).await {
+        let _ = ctx.serial(&name, payload).await;
+    }
+}
+
+/// Drains the session mirror lane into `(event name, payload)` pairs.
+async fn drain_records(ctx: &Context) -> Vec<(String, Value)> {
+    let Ok(invoker) = ctx.require::<Invoker>("session-persistence") else {
+        return Vec::new();
+    };
+    let Ok(reply) = invoker.call(8, b"{}".to_vec()).await else {
+        return Vec::new();
+    };
+    let Ok(envelopes) = serde_json::from_slice::<Value>(&reply) else {
+        return Vec::new();
+    };
+    envelopes
+        .get("records")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|record| {
+            let kind = record.get("kind").and_then(Value::as_str)?;
+            Some((
+                format!("session/{kind}"),
+                record.get("payload").cloned().unwrap_or(Value::Null),
+            ))
+        })
+        .collect()
 }

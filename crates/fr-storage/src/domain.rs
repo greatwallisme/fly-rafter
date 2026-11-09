@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use serde_json::Value;
 
 use crate::error::{FrStorageError, FrStorageErrorCode};
-use crate::unit::SingleJsonUnit;
+use crate::unit::{JsonUnit, Layout};
 
 /// The unit name pattern (`^[a-z][a-z0-9_]*$`): the dsh `UNIT_NAME_RE`,
 /// enforced on the domain name and every table name at declaration time.
@@ -41,6 +41,10 @@ pub struct DomainSpec {
     pub tables: Vec<String>,
     /// Whether the domain declares a global singleton slot.
     pub has_global: bool,
+    /// The medium layout (`single` or `per-record`).
+    pub layout: Layout,
+    /// Predecessor versions a per-record reader also accepts.
+    pub compatible_versions: Vec<u32>,
 }
 
 /// Declares one domain, validating the spec fields fail-loud at the
@@ -63,6 +67,22 @@ pub fn define_domain(spec: DomainSpec) -> Result<DomainSpec, FrStorageError> {
                 spec.name
             )));
         }
+    }
+    let mut seen = Vec::new();
+    for version in &spec.compatible_versions {
+        if *version == spec.version {
+            return Err(FrStorageError::malformed_medium(format!(
+                "domain '{}' lists its current version {version} as compatible",
+                spec.name
+            )));
+        }
+        if seen.contains(version) {
+            return Err(FrStorageError::malformed_medium(format!(
+                "domain '{}' lists compatible version {version} twice",
+                spec.name
+            )));
+        }
+        seen.push(*version);
     }
     Ok(spec)
 }
@@ -146,7 +166,7 @@ enum Job {
 struct DomainShared {
     spec_name: String,
     memory: Mutex<MemoryState>,
-    unit: SingleJsonUnit,
+    unit: JsonUnit,
     emit: EmitFace,
     /// `None` after close: dropping the last sender ends the worker's
     /// `recv`, or the teardown join parks forever (the worker's own mpmc
@@ -322,7 +342,7 @@ impl Domain {
     /// thread that failed to spawn.
     pub fn open(
         spec: &DomainSpec,
-        unit: SingleJsonUnit,
+        unit: JsonUnit,
         records: HashMap<String, HashMap<String, Value>>,
         emit: EmitFace,
         on_close: Option<OnClose>,
@@ -691,7 +711,7 @@ impl KvTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::UnitDescriptor;
+    use crate::unit::{SingleJsonUnit, UnitDescriptor};
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -701,6 +721,8 @@ mod tests {
             version: 1,
             tables: vec!["tasks".to_owned()],
             has_global: false,
+            layout: Layout::Single,
+            compatible_versions: Vec::new(),
         }
     }
 
@@ -715,6 +737,8 @@ mod tests {
                 version: 1,
                 tables: vec!["tasks".to_owned()],
                 has_global: false,
+                layout: Layout::Single,
+                compatible_versions: Vec::new(),
             },
             &root,
         )
@@ -731,8 +755,14 @@ mod tests {
                     changed.operation.as_debug_name()
                 ));
         });
-        let domain = Domain::open(&spec("schedule"), unit, HashMap::new(), emit, None)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let domain = Domain::open(
+            &spec("schedule"),
+            JsonUnit::Single(unit),
+            HashMap::new(),
+            emit,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         (domain, root, events)
     }
 
@@ -832,6 +862,8 @@ mod tests {
                 version: 1,
                 tables: vec![],
                 has_global: true,
+                layout: Layout::Single,
+                compatible_versions: Vec::new(),
             },
             &root,
         )
@@ -842,8 +874,10 @@ mod tests {
                 version: 1,
                 tables: vec![],
                 has_global: true,
+                layout: Layout::Single,
+                compatible_versions: Vec::new(),
             },
-            unit,
+            JsonUnit::Single(unit),
             HashMap::new(),
             Arc::new(|_| {}),
             None,
@@ -864,6 +898,8 @@ mod tests {
                 version: 1,
                 tables: vec![],
                 has_global: true,
+                layout: Layout::Single,
+                compatible_versions: Vec::new(),
             },
             &root,
         )

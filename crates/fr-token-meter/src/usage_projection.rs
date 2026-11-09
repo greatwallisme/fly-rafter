@@ -246,11 +246,16 @@ pub fn apply_context_pressure(
 /// endpoint face).
 #[must_use]
 pub fn fold_token_usage(events: &[SessionEvent]) -> TokenUsageState {
+    fold_token_usage_from(TokenUsageState::default(), events)
+}
+
+/// Folds one checkpoint seed plus the supplied tail events (the
+/// seeded-tail face, REQ-FR-SESSION-23).
+#[must_use]
+pub fn fold_token_usage_from(seed: TokenUsageState, events: &[SessionEvent]) -> TokenUsageState {
     events
         .iter()
-        .fold(TokenUsageState::default(), |state, event| {
-            apply_token_usage(&state, event)
-        })
+        .fold(seed, |state, event| apply_token_usage(&state, event))
 }
 
 /// Fold a full log through the `contextPressure` unit (the relay fold
@@ -260,11 +265,22 @@ pub fn fold_token_usage(events: &[SessionEvent]) -> TokenUsageState {
 ///
 /// Returns the shadow-price fold refusal.
 pub fn fold_context_pressure(events: &[SessionEvent]) -> Result<ContextPressureState, String> {
+    fold_context_pressure_from(ContextPressureState::default(), events)
+}
+
+/// Folds one checkpoint seed plus the supplied tail events (the
+/// seeded-tail face, REQ-FR-SESSION-23).
+///
+/// # Errors
+///
+/// Returns the shadow-price fold refusal.
+pub fn fold_context_pressure_from(
+    seed: ContextPressureState,
+    events: &[SessionEvent],
+) -> Result<ContextPressureState, String> {
     events
         .iter()
-        .try_fold(ContextPressureState::default(), |state, event| {
-            apply_context_pressure(&state, event)
-        })
+        .try_fold(seed, |state, event| apply_context_pressure(&state, event))
 }
 
 #[cfg(test)]

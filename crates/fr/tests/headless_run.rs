@@ -25,6 +25,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-guard-timeout",
     "fr-guard-repeat-reminder",
     "fr-session",
+    "fr-session-projection-cache",
     "fr-system-prompt",
     "fr-tools",
     "fr-shell",
@@ -327,6 +328,45 @@ fn default_mode_prints_the_answer_and_streams_reasoning_to_stderr() {
         "reasoning streams under its fr heading: {stderr:?}"
     );
     assert!(!stdout.contains("pondering"), "stdout carries no reasoning");
+}
+
+#[test]
+fn the_projection_cache_writes_a_checkpoint() {
+    require_artifacts();
+    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let mock = MockMessages::spawn(SSE_BODY);
+    let home = TempHome::new("projection-cache");
+    let output = boot_command(&home, &mock.base_url())
+        .arg("say hi")
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(output.status.code(), Some(0));
+    let id = session_id_of(&home);
+    let path = home
+        .path()
+        .join("storages")
+        .join("session_projcache")
+        .join("sessions")
+        .join(format!("{id}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "the checkpoint document {} must exist: {error}\nstderr:\n{}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let document: serde_json::Value = serde_json::from_str(&text).expect("the document decodes");
+    let record = &document["record"];
+    assert_eq!(record["identity"]["formatVersion"], 4);
+    assert!(record["identity"]["createdAt"].is_i64());
+    assert!(record["identity"]["inheritedEventCount"].is_u64());
+    for key in ["todos", "goal", "userQuestions", "plan"] {
+        assert!(
+            record["rows"].get(key).is_some(),
+            "the pushed unit {key} is checkpointed: {record}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

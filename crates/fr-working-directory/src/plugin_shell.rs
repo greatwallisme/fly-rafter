@@ -20,7 +20,7 @@ use std::sync::Arc;
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
-use crate::core::{ColdLog, ProjectionState, WorkingDirectories, fold};
+use crate::core::{ColdLog, ProjectionState, WorkingDirectories, fold_from};
 use crate::outbound::{
     Outbound, WireAgentInject, WireSessionLog, declare_change_event, register_context,
     register_projection,
@@ -137,6 +137,8 @@ fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
 /// `workingDirectory` fold the relay calls; the request is the
 /// persistence read shape).
 fn fold_log(request: &Value) -> Value {
+    let seed = request.get("seed").filter(|value| !value.is_null());
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
     let log = ColdLog {
         header: request.get("header").cloned().unwrap_or(Value::Null),
         inherited_event_count: request
@@ -148,7 +150,7 @@ fn fold_log(request: &Value) -> Value {
             .cloned()
             .unwrap_or(Value::Array(Vec::new())),
     };
-    match fold(&log) {
+    match fold_from(seed, from_seq, &log) {
         ProjectionState::At(cwd) => Value::String(cwd),
         ProjectionState::Null => Value::Null,
     }

@@ -52,9 +52,12 @@ pub use crate::service::{
 
 /// The projections service's name and selectors, re-exported for path
 /// stability (the constants live in the shell-free projections module).
+pub use crate::projections::METHOD_CHECKPOINT as METHOD_PROJECTIONS_CHECKPOINT;
+pub use crate::projections::METHOD_HYDRATE as METHOD_PROJECTIONS_HYDRATE;
 pub use crate::projections::METHOD_REGISTER as METHOD_PROJECTIONS_REGISTER;
 pub use crate::projections::METHOD_STATE_OF as METHOD_PROJECTIONS_STATE_OF;
 pub use crate::projections::METHOD_UPDATE as METHOD_PROJECTIONS_UPDATE;
+pub use crate::projections::METHOD_VIEW as METHOD_PROJECTIONS_VIEW;
 pub use crate::projections::SERVICE_NAME as PROJECTIONS_SERVICE_NAME;
 
 /// The descriptor the loader consumes: both provided services over the
@@ -181,11 +184,15 @@ impl FoldCaller for WireFoldCaller {
         &self,
         endpoint: &FoldEndpoint,
         log: &ColdLog,
+        seed: Option<&serde_json::Value>,
+        from_seq: Option<i64>,
     ) -> Result<serde_json::Value, String> {
         let payload = serde_json::json!({
             "header": log.header,
             "inheritedEventCount": log.inherited_event_count,
             "events": log.events,
+            "seed": seed,
+            "fromSeq": from_seq,
         });
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("projection fold encode failed: {error}"))?;
@@ -379,7 +386,12 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
             "knownTypes": state.vocabulary.known_count(),
         }))
         .unwrap_or_default()),
-        METHOD_PROJECTIONS_REGISTER | METHOD_PROJECTIONS_STATE_OF | METHOD_PROJECTIONS_UPDATE => {
+        METHOD_PROJECTIONS_REGISTER
+        | METHOD_PROJECTIONS_STATE_OF
+        | METHOD_PROJECTIONS_UPDATE
+        | METHOD_PROJECTIONS_CHECKPOINT
+        | METHOD_PROJECTIONS_HYDRATE
+        | METHOD_PROJECTIONS_VIEW => {
             let ShellState {
                 vocabulary,
                 projections,
@@ -649,6 +661,8 @@ mod tests {
             &self,
             _endpoint: &super::FoldEndpoint,
             _log: &ColdLog,
+            _seed: Option<&Value>,
+            _from_seq: Option<i64>,
         ) -> Result<Value, String> {
             Err("no fold in this test".to_owned())
         }
@@ -784,7 +798,8 @@ mod tests {
             &mut state,
         )
         .expect("the foldless registration");
-        let update = serde_json::json!({ "key": "plan", "state": { "active": true } });
+        let update =
+            serde_json::json!({ "id": "s1", "key": "plan", "state": { "active": true }, "seq": 4 });
         dispatch(
             METHOD_PROJECTIONS_UPDATE,
             update.to_string().as_bytes(),

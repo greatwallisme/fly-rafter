@@ -29,6 +29,7 @@ members = [
     "crates/fr-sandbox",
     "crates/fr-shell",
     "crates/fr-storage",
+    "crates/fr-session-projection-cache",
     "crates/fr-token-meter",
     "crates/fr-compaction",
     "crates/fr-tools-builtin",

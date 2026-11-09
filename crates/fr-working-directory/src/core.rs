@@ -317,15 +317,36 @@ pub enum ProjectionState {
 /// `init: header.cwd ?? null`, `apply: change events`).
 #[must_use]
 pub fn fold(log: &ColdLog) -> ProjectionState {
-    let mut state = log
-        .header
-        .get("cwd")
-        .and_then(Value::as_str)
-        .map_or(ProjectionState::Null, |cwd| {
-            ProjectionState::At(cwd.to_owned())
-        });
+    fold_from(None, None, log)
+}
+
+/// Projects a stored checkpoint seed plus the events after its watermark.
+///
+/// The seeded-tail face (REQ-FR-SESSION-23): an absent seed starts from
+/// the header cwd; an absent `from_seq` folds every supplied event.
+#[must_use]
+pub fn fold_from(seed: Option<&Value>, from_seq: Option<i64>, log: &ColdLog) -> ProjectionState {
+    let mut state = match seed {
+        Some(Value::String(cwd)) => ProjectionState::At(cwd.clone()),
+        Some(_) => ProjectionState::Null,
+        None => log
+            .header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map_or(ProjectionState::Null, |cwd| {
+                ProjectionState::At(cwd.to_owned())
+            }),
+    };
     if let Value::Array(items) = &log.events {
         for event in items {
+            if from_seq.is_some_and(|from| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            }) {
+                continue;
+            }
             if event.get("type") == Some(&Value::String(CHANGE_EVENT.to_owned()))
                 && let Some(cwd) = event.pointer("/data/cwd").and_then(Value::as_str)
             {
@@ -806,6 +827,32 @@ mod tests {
             events: Value::Array(Vec::new()),
         };
         assert_eq!(fold(&bare), ProjectionState::Null);
+    }
+
+    #[test]
+    fn fold_from_seeds_and_skips_the_checkpoint_prefix() {
+        let log = ColdLog {
+            header: serde_json::json!({ "cwd": "/repo" }),
+            inherited_event_count: 0,
+            events: Value::Array(vec![
+                serde_json::json!({ "type": CHANGE_EVENT, "seq": 1, "data": { "cwd": "/a" } }),
+                serde_json::json!({ "type": CHANGE_EVENT, "seq": 2, "data": { "cwd": "/b" } }),
+            ]),
+        };
+        assert_eq!(
+            fold_from(Some(&serde_json::json!("/seeded")), Some(1), &log),
+            ProjectionState::At("/b".to_owned())
+        );
+        assert_eq!(
+            fold_from(Some(&serde_json::json!("/seeded")), Some(2), &log),
+            ProjectionState::At("/seeded".to_owned()),
+            "the tail is empty, so the seed survives"
+        );
+        assert_eq!(
+            fold_from(None, Some(2), &log),
+            ProjectionState::At("/repo".to_owned()),
+            "without a seed the header is the start"
+        );
     }
 
     /// An existing directory returns as-is; a null projection is

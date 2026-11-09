@@ -42,6 +42,16 @@
             approval: never
     - id: session-persistence
       name: fr-session
+    # Durable projection checkpoints (REQ-FR-SESSION-23): the two
+    # write-behind throttles are required deployment choices (dsh base
+    # patch 200/5000). The plugin injects storage-domain (manifest row),
+    # session-projections and session-persistence; tools-builtin injects
+    # this row for its seed-pull.
+    - id: session-projection-cache
+      name: fr-session-projection-cache
+      config:
+        write-every-events: 200
+        write-interval-ms: 5000
     - id: agent-loop
       name: fr-agent-loop
     - id: system-prompt

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::domain::{Domain, DomainSpec};
 use crate::facility::DomainFacility;
+use crate::unit::Layout;
 
 /// The plugin name the host registers the artifact under.
 pub const PLUGIN_NAME: &str = "fr-storage";
@@ -110,6 +111,24 @@ impl StorageDomainService {
     /// the consumer validates the records against its own schemas, then
     /// completes the open with [`Self::commit`] or [`Self::refuse`].
     fn open(&self, request: &Value) -> Result<Value, String> {
+        let layout = match request.get("layout").and_then(Value::as_str) {
+            None => Layout::Single,
+            Some(text) => Layout::parse(text)
+                .ok_or_else(|| format!("layout must be 'single' or 'per-record', got {text:?}"))?,
+        };
+        let compatible_versions = match request.get("compatibleVersions") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(values)) => values
+                .iter()
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .and_then(|number| u32::try_from(number).ok())
+                        .ok_or_else(|| "compatibleVersions entries must be u32 integers".to_owned())
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err("compatibleVersions must be an array".to_owned()),
+        };
         let spec = DomainSpec {
             name: string_field(request, "name")?,
             version: u32_field(request, "version")?,
@@ -118,6 +137,8 @@ impl StorageDomainService {
                 .get("hasGlobal")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            layout,
+            compatible_versions,
         };
         let snapshot = self
             .facility
@@ -419,6 +440,54 @@ mod tests {
         assert_eq!(deleted["deleted"], json!(true));
         serve_json(&service, METHOD_CLOSE, &json!({"domain": "schedule"}))
             .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn per_record_open_writes_one_document_per_session() {
+        let (service, root) = service("per-record");
+        let snapshot = serve_json(
+            &service,
+            METHOD_OPEN,
+            &json!({
+                "name": "session_projcache", "version": 7, "tables": ["sessions"],
+                "hasGlobal": false, "layout": "per-record", "compatibleVersions": [3, 4, 5, 6],
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(snapshot["records"]["sessions"], json!({}));
+        serve_json(
+            &service,
+            METHOD_COMMIT,
+            &json!({"name": "session_projcache"}),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(
+            &service,
+            METHOD_PUT_RECORD,
+            &json!({
+                "domain": "session_projcache", "table": "sessions", "key": "s1",
+                "value": {"identity": {"createdAt": 1}, "rows": {}},
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            root.join("session_projcache/sessions/s1.json").exists(),
+            "the per-record layout writes one document per record"
+        );
+        let got = serve_json(
+            &service,
+            METHOD_GET_RECORD,
+            &json!({"domain": "session_projcache", "table": "sessions", "key": "s1"}),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(got["value"]["identity"]["createdAt"], json!(1));
+        serve_json(
+            &service,
+            METHOD_CLOSE,
+            &json!({"domain": "session_projcache"}),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 

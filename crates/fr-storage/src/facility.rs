@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::domain::{Domain, DomainSpec, EmitFace, OnClose};
 use crate::error::{FrStorageError, FrStorageErrorCode};
-use crate::unit::{SingleJsonUnit, UnitDescriptor};
+use crate::unit::{JsonUnit, UnitDescriptor};
 
 /// The opened-domain facility (the dsh `DomainFacility`). One instance
 /// owns the open-domain table and enforces single-open per domain name.
@@ -142,8 +142,10 @@ impl DomainFacility {
             version: spec.version,
             tables: spec.tables.clone(),
             has_global: spec.has_global,
+            layout: spec.layout,
+            compatible_versions: spec.compatible_versions.clone(),
         };
-        let unit = SingleJsonUnit::open(descriptor, &root)?;
+        let unit = JsonUnit::open(descriptor, &root)?;
         let (tables, global) = unit.load_all()?;
         let mut records = HashMap::new();
         for (table, table_records) in tables {
@@ -281,7 +283,7 @@ pub struct PreparedDomain {
     facility: Arc<DomainFacility>,
     /// The validated spec.
     pub spec: DomainSpec,
-    unit: SingleJsonUnit,
+    unit: JsonUnit,
     /// The stored records per declared table (raw, unvalidated).
     pub records: HashMap<String, HashMap<String, Value>>,
     /// The stored global (raw, unvalidated); `None` until first written.
@@ -382,6 +384,8 @@ mod tests {
             version: 1,
             tables: vec!["tasks".to_owned()],
             has_global: false,
+            layout: crate::unit::Layout::Single,
+            compatible_versions: Vec::new(),
         }
     }
 

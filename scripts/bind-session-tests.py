@@ -105,6 +105,20 @@ PAIRS = [
     ("事件 tool/ptc-dispatch 触发", "dispatch_log_error_falls_back"),
     ("事件 tool/ptc-dispatch 表面归属", "ptc_subcall_records_stay_out_of_derived_messages"),
     ("事件 tool/ptc-dispatch 回环", "fork_seed_round_trips_with_the_inherited_cut"),
+    # REQ-FR-SESSION-23 projection cache: precise single-test bindings; the
+    # turn/end durable write, created/disposed pair, hydration fallback and
+    # cold-tail seeding stay pending until their exact tests land.
+    ("turn/end 写 checkpoint", "turn_end_reaches_a_durable_checkpoint_record"),
+    ("创建与销毁写 checkpoint", "created_and_disposed_mandatory_edges_write_through_the_worker"),
+    ("hydration 播种与回退", "hydrate_seeds_a_matching_record_and_falls_back_on_malformed"),
+    ("冷读从 checkpoint 补尾并回写", "hydrate_passes_the_seed_and_watermark_to_fold_units"),
+    ("事件数阈值触发写", "worker_writes_on_the_count_and_interval_triggers_and_mandatory_edges"),
+    ("时间间隔触发写", "worker_writes_on_the_count_and_interval_triggers_and_mandatory_edges"),
+    ("写失败 fail-soft 自愈", "worker_contains_a_failed_write_and_self_heals"),
+    ("身份不匹配丢弃记录", "hydrate_and_cold_seed_only_the_identity_matching_rows"),
+    ("状态版本不匹配丢弃记录", "hydrate_seeds_push_rows_and_advances_fold_units"),
+    ("listing 最低水位视图", "view_serves_only_version_matching_rows_at_the_lowest_watermark"),
+    ("跨会话 checkpoint 隔离", "checkpoint_answers_per_session_rows_and_keeps_sessions_isolated"),
 ]
 
 # The 14 core types x 触发/表面归属/回环 map to their per-type pin test

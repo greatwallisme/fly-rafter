@@ -2492,3 +2492,46 @@
 - **合同**：LLM / config / agent-loop / builtin 四 spec 新增 22h 场景与边界；LLM lifecycle 50/50 quality 1.0；agent-loop lifecycle 全过 quality 1.0；config/builtin 仍被既有 22d/22e pending 队列阻断（非 22h 回归）。
 - **测试/四关**：`provider_wiring.rs` 6/6（bundle/dump/openai/anthropic/skills 破环/skill catalog）；host_boot 6/6；workspace `FR_DSH_SOURCE` cargo test 全绿；fmt/clippy（all-targets -D warnings）/doc 全绿。
 - **已提交**：22h 单提交；22d 为下一片。
+
+## 2026-11-09 — 22d 开工：175 pending 逐枚审计（发现 5 处待裁冲突 + 1 处真实缺口）
+
+- 工作树净（HEAD 3ac6020）；按 task_plan Next Step 进入 22d。
+- **审计落盘**：`.planning/2026-10-21-agent-spec-contracts-from-prd/22d-triage.md`（组级三分类：可绑 ~148 / M2+队列 ~27 / 待裁 5 组）。
+- **可绑面**：PTC 8 值（`fr-ptc config_defaults_match_dsh`）、retry 3 值（`fr-llm retry_policy_defaults_and_local_delay`）、compaction 默认（`uses_low_friction_service_wide_defaults`）、subagent 容量（`subagent_config_pins_the_dsh_capacity_defaults`）、bash-local 执行器（`resolve_defaults_clamp_and_stdout_cap`/`config_validation_texts`）、mcp（`server_name_pattern_and_uniqueness_enforced`/`kebab_case_stdio_config_decodes_with_defaults`）、headless CLI（`task_words_join_and_json_defaults_off`）、provider/model（`host_boot::entry_facts_injected_through_document_rows`）、permission/approval/sandbox（baked expression tests）。
+- **需新增 rail 组**（fr-schema 允许路径）：fr-agent-loop、fr-system-prompt、fr-tools、fr-attachment、fr-shell(bash-local group)、fr-compaction(pruner+spill)、fr-permission-presets、fr-sandbox、fr-session、fr-guard-repeat-reminder、fr-tools-builtin(enable/promote/sre/sample)、fr-subagent(tool-name)、fr-llm-deepseek(api-key-env)、fr-storage(backend)。
+- **真实缺口（不待裁）**：默认 bundle 的 compaction 行未设 `max-inline-tokens: 12500`（REQ-FR-COMPACTION-10/PRD 12 冻结；插件默认 None=禁用）→ 修 bundle + compaction rail 补 spill 键。
+- **待裁 5 组**（见 22d-triage.md 第三节）：projection-cache 实现/队列/偏差；session root 必填 vs FR_HOME 默认；fs-search sampleOverCap 必填 vs PRD 默认 false；tool-subagent provider 必填 vs 固定 in-process；ptc launch node-script vs 仅 embedded。
+- **M2+/M3/N-A 队列**：credentials 4、time-context 2、pi-ai 2、lsp 2、sdk 2、subagent-acp 2、ACP page 1、agent-loop agents 2、ptc launch 2、tool-subagent provider 2。
+- 本回合未改码/未跑 cargo/未改合约；等用户裁决后进入实现。
+
+
+## 2026-11-09 — projection-cache 切片开工（用户裁：新开功能切片，22d 暂停）
+
+- **合同**：intake SESSION 块新增 `[REQ-FR-SESSION-23]` + 11 场景；import→20 需求 accepted→三门绿→draft-specs 全量→refine→sed；非 session spec 从 HEAD 恢复（regen 冲内联绑定旧账），session spec 手工回植 18f/ensure 文本 + 23 条款/场景（11 pending）。
+- **fr-storage**：`Layout::{Single,PerRecord}` + `compatible_versions`；`PerRecordJsonUnit`（`<root>/<name>/<table>/<key>.json`，`{version,record}` 文档，safe-key，foreign/坏文档读作 absent）；`JsonUnit` 枚举；domain/facility/service 接线（open 接受 `layout`/`compatibleVersions`）；storage 根从 `storage` 修正为 PRD 口径 `storages`。fr-storage 34 测绿、clippy 绿。
+- **fr-session**：投影注册表改 per-session cells（`id+key` → `{state, observed_seq}`）；`METHOD_UPDATE` 扩 `id/seq`；新增 `METHOD_CHECKPOINT=1006`/`METHOD_HYDRATE=1007`/`METHOD_VIEW=1008`；fold 单元 checkpoint 时物化，push 单元回答 cell；hydrate 播 push 行、fold 单元按 log 重折；view 按 ver 过滤 + 最低水位。fr-session 189 测绿。
+- **fr-tools-builtin**：descriptor 增 inject `session-projection-cache` + listen `session/created`；push 带 id/seq；created 重置/播种并推默认；新增 seed-pull（session-read + cache seed 5 + 四 cell 反序列化，含 GoalProjectionState::from_value）；turn/end 在 fold/push 后同步 require cache write 3（生产者排序）。builtin 405 测绿（含新 turn-end 请求钉测）。
+- **新 crate `fr-session-projection-cache`**：config（kebab 必填 200/5000）、identity（formatVersion/createdAt/cwd/isSeeded/inherited cut）、core（Storage/Projections/Session 三 seam + write/cachedSnapshot/predecessorTitle/hydratePrepared/coldSnapshot/seedRows）、plugin_shell（storage-domain 开户 per-record v7 + 写后 worker + created/event/disposed 监听 + 6 方法）。9 测绿、clippy 绿。
+- **装配**：默认 bundle 增 `session-projection-cache` 行（200/5000）；fr-schema 增 rail（required int min1）+ 钉测；e2e REQUIRED_ARTIFACTS 四件补新 crate；fr-subagent grant `session-projections`（fold relay）；宿主 shutdown 增同步 `final_drain`（mirror 最后一拍不丢）。host_boot 绿。
+- **进行中缺口**：`crates/fr/tests/headless_run.rs::the_projection_cache_writes_a_checkpoint` 失败——turn/end 的 mirror 最终 drain 到达 cache（#1006），但 builtin 的 turn/end 生产者写未触发（日志显示 builtin 只收到至 request/context 的事件，最终 6 条 session/event 的 listener 未产生 turn-end 日志）；正在定位 `ctx.serial` 对 descriptor-listen 的派发面。临时调试输出已全部移除，workspace 可编译。
+
+
+## 2026-11-09 — 真实 LLM 冒烟场景设计（用户令：上下文适中，覆盖工具/MCP/压缩）
+
+- 设计落盘：`.planning/2026-10-21-agent-spec-contracts-from-prd/smoke-scenario.md`。
+- 端点核实：OpenAI 面 base `https://api.deepseek.com`（/v1 别名）→ `/chat/completions`；Anthropic 面 base `https://api.deepseek.com/anthropic` → `/v1/messages`（fr 适配器拼 `?beta=true`）；同一 `DEEPSEEK_API_KEY` 通用；Anthropic 侧 x-api-key 支持、anthropic-version/beta 忽略。
+- 场景：临时工作区 6 源文件 + 48KB `data/large.log` + README；任务固定为“grep TODO → read README/src → bash wc/sha256sum → MCP echo → read large.log 提炼错误码 → 写 REPORT.md”。
+- 长度预算：峰值约 20-25K tokens（提示 0.8K + 源码 1.5K + 大日志 12K + 工具/多轮 5-8K）；compaction 用 `threshold-ratio: 0.15` + `headroom-tokens: 4096` 在约 19K 触发，避免默认 0.8 的 100K 长上下文；断言峰值 <60K、compaction/start 1-3 次、事件总数 150-900。
+- 三 provider 同场景同 key：deepseek 原生 / openai 路由（/chat/completions）/ anthropic 路由（/anthropic/v1/messages）；MCP 复用 mcp_run.rs 的 fake stdio server；断言工具名覆盖 grep|glob/read/bash/write/mcp__demo__echo + 三类 compaction 事件 + REPORT.md。
+- 实现形态：`scripts/smoke-real-llm.sh` + `scripts/smoke-check.py`（不进 cargo test；显式运行）。
+- 本回合未改码（设计阶段）；projection-cache 切片仍有 e2e 缺口待续（见上一条）。
+
+
+## 2026-11-09 — Phase 24 projection-cache 收口（REQ-FR-SESSION-23）
+
+- **e2e 缺口根因与修法**：`headless_run` 的 turn/end mirror 常驻最后一拍；`ctx.serial` final drain 在实测中未触发 tools-builtin 的 descriptor-listen 生产者写（dylib bridge 在 serial 路径的派发未达），改由宿主 shutdown 在 retire 前调用 cache `flush-all`（已观察会话逐个 write，fold 端点仍 active）作为确定性收口；builtin 的 turn/end 生产者写保留（运行期），并新增 `turn_end_reaches_a_durable_checkpoint_record` 证明 turn/end→cache write→存储记录全链。
+- **seeded fold 尾折（用户裁）**：fold 契约扩 `seed`/`fromSeq`；permission-presets/working-directory/sandbox/subagent/token-meter 六族端点接 seed、按 `seq > fromSeq` 只折尾；registry hydrate 对匹配行传 seed/fromSeq，push 单元仍停水位；新增 registry `hydrate_passes_the_seed_and_watermark_to_fold_units` + 各端点 seeded 测试。
+- **缓存 crate 结构**：worker 抽为独立 `worker.rs`（plugin-export 特性关时仍可被测试依赖）；`plugin-export` 特性门隔离 `DOUGONG_PLUGIN_EXPORTS`，避免 fr-tools-builtin 测试二进制链接两插件 rlib 的符号撞车。
+- **验证**：session lifecycle 118/118（0 skip，quality 1.0）；stamp 118/118；explain 全 pass；fr-storage 34、fr-session 190、cache 15、builtin 406；workspace FR_DSH_SOURCE 全测绿；e2e headless 10/10、host_boot 6/6、mcp 2/2、ptc 8/8；知识三门绿；fmt/clippy/test/doc 四关全绿。
+- **存储根修正**：fr-storage 的 baked root 由 `storage` 改为 PRD 6.4 口径 `storages`（e2e 实际路径暴露）。
+- **待提交**：本切片全部改动（含 intake REQ-23、session spec 118 场景、bind-session 117 图、smoke-scenario.md 设计）。

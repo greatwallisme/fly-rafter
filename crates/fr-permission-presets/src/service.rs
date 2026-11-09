@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::{ApprovalSetPolicy, PermissionPresets, SandboxModeRead, SessionLog, fold_permissions};
+use crate::{
+    ApprovalSetPolicy, PermissionPresets, SandboxModeRead, SessionLog, fold_permissions_from,
+};
 
 /// Decodes one required string field.
 fn word(request: &Value, key: &str) -> Result<String, String> {
@@ -99,7 +101,9 @@ impl PresetService {
                     .cloned()
                     .and_then(|events| events.as_array().cloned())
                     .ok_or_else(|| "fold payload requires an events array".to_owned())?;
-                let state = fold_permissions(&events)?;
+                let seed = request.get("seed").filter(|value| !value.is_null());
+                let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+                let state = fold_permissions_from(seed, from_seq, &events)?;
                 Ok(serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default())
             }
             METHOD_COMMAND => {

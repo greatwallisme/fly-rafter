@@ -449,6 +449,12 @@ pub fn register_all(outbound: &Outbound, manager: &crate::manager::Manager) -> R
     outbound
         .grant("system-prompt", wire::SERVICE_NAME)
         .map_err(|detail| format!("grant system-prompt: {detail}"))?;
+    // The projection relay materializes the four subagent folds during a
+    // checkpoint; the session-projections owner must be able to call them
+    // (the Q110′A′ fold relay, REQ-FR-SESSION-23).
+    outbound
+        .grant("session-projections", wire::SERVICE_NAME)
+        .map_err(|detail| format!("grant session-projections: {detail}"))?;
     Ok(())
 }
 

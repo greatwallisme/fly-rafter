@@ -695,6 +695,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-working-directory", working_directory_row()),
         ("fr-subagent", subagent_row()),
         ("fr-ptc", ptc_row()),
+        ("fr-session-projection-cache", projection_cache_row()),
     ]
 }
 
@@ -938,6 +939,39 @@ fn llm_provider_row(plugin: &str) -> Schema {
 /// face (`packages/compaction/compaction-basic/src/index.ts:81-128`) with
 /// kebab-case keys — the nine policy fields top-level, the exact-target
 /// policy table, and the automatic-listener switch.
+/// One required integer property with a lower bound and no schema
+/// default (the dsh `required().min(1)` face).
+fn required_integer_property(name: &str, min: i64, description: &str) -> Property {
+    Property {
+        name: name.to_owned(),
+        required: true,
+        schema: Schema::Integer {
+            min: Some(min),
+            max: None,
+            default: None,
+            description: Some(description.to_owned()),
+        },
+    }
+}
+
+/// The `fr-session-projection-cache` declaration: both write-behind
+/// throttles are required deployment choices (the dsh `Config`), stated
+/// explicitly by the composition (REQ-FR-SESSION-23).
+fn projection_cache_row() -> Schema {
+    object(vec![
+        required_integer_property(
+            "write-every-events",
+            1,
+            "Committed events per session that force a durable checkpoint write between mandatory points.",
+        ),
+        required_integer_property(
+            "write-interval-ms",
+            1,
+            "Longest time a dirty checkpoint may stay unwritten between mandatory points, in milliseconds.",
+        ),
+    ])
+}
+
 fn compaction_row() -> Schema {
     let mut model_policy_properties = vec![
         required_string_property("provider", "Registered provider route to match."),
@@ -2569,6 +2603,39 @@ mod tests {
             anthropic,
             &serde_json::json!({"providers": {"anthropic": {"api": "anthropic-messages"}}})
         ));
+    }
+    #[test]
+    fn projection_cache_config_requires_positive_throttles() {
+        let schema = lookup("fr-session-projection-cache").expect("the cache rail");
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({"write-every-events": 200, "write-interval-ms": 5000})
+        ));
+        assert_eq!(
+            first_message(schema, &serde_json::json!({})),
+            "missing required key `write-every-events`"
+        );
+        assert_eq!(
+            first_message(
+                schema,
+                &serde_json::json!({"write-every-events": 0, "write-interval-ms": 5000})
+            ),
+            "below minimum"
+        );
+        assert_eq!(
+            first_message(
+                schema,
+                &serde_json::json!({"write-every-events": 200, "write-interval-ms": 0})
+            ),
+            "below minimum"
+        );
+        assert_eq!(
+            first_message(
+                schema,
+                &serde_json::json!({"write-every-events": "200", "write-interval-ms": 5000})
+            ),
+            "expected integer"
+        );
     }
 }
 

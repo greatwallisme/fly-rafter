@@ -11,8 +11,8 @@ use serde_json::json;
 use crate::policy::PolicyHome;
 use crate::policy::ResolveRequest;
 use crate::policy::SessionFacts;
-use crate::policy::fold_sandbox_mode;
 use crate::policy::render_policy_context;
+use crate::policy::{fold_sandbox_mode, fold_sandbox_mode_from};
 use crate::provider::ConfineFailure;
 use crate::provider::LocalSandboxProvider;
 use crate::seam::SandboxMode;
@@ -207,7 +207,9 @@ impl SandboxPolicyService {
                     .ok_or_else(|| {
                         "sandbox-policy fold payload requires an events array".to_owned()
                     })?;
-                let state = fold_sandbox_mode(&events)?;
+                let seed = request.get("seed").filter(|value| !value.is_null());
+                let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+                let state = fold_sandbox_mode_from(seed, from_seq, &events)?;
                 Ok(
                     json!({ "state": state.map(super::seam::SandboxMode::as_str) })
                         .to_string()

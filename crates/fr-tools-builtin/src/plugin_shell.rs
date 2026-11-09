@@ -37,6 +37,9 @@ pub const EV_INBOX_CLAIMED: u32 = 2;
 /// The session-mirror event id (the 3A push-ruling leg: the four
 /// projection cells fold the mirrored event and push on change).
 pub const EV_SESSION_EVENT: u32 = 3;
+/// The session-created event id (the per-session cell reset and default
+/// push leg, REQ-FR-SESSION-23).
+pub const EV_SESSION_CREATED: u32 = 4;
 
 /// The kernel event names this artifact listens for (the fr-shell owner
 /// crate keeps the same words; the string stays verbatim).
@@ -46,6 +49,9 @@ pub const EVENT_INBOX_CLAIMED: &str = "agent/inbox/claimed";
 /// The session-mirror event (the shared protocol table's word; the
 /// host pump re-emits the fr-session mirror lane under this name).
 pub const EVENT_SESSION_EVENT: &str = fr_wire::services::events::EVENT_SESSION;
+/// The created event (the shared protocol table's word; the host pump
+/// re-emits the fr-session mirror lane under this name).
+pub const EVENT_SESSION_CREATED: &str = fr_wire::services::events::EVENT_SESSION_CREATED;
 
 /// The static descriptor: one provided service, fourteen injected
 /// seams (the terminals band rides the baked-gated terminal family)
@@ -835,6 +841,15 @@ impl ProjectionCells {
     }
 }
 
+/// The activation's projection bookkeeping: the single cell set plus the
+/// session it belongs to (the 3A single-active-session ruling; a switch
+/// reseeds from the checkpoint at the created edge).
+#[derive(Default)]
+struct ProjectionState {
+    session: Option<String>,
+    cells: ProjectionCells,
+}
+
 /// The tools fabric state: the composed runtime over one copied
 /// vtable.
 pub struct BuiltinState {
@@ -850,7 +865,7 @@ pub struct BuiltinState {
     pending: std::sync::Mutex<std::collections::HashMap<(u32, u64), (Value, Value)>>,
     /// The four pushed projection cells (the 3A push ruling; the
     /// session-mirror listener folds and pushes through this map).
-    projections: std::sync::Mutex<ProjectionCells>,
+    projections: std::sync::Mutex<ProjectionState>,
     /// The completion-notice machine's queue sender; dropping it ends
     /// the worker at teardown.
     tasks: Option<std::sync::mpsc::Sender<crate::job_tools::NoticeTask>>,
@@ -1181,7 +1196,6 @@ fn register_projection(link: &HostLink) -> Option<()> {
             .as_slice(),
         )?;
     }
-    push_projection_states(link, &ProjectionCells::default())?;
     Some(())
 }
 
@@ -1193,15 +1207,28 @@ fn register_projection(link: &HostLink) -> Option<()> {
 /// The require refusal propagates (the setup path declines the
 /// activation; the listener path reports the contained failure and the
 /// next state-changing event converges the cell).
-fn push_projection_states(link: &HostLink, cells: &ProjectionCells) -> Option<()> {
+fn push_projection_states(
+    link: &HostLink,
+    cells: &ProjectionCells,
+    id: &str,
+    seq: i64,
+    seeded: Option<&Value>,
+) -> Option<()> {
     for (key, state) in cells.states() {
+        let row_seq = seeded
+            .and_then(|rows| rows.get(key))
+            .and_then(|row| row.get("seq"))
+            .and_then(Value::as_i64)
+            .unwrap_or(seq);
         step(
             link,
             fr_wire::services::session_projections::SERVICE_NAME,
             fr_wire::services::session_projections::METHOD_UPDATE,
             serde_json::to_vec(&json!({
+                "id": id,
                 "key": key,
                 "state": state,
+                "seq": row_seq,
             }))
             .ok()?
             .as_slice(),
@@ -2960,7 +2987,7 @@ impl BuiltinState {
             gate: crate::observation::ObservedStateGate::new(),
             link,
             pending: std::sync::Mutex::new(std::collections::HashMap::new()),
-            projections: std::sync::Mutex::new(ProjectionCells::default()),
+            projections: std::sync::Mutex::new(ProjectionState::default()),
             tasks: Some(tasks),
             worker: Some(worker),
             schedule_worker: Some(schedule_worker),
@@ -3411,6 +3438,7 @@ unsafe extern "C" fn on_event(
         EV_JOB_SETTLED => handle_job_settled(state, payload),
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
         EV_SESSION_EVENT => handle_session_event(&state.link, &state.projections, payload),
+        EV_SESSION_CREATED => handle_session_created(&state.link, &state.projections, payload),
         _ => Err(format!("unknown event id {event}")),
     };
     match outcome {
@@ -3538,25 +3566,25 @@ fn handle_inbox_claimed(state: &BuiltinState, payload: &[u8]) -> Result<(), Stri
 
 /// The consumer-side wire mirror of the `session/event` payload (the
 /// shared mirror shape every listener decodes; the compaction artifact
-/// keeps its own copy). The payload's `sessionId` is decoded-and-
-/// ignored: the 3A single-active-session ruling holds one cell set per
-/// activation, not per session (serde skips the unknown key).
+/// keeps its own copy). The `sessionId` keys the pushed cell; the 3A
+/// single-active-session ruling still holds one cell set per activation,
+/// so a switch resets the set at the created edge.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionEventMirror {
+    /// The session the mirrored event belongs to.
+    session_id: String,
     /// The mirrored log event (the `{type, seq, time, data}` shape).
     event: Value,
 }
 
-/// Handles one `session/event` mirror crossing (the 3A push ruling):
-/// folds the mirrored event into the four projection cells and, when
-/// any cell changed, pushes the full four-key state through the
-/// registry's `update` face. The cell mutex is held across the push so
-/// the pushed snapshot cannot regress a later event's fold; the push's
-/// require reaches only the registry's cell store (no path back into
-/// this instance), so holding it is cycle-free. A push failure reports
-/// the contained listener failure — the cell already moved, so the
-/// next state-changing event re-pushes the full map and converges.
+/// Handles one `session/event` mirror crossing (the 3A push ruling,
+/// REQ-FR-SESSION-23): when the event names a different session than the
+/// active cell set, the set is reseeded from the cache checkpoint outside
+/// the lock (the seed requires cross-plugin calls; holding the cell lock
+/// across them would rebuild the ring the 3A ruling cut). The mirrored
+/// event then folds and, when any cell changed, the full four-key state
+/// pushes through the registry's `update` face.
 ///
 /// # Errors
 ///
@@ -3564,24 +3592,142 @@ struct SessionEventMirror {
 /// refusal text.
 fn handle_session_event(
     link: &HostLink,
-    cells: &std::sync::Mutex<ProjectionCells>,
+    state: &std::sync::Mutex<ProjectionState>,
     payload: &[u8],
 ) -> Result<(), String> {
     let mirror: SessionEventMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
-    // The guard's scope is the block: the cell mutex stays held across
-    // the push so the pushed snapshot cannot regress a later event's
-    // fold, and the drop-tightening lint sees the tight scope.
-    {
-        let mut guard = cells
+    let needs_seed = {
+        let guard = state
             .lock()
             .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
-        if guard.apply(&mirror.event) {
-            push_projection_states(link, &guard)
+        guard.session.as_deref() != Some(mirror.session_id.as_str())
+    };
+    let seeded = if needs_seed {
+        seed_cells(link, &mirror.session_id)
+    } else {
+        None
+    };
+    let mut guard = state
+        .lock()
+        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
+    if guard.session.as_deref() != Some(mirror.session_id.as_str()) {
+        guard.session = Some(mirror.session_id.clone());
+        guard.cells = ProjectionCells::default();
+        if let Some((cells, rows)) = seeded {
+            guard.cells = cells;
+            push_projection_states(link, &guard.cells, &mirror.session_id, -1, Some(&rows))
                 .ok_or_else(|| "projection state push failed".to_owned())?;
         }
     }
+    if guard.cells.apply(&mirror.event) {
+        let seq = mirror
+            .event
+            .get("seq")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        push_projection_states(link, &guard.cells, &mirror.session_id, seq, None)
+            .ok_or_else(|| "projection state push failed".to_owned())?;
+    }
+    let is_turn_end = mirror.event.get("type").and_then(Value::as_str) == Some("turn/end");
+    drop(guard);
+    // The turn/end checkpoint runs after this registrant's fold: the cache
+    // reads the pushed cells, so the producer orders the write instead of
+    // racing the cache's own listener on the same event.
+    if is_turn_end {
+        let payload = serde_json::to_vec(&json!({ "id": mirror.session_id })).unwrap_or_default();
+        let _ = link.require("session-projection-cache", 3, &payload);
+    }
     Ok(())
+}
+
+/// Handles one `session/created` mirror crossing (REQ-FR-SESSION-23): the
+/// new session's checkpoint rows seed the activation's single cell set
+/// (outside the lock), and the seeded or empty state pushes under the new
+/// session id.
+///
+/// # Errors
+///
+/// The payload decode, the cell-lock poisoning, or the push require
+/// refusal text.
+fn handle_session_created(
+    link: &HostLink,
+    state: &std::sync::Mutex<ProjectionState>,
+    payload: &[u8],
+) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CreatedMirror {
+        session_id: String,
+    }
+    let mirror: CreatedMirror = serde_json::from_slice(payload)
+        .map_err(|error| format!("{EVENT_SESSION_CREATED} payload is invalid: {error}"))?;
+    let seeded = seed_cells(link, &mirror.session_id);
+    let mut guard = state
+        .lock()
+        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
+    guard.session = Some(mirror.session_id.clone());
+    guard.cells = ProjectionCells::default();
+    match seeded {
+        Some((cells, rows)) => {
+            guard.cells = cells;
+            push_projection_states(link, &guard.cells, &mirror.session_id, -1, Some(&rows))
+                .ok_or_else(|| "projection state push failed".to_owned())
+        }
+        None => push_projection_states(link, &guard.cells, &mirror.session_id, -1, None)
+            .ok_or_else(|| "projection state push failed".to_owned()),
+    }
+}
+
+/// Pulls one session's checkpoint rows through the cache and decodes the
+/// four cells (the seed-pull face, REQ-FR-SESSION-23). The call sits
+/// outside the cell lock; a failure costs a longer replay, never a wrong
+/// pushed cell.
+fn seed_cells(link: &HostLink, id: &str) -> Option<(ProjectionCells, Value)> {
+    let read = serde_json::to_vec(&json!({ "id": id })).ok()?;
+    let read = link
+        .require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            &read,
+        )
+        .ok()?;
+    let read: Value = serde_json::from_slice(&read).ok()?;
+    let header = read.get("header").cloned()?;
+    let inherited = read
+        .get("inheritedEventCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let payload = serde_json::to_vec(&json!({
+        "id": id,
+        "header": header,
+        "inheritedEventCount": inherited,
+    }))
+    .ok()?;
+    let seed = link.require("session-projection-cache", 5, &payload).ok()?;
+    let seed: Value = serde_json::from_slice(&seed).ok()?;
+    let rows = seed.get("rows").cloned()?;
+    let value_of = |key: &str| {
+        rows.get(key)
+            .and_then(|row| row.get("val"))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let goal = crate::goal::GoalProjectionState::from_value(&value_of(crate::goal::PROJECTION_KEY))
+        .unwrap_or_default();
+    let questions =
+        serde_json::from_value(value_of(crate::user_questions::PROJECTION_KEY)).unwrap_or_default();
+    let plan =
+        serde_json::from_value(value_of(crate::plan_mode::PROJECTION_KEY)).unwrap_or_default();
+    Some((
+        ProjectionCells {
+            todos: value_of(crate::todo::PROJECTION_KEY),
+            goal,
+            questions,
+            plan,
+        },
+        rows,
+    ))
 }
 
 /// Export table for the fr-tools-builtin dylib artifact.
@@ -4073,12 +4219,10 @@ mod tests {
     }
 
     /// The 3A push ruling: the four projections register with no fold
-    /// endpoint (the registry relays nothing back into this instance),
-    /// then the initial empty-log states land through the `update`
-    /// face — one require per key, the wire payload spelled
-    /// `{key, state}`.
+    /// endpoint (the registry relays nothing back into this instance);
+    /// the empty state lands per session at the created edge.
     #[test]
-    fn register_projection_registers_foldless_and_pushes_the_initial_states() {
+    fn register_projection_registers_foldless_units() {
         let far: &'static FarSide = Box::leak(Box::new(FarSide {
             calls: std::sync::Mutex::new(Vec::new()),
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
@@ -4090,7 +4234,7 @@ mod tests {
             let calls = far.calls.lock().expect("calls");
             calls.clone()
         };
-        assert_eq!(recorded.len(), 8, "four registers then four updates");
+        assert_eq!(recorded.len(), 4, "four foldless registers");
         for (index, (key, version)) in [
             (crate::todo::PROJECTION_KEY, crate::todo::STATE_VERSION),
             (crate::goal::PROJECTION_KEY, crate::goal::STATE_VERSION),
@@ -4123,19 +4267,82 @@ mod tests {
                 "the 3A registration carries no fold endpoint"
             );
         }
-        let expected = super::ProjectionCells::default().states();
-        for (offset, (key, state)) in expected.into_iter().enumerate() {
-            let call = &recorded[4 + offset];
-            assert_eq!(
-                call.1,
-                fr_wire::services::session_projections::METHOD_UPDATE
-            );
-            assert_eq!(
-                call.2,
-                serde_json::json!({ "key": key, "state": state }),
-                "the initial push for {key}"
-            );
+    }
+
+    /// The turn/end edge checkpoints through the cache after this
+    /// registrant's fold (the producer-ordered write).
+    #[test]
+    fn session_event_turn_end_requests_the_cache_checkpoint() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(serde_json::to_vec(&serde_json::json!({
+                "header": {
+                    "version": 4, "id": "s1", "createdAt": 1, "isSeeded": false,
+                },
+                "inheritedEventCount": 0,
+            }))
+            .expect("reply"))),
+        }));
+        let link = routed_link(far);
+        let cells = std::sync::Mutex::new(super::ProjectionState::default());
+        let end = serde_json::json!({
+            "sessionId": "s1",
+            "event": {
+                "type": "turn/end", "seq": 5, "time": 5,
+                "data": { "turn": 1, "reason": { "kind": "completed" } },
+            },
+        });
+        super::handle_session_event(&link, &cells, end.to_string().as_bytes())
+            .expect("the turn end");
+        let recorded: Vec<_> = far.calls.lock().expect("calls").clone();
+        assert!(
+            recorded.iter().any(|(service, method, payload)| {
+                service == "session-projection-cache"
+                    && *method == 3
+                    && payload["id"] == serde_json::json!("s1")
+            }),
+            "the turn/end checkpoint request is recorded: {recorded:?}"
+        );
+    }
+
+    /// The created edge resets the single cell set and pushes the empty
+    /// four-key state under the new session id at the before-first-event
+    /// cursor.
+    #[test]
+    fn session_created_resets_and_pushes_the_empty_cells() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        let link = routed_link(far);
+        let cells = std::sync::Mutex::new(super::ProjectionState {
+            session: Some("s1".to_owned()),
+            cells: super::ProjectionCells {
+                todos: serde_json::json!([{ "content": "stale", "status": "pending" }]),
+                ..super::ProjectionCells::default()
+            },
+        });
+        let created = serde_json::json!({ "sessionId": "s2" });
+        super::handle_session_created(&link, &cells, created.to_string().as_bytes())
+            .expect("the created edge");
+        let updates: Vec<_> = far
+            .calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
+            .cloned()
+            .collect();
+        assert_eq!(updates.len(), 4, "one push per key");
+        for entry in &updates {
+            assert_eq!(entry.2["id"], serde_json::json!("s2"));
+            assert_eq!(entry.2["seq"], serde_json::json!(-1));
         }
+        assert_eq!(
+            cells.lock().expect("cells").cells.todos,
+            serde_json::Value::Null,
+            "the switch cleared the previous session's cell"
+        );
     }
 
     /// The session-mirror listener folds every event into the four
@@ -4149,7 +4356,7 @@ mod tests {
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
         }));
         let link = routed_link(far);
-        let cells = std::sync::Mutex::new(super::ProjectionCells::default());
+        let cells = std::sync::Mutex::new(super::ProjectionState::default());
 
         let write = serde_json::json!({
             "sessionId": "s1",
@@ -4162,15 +4369,19 @@ mod tests {
         });
         super::handle_session_event(&link, &cells, write.to_string().as_bytes())
             .expect("the write folds");
-        let recorded = far.calls.lock().expect("calls");
-        assert_eq!(recorded.len(), 4, "one update per key");
-        for entry in recorded.iter() {
-            assert_eq!(
-                entry.1,
-                fr_wire::services::session_projections::METHOD_UPDATE
-            );
+        let updates: Vec<_> = far
+            .calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
+            .cloned()
+            .collect();
+        assert_eq!(updates.len(), 4, "one update per key");
+        for entry in &updates {
+            assert_eq!(entry.2["id"], serde_json::json!("s1"));
+            assert_eq!(entry.2["seq"], serde_json::json!(1));
         }
-        drop(recorded);
 
         let unrelated = serde_json::json!({
             "sessionId": "s1",
@@ -4178,13 +4389,16 @@ mod tests {
         });
         super::handle_session_event(&link, &cells, unrelated.to_string().as_bytes())
             .expect("the unrelated event is a no-op");
+        let updates = far
+            .calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
+            .count();
+        assert_eq!(updates, 4, "no change, no push");
         assert_eq!(
-            far.calls.lock().expect("calls").len(),
-            4,
-            "no change, no push"
-        );
-        assert_eq!(
-            cells.lock().expect("cells").todos,
+            cells.lock().expect("cells").cells.todos,
             serde_json::json!([{ "content": "ship", "status": "pending" }])
         );
 
@@ -4194,12 +4408,18 @@ mod tests {
         });
         super::handle_session_event(&link, &cells, turn_start.to_string().as_bytes())
             .expect("the turn start folds");
+        let updates = far
+            .calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|entry| entry.1 == fr_wire::services::session_projections::METHOD_UPDATE)
+            .count();
+        assert_eq!(updates, 8, "the clear pushes again");
         assert_eq!(
-            far.calls.lock().expect("calls").len(),
-            8,
-            "the clear pushes again"
+            cells.lock().expect("cells").cells.todos,
+            serde_json::Value::Null
         );
-        assert_eq!(cells.lock().expect("cells").todos, serde_json::Value::Null);
     }
 
     /// The mirror listener fails closed on a malformed payload (the
@@ -4211,7 +4431,7 @@ mod tests {
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
         }));
         let link = routed_link(far);
-        let cells = std::sync::Mutex::new(super::ProjectionCells::default());
+        let cells = std::sync::Mutex::new(super::ProjectionState::default());
         let error = super::handle_session_event(&link, &cells, b"not json").unwrap_err();
         assert!(
             error.contains("session/event payload is invalid"),
@@ -4950,5 +5170,179 @@ mod tests {
         let view = crate::skill_tools::present_call(&serde_json::json!({ "name": "pdf" }));
         assert_eq!(view["card"], serde_json::json!("generic"));
         assert_eq!(view["kind"], serde_json::json!("read"));
+    }
+
+    /// A fake host whose cache service performs a real `Cache::write`, so
+    /// the turn/end path is proven end to end: the registrant's request
+    /// reaches the cache and a checkpoint record lands in storage.
+    struct CacheFar {
+        cache: std::sync::Arc<fr_session_projection_cache::Cache>,
+    }
+
+    struct CacheStorage {
+        stored: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    }
+
+    impl fr_session_projection_cache::StorageSeam for CacheStorage {
+        fn get(&self, _key: &str) -> Result<Option<serde_json::Value>, String> {
+            Ok(self.stored.lock().expect("lock").clone())
+        }
+
+        fn put(&self, _key: &str, value: serde_json::Value) -> Result<(), String> {
+            *self.stored.lock().expect("lock") = Some(value);
+            Ok(())
+        }
+    }
+
+    struct CacheProjections;
+
+    impl fr_session_projection_cache::ProjectionsSeam for CacheProjections {
+        fn checkpoint(&self, _id: &str) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({"todos": {"ver": 2, "seq": 1, "val": []}}))
+        }
+
+        fn hydrate(
+            &self,
+            _id: &str,
+            _rows: serde_json::Value,
+            _header: serde_json::Value,
+            _inherited_event_count: u64,
+            _events: Vec<serde_json::Value>,
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({"rows": {}, "asOfSeq": -1}))
+        }
+
+        fn view(
+            &self,
+            _rows: serde_json::Value,
+            _keys: Option<Vec<String>>,
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({"values": {}, "asOfSeq": -1}))
+        }
+    }
+
+    struct CacheSessions;
+
+    impl fr_session_projection_cache::SessionSeam for CacheSessions {
+        fn view(
+            &self,
+            _id: &str,
+        ) -> Result<Option<fr_session_projection_cache::SessionView>, String> {
+            Ok(Some(fr_session_projection_cache::SessionView {
+                header: serde_json::json!({
+                    "version": 4, "id": "s1", "createdAt": 1, "isSeeded": false,
+                }),
+                inherited_event_count: 0,
+            }))
+        }
+    }
+
+    unsafe extern "C" fn cache_require(
+        host: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the handle is the leaked CacheFar the test owns.
+        let far = unsafe { &*host.cast::<CacheFar>() };
+        // SAFETY: service_len bytes readable per the host contract.
+        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        let service = std::str::from_utf8(service).expect("service utf8");
+        let payload: Value = if in_len == 0 || in_data.is_null() {
+            Value::Null
+        } else {
+            // SAFETY: in_len nonzero bytes readable per the host contract.
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                .expect("payload JSON")
+        };
+        let reply = match (service, method) {
+            ("session-persistence", 9) => Ok(serde_json::json!({
+                "header": {"version": 4, "id": "s1", "createdAt": 1, "isSeeded": false},
+                "inheritedEventCount": 0,
+            })),
+            ("session-projection-cache", 5) => Ok(serde_json::json!({"rows": {}})),
+            ("session-projection-cache", 3) => {
+                let id = payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                far.cache
+                    .write(id)
+                    .map(|()| serde_json::json!({"ok": true}))
+            }
+            _ => Ok(Value::Null),
+        };
+        match reply {
+            Ok(value) => {
+                let bytes = serde_json::to_vec(&value).expect("reply");
+                if bytes.len() > cap {
+                    return dougong_abi::STATUS_CAPACITY;
+                }
+                // SAFETY: host buffer contract.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+                    *out_len = bytes.len();
+                }
+                dougong_abi::STATUS_OK
+            }
+            Err(message) => {
+                let n = message.len().min(cap);
+                // SAFETY: host buffer contract.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(message.as_ptr(), out, n);
+                    *out_len = n;
+                }
+                dougong_abi::STATUS_FAILED
+            }
+        }
+    }
+
+    #[test]
+    fn turn_end_reaches_a_durable_checkpoint_record() {
+        let stored = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let cache = std::sync::Arc::new(fr_session_projection_cache::Cache::new(
+            std::sync::Arc::new(CacheStorage {
+                stored: std::sync::Arc::clone(&stored),
+            }),
+            std::sync::Arc::new(CacheProjections),
+            std::sync::Arc::new(CacheSessions),
+        ));
+        let far: &'static CacheFar = Box::leak(Box::new(CacheFar { cache }));
+        let exports = dougong_abi::HostExports {
+            host_handle: std::ptr::from_ref(far)
+                .cast_mut()
+                .cast::<std::ffi::c_void>(),
+            require: cache_require,
+            emit: loud_two_name,
+            grant: loud_two_name,
+            dispatch: loud_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+        };
+        let link = super::HostLink::new(exports);
+        let cells = std::sync::Mutex::new(super::ProjectionState::default());
+        let end = serde_json::json!({
+            "sessionId": "s1",
+            "event": {
+                "type": "turn/end", "seq": 5, "time": 5,
+                "data": { "turn": 1, "reason": { "kind": "completed" } },
+            },
+        });
+        super::handle_session_event(&link, &cells, end.to_string().as_bytes())
+            .expect("the turn end");
+        let record = stored
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("the checkpoint record");
+        assert_eq!(record["identity"]["formatVersion"], 4);
+        assert_eq!(record["rows"]["todos"]["ver"], 2);
+        assert_eq!(record["rows"]["todos"]["seq"], 1);
     }
 }

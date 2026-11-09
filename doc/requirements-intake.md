@@ -1694,6 +1694,7 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - [REQ-FR-SESSION-20] tools 投影 MUST（2026-10-23 Q36A 补遗，dsh tool-history.ts）：request/header 进 headers 表，reason==='series' 或 startsSeries 或同名工具定义变更（JSON.stringify 比较）即重置基线；developer/message 的 tool-addition 经 headerSeq 解析定义追加进 updates；快照 = {tools: 基线, updates: [{messageId, additions}]}；active≠available 时 legacy 回退 updates: []。
 - [REQ-FR-SESSION-21] 写侧坐标正数 MUST（2026-10-24 裁决 B 案，19.2 条 17）：system/message 与 developer/message 的写侧 admission 对 turn 或 step 为 0 即拒（文案 `session event <type> turn must be positive` / `session event <type> step must be positive` 四条），镜像存储侧 positivity 门（dsh assertV4SystemMessageFields / assertV4DeveloperData developer 分支的读侧族）；turn/step 编号自 1 起；turn 链单调性不入写侧（读侧专属不变量）。
 - [REQ-FR-SESSION-22] 写侧 system/message 保护头 MUST（2026-10-24 裁决 B 案，19.2 条 18）：surface 非空且保护头缺席时的 system/message 写入即拒，文案与存储侧逐字一致（`system/message requires a protected first surface head`）；空 surface 首插 system/message 建立保护头，单节点 system/message 重写转移保护头——写侧折叠状态与读侧 fold_surface 语义逐点一致，seed 重放同受检。
+- [REQ-FR-SESSION-23] 投影缓存 MUST（2026-11-09 用户裁「新开功能切片」，dsh session-projection-cache 1:1）：fr-session 投影注册表按 (sessionId, key) 持有单元状态与 observedSeq；fr-session-projection-cache 插件在 storage-domain 的 `session_projcache` 域（v7、表 `sessions`、per-record 布局）持久化每会话 checkpoint `{identity, rows: {key: {ver, seq, val}}}`；三个 mandatory 写点 = `session/created`、`turn/end`、`session/disposed`，其余事件按 `write-every-events`/`write-interval-ms`（默认 bundle 200/5000，kebab 键）节流；写失败 fail-soft（警告后自愈，不损事件路径）；读路径按身份（formatVersion/createdAt/cwd/isSeeded/inheritedEventCount）与 ver 匹配接受记录，不匹配即丢并回落全量冷读；coldSnapshot 从 checkpoint 水位补尾事件并回写；hydratePrepared 播种并在 malformed 时回退全量；cachedSnapshot/cachedPredecessorTitle 提供零 I/O listing 视图；缓存永不作为权威，不得产生错误值。
 ## Scenarios
 
 Rule: REQ-FR-SESSION-1 — v4 事件全集与 EpochHeader
@@ -2277,6 +2278,63 @@ Rule: REQ-FR-SESSION-22 — 写侧保护头
   假设 保护头在位且新 system/message 以 replace 恰好只覆盖保护头节点
   当 append 提交该替换时
   那么 写侧接受且保护头转移为新节点
+
+Rule: REQ-FR-SESSION-23 — 投影缓存持久化
+
+场景: turn/end 写 checkpoint
+  假设 活会话已注册投影单元并提交 turn/end
+  当 缓存收到该事件时
+  那么 立即持久化该会话全部已注册单元 checkpoint，行含 ver/seq/val
+
+场景: 创建与销毁写 checkpoint
+  假设 会话创建与销毁两个 mandatory 点到达
+  当 缓存处理这些事件时
+  那么 创建时写入 seed 派生切点，销毁时写入最终切点
+
+场景: 事件数阈值触发写
+  假设 自上次写入后累计事件数达到 write-every-events
+  当 下一事件到达时
+  那么 触发一次 durable checkpoint 写
+
+场景: 时间间隔触发写
+  假设 自首次脏事件后达到 write-interval-ms 且未达数量阈值
+  当 定时器到期时
+  那么 触发一次 durable checkpoint 写
+
+场景: 写失败 fail-soft 自愈
+  假设 一次 durable 写返回失败
+  当 该写失败被报告时
+  那么 只记录警告，事件路径不受影响，下一次写成功
+
+场景: 身份不匹配丢弃记录
+  假设 存储记录的 formatVersion/createdAt/cwd/isSeeded/inheritedEventCount 与当前会话不一致
+  当 读取该记录时
+  那么 记录被丢弃并按无缓存冷读
+
+场景: 状态版本不匹配丢弃记录
+  假设 记录行的 ver 与当前注册单元 stateVersion 不一致
+  当 读取该行时
+  那么 该行被丢弃，单元全量重折
+
+场景: 冷读从 checkpoint 补尾并回写
+  假设 冷读会话时存在身份匹配的 checkpoint
+  当 执行 coldSnapshot 时
+  那么 只对 checkpoint 水位之后的事件应用折叠，并把刷新后的 checkpoint 回写
+
+场景: hydration 播种与回退
+  假设 已准备会话持有身份匹配的 checkpoint
+  当 hydratePrepared 播种该记录时
+  那么 返回该记录状态；记录 malformed 时回退全量日志折叠
+
+场景: listing 最低水位视图
+  假设 记录的多个单元行水位不同且部分行版本不匹配
+  当 读取 listing 视图时
+  那么 只返回版本匹配的 wire 行，asOfSeq 取所服务行的最低水位
+
+场景: 跨会话 checkpoint 隔离
+  假设 两个会话各自注册同一投影键并产生不同状态
+  当 分别 checkpoint 与读取时
+  那么 两会话的记录与状态互不串扰
 
 ## Dependencies
 

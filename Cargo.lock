@@ -1075,6 +1075,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-session-projection-cache"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-shell"
 version = "0.1.0"
 dependencies = [
@@ -1163,6 +1173,7 @@ dependencies = [
  "fr-net",
  "fr-sandbox",
  "fr-session",
+ "fr-session-projection-cache",
  "fr-wire",
  "fr-working-directory",
  "html-to-markdown-rs",

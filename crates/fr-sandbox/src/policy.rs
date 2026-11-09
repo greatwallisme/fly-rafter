@@ -194,8 +194,36 @@ file sandbox does not restrict file modifications by available operations."
 /// shape (the fr structural difference over dsh's typed union, the
 /// `fr-permission-presets` fold precedent).
 pub fn fold_sandbox_mode(events: &[Value]) -> Result<Option<SandboxMode>, String> {
-    let mut state: Option<SandboxMode> = None;
+    fold_sandbox_mode_from(None, None, events)
+}
+
+/// Folds a stored checkpoint seed plus the events after its watermark.
+///
+/// The seeded-tail face (REQ-FR-SESSION-23): a `null` seed starts from
+/// the unit default (`None`); a malformed seed falls back to the default.
+///
+/// # Errors
+///
+/// Fails closed on a `sandbox/mode` event whose data is not the typed
+/// shape.
+pub fn fold_sandbox_mode_from(
+    seed: Option<&Value>,
+    from_seq: Option<i64>,
+    events: &[Value],
+) -> Result<Option<SandboxMode>, String> {
+    let mut state: Option<SandboxMode> = match seed {
+        Some(Value::String(word)) => SandboxMode::parse(word),
+        _ => None,
+    };
     for event in events {
+        if from_seq.is_some_and(|from| {
+            event
+                .get("seq")
+                .and_then(Value::as_i64)
+                .is_some_and(|seq| seq <= from)
+        }) {
+            continue;
+        }
         if event.get("type").and_then(Value::as_str) != Some(SANDBOX_MODE_EVENT) {
             continue;
         }
@@ -238,6 +266,33 @@ mod tests {
         assert_eq!(
             resolve_workspace_root("relative/path").unwrap_err(),
             "sandbox-policy: workspace root must be an absolute execution-world path"
+        );
+    }
+
+    #[test]
+    fn fold_from_seeds_and_skips_the_checkpoint_prefix() {
+        let events = vec![
+            serde_json::json!({
+                "type": "sandbox/mode", "seq": 1, "data": {"mode": "workspace-write"},
+            }),
+            serde_json::json!({
+                "type": "sandbox/mode", "seq": 2, "data": {"mode": "danger-full-access"},
+            }),
+        ];
+        assert_eq!(
+            fold_sandbox_mode_from(Some(&serde_json::json!("read-only")), Some(1), &events)
+                .expect("seeded tail"),
+            Some(SandboxMode::DangerFullAccess)
+        );
+        assert_eq!(
+            fold_sandbox_mode_from(Some(&serde_json::json!("read-only")), Some(2), &events)
+                .expect("empty tail"),
+            Some(SandboxMode::ReadOnly),
+            "the seed survives an empty tail"
+        );
+        assert_eq!(
+            fold_sandbox_mode_from(None, Some(1), &events).expect("tail"),
+            Some(SandboxMode::DangerFullAccess)
         );
     }
 

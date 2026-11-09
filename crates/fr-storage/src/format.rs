@@ -128,6 +128,46 @@ pub fn parse(
     Ok(state)
 }
 
+/// The per-record key pattern: a record key becomes one path segment, so
+/// it must be path-safe on every platform (the dsh `SAFE_KEY_RE`).
+#[must_use]
+pub fn key_is_safe(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Serializes one per-record document: the unit version stamp plus the
+/// record value, pretty-printed with a trailing newline.
+#[must_use]
+pub fn serialize_record(version: u32, value: Value) -> String {
+    let mut document = Map::new();
+    document.insert("version".to_owned(), Value::from(version));
+    document.insert("record".to_owned(), value);
+    let mut body =
+        serde_json::to_string_pretty(&Value::Object(document)).unwrap_or_else(|_| "{}".to_owned());
+    body.push('\n');
+    body
+}
+
+/// Parses one per-record document, validating its version stamp.
+///
+/// A malformed document or one stamped outside the accepted set reads as
+/// absent (the dsh per-record discipline: one bad record never bricks the
+/// unit, and an unaccepted stamp is discarded rather than migrated).
+#[must_use]
+pub fn parse_record(text: &str, versions: &[u32]) -> Option<Value> {
+    let document: Value = serde_json::from_str(text).ok()?;
+    let object = document.as_object()?;
+    let version = object.get("version")?.as_u64()?;
+    let version = u32::try_from(version).ok()?;
+    if !versions.contains(&version) {
+        return None;
+    }
+    object.get("record").cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +265,36 @@ mod tests {
         assert!(!unit_name_ok("2fast"));
         assert!(!unit_name_ok("with-dash"));
         assert!(!unit_name_ok(""));
+    }
+
+    #[test]
+    fn record_documents_round_trip_and_reject_foreign_stamps() {
+        let text = serialize_record(7, json!({"identity": {"createdAt": 1}, "rows": {}}));
+        assert!(text.ends_with('\n'));
+        assert_eq!(
+            parse_record(&text, &[7]),
+            Some(json!({"identity": {"createdAt": 1}, "rows": {}}))
+        );
+        // A current-format predecessor is accepted only when declared.
+        assert_eq!(parse_record(&text, &[3, 4, 5, 6]), None);
+        assert_eq!(
+            parse_record(&text, &[6, 7]),
+            Some(json!({"identity": {"createdAt": 1}, "rows": {}}))
+        );
+        // Malformed and non-object documents read as absent.
+        assert_eq!(parse_record("not json", &[7]), None);
+        assert_eq!(parse_record("[]", &[7]), None);
+        assert_eq!(parse_record(r#"{"version": 7}"#, &[7]), None);
+        assert_eq!(parse_record(r#"{"version": -1, "record": 1}"#, &[7]), None);
+    }
+
+    #[test]
+    fn record_keys_are_path_safe() {
+        for valid in ["a", "A-Z_a-z0-9", "session-1", "x".repeat(64).as_str()] {
+            assert!(key_is_safe(valid), "{valid}");
+        }
+        for invalid in ["", "a/b", "a\\b", "a.b", "a b", "ümlaut", "../x"] {
+            assert!(!key_is_safe(invalid), "{invalid}");
+        }
     }
 }

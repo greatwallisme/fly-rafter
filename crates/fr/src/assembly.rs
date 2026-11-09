@@ -580,6 +580,17 @@ pub async fn serve_until_shutdown(live: &mut LiveTree) -> RunningBoot {
 /// Never in practice; the retire task spawn panics only without a
 /// runtime.
 pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
+    // Flush every observed session's projection checkpoint while the
+    // tree is still active: the fold endpoints a checkpoint materializes
+    // (token-meter/subagents/etc.) are unavailable once retirement starts
+    // (REQ-FR-SESSION-23).
+    if let Ok(invoker) = live.ctx.require::<Invoker>("session-projection-cache") {
+        let _ = invoker.call(6, b"{}".to_vec()).await;
+    }
+    // Drain the mirror lane one last time with a synchronous dispatch so
+    // the final turn/end or disposed edge reaches its listeners before the
+    // pump is aborted (the projection cache's durable checkpoint).
+    pump::final_drain(&live.ctx).await;
     // Quiesce the host pump first: its 50ms drain requires race the
     // retire's dispose chain on the target plugins' instance locks, and a
     // tick landing mid-dispose can stall the retire (2026-11-04

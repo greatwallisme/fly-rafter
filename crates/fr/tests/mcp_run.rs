@@ -33,6 +33,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-guard-timeout",
     "fr-guard-repeat-reminder",
     "fr-session",
+    "fr-session-projection-cache",
     "fr-system-prompt",
     "fr-tools",
     "fr-shell",

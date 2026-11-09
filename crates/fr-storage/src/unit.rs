@@ -1,23 +1,60 @@
-//! One opened JSON unit in `single` layout: the whole unit is one
-//! document at `<root>/<name>.json` (the dsh `storage-json`
-//! `single-unit.ts`).
+//! One opened JSON unit.
 //!
-//! The in-memory state is authoritative; every write primitive mutates
-//! it and republishes the whole file atomically. Write ordering belongs
-//! to the caller (the domain layer's write chain); this unit only
-//! guarantees that each single call publishes a complete, durable
-//! file.
+//! `single` layout is one document at `<root>/<name>.json` (the dsh
+//! `storage-json` `single-unit.ts`); `per-record` layout is a directory
+//! with one version-stamped document per record at
+//! `<root>/<name>/<table>/<key>.json` plus `global.json` (the dsh
+//! `per-record-unit.ts`).
+//!
+//! The single unit's in-memory state is authoritative; every write
+//! primitive mutates it and republishes the whole file atomically. The
+//! per-record unit is stateless: the directory is the medium, the domain
+//! layer owns the live memory, and each write is one durable file
+//! operation. Write ordering belongs to the caller (the domain layer's
+//! write chain) in both layouts.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Map, Value};
 
 use crate::atomic::write_atomic;
 use crate::error::{FrStorageError, FrStorageErrorCode};
-use crate::format::{UnitState, parse, serialize};
+use crate::format::{UnitState, key_is_safe, parse, parse_record, serialize, serialize_record};
+
+/// The medium layout of one unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    /// One whole-unit document at `<root>/<name>.json`.
+    #[default]
+    Single,
+    /// One document per record under `<root>/<name>/<table>/<key>.json`.
+    PerRecord,
+}
+
+impl Layout {
+    /// Parses the wire spelling (`single` / `per-record`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "single" => Some(Self::Single),
+            "per-record" => Some(Self::PerRecord),
+            _ => None,
+        }
+    }
+
+    /// The wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::PerRecord => "per-record",
+        }
+    }
+}
 
 /// Static identity and shape of one unit (the dsh `KvUnitDescriptor`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +67,10 @@ pub struct UnitDescriptor {
     pub tables: Vec<String>,
     /// Whether this unit carries the global singleton slot.
     pub has_global: bool,
+    /// The medium layout.
+    pub layout: Layout,
+    /// Predecessor versions the per-record reader also accepts.
+    pub compatible_versions: Vec<u32>,
 }
 
 /// The backend face of one opened unit: snapshot reads plus per-record
@@ -300,6 +341,354 @@ impl SingleJsonUnit {
     }
 }
 
+/// One opened JSON unit in `per-record` layout.
+///
+/// The directory is the medium, so this unit holds no state of its own.
+/// `load_all` re-reads the tree; every write is one durable file
+/// operation. The domain layer owns the live memory and serializes
+/// writes, so a failed write leaves both the file and the domain's
+/// memory untouched.
+#[derive(Debug)]
+pub struct PerRecordJsonUnit {
+    descriptor: UnitDescriptor,
+    dir: PathBuf,
+    closed: AtomicBool,
+}
+
+impl PerRecordJsonUnit {
+    /// Opens one unit under `root`: `<root>/<name>/`. Opening touches
+    /// nothing on the medium; a missing directory reads as empty until
+    /// the first write.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a descriptor whose name or declared table is unsafe as a
+    /// path segment.
+    pub fn open(descriptor: UnitDescriptor, root: &Path) -> Result<Self, FrStorageError> {
+        if !crate::format::unit_name_ok(&descriptor.name) {
+            return Err(FrStorageError::malformed_medium(format!(
+                "per-record unit '{}' has an unsafe name",
+                descriptor.name
+            )));
+        }
+        for table in &descriptor.tables {
+            if !crate::format::unit_name_ok(table) {
+                return Err(FrStorageError::malformed_medium(format!(
+                    "unit '{}' declares unsafe table '{table}'",
+                    descriptor.name
+                )));
+            }
+        }
+        Ok(Self {
+            dir: root.join(&descriptor.name),
+            descriptor,
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    /// Re-reads the tree into a whole-unit snapshot. Malformed or
+    /// foreign-version record documents read as absent.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a closed unit and a non-ENOENT directory read failure.
+    pub fn load_all(&self) -> Result<(Map<String, Value>, Option<Value>), FrStorageError> {
+        self.guard()?;
+        let versions = self.accepted_versions();
+        let mut tables = Map::new();
+        for table in &self.descriptor.tables {
+            let mut records = Map::new();
+            let table_dir = self.dir.join(table);
+            match std::fs::read_dir(&table_dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.map_err(|error| self.medium_error(&table_dir, &error))?;
+                        let name = entry.file_name();
+                        let Some(name) = name.to_str() else {
+                            continue;
+                        };
+                        let Some(key) = name.strip_suffix(".json") else {
+                            continue;
+                        };
+                        if !key_is_safe(key) {
+                            continue;
+                        }
+                        let path = entry.path();
+                        let Ok(text) = std::fs::read_to_string(&path) else {
+                            continue;
+                        };
+                        if let Some(value) = parse_record(&text, &versions) {
+                            records.insert(key.to_owned(), value);
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(self.medium_error(&table_dir, &error)),
+            }
+            tables.insert(table.clone(), Value::Object(records));
+        }
+        let global = if self.descriptor.has_global {
+            let path = self.dir.join("global.json");
+            match std::fs::read_to_string(&path) {
+                Ok(text) => parse_record(&text, &versions),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(self.medium_error(&path, &error)),
+            }
+        } else {
+            None
+        };
+        Ok((tables, global))
+    }
+
+    /// Upserts one record durably: one atomically replaced document.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a closed unit, an undeclared table, a key that is not
+    /// path-safe, and the durable publish failure.
+    pub fn put_record(&self, table: &str, key: &str, value: Value) -> Result<(), FrStorageError> {
+        self.guard()?;
+        self.table_dir(table)?;
+        if !key_is_safe(key) {
+            return Err(FrStorageError::new(
+                FrStorageErrorCode::InvalidRecord,
+                format!(
+                    "unit '{}': per-record key '{key}' is not path-safe",
+                    self.descriptor.name
+                ),
+            ));
+        }
+        let path = self.dir.join(table).join(format!("{key}.json"));
+        self.create_parent(&path)?;
+        let body = serialize_record(self.descriptor.version, value);
+        write_atomic(&path, &body).map_err(|error| self.medium_error(&path, &error))
+    }
+
+    /// Deletes one record durably (idempotent on a missing key).
+    ///
+    /// # Errors
+    ///
+    /// Rejects a closed unit, an undeclared table, an unsafe key, and a
+    /// delete failure other than a missing file.
+    pub fn delete_record(&self, table: &str, key: &str) -> Result<(), FrStorageError> {
+        self.guard()?;
+        self.table_dir(table)?;
+        if !key_is_safe(key) {
+            return Err(FrStorageError::new(
+                FrStorageErrorCode::InvalidRecord,
+                format!(
+                    "unit '{}': per-record key '{key}' is not path-safe",
+                    self.descriptor.name
+                ),
+            ));
+        }
+        let path = self.dir.join(table).join(format!("{key}.json"));
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(self.medium_error(&path, &error)),
+        }
+    }
+
+    /// Writes the global singleton durably (`global.json`).
+    ///
+    /// # Errors
+    ///
+    /// Rejects a closed unit, a descriptor without the global slot, and
+    /// the durable publish failure.
+    pub fn set_global(&self, value: Value) -> Result<(), FrStorageError> {
+        self.guard()?;
+        if !self.descriptor.has_global {
+            return Err(FrStorageError::new(
+                FrStorageErrorCode::MissingKey,
+                format!(
+                    "unit '{}' does not declare a global slot",
+                    self.descriptor.name
+                ),
+            ));
+        }
+        let path = self.dir.join("global.json");
+        self.create_parent(&path)?;
+        let body = serialize_record(self.descriptor.version, value);
+        write_atomic(&path, &body).map_err(|error| self.medium_error(&path, &error))
+    }
+
+    /// Stamps closure; reads and writes reject from here.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// The unit descriptor (identity and declared shape).
+    #[must_use]
+    pub const fn descriptor(&self) -> &UnitDescriptor {
+        &self.descriptor
+    }
+
+    /// Whether the descriptor declares the global slot.
+    #[must_use]
+    pub const fn declared_global(&self) -> bool {
+        self.descriptor.has_global
+    }
+
+    fn accepted_versions(&self) -> Vec<u32> {
+        let mut versions = vec![self.descriptor.version];
+        versions.extend(self.descriptor.compatible_versions.iter().copied());
+        versions
+    }
+
+    fn guard(&self) -> Result<(), FrStorageError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(FrStorageError::closed(format!(
+                "unit '{}' is closed",
+                self.descriptor.name
+            )));
+        }
+        Ok(())
+    }
+
+    fn table_dir(&self, table: &str) -> Result<PathBuf, FrStorageError> {
+        if !self.descriptor.tables.iter().any(|name| name == table) {
+            return Err(FrStorageError::new(
+                FrStorageErrorCode::MissingKey,
+                format!(
+                    "unit '{}' does not declare table '{table}'",
+                    self.descriptor.name
+                ),
+            ));
+        }
+        Ok(self.dir.join(table))
+    }
+
+    fn create_parent(&self, path: &Path) -> Result<(), FrStorageError> {
+        let Some(parent) = path.parent() else {
+            return Err(FrStorageError::malformed_medium(format!(
+                "unit '{}' path '{}' has no parent directory",
+                self.descriptor.name,
+                path.display()
+            )));
+        };
+        std::fs::create_dir_all(parent).map_err(|error| {
+            FrStorageError::malformed_medium(format!(
+                "unit '{}' cannot create '{}': {error}",
+                self.descriptor.name,
+                parent.display()
+            ))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(())
+    }
+
+    fn medium_error(&self, path: &Path, error: &std::io::Error) -> FrStorageError {
+        FrStorageError::malformed_medium(format!(
+            "unit '{}' path '{}': {error}",
+            self.descriptor.name,
+            path.display()
+        ))
+    }
+}
+
+/// One opened unit over either medium layout (the domain layer's unit
+/// face).
+#[derive(Debug)]
+pub enum JsonUnit {
+    /// The whole-unit document layout.
+    Single(SingleJsonUnit),
+    /// The one-document-per-record layout.
+    PerRecord(PerRecordJsonUnit),
+}
+
+impl JsonUnit {
+    /// Opens one unit under `root` in the descriptor's declared layout.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected layout's open refusal.
+    pub fn open(descriptor: UnitDescriptor, root: &Path) -> Result<Self, FrStorageError> {
+        match descriptor.layout {
+            Layout::Single => SingleJsonUnit::open(descriptor, root).map(Self::Single),
+            Layout::PerRecord => PerRecordJsonUnit::open(descriptor, root).map(Self::PerRecord),
+        }
+    }
+
+    /// Reads the whole-unit snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected layout's read refusal.
+    pub fn load_all(&self) -> Result<(Map<String, Value>, Option<Value>), FrStorageError> {
+        match self {
+            Self::Single(unit) => unit.load_all(),
+            Self::PerRecord(unit) => unit.load_all(),
+        }
+    }
+
+    /// Upserts one record durably.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected layout's write refusal.
+    pub fn put_record(&self, table: &str, key: &str, value: Value) -> Result<(), FrStorageError> {
+        match self {
+            Self::Single(unit) => unit.put_record(table, key, value),
+            Self::PerRecord(unit) => unit.put_record(table, key, value),
+        }
+    }
+
+    /// Deletes one record durably.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected layout's delete refusal.
+    pub fn delete_record(&self, table: &str, key: &str) -> Result<(), FrStorageError> {
+        match self {
+            Self::Single(unit) => unit.delete_record(table, key),
+            Self::PerRecord(unit) => unit.delete_record(table, key),
+        }
+    }
+
+    /// Writes the global singleton durably.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected layout's write refusal.
+    pub fn set_global(&self, value: Value) -> Result<(), FrStorageError> {
+        match self {
+            Self::Single(unit) => unit.set_global(value),
+            Self::PerRecord(unit) => unit.set_global(value),
+        }
+    }
+
+    /// Stamps closure.
+    pub fn close(&self) {
+        match self {
+            Self::Single(unit) => unit.close(),
+            Self::PerRecord(unit) => unit.close(),
+        }
+    }
+
+    /// The unit descriptor (identity and declared shape).
+    #[must_use]
+    pub const fn descriptor(&self) -> &UnitDescriptor {
+        match self {
+            Self::Single(unit) => unit.descriptor(),
+            Self::PerRecord(unit) => unit.descriptor(),
+        }
+    }
+
+    /// Whether the descriptor declares the global slot.
+    #[must_use]
+    pub const fn declared_global(&self) -> bool {
+        match self {
+            Self::Single(unit) => unit.declared_global(),
+            Self::PerRecord(unit) => unit.declared_global(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,7 +707,110 @@ mod tests {
             version: 1,
             tables: vec!["tasks".to_owned()],
             has_global: false,
+            layout: Layout::Single,
+            compatible_versions: Vec::new(),
         }
+    }
+
+    fn per_record_descriptor(name: &str) -> UnitDescriptor {
+        UnitDescriptor {
+            name: name.to_owned(),
+            version: 7,
+            tables: vec!["sessions".to_owned()],
+            has_global: false,
+            layout: Layout::PerRecord,
+            compatible_versions: vec![3, 4, 5, 6],
+        }
+    }
+
+    #[test]
+    fn per_record_unit_writes_one_document_per_record() {
+        let root = scratch_root("per-record");
+        let unit = PerRecordJsonUnit::open(per_record_descriptor("session_projcache"), &root)
+            .unwrap_or_else(|e| panic!("{e}"));
+        unit.put_record("sessions", "s1", json!({"rows": {"title": {"ver": 1}}}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        unit.put_record("sessions", "s2", json!({"rows": {}}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let path = root.join("session_projcache/sessions/s1.json");
+        assert!(path.exists(), "one document per record");
+        assert!(
+            root.join("session_projcache/sessions/s2.json").exists(),
+            "the second record has its own document"
+        );
+        let (tables, global) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            tables["sessions"]["s1"],
+            json!({"rows": {"title": {"ver": 1}}})
+        );
+        assert_eq!(tables["sessions"]["s2"], json!({"rows": {}}));
+        assert_eq!(global, None);
+        unit.delete_record("sessions", "s1")
+            .unwrap_or_else(|e| panic!("{e}"));
+        unit.delete_record("sessions", "s1")
+            .unwrap_or_else(|e| panic!("{e}")); // idempotent
+        let (tables, _) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert!(tables["sessions"].get("s1").is_none());
+    }
+
+    #[test]
+    fn per_record_reader_discards_foreign_and_malformed_documents() {
+        let root = scratch_root("per-record-foreign");
+        let unit = PerRecordJsonUnit::open(per_record_descriptor("session_projcache"), &root)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let dir = root.join("session_projcache/sessions");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(dir.join("ok.json"), r#"{"version": 7, "record": {"v": 1}}"#)
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(
+            dir.join("old.json"),
+            r#"{"version": 2, "record": {"v": 2}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(dir.join("bad.json"), "not json").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(
+            dir.join("unsafe.name.json"),
+            r#"{"version": 7, "record": {}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let (tables, _) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tables["sessions"], json!({"ok": {"v": 1}}));
+        assert_eq!(
+            unit.put_record("sessions", "a/b", json!({}))
+                .unwrap_err()
+                .code,
+            FrStorageErrorCode::InvalidRecord
+        );
+    }
+
+    #[test]
+    fn per_record_accepted_predecessor_still_reads() {
+        let root = scratch_root("per-record-predecessor");
+        let unit = PerRecordJsonUnit::open(per_record_descriptor("session_projcache"), &root)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let dir = root.join("session_projcache/sessions");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(dir.join("p.json"), r#"{"version": 5, "record": {"v": 5}}"#)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (tables, _) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tables["sessions"]["p"], json!({"v": 5}));
+    }
+
+    #[test]
+    fn json_unit_dispatches_the_declared_layout() {
+        let root = scratch_root("layout-dispatch");
+        let single =
+            JsonUnit::open(descriptor("schedule"), &root).unwrap_or_else(|e| panic!("{e}"));
+        single
+            .put_record("tasks", "t1", json!(1))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(root.join("schedule.json").exists());
+        let record = JsonUnit::open(per_record_descriptor("session_projcache"), &root)
+            .unwrap_or_else(|e| panic!("{e}"));
+        record
+            .put_record("sessions", "s1", json!(2))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(root.join("session_projcache/sessions/s1.json").exists());
     }
 
     #[test]
