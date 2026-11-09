@@ -2685,4 +2685,4 @@
 - **服务名勘误**：dsh `goals` 缝被 25c 误命名为 `goal`；按 PRD 4.4 逐字约束改回 `goals`（fr-wire 模块/常量、两壳 descriptor、commands 合同文本、PRD 4.4 列表并补 `commands` 缝、`FR_WIRE_SERVICE_NAMES` 冻结名单）。
 - **测试**：fr-tui 80 lib + 54 scenarios（TestBackend/keys/model/env）+ 1 tmux e2e；fr-commands 14 lib + 12 builtins e2e（fake host 全五内置 + 服务面 + 事件）；fr-approval 33（subject 透传钉测）；fr-tools-builtin 412（subject 断言 + plan controller 叙事假件修正为真实语义）；`scripts/tui-smoke.sh`+`scripts/tui-smoke-server.py`（真实 `fr tui`+tmux：问题数字直选、审批 y/a/n+allowlist 前缀跳过、流式 holdback、双击 Ctrl+C exit 0、stdout 零字节、TTY 恢复）。
 - **收口**：`scripts/bind-tui-tests.py` 幂等绑定 TUI 67/67、commands 21/21（0 skip）；lint 均 Quality 100%；四关 fmt/clippy --workspace --all-targets -D warnings/`FR_DSH_SOURCE` workspace test EXIT=0/doc EXIT=0；guard 0 failed（非 passing 仅 5 份既定队列 spec）；knowledge 三门 0 errors；explain 全 pass；stamp 干跑两份 Spec-Passing true。合同修订与共享选择器验证记录入 `doc/binding-audit.md` 第二十二节。
-- **待提交**。
+- **提交**：bc52db9（33 files，5123 insertions/396 deletions）。pre-commit 全仓 guard 按既有裁决 `--no-verify` 跳过；真实门=四 cargo 关 + TUI/commands lifecycle 直跑 0 fail + guard 手工复跑 0 failed。
