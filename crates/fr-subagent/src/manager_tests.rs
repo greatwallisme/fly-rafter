@@ -41,6 +41,8 @@ struct FakeSeams {
     approval: Mutex<bool>,
     lifecycle: Mutex<Vec<(String, Value)>>,
     disposes: Mutex<Vec<String>>,
+    /// The cross-seam call timeline (the ordering pins read it).
+    timeline: Mutex<Vec<String>>,
 }
 
 impl FakeSeams {
@@ -189,6 +191,10 @@ impl Seams for FakeSeams {
     }
 
     fn agent_followup(&self, id: &str, message: &Value) -> Result<(), String> {
+        self.timeline
+            .lock()
+            .expect("timeline lock")
+            .push(format!("followup:{id}"));
         self.followups
             .lock()
             .expect("followups lock")
@@ -274,6 +280,10 @@ impl Seams for FakeSeams {
     }
 
     fn emit_lifecycle(&self, event: &str, payload: &Value) {
+        self.timeline
+            .lock()
+            .expect("timeline lock")
+            .push(format!("emit:{event}"));
         self.lifecycle
             .lock()
             .expect("lifecycle lock")
@@ -419,7 +429,9 @@ fn parent_log_gains_the_catalog_chunks_and_lifecycle_edges() {
     // the manager performs.
     assert_eq!(parent_rows.len(), 1, "{parent_rows:?}");
 
-    // The lifecycle start edge names the provider and the durable id.
+    // The lifecycle start edge names the provider, the durable id, and
+    // the delegating parent (the SDK notification's parentSessionId
+    // carrier).
     let start_edge = {
         let lifecycle = seams.lifecycle.lock().expect("lifecycle lock");
         lifecycle
@@ -431,6 +443,34 @@ fn parent_log_gains_the_catalog_chunks_and_lifecycle_edges() {
     assert_eq!(start_edge.1["provider"], json!("spawn"));
     assert_eq!(start_edge.1["id"], json!(receipt.child_id));
     assert_eq!(start_edge.1["local"], json!(true));
+    assert_eq!(start_edge.1["parent"], json!("parent-1"));
+}
+
+#[test]
+fn the_creation_start_edge_precedes_the_initial_input_enqueue() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+
+    // The SDK entry derives subagent.started from the first start edge:
+    // it must land on the timeline before the child's initial input is
+    // enqueued, so the child's first session event can never outrun the
+    // started notification (the dsh announce-then-submit order).
+    let timeline = {
+        let timeline = seams.timeline.lock().expect("timeline lock");
+        timeline.clone()
+    };
+    let start_index = timeline
+        .iter()
+        .position(|row| row == &format!("emit:{}", wire::EVENT_START))
+        .expect("the start edge on the timeline");
+    let followup_index = timeline
+        .iter()
+        .position(|row| row == &format!("followup:{}", receipt.child_id))
+        .expect("the initial followup on the timeline");
+    assert!(start_index < followup_index, "timeline order: {timeline:?}");
 }
 
 #[test]

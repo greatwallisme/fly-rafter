@@ -1,0 +1,102 @@
+//! The `fr-sdk` row configuration (the dsh `JsonRpcConfig` deployment
+//! face): the one deployment key `max-tokens-as-success`.
+//!
+//! The shipped sdk bundle bakes the env mapping (`FR_MAX_TOKENS_AS_SUCCESS`
+//! unset → true, given → `JSON.parse`, an illegal value refuses the
+//! assembly, PRD decision 48 Q1A); the schema rail default stays false
+//! (the dsh `Schema.boolean().default(false)` twin). The entry row's
+//! declared config rides the boot facts document under `entryConfig`,
+//! so the parser reads that section when present and treats a bare
+//! config document as the row config itself.
+
+use serde_json::Value;
+
+/// The SDK row configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Config {
+    /// Report max-token turn/subagent termination as an accepted result.
+    pub max_tokens_as_success: bool,
+}
+
+/// The row-config section of one setup document.
+///
+/// The host bakes the boot facts (`app`/`model`) into the entry row
+/// config and preserves the declared row config under `entryConfig`; a
+/// bare config document (a direct patch row, a unit test) carries no
+/// `app` key and is used as-is.
+#[must_use]
+pub fn row_section(document: &Value) -> Value {
+    if document.get("app").is_some() {
+        document
+            .get("entryConfig")
+            .filter(|section| !section.is_null())
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        document.clone()
+    }
+}
+
+impl Config {
+    /// Parses the row configuration out of the setup document (the facts
+    /// document's `entryConfig` section, or a bare config document).
+    ///
+    /// # Errors
+    ///
+    /// Returns the field refusal for a non-boolean
+    /// `max-tokens-as-success`.
+    pub fn parse(document: &Value) -> Result<Self, String> {
+        let section = row_section(document);
+        let max_tokens_as_success = match section.get("max-tokens-as-success") {
+            None | Some(Value::Null) => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| "fr-sdk max-tokens-as-success must be a boolean".to_owned())?,
+        };
+        Ok(Self {
+            max_tokens_as_success,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, row_section};
+    use serde_json::json;
+
+    #[test]
+    fn bare_document_parses_with_the_schema_default() {
+        let config = Config::parse(&json!({})).expect("empty config");
+        assert_eq!(config, Config::default());
+        assert!(!config.max_tokens_as_success);
+    }
+
+    #[test]
+    fn the_entry_config_section_wins_over_the_facts_envelope() {
+        let facts = json!({
+            "app": { "argv": [] },
+            "model": { "provider": "ignored" },
+            "entryConfig": { "max-tokens-as-success": true }
+        });
+        let config = Config::parse(&facts).expect("facts config");
+        assert!(config.max_tokens_as_success);
+    }
+
+    #[test]
+    fn a_non_boolean_value_refuses() {
+        for bad in [json!("yes"), json!(1), json!(0.0)] {
+            let error =
+                Config::parse(&json!({ "max-tokens-as-success": bad })).expect_err("refused type");
+            assert!(error.contains("must be a boolean"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_row_section_unwraps_a_facts_envelope_only() {
+        assert_eq!(row_section(&json!({ "a": 1 })), json!({ "a": 1 }));
+        let facts = json!({ "app": {}, "entryConfig": { "b": 2 } });
+        assert_eq!(row_section(&facts), json!({ "b": 2 }));
+        let bare_facts = json!({ "app": {} });
+        assert_eq!(row_section(&bare_facts), json!({}));
+    }
+}

@@ -1048,3 +1048,58 @@ fn dsh_reference_pins_the_recorded_version() {
         "the PRD records the v0.2.1-rc.2 anchor"
     );
 }
+
+/// The delivery boundary (PRD 19.1 item 14): the repository ships the
+/// SDK protocol server only — no official client SDK and no Python SDK
+/// artifacts exist anywhere in the workspace.
+#[test]
+fn no_official_client_sdk_artifacts_exist() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = &manifest.join("../../crates");
+    for entry in std::fs::read_dir(crates_dir).expect("the crates root lists") {
+        let path = entry.expect("crate entry").path();
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("crate directory name")
+            .to_owned();
+        assert!(
+            !name.contains("sdk-client")
+                && !name.contains("sdk_client")
+                && !name.contains("python"),
+            "a client SDK artifact appeared: {name}"
+        );
+        let src = path.join("src");
+        if src.is_dir() {
+            for file in walk_rs_files(&src) {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                assert!(
+                    !text.contains("language='python'") && !text.contains("#!/usr/bin/env python"),
+                    "a Python SDK artifact appeared in {}",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+/// Walks the `.rs` files under one source root (bounded: the workspace's
+/// own sources, no symlink following).
+fn walk_rs_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}

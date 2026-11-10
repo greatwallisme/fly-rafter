@@ -1343,6 +1343,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-sdk"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "fr-working-directory",
+ "libc",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "fr-session"
 version = "0.1.0"
 dependencies = [

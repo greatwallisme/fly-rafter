@@ -40,6 +40,7 @@ members = [
     "crates/fr-acp",
     "crates/fr-commands",
     "crates/fr-tui",
+    "crates/fr-sdk",
 ]
 
 [workspace.package]

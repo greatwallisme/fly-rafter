@@ -747,6 +747,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
         ("fr-acp", acp_row()),
+        ("fr-sdk", sdk_row()),
     ]
 }
 
@@ -897,6 +898,19 @@ fn acp_row() -> Schema {
             "Maximum summaries returned by one session/list page.",
         ),
     ])
+}
+
+/// The `fr-sdk` row (the dsh sdk-jsonrpc-server `JsonRpcConfig` 1:1): the
+/// one deployment key reporting max-token termination as an accepted
+/// result. The schema default stays false (the dsh
+/// `Schema.boolean().default(false)` twin); the shipped sdk bundle maps
+/// the environment variable the Q1A way (PRD decision 48).
+fn sdk_row() -> Schema {
+    object(vec![boolean_default_property(
+        "max-tokens-as-success",
+        false,
+        "Report max-token turn/subagent termination as a successful SDK result.",
+    )])
 }
 
 /// The `fr-ptc` row: the PTC runtime deployment table (the dsh
@@ -1812,6 +1826,41 @@ mod tests {
             first_message(schema, &serde_json::json!({ "unknown": true })).contains("unknown"),
             "a foreign key names the rail"
         );
+    }
+
+    #[test]
+    fn sdk_rail_pins_the_max_tokens_deployment_key() {
+        let schema = lookup("fr-sdk").expect("the sdk rail declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the sdk declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, ["max-tokens-as-success"]);
+        // The schema default stays false (the dsh Schema.default(false)
+        // twin); the shipped sdk bundle maps the environment variable the
+        // Q1A way on top.
+        let Schema::Boolean { default, .. } = &properties
+            .iter()
+            .find(|p| p.name == "max-tokens-as-success")
+            .expect("the key")
+            .schema
+        else {
+            panic!("the sdk key is a boolean");
+        };
+        assert_eq!(*default, Some(false));
+        let violations = validate(schema, &serde_json::json!({"max-tokens-as-success": "yes"}));
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        let violations = validate(schema, &serde_json::json!({"max-tokens-as-success": true}));
+        assert_eq!(violations.len(), 0, "{violations:?}");
     }
 
     #[test]

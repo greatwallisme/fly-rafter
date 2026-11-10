@@ -1253,13 +1253,13 @@ Scenario: config dsh-schedule deliveryHistoryRecords 约束
   那么 配置行 [deliveryHistoryRecords:200] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 默认
-  Test: pending_req_fr_config_config_dsh_sdk_jsonrpc_server_maxtokensassuccess
+  Test: sdk_rail_pins_the_max_tokens_deployment_key
   假设 插件 dsh-sdk-jsonrpc-server 已注册
   当 读取解析后配置时
   那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的默认值按目录行实现
 
 Scenario: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 约束
-  Test: pending_req_fr_config_config_dsh_sdk_jsonrpc_server_maxtokensassuccess
+  Test: sdk_rail_pins_the_max_tokens_deployment_key
   假设 插件 dsh-sdk-jsonrpc-server 已注册
   当 校验与生效时
   那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写

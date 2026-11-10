@@ -2,10 +2,12 @@
 //!
 //! Replaces dsh's `!!js` tag per PRD 5 / CONFIG-4 (2026-10-22 Q3A ruling):
 //! env chains with `??` defaults, equality comparisons, platform ternaries,
-//! bare env reads, literals, and the profile-context boolean. Arbitrary JS
-//! is never evaluated. Precedence matches JS (dsh `!!js` expressions run
-//! under real JS): ternary < `??` < equality < operands, so
-//! `env.X ?? 'a' === 'b'` coalesces `env.X` with `'a' === 'b'`.
+//! bare env reads, literals, the profile-context boolean, and the one
+//! `jsonParse(string)` call form (PRD decision 48 Q1A: the dsh shipped sdk
+//! profile's JSON.parse env mapping). Arbitrary JS is never evaluated.
+//! Precedence matches JS (dsh `!!js` expressions run under real JS):
+//! ternary < `??` < equality < operands, so `env.X ?? 'a' === 'b'`
+//! coalesces `env.X` with `'a' === 'b'`.
 
 use serde_json::Value;
 
@@ -195,6 +197,25 @@ impl<'a> Parser<'a> {
                 return Err("unbalanced '('".to_owned());
             }
             return Ok(inner);
+        }
+        if self.lookahead_is("jsonParse(") {
+            // The one call form (the dsh shipped sdk profile's
+            // JSON.parse mapping, PRD decision 48 Q1A): the argument is
+            // a string-valued subset expression whose text parses as
+            // JSON; anything else fails closed. A name only spelled like
+            // the call (jsonParseX) falls through to the literal
+            // refusal.
+            self.eat("jsonParse(");
+            let inner = self.parse_ternary()?;
+            self.skip_ws();
+            if !self.eat(")") {
+                return Err("unbalanced '(' in jsonParse".to_owned());
+            }
+            let Value::String(text) = &inner else {
+                return Err("jsonParse requires a string argument".to_owned());
+            };
+            return serde_json::from_str::<Value>(text)
+                .map_err(|error| format!("jsonParse argument is not valid JSON: {error}"));
         }
         if self.eat("!profile-context") {
             return Ok(Value::Bool(!self.ctx.has_profile_context));
@@ -416,6 +437,54 @@ mod tests {
             eval(expr, &other).unwrap_or_else(|e| panic!("{e}")),
             json!(false)
         );
+    }
+
+    #[test]
+    fn json_parse_maps_the_shipped_env_the_q1a_way() {
+        let neutral = ctx(None);
+        assert_eq!(
+            crate::cond::eval("jsonParse('true')", &neutral).expect("literal"),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            crate::cond::eval(
+                "jsonParse(env.FR_MAX_TOKENS_AS_SUCCESS ?? 'true')",
+                &neutral
+            )
+            .expect("unset maps true"),
+            serde_json::json!(true)
+        );
+        let disabled = ctx(Some(vec![("FR_MAX_TOKENS_AS_SUCCESS", "false")]));
+        assert_eq!(
+            crate::cond::eval(
+                "jsonParse(env.FR_MAX_TOKENS_AS_SUCCESS ?? 'true')",
+                &disabled
+            )
+            .expect("given maps the parse"),
+            serde_json::json!(false)
+        );
+        let route = ctx(Some(vec![("ROUTE", "{\"a\": [1, 2]}")]));
+        assert_eq!(
+            crate::cond::eval("jsonParse(env.ROUTE)", &route).expect("a json document"),
+            serde_json::json!({ "a": [1, 2] })
+        );
+    }
+
+    #[test]
+    fn json_parse_refuses_non_string_and_illegal_arguments() {
+        let bad = ctx(Some(vec![("BAD", "not json")]));
+        let error = crate::cond::eval("jsonParse(env.BAD)", &bad).expect_err("illegal json");
+        assert!(error.contains("not valid JSON"), "{error}");
+        let error = crate::cond::eval("jsonParse(5)", &bad).expect_err("non-string");
+        assert!(error.contains("string argument"), "{error}");
+        let error = crate::cond::eval("jsonParse(env.MISSING)", &bad).expect_err("null operand");
+        assert!(error.contains("string argument"), "{error}");
+        // The unbalanced quote inside the argument refuses through the
+        // string-literal rule (any parse error fails closed).
+        crate::cond::eval("jsonParse(env.A ?? 'x", &bad).unwrap_err();
+        // An unknown call-shaped name still fails closed as a literal.
+        let error = crate::cond::eval("jsonParseX('true')", &bad).expect_err("unknown name");
+        assert!(error.contains("jsonParseX"), "{error}");
     }
 
     #[test]

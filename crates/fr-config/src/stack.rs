@@ -58,6 +58,10 @@ const TUI_BUNDLE_YAML: &str = include_str!("bundles/tui/fr.patch.yml");
 /// mount manager and the `acp-entry` row (no `fr-commands`).
 const ACP_BUNDLE_YAML: &str = include_str!("bundles/acp/fr.patch.yml");
 
+/// SDK entry default bundle (M4): the headless set plus the `sdk-entry`
+/// row (no `mcp-mount`: the 18.4 method table carries no mount face).
+const SDK_BUNDLE_YAML: &str = include_str!("bundles/sdk/fr.patch.yml");
+
 /// Entry kinds; later milestones extend this set (PRD 20 M2-M5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -67,6 +71,8 @@ pub enum EntryKind {
     Tui,
     /// ACP server entry (`fr acp`).
     Acp,
+    /// SDK server entry (`fr sdk`).
+    Sdk,
 }
 
 impl EntryKind {
@@ -78,6 +84,7 @@ impl EntryKind {
             Self::Headless => "headless",
             Self::Tui => "tui",
             Self::Acp => "acp",
+            Self::Sdk => "sdk",
         }
     }
 
@@ -88,6 +95,7 @@ impl EntryKind {
         match profile {
             "tui" => Self::Tui,
             "acp" => Self::Acp,
+            "sdk" => Self::Sdk,
             _ => Self::Headless,
         }
     }
@@ -119,6 +127,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
         "headless" => Some(HEADLESS_BUNDLE_YAML),
         "tui" => Some(TUI_BUNDLE_YAML),
         "acp" => Some(ACP_BUNDLE_YAML),
+        "sdk" => Some(SDK_BUNDLE_YAML),
         _ => None,
     }
 }
@@ -131,7 +140,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
 #[must_use]
 pub fn profile_template_bundles(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "headless" | "tui" | "acp" => Some(&[]),
+        "headless" | "tui" | "acp" | "sdk" => Some(&[]),
         _ => None,
     }
 }
@@ -515,7 +524,7 @@ pub fn prepare_profile(
 /// Shipped (built-in) profile names — the entry kinds. Replacement targets
 /// colliding with these (case-insensitively) are rejected; kept in sync with
 /// [`profile_template_bundles`], which a unit test asserts below.
-const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui", "acp"];
+const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui", "acp", "sdk"];
 
 /// Quotes a string the way dsh embeds it in diagnostics (`JSON.stringify`),
 /// so the user-visible text matches byte for byte. `serde_json` applies the
@@ -704,6 +713,7 @@ pub fn load_stack(
         EntryKind::Headless => HEADLESS_BUNDLE_YAML,
         EntryKind::Tui => TUI_BUNDLE_YAML,
         EntryKind::Acp => ACP_BUNDLE_YAML,
+        EntryKind::Sdk => SDK_BUNDLE_YAML,
     };
     let entry_name = entry.bundle_name().to_owned();
     let mut layers = vec![parse_patch_lines(
@@ -1309,9 +1319,11 @@ mod tests {
         assert_eq!(EntryKind::for_profile("tui"), EntryKind::Tui);
         assert_eq!(EntryKind::for_profile("headless"), EntryKind::Headless);
         assert_eq!(EntryKind::for_profile("acp"), EntryKind::Acp);
+        assert_eq!(EntryKind::for_profile("sdk"), EntryKind::Sdk);
         assert_eq!(EntryKind::for_profile("work"), EntryKind::Headless);
         assert_eq!(EntryKind::Tui.bundle_name(), "tui");
         assert_eq!(EntryKind::Acp.bundle_name(), "acp");
+        assert_eq!(EntryKind::Sdk.bundle_name(), "sdk");
         let acp = builtin_bundle_yaml("acp").expect("acp bundle");
         assert!(acp.contains("id: acp-entry"));
         assert!(acp.contains("name: fr-acp"));
@@ -1322,6 +1334,13 @@ mod tests {
         assert!(tui.contains("id: tui-entry"));
         assert!(tui.contains("id: commands"));
         assert!(!tui.contains("headless-entry"));
+        let sdk = builtin_bundle_yaml("sdk").expect("sdk bundle");
+        assert!(sdk.contains("id: sdk-entry"));
+        assert!(sdk.contains("name: fr-sdk"));
+        // The 18.4 method table carries no mount face: no mcp-mount row.
+        assert!(!sdk.contains("id: mcp-mount"));
+        assert!(sdk.contains("FR_MAX_TOKENS_AS_SUCCESS"));
+        assert!(!sdk.contains("headless-entry"));
         assert!(
             builtin_bundle_yaml("headless")
                 .expect("headless bundle")
@@ -1334,7 +1353,7 @@ mod tests {
         // The unknown-template diagnostic lists SHIPPED_PROFILE_NAMES and the
         // case-insensitive target check reserves the same names; both must
         // cover exactly the templates [`profile_template_bundles`] ships.
-        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless", "tui", "acp"]);
+        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless", "tui", "acp", "sdk"]);
         for name in SHIPPED_PROFILE_NAMES {
             assert!(
                 profile_template_bundles(name).is_some(),

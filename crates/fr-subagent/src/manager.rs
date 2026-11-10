@@ -886,6 +886,7 @@ impl Manager {
                 "provider": provider.name,
                 "id": child_id,
                 "local": false,
+                "parent": request.parent_id,
             }),
         );
         // Drain a settlement that arrived before this activation existed
@@ -1201,6 +1202,7 @@ impl Manager {
                 "provider": activation.provider,
                 "id": activation.child_id,
                 "local": local,
+                "parent": activation.parent_id,
                 "stopReason": result.stop_reason.as_str(),
                 "lastAssistantMessage": result.output,
             }),
@@ -1820,6 +1822,7 @@ impl Manager {
                 "provider": current_provider(self, child_id),
                 "id": child_id,
                 "local": true,
+                "parent": parent_id,
             }),
         );
         Ok(message_id)
@@ -1901,6 +1904,21 @@ impl Manager {
             "content": guided,
             "source": { "kind": "user" },
         });
+        // The creation edge precedes the initial input enqueue (the dsh
+        // announce-then-submit order): the SDK entry derives
+        // `subagent.started` from this edge, so a child's first session
+        // event must never outrun it. A failed followup leaves the edge
+        // emitted (the dsh created-then-failed-activation shape).
+        self.seams.emit_lifecycle(
+            crate::wire::EVENT_START,
+            &serde_json::json!({
+                "runId": uuid::Uuid::new_v4().to_string(),
+                "provider": current_provider(self, child_id),
+                "id": child_id,
+                "local": true,
+                "parent": parent_id,
+            }),
+        );
         self.seams
             .agent_followup(child_id, &message)
             .map_err(|detail| SubagentError::new("PARENT_UNAVAILABLE", detail))?;
@@ -1912,15 +1930,6 @@ impl Manager {
         {
             current.announced = true;
         }
-        self.seams.emit_lifecycle(
-            crate::wire::EVENT_START,
-            &serde_json::json!({
-                "runId": uuid::Uuid::new_v4().to_string(),
-                "provider": current_provider(self, child_id),
-                "id": child_id,
-                "local": true,
-            }),
-        );
         Ok(message
             .get("id")
             .and_then(serde_json::Value::as_str)

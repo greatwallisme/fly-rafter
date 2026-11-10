@@ -2860,3 +2860,23 @@
 - 病类审计：fr-commands 全仓仅此一处 snake_case 错位（goal/plan/builtins::mod 全 camelCase 或单词键）；fr-compaction 测试面全 camelCase。
 - 修复：发送侧键改 camelCase（单点）；新测试 `compact_now_request_uses_wire_camel_case_keys`（RecordingHost 捕获 require payload，断言 camelCase 键）钉住集成缝，红→绿。
 - 验证：fr-commands 15+12 测全绿；clippy -p fr-commands -D warnings 绿；fmt 绿；fr 二进制已重建。四关全跑随 M4 切片收口（当前工作树含未提交的 M4 合同变更）。
+
+## 2026-11-10 — Phase 27 批 1 裁决与合同修正（Q1A/Q2A/Q3B）
+
+- 实现前置勘察（dsh server.ts/index.ts/transport.ts/types.ts 全读 + fr 缝位逐点源码核实）发现 spec Decision 行两处与 dsh 权威不符 + 一处 fr 载体缺口，集中呈报三问。
+- 用户三裁：Q1A listen 改五事件（漏 agent/error 勘误；session/created 退出 listen 列，started 改由 subagent/start 首边派生）；Q2A inject 改全集 [agent, working-directory, attachments, llm, subagents]（dsh 只列两项系 cordis ctx.get 无声明强制）；Q3B parentSessionId 载体=fr-subagent 生产端加 parent 字段（否决 OBSERVE/窗口读方案 A）。
+- Q3B 前提核实：fork 与委派同路径（plugin_shell.rs:273）；四发射点 parent 在手边（manager.rs:882,1197,1816,1915）；START=每 run 边（runId 每次新铸、admit 臂无守卫）→ fr-sdk 按 childId 去重取首边；发现时序缺陷：submit_initial 的 START 在 followup 之后发射，与子会话首事件竞速 → 创建边前移（dsh announce 时序 1:1）。
+- 合同落地：PRD 决策记录 49（三裁决全文+源码锚点）；sdk spec Decision 两行重写+新增 parent 载体行；Allowed += crates/fr-subagent/**；lint Quality 100%（advisory 同前）。
+- 待：fr-subagent 三件（parent 字段×4+创建边前移+钉测）→ fr-sdk crate → 装配面（EntryKind::Sdk/bundle/rail/宿主入口/exit 监听）→ 单测+e2e → 绑定收口。
+
+## 2026-11-10 — Phase 27 实现收官（fr-sdk crate + 装配面 + 39 场景绑定，七步收口）
+
+- **fr-subagent 三件**（裁决 49 Q3B）：parent 字段×4 臂（manager.rs:882,1197,1816,1915）+ submit_initial 创建边 START 前移（followup 之前，dsh announce 时序 1:1）+ 钉测（start-edge parent 字段 + FakeSeams timeline 跨缝时序钉：START 先于首输入入队）。
+- **fr-sdk crate**（11 模块，cdylib+rlib）：codec（UTF-8 跨 chunk 安全 LineBuffer）/engine（dsh transport 1:1：malformed 忽略、-32603 族、params 坍缩、无首包门）/server（七方法语义全量：initialize 校验+路由预检+LIST_PROVIDERS、prompt 懒创建+并发 CreationSlot 去重+followup、resume 占用拒、wait 镜像驱动+WAIT_FOR_CHILDREN 探针+failure latch/痊愈、wd 惰性、shutdown 单飞+drain→dispose→聚合）/notify（单 worker 串行转发、write-before-publish、started 去重、finished 状态映射）/content（SAVE_IMAGES 批量准入+无 store 逐字拒）/config/session/sync/link/wire。
+- **装配面**：fr-config EntryKind::Sdk+bundles/sdk（headless 行集+sdk-entry 行）+宿主三 fn+exit_watcher sdk/exit+main USAGE；fr-schema sdk_row（max-tokens-as-success 默认 false）+registry 表+钉测。
+- **!!js 受限子集扩展**：jsonParse(<字符串表达式>) 调用形式（Q1A 载体落地；dsh JSON.parse 映射无函数调用形式不可照抄）——bundle 行 `jsonParse(env.FR_MAX_TOKENS_AS_SUCCESS ?? 'true')`，非法值装配编译期拒绝。
+- **e2e**：crates/fr/tests/sdk_flow.rs 4 测（全流+协议边+子孙覆盖 wait+entry faces）；进程级 mock SSE+ndjson 客户端。
+- **绑定收口**：sdk spec 39 选择器全绑真实测试名（前缀碰撞 12 枚修复——bind 脚本按 dict 序替换时 `pending_req_fr_sdk_wait`/`pending_req_fr_sdk_sdk` 吃掉长键，判例：绑定必须按长度降序或整词替换）；config spec 2 枚绑 fr-schema rail 钉测；quality_scope_gates 增 no_official_client_sdk_artifacts_exist。
+- **致命缺陷根修（调试战实录）**：write_frame 不追加 `\n`——ndjson 帧未换行定界，行读取器全饿死（select 能见裸字节、线程 reader 永等）。定位三件套：cargo shim 记 argv、/proc/pid/mem pollfd 取证、mini 复刻子进程二分；铁证=首跑两帧连一行输出。判例入 findings。
+- **并发缺陷**：open_session racer 分支 `return slot.wait()` 持 state 锁 park（return 求值序守卫未 drop）→ 死锁；修复=显式 drop 后 park。判例：park 调用点逐点审计守卫生命周期。
+- **收口账**：lifecycle sdk 39/39 quality 1.0；subagent spec pass；config 0 failed/12 skip（既定队列，sdk 2 枚已绑）；knowledge 三门 0 Error exit 0；四关全绿（fmt/clippy/doc/exclude-fr 2645 过 0 败+fr 包全绿含 sdk_flow 4/4）；stamp 干跑 39/39 Spec-Passing true；quality_scope_gates 13/13。

@@ -159,12 +159,12 @@
 10. ✅ 场景绑定与收口：ACP 42/42、SUBAGENT 28/28（Q1A maxDepth 装载门控）、BUILTIN 411/411（Q2A 生成目录钉测）、MCP 25/25（选择器追账）、TOOLS 全绿、CONFIG 0 failed/14 skipped（真实队列；Q3 用户否决 N-A 草案）；四关 fmt/clippy/test/doc 全绿；guard 按 22c 判例（结构性不可过）；stamp 干跑 ACP Spec-Passing true；挂死根因修复（Manager pending 结算缓冲+注册期排空；acp_delegate watchdog）。
 
 ### Phase 27 — M4 SDK（fr-sdk，PRD 18.4 协议契约级）
-**Status:** in_progress（2026-11-10 勘察+合同两步完成：用户裁 Q1A/Q2A/Q3A/Q4B——maxTokensAsSuccess=shipped env 映射 / serverInfo.version=CARGO_PKG_VERSION / req_<uuid> 归属勘误修正文 / 合同扩展走 requirement 级全管线；PRD 决策记录 48 已入；REQ-FR-SDK 29→39 场景；知识两门 0 Error、plan 门 OK；sdk spec 39 选择器全 pending 待实现绑定、Decision 5 行+Allowed 5 路径回植、lint Quality 100%；bind-config 脚本对 HEAD 恢复态断言 pending 不兼容=执行序事实（config 绑定随提交内联维护），session/prompt 脚本幂等 OK）
+**Status:** complete（2026-11-10：lifecycle sdk 39/39 quality 1.0；四关全绿（exclude-fr 2645 过+fr 包全绿含 sdk_flow 4/4）；stamp 干跑 39/39 Spec-Passing true；config 0 failed/12 skip=既定队列（sdk 2 枚已绑 rail 钉测）；knowledge 三门 0 Error；致命缺陷两枚根修（write_frame 缺 \n、open_session 持锁 park 死锁）+ !!js 子集 jsonParse 扩展落地 Q1A）
 
-1. 勘察 ✓（dsh packages/sdk 全读 subagent 报告落 findings「2026-11-10 — Phase 27 M4 SDK 勘察」；fr 缝位全摸定）
-2. 合同 ✓（Q1A/Q2A/Q3A/Q4B 落地：PRD 612/623/820 三处+决策记录 48；intake 6 条款扩+10 新场景+Source Trace；spec 回植 Decision 5 行+Allowed 扩 5 路径；lint 100%）
-3. 实现：fr-sdk crate（ndjson JSON-RPC 引擎/会话表/通知桥/shutdown 单飞）+ EntryKind::Sdk + bundles/sdk + `fr sdk` 入口 + fr-schema sdk_row（max-tokens-as-success rail）+ exit 监听
-4. 测试：fr-sdk 单测 + crates/fr/tests/sdk_flow.rs 进程级 e2e（mock SSE+ndjson 驱动；无 schema 真源，帧钉测手写）
-5. 收口：39 场景绑定 → lifecycle/guard/explain/stamp → 四关 → 提交
+1. 勘察 ✓✓（批 0：dsh packages/sdk 全读；批 1：server.ts/index.ts/transport.ts 全读+fr 缝位逐点核实——findings「M4 SDK 勘察」「实现前置勘察」「实现设计定稿」三节）
+2. 合同 ✓✓（批 0：Q1A/Q2A/Q3A/Q4B——决策记录 48；批 1：Q1A/Q2A/Q3B——决策记录 49+Allowed 扩 fr-subagent；lint 100%）
+3. 实现 ✓（fr-subagent 三件：parent 字段×4+创建边前移+timeline 钉测；fr-sdk crate 11 模块；装配面：EntryKind::Sdk/bundles/sdk/宿主三 fn+exit 监听+USAGE/fr-schema sdk_row+registry+钉测；!!js jsonParse 扩展落地 Q1A）
+4. 测试 ✓（fr-sdk 单测 47 枚含 worker verbatim 转发/resume 无回面/no-replay；e2e sdk_flow 4/4：全流+协议边+子孙覆盖 wait+entry faces）
+5. 收口 ✓（39 选择器全绑真实测试名+前缀碰撞 12 枚修复；lifecycle 39/39 quality 1.0；explain 全 pass；stamp 干跑 true；四关全绿；knowledge 三门 0 Error）
 
-**Next Step:** Phase 27 实现开工（步骤 3）：fr-sdk crate 骨架（判例 fr-acp 15 模块裁形）→ 协议引擎/会话语义/通知桥 → 装配面（EntryKind::Sdk/bundle/宿主入口/fr-schema rail）→ 单测+e2e → 绑定收口。
+**Next Step:** Phase 28 排期待用户裁决（M5 web 入口=PRD 第 20 节最后一块；或 22d 遗留 config pending 队列继续清账）。

@@ -1,0 +1,31 @@
+//! The SDK server entry (the dsh `packages/sdk` server port): the
+//! protocol-as-contract runtime face over newline-delimited JSON-RPC 2.0
+//! on stdio — one connection serving many persistent sessions in
+//! parallel.
+//!
+//! The crate owns the protocol engine (the dsh transport frame rules:
+//! malformed lines ignored, handler failures `-32603`, no cancel or
+//! approval-answer face), the session lifecycle (initialize route
+//! validation, lazy session creation with concurrent-creation dedup,
+//! overlapping prompts queueing, the descendant-covering wait), the
+//! notification bridge (verbatim session events, status flips,
+//! subagent started/finished edges with the dsh status mapping), and
+//! the process-level single-flight shutdown.
+//!
+//! The wire vocabulary is the dsh SDK protocol verbatim (PRD 18.4);
+//! every cross-plugin need rides the service faces (`agent`,
+//! `working-directory`, `attachments`, `llm`, `subagents`).
+
+pub mod codec;
+pub mod config;
+pub mod content;
+pub mod engine;
+pub mod link;
+pub mod notify;
+pub mod plugin_shell;
+pub mod server;
+pub mod session;
+pub mod sync;
+pub mod wire;
+
+mod export;

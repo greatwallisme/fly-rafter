@@ -129,12 +129,16 @@ const TUI_ENTRY_ROW_ID: &str = "tui-entry";
 /// The ACP entry row id (the entry-facts injection target).
 const ACP_ENTRY_ROW_ID: &str = "acp-entry";
 
+/// The SDK entry row id (the entry-facts injection target).
+const SDK_ENTRY_ROW_ID: &str = "sdk-entry";
+
 /// The entry row id of one entry kind.
 const fn entry_row_id(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Headless => HEADLESS_ENTRY_ROW_ID,
         EntryKind::Tui => TUI_ENTRY_ROW_ID,
         EntryKind::Acp => ACP_ENTRY_ROW_ID,
+        EntryKind::Sdk => SDK_ENTRY_ROW_ID,
     }
 }
 
@@ -144,6 +148,7 @@ const fn entry_plugin_name(kind: EntryKind) -> &'static str {
         EntryKind::Headless => "fr-headless",
         EntryKind::Tui => "fr-tui",
         EntryKind::Acp => "fr-acp",
+        EntryKind::Sdk => "fr-sdk",
     }
 }
 
@@ -153,6 +158,7 @@ const fn entry_service_name(kind: EntryKind) -> &'static str {
         EntryKind::Headless => "headless-startup",
         EntryKind::Tui => "tui-startup",
         EntryKind::Acp => "acp-startup",
+        EntryKind::Sdk => "sdk-startup",
     }
 }
 

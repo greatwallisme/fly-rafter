@@ -26,6 +26,9 @@ pub const EVENT_TUI_EXIT: &str = "tui/exit";
 /// The ACP exit request event (the M3 退出轨): payload `{"code": N}`.
 pub const EVENT_ACP_EXIT: &str = "acp/exit";
 
+/// The SDK exit request event (the M4 退出轨): payload `{"code": N}`.
+pub const EVENT_SDK_EXIT: &str = "sdk/exit";
+
 /// The receiver half of the exit lane: the serve loop races it against
 /// the signal wait.
 #[derive(Debug)]
@@ -103,6 +106,7 @@ pub async fn spawn_watcher(
             let headless_tx = Arc::clone(&tx);
             let tui_tx = Arc::clone(&tx);
             let acp_tx = Arc::clone(&tx);
+            let sdk_tx = Arc::clone(&tx);
             Box::pin(async move {
                 ctx.on(
                     EVENT_HEADLESS_EXIT,
@@ -155,6 +159,23 @@ pub async fn spawn_watcher(
                         format!("exit watcher listener: {error}"),
                     )
                 })?;
+                ctx.on(
+                    EVENT_SDK_EXIT,
+                    Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
+                        let tx = Arc::clone(&sdk_tx);
+                        Box::pin(async move {
+                            let _ = serve_event(&payload, &tx);
+                            Ok(payload)
+                        }) as BoxFuture<dougong::Result<Value>>
+                    }),
+                )
+                .await
+                .map_err(|error| {
+                    dougong::Error::new(
+                        "exit_watcher_listener_failed",
+                        format!("exit watcher listener: {error}"),
+                    )
+                })?;
                 Ok(())
             })
         },
@@ -172,7 +193,10 @@ pub async fn spawn_watcher(
 
 #[cfg(test)]
 mod tests {
-    use super::{EVENT_ACP_EXIT, EVENT_HEADLESS_EXIT, EVENT_TUI_EXIT, ExitRequest, serve_event};
+    use super::{
+        EVENT_ACP_EXIT, EVENT_HEADLESS_EXIT, EVENT_SDK_EXIT, EVENT_TUI_EXIT, ExitRequest,
+        serve_event,
+    };
     use serde_json::json;
     use std::sync::Arc;
 
@@ -181,6 +205,7 @@ mod tests {
         assert_eq!(EVENT_HEADLESS_EXIT, "headless/exit");
         assert_eq!(EVENT_TUI_EXIT, "tui/exit");
         assert_eq!(EVENT_ACP_EXIT, "acp/exit");
+        assert_eq!(EVENT_SDK_EXIT, "sdk/exit");
     }
 
     #[tokio::test]
