@@ -22,26 +22,22 @@
 //! disposes the connection (joining the supervisor thread before the
 //! copied vtable dies) and removes the prompt section.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use fr_net::http::{Fetch, UreqFetch};
-use fr_wire::services::{mcp_resources, system_prompt, tools};
+use fr_mcp_core::config::{parse_server_config, resolve_reconnect_policy};
+use fr_mcp_core::connection::{ConnSeams, Connection, StartupOutcome};
+use fr_mcp_core::protocol::ResourceOp;
+use fr_mcp_core::wire_seams::WireSeams;
 
-use crate::config::{parse_server_config, resolve_reconnect_policy};
-use crate::connection::{ConnSeams, Connection, StartupOutcome};
-use crate::protocol::{HttpTransport, ResourceOp, StdioTransport};
-use crate::wire::{LISTEN_ID_RESOURCES_REQUEST, LISTEN_ID_TOOLS_ROUTE, PLUGIN_NAME};
-
-/// The dsh `MCP_SERVERS` section order (`orders.ts` verbatim).
-const SECTION_ORDER: f64 = 3100.0;
-
-/// The documented host out-buffer ceiling (16 MiB; the fr-mcp-resources
-/// `Outbound` judgment).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
+/// The plugin name the loader diagnostics carry.
+const PLUGIN_NAME: &str = "fr-mcp";
+/// The tool-routing event listen id (descriptor `listen` map).
+const LISTEN_ID_TOOLS_ROUTE: u32 = 1;
+/// The resource-routing event listen id.
+const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
 
 /// The descriptor the loader consumes: no provides, three injected
 /// faces, the two routing events (ids pinned to [`crate::wire`].
@@ -68,221 +64,6 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
-/// The copied vtable behind a Send/Sync wrapper (the
-/// fr-mcp-resources `Outbound` judgment: the host contract keeps the
-/// copied entries callable from any plugin thread until this
-/// activation's teardown returns).
-#[derive(Debug, Clone, Copy)]
-struct CopiedVtable(HostExports);
-
-// SAFETY: the copied vtable targets host code in the mapped host
-// binary; the host v3 contract keeps every entry callable from any
-// plugin-owned thread until this activation's teardown returns, which
-// is exactly the window the connection's supervisor thread uses it in.
-unsafe impl Send for CopiedVtable {}
-// SAFETY: same reasoning as `Send` — the entries are plain functions
-// over the opaque activation token, synchronized by the host-side
-// per-instance lock.
-unsafe impl Sync for CopiedVtable {}
-
-/// The production [`ConnSeams`] over the copied vtable (the
-/// fr-mcp-resources `Outbound` pattern: one growable require per call).
-#[derive(Debug, Clone, Copy)]
-struct VtableSeams {
-    /// The vtable copied at setup.
-    vtable: CopiedVtable,
-}
-
-impl VtableSeams {
-    /// Performs one synchronous cross-plugin call with the growable
-    /// out-buffer protocol; the refusal text is the detail document's
-    /// `message` when present, else the raw best-effort bytes.
-    fn require(&self, service: &str, method: u32, body: &[u8]) -> Result<Vec<u8>, String> {
-        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
-        loop {
-            let mut written: usize = 0;
-            let vtable = self.vtable.0;
-            // SAFETY: the copied vtable is live for the activation; the
-            // call runs with an empty foreign stack on this thread (no
-            // reentrancy into the caller instance).
-            let status = unsafe {
-                (vtable.require)(
-                    vtable.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    body.as_ptr(),
-                    body.len(),
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    &raw mut written,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if buffer.len() >= MAX_REPLY_CAPACITY {
-                    return Err(format!("{service} reply exceeded the out-buffer ceiling"));
-                }
-                buffer.resize(buffer.len() * 2, 0);
-                continue;
-            }
-            let reply = buffer[..written.min(buffer.len())].to_vec();
-            return match status {
-                STATUS_OK => Ok(reply),
-                _ => Err(message_of(&reply)),
-            };
-        }
-    }
-}
-
-impl ConnSeams for VtableSeams {
-    fn register_tool(&self, registration: &Value) -> Result<(), String> {
-        let body = serde_json::to_vec(registration)
-            .map_err(|error| format!("tool registration encode failed: {error}"))?;
-        self.require(tools::SERVICE_NAME, tools::METHOD_REGISTER, &body)
-            .map(|_| ())
-    }
-
-    fn unregister_tool(&self, name: &str) -> Result<(), String> {
-        let body = serde_json::to_vec(&json!({ "id": name }))
-            .map_err(|error| format!("tool unregister encode failed: {error}"))?;
-        self.require(tools::SERVICE_NAME, tools::METHOD_UNREGISTER, &body)
-            .map(|_| ())
-    }
-
-    fn hub_register(&self, server: &str) -> Result<(u32, u32, u32), String> {
-        let body = serde_json::to_vec(&json!({ "server": server }))
-            .map_err(|error| format!("hub registration encode failed: {error}"))?;
-        let reply = self.require(
-            mcp_resources::SERVICE_NAME,
-            mcp_resources::METHOD_REGISTER,
-            &body,
-        )?;
-        let reply: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("hub registration reply undecodable: {error}"))?;
-        let method = |field: &str| -> Result<u32, String> {
-            reply
-                .get(field)
-                .and_then(Value::as_u64)
-                .ok_or_else(|| format!("hub registration reply lacks {field}"))
-                .and_then(|value| {
-                    u32::try_from(value).map_err(|error| format!("{field} out of range: {error}"))
-                })
-        };
-        Ok((
-            method("executeMethod")?,
-            method("renderMethod")?,
-            method("projectMethod")?,
-        ))
-    }
-
-    fn hub_unregister(&self, server: &str) -> Result<(), String> {
-        let body = serde_json::to_vec(&json!({ "server": server }))
-            .map_err(|error| format!("hub withdrawal encode failed: {error}"))?;
-        self.require(
-            mcp_resources::SERVICE_NAME,
-            mcp_resources::METHOD_UNREGISTER,
-            &body,
-        )
-        .map(|_| ())
-    }
-
-    fn register_section(&self, server: &str, text: &str) -> Result<(), String> {
-        let body = serde_json::to_vec(&json!({
-            "name": section_name(server),
-            "order": SECTION_ORDER,
-            "text": text,
-            "interpolate": false,
-        }))
-        .map_err(|error| format!("section registration encode failed: {error}"))?;
-        self.require(
-            system_prompt::SERVICE_NAME,
-            system_prompt::METHOD_REGISTER_SECTION,
-            &body,
-        )
-        .map(|_| ())
-    }
-
-    fn unregister_section(&self, server: &str) -> Result<(), String> {
-        let body = serde_json::to_vec(&json!({ "name": section_name(server) }))
-            .map_err(|error| format!("section withdrawal encode failed: {error}"))?;
-        self.require(
-            system_prompt::SERVICE_NAME,
-            system_prompt::METHOD_UNREGISTER,
-            &body,
-        )
-        .map(|_| ())
-    }
-
-    fn spawn_stdio(
-        &self,
-        command: &str,
-        args: &[String],
-        env: &std::collections::HashMap<String, String>,
-        cwd: Option<&str>,
-    ) -> Result<Arc<dyn crate::protocol::Transport>, String> {
-        let transport: Arc<StdioTransport> =
-            StdioTransport::spawn(command, args, env, cwd).map_err(|error| error.to_string())?;
-        Ok(transport)
-    }
-
-    fn save_image(&self, input: &Value) -> Result<Value, String> {
-        let body = serde_json::to_vec(input)
-            .map_err(|error| format!("save-image encode failed: {error}"))?;
-        let reply = self.require(
-            fr_wire::services::attachments::SERVICE_NAME,
-            fr_wire::services::attachments::METHOD_SAVE_IMAGE,
-            &body,
-        )?;
-        serde_json::from_slice(&reply).map_err(|error| format!("save-image decode failed: {error}"))
-    }
-
-    fn resolve_model_info(&self, provider: &str, model: &str) -> Result<Value, String> {
-        let body = serde_json::to_vec(&json!({ "provider": provider, "model": model }))
-            .map_err(|error| format!("resolve-model-info encode failed: {error}"))?;
-        let reply = self.require(
-            fr_wire::services::llm::SERVICE_NAME,
-            fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
-            &body,
-        )?;
-        serde_json::from_slice(&reply)
-            .map_err(|error| format!("resolve-model-info decode failed: {error}"))
-    }
-
-    fn open_http(
-        &self,
-        url: &str,
-        headers: &BTreeMap<String, String>,
-    ) -> Result<Arc<dyn crate::protocol::Transport>, String> {
-        let headers: Vec<(String, String)> = headers
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        let fetch: Arc<dyn Fetch> = Arc::new(UreqFetch::new());
-        let transport: Arc<dyn crate::protocol::Transport> =
-            HttpTransport::new(url.to_owned(), headers, fetch);
-        Ok(transport)
-    }
-}
-
-/// The `mcp:<server>` section name (dsh `server-context.ts` verbatim).
-fn section_name(server: &str) -> String {
-    format!("mcp:{server}")
-}
-
-/// Extracts the refusal text from one detail document (the
-/// `{"code","message"}` shape when it parses, else the raw bytes).
-fn message_of(detail: &[u8]) -> String {
-    serde_json::from_slice::<Value>(detail)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| String::from_utf8_lossy(detail).into_owned())
-}
-
 /// Serves one listened routing event: non-owners echo the payload
 /// untouched (the identity continuation), the owner rewrites the chain
 /// value with its reply (the waterfall `STATUS_OK` veto semantics).
@@ -294,7 +75,8 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
         .get("server")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if server != state.connection.server_name() {
+    let session = frame.get("session").and_then(Value::as_str);
+    if server != state.connection.server_name() || session.is_some() {
         return payload.to_vec();
     }
     let reply = match event {
@@ -407,13 +189,7 @@ pub(crate) unsafe extern "C" fn setup(
     };
     let server = config.server_name().to_owned();
     let fail_on_startup_error = config.fail_on_startup_error();
-    let connection = Connection::start(
-        config,
-        policy,
-        Arc::new(VtableSeams {
-            vtable: CopiedVtable(vtable),
-        }),
-    );
+    let connection = Connection::start(config, policy, Arc::new(WireSeams::new(vtable)));
     // dsh `apply` blocks on `connection.ready`; a refused first attempt
     // fails the activation only when fail-on-startup-error is set (the
     // default), otherwise the reconnect policy keeps running. The
@@ -422,7 +198,7 @@ pub(crate) unsafe extern "C" fn setup(
     // carries no refusal-text channel).
     let StartupOutcome { error } = connection.startup();
     if error.is_some() && fail_on_startup_error {
-        crate::diagnostics::line(format!(
+        fr_mcp_core::diagnostics::line(format!(
             "mcp-client({server}): initial connection or tool synchronization failed"
         ));
         connection.dispose();
@@ -432,11 +208,9 @@ pub(crate) unsafe extern "C" fn setup(
         // The section registration is advisory: a refusal leaves the
         // connection serving without its instructions section (the
         // unregister at dispose is idempotent).
-        let () = VtableSeams {
-            vtable: CopiedVtable(vtable),
-        }
-        .register_section(&server, &connection.instructions())
-        .unwrap_or(());
+        let () = WireSeams::new(vtable)
+            .register_section(&server, &connection.instructions(), None)
+            .unwrap_or(());
     }
     Box::into_raw(Box::new(ShellState { connection })).cast()
 }

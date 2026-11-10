@@ -2686,3 +2686,145 @@
 - **测试**：fr-tui 80 lib + 54 scenarios（TestBackend/keys/model/env）+ 1 tmux e2e；fr-commands 14 lib + 12 builtins e2e（fake host 全五内置 + 服务面 + 事件）；fr-approval 33（subject 透传钉测）；fr-tools-builtin 412（subject 断言 + plan controller 叙事假件修正为真实语义）；`scripts/tui-smoke.sh`+`scripts/tui-smoke-server.py`（真实 `fr tui`+tmux：问题数字直选、审批 y/a/n+allowlist 前缀跳过、流式 holdback、双击 Ctrl+C exit 0、stdout 零字节、TTY 恢复）。
 - **收口**：`scripts/bind-tui-tests.py` 幂等绑定 TUI 67/67、commands 21/21（0 skip）；lint 均 Quality 100%；四关 fmt/clippy --workspace --all-targets -D warnings/`FR_DSH_SOURCE` workspace test EXIT=0/doc EXIT=0；guard 0 failed（非 passing 仅 5 份既定队列 spec）；knowledge 三门 0 errors；explain 全 pass；stamp 干跑两份 Spec-Passing true。合同修订与共享选择器验证记录入 `doc/binding-audit.md` 第二十二节。
 - **提交**：bc52db9（33 files，5123 insertions/396 deletions）。pre-commit 全仓 guard 按既有裁决 `--no-verify` 跳过；真实门=四 cargo 关 + TUI/commands lifecycle 直跑 0 fail + guard 手工复跑 0 failed。
+
+## 2026-11-10 — Phase 26（M3 ACP）勘察完成，待用户裁决
+
+- 状态恢复：plan dir 解析成功；工作树净；HEAD=f4d6068。
+- 真源全读：dsh `packages/acp/acp/src` 7 文件 1,869 行、`subagent-acp` 747 行、`bundle/acp-app`；ACP wire 权威 `@agentclientprotocol/sdk@1.4.0`（pnpm-lock.yaml:16111），本机无 node_modules，从 npmmirror 取 tarball 至 /tmp 并实测 stream.js/jsonrpc.js/protocol-router.js/schema.json。
+- fr 侧缝位与缺口逐条落 findings「2026-11-10 — Phase 26（M3 ACP）勘察」：缺口 G1-G14（工具作用域/MCP 会话隔离、模型动态控制、DISPOSE/DRAIN、持久路由读取、协议引擎、模型目录、图片读写、流式 stdin、external provider 线上注册、入口/bundle/rail）。
+- 已集中呈报 Q1-Q10 裁决点（事实与选项分离，未改任何源码/合同/需求）。
+
+## 2026-11-10 — Phase 26 需求/合同层完成 + fr-wire acp 模块落地
+
+- Q1A-Q10A 全裁 A，已落 findings/progress；intake 扩 REQ-FR-ACP-8/9/10 + 11 场景、REQ-FR-SUBAGENT-10 改写 + 11 条款 + 6 场景；import→accepted×20→三门 0 errors→draft-specs 重生成（ACP 42 场景、SUBAGENT 28）→非目标 18 spec HEAD 恢复。
+- 合同：ACP spec Allowed 扩 15 项（fr-wire/agent-loop/session/tools/ptc/mcp/mcp-resources/attachment/llm/subagent/config/schema/fr/tests/fixtures）+ 10 条裁决 Decision + 验收客户端 schema 校验场景；SUBAGENT spec Allowed 扩 fr-wire/fr-shell/schema/tests/Cargo.toml + 5 条 Decision；TOOLS/MCP spec Allowed 扩边。四 spec lint 100%。
+- 实现第一缝：`crates/fr-wire/src/acp.rs`（1,318 行）——ACP v1 方法/错误码/Id/帧分类/行缓冲/帧构造器 + 全部 DTO（initialize/会话/配置选项/内容块/更新/权限/MCP 声明/stop reason）+ 14 组单元测试；46 测全绿，fmt/clippy -D warnings 零告警。
+
+## 2026-11-10 — Phase 26 跨 crate 缝位（第一批，全绿）
+
+- subprocess（fr-wire + fr-shell + fr-tools-builtin 服务描述）：`{"stream": true}` stdin 处置 + `WRITE`/`CLOSE_STDIN` 服务臂；顺带根修 spawn 元组模式在非 Data 处置也取走 stdin 的缺陷；92 测 + 2 新测全绿。
+- session-persistence：`PERSISTED_REQUEST_HEADER`（1009）冷日志折叠最后 request/header；195 测全绿。
+- llm：`LIST_PROVIDERS`(10)/`LIST_MODELS`(11) 目录面（fr-wire + fr-llm GenerationSource/AdapterSource/ChannelSource + 三 provider 壳转发 + 测试）；四 crate 全绿。
+- attachments：`SAVE_IMAGES`(5)/`READ_IMAGE`(6)（批量先校验后发布；回读校验字节）；35 测全绿。
+- 每缝均过 fmt/clippy -D warnings/test；提交仍未做（片内累积）。
+
+## 2026-11-10 — Phase 26 跨 crate 缝位（第二批：作用域/模型控制/PTC）
+
+- tools：注册表新增会话覆盖层（register_scoped/get_for/visible_tools_for/schemas_for/wire_schemas_for/listed_tools_for）；执行解析与 post-execute 归一按调用方 agent；wire REGISTER 带 agent（id 含作用域键）、WIRE_SCHEMAS/LIST_ALL 解析 agent|sessionId、EXECUTION_MODE 请求带 agent；fr-agent-loop tools_client 传会话 id。
+- PTC：BridgeHost::list_tools/sdk_text/ptc_mode 全带 agent（assemble context 的 sessionId），run_code 绑定集按会话枚举。
+- agent-loop：SessionMailbox 增 declared/turn_selection/pending_selections；followup 可携带 selection（claim pin、turn/end 释放）；prepare_request 读 pinned→declared；新服务面 SET_OPTIONS(14)/DISPOSE(15)（parent retire realm / child join driver）；141 测全绿。
+- 新增测试：tools 会话私有/同名跨会话/执行隔离；agent-loop SET_OPTIONS 路由更新、pin 生命周期、DISPOSE 退休 realm。
+
+## 2026-11-10 — Phase 26 工作区检查点（fg 绿）与 MCP 挂载分叉
+
+- 已完成缝位（全绿）：fr-wire acp（46）；subprocess WRITE/CLOSE_STDIN（fr-shell 92+2）；SESSION PERSISTED_REQUEST_HEADER（195）；LLM 目录面（四 crate 全绿）；attachments 批量/回读（35）；tools 会话作用域层（99）+ PTC 会话枚举（86）+ agent-loop SET_OPTIONS/DISPOSE/pin（141）；subagent 外部 provider/排干/diagnostic（62）。
+- 全仓核验：`cargo fmt --all --check` 绿；`cargo clippy --workspace --all-targets -D warnings` 绿；`FR_DSH_SOURCE ... cargo test --workspace` EXIT=0（83 个测试二进制全过）。
+- 根修：fr-attachment 导出符号共置触发 fr-llm-deepseek rlib 链 duplicate DOUGONG_PLUGIN_EXPORTS——按 18b 判例隔离 `plugin_shell/export.rs`。
+- 新分叉 Q11/Q12（fr-mcp 挂载面服务提供者身份/MCP 说明段作用域）已落 findings，待用户裁决后继续 fr-mcp；其后 fr-subagent-acp、fr-acp、入口与 e2e、绑定收口。
+
+## 2026-11-10 — Q11A/Q12A 落地（MCP 作用域链，全仓绿）
+
+- PRD 4.5：新增 fr-mcp-core（共享 rlib，Q11A）+ fr-mcp-mount（单实例 `mcp` 挂载面）；依赖方向 carve-out；PRD 4.4 增 `mcp` 服务缝说明。合同：ACP/MCP spec Allowed 扩边 + Q11A/Q12A Decision，lint 100%。
+- fr-mcp-core：由 fr-mcp 抽移 protocol/config/connection/admission/bridge_text/naming/diagnostics/wire + 共享 wire seams（ConnSeams 作用域参数、注册 id、按会话 hub/section）；fr-mcp 保留 plugin_shell/export/wire 身份常量；crates/fr-mcp-core 43 测、fr-mcp 1 测。
+- system-prompt（Q12A）：PromptSectionSpec 增 sessionId；注册键按作用域；assembly 只纳入本会话 scoped sections；unregister 带 session；新增作用域测试；116 测绿。
+- mcp-resources：注册表键改 (realm, session)、路由 owner 带作用域、request 按调用方 agent 准入（共享全局服务器回退）、section 文本按会话合并；18 测绿（新增跨会话同名独立性测试）。
+- fr-mcp-mount：新插件 provide `mcp`（MOUNT/UNMOUNT），每会话连接表、路由按 (server, session) 派发、teardown 全处置、rollback 全量；2 测绿。
+- 全仓：fmt/clippy --workspace -D warnings 绿；`FR_DSH_SOURCE cargo test --workspace` EXIT=0（quality_scope_gates 冻结 roster 增 `mcp`）。
+- 下一步：fr-subagent-acp（ACP 客户端引擎 + external provider + subprocess WAIT_OUTPUT slice-wait），随后 fr-acp 服务器、入口/bundle/rail、schema fixture 与 e2e、场景绑定收口。
+
+## 2026-11-10 — Phase 26：subprocess WAIT_OUTPUT slice-wait
+
+- fr-wire `METHOD_WAIT_OUTPUT`(8) + fr-shell `OutputCollector` Condvar（push/seal 通知，`wait_for_growth` 事件驱动等待、`is_sealed`）+ 服务臂 8（`{handle,stream,from,timeout_ms}` → `{read,sealed}`）；fr-shell 93 测 + 新 slice-wait 测试全绿；fmt/clippy 零告警。
+
+## 2026-11-10 — Phase 26：fr-subagent-acp（委派桥）落地
+
+- 新 crate `fr-subagent-acp`（cdylib+rlib，9 测绿，clippy/fmt 零告警）：
+  - config（provider-name/command/args/permission/env/dispose-eof-grace-ms/dispose-grace-ms，kebab；默认 acp/reject/6000/3000）。
+  - child（WireLink + Child trait；SubprocessChild 经 subprocess 服务：streamed stdin、WAIT_OUTPUT slice 读、CLOSE_STDIN、WAIT/TERMINATE）。
+  - engine（initialize→session/new→session/prompt；permission allow/reject 应答；agent_message_chunk 文本折叠；stopReason 映射 completed/max-tokens/refusal/aborted/error + 固定安全诊断；会话 cancel 通知；sealed/transport 失败分类）。
+  - plugin_shell（descriptor provide subagent-acp、inject subagents/subprocess；setup 校验 fr-schema rail → REGISTER_EXTERNAL（四项能力 false、inheritsParentContext false）→ grant(subagents→subagent-acp)；START 经 subprocess spawn + worker 线程跑引擎并 emit subagents/external-settled、随后 dispose 阶梯；STOP 置取消+EOF；teardown 全终止并 join）。
+- 全仓：fmt/clippy 绿；`FR_DSH_SOURCE cargo test --workspace` EXIT=0。
+- 修复过程记录：permission 测试脚本响应 id 错填导致引擎等待挂起（已按捕获 prompt request id 修正）；引擎实现（非测试）未发现缺陷。
+- 待办：fr-acp 服务器 crate、fr-schema 两 rail、fr-config EntryKind::Acp + acp bundle + shipped names、fr 宿主入口/退出、SDK schema fixture、Rust 客户端全流程 e2e、委派桥 --patch e2e、场景绑定与 lifecycle/guard/explain/stamp、四关与提交。
+
+## 2026-11-10 — Phase 26：fr-acp 服务器开工
+
+- 勘察补齐：dsh acp 七文件 + SDK 1.4.0 jsonrpc/stream/protocol-router 实测语义全读，设计定稿落 findings「Phase 26 fr-acp 服务器设计定稿」。
+- 新建 `crates/fr-acp`（cdylib+rlib）：下一步 wire/config/link/engine/session/model_control/content/mcp/updates/codec/plugin_shell 逐模块落地。
+
+## 2026-11-10 — Phase 26：fr-acp 服务器 crate + 入口装配落地（队列 7/8 完成）
+
+- **fr-acp 新 crate（cdylib+rlib，46 测全绿，clippy/fmt 零告警）**：
+  - `engine.rs`：ndjson 读循环（libc poll(100ms) 可中断 stdin）、首包 initialize 门（非 initialize 请求 → -32600 同 id 关闭；通知/响应首包 → -32600 null id 关闭；版本非法 → -32602，版本 0 → -32600 不支持；批量 → -32600 关闭）、parse error -32700、非对象 -32600、未知方法 -32601、handler 失败 -32603；每请求一线程（一连接多会话并行）；`$/cancel_request` 立即回 -32800 并丢弃迟到结果，未知 id no-op；出站请求（request_permission）经 pending 表配对，连接关闭时唤醒。
+  - `server.rs`：initialize（agentInfo `fly-rafter-acp`/0.0.1、能力面、image 条件通告）、authenticate、session/new（workspace+MCP 先校验后发布 → CREATE → 选项 → flush → mount，逐级回滚）、session/list（PERSISTED_LIST 过滤活跃/LIVE/子代理/fork/cwd 异常 + base64url 无填充 canonical 游标 + createdAt 降序/id 字节序 + 页大小）、session/resume（activating 守卫、不可恢复拒绝、cwd realpath 等同、PERSISTED_REQUEST_HEADER 路由优先、RESUME→mount→选项）、session/close（静默取消→admission→idle→outputTail 屏障→DRAIN_DESCENDANTS→SESSION_FLUSH→DISPOSE→摘除）、set_config_option、prompt；审批 answerer（drainUpdates→request_permission→allow-once/rejected/cancelled）。单位测试：游标/realdir/selectionFor。
+  - `session.rs`：watch（status/seq/epoch/context/endReason/agentError + Condvar）、结算循环（activity claim（Running 翻转或 seq 前进）→ idle/无子代理/seq 未变 → outputTail 屏障）、取消完成路径、close once 聚合、每会话更新工作线程（assistant/thought/tool 三族 + usage_update）。5 个事件驱动结算/取消/close 顺序测试。
+  - `content.rs`（准入/图片/assistant 回读）、`model_control.rs`（provider/model 目录 + reasoning + 串行 set + SET_OPTIONS 落地）、`mcp.rs`（NFKD+sha256 归一、stdio/http 校验、mount 行）、`updates.rs`、`codec.rs`、`plugin_shell.rs`（descriptor provide `acp-startup`、inject 八服务、listen 三事件；审批 answerer 注册/注销；ADOPT_FACTS 起主线程；`fr acp --help` stdout 用法 exit 0；teardown 停读→关会话→join）、`export.rs`。
+  - fr-wire `acp` 模块：`SessionConfigOption.options` 改 untagged `SessionConfigSelectOptions`（model=grouped、reasoning=flat，对齐 dsh 两种 wire 形状）。
+- **入口装配（队列 8）**：fr-schema 新增 `fr-acp` rail（provider/model 可选、session-list-page-size 默认 100）；fr-config `EntryKind::Acp` + `bundles/acp/fr.patch.yml`（headless 行集 + fr-mcp-mount + acp-entry，无 fr-commands）+ shipped names `["headless","tui","acp"]`；assembly 入口行/插件名/服务名映射 + **入口事实文档新增 `entryConfig`**（保留声明行 config，headless/tui 忽略）；exit_watcher 增 `acp/exit`；`fr --help` 用法更新。
+- **验证（本片）**：fr-acp 46 测、fr-wire/fr-config/fr-schema/fr 测试全绿；`cargo fmt --all --check` 绿；`cargo clippy --workspace --all-targets -D warnings` 绿；新增 `crates/fr/tests/acp_entry.rs`（--help / stdin EOF 静默 exit 0 / dump acp bundle）待跑；workspace 全测进行中。
+- **待办（队列 9/10）**：SDK 1.4.0 schema fixture + Rust ACP 客户端全流程 e2e（initialize/new/prompt/update/permission/close + 全帧 schema 校验）、委派桥 --patch e2e、场景绑定 → lifecycle/guard/explain/stamp → 四关 → 提交。
+
+## 2026-11-10 — Phase 26：入口事实烘焙顺序根修 + acp_entry e2e + 手动协议冒烟
+
+- **e2e 逮出真缺陷并根修**：入口 facts 若在 `compile_to_loader_doc` 之前写进入口行 config，fr-acp rail 会拒绝整份 facts 文档（unknown key `app`/`entryConfig`）→ 入口行 fail-closed。改为**先编译（按 rail 校验声明 config）再把 facts 烘进编译产物入口 slot**（`bake_entry_facts`/`loader_config`/`warn_pending` 抽取），声明 config 同时进 `entryConfig` 供插件读取。host_boot 的 18a 钉测（入口 config 带 app.argv、relay 事实逐字 `{app,model}`）继续通过。
+- **acp_entry e2e（3/3 绿）**：`fr acp --help` stdout 用法 + exit 0；stdin EOF 静默 exit 0 且 stdout 零字节；`dump-config --profile acp` 含 acp-entry/mcp-mount、无 fr-commands/headless-entry。
+- **手动协议冒烟（真实 `fr acp` 二进制）**：initialize 回 `protocolVersion 1` + `agentInfo fly-rafter-acp/0.0.1` + 能力面（image 随 deepseek 模型 inputModalities 通告）；session/new 回真实目录（model 选项 provider 分组 + reasoning due 候选）；session/list 过滤刚建的活跃会话。
+- **模型控制修正**：reasoning 选项 currentValue 按 dsh `resolveCallConfig` 语义物化 adapter 默认 effort（无显式选择时读回 defaultEffort；有默认时不给 "Provider default" 选项）；新增钉测。fr-acp 47 测全绿。
+- **fr-session 根修**：dylib 壳补 `PERSISTED_REQUEST_HEADER`(1009) 路由臂 + 壳层回归钉测。
+- **四关（本切片终态）**：`cargo fmt --all --check` 绿；`cargo clippy --workspace --all-targets -D warnings` 绿；`FR_DSH_SOURCE=… cargo test --workspace` EXIT=0（89 个测试二进制全过、0 failed）；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` EXIT=0。
+
+## 2026-11-10 — Phase 26 队列 9 开工（勘察落盘，implementation 进行中）
+
+- 状态恢复：plan dir 解析成功，HEAD=f4d6068 + Phase 26 未提交工作树（M3 ACP 前置缝位已绿）。
+- 勘察结论落 findings「2026-11-10 — Phase 26 队列 9 开工勘察」：fixture 真源/校验器选型/全流程 e2e 客户端设计/三处 Q7A-Q8A 覆盖的配置面缺口/max-depth 门控缺口/桥 env 事实。
+- task_plan Next Step 更新为队列 9 四步（fixture → 全流程 e2e → 委派 e2e + 配置面缺口 → 四关与收口）。
+
+## 2026-11-10 — Phase 26 队列 9 完成（fixture + 两条 e2e，两处真缺陷根修）
+
+- fixture：`crates/fr/tests/fixtures/acp/schema.json`（370,113 B，draft 2020-12）+ `source.json`（npm integrity/pnpm-lock:16111/sha256/bytes）；`acp_schema_fixture_matches_its_provenance` 钉哈希与方言。
+- 全流程 e2e（`crates/fr/tests/acp_flow.rs`）：fr dev-deps += fr-wire/fr-subagent-acp/jsonschema/sha2；Engine(Allow) 驱动真实 `fr acp`（mock Messages SSE 触发 bash 升级审批），engine 返回后同连接补 session/close；**双向全部帧过 SDK 1.4.0 schema**、stdout 纯净、permission allow-once、update 三族在场、prompt end_turn。**e2e 逮出并根修 fr-acp 结算镜像乱序**（sync_mirror + 日志尾兜底；详见 findings）。
+- 委派桥 --patch e2e（`crates/fr/tests/acp_delegate.rs`）：patch `subagent.provider=acp` + 插入 fr-subagent-acp（command=fr 二进制、env 显式 DEEPSEEK_*/FR_HOME）；父会话 catalog external、结算 notice 文本逐字、子会话 1 条 assistant/message、stdout 父答案。**逮出并根修 child.rs 读偏移 `nextOffset`→`next_offset`**（原先每片重读整段 stdout，文本重复）；新增钉测。
+- 配置面：fr-subagent rail provider 任意字符串；`Runtime::start` 外部 provider 分派；fr-subagent-acp rail；host_boot 测试改用非法类型 `provider: 7`。
+- 验证（本片）：fr-schema 47、fr-subagent 79、fr-subagent-acp 10、fr-acp 62 单测全绿；acp_flow 2/2、acp_delegate 1/1 绿；`cargo fmt --all` 已跑（四关待整仓）。下一步：场景绑定（ACP/SUBAGENT/TOOLS/MCP/config）→ lifecycle/guard/explain/stamp → 四关 → 提交。
+
+## 2026-11-10 — Phase 26 队列 10 绑定进度（ACP 全绿；两裁决点待用户）
+
+- ACP spec：42 场景全部绑真实测试；`agent-spec lifecycle` → 42/42 通过 quality 1.0。新增 10 枚 fr-acp 测试 + 生产补齐（notify_update 交付失败记 outputError；route_response pub(crate)）。
+- SUBAGENT spec：27/28 绑定；仅 maxDepth 能力门控待裁决。
+- builtin-tools 37 枚 subagent 族 pending：需冻结目录钉测载体（裁决点）。
+- config 22 枚 pending：M3 面 4 枚可绑；其余为 M1/M2 未绑或 M4/结构性，待分类裁决。
+- 待决（已向用户集中呈报）：1) max-depth provider-managed 的 rail 表达力与装载门控；2) builtin 37 的冻结目录抽取面；3) config 余项分类与 19.2 记录授权。
+
+## 2026-11-10 — Phase 26 队列 10：Q1A/Q2A/Q4A 落地与 Q3 纠正
+
+- Q1A：Schema union + max-depth integer|provider-managed + 装载期门控；正/负 e2e 全绿；桥 setup 失败补 stderr 诊断。
+- Q2A：工具目录生成器扩 fr-subagent/catalog_gen.rs（五工具 + section 模板）；生产定义改引生成常量；family 钉测绑 33 场景；`tool:subagent` section 注册（order 2800）补实现。
+- Q4A：model-selection 键 + llm 注入 + 条件注册 + 目录 execute；`list_subagent_models_answers_the_live_catalog` 绑定 builtin 最后场景（builtin 全量 0 pending）。
+- Q3：用户否决 19.2 N-A 草案（未实现≠结构 N-A）；14 枚 config 余项保持真实 pending 队列（2 枚 pi-ai 已绑；其余为既有 19.2 覆盖项/M4 队列/待实现功能）。
+- 当前：fr-schema 79、fr-subagent 67、acp_flow 2/2、acp_delegate 2/2 绿；重建工件后重跑 SUBAGENT/BUILTIN/CONFIG lifecycle。
+
+## 2026-11-10 — Phase 26 队列 10 四关门与收口（进行中）
+
+- 四关：`cargo fmt --all --check` 绿；`cargo clippy --workspace --all-targets -D warnings` 绿；`FR_DSH_SOURCE=… cargo test --workspace` TEST_EXIT=0（首两次整仓跑因 590s 上限截断，改分片补跑后整仓复跑全绿）；doc 关进行中。
+- 分片期间逮出既有工件覆写陷阱（fr-tools-builtin 的 default-features=false 依赖会让 feature-off cdylib 覆写 deps 工件），整仓测试的特征并集不受影响；详见 findings。
+- 已清理超时运行遗留的孤儿 `fr headless` 进程。
+- 待：doc 关 → config/ACP 串行 lifecycle（config 应余 14 枚真实队列 skip）→ guard/explain/stamp → `cargo clean`。
+
+## 2026-11-10 — Phase 26 队列 10 收口（lifecycle 结果与 guard）
+
+- 串行 lifecycle：ACP 42/42（exit 0）、SUBAGENT 28/28（exit 0，串行复跑；并发跑多套 lifecycle 的失败不属支持模式）、BUILTIN 411/411（exit 0）、TOOLS exit 0、MCP 25/25（exit 0，含选择器追账：20 枚 Package fr-mcp→fr-mcp-core、1 枚测试改名追齐）、CONFIG 0 failed/14 skipped（真实队列）。
+- 四关：fmt/clippy/test/doc 全 EXIT=0。
+- guard：worktree 变更 118 项（含 .planning 等非合同面）；按 22c 判例 guard 结构性不可过，真门=四 cargo 关+lifecycle 直跑；结果以报告为准。
+- 待：explain/stamp 干跑（串行，避免与 guard 并发）→ 提交 → `cargo clean` 并报告释放空间。
+
+## 2026-11-10 — 挂死根因修复（早到外部结算丢失）
+
+- 复现测试 `an_early_external_settlement_is_applied_on_registration`（修复前失败）→ Manager 增有界 pending 结算缓冲 + 注册期排空（双锁握手）→ fr-subagent 68 测全绿。
+- acp_delegate 两测试加 120s watchdog；重建工件后 10× 压力复跑 + acp_flow 验证中。
+- 因挂死中断的 explain 全量重跑不再执行；收口用已验证 lifecycle 结果 + stamp 干跑。
+
+## 2026-11-10 — Phase 26 队收口终态
+
+- 挂死修复后终验：fr-subagent 68 测；SUBAGENT lifecycle 28/28 exit 0；四关复跑全绿（fmt/clippy/workspace test/doc 均 EXIT=0）；acp_delegate 10× 压力 0 失败；acp_flow 2/2。
+- 四关细节：fmt（含 quality gate 内置 fmt 检查）绿；clippy 全绿（补 expect：schema validate/project、registry rail 测试、subagent catalog/manager 测试、acp_flow 长流程/guard 跨度）；workspace test TEST=0；doc DOC=0。
+- Phase 26 status → complete；Next Step → M4 SDK 勘察。待提交 + `cargo clean`。

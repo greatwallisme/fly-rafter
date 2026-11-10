@@ -52,9 +52,10 @@ use crate::session_reads::SessionReadsClient;
 /// them without pulling this shell's FFI export object into their
 /// link); the re-exports keep this path stable.
 pub use crate::agent_service::{
-    METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE,
-    METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT,
-    METHOD_RESUME, METHOD_SEND, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
+    METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INJECT,
+    METHOD_LIVE, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
+    METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
+    METHOD_STEER, SERVICE_NAME,
 };
 
 /// The dylib artifact's plugin name.
@@ -149,8 +150,18 @@ pub struct SessionMailbox {
     status: std::sync::Arc<crate::phase::StatusCell>,
     /// The declared agent route (dsh `AgentOptions.provider`/`.model`,
     /// fixed at construction): the query face's additive route fields
-    /// (the 17f Q1 ruling). First write wins.
+    /// (the 17f Q1 ruling). Re-created by a live `SET_OPTIONS` call.
     route: Mutex<Option<RouteFacts>>,
+    /// The declared agent options for future turns (the M3 ACP
+    /// `SET_OPTIONS` face); the driver reads this per request.
+    declared: Mutex<AgentOptions>,
+    /// The current turn's pinned selection (the M3 ACP follow-up
+    /// selection carrier): `(turn, options)` overrides `declared` while
+    /// that exact turn runs.
+    turn_selection: Mutex<Option<(u64, AgentOptions)>>,
+    /// Admitted-but-unclaimed message selections, keyed by message id
+    /// (pinned at claim, released at turn end).
+    pending_selections: Mutex<HashMap<String, AgentOptions>>,
     /// The remote maintenance window (the wire face of dsh
     /// `runMaintenance`): the shell's begin/poll/end faces and the
     /// driver's cancel arm share this one marker, and the driver mirrors
@@ -180,6 +191,22 @@ pub struct RouteFacts {
     pub model: Option<String>,
 }
 
+/// One live model-selection update (the M3 ACP `SET_OPTIONS` face and the
+/// follow-up selection carrier); absent fields stay unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteSelection {
+    /// The provider route key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The model id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The adapter-owned reasoning effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<fr_wire::ReasoningEffortId>,
+}
+
 /// One open maintenance window: the capability token the remote job
 /// echoes back, plus the abort flag the driver's cancel arm sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +233,9 @@ impl SessionMailbox {
             outbound,
             status: std::sync::Arc::new(crate::phase::StatusCell::new()),
             route: Mutex::new(None),
+            declared: Mutex::new(AgentOptions::default()),
+            turn_selection: Mutex::new(None),
+            pending_selections: Mutex::new(HashMap::new()),
             window: Mutex::new(None),
             transition: Mutex::new(()),
             inner: Mutex::new(MailboxInner {
@@ -258,6 +288,137 @@ impl SessionMailbox {
     /// Panics if a shared lock is poisoned (a holder panicked).
     pub fn route(&self) -> Option<RouteFacts> {
         self.route.lock().expect("route lock poisoned").clone()
+    }
+
+    /// Replaces the declared options for future turns (the create/resume
+    /// initialization and the M3 ACP `SET_OPTIONS` face).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shared lock is poisoned (a holder panicked).
+    pub fn set_declared_options(&self, options: AgentOptions) {
+        *self
+            .declared
+            .lock()
+            .expect("declared options lock poisoned") = options;
+    }
+
+    /// Reads the declared options for future turns.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shared lock is poisoned (a holder panicked).
+    #[must_use]
+    pub fn declared_options(&self) -> AgentOptions {
+        self.declared
+            .lock()
+            .expect("declared options lock poisoned")
+            .clone()
+    }
+
+    /// Applies one live `SET_OPTIONS` selection: present fields replace
+    /// the declared values, absent fields stay (the dsh
+    /// `set_config_option` single-field mutation), and the query route
+    /// facts follow.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shared lock is poisoned (a holder panicked).
+    pub fn apply_selection(&self, selection: &RouteSelection) {
+        let mut options = self
+            .declared
+            .lock()
+            .expect("declared options lock poisoned");
+        if let Some(provider) = &selection.provider {
+            options.provider = Some(provider.clone());
+        }
+        if let Some(model) = &selection.model {
+            options.model = Some(model.clone());
+        }
+        if let Some(effort) = &selection.reasoning_effort {
+            options.reasoning_effort = Some(effort.clone());
+        }
+        let mut route = self.route.lock().expect("route lock poisoned");
+        *route = Some(RouteFacts {
+            provider: options.provider.clone(),
+            model: options.model.clone(),
+        });
+    }
+
+    /// Queues one admitted message's pinned selection (the follow-up
+    /// selection carrier); the driver pins it when it claims the message.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shared lock is poisoned (a holder panicked).
+    pub fn queue_selection(&self, message_id: &str, selection: AgentOptions) {
+        self.pending_selections
+            .lock()
+            .expect("pending selections lock poisoned")
+            .insert(message_id.to_owned(), selection);
+    }
+
+    /// Pins the claimed batch's queued selection for one turn; the first
+    /// queued member wins (the ACP one-prompt contract).
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shared lock is poisoned (a holder panicked).
+    pub fn pin_selection(&self, turn: u64, claimed: &[Message]) {
+        let mut pending = self
+            .pending_selections
+            .lock()
+            .expect("pending selections lock poisoned");
+        let mut pinned = None;
+        for message in claimed {
+            let Some(id) = crate::inbox::message_id(message) else {
+                continue;
+            };
+            if let Some(selection) = pending.remove(id.as_str()) {
+                pinned = Some(selection);
+                break;
+            }
+        }
+        drop(pending);
+        if let Some(selection) = pinned {
+            *self
+                .turn_selection
+                .lock()
+                .expect("turn selection lock poisoned") = Some((turn, selection));
+        }
+    }
+
+    /// The selection pinned for one exact turn, when one is active.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shared lock is poisoned (a holder panicked).
+    #[must_use]
+    pub fn pinned_selection(&self, turn: u64) -> Option<AgentOptions> {
+        self.turn_selection
+            .lock()
+            .expect("turn selection lock poisoned")
+            .as_ref()
+            .filter(|(pinned_turn, _)| *pinned_turn == turn)
+            .map(|(_, selection)| selection.clone())
+    }
+
+    /// Releases the pinned selection once its turn ends.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shared lock is poisoned (a holder panicked).
+    pub fn release_turn_selection(&self, turn: u64) {
+        let mut pinned = self
+            .turn_selection
+            .lock()
+            .expect("turn selection lock poisoned");
+        if pinned
+            .as_ref()
+            .is_some_and(|(pinned_turn, _)| *pinned_turn == turn)
+        {
+            *pinned = None;
+        }
     }
 
     /// Opens the remote maintenance window (the dsh `runMaintenance`
@@ -634,6 +795,10 @@ struct SendRequest {
 struct MessageRequest {
     session_id: String,
     message: Message,
+    /// The pinned selection admitted with this message (the M3 ACP
+    /// follow-up carrier); absent for ordinary queueing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<RouteSelection>,
 }
 
 /// `cancel` payload (dsh `cancel(cause, { keepInbox })`).
@@ -651,6 +816,16 @@ struct CancelRequest {
 #[serde(rename_all = "camelCase")]
 struct StatusRequest {
     session_id: String,
+}
+
+/// `set-options` payload (the M3 ACP live model-control face): the
+/// selection fields replace the declared values they name.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetOptionsRequest {
+    session_id: String,
+    #[serde(flatten)]
+    selection: RouteSelection,
 }
 
 /// `maintenance-begin` payload (the remote job's window admission).
@@ -706,6 +881,52 @@ fn parse<T: serde::de::DeserializeOwned>(payload: &[u8], entry: &str) -> Result<
     serde_json::from_slice(payload).map_err(|error| format!("{entry} payload is invalid: {error}"))
 }
 
+/// Queues one follow-up input and its admitted selection pin (the M3
+/// ACP follow-up selection carrier).
+fn enqueue_followup(sessions: &SessionMap, request: &MessageRequest) {
+    let mailbox = session_mailbox(sessions, &request.session_id);
+    if let Some(selection) = &request.selection
+        && let Some(id) = crate::inbox::message_id(&request.message)
+    {
+        mailbox.queue_selection(
+            id.as_str(),
+            AgentOptions {
+                provider: selection.provider.clone(),
+                model: selection.model.clone(),
+                reasoning_effort: selection.reasoning_effort.clone(),
+                max_tokens: None,
+            },
+        );
+    }
+    mailbox.enqueue(InboundCommand::Input {
+        target: InboxTarget::NextTurn,
+        message: request.message.clone(),
+        wakeup: true,
+    });
+}
+
+/// Applies one live selection to a registered session (the M3 ACP
+/// `SET_OPTIONS` arm); unknown sessions refuse without minting a mailbox.
+fn set_options(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: SetOptionsRequest = parse(payload, "set-options")?;
+    let mailbox = {
+        sessions
+            .sessions
+            .lock()
+            .expect("session map lock poisoned")
+            .get(&request.session_id)
+            .cloned()
+    };
+    let Some(mailbox) = mailbox else {
+        return Err(format!(
+            "agent \"{}\" is not registered",
+            request.session_id
+        ));
+    };
+    mailbox.apply_selection(&request.selection);
+    Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
+}
+
 /// Serves one agent-service method invocation locally: a pure
 /// (JSON-in, JSON-out) function over the session map so the shell
 /// surface stays testable.
@@ -717,6 +938,10 @@ fn parse<T: serde::de::DeserializeOwned>(payload: &[u8], entry: &str) -> Result<
 /// # Errors
 ///
 /// Returns the failure text the host surfaces as `STATUS_FAILED`.
+///
+/// # Panics
+///
+/// Panics if the session map lock is poisoned by a concurrent panic.
 pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Vec<u8>, String> {
     match method {
         METHOD_SEND => {
@@ -745,11 +970,7 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
         }
         METHOD_FOLLOWUP => {
             let request: MessageRequest = parse(payload, "followup")?;
-            session_mailbox(sessions, &request.session_id).enqueue(InboundCommand::Input {
-                target: InboxTarget::NextTurn,
-                message: request.message,
-                wakeup: true,
-            });
+            enqueue_followup(sessions, &request);
         }
         METHOD_CANCEL => {
             let request: CancelRequest = parse(payload, "cancel")?;
@@ -768,6 +989,9 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
                 "abiVersion": ABI_VERSION,
             }))
             .unwrap_or_default());
+        }
+        METHOD_SET_OPTIONS => {
+            return set_options(sessions, payload);
         }
         METHOD_STATUS => {
             let request: StatusRequest = parse(payload, "status")?;
@@ -846,6 +1070,10 @@ fn dispatch_lifecycle(
         }),
         METHOD_LIVE => Some(live_probe(state, payload)),
         METHOD_REALM_ADOPT => Some(realm_adopt_handshake(state, payload)),
+        METHOD_DISPOSE => Some(match current_role(state) {
+            Role::Child => dispose_local_session(state, payload),
+            _ => parent_dispose_arm(state, payload),
+        }),
         _ => None,
     }
 }
@@ -1426,6 +1654,63 @@ fn shutdown_and_join(
     }
 }
 
+/// The child-role dispose: join one local session's driver after its
+/// mailbox asks for shutdown (the M3 ACP `session/close` inside the
+/// session realm).
+fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: SessionRequest = parse(payload, "dispose")?;
+    let mailbox = state
+        .sessions
+        .sessions
+        .lock()
+        .expect("session map lock poisoned")
+        .remove(&request.session_id);
+    let Some(mailbox) = mailbox else {
+        return Err(format!(
+            "agent \"{}\" is not registered",
+            request.session_id
+        ));
+    };
+    mailbox.request_shutdown();
+    let driver = state
+        .drivers
+        .lock()
+        .expect("driver registry lock poisoned")
+        .remove(&request.session_id);
+    if let Some(driver) = driver {
+        driver
+            .join()
+            .map_err(|_join_error| "session driver join panicked".to_owned())?;
+    }
+    Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
+}
+
+/// The parent-role dispose: retire the session realm on a plugin-owned
+/// thread (the ABI v6 thread discipline); the realm teardown joins the
+/// child driver.
+fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: SessionRequest = parse(payload, "dispose")?;
+    let entry = state
+        .realms
+        .lock()
+        .expect("realm registry lock poisoned")
+        .remove(&request.session_id);
+    let Some((_realm, child)) = entry else {
+        return Err(format!(
+            "agent \"{}\" is not registered",
+            request.session_id
+        ));
+    };
+    let outbound = state.sessions.outbound;
+    let retired =
+        std::thread::scope(|scope| scope.spawn(move || outbound.realm_retire(child)).join());
+    match retired {
+        Ok(Ok(())) => Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default()),
+        Ok(Err(error)) => Err(format!("session realm dispose failed: {error}")),
+        Err(_) => Err("session realm dispose panicked".to_owned()),
+    }
+}
+
 unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
     // SAFETY: the host guarantees a `cap`-sized out-buffer and a writable
     // `len` slot (export-table contract).
@@ -1639,12 +1924,14 @@ mod export;
 mod tests {
     use super::{
         CancelCause, InboundCommand, LifecycleArm, METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE,
-        METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_MAINTENANCE_BEGIN,
+        METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_MAINTENANCE_BEGIN,
         METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME,
-        METHOD_SEND, METHOD_STATUS, METHOD_STEER, PLUGIN_NAME, SessionMap, ShellState, dispatch,
-        dispatch_lifecycle, dispatch_routed, handle_chunk_ready, handle_tools_settled,
-        parent_lifecycle_arm, realm_adopt_handshake, session_mailbox, shutdown_and_join,
+        METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, PLUGIN_NAME, SessionMap,
+        ShellState, dispatch, dispatch_lifecycle, dispatch_routed, handle_chunk_ready,
+        handle_tools_settled, parent_lifecycle_arm, realm_adopt_handshake, session_mailbox,
+        shutdown_and_join,
     };
+    use crate::driver::AgentOptions;
     use crate::inbox::InboxTarget;
     use crate::outbound::Outbound;
     use crate::realm_parent::Role;
@@ -2633,6 +2920,91 @@ mod tests {
             state.realms.lock().expect("realm registry lock").is_empty(),
             "no realm residue is registered"
         );
+    }
+
+    /// The live model-control face: present selection fields update the
+    /// declared options and the query route facts; an unknown session
+    /// refuses without minting a mailbox.
+    #[test]
+    fn set_options_updates_the_declared_route() {
+        let map = empty_map();
+        let _mailbox = session_mailbox(&map, "s1");
+        let payload = serde_json::json!({
+            "sessionId": "s1",
+            "provider": "openai",
+            "model": "gpt-x",
+            "reasoningEffort": "high",
+        });
+        dispatch(METHOD_SET_OPTIONS, payload.to_string().as_bytes(), &map).expect("set options");
+        let status: serde_json::Value = serde_json::from_slice(
+            &dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status"),
+        )
+        .expect("json");
+        assert_eq!(status["provider"], "openai");
+        assert_eq!(status["model"], "gpt-x");
+        let error = dispatch(
+            METHOD_SET_OPTIONS,
+            br#"{"sessionId":"ghost","provider":"p","model":"m"}"#,
+            &map,
+        )
+        .expect_err("unknown session refuses");
+        assert_eq!(error, "agent \"ghost\" is not registered");
+        assert!(
+            !map.sessions
+                .lock()
+                .expect("session map lock")
+                .contains_key("ghost"),
+            "the refusal mints no mailbox"
+        );
+    }
+
+    /// The follow-up selection pins exactly its turn and releases at the
+    /// turn end (the M3 ACP pin contract).
+    #[test]
+    fn pinned_selection_lives_for_one_turn() {
+        let map = empty_map();
+        let mailbox = session_mailbox(&map, "s1");
+        let message = user_message("pin");
+        let id = crate::inbox::message_id(&message).expect("fixture message id");
+        mailbox.queue_selection(
+            id.as_str(),
+            AgentOptions {
+                provider: Some("p".to_owned()),
+                model: Some("pinned".to_owned()),
+                reasoning_effort: None,
+                max_tokens: None,
+            },
+        );
+        mailbox.pin_selection(2, std::slice::from_ref(&message));
+        let pinned = mailbox.pinned_selection(2).expect("pinned");
+        assert_eq!(pinned.model.as_deref(), Some("pinned"));
+        assert!(mailbox.pinned_selection(1).is_none());
+        mailbox.release_turn_selection(2);
+        assert!(mailbox.pinned_selection(2).is_none());
+    }
+
+    /// The parent dispose retires the session realm and drops the
+    /// registry entry; a second dispose fails closed.
+    #[test]
+    fn parent_dispose_retires_the_session_realm() {
+        let fake = Box::leak(Box::new(RealmFake::new()));
+        let state = parent_state(fake);
+        let payload = serde_json::json!({ "sessionId": "s1", "cwd": "/repo" });
+        parent_lifecycle_arm(&state, payload.to_string().as_bytes(), LifecycleArm::Create)
+            .expect("create registers the realm");
+        assert!(!state.realms.lock().expect("realm registry lock").is_empty());
+        dispatch_lifecycle(METHOD_DISPOSE, br#"{"sessionId":"s1"}"#, &state)
+            .expect("the dispose arm serves")
+            .expect("dispose succeeds");
+        assert_eq!(fake.retires(), vec![3], "the child handle is retired");
+        assert!(
+            state.realms.lock().expect("realm registry lock").is_empty(),
+            "the registry entry is dropped"
+        );
+        let error = dispatch_lifecycle(METHOD_DISPOSE, br#"{"sessionId":"s1"}"#, &state)
+            .expect("the dispose arm serves")
+            .expect_err("a second dispose refuses");
+        assert_eq!(error, "agent \"s1\" is not registered");
     }
 
     /// Role adoption is fail-closed: an unadopted activation refuses

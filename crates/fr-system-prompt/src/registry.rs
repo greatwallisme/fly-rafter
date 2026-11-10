@@ -88,8 +88,14 @@ pub struct ToolProviderRegistration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSectionSpec {
-    /// Unique name; a duplicate registration throws.
+    /// Unique name within its scope; a duplicate registration throws.
     pub name: String,
+    /// The owning session for a session-scoped section (the M3 ACP
+    /// dynamic MCP mounts); absent for the global layer. Assembly only
+    /// includes a scoped section when its session matches the assembling
+    /// context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// Sections concatenate in ascending order; equal orders use
     /// code-unit name order.
     pub order: f64,
@@ -330,6 +336,16 @@ fn compare_names(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
+/// The registry key of one section registration: the bare name for the
+/// global layer, a NUL-joined key for a session scope (names are unique
+/// within a scope, so the same name may exist globally and per session).
+fn section_key(name: &str, session_id: Option<&str>) -> String {
+    session_id.map_or_else(
+        || name.to_owned(),
+        |session| format!("{session}\u{0}{name}"),
+    )
+}
+
 /// Order sections by explicit placement, then deterministically by name
 /// (dsh `comparePromptSections`).
 fn compare_prompt_sections(a: &PromptSectionSpec, b: &PromptSectionSpec) -> Ordering {
@@ -399,6 +415,7 @@ impl SystemPromptRegistry {
             registry.sections.insert(
                 HARNESS_IDENTITY_SECTION.to_string(),
                 PromptSectionSpec {
+                    session_id: None,
                     name: HARNESS_IDENTITY_SECTION.to_string(),
                     order: order_value("HARNESS_IDENTITY"),
                     text: SectionText::Literal(HARNESS_IDENTITY_TEXT.to_string()),
@@ -422,6 +439,7 @@ impl SystemPromptRegistry {
             registry.sections.insert(
                 name.to_string(),
                 PromptSectionSpec {
+                    session_id: None,
                     name: name.to_string(),
                     order: order_value(order_name),
                     text: SectionText::Literal(text),
@@ -462,20 +480,27 @@ impl SystemPromptRegistry {
                 spec.name
             )));
         }
-        if self.sections.contains_key(&spec.name) {
+        let key = section_key(&spec.name, spec.session_id.as_deref());
+        if self.sections.contains_key(&key) {
             return Err(PromptError::new(format!(
                 "prompt section \"{}\" is already registered{DUPLICATE_HINT}",
                 spec.name
             )));
         }
-        self.sections.insert(spec.name.clone(), spec);
+        self.sections.insert(key, spec);
         Ok(())
     }
 
-    /// Removes one section registration; an absent name is a no-op (the
-    /// dsh disposer is idempotent).
+    /// Removes one global section registration; an absent name is a no-op
+    /// (the dsh disposer is idempotent).
     pub fn unregister_section(&mut self, name: &str) {
-        self.sections.shift_remove(name);
+        self.sections.shift_remove(&section_key(name, None));
+    }
+
+    /// Removes one section registration in its scope; an absent entry is a
+    /// no-op.
+    pub fn unregister_section_scoped(&mut self, name: &str, session_id: Option<&str>) {
+        self.sections.shift_remove(&section_key(name, session_id));
     }
 
     /// Registers one ordered dynamic context (dsh `context`).
@@ -585,6 +610,19 @@ impl SystemPromptRegistry {
         !self.suppressions.is_empty()
     }
 
+    /// The section definitions visible to one assembling context: the
+    /// global layer plus the context session's scoped sections (the M3
+    /// ACP dynamic MCP mounts).
+    fn visible_sections<'a>(&'a self, context: &WireAssembleContext) -> Vec<&'a PromptSectionSpec> {
+        let assembling_session = context.session_id.as_deref();
+        self.sections
+            .values()
+            .filter(|section| {
+                section.session_id.is_none() || section.session_id.as_deref() == assembling_session
+            })
+            .collect()
+    }
+
     /// Assembles providers into one model input, applies canonical
     /// ordering, runs the waterfall, then enforces any complete section
     /// and current suppression (dsh `assemble`).
@@ -609,7 +647,7 @@ impl SystemPromptRegistry {
             };
             variables.insert(name.clone(), value);
         }
-        let mut section_definitions: Vec<&PromptSectionSpec> = self.sections.values().collect();
+        let mut section_definitions = self.visible_sections(context);
         section_definitions.sort_unstable_by(|a, b| compare_prompt_sections(a, b));
         let complete_names: Vec<&str> = section_definitions
             .iter()
@@ -837,6 +875,7 @@ mod tests {
     )]
     fn literal_section(name: &str, order: i64, text: &str) -> PromptSectionSpec {
         PromptSectionSpec {
+            session_id: None,
             name: name.to_string(),
             order: order as f64,
             text: SectionText::Literal(text.to_string()),
@@ -893,6 +932,85 @@ mod tests {
             variables: HashMap::new(),
             tools: HashMap::new(),
         }
+    }
+
+    /// Session-scoped sections are visible only to their own session, the
+    /// same name is free across sessions and beside a global section, and
+    /// the scoped disposer removes only its own entry.
+    #[test]
+    fn scoped_sections_are_visible_only_to_their_session() {
+        fn texts(registry: &SystemPromptRegistry, session: &str) -> Vec<(String, String)> {
+            let context: WireAssembleContext =
+                serde_json::from_value(serde_json::json!({ "sessionId": session }))
+                    .expect("context");
+            let mut resolver = blank_resolver();
+            registry
+                .assemble(&context, &mut resolver)
+                .expect("assemble")
+                .sections
+                .into_iter()
+                .map(|section| (section.name, section.text))
+                .collect()
+        }
+        let mut registry =
+            SystemPromptRegistry::new(&RegistryConfig::default()).expect("default config");
+        registry
+            .register_section(literal_section("guide", 100, "global"))
+            .expect("global section");
+        let mut first = literal_section("mcp:a", 200, "first instructions");
+        first.session_id = Some("s1".to_owned());
+        registry.register_section(first).expect("first scoped");
+        let mut second = literal_section("mcp:b", 200, "second instructions");
+        second.session_id = Some("s2".to_owned());
+        registry.register_section(second).expect("second scoped");
+        let mut shared = literal_section("guide", 300, "session guide");
+        shared.session_id = Some("s1".to_owned());
+        registry
+            .register_section(shared)
+            .expect("a scoped name may repeat beside the global one");
+
+        let first = texts(&registry, "s1");
+        assert!(
+            first
+                .iter()
+                .any(|(name, text)| name == "mcp:a" && text == "first instructions")
+        );
+        assert!(
+            first
+                .iter()
+                .any(|(name, text)| name == "guide" && text == "session guide")
+        );
+        assert!(!first.iter().any(|(name, _)| name == "mcp:b"));
+        let second = texts(&registry, "s2");
+        assert!(
+            second
+                .iter()
+                .any(|(name, text)| name == "mcp:b" && text == "second instructions")
+        );
+        assert!(!second.iter().any(|(name, _)| name == "mcp:a"));
+        let third = texts(&registry, "s3");
+        assert!(
+            !third
+                .iter()
+                .any(|(name, _)| name == "mcp:a" || name == "mcp:b")
+        );
+        assert!(
+            third
+                .iter()
+                .any(|(name, text)| name == "guide" && text == "global")
+        );
+
+        registry.unregister_section_scoped("mcp:a", Some("s1"));
+        assert!(
+            !texts(&registry, "s1")
+                .iter()
+                .any(|(name, text)| name == "mcp:a" && text == "first instructions")
+        );
+        assert!(
+            texts(&registry, "s2")
+                .iter()
+                .any(|(name, _)| name == "mcp:b")
+        );
     }
 
     #[test]
@@ -1108,6 +1226,7 @@ mod tests {
         let mut registry = SystemPromptRegistry::new(&RegistryConfig::default()).expect("config");
         registry
             .register_section(PromptSectionSpec {
+                session_id: None,
                 name: "endpoint".to_string(),
                 order: 5.0,
                 text: SectionText::Endpoint {

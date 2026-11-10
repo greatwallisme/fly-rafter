@@ -25,6 +25,9 @@ satisfies: [REQ-FR-TOOLS]
 - crates/fr-guard-repeat-reminder/**
 - crates/fr-guard-timeout/**
 - crates/fr-agent-loop/**
+- crates/fr-wire/**（tools 服务选择子与会话参数常量；M3 ACP 会话作用域工具层）
+- crates/fr-mcp/**（会话作用域注册的消费面；M3 ACP）
+- crates/fr-ptc/**（run_code 会话作用域工具枚举；M3 ACP）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.

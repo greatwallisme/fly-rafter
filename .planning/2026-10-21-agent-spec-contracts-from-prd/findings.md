@@ -3858,3 +3858,190 @@ Q43-A（内部精确总线 + 宿主泵事件中继）= 织物的事件车道，�
 3. shadow approval 的空逻辑行不产生预览行；fr 的“尾部必须可见”要求需按 PRD 处理。
 4. activity warn 阈值严格 >30s（fr 可沿用）。
 5. 历史 TUI 的 Ctrl+O 是三态循环，shadow 的 Ctrl+O 是“最新工具卡”——PRD 取后者。
+
+## 2026-11-10 — Phase 26（M3 ACP）勘察：dsh 真源 + fr 缝位 + 缺口账
+
+状态恢复：plan dir 解析成功；工作树净；HEAD=f4d6068（M2 TUI 收官）。Next Step=M3 ACP 勘察。
+
+### 真源与覆盖
+
+- dsh 服务端 `packages/acp/acp/src/*.ts` 共 1,869 行全读：index.ts(540) / session.ts(566) / content.ts(237) / model-control.ts(237) / mcp.ts(143) / updates.ts(111) / codec.ts(35)；行为权重按 index/session/model-control/content/mcp/updates/codec 次序。
+- 客户端桥 `packages/subagent/subagent-acp/src/{index,run}.ts` 747 行全读；bundle `packages/bundle/acp-app/{src/index.ts,cordis.patch.yml}` 全读。
+- ACP wire 权威：dsh 钉 `@agentclientprotocol/sdk@1.4.0`（pnpm-lock.yaml:16111）。本机无 node_modules，已从 npmmirror 取 `sdk-1.4.0.tgz` 解包至 `/tmp/acp-sdk-1.4.0/package`（会话期临时；schema.json 364K + dist/stream.js/jsonrpc.js/protocol-router.js/schema/index.js）。
+- dsh ACP 测试面（行为清单，用于场景设计）：bridge.spec.ts 43 枚（含 "allows the same MCP server namespace in independent sessions"、close 隔离邻居、resume 不重放、mid-turn 改模型只影响下一 turn、config 拓扑变化）、approval/edges/multi-session/dispose/updates/content/mcp/model-control/codec 等 10 文件。
+
+### ACP v1 协议引擎语义（SDK 1.4.0 实测）
+
+- 帧：换行分隔 JSON，空行跳过；坏 JSON → `-32700` parse error 响应；非 object/array → `-32600`；响应串行写出（stream.js）。
+- 首包强制 `initialize` 请求（单条或单条批）；否则写错误后关闭连接（protocol-router.js:55-180）。protocolVersion 为 u16；客户端请求 >=1 时选 v1；params 非对象/版本非法 → invalidProtocolVersion；批量仅在 v2 协商后启用，v1 关闭（connection.js:163-167）。
+- 方法名常量：`initialize`/`authenticate`/`session/{new,list,resume,close,prompt,cancel,set_config_option}`、客户端 `session/{update,request_permission}`、协议 `$/cancel_request`（schema/index.js:2-51）。
+- 错误码：-32700/-32600/-32601 method not found/"-32602 invalid params"/-32603 internal/-32800 request cancelled/-32000 auth required（jsonrpc.js:975-1040）。`$/cancel_request {requestId}` 中止在途请求并以 -32800 响应；未知 id no-op（jsonrpc.js:855、122-126）。
+- handlers：dsh 只注册 9 个 agent 方法与 1 个 cancel 通知；`session/load|delete|fork|set_mode|providers/*|mcp/message` 等未注册 → -32601（即"A 不支持面被拒"的 wire 形态）。
+- initialize 响应形状：`{protocolVersion, agentInfo:{name,version}, agentCapabilities:{mcpCapabilities:{http},promptCapabilities:{image,audio,embeddedContext},sessionCapabilities:{close:{},list:{},resume:{}}}, authMethods:[]}`（dsh index.ts:180-194）。
+- session/update 通知：`{sessionId, update}`；dsh 产出 `agent_message_chunk{messageId,content}`、`agent_thought_chunk{messageId,content}`、`tool_call{toolCallId,title,kind:'other',status:'in_progress',rawInput}`、`tool_call_update{toolCallId,status,content[]}`、`config_option_update{configOptions}`、`usage_update{used,size}`（updates.ts 全 + session.ts:214-237）。
+- 模型选择：AcpModelControl（model-control.ts:32-231）：options 由 live provider catalog 分组（listProviders/listModels）+ 精确模型 reasoning efforts；选中值 `JSON.stringify([provider,model])`；reasoning 值 ''=Provider default（仅当模型无 defaultEffort 时提供）；set 串行化（serialize 尾链，失败不卡死）；route 解析走 resolveCallConfig（server 侧 resolveSelection）。
+- 生命周期：prompt 单飞行槽（invalidParams 'a prompt is already in flight for this session'）；准入快照 selection→两次 agent 存活校验→内容准入（image 能力/路由校验/durable 写入）→followup→settlement 循环 race(whenIdle,cancelled)→waitForChildren→outputTail→seq 未变才退（session.ts:246-335/512-565）；cancel：无 prompt 时 agent.cancel({kind:'user'})；close 幂等共享（session.ts:447-487）。
+- resume：拒绝活跃/activating/子代理/父会话非空；cwd realpath 物理等同（不可解析时词法 resolve 比较）；恢复选择 selectionFor(logged requestHeader.config, fallback)（session.ts:78-94）；恢复不重放旧更新（监听在恢复后接入）。
+- list：过滤活跃/activating/子代理/parentSession/cwd 缺失或非绝对；createdAt 降序 + id UTF-8 字节序；cursor=base64url(JSON [createdAt,sessionId])，正则 ^[A-Za-z0-9_-]+$ + 重编码 canonical 比较；页大小配置默认 100，nextCursor=页尾项（index.ts:296-335/478-517）。
+- MCP 声明：stdio `{name,command,args,env[],cwd=session.cwd,failOnStartupError:true}`；http `{name,url,headers[]}`；名称归一（[A-Za-z0-9_-]{1,32} 否则 NFKD slug+sha256 前 8）；重复名拒绝；env 名禁止空/=/NUL；header 名值校验 + 大小写不敏感去重；URL 仅 http/https；其它 transport 拒绝（mcp.ts 全）。
+- 图片：能力通告 = attachments 支持栅格 mime ∩ llm.resolveModelInfo(provider,model).inputModalities 含 image；prompt 准入 mime 白名单 png/jpeg/webp/gif + 严格 canonical base64 + 重编码相等；未通告/detail invalid；assistant 图片回读附件存储再 base64（content.ts 全）。
+- 更新交付失败仅记 outputError 并在 settlement 时判 internal error，不阻断 turn（session.ts:354-367/541-544）。
+- tool_result 状态：message.isError===true → failed，否则 completed；malformed tool arguments 保留为字符串 rawInput（updates.ts:69-111）。
+- codec：completed→end_turn、max-tokens→max_tokens、aborted→end_turn、interrupted→cancelled、blocked/error→end_turn（codec.ts:14-35）。
+- acp-app bundle：base + `session-title-llm disabled` + personaPrefix "You are a coding agent powered by the {{model}} model." + 行 acp-app-startup(inject acpAppStartup) + acp(provider/model)；`--help` 不启动 transport；stdin EOF → 退出（cordis.patch.yml、src/index.ts）。
+- 委派桥：subprocess.spawn(stdio stdin pipe/stdout pipe/stderr inherit, env 清洗后合并显式 env, graceMs)，initialize(clientCapabilities:{})→session/new(cwd,mcpServers:[])→prompt；只收集 agent_message_chunk 文本（AssistantOutputFold）；permission 策略 allow/reject（allow 选第一个 allow_once/allow_always，否则 cancelled）；stopReason 映射 end_turn→completed、max_tokens→max-tokens、refusal→refusal、cancelled→aborted、max_turn_requests/未知→error；dispose：stdin EOF→grace→SIGTERM→SIGKILL（run.ts:192-242/336-618）。
+
+### fr 侧缝位事实（file:line）
+
+- 会话 realm 由 fr-agent-loop 自建：CREATE/RESUME 首调 adopt Parent → realm_spawn 自己的 dylib → REALM_ADOPT 握手 → realm_require 原调用；realm 登记于 state.realms（crates/fr-agent-loop/src/plugin_shell.rs:824-990、1377-1381）。realm_spawn 只带 artifact path，不携带 config（dougong-abi lib.rs:443-470；dougong-dylib/src/realm.rs:256-364，`plugin(plugin, None)` 在 :303）。
+- agent 服务无 DISPOSE；生命周期面只有 CREATE/RESUME/LIVE/REALM_ADOPT（plugin_shell.rs:833-851）。LIVE 在 parent 侧查 realms（:1280-1295）；STATUS 经 realm 路由（:1052-1076），回复 `{status,provider?,model?}`（:772-790）。
+- driver 的 AgentOptions 构造时固定（driver.rs:76-88）；prepare_request 每请求只读 options + persisted request/header（driver.rs:1945-1999）；无运行时 set-options/pin 面。
+- fr-tools 注册表单全局层，scoped 扩展未实现：registry.rs:228-234（"single global layer" 注释）、:457-470（restrict 直接返回 scoped-context 拒绝）、:533-540（get 全局）、:580-593（visible_tools 全局）；WIRE_SCHEMAS 请求无载荷（crates/fr-tools/src/service.rs:1531-1534）；工具调用已带 agent=会话 id（tools_client.rs:62-75/164）。
+- fr-mcp 每 loader 行一连接：activate 解析行 config（plugin_shell.rs:36-55；config.rs:66-137）；无运行时会话挂载/卸载服务面。
+- fr-subagent External 槽存在但为占位：ExternalRun.result 是已结算值、is_terminal 恒 false（manager.rs:240-280、759-835、971-978）；Provider 注册为进程内闭包 Provider::external（:2055-2065）；subagents 服务面只有 DESCRIBE/START/INTERRUPT/SEND/WAIT_FOR_CHILDREN/LIST_CHILDREN/LIST_DESCENDANTS/工具臂（crates/fr-wire/src/services.rs:933-1007），无注册外部 provider/结果轮询/排干/处置。
+- fr-subagent 行 config 只接受 provider spawn|fork（plugin_shell.rs:46-76）；bundle 行 `subagent.provider: spawn`。
+- subprocess 面 stdin 仅 Ignore/Data（写入后关闭），无流式 WRITE；stdout 为 collect offset 读（crates/fr-shell/src/subprocess.rs:62-74、90-99；fr-wire services.rs:490-509）。
+- session-persistence 持久面：PERSISTED_LIST（全部会话头）与 PERSISTED_COLD_READ（完整冷日志）（crates/fr-session/src/service.rs:118-129）；request_header 面只服务活跃会话（:823-832）。
+- llm 面仅有 PREPARE_CALL/BEGIN/DRAIN/ABORT/RESOLVE_MODEL_INFO/IMAGE_REQUEST_PRICING/FILE_REQUEST_TEXT/REGISTER_ROUTE（services.rs:696-738）——无 listProviders/listModels；adapter trait 有 async list_models（crates/fr-llm/src/adapter.rs:661）。
+- attachments 面仅 SAVE_IMAGE 单张 + IMAGE_LIMITS + IMAGE_HOST_PATH（services.rs:638-660）；无批量保存、无 READ_IMAGE（assistant 图片回读缺口）。
+- approval 面有 REGISTER_ANSWERER/UNREGISTER_ANSWERER（services.rs:348-376）+ Answerer 链（crates/fr-approval/src/lib.rs:126-199）；Ask 带 agent/tool_name/call_id/subject。
+- 入口：EntryKind 仅 Headless/Tui（crates/fr-config/src/stack.rs:59-88）；bundle 目录仅 headless/tui（crates/fr-config/src/bundles/）；entry 行/插件映射在 crates/fr/src/assembly.rs:130-142；退出事件 headless/exit、tui/exit（crates/fr/src/exit_watcher.rs:21-24）；TUI 入口的 argv/--help 模式在 crates/fr-tui/src/plugin_shell.rs:764-806（`Usage: fr tui ...`，help→stdout→exit 0）。
+- ACP 合约现状：specs/generated/task-req-fr-acp-acp.spec.md 30 场景，Allowed 仅 `crates/fr-acp/**`；REQ-FR-ACP 条款 1-7（knowledge/requirements/req-fr-acp-acp.md）；REQ-FR-SUBAGENT-10 仅 2 个 ACP 场景；PRD 18.3(:591-600)、M3(:729)、crate 清单(:165/:174)、品牌表(:192)。
+
+### 缺口账（M3 必须闭合）
+
+- G1 每会话 MCP 挂载与工具隔离：fr 无工具作用域层、无运行时会话挂载；dsh 测试断言跨会话同名隔离 + close 只处置本会话。
+- G2 模型选择动态控制：无 SET_OPTIONS/PIN；driver 路由不可变。
+- G3 会话作用域处置：agent 无 DISPOSE；subagents 无 DRAIN_DESCENDANTS。
+- G4 恢复路由：无持久 request/header 读取面（selectionFor 语义依赖）。
+- G5 协议引擎：无 JSON-RPC/ndjson/v1 首包 initialize/错误码/$cancel_request 实现。
+- G6 模型目录：llm 面无 listProviders/listModels（config options 依赖）。
+- G7 图片：attachments 无批量保存/READ_IMAGE。
+- G8 委派桥 stdin：subprocess 无流式 WRITE。
+- G9 委派桥 external provider：注册/结果/停止线上面缺，External 槽未完成。
+- G10 入口：EntryKind/Bundle/entry 行/acp 退出事件/rail 配置全缺。
+- G11 usage_update 的 context window：可自 session/event 的 request/context 折叠（无缺口，设计点）。
+- G12 拓扑变化 config_option_update：fr 无 llm/adapters-updated 事件，路由静态注册，视为 N-A（记录）。
+- G13 持久会话 stat：list 头可代（O(n)）；4A/4B 二选一。
+- G14 需求/场景：MCP 隔离与协议生命周期未入 REQ-FR-ACP 场景。
+
+### 待裁决（编号；事实与选项分离，未动码）
+
+Q1 工具作用域/MCP 隔离载体（1A 会话作用域工具层+fr-mcp mount；1B 1A+realm 组装；1C dsh scope 全栈；1D 19.2 全局偏离）
+Q2 模型控制（2A agent 服务 SET_OPTIONS+followup 携带 selection；2C realm 挂 fr-model-control）
+Q3 关闭处置（3A agent DISPOSE+subagents DRAIN_DESCENDANTS；3B 仅 agent DISPOSE+ACP 侧递归排干）
+Q4 恢复路由读取（4A PERSISTED_REQUEST_HEADER 新面；4B COLD_READ 折叠）
+Q5 协议引擎载体（5A fr-wire acp 模块+schema fixture；5B 仅类型共享；5C 新共享 rlib）
+Q6 委派桥 stdin（6A subprocess WRITE；6B terminals PTY；6C 进程内自建管道）
+Q7 external provider 线上面（7A subagents REGISTER_EXTERNAL/RESULT/STOP；7B fr-subagent 内建 ACP；7C 旁路 subagents）
+Q8 subagent-acp 行装位置（8A 与 dsh 一致不入 bundle、e2e 用 --patch；8B acp bundle 含；8C 独立 profile）
+Q9 验收客户端（9A Rust 客户端+schema 校验；9B Node 官方 SDK 脚本；9C 9A 必测+9B 可选人工）
+Q10 需求场景扩展（10A 扩 REQ-FR-ACP/REQ-FR-SUBAGENT 再生成；10B 仅合同 Decisions）
+
+### 2026-11-10 用户裁决（全 A）
+
+Q1A 会话作用域工具层 + fr-mcp mount/unmount；Q2A agent SET_OPTIONS + followup 携带 selection；Q3A agent DISPOSE + subagents DRAIN_DESCENDANTS；Q4A PERSISTED_REQUEST_HEADER 新面；Q5A fr-wire acp 模块 + SDK 1.4.0 schema fixture；Q6A subprocess WRITE 流式 stdin；Q7A subagents REGISTER_EXTERNAL/RESULT/STOP；Q8A subagent-acp 不入 acp bundle、e2e 用 --patch 组合；Q9A Rust 验收客户端 + 全帧 schema 校验；Q10A 扩 REQ-FR-ACP/REQ-FR-SUBAGENT 后重生成合同。
+
+裁决后动作：intake 扩条款+场景 → import/accepted/三门 → draft-specs 重生成 → 非目标 spec HEAD 恢复 + 绑定脚本重放 → ACP/SUBAGENT 及相关 spec 的 Allowed/Decisions 收口 → 实现。
+
+### 2026-11-10 Phase 26 实施中发现的 MCP 挂载分叉（Q11/Q12，未裁决不动码）
+
+- fr-mcp 的 descriptor 是工件级（全部实例共享）：若 provide 增 `mcp` 挂载面，则每个连接行实例都声明同一服务，多服务器部署（常态）在装载期即 duplicate provide；dylib ABI 无运行时 provide。
+- dsh 以 cordis per-agent scope 挂 mcp-client 实例解决；fr 的会话作用域只有 agent-loop 自建 realm（fr-acp 无法加入），用户在 Q1 已选 A（服务面 mount，不选 realm 组装）。
+- 既有 Q100 判例：跨插件设施=独立插件 provide 服务；插件间禁止 rlib 依赖。fr-mcp-resources 先例为拆 crate + 事件路由。
+- 结论：挂载面的"服务提供者身份"必须显式裁决，实现暂停在 fr-mcp 之前。
+
+Q11 选项：
+- 11A. 新 crate（如 fr-mcp-mount）+ 连接核心抽库（fr-mcp-core rlib）：插件间经 rlib 共享连接实现，PRD 4.5 需增列两个 crate（用户裁决）。
+- 11B. fr-mcp 单实例化：行 config 改 `servers: [...]` 列表，一个激活承载全部连接并 provide `mcp`（mount/unmount）；放弃 dsh 每服务器一 loader slot 的装配形态（内部结构重造允许，但需记 19.2 与 bundle/rail 改写）。
+- 11C. 回到 realm 组装：agent-loop CREATE 接受 scope 工件清单（fr-mcp 子工件 + INIT 配置传参），fr-acp 不持有 realm；工具作用域层保留。
+
+Q12（MCP 服务器说明段的作用域）：
+- 12A. system-prompt 增会话作用域 section（assembly 仅纳入本会话注册的段），对齐 dsh agent-scope 段。
+- 12B. 动态挂载不注册 `mcp:<server>` 说明段（记 19.2 偏差）。
+
+## 2026-11-10 — Phase 26 fr-acp 服务器设计定稿（实现前落盘）
+
+真源复盘（本回合全读）：dsh `packages/acp/acp/src/{index,session,content,model-control,mcp,updates,codec}.ts` 1,869 行 + SDK 1.4.0 `/tmp/acp-sdk-1.4.0/package/dist/{jsonrpc,stream,protocol-router}.js` 实测。关键协议事实：
+- 协议错误响应 id 为 null（`protocolErrorResponse`）：坏 JSON → `-32700` "Parse error"，非对象帧 → `-32600`；method not found → `-32601` message `"Method not found": <m>` data `{method}`；handler 抛错 → `-32603`。
+- 首包门（protocol-router.js:55-180）：通知/响应首包 → 直接关闭无响应；非 initialize 请求 → `-32600` "Invalid request: first ACP request must be initialize" 后关闭；params 非对象/版本非法 → `-32602` "initialize.protocolVersion must be a valid ACP protocol version"；版本 <1 → `-32600` "unsupported ACP protocol version N; this endpoint supports ACP protocol version 1"。**本合同场景写作「以 invalidRequest 拒绝并关闭」，故通知首包也回 -32600（id null）后关闭（比 SDK 多一行响应）。**
+- `$/cancel_request`：SDK 只 abort 信号，最终由 `errorToRequestResult` 把 AbortError 映射 -32800；dsh 的 handler 正常返回 `{stopReason:'cancelled'}`，所以 dsh 实际回结果而非 -32800。本合同明文要求「中止在途请求并回 -32800」，fr 采合同口径：取消登记后立即回 `-32800`（"Request cancelled"）并从在途表摘除，handler 之后的结果丢弃。
+- 写路径：每连接一把写锁（整行原子），每会话一条 outputTail 工作线程（按序写 session/update；assistant 图片回读、token-meter 度量在工作线程内 require）。
+- 判据（dsh 1:1）：turn/end `completed→end_turn`、`max-tokens→max_tokens`、`aborted→end_turn`、`interrupted→cancelled`、`blocked/error→end_turn`；prompt 结算 = idle + 无 progressing 子孙 + outputTail 排空 + seq 未变；settlement 期间 `agent/error` 记为 inflight.agentError，被后到 turn/end 治愈。
+- 模型控制：catalog = llm LIST_PROVIDERS/LIST_MODELS（失败 provider 分组空）+ RESOLVE_MODEL_INFO（reasoning efforts/defaultEffort、inputModalities）；选值 `JSON.stringify([provider,model])`；reasoning ''=Provider default 仅在模型无 defaultEffort 时给选项；state() 首次解析失败 fatal、其后解析失败降级为 routeAvailable=false。
+- 图片：能力 = attachments IMAGE_LIMITS 含栅格 mime ∩ RESOLVE_MODEL_INFO.inputModalities 含 image ∩ config provider+model；准入 = 严格 canonical base64（decode→re-encode 相等）+ mime 白名单 + 路由校验 + SAVE_IMAGES 批量；assistant 图片经 READ_IMAGE 回读。
+- MCP：名称归一 = `[A-Za-z0-9_-]{1,32}` 原样，否则 NFKD→非允许字符换 `_`→trim→取 20（空取 "server"）+"_"+sha256 前 8，截 32；重名拒绝；stdio command 绝对路径、env 名非空/不含'='/NUL、重复拒绝；http(s) URL、header RFC7230 token 校验、大小写不敏感去重；其它 transport 拒绝。落 `fr-mcp-core::ServerConfig`（kebab：transport/server-name/command/args/env/cwd/fail-on-startup-error）。
+- 恢复：PERSISTED_LIST 取 header（无 → 不可恢复；origin=subagent/parentSession 有值拒绝）；cwd realpath 物理等同（不可解析词法）；PERSISTED_REQUEST_HEADER 折叠日志路由优先（adapterDefaults.reasoningEffort 时丢弃 effort）；RESUME 携带该 selection。
+- list 游标：base64url 无填充 `[createdAt, sessionId]`，`^[A-Za-z0-9_-]+$` + 重编码 canonical 比对；过滤活跃/activating/LIVE/子代理/fork/cwd 非绝对；createdAt 降序、id UTF-8 字节序决胜；页尾为 nextCursor。
+- close 顺序：静默取消（abort 准入 + agent CANCEL user）→ 等 admissionDone → 等 idle → outputTail 屏障 → subagents DRAIN_DESCENDANTS → session-persistence SESSION_FLUSH `{id}` → agent DISPOSE → 摘除会话；逐项失败聚合 internal。
+- 审批桥：approval REGISTER_ANSWERER `{endpoint:{service,method}}`；endpoint 收 `{agent,tool_name,call_id,reason,subject,display_reason}`（snake_case，fr 自有 DTO），无会话/无 callId → `{answer:"delegate"}`；否则先 drainUpdates 再下行 `session/request_permission`（options 恒 allow-once/reject-once），cancelled→`{answer:"cancelled"}`、allow-once→`allowed-once`、其余→`rejected`。
+- 宿主装配：`EntryKind::Acp`（profile 名 acp）、`acp-entry` 行、`acp-startup` 服务、`acp/exit` 退出事件；入口事实文档新增 `entryConfig`（宿主覆盖入口行 config 前保留原声明 config，headless/tui 忽略该键），fr-acp 从 `entryConfig` 读 provider/model/session-list-page-size（默认 100）。
+- stdin：libc poll(fd0, 100ms)+read 的可中断读取线程（fr-tui env/keyboard.rs 同类 unsafe 判例），行切分复用 `fr_wire::acp::LineBuffer`；EOF → 静默收尾（关闭全部会话、排空在途响应）→ emit `acp/exit {code:0}`。
+- 线程纪律：每请求一线程（一连接多会话并行）；每会话一条事件工作线程 + watch（status/seq/epoch/context/endReason/agentError）；on_event 只投递不 require。
+
+### 2026-11-10 fr-acp 接线发现（两条硬事实）
+
+- **fr-session dylib 壳漏路由 1009**：`PERSISTED_REQUEST_HEADER` 在 service 层（service.rs:1072）与 fr-wire 常量都齐，但 `plugin_shell.rs` 的持久带 match 臂未含 1009，落 `other if >= METHOD_PROJECTIONS_REGISTER` → 「unknown session-projections method 1009」。fr-acp 的 resume 路由优先会因此拿不到日志路由。已补 arm + 壳层回归钉测 `the_persisted_request_header_face_routes_through_the_shell`。
+- **reasoning 选项 wire 形状**：dsh 的 `reasoning_effort` 选项 `options` 是扁平 choice 列表，model 选项才是 provider 分组；fr-wire 原来只有 `Vec<SessionConfigGroup>`。已改 `SessionConfigSelectOptions::{Flat,Grouped}`（untagged），model 用 Grouped、reasoning 用 Flat，序列化/反序列化各有钉测。
+- **入口事实 `entryConfig`**：宿主在入口行 config 注入 app/model 前保留声明 config（`bake_entry_facts`），fr-acp 的 provider/model/page-size 从 `entryConfig` 读；headless/tui 忽略该键。bare config（直接 patch 行/单测）按无 `app` 键识别。
+- **结算基线**：`prompt` 的 activity 基线必须在 FOLLOWUP 之前取快照（turn 可能在 `settle` 开始前整体跑完）；否则 `seq > baseline` 永不成立而挂死。取消完成路径的 idle 等待不受 cancelled 标志影响（只等 `!running`），对齐 dsh `cancellationDone`。
+- **入口事实与行 schema 校验的先后（e2e 逮出的真缺陷）**：宿主在 `compile_to_loader_doc` 里按 fr-schema rail 校验每行 config；若先把 facts（app/model）写进入口行 config 再编译，fr-acp rail 会拒绝整份 facts 文档 → 入口行 fail-closed → 「acp entry plugin did not resolve」。根修：**先编译（校验声明 config），再把 facts 烘进编译产物里的入口 slot**（`bake_entry_facts` + `loader_config`），声明 config 同时进 `entryConfig` 供插件 setup 校验/读取。18a 的 host_boot 钉测（入口 config 带 app.argv、relay 事实逐字 {app,model}）保持通过。
+
+## 2026-11-10 — Phase 26 队列 9 开工勘察（schema fixture + 全流程 e2e + 委派桥 e2e）
+
+- SDK 1.4.0 schema 真源在解包目录 `schema/schema.json`（370,113 B，`$schema` draft 2020-12，265 个 `$defs`；`x-side`/`x-method` 注解存在但 envelope 只约束 jsonrpc/id/method 字符串，params 为无判别联合）。fixture 目标：`crates/fr/tests/fixtures/acp/schema.json` + `source.json`（package/version/origin/sha256）。
+- schema 校验器：dev-dependency `jsonschema`（0.61.0，rsproxy 可达，MSRV 1.85，default features 空；`validator_for` 自动识别 2020-12）。只进测试面，不影响插件工件。
+- 全流程 e2e 设计：`fr` dev-deps += fr-wire/fr-subagent-acp/sha2/jsonschema；测试自实现 `Child`（std 子进程 stdin/stdout）并在 write/read 两侧逐行记录；`fr_subagent_acp::engine::Engine` + PermissionPolicy::Allow 驱动 initialize/new/prompt（permission 经危险 bash 升级 `sandbox_permissions` 触发），engine 返回后同 Child 上补 session/close；双向全部帧过 schema。
+- 委派 e2e 依赖面三处缺口（均由已裁 Q7A/Q8A 要求，非新裁决）：
+  1. fr-subagent rail/RowConfig 的 provider 限 spawn|fork（fr-schema/src/registry.rs:773-779；fr-subagent/src/plugin_shell.rs:77-82）与 Q7A「接受任意已注册名」冲突 → rail 改必填非空字符串；RowConfig 放宽。
+  2. `Runtime::start` 无条件 `manager.start_local`（fr-subagent/src/runtime.rs:71），外部 provider 落 `reserved child ids require a local backend`；dsh startActivation 按 `provider.prepareContinuable === undefined` 分派（subagent/src/index.ts:269-284）→ 按 provider 种类分派 start_local/start_external。
+  3. fr-subagent-acp rail 缺席（fr-schema/src/registry.rs 无该行，validate_plugin_config 缺 rail 时放行）→ 按 SUBAGENT spec 桥配置键补 rail。
+- max-depth：rail 仅 integer（registry.rs:773），dsh 允许 `'provider-managed'`（tool-subagent.spec.ts:158 fixture 即用）；`assert_provider_configuration`（fr-subagent/src/tools.rs:324）无调用点，装配未消费 row max-depth（fr-subagent/src/plugin_shell.rs:749 固定 HostDefault）。队列 9 实际落地：仅 provider 名放宽 + 外部分派 + fr-subagent-acp rail；**max-depth `provider-managed` 未落**——fr-schema 的 `Schema` 枚举无 union 变体（schema.rs:116-190），rail 表达需扩 `Schema`（合同 Allowed 只列 registry.rs）或改配置载体，连同 `assert_provider_configuration` 的注册期门控与 row max-depth 消费（plugin_shell.rs:749 固定 HostDefault）一并留队列 10 按合同纪律裁决/绑定。
+- 桥 env 事实：`subprocess` 子环境 = scrubbed parent env + 显式 env（fr-shell/src/subprocess.rs:430-462）；`FR_` 前缀与凭证形状不继承 → 委派 e2e 必须在 subagent-acp 行 env 显式给 DEEPSEEK_API_KEY/DEEPSEEK_BASE_URL/FR_HOME；插件工件由子进程 exe 目录解析（target/debug）。
+- mock 触发面：bash 升级需 `sandbox_permissions`+`justification`（fr-tools-builtin/src/tools.rs:699-760）；审批应答者由 fr-acp 注册（fr-acp/src/server.rs:832-857，allow-once/reject-once）。
+
+## 2026-11-10 — Phase 26 队列 9：全流程 e2e 与委派 e2e 逮出的两处真缺陷（已根修）
+
+- **fr-acp 结算镜像乱序（e2e 首跑即揭底）**：`agent/status` 由 agent-loop 经 outbound.emit 同步派发，而 `session/event` 经 fr-session 的异步 outbound 镜像车道（`fr-session/src/service.rs:280-300` 的 `OutboundLog.push`）——dsh 进程内事件总线的时序保证在 fr 不成立。表现：prompt 结算见到 idle 时 turn/end 尚未送达 watch，`settle` 落 `end_reason=None => StopReason::Cancelled`（`fr-acp/src/session.rs`），且 assistant 更新仍在镜像队列里被漏发（客户端收到 cancelled、文本为空）。修复：结算在 idle+seq 稳定后先 `sync_mirror`（以 session-persistence `METHOD_SESSION_READ` 的日志尾 seq 为目标等 watch 追平），再 `drain_updates`；turn/end 仍缺席时以日志尾折叠兜底（`log_turn_end_reason`，仅取 seq > 本次 prompt 活动基线）。证据：acp_flow e2e 修复前 outcome aborted/output 空，修复后 completed/文本逐字。
+- **fr-subagent-acp 子进程读偏移字段错拼（委派 e2e 揭底）**：`Child::read` 读 `read.nextOffset`，fr-shell `OutputRead` 序列化为 snake_case `next_offset`（`fr-shell/src/subprocess.rs:150-164`，服务面测试同以 snake_case 断言）——偏移恒不前进，引擎每片重读整段 stdout，重复折叠 `agent_message_chunk`（观测：子会话 1 条 assistant/message，父结算 notice 文本重复 14 次）。修复：读 `next_offset`；新增 `the_slice_wait_advances_on_the_wire_offset` 钉测（脚本 link 回 42）。委派 e2e 随即以「子会话恰 1 条 assistant/message + notice 收尾文本逐字」的精确断言通过。
+- **生命周期边载体勘误**：subagent/start 与 subagent/end 是 host 事件（dsh `createLifecycleEmitter` 的 scoped dispatch，`lifecycle.ts:60-90`），不是父会话日志事件；父日志只落 `subagent/catalog` 与结算 notice。委派 e2e 断言按此修正（start/end 载荷由 manager 单测 `emit_lifecycle` 记录钉住）。
+- **配置面补齐（Q7A/Q8A 已裁要求的实现缺口）**：fr-subagent rail provider 改必填任意字符串（registry.rs）；RowConfig 同步放宽；`Runtime::start` 按 `Manager::provider_is_external` 分派 start_local/start_external（dsh `startActivation` 同构）；fr-subagent-acp rail 新增（provider-name/command/args/permission/env/两 grace）。host_boot 的「非必需行失败仅告警」测试改用 `provider: 7`（原用 `provider: acp`，现为合法值）。
+
+## 2026-11-10 — Phase 26 队列 10 绑定勘察（ACP 全绿；SUBAGENT 余 1；builtin/config 待裁决）
+
+- **ACP spec 绑定完成，lifecycle 42/42 全过 quality 1.0**（`specs/generated/task-req-fr-acp-acp.spec.md` 选择器全部为真实测试名）。覆盖注记：场景「帧与 handler 错误码族」绑 -32700 单测（-32600/-32601/-32603 各有专职测试，选择器只能指一名）；「配置选项目录与并发变更」绑新增 `concurrent_sets_serialize_on_the_selection`（pin 语义由 agent-loop `pinned_selection_lives_for_one_turn` 覆盖）；「一连接多会话并行」绑新增 session 级 `two_sessions_prompt_concurrently_on_one_connection`。
+- **本轮新增 fr-acp 测试（47→57+）**：server 五件（new-session 先校验后发布/成功态、list 分页+过滤+同刻决胜、list 游标/cwd 拒绝、resume 恢复+不重放+cwd/路由、resume 拒绝形态、approval 门控+回环）、session 两件（交付失败=outputError 结算错误、双会话并发）、content 一件（assistant 图片回读）、model_control 一件（并发 set 串行）。生产补齐：`notify_update` 返回 Result 并由会话 worker 记入 inflight.outputError（dsh outputError 1:1）；`Connection::route_response` 提为 pub(crate)。
+- **SUBAGENT spec 绑定 27/28**；余 1 = 「maxDepth 能力门控」（见下裁决点 1）。
+- **builtin-tools 37 枚 pending = subagent 五工具族**（subagent/interrupt_agent/list_agents/send_message/list_subagent_models 的声明/参数行/section/行为）。fr-tools-builtin 的冻结目录常量由 `scripts/generate-tool-catalog.py` 生成，但该脚本只覆盖 fs/shell/web/lsp 家族；fr-subagent 五工具无 catalog_gen 冻结钉测 → 绑定需要新抽取面（见裁决点 2）。
+- **config 22 枚 pending 分类**（fact）：ACP `session-list-page-size` 默认/约束（可绑 fr-acp config 两测）；subagent-acp provider-name 默认/约束（可绑 `parses_defaults_and_overrides` + `subagent_acp_config_pins_the_bridge_surface`）；agent-loop agents 默认/约束、dylib/isolate、profile bundle、entry kind、tui manifest = M1/M2 面（部分已有测试未绑，需逐枚核）；credentials-local、lsp-stdio、sdk-jsonrpc、time-context = dsh 插件 fr 未装载（结构性 N-A 候选，需 19.2 记录）；llm-pi-ai providers = fr 无该 provider 包（19.2 已记？需核）。
+
+## 2026-11-10 — Phase 26 队列 10 裁决落地（Q1A/Q2A/Q4A）与 Q3 纠正
+
+- **Q1A 已落**：fr-schema `Schema::Union`（schema.rs：校验取首备臂违例保留可操作文案、投影走 dsh typeless nullable 的 anyOf 分支、default 注解）；subagent rail `max-depth` = integer|"provider-managed"（默认 1）；`RowConfig.tool_depth` 解析；`Runtime::new` 消费；`REGISTER_EXTERNAL` 对绑定的工具 provider 做装载期能力门控（数字×无 depthLimit → 拒绝并提示 provider-managed）。正/负 e2e：`the_patched_acp_provider_delegates_to_a_real_child_agent`（行声明 provider-managed）与 `the_acp_bridge_refuses_a_numeric_depth_at_mount`（默认数字被拒且 stderr 出现该文案）。桥 setup 的 REGISTER_EXTERNAL 失败补 stderr 诊断（原先静默 null）。
+- **Q2A 已落**：`scripts/generate-tool-catalog.py` 增第二输出面——`crates/fr-subagent/src/catalog_gen.rs`（五工具目录描述/参数表 + `tool:subagent` section 模板 HEAD/TAIL；package 作用域避开 19.1 排除的 experimental agent-team 重复段）；生成文件进生产：tool.rs 的描述/参数改引生成常量（`catalog_parameters` 解码），消除手抄；钉测 `subagent_family_pins_the_catalog_tables` 绑定 33 场景；section 注册 `tool:subagent` order 2800（TOOL_SUBAGENT 表），文本 = HEAD + "`subagent` or `subagent_fork`" + TAIL。
+- **Q4A 已落**：fr-subagent rail 增可选 `model-selection` 布尔（默认 false）；RowConfig 解析；descriptor inject += `llm`；`Runtime::new` 透传；为 true 时注册 `list_subagent_models` 并实现目录面（`tools::list_subagent_models`：providers/单 provider models/精确模型 reasoning efforts，dsh list-models.ts 文案逐字；advisory 语义）；为 false 时不注册该工具且 execute 回既有禁用文案。测试 `list_subagent_models_answers_the_live_catalog` 绑定 builtin 最后 1 场景。
+- **Q3 纠正（用户否决 N-A 草案）**：把「尚未实现」包装成 PRD 19.2 结构 N-A 是谄媚与降级，**不落**。修正：16→14 枚余项（pi-ai 2 枚已可绑并绑到 `provider_rails_validate_the_providers_object`）保持真实 pending 队列——dylib/isolate 由既有 19.2 条 43/44 记录、credentials-local 由既有 M2+ backlog 条记录、sdk-jsonrpc 属 M4 队列；agent-loop `agents`、lsp-stdio、time-context 三组是待实现功能（非行为偏离），留在队列作为后续实现工作，不新增 19.2。
+
+## 2026-11-10 — 串行 lifecycle 复跑期间的真进程 e2e 观察
+
+- 前两轮 SUBAGENT lifecycle 分别失败 `headless_spawn_places_the_child_session_in_its_own_realm` 与 `the_patched_acp_provider_delegates_to_a_real_child_agent`；两次均与其它 lifecycle 套件**并发**执行（多套 agent-spec lifecycle 各自 `cargo test` + 真实 fr 子进程）。失败证据：委派 e2e 的子运行无收尾消息（notice 缺 closing message），stderr 出现 projection-cache 的跨实例 reentrancy 噪声（working-directory/permission-presets）与一次 system-prompt→approval inactive；单测直跑 5/5、lifecycle 同命令串行 10/10 通过。
+- 结论（待串行 lifecycle 终验）：验收门按设计串行执行（guard/四关/生命周期单套），不支持并发跑多套 lifecycle；串行复跑若绿则以串行结果为准，并在 reporting 中注明并发运行不属于支持模式。若串行仍复现，按 systematic-debugging 追子进程启动/结算竞态，不以负载解释。
+
+## 2026-11-10 — 分片测试暴露的工件覆写陷阱（根因已定，属既有结构）
+
+- 现象：单独 `cargo test -p fr-tools-builtin` 后跑 `cargo test -p fr --test host_boot repeated_convergence...`，加载 `target/debug/deps/libfr_session_projection_cache.so` 报 `missing DOUGONG_PLUGIN_EXPORTS`。
+- 根因：`fr-tools-builtin` 以 `default-features=false` 依赖 `fr-session-projection-cache`（避免 rlib 内 `DOUGONG_PLUGIN_EXPORTS` 与其它插件测试二进制撞符号）；cargo 为依赖单元构建该包的 **cdylib 也会写入 unhashed `target/debug/deps/libfr_session_projection_cache.so`**，feature-off 版本无导出符号，覆写了 `cargo build --workspace`（default 特性）产出的良好副本。`cargo test --workspace` 的特征合并（union 含 plugin-export）产出正确工件，故整仓门不受影响；分片顺序（先单包后 fr e2e）触发。测试侧 artifact 解析与真实装配同形：测试二进制在 deps，先查 deps 再查 target/debug。
+- 处置（本切片）：不扩切片修结构；整仓门以 `cargo test --workspace` 为权威（特征并集正确）。已记录为后续可选整改项：测试侧工件解析改为优先 target/debug（与 fr 二进制子进程装配一致），或把共享 core 类型抽到独立 rlib，消除 feature 双态 cdylib。
+
+## 2026-11-10 — MCP spec 选择器漂移根修（crate 拆分追账）
+
+- MCP lifecycle 报 21/25 skip：spec 的选择器是长形式 `Test: {Package, Filter}`，Phase 26 queue 5（Q11A）把 connection/protocol/naming/config 测试从 fr-mcp 抽到 fr-mcp-core 后，`Package: fr-mcp` 全部匹配零测试。
+- 修复：按测试实际所在 crate 逐枚改 `Package: fr-mcp-core`（20 枚），保留仍在 fr-mcp 的 1 枚（插件壳测试）。属绑定追账，非合同内容变更。
+
+## 2026-11-10 — 委派 e2e 挂死根因与修复（systematic-debugging）
+
+- **现象**：`agent-spec explain` 触发 `cargo test -q the_patched_acp_provider_delegates_to_a_real_child_agent` 挂 39+ 分钟；进程树（explain → cargo → 测试二进制 → 真实 `fr headless`）全部阻塞在 futex，`fr` 无任何子进程（桥子进程已退出）。
+- **根因（已用确定性单测复现）**：外部 provider 的结算事件可早于激活注册到达——`fr-subagent-acp` 的 START 在写回 `{runId}` 前就启动 worker；worker 在子进程快速失败时立即 `emit(subagents/external-settled)`，宿主同步派发到 fr-subagent 的 `external_settled(run_id)`；此时 `manager.start_external` 尚未把激活插入 resident，`external_settled` 查无 run_id 即丢弃（`return false`）。激活随后以 `result: None` 注册，永无写入者 → `descendants_progressing` 恒真 → 父 runner 的 waitForChildren 永久等待 → 挂死。复现测试：`an_early_external_settlement_is_applied_on_registration`（修复前在「early settlement is accepted」处失败）。
+- **修复（根因层）**：`Manager` 增有界 `pending_external`（cap 64）；`external_settled` 持 pending 锁扫 resident——未注册则入缓冲；`start_external` 在 resident 插入与 start 边之后持同一 pending 锁排空并立即结算（双锁握手：结算侧 pending→resident、注册侧 resident 插入→pending，两侧不可能同时错过）。早到结算现在会即时写 result cell、发 end 边并把 notice 投递给空闲父。
+- **防御层**：`acp_delegate` 两测试改 `run_with_watchdog`（120s 硬上限，超时 kill 并以 stderr 失败），未来任何结算丢失不再挂死 gate。
+- **待观察**：本次挂死的触发子是桥子进程「快速退出」（真实失败原因仍未知）；修复后快速失败会正常投递带 diagnostic 的 notice，不再挂起。压力复跑 10× + acp_flow 验证中。

@@ -81,19 +81,19 @@ Scenario: insert 行向根插入并保持首插序
   那么 新行按插入序追加于行列表尾，后续层可按 id 覆盖这些插入行
 
 Scenario: profile 清单 bundle 栈按清单序叠加
-  Test: pending_req_fr_config_profile_bundle
+  Test: stack_layers_ordered_bottom_up
   假设 profile.yml 的 bundles 列表为 [headless, tui] 且两者均为内置命名 bundle
   当 装载该 profile 时
   那么 bundle 层按清单序（先列者先应用）叠加于入口默认 bundle 之后、profile patch 之前
 
 Scenario: profile 名选择入口 bundle
-  Test: pending_req_fr_config_entry_kind
+  Test: entry_kind_maps_profiles_and_bundles
   假设 分别选择 profile headless 与 tui
   当 boot 或 dump-config 装配时
   那么 layer 1 分别为 headless/tui bundle，EntryKind 分别为 Headless/Tui，tui 入口行 id 为 tui-entry；其他 profile 名仍按 headless
 
 Scenario: tui bundle 冻结装配名单
-  Test: pending_req_fr_config_tui_manifest
+  Test: dump_config_selects_the_tui_bundle
   当 编译 tui 入口装配
   那么 id 集 = 17 个共享行 + commands + tui-entry，且不含 headless-entry；与冻结名单逐 id 一致
 
@@ -617,7 +617,7 @@ Scenario: 默认值 maxParallelToolCalls
   那么 值为 10
 
 Scenario: 默认值 ACP session-list-page-size
-  Test: pending_req_fr_config_acp_session_list_page_size
+  Test: bare_document_parses_with_defaults
   假设 全默认配置启动
   当 读取 ACP session-list-page-size 时
   那么 值为 100
@@ -1073,13 +1073,13 @@ Scenario: config dsh-llm-deepseek-api-key apiKeyEnv 约束
   那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-llm-pi-ai providers 默认
-  Test: pending_req_fr_config_config_dsh_llm_pi_ai_providers
+  Test: provider_rails_validate_the_providers_object
   假设 插件 dsh-llm-pi-ai 已注册
   当 读取解析后配置时
   那么 配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的默认值按目录行实现
 
 Scenario: config dsh-llm-pi-ai providers 约束
-  Test: pending_req_fr_config_config_dsh_llm_pi_ai_providers
+  Test: provider_rails_validate_the_providers_object
   假设 插件 dsh-llm-pi-ai 已注册
   当 校验与生效时
   那么 配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1421,13 +1421,13 @@ Scenario: config dsh-subagent maxDepth 约束
   那么 配置行 [maxDepth:Volatile:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-subagent-acp providerName 默认
-  Test: pending_req_fr_config_config_dsh_subagent_acp_providername
+  Test: parses_defaults_and_overrides
   假设 插件 dsh-subagent-acp 已注册
   当 读取解析后配置时
   那么 配置行 [providerName:'acp'] 的默认值按目录行实现
 
 Scenario: config dsh-subagent-acp providerName 约束
-  Test: pending_req_fr_config_config_dsh_subagent_acp_providername
+  Test: subagent_acp_config_pins_the_bridge_surface
   假设 插件 dsh-subagent-acp 已注册
   当 校验与生效时
   那么 配置行 [providerName:'acp'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
@@ -1697,13 +1697,13 @@ Scenario: config dsh-tool-str-replace-editor maxOutputChars 约束
   那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-tool-subagent provider 默认
-  Test: row_config_requires_a_known_provider
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
   那么 配置行 [provider:必填] 的默认值按目录行实现
 
 Scenario: config dsh-tool-subagent provider 约束
-  Test: row_config_requires_a_known_provider
+  Test: subagent_config_pins_the_dsh_capacity_defaults
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
   那么 配置行 [provider:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写

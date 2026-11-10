@@ -26,6 +26,13 @@ pub type RealmKey = u64;
 /// The one realm M1 exercises.
 pub const GLOBAL_REALM: RealmKey = 0;
 
+/// One server-registry key: the realm and the owning session scope
+/// (`None` is the shared loader-row namespace).
+type ServerScope = (RealmKey, Option<String>);
+
+/// One allocated route's owner: the server and its session scope.
+type RouteOwner = (String, Option<String>);
+
 /// The seams the hub consumes (the fr-subagent `FakeSeams` judgment:
 /// unit tests script every seam; production wires the outbound clients).
 pub trait HubSeams: Send + Sync + 'static {
@@ -230,10 +237,14 @@ impl Dispatcher {
 pub struct ResourceHub {
     /// The consumed seams (tool registration + waterfall routing).
     seams: Arc<dyn HubSeams>,
-    /// The per-realm active server names (sorted for the section text).
-    servers: Mutex<BTreeMap<RealmKey, BTreeSet<String>>>,
-    /// The dynamically allocated tool-routing methods (method -> server).
-    routes: Mutex<BTreeMap<u32, String>>,
+    /// The active server names per (realm, session scope): the
+    /// session-less key carries the static loader-row connections, a
+    /// Some key carries one ACP session's runtime mounts (names are unique
+    /// within a key only, the dsh independent-session namespace).
+    servers: Mutex<BTreeMap<ServerScope, BTreeSet<String>>>,
+    /// The dynamically allocated tool-routing methods (method -> owner
+    /// server and its session scope).
+    routes: Mutex<BTreeMap<u32, RouteOwner>>,
     /// The next tool-routing method (monotonic, never reused).
     next_method: Mutex<u32>,
     /// Whether the three shared tools currently ride the registry.
@@ -290,16 +301,34 @@ impl ResourceHub {
     /// The verbatim duplicate refusal, or a tool-registration refusal
     /// (the partially attached tools unwind before the error returns).
     pub fn register(&self, realm: RealmKey, server: &str) -> Result<AllocatedRoute, String> {
+        self.register_scoped(realm, None, server)
+    }
+
+    /// Announces one session-scoped server (the M3 ACP runtime mounts):
+    /// the name is unique within the session only, so independent sessions
+    /// may mount the same server namespace.
+    ///
+    /// # Errors
+    ///
+    /// The duplicate refusal within the same scope, or a tool-registration
+    /// refusal.
+    pub fn register_scoped(
+        &self,
+        realm: RealmKey,
+        session: Option<&str>,
+        server: &str,
+    ) -> Result<AllocatedRoute, String> {
         let mut servers = self
             .servers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let names = servers.entry(realm).or_default();
+        let first_any = servers.is_empty();
+        let scope = (realm, session.map(str::to_owned));
+        let names = servers.entry(scope).or_default();
         if names.contains(server) {
             return Err(duplicate_server_error(server));
         }
-        let first = names.is_empty();
-        if first {
+        if first_any {
             self.attach_tools()?;
         }
         names.insert(server.to_owned());
@@ -322,9 +351,10 @@ impl ResourceHub {
         // the result render, and the admission projection (the dsh
         // `projectContent` twin served by the connection's projection
         // leg).
-        routes.insert(execute_method, server.to_owned());
-        routes.insert(render_method, server.to_owned());
-        routes.insert(project_method, server.to_owned());
+        let owner = (server.to_owned(), session.map(str::to_owned));
+        routes.insert(execute_method, owner.clone());
+        routes.insert(render_method, owner.clone());
+        routes.insert(project_method, owner);
         drop(routes);
         Ok(AllocatedRoute {
             execute_method,
@@ -337,26 +367,33 @@ impl ResourceHub {
     /// methods, detaching the shared tools when the realm empties (the
     /// dsh last-disposer semantics).
     pub fn unregister(&self, realm: RealmKey, server: &str) {
+        self.unregister_scoped(realm, None, server);
+    }
+
+    /// Withdraws one scoped server (the M3 ACP runtime mounts).
+    pub fn unregister_scoped(&self, realm: RealmKey, session: Option<&str>, server: &str) {
+        let scope = (realm, session.map(str::to_owned));
         let mut servers = self
             .servers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(names) = servers.get_mut(&realm) else {
+        let Some(names) = servers.get_mut(&scope) else {
             return;
         };
         if !names.remove(server) {
             return;
         }
+        let owner = (server.to_owned(), session.map(str::to_owned));
         self.routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|_, owner| owner != server);
-        let emptied = names.is_empty();
-        if emptied {
-            servers.remove(&realm);
+            .retain(|_, route| route != &owner);
+        if names.is_empty() {
+            servers.remove(&scope);
         }
+        let all_empty = servers.is_empty();
         drop(servers);
-        if emptied {
+        if all_empty {
             self.detach_tools();
         }
     }
@@ -364,6 +401,12 @@ impl ResourceHub {
     /// The owner of one tool-routing method, when live.
     #[must_use]
     pub fn route_owner(&self, method: u32) -> Option<String> {
+        self.route_owner_scoped(method).map(|(server, _)| server)
+    }
+
+    /// The owner server and its session scope of one tool-routing method.
+    #[must_use]
+    pub fn route_owner_scoped(&self, method: u32) -> Option<RouteOwner> {
         self.routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -374,22 +417,53 @@ impl ResourceHub {
     /// Whether one server is announced in one realm.
     #[must_use]
     pub fn has_server(&self, realm: RealmKey, server: &str) -> bool {
-        self.servers
+        self.has_server_scoped(realm, None, server)
+    }
+
+    /// Whether one server is announced in one (realm, session) scope.
+    #[must_use]
+    pub fn has_server_scoped(&self, realm: RealmKey, session: Option<&str>, server: &str) -> bool {
+        let servers = self
+            .servers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&realm)
-            .is_some_and(|names| names.contains(server))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let scoped = session
+            .and_then(|session| servers.get(&(realm, Some(session.to_owned()))))
+            .is_some_and(|names| names.contains(server));
+        scoped
+            || servers
+                .get(&(realm, None))
+                .is_some_and(|names| names.contains(server))
     }
 
     /// The sorted server names of one realm (the section text source).
     #[must_use]
     pub fn servers_of(&self, realm: RealmKey) -> Vec<String> {
-        self.servers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&realm)
-            .map(|names| names.iter().cloned().collect())
-            .unwrap_or_default()
+        self.servers_of_scoped(realm, None)
+    }
+
+    /// The sorted server names visible to one session scope: the global
+    /// names plus that session's own names.
+    #[must_use]
+    pub fn servers_of_scoped(&self, realm: RealmKey, session: Option<&str>) -> Vec<String> {
+        let names: BTreeSet<String> = {
+            let servers = self
+                .servers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut names = BTreeSet::new();
+            if let Some(global) = servers.get(&(realm, None)) {
+                names.extend(global.iter().cloned());
+            }
+            if let Some(session) = session
+                && let Some(scoped) = servers.get(&(realm, Some(session.to_owned())))
+            {
+                names.extend(scoped.iter().cloned());
+            }
+            drop(servers);
+            names
+        };
+        names.into_iter().collect()
     }
 
     /// Serves one resource tool body call (`{"call": WireExecution}`),
@@ -405,7 +479,8 @@ impl ResourceHub {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        if !self.has_server(GLOBAL_REALM, &server) {
+        let session = call.get("agent").and_then(Value::as_str);
+        if !self.has_server_scoped(GLOBAL_REALM, session, &server) {
             return body_error(&unavailable_server_error(&server));
         }
         let Some(op) = operation_of(call.get("name").and_then(Value::as_str), &arguments) else {
@@ -414,6 +489,7 @@ impl ResourceHub {
         let payload = serde_json::to_vec(&json!({
             "server": server,
             "op": op,
+            "session": session,
         }))
         .unwrap_or_default();
         let raw = self.dispatcher.round_trip(&payload, false);
@@ -447,7 +523,7 @@ impl ResourceHub {
     /// verbatim (the untouched identity continuation fails closed).
     #[must_use]
     pub fn route_tool(&self, method: u32, frame: &Value) -> Value {
-        let Some(server) = self.route_owner(method) else {
+        let Some((server, session)) = self.route_owner_scoped(method) else {
             return body_error("mcp-resources: no connection owns this tool route");
         };
         let kind = match (method - crate::wire::METHOD_TOOL_ROUTE_BASE) % 3 {
@@ -459,6 +535,7 @@ impl ResourceHub {
             "server": server,
             "kind": kind,
             "frame": frame,
+            "session": session,
         }))
         .unwrap_or_default();
         let raw = self.dispatcher.round_trip(&payload, true);
@@ -494,6 +571,13 @@ impl ResourceHub {
     #[must_use]
     pub fn section_text(&self, realm: RealmKey) -> String {
         wire::resource_servers_section(&self.servers_of(realm))
+    }
+
+    /// The `mcp-resource-servers` section text for one assembling session:
+    /// its own runtime mounts plus the shared global servers.
+    #[must_use]
+    pub fn section_text_scoped(&self, realm: RealmKey, session: Option<&str>) -> String {
+        wire::resource_servers_section(&self.servers_of_scoped(realm, session))
     }
 
     /// Stops the dispatcher worker (teardown, before the vtable dies).

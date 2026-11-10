@@ -69,7 +69,10 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
         }),
         METHOD_REGISTER => {
             let server = word(&request, "server")?;
-            let route = state.hub.register(crate::core::GLOBAL_REALM, server)?;
+            let session = request.get("sessionId").and_then(Value::as_str);
+            let route = state
+                .hub
+                .register_scoped(crate::core::GLOBAL_REALM, session, server)?;
             json!({
                 "registered": true,
                 "executeMethod": route.execute_method,
@@ -83,13 +86,23 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if !server.is_empty() {
-                state.hub.unregister(crate::core::GLOBAL_REALM, server);
+                let session = request.get("sessionId").and_then(Value::as_str);
+                state
+                    .hub
+                    .unregister_scoped(crate::core::GLOBAL_REALM, session, server);
             }
             json!({ "unregistered": true })
         }
         METHOD_REQUEST => state.hub.request(&request),
         METHOD_RENDER => state.hub.render(&request),
-        METHOD_SECTION_TEXT => Value::String(state.hub.section_text(crate::core::GLOBAL_REALM)),
+        METHOD_SECTION_TEXT => {
+            let session = request.get("sessionId").and_then(Value::as_str);
+            Value::String(
+                state
+                    .hub
+                    .section_text_scoped(crate::core::GLOBAL_REALM, session),
+            )
+        }
         method if method >= METHOD_TOOL_ROUTE_BASE => state.hub.route_tool(method, &request),
         other => {
             return Err(format!(

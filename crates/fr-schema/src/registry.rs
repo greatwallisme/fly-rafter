@@ -734,6 +734,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
         ("fr-subagent", subagent_row()),
+        ("fr-subagent-acp", subagent_acp_row()),
         ("fr-ptc", ptc_row()),
         ("fr-session-projection-cache", projection_cache_row()),
         ("fr-agent-loop", agent_loop_row()),
@@ -745,6 +746,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-session", session_row()),
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
+        ("fr-acp", acp_row()),
     ]
 }
 
@@ -766,15 +768,16 @@ fn working_directory_row() -> Schema {
 /// The `fr-subagent` declaration (dsh `subagent` Config 1:1): the
 /// provider binding, the model-facing tool name, and the two host
 /// capacity keys (dsh `maxDepth` default 1, `maxActiveSubagents` default
-/// 8). The single fr row mounts both in-process providers; `provider`
-/// selects the `subagent` tool's default provider while the fork twin
-/// stays fixed (PRD 19.2 item 41).
+/// 8). The single fr row mounts both in-process providers and accepts
+/// any registered provider name (Q7A: external providers such as the ACP
+/// bridge register at runtime; an unregistered name fails closed at
+/// delegation). `provider` selects the `subagent` tool's default
+/// provider while the fork twin stays fixed (PRD 19.2 item 41).
 fn subagent_row() -> Schema {
     object(vec![
-        required_enum_property(
+        required_string_property(
             "provider",
-            &["spawn", "fork"],
-            "The registered provider the subagent tool starts runs on.",
+            "The registered provider the subagent tool starts runs on; any name registered at activation time (an unregistered name fails closed at delegation).",
         ),
         string_property(
             "tool-name",
@@ -782,19 +785,116 @@ fn subagent_row() -> Schema {
             "subagent",
             "Model-facing tool name; each loaded instance must use a distinct name.",
         ),
-        integer_property(
-            "max-depth",
-            0,
-            Some(MAX_SAFE_INTEGER),
-            1,
-            "Default delegation depth for tools without an explicit limit.",
+        optional_boolean_property(
+            "model-selection",
+            "Expose the advisory list_subagent_models tool over the live LLM catalog; absent keeps it disabled.",
         ),
+        Property {
+            name: "max-depth".to_owned(),
+            required: false,
+            schema: Schema::Union {
+                alternatives: vec![
+                    Schema::Integer {
+                        min: Some(0),
+                        max: Some(MAX_SAFE_INTEGER),
+                        default: None,
+                        description: None,
+                    },
+                    Schema::String {
+                        candidates: vec!["provider-managed".to_owned()],
+                        default: None,
+                        description: None,
+                    },
+                ],
+                default: Some(serde_json::json!(1)),
+                description: Some(
+                    "Default delegation depth for tools without an explicit limit; \"provider-managed\" leaves the recursion budget to the provider."
+                        .to_owned(),
+                ),
+            },
+        },
         integer_property(
             "max-active-subagents",
             1,
             Some(MAX_SAFE_INTEGER),
             8,
             "Maximum live children sharing uninterrupted continuable parent links.",
+        ),
+    ])
+}
+
+/// The `fr-subagent-acp` declaration (dsh `subagent-acp` Config 1:1,
+/// kebab-case keys): the provider name, the child executable and its
+/// arguments, the permission policy, the explicit child environment, and
+/// the two dispose graces. The graces stay plain numbers in the rail (dsh
+/// `z.number()`); the activation-time constructor enforces the positive
+/// finite bound against the shared timer ceiling.
+fn subagent_acp_row() -> Schema {
+    object(vec![
+        string_property(
+            "provider-name",
+            &[],
+            "acp",
+            "Provider name on the subagents registry.",
+        ),
+        required_string_property("command", "The executable to spawn for each run."),
+        optional_string_array_property("args", "Arguments passed to the command."),
+        string_property(
+            "permission",
+            &["allow", "reject"],
+            "reject",
+            "How the child's permission prompts are auto-answered.",
+        ),
+        Property {
+            name: "env".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                description: Some(
+                    "Extra environment entries merged over the credential-scrubbed parent environment."
+                        .to_owned(),
+                ),
+            },
+        },
+        number_property(
+            "dispose-eof-grace-ms",
+            None,
+            None,
+            6_000.0,
+            "EOF-driven quiesce grace for the child on dispose.",
+        ),
+        number_property(
+            "dispose-grace-ms",
+            None,
+            None,
+            3_000.0,
+            "Failure-observation and termination-escalation grace.",
+        ),
+    ])
+}
+
+/// The `fr-acp` row: the ACP server entry's deployment route and the
+/// `session/list` page size (the dsh `AcpConfig`).
+fn acp_row() -> Schema {
+    object(vec![
+        optional_string_property(
+            "provider",
+            "Deployment provider route for ACP-created agents; absent declares no route.",
+        ),
+        optional_string_property(
+            "model",
+            "Deployment model for ACP-created agents; absent declares no route.",
+        ),
+        integer_property(
+            "session-list-page-size",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            100,
+            "Maximum summaries returned by one session/list page.",
         ),
     ])
 }
@@ -1715,6 +1815,34 @@ mod tests {
     }
 
     #[test]
+    fn acp_rail_pins_the_deployment_route_and_page_size() {
+        let schema = lookup("fr-acp").expect("the acp rail declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the acp declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, ["provider", "model", "session-list-page-size"]);
+        assert_eq!(integer_default(schema, "session-list-page-size"), Some(100));
+        let violations = validate(schema, &serde_json::json!({"session-list-page-size": 0}));
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        let violations = validate(schema, &serde_json::json!({"provider": "p", "model": "m"}));
+        assert_eq!(violations.len(), 0, "{violations:?}");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one rail pin per declared key keeps the frozen surface in one place"
+    )]
     fn subagent_config_pins_the_dsh_capacity_defaults() {
         let schema = lookup("fr-subagent").expect("the subagent declaration");
         let Schema::Object {
@@ -1732,17 +1860,27 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["provider", "tool-name", "max-depth", "max-active-subagents"]
+            vec![
+                "provider",
+                "tool-name",
+                "model-selection",
+                "max-depth",
+                "max-active-subagents"
+            ]
         );
-        // The provider binding is required and closed to the two
-        // in-process providers; the tool name defaults to `subagent`.
+        // The provider binding is required and accepts any registered
+        // name (Q7A); a non-string refuses.
         assert!(
             !violations_empty(schema, &serde_json::json!({})),
             "the provider is required"
         );
         assert!(
-            !violations_empty(schema, &serde_json::json!({"provider": "acp"})),
-            "the provider vocabulary is closed"
+            violations_empty(schema, &serde_json::json!({"provider": "acp"})),
+            "an external provider name binds the subagent tool"
+        );
+        assert!(
+            !violations_empty(schema, &serde_json::json!({"provider": 7})),
+            "a non-string provider refuses"
         );
         let projected = to_json_schema(schema);
         let rows = projected
@@ -1758,7 +1896,42 @@ mod tests {
             schema,
             &serde_json::json!({"provider": "spawn"})
         ));
-        assert_eq!(integer_default(schema, "max-depth"), Some(1));
+        let max_depth = properties
+            .iter()
+            .find(|property| property.name == "max-depth");
+        assert!(max_depth.is_some(), "the max-depth key is declared");
+        if let Some(max_depth) = max_depth {
+            assert!(
+                matches!(&max_depth.schema, Schema::Union { .. }),
+                "max-depth is an integer|provider-managed union"
+            );
+            if let Schema::Union {
+                alternatives,
+                default,
+                ..
+            } = &max_depth.schema
+            {
+                assert_eq!(*default, Some(serde_json::json!(1)));
+                assert!(matches!(&alternatives[0], Schema::Integer { .. }));
+                assert!(matches!(
+                    &alternatives[1],
+                    Schema::String { candidates, .. }
+                        if candidates == &vec!["provider-managed".to_owned()]
+                ));
+            }
+        }
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({"provider": "spawn", "max-depth": "provider-managed"})
+        ));
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({"provider": "spawn", "max-depth": 3})
+        ));
+        assert!(!violations_empty(
+            schema,
+            &serde_json::json!({"provider": "spawn", "max-depth": "managed"})
+        ));
         assert_eq!(integer_default(schema, "max-active-subagents"), Some(8));
         assert!(
             first_message(
@@ -1783,6 +1956,40 @@ mod tests {
             ),
             "below minimum",
             "below the dsh min refuses on the key"
+        );
+    }
+
+    #[test]
+    fn subagent_acp_config_pins_the_bridge_surface() {
+        let schema = lookup("fr-subagent-acp").expect("the bridge declaration");
+        assert!(
+            violations_empty(schema, &serde_json::json!({"command": "/bin/agent"})),
+            "the command alone satisfies the rail (the defaults fill the rest)"
+        );
+        assert!(
+            !violations_empty(schema, &serde_json::json!({})),
+            "the command is required"
+        );
+        assert!(
+            !violations_empty(
+                schema,
+                &serde_json::json!({"command": "/bin/agent", "permission": "maybe"})
+            ),
+            "the permission vocabulary is closed"
+        );
+        assert!(
+            !violations_empty(
+                schema,
+                &serde_json::json!({"command": "/bin/agent", "env": { "KEY": 7 }})
+            ),
+            "the env values are strings"
+        );
+        assert!(
+            !violations_empty(
+                schema,
+                &serde_json::json!({"command": "/bin/agent", "extra": 1})
+            ),
+            "unknown keys refuse"
         );
     }
 

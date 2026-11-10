@@ -338,6 +338,7 @@ mod tests {
         // (reclaimed exactly once at each test's end).
         unsafe {
             let spec = PromptSectionSpec {
+                session_id: None,
                 name: "test:section".to_owned(),
                 order: 10.0,
                 text: SectionText::Literal("hello {{name}}".to_owned()),

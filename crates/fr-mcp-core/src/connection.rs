@@ -34,16 +34,19 @@ pub const GENERATION_CLOSE_TIMEOUT_MS: u64 = 5_000;
 pub trait ConnSeams: Send + Sync + 'static {
     /// Registers one tool; answers the id or the refusal text.
     ///
+    /// The scope names the owning session for a runtime mount (None for
+    /// the static loader-row connection).
+    ///
     /// # Errors
     ///
     /// The transport refusal or the registry's registration failure.
-    fn register_tool(&self, registration: &Value) -> Result<(), String>;
-    /// Detaches one tool by name (idempotent).
+    fn register_tool(&self, registration: &Value, scope: Option<&str>) -> Result<String, String>;
+    /// Detaches one tool by its registration id (idempotent).
     ///
     /// # Errors
     ///
     /// The transport refusal.
-    fn unregister_tool(&self, name: &str) -> Result<(), String>;
+    fn unregister_tool(&self, id: &str) -> Result<(), String>;
     /// Announces this server to the hub; answers the routing triple
     /// (execute, render, project-content).
     ///
@@ -51,26 +54,27 @@ pub trait ConnSeams: Send + Sync + 'static {
     ///
     /// The duplicate-server refusal, a transport refusal, or a
     /// malformed hub reply.
-    fn hub_register(&self, server: &str) -> Result<(u32, u32, u32), String>;
+    fn hub_register(&self, server: &str, scope: Option<&str>) -> Result<(u32, u32, u32), String>;
     /// Withdraws the announcement.
     ///
     /// # Errors
     ///
     /// The transport refusal.
-    fn hub_unregister(&self, server: &str) -> Result<(), String>;
+    fn hub_unregister(&self, server: &str, scope: Option<&str>) -> Result<(), String>;
     /// Publishes the `mcp:<server>` prompt section with the attributed
     /// instructions.
     ///
     /// # Errors
     ///
     /// The transport or registry refusal.
-    fn register_section(&self, server: &str, text: &str) -> Result<(), String>;
+    fn register_section(&self, server: &str, text: &str, scope: Option<&str>)
+    -> Result<(), String>;
     /// Removes the prompt section.
     ///
     /// # Errors
     ///
     /// The transport refusal.
-    fn unregister_section(&self, server: &str) -> Result<(), String>;
+    fn unregister_section(&self, server: &str, scope: Option<&str>) -> Result<(), String>;
     /// Spawns the stdio child transport.
     ///
     /// # Errors
@@ -125,6 +129,9 @@ struct LiveGeneration {
 /// One registered MCP tool's bridge facts.
 #[derive(Debug, Clone)]
 pub struct McpTool {
+    /// The registry registration id (scope-qualified for a runtime
+    /// mount), echoed by the withdrawal.
+    pub registration_id: String,
     /// The public registry name.
     pub public_name: String,
     /// The raw wire name (`tools/call` only).
@@ -175,6 +182,9 @@ pub struct Connection {
     policy: ResolvedReconnectPolicy,
     /// The consumed seams.
     seams: Arc<dyn ConnSeams>,
+    /// The owning session scope of a runtime mount (`None` for the static
+    /// loader-row connection).
+    scope: Option<String>,
     /// The live snapshot.
     snapshot: Mutex<Snapshot>,
     /// The supervisor control.
@@ -213,10 +223,23 @@ impl Connection {
         policy: ResolvedReconnectPolicy,
         seams: Arc<dyn ConnSeams>,
     ) -> Arc<Self> {
+        Self::start_scoped(config, policy, seams, None)
+    }
+
+    /// Starts the supervised connection with one owning session scope (the
+    /// M3 ACP runtime mounts); `None` is the static loader-row form.
+    #[must_use]
+    pub fn start_scoped(
+        config: ServerConfig,
+        policy: ResolvedReconnectPolicy,
+        seams: Arc<dyn ConnSeams>,
+        scope: Option<String>,
+    ) -> Arc<Self> {
         let connection = Arc::new(Self {
             config,
             policy,
             seams,
+            scope,
             snapshot: Mutex::new(Snapshot {
                 generation: None,
                 instructions: String::new(),
@@ -626,16 +649,19 @@ impl Connection {
         }
         if let Some(generation) = generation {
             for tool in &generation.tools {
-                let () = self.seams.unregister_tool(&tool.public_name).unwrap_or(());
+                let () = self
+                    .seams
+                    .unregister_tool(&tool.registration_id)
+                    .unwrap_or(());
             }
         }
         let () = self
             .seams
-            .hub_unregister(self.config.server_name())
+            .hub_unregister(self.config.server_name(), self.scope.as_deref())
             .unwrap_or(());
         let () = self
             .seams
-            .unregister_section(self.config.server_name())
+            .unregister_section(self.config.server_name(), self.scope.as_deref())
             .unwrap_or(());
     }
 
@@ -890,7 +916,7 @@ impl Connection {
         // disposed by the caller's generation replacement).
         let (execute_method, render_method, project_method) = self
             .seams
-            .hub_register(self.config.server_name())
+            .hub_register(self.config.server_name(), self.scope.as_deref())
             .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?;
         let mut registered: Vec<McpTool> = Vec::new();
         for (public_name, description, input_schema, structured, task_required, raw_name) in
@@ -905,25 +931,34 @@ impl Connection {
                 render_method,
                 project_method,
             );
-            if let Err(error) = self.seams.register_tool(&registration) {
-                for name in &registered {
-                    let () = self.seams.unregister_tool(&name.public_name).unwrap_or(());
+            match self
+                .seams
+                .register_tool(&registration, self.scope.as_deref())
+            {
+                Ok(registration_id) => registered.push(McpTool {
+                    registration_id,
+                    public_name,
+                    raw_name,
+                    task_required,
+                    structured,
+                }),
+                Err(error) => {
+                    for name in &registered {
+                        let () = self
+                            .seams
+                            .unregister_tool(&name.registration_id)
+                            .unwrap_or(());
+                    }
+                    let () = self
+                        .seams
+                        .hub_unregister(self.config.server_name(), self.scope.as_deref())
+                        .unwrap_or(());
+                    return Err(format!(
+                        "mcp-client({}): tool registration failed, no tools registered: {error}",
+                        self.config.server_name()
+                    ));
                 }
-                let () = self
-                    .seams
-                    .hub_unregister(self.config.server_name())
-                    .unwrap_or(());
-                return Err(format!(
-                    "mcp-client({}): tool registration failed, no tools registered: {error}",
-                    self.config.server_name()
-                ));
             }
-            registered.push(McpTool {
-                public_name,
-                raw_name,
-                task_required,
-                structured,
-            });
         }
         Ok(registered)
     }
@@ -1054,7 +1089,10 @@ impl Connection {
         if let Some(generation) = &generation {
             generation.transport.close();
             for tool in &generation.tools {
-                let () = self.seams.unregister_tool(&tool.public_name).unwrap_or(());
+                let () = self
+                    .seams
+                    .unregister_tool(&tool.registration_id)
+                    .unwrap_or(());
             }
         }
         let mut snapshot = self
@@ -1066,11 +1104,11 @@ impl Connection {
         drop(snapshot);
         let () = self
             .seams
-            .hub_unregister(self.config.server_name())
+            .hub_unregister(self.config.server_name(), self.scope.as_deref())
             .unwrap_or(());
         let () = self
             .seams
-            .unregister_section(self.config.server_name())
+            .unregister_section(self.config.server_name(), self.scope.as_deref())
             .unwrap_or(());
     }
 

@@ -1,0 +1,11 @@
+{
+  "package": "@agentclientprotocol/sdk",
+  "version": "1.4.0",
+  "file": "schema/schema.json",
+  "sha256": "7f77702b34e0a0558e77220e9007bf8ee161a976bb8ac5021aba1b7e7b2c5708",
+  "bytes": 370113,
+  "npm_integrity": "sha512-/eufudw+aFY1LKLolT6yFE6UMmYRl7fMJ/DEONSIyR6wI3slHWITBsANRGqXEY8FRzqUxwh7QEaGiZHcJPVThg==",
+  "dsh_lock": "deepseek-harness/pnpm-lock.yaml:16111",
+  "origin": "https://registry.npmjs.org/@agentclientprotocol/sdk/-/sdk-1.4.0.tgz",
+  "retrieved_from": "https://registry.npmmirror.com/@agentclientprotocol/sdk/-/sdk-1.4.0.tgz"
+}

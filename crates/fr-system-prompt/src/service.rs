@@ -218,6 +218,10 @@ pub struct UnregisterRequest {
     /// The registered name, for the name-keyed families.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The owning session for a session-scoped section (the M3 ACP
+    /// dynamic MCP mounts); absent for the global layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// The disposer token, for the token-keyed families.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<u64>,
@@ -464,9 +468,10 @@ pub fn serve(
             let request: UnregisterRequest = decode(payload)?;
             match request.kind {
                 UnregisterKind::Section => {
-                    service
-                        .registry
-                        .unregister_section(&request.name.unwrap_or_default());
+                    service.registry.unregister_section_scoped(
+                        &request.name.unwrap_or_default(),
+                        request.session_id.as_deref(),
+                    );
                 }
                 UnregisterKind::Context => {
                     service

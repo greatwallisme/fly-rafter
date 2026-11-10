@@ -786,3 +786,74 @@ fn unavailable_server_and_prompt_section() {
     );
     hub.shutdown();
 }
+
+/// Session-scoped registrations: independent namespaces, scoped request
+/// admission, and per-session section text (the M3 ACP runtime mounts).
+#[test]
+fn scoped_names_are_independent_across_sessions() {
+    let seams = FakeSeams::new();
+    let hub = hub(&seams);
+    hub.register_scoped(GLOBAL_REALM, Some("s1"), "scoped-a")
+        .expect("the first session registers");
+    hub.register_scoped(GLOBAL_REALM, Some("s2"), "scoped-a")
+        .expect("an independent session may reuse the name");
+    hub.register(GLOBAL_REALM, "shared")
+        .expect("the shared namespace is independent too");
+    assert!(hub.has_server_scoped(GLOBAL_REALM, Some("s1"), "scoped-a"));
+    assert!(hub.has_server_scoped(GLOBAL_REALM, Some("s2"), "scoped-a"));
+    assert!(hub.has_server(GLOBAL_REALM, "shared"));
+    assert!(!hub.has_server_scoped(GLOBAL_REALM, Some("s3"), "scoped-a"));
+    assert_eq!(
+        hub.servers_of_scoped(GLOBAL_REALM, Some("s1")),
+        vec!["scoped-a".to_owned(), "shared".to_owned()]
+    );
+    assert_eq!(
+        hub.servers_of_scoped(GLOBAL_REALM, Some("s3")),
+        vec!["shared".to_owned()]
+    );
+
+    let route = hub
+        .register_scoped(GLOBAL_REALM, Some("s1"), "second")
+        .expect("a second scoped server");
+    assert_eq!(
+        hub.route_owner_scoped(route.execute_method),
+        Some(("second".to_owned(), Some("s1".to_owned())))
+    );
+
+    let owned = hub.request(&json!({
+        "name": "list_mcp_resources",
+        "arguments": { "server": "scoped-a" },
+        "agent": "s1",
+    }));
+    assert!(
+        owned.get("value").is_some(),
+        "the owning session routes: {owned}"
+    );
+    let foreign = hub.request(&json!({
+        "name": "list_mcp_resources",
+        "arguments": { "server": "scoped-a" },
+        "agent": "s3",
+    }));
+    assert!(
+        foreign.get("error").is_some(),
+        "a session without the mount refuses: {foreign}"
+    );
+    let shared = hub.request(&json!({
+        "name": "list_mcp_resources",
+        "arguments": { "server": "shared" },
+        "agent": "s3",
+    }));
+    assert!(
+        shared.get("value").is_some(),
+        "the shared server serves every session: {shared}"
+    );
+
+    hub.unregister_scoped(GLOBAL_REALM, Some("s1"), "scoped-a");
+    assert!(!hub.has_server_scoped(GLOBAL_REALM, Some("s1"), "scoped-a"));
+    assert!(hub.has_server_scoped(GLOBAL_REALM, Some("s2"), "scoped-a"));
+    assert!(hub.has_server(GLOBAL_REALM, "shared"));
+    assert!(
+        !seams.registered_names().is_empty(),
+        "the shared tools stay attached while any server remains"
+    );
+}

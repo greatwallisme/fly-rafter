@@ -14,9 +14,7 @@
 use crate::limits::AttachmentConfig;
 use crate::local::LocalAttachmentStore;
 use crate::store::SaveImageAttachment;
-use dougong_abi::{
-    ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
-};
+use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use fr_wire::services::attachments as face;
 
 /// The provided service name this plugin offers (Q78-A `provide
@@ -42,6 +40,10 @@ const DESCRIPTOR: &[u8] = concat!(
 /// # Errors
 ///
 /// Returns the failure text the host surfaces as `STATUS_FAILED`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per attachments wire method mirrors the service face; splitting the match would hide the selector correspondence"
+)]
 pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     match method {
         face::METHOD_DESCRIBE => {
@@ -102,6 +104,78 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             Ok(serde_json::to_vec(&reference)
                 .map_err(|error| format!("save-image reply encode failed: {error}"))?)
         }
+        face::METHOD_SAVE_IMAGES => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
+            let images = request
+                .get("images")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| "save-images payload requires images".to_owned())?;
+            let mut inputs = Vec::with_capacity(images.len());
+            for (index, image) in images.iter().enumerate() {
+                let data_text = image
+                    .get("data")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| format!("save-images[{index}] requires data"))?;
+                let data = fr_wire::base64::decode_base64(data_text).map_err(|error| {
+                    format!("save-images[{index}] data must be base64: {error:?}")
+                })?;
+                let media_type: fr_wire::ImageMediaType = serde_json::from_value(
+                    image
+                        .get("mediaType")
+                        .cloned()
+                        .ok_or_else(|| format!("save-images[{index}] requires mediaType"))?,
+                )
+                .map_err(|error| {
+                    format!("save-images[{index}] mediaType must be a wire media type: {error}")
+                })?;
+                let name = image
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                inputs.push(crate::store::SaveImageAttachment {
+                    data,
+                    media_type,
+                    name,
+                });
+            }
+            let references = state
+                .store
+                .save_images(&inputs)
+                .map_err(|error| attachment_error_document(&error))?;
+            Ok(
+                serde_json::to_vec(&serde_json::json!({ "refs": references }))
+                    .map_err(|error| format!("save-images reply encode failed: {error}"))?,
+            )
+        }
+        face::METHOD_READ_IMAGE => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
+            let reference: fr_wire::ImageAttachmentRef = serde_json::from_value(
+                request
+                    .get("ref")
+                    .cloned()
+                    .ok_or_else(|| "read-image payload requires ref".to_owned())?,
+            )
+            .map_err(|error| {
+                serde_json::json!({
+                    "attachmentError": {
+                        "message": format!("durable reference decode failed: {error}"),
+                        "code": "ATTACHMENT_INVALID_REFERENCE",
+                    },
+                })
+                .to_string()
+            })?;
+            let stored = state
+                .store
+                .read_image(&reference)
+                .map_err(|error| attachment_error_document(&error))?;
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "ref": stored.reference,
+                "data": fr_wire::base64::encode_base64(&stored.data),
+            }))
+            .map_err(|error| format!("read-image reply encode failed: {error}"))?)
+        }
         face::METHOD_IMAGE_HOST_PATH => {
             let request: serde_json::Value = serde_json::from_slice(payload)
                 .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
@@ -133,6 +207,15 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         }
         _ => Err(format!("unknown fr-attachment method {method}")),
     }
+}
+
+/// Renders one attachment failure as the wire's error document text (the
+/// save/read arms' shared carrier: the failure IS the reply body).
+fn attachment_error_document(error: &crate::AttachmentError) -> String {
+    serde_json::json!({
+        "attachmentError": { "message": error.message(), "code": error.code() },
+    })
+    .to_string()
 }
 
 /// The shell state: the durable store assembled at activation.
@@ -298,19 +381,7 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
 }
 
-/// Export table for the fr-attachment dylib artifact; the host resolves
-/// this symbol by name at load time.
-#[unsafe(no_mangle)]
-pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
-    abi_version: ABI_VERSION,
-    name: plugin_name,
-    descriptor,
-    setup,
-    call,
-    on_event,
-    on_next,
-    teardown,
-};
+mod export;
 
 #[cfg(test)]
 mod tests {
@@ -393,6 +464,100 @@ mod tests {
             71,
             "sha256: plus 64 hex"
         );
+    }
+
+    /// Builds one tiny PNG of the given dimensions and color seed.
+    fn tiny_png(width: u32, height: u32, seed: u8) -> Vec<u8> {
+        let pixels =
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([
+                    u8::try_from(x % 256).unwrap_or(0),
+                    u8::try_from(y % 256).unwrap_or(0),
+                    seed,
+                ])
+            }));
+        let mut bytes = Vec::new();
+        pixels
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encodes");
+        bytes
+    }
+
+    /// The batch arm validates every member before publishing any
+    /// (dsh `saveImages`): an invalid member fails the whole batch, and a
+    /// valid batch answers the ordered references.
+    #[test]
+    fn save_images_is_all_or_nothing() {
+        let service = state();
+        let valid = fr_wire::base64::encode_base64(&tiny_png(4, 3, 11));
+        let invalid = fr_wire::base64::encode_base64(b"not an image");
+        let bad = serde_json::json!({
+            "images": [
+                { "data": valid, "mediaType": "image/png", "name": "a.png" },
+                { "data": invalid, "mediaType": "image/png", "name": "b.png" }
+            ]
+        });
+        let body = dispatch(
+            &service,
+            face::METHOD_SAVE_IMAGES,
+            serde_json::to_vec(&bad).expect("encodes").as_slice(),
+        )
+        .expect_err("invalid member refuses");
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(parsed["attachmentError"]["code"], "INVALID_IMAGE");
+
+        let good = serde_json::json!({
+            "images": [
+                { "data": valid, "mediaType": "image/png", "name": "a.png" },
+                { "data": fr_wire::base64::encode_base64(&tiny_png(5, 2, 12)), "mediaType": "image/png", "name": "b.png" }
+            ]
+        });
+        let reply = dispatch(
+            &service,
+            face::METHOD_SAVE_IMAGES,
+            serde_json::to_vec(&good).expect("encodes").as_slice(),
+        )
+        .expect("saves");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        let refs = reply["refs"].as_array().expect("refs");
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["name"], "a.png");
+        assert_eq!(refs[1]["width"], 5);
+    }
+
+    /// The read arm replays the stored normalized bytes and their durable
+    /// reference (the dsh `readImage`; the ACP assistant-image path).
+    #[test]
+    fn read_image_round_trips_the_stored_bytes() {
+        let service = state();
+        let payload = serde_json::json!({
+            "data": fr_wire::base64::encode_base64(&tiny_png(4, 3, 21)),
+            "mediaType": "image/png",
+            "name": "shot.png",
+        });
+        let saved = dispatch(
+            &service,
+            face::METHOD_SAVE_IMAGE,
+            serde_json::to_vec(&payload).expect("encodes").as_slice(),
+        )
+        .expect("saves");
+        let reference: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+        let read = dispatch(
+            &service,
+            face::METHOD_READ_IMAGE,
+            serde_json::to_vec(&serde_json::json!({ "ref": reference }))
+                .expect("encodes")
+                .as_slice(),
+        )
+        .expect("reads");
+        let read: serde_json::Value = serde_json::from_slice(&read).expect("json");
+        assert_eq!(read["ref"]["attachmentId"], reference["attachmentId"]);
+        let bytes =
+            fr_wire::base64::decode_base64(read["data"].as_str().expect("data")).expect("base64");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]

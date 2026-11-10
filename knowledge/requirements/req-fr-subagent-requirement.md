@@ -22,7 +22,8 @@ tags: [subagent, agents]
 - [REQ-FR-SUBAGENT-7] 容量与深度 MUST：per-root ActivationPool 经不间断可续父链全后代共享；超限 → `subagent limit reached (active child limit: N); wait for an existing child to finish or complete this work with the current agents`；子深度 = 父 + 1、持久头为单调下界（resume 不归零）；超帽 → `subagent depth D exceeds maxDepth M`；数字 maxDepth 需 provider depthLimit 能力否则装载失败 `provider "X" cannot enforce maxDepth (no depthLimit capability) — set maxDepth: 'provider-managed'…`；到帽 agent 获模型上下文 `Delegation depth for \`subagent\`: current D, maximum M, remaining levels 0. Do not call…`。
 - [REQ-FR-SUBAGENT-8] preset 门控 MUST：请求 agentPreset 需能力且 !inheritsParentContext，否则 UNSUPPORTED_CAPABILITY "does not support independent agent preset selection"；缺 agent-presets 服务 → PRESET_UNAVAILABLE；新建 append agent-preset/selected 与 subagent/descriptor 事件；省略继承父 preset；独立选 preset 的子冷续需 preset 投影否则 NOT_RESUMABLE。
 - [REQ-FR-SUBAGENT-9] 委托策略 MUST：子审批钉 'never'；父沙箱 override 与 Auto/Full-access preset 以 source:'delegation' 事件捕获；子获固定上下文 "You are a delegated subagent: your permission scope was fixed…"。
-- [REQ-FR-SUBAGENT-10] subagent-acp 委派桥 MUST 把任务委派给外部 ACP agent（permission 默认 reject、disposeGraceMs 配置），与 fr-acp 共享 ACP 客户端代码；MUST NOT 实现 claude-code / codex 委派桥。
+- [REQ-FR-SUBAGENT-10] subagent-acp 委派桥 MUST 把任务委派给外部 ACP agent（permission 默认 reject；`disposeEofGraceMs`/`disposeGraceMs` 配置；spawn 环境在清洗后的父环境上合并显式 env），与 fr-acp 共享 ACP 客户端代码（fr-wire 的 acp 协议模块）；外部子进程只收集 `agent_message_chunk` 文本作为最终输出；stopReason 映射 end_turn→completed、max_tokens→max-tokens、refusal→refusal、cancelled→aborted、max_turn_requests 与未知→error；MUST NOT 实现 claude-code / codex 委派桥。
+- [REQ-FR-SUBAGENT-11] 外部 provider 线上面 MUST：subagents 服务接受外部 provider 注册（name、capabilities、inheritsParentContext、service 端点）；启动前按能力门控拒绝不支持的 agentOptions/agentPreset/outputSchema/数字 maxDepth；外部运行结果可轮询结算、stop 只中止该子；external 子代不列 catalog、send_message 报 NOT_CONTINUABLE、interrupt 永久停止；dispose 排干 external 子代；诊断只含 provider 级固定安全事实（不含工具标题/选项文本）。
 
 ## Scenarios
 
@@ -160,6 +161,33 @@ Rule: REQ-FR-SUBAGENT-10 — ACP 桥与排除
   当 列举全部委派桥时
   那么 仅存在 subagent-acp，无 claude-code 与 codex 桥
 
+场景: 桥的 stopReason 与诊断映射
+  假设 外部 ACP agent 分别以 end_turn、max_tokens、refusal、cancelled、max_turn_requests 结束
+  当 子代理结果结算时
+  那么 依次映射 completed、max-tokens、refusal、aborted、error；max_turn_requests 与未知不得记为 completed，诊断只含固定安全事实
+
+场景: 桥的权限策略
+  假设 permission 配置为 reject 或 allow，外部 agent 请求权限
+  当 应答时
+  那么 reject 模式回 cancelled（denied），allow 模式选择首个 allow_once 或 allow_always 选项
+
+Rule: REQ-FR-SUBAGENT-11 — 外部 provider 线上面
+
+场景: 外部 provider 注册与能力门控
+  假设 注册 acp provider（四项能力 false、inheritsParentContext false）
+  当 请求携带 agentOptions、agentPreset、outputSchema 或数字 maxDepth 时
+  那么 以 UNSUPPORTED_CAPABILITY 拒绝，provider-managed 深度放行
+
+场景: 外部运行结算与停止
+  假设 两个外部子任务分别运行中与已结算
+  当 轮询结果并 stop 运行中的子时
+  那么 结算返回 output/stopReason/diagnostic，stop 只中止该子且不触碰其他子代
+
+场景: external 子代语义
+  假设 对外部子代发送消息、列举、interrupt
+  当 结算时
+  那么 send_message 报 NOT_CONTINUABLE、list 不列出、interrupt 永久停止
+
 ## Dependencies
 
 - REQ-FR-SESSION
@@ -169,7 +197,10 @@ Rule: REQ-FR-SUBAGENT-10 — ACP 桥与排除
 ## Source Trace
 
 - doc/prd.md#15: 进程内 spawn/fork、配套工具、ACP 委派桥、不做 claude-code/codex
+- doc/prd.md#18.3: ACP 方法面与委派桥共享客户端代码（fr-subagent-acp 行）
 - confidence: high
+- dsh `packages/subagent/subagent-acp/src/{index,run}.ts`：外部 provider 能力矩阵、stopReason 映射、permission 策略、dispose 阶梯（REQ-FR-SUBAGENT-10）
+- dsh `packages/subagent/subagent/src`：registerProvider 外部槽（REQ-FR-SUBAGENT-11）
 
 ## Open Questions
 

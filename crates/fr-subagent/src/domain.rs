@@ -139,6 +139,9 @@ pub struct SubagentResult {
     pub structured: Option<Value>,
     /// Why the run ended.
     pub stop_reason: StopReason,
+    /// Safe provider-authored failure detail appended to the settlement
+    /// notice (dsh `SubagentResult.diagnostic`, bounded by the provider).
+    pub diagnostic: Option<String>,
 }
 
 /// The model-facing delegation-scope statement for every in-process
@@ -223,6 +226,9 @@ pub fn settlement_notice_blocks(
             "type": "text",
             "text": format!("Structured result: {}", serde_json::to_string(structured).unwrap_or_default()),
         }));
+    }
+    if let Some(diagnostic) = &result.diagnostic {
+        blocks.push(json!({ "type": "text", "text": diagnostic }));
     }
     blocks
 }
@@ -359,6 +365,7 @@ mod tests {
             output: Vec::new(),
             structured: Some(json!({ "answer": 42 })),
             stop_reason: StopReason::Completed,
+            diagnostic: None,
         };
         let blocks = settlement_notice_blocks("child-1", &result, true);
         let texts: Vec<&str> = blocks
@@ -382,6 +389,7 @@ mod tests {
             output: vec![json!({ "type": "text", "text": "done" })],
             structured: None,
             stop_reason: StopReason::Refusal,
+            diagnostic: None,
         };
         let blocks = settlement_notice_blocks("child-9", &result, false);
         let texts: Vec<&str> = blocks

@@ -17,20 +17,16 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 
 # The shared wire vocabulary (service faces, content blocks); the dylib
 # boundary carries JSON bytes only.
 fr-wire = { workspace = true }
 
-# Facility rlibs (the fr-llm-deepseek judgment): the HTTP transport
-# contract + the ureq production backend, the subprocess environment
-# scrub, and the shared timer ceiling.
+# The MCP connection core shared with fr-mcp-mount (2026-11-10 Q11A), and
+# the HTTP transport contract the shell's seams implement.
+fr-mcp-core = { workspace = true }
 fr-net = { workspace = true }
-fr-shell = { workspace = true }
-fr-timeout = { workspace = true }
 
 # Kernel family edge for the C-ABI dylib artifact (PRD 4.5): the plugin
 # shell links only dougong-abi across the kernel boundary.

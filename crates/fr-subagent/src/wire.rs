@@ -28,6 +28,11 @@ pub const METHOD_WAIT_FOR_CHILDREN: u32 = shared::METHOD_WAIT_FOR_CHILDREN;
 pub const METHOD_LIST_CHILDREN: u32 = shared::METHOD_LIST_CHILDREN;
 /// Recursively list reachable catalogs (the dsh `listDescendants`).
 pub const METHOD_LIST_DESCENDANTS: u32 = shared::METHOD_LIST_DESCENDANTS;
+/// Register one out-of-process provider (the M3 ACP bridge).
+pub const METHOD_REGISTER_EXTERNAL: u32 = shared::METHOD_REGISTER_EXTERNAL;
+/// Dispose every descendant of the given roots child-first (the M3 ACP
+/// close drain).
+pub const METHOD_DRAIN_DESCENDANTS: u32 = shared::METHOD_DRAIN_DESCENDANTS;
 /// The `subagent` tool body.
 pub const METHOD_SUBAGENT_TOOL_EXECUTE: u32 = shared::METHOD_SUBAGENT_TOOL_EXECUTE;
 /// The `subagent` tool render.
@@ -68,6 +73,8 @@ pub const METHOD_CONTEXT_DEPTH_TEXT: u32 = shared::METHOD_CONTEXT_DEPTH_TEXT;
 pub const METHOD_CONTEXT_DELEGATION_TEXT: u32 = shared::METHOD_CONTEXT_DELEGATION_TEXT;
 /// The `tool:structured_output` section text provider.
 pub const METHOD_SECTION_STRUCTURED_TEXT: u32 = shared::METHOD_SECTION_STRUCTURED_TEXT;
+/// The `tool:subagent` section text provider.
+pub const METHOD_SECTION_DELEGATION_TEXT: u32 = shared::METHOD_SECTION_DELEGATION_TEXT;
 /// The scoped structured-output tool-schema provider.
 pub const METHOD_STRUCTURED_TOOLS: u32 = shared::METHOD_STRUCTURED_TOOLS;
 

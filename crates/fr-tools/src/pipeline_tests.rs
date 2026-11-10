@@ -817,19 +817,19 @@ fn execution_mode_classifies_fail_closed() {
         .register(Arc::new(parallel.build().expect("builds")))
         .expect("registers");
     assert_eq!(
-        registry.execution_mode("unknown", &json!({}), false),
+        registry.execution_mode(None, "unknown", &json!({}), false),
         ToolExecutionMode::Exclusive
     );
     assert_eq!(
-        registry.execution_mode("echo", &json!({"value": "x"}), false),
+        registry.execution_mode(None, "echo", &json!({"value": "x"}), false),
         ToolExecutionMode::Exclusive
     );
     assert_eq!(
-        registry.execution_mode("parallel", &json!({"value": "x"}), false),
+        registry.execution_mode(None, "parallel", &json!({"value": "x"}), false),
         ToolExecutionMode::Parallel
     );
     assert_eq!(
-        registry.execution_mode("parallel", &json!({}), false),
+        registry.execution_mode(None, "parallel", &json!({}), false),
         ToolExecutionMode::Exclusive
     );
 }
@@ -907,7 +907,7 @@ fn registered_metadata_is_complete() {
     assert_eq!(definition.description(), "echo the value twice");
     assert!(definition.parameters().is_object());
     assert_eq!(
-        registry.execution_mode("echo", &json!({"value": "x"}), false),
+        registry.execution_mode(None, "echo", &json!({"value": "x"}), false),
         ToolExecutionMode::Parallel
     );
     let schemas = registry.schemas();
@@ -1133,6 +1133,7 @@ fn run_code_survives_filtering() {
     // 调度与呈现 scenario's executionMode clause).
     assert_eq!(
         registry.execution_mode(
+            None,
             "run_code",
             &json!({ "code": "x", "description": "y" }),
             false
@@ -1176,4 +1177,55 @@ fn model_direct_call_collapses() {
     // real definition — the bridge's sub-dispatch path.
     let nested = registry.get("echo").expect("nested resolution");
     assert_eq!(nested.name(), "echo");
+}
+
+/// Session-scoped registrations: visible and executable only for the
+/// owning session, the same name is free in another session, and the
+/// disposer removes only its own entry.
+#[test]
+fn scoped_registrations_are_private_to_the_owning_session() {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let _global = registry.register(echo_tool("echo")).expect("global tool");
+    let scoped = registry
+        .register_scoped("s1", echo_tool("mcp__x__echo"))
+        .expect("scoped tool");
+
+    assert!(registry.get_for(Some("s1"), "mcp__x__echo").is_some());
+    assert!(registry.get_for(Some("s2"), "mcp__x__echo").is_none());
+    assert!(registry.get("mcp__x__echo").is_none());
+
+    let names = |agent: Option<&str>| {
+        registry
+            .schemas_for(agent)
+            .into_iter()
+            .map(|schema| schema.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(Some("s1")), vec!["mcp__x__echo", "echo"]);
+    assert_eq!(names(Some("s2")), vec!["echo"]);
+    assert_eq!(names(None), vec!["echo"]);
+
+    let (_schemas, known) = registry.wire_schemas_for(Some("s1")).expect("wire");
+    assert!(known.iter().any(|name| name == "mcp__x__echo"));
+    assert!(
+        registry
+            .listed_tools_for(Some("s2"))
+            .iter()
+            .all(|tool| tool.name != "mcp__x__echo")
+    );
+
+    let mut owned = input_for("mcp__x__echo", json!({"value": "scoped"}));
+    owned.agent = Some("s1".to_owned());
+    assert!(!registry.execute(&owned).is_error());
+    let mut foreign = input_for("mcp__x__echo", json!({"value": "x"}));
+    foreign.agent = Some("s2".to_owned());
+    assert!(registry.execute(&foreign).is_error());
+
+    let independent = registry
+        .register_scoped("s2", echo_tool("mcp__x__echo"))
+        .expect("the same name is free in an independent session");
+    drop(scoped);
+    assert!(registry.get_for(Some("s1"), "mcp__x__echo").is_none());
+    assert!(registry.get_for(Some("s2"), "mcp__x__echo").is_some());
+    drop(independent);
 }

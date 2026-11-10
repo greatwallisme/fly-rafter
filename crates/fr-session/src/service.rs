@@ -127,6 +127,11 @@ pub const METHOD_PERSISTED_LIST: u32 =
 /// `{}`; the dsh `readColdSessionLog` wire form).
 pub const METHOD_PERSISTED_COLD_READ: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ;
+/// Method selector: read one stored session's latest `request/header`
+/// snapshot (`{"id"}` → `{"header": EpochHeader | null}` or `{}` for an
+/// absent session; the M3 ACP resume route preference).
+pub const METHOD_PERSISTED_REQUEST_HEADER: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_REQUEST_HEADER;
 
 /// Which store edge one mirror record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -966,6 +971,33 @@ fn service_persisted_cold_read(
     }))
 }
 
+/// Serves one stored session's latest `request/header` snapshot (the M3
+/// ACP resume route preference): the cold log folds to its last header,
+/// and an absent session answers the empty object (the cold-read
+/// absence shape).
+fn service_persisted_request_header(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let id = require_id(request, "id")?;
+    let loaded = service
+        .backend
+        .cold_read(&id)
+        .map_err(persisted_cold_read_text)?;
+    let Some(loaded) = loaded else {
+        return Ok(serde_json::json!({}));
+    };
+    let header = loaded.events.iter().rev().find_map(|event| {
+        if let SessionEventData::RequestHeader(data) = &event.data {
+            Some(data.header.clone())
+        } else {
+            None
+        }
+    });
+    serde_json::to_value(serde_json::json!({ "header": header }))
+        .map_err(|error| format!("persisted request-header reply encode failed: {error}"))
+}
+
 /// Renders one cold-read failure the wire face carries (the
 /// corruption-classified prefix; the dsh error-name check's wire form).
 fn persisted_cold_read_text(error: PersistError) -> String {
@@ -1037,6 +1069,7 @@ pub fn dispatch(
         METHOD_DERIVE_MESSAGES => service_derive_messages(service, &request)?,
         METHOD_PERSISTED_LIST => service_persisted_list(service)?,
         METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request)?,
+        METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request)?,
         _ => return Err(format!("unknown session-persistence method {method}")),
     };
     serde_json::to_vec(&reply)
@@ -1805,6 +1838,63 @@ mod tests {
             "the interrupted closer balances the open turn: {types:?}"
         );
         assert_eq!(types.first().copied(), Some("user/message"));
+    }
+
+    /// The stored request-header face folds the cold log's last snapshot
+    /// and answers the empty object for an absent session (the ACP resume
+    /// route preference).
+    #[test]
+    fn persisted_request_header_folds_the_last_snapshot() {
+        let mut service = make_service_at(&temp_root("persisted-req-header"));
+        let absent = call(
+            &mut service,
+            super::METHOD_PERSISTED_REQUEST_HEADER,
+            &serde_json::json!({ "id": "gone" }),
+        )
+        .expect("absence");
+        assert_eq!(absent, serde_json::json!({}));
+
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "s1", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": "s1", "type": "turn/start", "data": { "turn": 1 } }),
+        )
+        .expect("open turn");
+        for (model, reason) in [("first", "initial"), ("second", "change")] {
+            call(
+                &mut service,
+                METHOD_SESSION_APPEND,
+                &serde_json::json!({
+                    "id": "s1", "type": "request/header",
+                    "data": {
+                        "header": { "config": { "provider": "p", "model": model } },
+                        "reason": reason
+                    }
+                }),
+            )
+            .expect("header");
+        }
+        call(
+            &mut service,
+            METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("flush");
+
+        let reply = call(
+            &mut service,
+            super::METHOD_PERSISTED_REQUEST_HEADER,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("persisted header");
+        assert_eq!(reply["header"]["config"]["provider"], "p");
+        assert_eq!(reply["header"]["config"]["model"], "second");
     }
 
     #[test]

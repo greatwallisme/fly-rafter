@@ -69,6 +69,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "llm-anthropic",
     "llm-deepseek",
     "llm-openai",
+    "mcp",
     "mcp-resources",
     "permission-presets",
     "plan-mode",

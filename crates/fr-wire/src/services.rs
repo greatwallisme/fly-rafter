@@ -82,6 +82,20 @@ pub mod agent {
     /// mount's wire face — dsh mounts the loop per session in a cordis
     /// scope, fr mounts it per session in a dougong realm).
     pub const METHOD_REALM_ADOPT: u32 = 13;
+    /// `{sessionId, provider?, model?, reasoningEffort?}` → `{}` — apply
+    /// one live selection to the session's future turns.
+    ///
+    /// This is the M3 ACP `session/set_config_option` face. Absent fields
+    /// stay unchanged; a concurrent option change lands on the next turn,
+    /// while the current turn keeps its admitted pin.
+    pub const METHOD_SET_OPTIONS: u32 = 14;
+    /// `{sessionId}` → `{}` — dispose one live session's scope.
+    ///
+    /// This is the M3 ACP `session/close` face: the parent retires the
+    /// session realm (its teardown joins the driver), while a child
+    /// activation joins its local driver directly. Callers cancel and
+    /// flush first.
+    pub const METHOD_DISPOSE: u32 = 15;
 }
 
 /// The `'session-persistence'` service face (owner crate `fr-session`).
@@ -154,6 +168,15 @@ pub mod session_persistence {
     /// fiber-realm parent/child pair) use this arm so the redundant
     /// declaration never surfaces as a failed require.
     pub const METHOD_DECLARE_EVENT_TYPES_ENSURE: u32 = 1005;
+    /// `{id}` → `{"header": EpochHeader | null}` — the stored log's latest
+    /// `request/header` snapshot.
+    ///
+    /// This is the dsh `persistence.stat` + resumed
+    /// `session.requestHeader()` pair, folded by the M3 ACP resume path to
+    /// prefer the logged route over deployment config. `{}` answers an
+    /// absent session (the cold-read absence shape); the selector sits past
+    /// the projections band like the other persisted reads.
+    pub const METHOD_PERSISTED_REQUEST_HEADER: u32 = 1009;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;
@@ -503,6 +526,23 @@ pub mod subprocess {
     pub const METHOD_TERMINATE: u32 = 4;
     /// Resolve a bare PATH name or absolute path to an executable.
     pub const METHOD_RESOLVE_EXECUTABLE: u32 = 5;
+    /// `{handle, data}` → `{}` — write one UTF-8 chunk to the streamed
+    /// stdin pipe (the M3 ACP bridge's line protocol).
+    ///
+    /// The spawn must have used the `{"stream": true}` stdin disposition;
+    /// a handle without a streamed stdin refuses.
+    pub const METHOD_WRITE: u32 = 6;
+    /// `{handle}` → `{}` — close the streamed stdin pipe (EOF) without
+    /// terminating the child (the dsh `child.stdin?.end()` dispose step).
+    /// A handle without a streamed stdin is a no-op.
+    pub const METHOD_CLOSE_STDIN: u32 = 7;
+    /// `{handle, stream, from, timeout_ms}` → `{read, sealed}` — one
+    /// bounded read slice.
+    ///
+    /// Parks until the stream grows past `from` or the collector seals
+    /// (process exit), then answers the read and the sealed flag. This is
+    /// the M3 ACP client's line pump (no polling).
+    pub const METHOD_WAIT_OUTPUT: u32 = 8;
 }
 
 /// The `'jobs'` service face (owner crate `fr-shell`).
@@ -648,6 +688,14 @@ pub mod attachments {
     /// object's host path (the dsh `imageHostPath`; `null` when this
     /// backend is not host-file-backed).
     pub const METHOD_IMAGE_HOST_PATH: u32 = 4;
+    /// `{images: [{data, mediaType, name?}]}` → `{"refs": [ImageAttachmentRef]}`
+    /// — validate every member, then publish the batch in order (the dsh
+    /// `saveImages`; the M3 ACP prompt admission).
+    pub const METHOD_SAVE_IMAGES: u32 = 5;
+    /// `{ref}` → `{"ref": ImageAttachmentRef, "data": base64}` — read and
+    /// integrity-verify one stored image (the dsh `readImage`; the M3 ACP
+    /// assistant-image replay).
+    pub const METHOD_READ_IMAGE: u32 = 6;
 }
 
 /// The `'storage-domain'` service face (the Q16c-3B fr-storage seam).
@@ -736,6 +784,13 @@ pub mod llm {
     /// runtime consumes its adapter in process, so dsh has no
     /// counterpart; the payload shape is the Q84-B2 notification twin).
     pub const EVENT_PROVIDER_CHUNK_READY: &str = "llm/provider-chunk-ready";
+    /// `{}` → `{"providers": [{"id", "name"}]}` — the registered provider
+    /// routes (the dsh `llm.listProviders`; the M3 ACP config catalog).
+    pub const METHOD_LIST_PROVIDERS: u32 = 10;
+    /// `{provider}` → `{"models": [{"id", "name", "description"?}]}` — the
+    /// adapter's advisory catalog for one provider (the dsh
+    /// `llm.listModels`; an unavailable catalog answers an empty list).
+    pub const METHOD_LIST_MODELS: u32 = 11;
 }
 
 /// The `'llm-deepseek'` generation-face service (owner crate
@@ -997,10 +1052,51 @@ pub mod subagents {
     /// The `tool:structured_output` section text provider (the verbatim
     /// instruction for structured-output children only).
     pub const METHOD_SECTION_STRUCTURED_TEXT: u32 = 908;
+    /// The `tool:subagent` section text provider (the verbatim
+    /// delegation guidance while the pair is visible).
+    pub const METHOD_SECTION_DELEGATION_TEXT: u32 = 910;
     /// The scoped structured-output tool-schema provider (answers the
     /// requesting session's `structured_output` schema only while its
     /// runtime is live).
     pub const METHOD_STRUCTURED_TOOLS: u32 = 909;
+    /// `{name, capabilities, inheritsParentContext, service}` → `{}` —
+    /// register one out-of-process provider (the M3 ACP bridge); the
+    /// service names the provider plugin's own face.
+    pub const METHOD_REGISTER_EXTERNAL: u32 = 7;
+    /// `{sessionIds: [...]}` → `{}` — dispose every descendant of the
+    /// given roots child-first (the M3 ACP `session/close` drain).
+    pub const METHOD_DRAIN_DESCENDANTS: u32 = 8;
+}
+
+/// The external subagent provider face (the M3 ACP bridge's own
+/// service): the provider plugin serves these selectors and emits the
+/// settle event when one of its runs finishes.
+pub mod subagent_external {
+    /// `{parent, prompt, cwd, label}` → `{runId}` — start one external
+    /// run (spawn only; the settle arrives asynchronously).
+    pub const METHOD_START: u32 = 0;
+    /// `{runId, cause}` → `{}` — stop one external run.
+    pub const METHOD_STOP: u32 = 1;
+    /// Emit: one external run settled (`{runId, result}`).
+    pub const EVENT_SETTLED: &str = "subagents/external-settled";
+}
+
+/// The `'mcp'` runtime mount face (owner crate `fr-mcp-mount`, the
+/// 2026-11-10 Q11A user ruling): one single-instance plugin owns every
+/// session's dynamic MCP connections for the ACP entry.
+pub mod mcp {
+    /// The provided service name consumers require.
+    pub const SERVICE_NAME: &str = "mcp";
+    /// Face metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{sessionId, servers: [ServerConfig...]}` → `{}` — validate and
+    /// mount one session's runtime MCP servers (the dsh per-agent scope
+    /// mounts; the config rows are the fr-mcp-core `ServerConfig` shape).
+    pub const METHOD_MOUNT: u32 = 1;
+    /// `{sessionId}` → `{}` — dispose every connection mounted for one
+    /// session (tools, hub announcement, and instructions sections are
+    /// withdrawn with it).
+    pub const METHOD_UNMOUNT: u32 = 2;
 }
 
 /// The `'mcp-resources'` service face (owner crate `fr-mcp-resources`).

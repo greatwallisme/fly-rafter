@@ -1,0 +1,25 @@
+[package]
+name = "fr-subagent-acp"
+description = "Fly Rafter ACP delegation bridge: the out-of-process subagent provider that spawns and drives an external ACP agent over stdio (dsh subagent-acp 1:1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+serde_json.workspace = true
+uuid.workspace = true
+fr-wire = { workspace = true }
+fr-schema = { workspace = true }
+fr-timeout = { workspace = true }
+dougong-abi = { workspace = true }
+
+[lints]
+workspace = true

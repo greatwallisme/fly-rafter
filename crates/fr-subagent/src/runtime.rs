@@ -68,7 +68,7 @@ impl Runtime {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let receipt = self.manager.start_local(&StartRequest {
+        let start = StartRequest {
             provider: provider.to_owned(),
             label: label.to_owned(),
             child_id: optional_string(request, "childId"),
@@ -84,7 +84,14 @@ impl Runtime {
             },
             output_schema: body.get("outputSchema").cloned(),
             max_depth: body.get("maxDepth").and_then(Value::as_u64),
-        })?;
+        };
+        // The dsh dispatch: an out-of-process provider returns one
+        // execution handle; a continuable provider seeds a local child.
+        let receipt = if self.manager.provider_is_external(&start.provider)? {
+            self.manager.start_external(&start)?
+        } else {
+            self.manager.start_local(&start)?
+        };
         Ok(json!({
             "childId": receipt.child_id,
             "messageId": receipt.message_id,

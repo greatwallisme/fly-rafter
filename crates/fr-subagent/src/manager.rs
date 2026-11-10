@@ -153,6 +153,14 @@ pub trait Seams: Send + Sync {
     /// The agent service's cancel refusal.
     fn agent_cancel(&self, id: &str, cause: &Value, keep_inbox: bool) -> Result<(), String>;
 
+    /// Disposes one child session scope (the agent service `dispose`
+    /// face; the M3 ACP close drain).
+    ///
+    /// # Errors
+    ///
+    /// The agent service's dispose refusal.
+    fn agent_dispose(&self, id: &str) -> Result<(), String>;
+
     /// Flushes the session's persistence tail (dsh `sessions.flush`).
     ///
     /// # Errors
@@ -243,8 +251,10 @@ pub type StartFn = Arc<dyn Fn(Value) -> Result<ExternalRun, SubagentError> + Sen
 /// The external execution handle (dsh `SubagentRun`).
 #[derive(Clone)]
 pub struct ExternalRun {
-    /// The flattened, never-rejecting terminal result.
-    pub result: crate::domain::SubagentResult,
+    /// The provider-owned run token (the registered face's `runId`).
+    pub run_id: String,
+    /// The settled result, written once by the provider's settle event.
+    pub result: Arc<std::sync::Mutex<Option<crate::domain::SubagentResult>>>,
     /// Applies the external stop (dsh `run.dispose` + controller abort).
     pub stop: Arc<dyn Fn(&Value) + Send + Sync>,
 }
@@ -405,6 +415,12 @@ pub fn resolve_child_route(
 /// cancel/authority matrix, and the cold-resume reconstruction — the
 /// fr carrier replaces cordis effects and scoped contexts with the
 /// wire registrations and the per-child serialized lock.
+/// The bounded early-settlement park: a provider may settle before its
+/// activation registers, and leaked runs must not grow the map without
+/// bound.
+const PENDING_SETTLEMENTS_CAP: usize = 64;
+
+/// The continuation manager.
 pub struct Manager {
     seams: Arc<dyn Seams>,
     config: Config,
@@ -413,6 +429,9 @@ pub struct Manager {
     providers: Mutex<Vec<Provider>>,
     /// The resident activations by durable child id.
     resident: Mutex<std::collections::BTreeMap<String, Activation>>,
+    /// Settlements that arrived before their run registered (drained by
+    /// `start_external` under the same lock handshake).
+    pending_external: Mutex<std::collections::BTreeMap<String, crate::domain::SubagentResult>>,
     /// The per-child operation serializer (dsh `ChildLock`).
     locks: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
     /// The managed session ids by their root, for the join probe.
@@ -428,6 +447,7 @@ impl Manager {
             config,
             providers: Mutex::new(Vec::new()),
             resident: Mutex::new(std::collections::BTreeMap::new()),
+            pending_external: Mutex::new(std::collections::BTreeMap::new()),
             locks: Mutex::new(std::collections::BTreeMap::new()),
             roots: Mutex::new(std::collections::BTreeMap::new()),
         }
@@ -480,6 +500,25 @@ impl Manager {
             .iter()
             .map(|provider| provider.name.clone())
             .collect()
+    }
+
+    /// Whether one registered provider executes out of process (dsh
+    /// `startActivation`'s `provider.prepareContinuable === undefined`
+    /// dispatch).
+    ///
+    /// # Errors
+    ///
+    /// The verbatim no-provider refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the provider registry's lock is poisoned; a prior
+    /// holder panicked mid-registration.
+    pub fn provider_is_external(&self, name: &str) -> Result<bool, SubagentError> {
+        Ok(matches!(
+            self.provider(name)?.kind,
+            ProviderKind::External { .. }
+        ))
     }
 
     /// Resolves one provider by name (dsh `expectProvider`).
@@ -789,6 +828,8 @@ impl Manager {
             "cwd": cwd,
             "label": request.label,
         }))?;
+        let run_id = run.run_id.clone();
+        let result_cell = Arc::clone(&run.result);
         let child_id = uuid::Uuid::new_v4().to_string();
         let pool = self.pool_for(&request.parent_id);
         pool.reserve(self.config.max_active)?;
@@ -847,6 +888,17 @@ impl Manager {
                 "local": false,
             }),
         );
+        // Drain a settlement that arrived before this activation existed
+        // (the provider may settle before its START reply is consumed).
+        let early = self
+            .pending_external
+            .lock()
+            .expect("pending settlements lock")
+            .remove(&run_id);
+        if let Some(result) = early {
+            *result_cell.lock().expect("external result lock") = Some(result);
+            self.settle_child(&child_id);
+        }
         Ok(StartReceipt {
             child_id,
             message_id: None,
@@ -972,9 +1024,112 @@ impl Manager {
                             .unwrap_or("idle")
                             == "running"
                     }
-                    Resource::External { run, stopped } => !*stopped && !is_terminal(&run.result),
+                    Resource::External { run, stopped } => !*stopped && !is_terminal(run),
                 }
         })
+    }
+
+    /// Applies one provider-reported external settlement (the M3 ACP
+    /// bridge's settle event): writes the run's result cell and settles
+    /// the activation. Returns whether a matching live run existed (a
+    /// late event for an already-disposed child is a no-op).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    pub fn external_settled(&self, run_id: &str, result: crate::domain::SubagentResult) -> bool {
+        // Hold the pending lock across the resident scan: registration
+        // inserts the activation before draining this map, so a settlement
+        // is either observed here or parked for that drain (never missed).
+        let mut pending = self
+            .pending_external
+            .lock()
+            .expect("pending settlements lock");
+        let found = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident
+                .iter()
+                .find_map(|(child_id, activation)| match &activation.resource {
+                    Resource::External { run, .. } if run.run_id == run_id => {
+                        Some((child_id.clone(), Arc::clone(&run.result)))
+                    }
+                    _ => None,
+                })
+        };
+        let Some((child_id, cell)) = found else {
+            if pending.len() >= PENDING_SETTLEMENTS_CAP
+                && let Some(oldest) = pending.keys().next().cloned()
+            {
+                pending.remove(&oldest);
+            }
+            pending.insert(run_id.to_owned(), result);
+            return true;
+        };
+        drop(pending);
+        *cell.lock().expect("external result lock") = Some(result);
+        self.settle_child(&child_id);
+        true
+    }
+
+    /// Disposes every descendant of the given roots child-first (the M3
+    /// ACP `session/close` drain): local children cancel and dispose their
+    /// session scope, external children are stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the aggregate dispose failure text after every victim was
+    /// attempted.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the resident map's lock is poisoned; a prior holder
+    /// panicked mid-operation.
+    pub fn drain_descendants(&self, roots: &[String]) -> Result<(), SubagentError> {
+        let victims: Vec<String> = {
+            let resident = self.resident.lock().expect("resident lock");
+            let mut victims: Vec<(usize, String)> = resident
+                .iter()
+                .filter(|(_, activation)| {
+                    roots
+                        .iter()
+                        .any(|root| activation.ancestry.iter().any(|id| id == root))
+                })
+                .map(|(child_id, activation)| (activation.ancestry.len(), child_id.clone()))
+                .collect();
+            drop(resident);
+            victims.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+            victims.into_iter().map(|(_, child_id)| child_id).collect()
+        };
+        let mut failures = Vec::new();
+        for child_id in victims {
+            let activation = {
+                let resident = self.resident.lock().expect("resident lock");
+                resident.get(&child_id).cloned()
+            };
+            let Some(activation) = activation else {
+                continue;
+            };
+            match &activation.resource {
+                Resource::Local { .. } => {
+                    let cause = serde_json::json!({ "kind": "parent" });
+                    let _ = self.seams.agent_cancel(&child_id, &cause, true);
+                    if let Err(error) = self.seams.agent_dispose(&child_id) {
+                        failures.push(error);
+                    }
+                }
+                Resource::External { run, .. } => {
+                    (run.stop)(&serde_json::json!({ "kind": "parent" }));
+                }
+            }
+            let mut resident = self.resident.lock().expect("resident lock");
+            resident.remove(&child_id);
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(SubagentError::new("DRAIN_FAILED", failures.join("; ")))
+        }
     }
 
     /// The natural-settlement entry the status listener calls (dsh
@@ -1005,9 +1160,10 @@ impl Manager {
             let Some(current) = resident.get(child_id) else {
                 return;
             };
+            let local = matches!(current.resource, Resource::Local { .. });
             if current.settled
                 || !current.owned_children.is_empty()
-                || self.seams.agent_status(child_id).unwrap_or("running") != "idle"
+                || (local && self.seams.agent_status(child_id).unwrap_or("running") != "idle")
             {
                 return;
             }
@@ -1098,7 +1254,19 @@ impl Manager {
                 structured,
                 failed,
             } => (output_start, structured, failed),
-            Resource::External { run, .. } => return run.result.clone(),
+            Resource::External { run, .. } => {
+                return run
+                    .result
+                    .lock()
+                    .expect("external result lock")
+                    .clone()
+                    .unwrap_or_else(|| crate::domain::SubagentResult {
+                        output: Vec::new(),
+                        structured: None,
+                        stop_reason: crate::domain::StopReason::Error,
+                        diagnostic: Some("external subagent settled without a result".to_owned()),
+                    });
+            }
         };
         let observation = self
             .seams
@@ -1130,18 +1298,21 @@ impl Manager {
                 output,
                 stop_reason,
                 structured: Some(value),
+                diagnostic: None,
             },
             (Some(_), None) if stop_reason == crate::domain::StopReason::Completed => {
                 crate::domain::SubagentResult {
                     output,
                     stop_reason: crate::domain::StopReason::Error,
                     structured: None,
+                    diagnostic: None,
                 }
             }
             _ => crate::domain::SubagentResult {
                 output,
                 stop_reason,
                 structured: None,
+                diagnostic: None,
             },
         }
     }
@@ -2053,14 +2224,18 @@ impl Manager {
 
 impl Provider {
     /// One external provider registration (dsh `SubagentProvider` with
-    /// `start` only; the M3 ACP bridge and the scripted manager tests
-    /// register through this face).
+    /// `start` only; the M3 ACP bridge registers through this face).
     #[must_use]
-    pub fn external(name: impl Into<String>, capabilities: Capabilities, start: StartFn) -> Self {
+    pub fn external(
+        name: impl Into<String>,
+        capabilities: Capabilities,
+        inherits_parent_context: bool,
+        start: StartFn,
+    ) -> Self {
         Self {
             name: name.into(),
             capabilities,
-            inherits_parent_context: false,
+            inherits_parent_context,
             kind: ProviderKind::External { start },
         }
     }
@@ -2075,12 +2250,8 @@ impl Provider {
 
 /// Whether an external run result is already terminal (the join probe's
 /// external arm).
-const fn is_terminal(result: &crate::domain::SubagentResult) -> bool {
-    // The scripted external runs settle their result value once; the
-    // `stopped` flag carries the liveness. This helper exists so the
-    // probe reads intent, not state.
-    let _ = result;
-    false
+fn is_terminal(run: &ExternalRun) -> bool {
+    run.result.lock().expect("external result lock").is_some()
 }
 
 /// The resident provider name for the lifecycle edge.

@@ -225,9 +225,13 @@ pub struct ListedTool {
 
 /// The mutable registry face.
 struct RegistryState {
-    /// The single global layer (the Phase 18 scoped extension adds layer
-    /// maps around this table).
+    /// The global layer.
     tools: IndexMap<String, Arc<dyn ToolDefinition>>,
+    /// Session-scoped registrations: each calling agent/session overlays
+    /// its own registration-order map on the global layer (the M3 ACP
+    /// MCP mounts; scoped names shadow same-named globals only for the
+    /// owning session).
+    scoped: HashMap<String, IndexMap<String, Arc<dyn ToolDefinition>>>,
     guards: Vec<ToolGuard>,
     executions: HashMap<u64, CallState>,
     next_token: u64,
@@ -258,13 +262,22 @@ fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct ToolRegistration {
     registry: Arc<ToolRegistry>,
     name: String,
+    /// The owning session for a scoped registration; `None` is global.
+    scope: Option<String>,
 }
 
 impl Drop for ToolRegistration {
     fn drop(&mut self) {
         let changed = {
             let mut state = recover(&self.registry.state);
-            state.tools.shift_remove(&self.name).is_some()
+            if let Some(scope) = &self.scope {
+                state
+                    .scoped
+                    .get_mut(scope)
+                    .is_some_and(|layer| layer.shift_remove(&self.name).is_some())
+            } else {
+                state.tools.shift_remove(&self.name).is_some()
+            }
         };
         if changed {
             self.registry.emitter.tools_change();
@@ -346,6 +359,7 @@ impl ToolRegistry {
         Arc::new(Self {
             state: Mutex::new(RegistryState {
                 tools: IndexMap::new(),
+                scoped: HashMap::new(),
                 guards: Vec::new(),
                 executions: HashMap::new(),
                 next_token: 0,
@@ -378,9 +392,32 @@ impl ToolRegistry {
     /// model-facing projection which a non-native mode collapses).
     #[must_use]
     pub fn listed_tools(&self) -> Vec<ListedTool> {
-        recover(&self.state)
-            .tools
-            .values()
+        self.listed_tools_for(None)
+    }
+
+    /// Lists one calling agent's visible tools with their canonical output
+    /// schemas (the session overlay included).
+    #[must_use]
+    pub fn listed_tools_for(&self, agent: Option<&str>) -> Vec<ListedTool> {
+        let state = recover(&self.state);
+        let mut tools = Vec::new();
+        let mut shadowed = std::collections::HashSet::new();
+        if let Some(agent) = agent
+            && let Some(layer) = state.scoped.get(agent)
+        {
+            for (name, definition) in layer {
+                shadowed.insert(name.clone());
+                tools.push(Arc::clone(definition));
+            }
+        }
+        for (name, definition) in &state.tools {
+            if !shadowed.contains(name) {
+                tools.push(Arc::clone(definition));
+            }
+        }
+        drop(state);
+        tools
+            .into_iter()
             .map(|definition| ListedTool {
                 name: definition.name().to_owned(),
                 description: definition.description().to_owned(),
@@ -425,6 +462,30 @@ impl ToolRegistry {
         self: &Arc<Self>,
         definition: Arc<dyn ToolDefinition>,
     ) -> Result<ToolRegistration, RegisterError> {
+        self.register_scope(None, definition)
+    }
+
+    /// Registers a tool in one session's overlay layer (the M3 ACP
+    /// per-session MCP mounts): the name must be free within that
+    /// session, and other sessions never see the registration.
+    ///
+    /// # Errors
+    ///
+    /// The same registration failure family as [`Self::register`].
+    pub fn register_scoped(
+        self: &Arc<Self>,
+        session: &str,
+        definition: Arc<dyn ToolDefinition>,
+    ) -> Result<ToolRegistration, RegisterError> {
+        self.register_scope(Some(session), definition)
+    }
+
+    /// The shared registration validation and insertion.
+    fn register_scope(
+        self: &Arc<Self>,
+        scope: Option<&str>,
+        definition: Arc<dyn ToolDefinition>,
+    ) -> Result<ToolRegistration, RegisterError> {
         let name = definition.name().to_owned();
         let output: &ToolOutput = definition.output();
         crate::json_schema::assert_supported_json_schema(&output.schema)
@@ -442,17 +503,42 @@ impl ToolRegistry {
             )));
         }
         let mut state = recover(&self.state);
-        if state.tools.contains_key(&name) {
-            return Err(RegisterError::Duplicate(format!(
-                "tool \"{name}\" is already registered (for a per-agent variant, register through that agent's `agent.ctx` instead)"
-            )));
+        let taken = scope.map_or_else(
+            || state.tools.contains_key(&name),
+            |session| {
+                state
+                    .scoped
+                    .get(session)
+                    .is_some_and(|layer| layer.contains_key(&name))
+            },
+        );
+        if taken {
+            return Err(RegisterError::Duplicate(if scope.is_some() {
+                format!("tool \"{name}\" is already registered for this agent")
+            } else {
+                format!(
+                    "tool \"{name}\" is already registered (for a per-agent variant, register through that agent's `agent.ctx` instead)"
+                )
+            }));
         }
-        state.tools.insert(name.clone(), definition);
+        match scope {
+            Some(session) => {
+                state
+                    .scoped
+                    .entry(session.to_owned())
+                    .or_default()
+                    .insert(name.clone(), definition);
+            }
+            None => {
+                state.tools.insert(name.clone(), definition);
+            }
+        }
         drop(state);
         self.emitter.tools_change();
         Ok(ToolRegistration {
             registry: Arc::clone(self),
             name,
+            scope: scope.map(str::to_owned),
         })
     }
 
@@ -530,11 +616,25 @@ impl ToolRegistry {
         }
     }
 
-    /// Looks up a visible tool (M1: the global layer plus the transport
-    /// insertion under a non-native mode).
+    /// Looks up a visible global tool (the transport insertion under a
+    /// non-native mode included).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<dyn ToolDefinition>> {
+        self.get_for(None, name)
+    }
+
+    /// Looks up a visible tool for one calling agent: the session overlay
+    /// shadows the global layer, then the transport under a non-native
+    /// mode (the M3 ACP scoped mounts).
+    #[must_use]
+    pub fn get_for(&self, agent: Option<&str>, name: &str) -> Option<Arc<dyn ToolDefinition>> {
         let state = recover(&self.state);
+        if let Some(agent) = agent
+            && let Some(layer) = state.scoped.get(agent)
+            && let Some(definition) = layer.get(name)
+        {
+            return Some(Arc::clone(definition));
+        }
         if let Some(definition) = state.tools.get(name) {
             return Some(Arc::clone(definition));
         }
@@ -555,20 +655,28 @@ impl ToolRegistry {
     /// `resolveExecution`).
     fn resolve_execution(
         &self,
+        agent: Option<&str>,
         name: &str,
         nested: bool,
     ) -> Result<Arc<dyn ToolDefinition>, ToolError> {
-        if self.get(name).is_some() && self.collapses(name, nested) {
+        if self.get_for(agent, name).is_some() && self.collapses(name, nested) {
             return Err(unknown_tool_error(name, Some(&collapse_route(name))));
         }
-        self.get(name).ok_or_else(|| unknown_tool_error(name, None))
+        self.get_for(agent, name)
+            .ok_or_else(|| unknown_tool_error(name, None))
     }
 
     /// Classifies a pending call; only an exact `true` is parallel, and a
     /// panicking classifier is exclusive (dsh try/catch fail-closed).
     #[must_use]
-    pub fn execution_mode(&self, name: &str, arguments: &Value, nested: bool) -> ToolExecutionMode {
-        let Ok(tool) = self.resolve_execution(name, nested) else {
+    pub fn execution_mode(
+        &self,
+        agent: Option<&str>,
+        name: &str,
+        arguments: &Value,
+        nested: bool,
+    ) -> ToolExecutionMode {
+        let Ok(tool) = self.resolve_execution(agent, name, nested) else {
             return ToolExecutionMode::Exclusive;
         };
         match catch_unwind(AssertUnwindSafe(|| tool.concurrency_safe(arguments))) {
@@ -577,12 +685,37 @@ impl ToolRegistry {
         }
     }
 
-    /// The visible definitions in registration order (M1: the global layer,
-    /// plus the transport last under a non-native mode).
+    /// The visible definitions in registration order (global only).
     #[must_use]
     pub fn visible_tools(&self) -> Vec<Arc<dyn ToolDefinition>> {
-        let mut tools: Vec<Arc<dyn ToolDefinition>> =
-            recover(&self.state).tools.values().cloned().collect();
+        self.visible_tools_for(None)
+    }
+
+    /// The visible definitions for one calling agent: its session overlay
+    /// in registration order, then the unshadowed globals, then the
+    /// transport under a non-native mode.
+    #[must_use]
+    pub fn visible_tools_for(&self, agent: Option<&str>) -> Vec<Arc<dyn ToolDefinition>> {
+        let mut tools: Vec<Arc<dyn ToolDefinition>> = {
+            let state = recover(&self.state);
+            let mut tools = Vec::new();
+            let mut shadowed = std::collections::HashSet::new();
+            if let Some(agent) = agent
+                && let Some(layer) = state.scoped.get(agent)
+            {
+                for (name, definition) in layer {
+                    shadowed.insert(name.clone());
+                    tools.push(Arc::clone(definition));
+                }
+            }
+            for (name, definition) in &state.tools {
+                if !shadowed.contains(name) {
+                    tools.push(Arc::clone(definition));
+                }
+            }
+            drop(state);
+            tools
+        };
         if self.default_mode != ToolPresentationMode::Native
             && let Some(transport) = recover(&self.state).ptc_transport.clone()
         {
@@ -591,10 +724,18 @@ impl ToolRegistry {
         tools
     }
 
-    /// Projects visible definitions onto the model-facing schema fields.
+    /// Projects the global definitions onto the model-facing schema
+    /// fields.
     #[must_use]
     pub fn schemas(&self) -> Vec<ToolSchema> {
-        self.visible_tools()
+        self.schemas_for(None)
+    }
+
+    /// Projects one calling agent's visible definitions onto the
+    /// model-facing schema fields.
+    #[must_use]
+    pub fn schemas_for(&self, agent: Option<&str>) -> Vec<ToolSchema> {
+        self.visible_tools_for(agent)
             .into_iter()
             .map(|definition| ToolSchema {
                 name: definition.name().to_owned(),
@@ -613,10 +754,25 @@ impl ToolRegistry {
     /// Returns the dsh PTC-runtime misconfiguration error under a non-native
     /// mode without an installed transport.
     pub fn wire_schemas(&self) -> Result<(Vec<ToolSchema>, Vec<String>), String> {
+        self.wire_schemas_for(None)
+    }
+
+    /// Builds the wire schemas and known names for one calling agent (the
+    /// per-session MCP overlay included); a mode collapse keeps only the
+    /// transport.
+    ///
+    /// # Errors
+    ///
+    /// Returns the dsh PTC-runtime misconfiguration error under a non-native
+    /// mode without an installed transport.
+    pub fn wire_schemas_for(
+        &self,
+        agent: Option<&str>,
+    ) -> Result<(Vec<ToolSchema>, Vec<String>), String> {
         if self.default_mode == ToolPresentationMode::Native {
-            let schemas = self.schemas();
+            let schemas = self.schemas_for(agent);
             let known_names = self
-                .visible_tools()
+                .visible_tools_for(agent)
                 .iter()
                 .map(|definition| definition.name().to_owned())
                 .collect();
@@ -850,7 +1006,7 @@ impl ToolRegistry {
         &self,
         input: &ToolExecutionInput,
     ) -> (ToolExecution, Option<ToolExecutionResult>) {
-        let visible = self.get(&input.name);
+        let visible = self.get_for(input.agent.as_deref(), &input.name);
         let collapsed = visible.is_some() && self.collapses(&input.name, input.parent.is_some());
         let mut state = recover(&self.state);
         state.next_token += 1;
@@ -1029,7 +1185,11 @@ impl ToolRegistry {
             view.signal = wrapper_signal;
             return tool_aborted_before_dispatch_result(None);
         }
-        let tool = match self.resolve_execution(&view.exec.name, view.exec.nested()) {
+        let tool = match self.resolve_execution(
+            view.exec.agent.as_deref(),
+            &view.exec.name,
+            view.exec.nested(),
+        ) {
             Ok(tool) => tool,
             Err(error) => {
                 view.signal = wrapper_signal;
@@ -1149,7 +1309,7 @@ impl ToolRegistry {
             failure @ ToolExecutionResult::Failure(_) => Ok(failure),
             ToolExecutionResult::Success(success) => {
                 let tool = self
-                    .resolve_execution(&exec.name, exec.nested())
+                    .resolve_execution(exec.agent.as_deref(), &exec.name, exec.nested())
                     .map_err(|error| Box::new(tool_error_result(&error)))?;
                 let mut normalized = self
                     .create_success_result(exec, &tool, success.value)
@@ -1227,7 +1387,7 @@ impl ToolRegistry {
                         ))));
                     }
                     let tool = self
-                        .resolve_execution(&exec.name, exec.nested())
+                        .resolve_execution(exec.agent.as_deref(), &exec.name, exec.nested())
                         .map_err(|error| Box::new(tool_error_result(&error)))?;
                     let mut replaced = self
                         .create_success_result(exec, &tool, value)

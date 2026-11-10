@@ -1,0 +1,23 @@
+[package]
+name = "fr-mcp-mount"
+description = "Fly Rafter MCP runtime mount manager: one single-instance plugin providing the per-session dynamic MCP connections the ACP entry mounts (2026-11-10 Q11A)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+serde_json.workspace = true
+fr-mcp-core = { workspace = true }
+fr-wire = { workspace = true }
+dougong-abi = { workspace = true }
+
+[lints]
+workspace = true

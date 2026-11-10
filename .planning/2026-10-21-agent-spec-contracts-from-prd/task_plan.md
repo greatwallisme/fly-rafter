@@ -140,3 +140,22 @@
 | Error | Attempt | Resolution |
 |-------|---------|------------|
 | (历史) Edit/Write 尾部退化高频 | 多次 | 小片段写入+写后即验+python 锚定替换 |
+
+### Phase 26 — M3 ACP（勘察完成，待用户裁决 Q1-Q10）
+**Status:** complete（2026-11-10：Q1A-Q10A+Q11A/Q12A+Q1A/Q2A/Q4A 落地；ACP lifecycle 42/42、SUBAGENT 28/28、BUILTIN 411/411、MCP 25/25、TOOLS 全绿、CONFIG 0 failed/14 skipped（真实队列）；四关全绿；e2e acp_flow/acp_delegate/acp_entry 全绿；挂死根因修复（早到外部结算丢失））
+
+**裁决：Q1A-Q10A 全 A（2026-11-10）**；需求/合同层已完成（ACP 42 场景/SUBAGENT 28，lint 100%）。
+
+**实现队列（按依赖序；每缝四关绿后前进）：**
+1. ✅ fr-wire acp 模块（46 测）；subprocess WRITE/CLOSE_STDIN；SESSION PERSISTED_REQUEST_HEADER；LLM LIST_PROVIDERS/MODELS + 三 provider 壳；attachments SAVE_IMAGES/READ_IMAGE。
+2. ✅ fr-tools 会话作用域层（register_scoped/get_for/…_for；wire agent 参数）+ PTC 会话枚举 + agent-loop tools_client 会话 id。
+3. ✅ fr-agent-loop SET_OPTIONS(14)/DISPOSE(15) + followup selection pin（141 测）。
+4. ✅ fr-subagent：ExternalRun 改为可结算单元（run_id/result cell/stop）、`subagents/external-settled` 事件、REGISTER_EXTERNAL(7)/DRAIN_DESCENDANTS(8) 线上面、Seams::agent_dispose、SubagentResult.diagnostic + 通知尾块；队列 9 补 `Runtime::start` 外部 provider 分派与 provider 名放宽（Q7A）。
+5. ✅ fr-mcp 作用域链（Q11A/Q12A）：fr-mcp-core 共享 rlib（连接核心 + wire seams）、fr-mcp-mount 单实例 mount/unmount、hub 会话键/路由/section、system-prompt scoped sections；全仓门禁绿。
+6. ✅ fr-subagent-acp（新 crate）：ACP 客户端引擎 + external provider 注册 + permission/stopReason/dispose 阶梯；9 测绿；rail 声明待随 fr-schema 批次补。
+7. ✅ fr-acp（新 crate）：协议引擎（首包 initialize/帧/错误码/$cancel_request）+ 会话语义（list/resume/close/prompt/settlement）+ 模型控制 + MCP 挂载 + 审批桥 + 图片 + stdout 纯净；46 测全绿、clippy/fmt 零告警。
+8. ✅ fr-config EntryKind::Acp/acp bundle/shipped names；fr-schema fr-acp rail；fr 宿主入口/exit 监听；`fr acp --help`；assembly 入口事实 `entryConfig` 保留声明 config；acp_entry e2e 三测。
+9. ✅ e2e：SDK 1.4.0 schema fixture（+source.json 出处/sha256）+ `acp_flow.rs`（Engine 驱动真实 fr acp，双向全帧 schema 校验，close）+ `acp_delegate.rs`（--patch 委派桥）；e2e 逮出并根修 fr-acp 结算镜像乱序、fr-subagent-acp 读偏移字段错拼；配置面补 Q7A/Q8A（provider 任意名/外部分派/acp rail）。
+10. ✅ 场景绑定与收口：ACP 42/42、SUBAGENT 28/28（Q1A maxDepth 装载门控）、BUILTIN 411/411（Q2A 生成目录钉测）、MCP 25/25（选择器追账）、TOOLS 全绿、CONFIG 0 failed/14 skipped（真实队列；Q3 用户否决 N-A 草案）；四关 fmt/clippy/test/doc 全绿；guard 按 22c 判例（结构性不可过）；stamp 干跑 ACP Spec-Passing true；挂死根因修复（Manager pending 结算缓冲+注册期排空；acp_delegate watchdog）。
+
+**Next Step:** M3 ACP 已收官（Phase 26 complete）。下一里程碑按 PRD 第 20 节为 M4 SDK 入口：先勘察 dsh `packages/sdk` 与 PRD 18.4 字段级条款，列出裁决点后写合同（config spec 余 14 枚 pending 中 sdk-jsonrpc 2 枚属该里程碑）。

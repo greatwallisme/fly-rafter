@@ -4,13 +4,6 @@
 
 use serde_json::{Value, json};
 
-/// The plugin name the loader diagnostics carry.
-pub const PLUGIN_NAME: &str = "fr-mcp";
-/// The tool-routing event listen id (descriptor `listen` map).
-pub const LISTEN_ID_TOOLS_ROUTE: u32 = 1;
-/// The resource-routing event listen id.
-pub const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
-
 /// Builds the `WireBodyReply` value arm.
 #[must_use]
 pub fn body_value(value: &Value) -> Value {

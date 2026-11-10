@@ -181,6 +181,16 @@ pub enum Schema {
         /// Projected to the `description` annotation.
         description: Option<String>,
     },
+    /// One of several alternative schemas (the dsh `z.union` rows). A
+    /// value conforms when at least one alternative accepts it.
+    Union {
+        /// The alternatives in declaration order.
+        alternatives: Vec<Self>,
+        /// Declared default, projected to the `default` annotation.
+        default: Option<serde_json::Value>,
+        /// Projected to the `description` annotation.
+        description: Option<String>,
+    },
 }
 
 /// One declared object key.
@@ -221,6 +231,10 @@ pub fn validate(schema: &Schema, value: &Value) -> Vec<Violation> {
     violations
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive dispatcher over the closed schema vocabulary"
+)]
 fn validate_value(
     schema: &Schema,
     value: &Value,
@@ -323,6 +337,26 @@ fn validate_value(
                 validate_value(values, dict_value, false, &join(path, key), out);
             }
         }
+        Schema::Union { alternatives, .. } => {
+            // A union reports the first alternative's violations so a
+            // failed range keeps its actionable text (`below minimum`)
+            // instead of a generic union message.
+            let mut first_failure: Option<Vec<Violation>> = None;
+            for alternative in alternatives {
+                let mut violations = Vec::new();
+                validate_value(alternative, value, false, path, &mut violations);
+                if violations.is_empty() {
+                    return;
+                }
+                if first_failure.is_none() {
+                    first_failure = Some(violations);
+                }
+            }
+            match first_failure {
+                Some(violations) => out.extend(violations),
+                None => push(out, path, "value matches no union alternative"),
+            }
+        }
     }
 }
 
@@ -394,8 +428,30 @@ pub fn to_json_schema(schema: &Schema) -> Value {
 /// Projects one node structurally, then applies the node's null acceptance
 /// (dsh `nullable(core, acceptsMissing !== false)`); children project with
 /// their own requiredness.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one projection arm per schema variant keeps the shapes comparable"
+)]
 fn project_core(schema: &Schema, required: bool) -> Value {
     let (mut object, type_name) = match schema {
+        Schema::Union {
+            alternatives,
+            default,
+            description,
+        } => {
+            let mut object = Map::new();
+            object.insert(
+                "anyOf".into(),
+                Value::Array(
+                    alternatives
+                        .iter()
+                        .map(|alternative| project_core(alternative, true))
+                        .collect(),
+                ),
+            );
+            insert_annotations(&mut object, default.clone(), description.as_deref());
+            (object, None)
+        }
         Schema::String {
             candidates,
             default,
@@ -410,7 +466,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
                 default.clone().map(Value::String),
                 description.as_deref(),
             );
-            (object, "string")
+            (object, Some("string"))
         }
         Schema::Integer {
             min,
@@ -425,7 +481,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
                 (*default).map(Value::from),
                 description.as_deref(),
             );
-            (object, "integer")
+            (object, Some("integer"))
         }
         Schema::Number {
             min,
@@ -440,7 +496,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
                 (*default).map(Value::from),
                 description.as_deref(),
             );
-            (object, "number")
+            (object, Some("number"))
         }
         Schema::Boolean {
             default,
@@ -452,7 +508,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
                 (*default).map(Value::from),
                 description.as_deref(),
             );
-            (object, "boolean")
+            (object, Some("boolean"))
         }
         Schema::Object {
             properties,
@@ -470,7 +526,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
                 Value::from(*additional_properties),
             );
             insert_annotations(&mut object, None, description.as_deref());
-            (object, "object")
+            (object, Some("object"))
         }
         Schema::Array {
             items,
@@ -480,7 +536,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
             let mut object = type_object("array");
             object.insert("items".into(), project_core(items, false));
             insert_annotations(&mut object, default.clone(), description.as_deref());
-            (object, "array")
+            (object, Some("array"))
         }
         Schema::Dict {
             values,
@@ -489,7 +545,7 @@ fn project_core(schema: &Schema, required: bool) -> Value {
             let mut object = type_object("object");
             object.insert("additionalProperties".into(), project_core(values, false));
             insert_annotations(&mut object, None, description.as_deref());
-            (object, "object")
+            (object, Some("object"))
         }
     };
     nullable(&mut object, type_name, !required);
@@ -497,12 +553,26 @@ fn project_core(schema: &Schema, required: bool) -> Value {
 }
 
 /// Adds or removes null acceptance on one projected node (dsh
-/// `projector.ts:90-97`): an accepted node merges `null` into its `type`
-/// list, a required node appends `not: {"type": "null"}`. The node's type
-/// name passes in from the constructing arm, so the function is total; dsh's
-/// typeless-`anyOf` and boolean-core forms cannot occur here (fr's restricted
-/// face always projects a string `type`, PRD 6.3 subset, fail-closed).
-fn nullable(core: &mut Map<String, Value>, type_name: &str, accepts: bool) {
+/// `projector.ts:90-97`): a typed accepted node merges `null` into its
+/// `type` list, a typed required node appends `not: {"type": "null"}`,
+/// and a typeless node (the union projection) takes the dsh anyOf branch.
+fn nullable(core: &mut Map<String, Value>, type_name: Option<&str>, accepts: bool) {
+    let Some(type_name) = type_name else {
+        if accepts {
+            let original = std::mem::take(core);
+            let mut null_type = Map::new();
+            null_type.insert("type".into(), Value::from("null"));
+            core.insert(
+                "anyOf".into(),
+                Value::Array(vec![Value::Object(original), Value::Object(null_type)]),
+            );
+        } else {
+            let mut null_type = Map::new();
+            null_type.insert("type".into(), Value::from("null"));
+            core.insert("not".into(), Value::Object(null_type));
+        }
+        return;
+    };
     if accepts {
         // dsh dedups through a Set; fr's projected type is always a single
         // string, so the merge is a fixed two-entry list.

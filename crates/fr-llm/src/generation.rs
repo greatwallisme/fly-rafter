@@ -78,6 +78,14 @@ pub const METHOD_IMAGE_REQUEST_PRICING: u32 = 7;
 /// `{ref}` → `{text}`).
 pub const METHOD_FILE_REQUEST_TEXT: u32 = 8;
 
+/// Method selector: list the registered provider routes (the dsh
+/// `llm.listProviders`; `{}` → `{"providers": [WireProviderInfo]}`).
+pub const METHOD_LIST_PROVIDERS: u32 = 10;
+
+/// Method selector: list one provider's advisory model catalog (the dsh
+/// `llm.listModels`; `{provider}` → `{"models": [WireModelSummary]}`).
+pub const METHOD_LIST_MODELS: u32 = 11;
+
 /// The notification event every buffer append emits (decision 46); the
 /// payload is `{sessionId?, generationId}` — tiny by contract.
 pub const CHUNK_READY_EVENT: &str = "llm/chunk-ready";
@@ -189,6 +197,56 @@ pub struct WireModelInfo {
     /// Mid-conversation tool declaration handling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_update: Option<fr_wire::call_config::ToolUpdate>,
+}
+
+/// The wire face of one registered provider route (the dsh
+/// `listProviders` entry).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WireProviderInfo {
+    /// Provider route key.
+    pub id: String,
+    /// Human-readable provider name.
+    pub name: String,
+}
+
+/// The wire face of one advisory model-catalog entry (the dsh
+/// `listModels` entry): only the display fields cross the channel.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireModelSummary {
+    /// Model id passed to a request.
+    pub id: String,
+    /// Human-readable model name.
+    pub name: String,
+    /// Optional user-facing distinction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The `listModels` request body.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ListModelsRequest {
+    /// The provider route to enumerate.
+    pub provider: String,
+}
+
+impl From<crate::adapter::ProviderInfo> for WireProviderInfo {
+    fn from(info: crate::adapter::ProviderInfo) -> Self {
+        Self {
+            id: info.id,
+            name: info.name,
+        }
+    }
+}
+
+impl From<&crate::adapter::LlmModelInfo> for WireModelSummary {
+    fn from(info: &crate::adapter::LlmModelInfo) -> Self {
+        Self {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            description: info.description.clone(),
+        }
+    }
 }
 
 /// The wire face of [`ModelModality`].
@@ -911,6 +969,22 @@ pub trait GenerationSource: Send + Sync {
     ) -> Option<Arc<dyn crate::adapter::ImageRequestPricing>> {
         None
     }
+
+    /// Describes one provider route owned by this source (the dsh
+    /// `llm.listProviders` entry).
+    fn provider_info(&self, provider: &str) -> crate::adapter::ProviderInfo {
+        crate::adapter::ProviderInfo {
+            id: provider.to_owned(),
+            name: provider.to_owned(),
+        }
+    }
+
+    /// The adapter's advisory model catalog for one owned provider (the
+    /// dsh `llm.listModels`); an unresolved future answers the empty
+    /// catalog (the dsh catalog-unavailability arm).
+    fn list_models(&self, _provider: &str) -> Vec<crate::adapter::LlmModelInfo> {
+        Vec::new()
+    }
 }
 
 /// The dsh runtime `prepareCall` default-fill arm (index.ts:976-986):
@@ -1014,6 +1088,21 @@ impl<A: LlmAdapter> GenerationSource for AdapterSource<A> {
         model: &str,
     ) -> Option<Arc<dyn crate::adapter::ImageRequestPricing>> {
         self.adapter.image_request_pricing(provider, model)
+    }
+
+    fn provider_info(&self, provider: &str) -> crate::adapter::ProviderInfo {
+        self.adapter.provider_info(provider)
+    }
+
+    fn list_models(&self, provider: &str) -> Vec<crate::adapter::LlmModelInfo> {
+        let mut future = std::pin::pin!(self.adapter.list_models(provider));
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(models) => models,
+            Poll::Pending => Vec::new(),
+        }
     }
 }
 
@@ -1420,6 +1509,36 @@ impl GenerationService {
         source.resolve_model(provider, model)
     }
 
+    /// Lists the registered provider routes in stable id order (the dsh
+    /// `llm.listProviders`; the M3 ACP config catalog).
+    #[must_use]
+    pub fn list_providers(&self) -> Vec<WireProviderInfo> {
+        let mut providers: Vec<WireProviderInfo> = {
+            let sources = lock(&self.sources);
+            sources
+                .iter()
+                .map(|(provider, source)| WireProviderInfo::from(source.provider_info(provider)))
+                .collect()
+        };
+        providers.sort_by(|left, right| left.id.cmp(&right.id));
+        providers
+    }
+
+    /// Lists one provider's advisory model catalog (the dsh
+    /// `llm.listModels`); an unavailable adapter catalog answers empty.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError`] `NO_ADAPTER` for an unregistered route.
+    pub fn list_models(&self, provider: &str) -> Result<Vec<WireModelSummary>, LlmError> {
+        let source = self.source_of(provider)?;
+        Ok(source
+            .list_models(provider)
+            .iter()
+            .map(WireModelSummary::from)
+            .collect())
+    }
+
     /// Resolves one route's request-image pricing and prices the ordered
     /// image list (the dsh `imageRequestPricing` + `priceImages` pair).
     /// `None` when the provider is unregistered or the source declares
@@ -1650,6 +1769,16 @@ pub fn serve(
                 .map_err(ServiceError::Llm)?;
             encode_reply(&WireModelInfo::from(&resolved))
         }
+        METHOD_LIST_PROVIDERS => encode_reply(&serde_json::json!({
+            "providers": service.list_providers(),
+        })),
+        METHOD_LIST_MODELS => {
+            let request: ListModelsRequest = decode_payload(method, payload)?;
+            let models = service
+                .list_models(&request.provider)
+                .map_err(ServiceError::Llm)?;
+            encode_reply(&serde_json::json!({ "models": models }))
+        }
         METHOD_IMAGE_REQUEST_PRICING => {
             let request: ImagePricingRequest = decode_payload(method, payload)?;
             let prices =
@@ -1759,13 +1888,13 @@ mod tests {
     use super::{
         AbortRequest, AdapterSource, BeginReply, BeginRequest, CHUNK_READY_EVENT, DrainReply,
         DrainRequest, EmitVtable, GenerateOptions, GenerationService, METHOD_ABORT, METHOD_BEGIN,
-        METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT, METHOD_IMAGE_REQUEST_PRICING,
-        METHOD_RESOLVE_MODEL_INFO, Notify, PreparedRecord, ServiceError, WireGenerateOptions,
-        WireModelInfo, serve,
+        METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT, METHOD_IMAGE_REQUEST_PRICING, METHOD_LIST_MODELS,
+        METHOD_LIST_PROVIDERS, METHOD_RESOLVE_MODEL_INFO, Notify, PreparedRecord, ServiceError,
+        WireGenerateOptions, WireModelInfo, serve,
     };
     use crate::adapter::{
-        AbortSignal, LlmAdapter, LlmCallConfig, ModelContext, ModelModality, ModelReasoningInfo,
-        PreparedAdapterCall, RequestMessage, ResolvedModelInfo,
+        AbortSignal, LlmAdapter, LlmCallConfig, LlmModelInfo, ModelContext, ModelModality,
+        ModelReasoningInfo, PreparedAdapterCall, ProviderInfo, RequestMessage, ResolvedModelInfo,
     };
     use crate::retry_policy::{Backoff, RetryPolicy};
     use dougong_abi::{HostExports, STATUS_OK};
@@ -2822,6 +2951,66 @@ mod tests {
         let defaults = record.adapter_defaults.expect("defaults present");
         assert!(defaults.reasoning_effort.is_none());
         assert!(defaults.max_tokens.is_none());
+    }
+
+    /// The catalog face: providers list in stable id order, the adapter's
+    /// model summaries cross the `listModels` reply, and an unregistered
+    /// provider refuses with the route error.
+    #[test]
+    fn adapter_source_serves_provider_and_model_catalogs() {
+        struct CatalogAdapter;
+        impl LlmAdapter for CatalogAdapter {
+            fn stream(
+                &self,
+                _options: GenerateOptions,
+            ) -> Pin<Box<dyn Stream<Item = StreamChunk> + Send>> {
+                loaded(vec![finish()])
+            }
+
+            fn provider_info(&self, provider: &str) -> ProviderInfo {
+                ProviderInfo {
+                    id: provider.to_owned(),
+                    name: "Catalog Provider".to_owned(),
+                }
+            }
+
+            fn list_models(&self, provider: &str) -> impl Future<Output = Vec<LlmModelInfo>> {
+                std::future::ready(vec![LlmModelInfo {
+                    provider: provider.to_owned(),
+                    id: "m-1".to_owned(),
+                    name: "Model One".to_owned(),
+                    description: Some("first".to_owned()),
+                    input_modalities: None,
+                }])
+            }
+        }
+        let service = GenerationService::new(super::quiet_notify());
+        for provider in ["zeta", "alpha"] {
+            service.register_source(
+                provider,
+                Arc::new(AdapterSource::new(Arc::new(CatalogAdapter))),
+            );
+        }
+        let providers = service.list_providers();
+        let ids: Vec<&str> = providers.iter().map(|info| info.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "zeta"]);
+        assert_eq!(providers[0].name, "Catalog Provider");
+
+        let reply = serve(&service, METHOD_LIST_PROVIDERS, b"{}").expect("providers reply");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["providers"][0]["id"], "alpha");
+        assert_eq!(parsed["providers"][1]["name"], "Catalog Provider");
+
+        let reply =
+            serve(&service, METHOD_LIST_MODELS, br#"{"provider":"alpha"}"#).expect("models reply");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["models"][0]["id"], "m-1");
+        assert_eq!(parsed["models"][0]["name"], "Model One");
+        assert_eq!(parsed["models"][0]["description"], "first");
+
+        let error = serve(&service, METHOD_LIST_MODELS, br#"{"provider":"missing"}"#)
+            .expect_err("unregistered route");
+        assert!(matches!(error, ServiceError::Llm(_)));
     }
 
     /// A panicking adapter stream settles the generation with a terminal

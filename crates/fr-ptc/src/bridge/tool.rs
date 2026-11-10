@@ -460,7 +460,7 @@ pub trait BridgeHost: Send + Sync {
     /// # Errors
     ///
     /// The wire refusal.
-    fn list_tools(&self) -> Result<Vec<Value>, String>;
+    fn list_tools(&self, agent: Option<&str>) -> Result<Vec<Value>, String>;
 }
 
 /// The parsed execute inputs threaded into the admitted run body.
@@ -747,7 +747,7 @@ impl Bridge {
                 agent: agent.map(str::to_owned),
             },
         );
-        let bindings = self.bindings(&lane);
+        let bindings = self.bindings(&lane, agent);
         let plan = RunPlan {
             program,
             bindings,
@@ -822,8 +822,8 @@ impl Bridge {
     /// `createRunCodeTool`'s `functions` table: the calling agent's
     /// visible set minus the reserved transport, under the
     /// `ToolCallError` contract).
-    fn bindings(&self, lane: &Arc<DriverLane>) -> Vec<BindingNamespace> {
-        let schemas = self.host.list_tools().unwrap_or_default();
+    fn bindings(&self, lane: &Arc<DriverLane>, agent: Option<&str>) -> Vec<BindingNamespace> {
+        let schemas = self.host.list_tools(agent).unwrap_or_default();
         let functions = schemas
             .iter()
             .filter_map(|schema| {
@@ -1095,7 +1095,7 @@ mod tests {
         fn agent_live(&self, _agent: &str) -> Result<bool, String> {
             Ok(true)
         }
-        fn list_tools(&self) -> Result<Vec<Value>, String> {
+        fn list_tools(&self, _agent: Option<&str>) -> Result<Vec<Value>, String> {
             Ok(self.tools.lock().expect("tools lock").clone())
         }
     }

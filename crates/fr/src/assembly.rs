@@ -126,11 +126,15 @@ const HEADLESS_ENTRY_ROW_ID: &str = "headless-entry";
 /// The TUI entry row id (the entry-facts injection target).
 const TUI_ENTRY_ROW_ID: &str = "tui-entry";
 
+/// The ACP entry row id (the entry-facts injection target).
+const ACP_ENTRY_ROW_ID: &str = "acp-entry";
+
 /// The entry row id of one entry kind.
 const fn entry_row_id(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Headless => HEADLESS_ENTRY_ROW_ID,
         EntryKind::Tui => TUI_ENTRY_ROW_ID,
+        EntryKind::Acp => ACP_ENTRY_ROW_ID,
     }
 }
 
@@ -139,6 +143,7 @@ const fn entry_plugin_name(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Headless => "fr-headless",
         EntryKind::Tui => "fr-tui",
+        EntryKind::Acp => "fr-acp",
     }
 }
 
@@ -147,6 +152,7 @@ const fn entry_service_name(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Headless => "headless-startup",
         EntryKind::Tui => "tui-startup",
+        EntryKind::Acp => "acp-startup",
     }
 }
 
@@ -243,7 +249,7 @@ pub fn compile_stage(
     // relay is the reading rail — dougong dylib activations receive no
     // slot config).
     let entry_row = rows
-        .iter_mut()
+        .iter()
         .find(|row| row.id == entry_row_id(entry) && !row.disabled)
         .ok_or_else(|| {
             fatal(format!(
@@ -251,10 +257,15 @@ pub fn compile_stage(
                 entry.bundle_name()
             ))
         })?;
-    entry_row.config = json!({
-        "app": { "argv": invocation.app_argv() },
-        "model": model_facts,
-    });
+    // The declared row config (validated against the plugin's schema by
+    // the compile below) survives under `entryConfig` in the baked facts
+    // document; headless and TUI ignore the key.
+    let declared = entry_row.config.clone();
+    let declared = if declared.is_null() {
+        json!({})
+    } else {
+        declared
+    };
     let compiled = compile_to_loader_doc(
         &rows,
         &resolver(home)?,
@@ -279,14 +290,10 @@ pub fn compile_stage(
             )));
         }
     }
-    for failure in &compiled.failures {
-        warn_startup(&format!(
-            "fr: pending plugin row {}: {}",
-            failure.name, failure.reason
-        ));
-    }
-    let config = Config::parse(&compiled.doc)
-        .map_err(|error| fatal(format!("fr: loader document rejected: {error}")))?;
+    warn_pending(&compiled.failures);
+    // Entry facts bake after compilation (see [`bake_entry_facts`]).
+    let config =
+        loader_config(&compiled.doc, entry, invocation, &model_facts, &declared).map_err(fatal)?;
     let slot_count = config.plugins.len();
     Ok(CompileStage {
         config,
@@ -295,6 +302,72 @@ pub fn compile_stage(
         model_facts,
         entry,
     })
+}
+
+/// Warns one stderr line per tolerated row failure (the pending-slice arm
+/// of the required-id audit).
+fn warn_pending(failures: &[fr_config::CompileFailure]) {
+    for failure in failures {
+        warn_startup(&format!(
+            "fr: pending plugin row {}: {}",
+            failure.name, failure.reason
+        ));
+    }
+}
+
+/// Bakes the entry facts into the compiled loader document and parses
+/// the loader config.
+///
+/// The declared row config was schema-validated by the compile; the
+/// host-owned facts document (argv snapshot, model selection, declared
+/// config under `entryConfig`) replaces the entry slot's config
+/// afterwards (headless spec decision line; the service relay is the
+/// reading rail).
+///
+/// # Errors
+///
+/// Returns the bake or loader-parse refusal text.
+fn loader_config(
+    compiled_doc: &str,
+    entry: EntryKind,
+    invocation: &BootInvocation,
+    model_facts: &serde_json::Value,
+    declared: &serde_json::Value,
+) -> Result<Config, String> {
+    let facts = json!({
+        "app": { "argv": invocation.app_argv() },
+        "model": model_facts,
+        "entryConfig": declared,
+    });
+    let doc = bake_entry_facts(compiled_doc, entry_row_id(entry), &facts)
+        .map_err(|error| format!("fr: cannot bake the entry facts: {error}"))?;
+    Config::parse(&doc).map_err(|error| format!("fr: loader document rejected: {error}"))
+}
+
+/// Bakes the entry facts document into the compiled loader document's
+/// entry slot (the slot name is the row id).
+///
+/// # Errors
+///
+/// Returns the decode/encode failure or the missing-entry-slot refusal.
+fn bake_entry_facts(
+    doc: &str,
+    entry_slot: &str,
+    facts: &serde_json::Value,
+) -> Result<String, String> {
+    let mut document: serde_json::Value = serde_json::from_str(doc)
+        .map_err(|error| format!("loader document decode failed: {error}"))?;
+    let plugins = document
+        .get_mut("plugins")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| "the loader document carries no plugins".to_owned())?;
+    let slot = plugins
+        .iter_mut()
+        .find(|slot| slot.get("name").and_then(serde_json::Value::as_str) == Some(entry_slot))
+        .ok_or_else(|| format!("the entry slot {entry_slot} is absent"))?;
+    slot["config"] = facts.clone();
+    serde_json::to_string(&document)
+        .map_err(|error| format!("loader document encode failed: {error}"))
 }
 
 /// The model selection rail facts (the Q1A ruling): the composed llm row's

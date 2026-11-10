@@ -239,9 +239,17 @@ impl ShellState {
                 serde_json::to_vec(&tool::present_call(&args)).map_err(|error| error.to_string())
             }
             4 | 5 => {
-                let ptc = self.ptc_mode();
+                let agent = serde_json::from_slice::<Value>(payload)
+                    .ok()
+                    .and_then(|context| {
+                        context
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                let ptc = self.ptc_mode(agent.as_deref());
                 let text = if method == 4 {
-                    self.sdk_text(ptc)
+                    self.sdk_text(ptc, agent.as_deref())
                 } else if ptc {
                     PTC_ONLY_INSTRUCTION.to_owned()
                 } else {
@@ -256,10 +264,14 @@ impl ShellState {
     /// Whether the tools wire currently presents the collapsed ptc
     /// schema (the executor's predicate: `wire_schemas` answers
     /// exactly the reserved transport).
-    fn ptc_mode(&self) -> bool {
+    fn ptc_mode(&self, agent: Option<&str>) -> bool {
+        let mut body = json!({});
+        if let Some(agent) = agent {
+            body["agent"] = json!(agent);
+        }
         let schemas = self
             .outbound
-            .require_json("tools", tools_wire::METHOD_WIRE_SCHEMAS, &json!({}))
+            .require_json("tools", tools_wire::METHOD_WIRE_SCHEMAS, &body)
             .unwrap_or_else(|_| json!({}));
         let known = schemas
             .get("knownNames")
@@ -276,13 +288,17 @@ impl ShellState {
     /// The `tools:sdk` section body: empty outside the ptc mode, else
     /// the generated declarations over every listed tool except the
     /// reserved transport.
-    fn sdk_text(&self, ptc: bool) -> String {
+    fn sdk_text(&self, ptc: bool, agent: Option<&str>) -> String {
         if !ptc {
             return String::new();
         }
+        let mut body = json!({});
+        if let Some(agent) = agent {
+            body["agent"] = json!(agent);
+        }
         let schemas = self
             .outbound
-            .require_json("tools", tools_wire::METHOD_LIST_ALL, &json!({}))
+            .require_json("tools", tools_wire::METHOD_LIST_ALL, &body)
             .unwrap_or_else(|_| json!({ "schemas": [] }));
         let declared: Vec<crate::declarations::DeclaredTool> = schemas
             .get("schemas")
@@ -545,9 +561,13 @@ impl BridgeHost for OutboundHost {
             .map(|reply| reply.get("live").and_then(Value::as_bool).unwrap_or(false))
     }
 
-    fn list_tools(&self) -> Result<Vec<Value>, String> {
+    fn list_tools(&self, agent: Option<&str>) -> Result<Vec<Value>, String> {
+        let mut body = json!({});
+        if let Some(agent) = agent {
+            body["agent"] = json!(agent);
+        }
         self.outbound
-            .require_json("tools", tools_wire::METHOD_LIST_ALL, &json!({}))
+            .require_json("tools", tools_wire::METHOD_LIST_ALL, &body)
             .map(|reply| {
                 reply
                     .get("schemas")

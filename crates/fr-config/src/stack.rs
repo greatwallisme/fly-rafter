@@ -54,6 +54,10 @@ const HEADLESS_BUNDLE_YAML: &str = include_str!("bundles/headless/fr.patch.yml")
 /// framework row and the `tui-entry` row.
 const TUI_BUNDLE_YAML: &str = include_str!("bundles/tui/fr.patch.yml");
 
+/// ACP entry default bundle (M3): the headless set plus the runtime MCP
+/// mount manager and the `acp-entry` row (no `fr-commands`).
+const ACP_BUNDLE_YAML: &str = include_str!("bundles/acp/fr.patch.yml");
+
 /// Entry kinds; later milestones extend this set (PRD 20 M2-M5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -61,6 +65,8 @@ pub enum EntryKind {
     Headless,
     /// TUI entry (`fr tui`).
     Tui,
+    /// ACP server entry (`fr acp`).
+    Acp,
 }
 
 impl EntryKind {
@@ -71,6 +77,7 @@ impl EntryKind {
         match self {
             Self::Headless => "headless",
             Self::Tui => "tui",
+            Self::Acp => "acp",
         }
     }
 
@@ -80,6 +87,7 @@ impl EntryKind {
     pub fn for_profile(profile: &str) -> Self {
         match profile {
             "tui" => Self::Tui,
+            "acp" => Self::Acp,
             _ => Self::Headless,
         }
     }
@@ -110,6 +118,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
     match name {
         "headless" => Some(HEADLESS_BUNDLE_YAML),
         "tui" => Some(TUI_BUNDLE_YAML),
+        "acp" => Some(ACP_BUNDLE_YAML),
         _ => None,
     }
 }
@@ -122,7 +131,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
 #[must_use]
 pub fn profile_template_bundles(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "headless" | "tui" => Some(&[]),
+        "headless" | "tui" | "acp" => Some(&[]),
         _ => None,
     }
 }
@@ -506,7 +515,7 @@ pub fn prepare_profile(
 /// Shipped (built-in) profile names — the entry kinds. Replacement targets
 /// colliding with these (case-insensitively) are rejected; kept in sync with
 /// [`profile_template_bundles`], which a unit test asserts below.
-const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui"];
+const SHIPPED_PROFILE_NAMES: &[&str] = &["headless", "tui", "acp"];
 
 /// Quotes a string the way dsh embeds it in diagnostics (`JSON.stringify`),
 /// so the user-visible text matches byte for byte. `serde_json` applies the
@@ -694,6 +703,7 @@ pub fn load_stack(
     let entry_yaml = match entry {
         EntryKind::Headless => HEADLESS_BUNDLE_YAML,
         EntryKind::Tui => TUI_BUNDLE_YAML,
+        EntryKind::Acp => ACP_BUNDLE_YAML,
     };
     let entry_name = entry.bundle_name().to_owned();
     let mut layers = vec![parse_patch_lines(
@@ -1298,8 +1308,16 @@ mod tests {
     fn entry_kind_maps_profiles_and_bundles() {
         assert_eq!(EntryKind::for_profile("tui"), EntryKind::Tui);
         assert_eq!(EntryKind::for_profile("headless"), EntryKind::Headless);
+        assert_eq!(EntryKind::for_profile("acp"), EntryKind::Acp);
         assert_eq!(EntryKind::for_profile("work"), EntryKind::Headless);
         assert_eq!(EntryKind::Tui.bundle_name(), "tui");
+        assert_eq!(EntryKind::Acp.bundle_name(), "acp");
+        let acp = builtin_bundle_yaml("acp").expect("acp bundle");
+        assert!(acp.contains("id: acp-entry"));
+        assert!(acp.contains("name: fr-acp"));
+        assert!(acp.contains("id: mcp-mount"));
+        assert!(!acp.contains("id: commands"));
+        assert!(!acp.contains("headless-entry"));
         let tui = builtin_bundle_yaml("tui").expect("tui bundle");
         assert!(tui.contains("id: tui-entry"));
         assert!(tui.contains("id: commands"));
@@ -1316,7 +1334,7 @@ mod tests {
         // The unknown-template diagnostic lists SHIPPED_PROFILE_NAMES and the
         // case-insensitive target check reserves the same names; both must
         // cover exactly the templates [`profile_template_bundles`] ships.
-        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless", "tui"]);
+        assert_eq!(SHIPPED_PROFILE_NAMES, &["headless", "tui", "acp"]);
         for name in SHIPPED_PROFILE_NAMES {
             assert!(
                 profile_template_bundles(name).is_some(),

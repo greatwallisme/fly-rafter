@@ -35,10 +35,14 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 
 ### Allowed Changes
 - crates/fr-mcp/**
+- crates/fr-mcp-core/**（Q11A：连接核心共享 rlib）
+- crates/fr-mcp-mount/**（Q11A：单实例运行时挂载面）
+- crates/fr-system-prompt/**（Q12A：会话作用域 section）
 - crates/fr-mcp-resources/**
 - crates/fr-wire/src/services.rs
 - crates/fr-tools/src/types.rs
 - crates/fr-tools/src/service.rs
+- crates/fr-tools/src/registry.rs（会话作用域工具层的注册/可见性共振；M3 ACP）
 - crates/fr-agent-loop/src/driver.rs
 - crates/fr-agent-loop/src/tools_client.rs
 - crates/fr-guard-repeat-reminder/src/lib.rs
@@ -65,7 +69,7 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 
 Scenario: stdio 服务器连接
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: stdio_transport_handshakes_and_lists_tools
   层级: unit
   替身: 脚本化假 stdio 服务器（内存管道）
@@ -75,7 +79,7 @@ Scenario: stdio 服务器连接
 
 Scenario: Streamable HTTP 服务器连接
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: http_transport_handshakes_and_lists_tools
   层级: unit
   替身: 本地 TcpListener 假 HTTP 服务器
@@ -85,7 +89,7 @@ Scenario: Streamable HTTP 服务器连接
 
 Scenario: 工具以命名空间前缀注册
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: sync_registers_namespaced_tools
   假设 已连接一个 MCP 服务器
   当 列举其工具时
@@ -108,7 +112,7 @@ Scenario: 资源工具越权与提示词段
 
 Scenario: stdio 工具命名模式
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: clean_names_join_verbatim
   层级: unit
   替身: 纯函数无 I/O
@@ -118,7 +122,7 @@ Scenario: stdio 工具命名模式
 
 Scenario: server 名约束
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: server_name_pattern_and_uniqueness_enforced
   假设 服务器名含非法字符或超过 32 字符
   当 配置加载时
@@ -126,7 +130,7 @@ Scenario: server 名约束
 
 Scenario: 长名有损归一
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: lossy_names_normalize_with_hash
   假设 server 加 raw 拼接超 64 字符或含非法字符
   当 生成公名时
@@ -134,7 +138,7 @@ Scenario: 长名有损归一
 
 Scenario: 启动失败双形态
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: startup_failure_dual_modes
   假设 首连失败且分别以 failOnStartupError false 与 true 部署
   当 apply 结算时
@@ -142,7 +146,7 @@ Scenario: 启动失败双形态
 
 Scenario: dispose 语义
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: dispose_quiesces_and_unregisters
   假设 插件被卸载
   当 dispose 结算时
@@ -150,7 +154,7 @@ Scenario: dispose 语义
 
 Scenario: 指令捕获与超限
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: instructions_captured_published_and_capped
   假设 服务器返回 instructions 且长度逼近上限
   当 发布提示词段时
@@ -158,7 +162,7 @@ Scenario: 指令捕获与超限
 
 Scenario: 退避与稳定窗
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: backoff_doubles_and_stable_window_resets
   假设 连续 3 次连接失败
   当 计算重试延迟时
@@ -166,7 +170,7 @@ Scenario: 退避与稳定窗
 
 Scenario: 重连耗尽
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: exhaustion_unregisters_with_give_up_log
   假设 连续失败超过 10 次
   当 结算时
@@ -174,7 +178,7 @@ Scenario: 重连耗尽
 
 Scenario: 断连期间调用
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: disconnected_window_call_semantics
   假设 服务器断连且重连进行中
   当 调用其工具与资源接口时
@@ -182,7 +186,7 @@ Scenario: 断连期间调用
 
 Scenario: 两段式同步与回滚
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: fetch_failure_keeps_old_and_conflict_rolls_back
   假设 新代获取失败与注册表冲突两种故障
   当 同步结算时
@@ -190,7 +194,7 @@ Scenario: 两段式同步与回滚
 
 Scenario: 重复工具名拒绝
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: duplicate_raw_name_rejects_sync
   假设 服务器列表返回同名工具两次
   当 同步时
@@ -198,7 +202,7 @@ Scenario: 重复工具名拒绝
 
 Scenario: list_changed 触发重同步
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: list_changed_triggers_serial_resync
   假设 服务器发 tools/list_changed 通知
   当 处理时
@@ -206,7 +210,7 @@ Scenario: list_changed 触发重同步
 
 Scenario: 超时与错误投影
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: timeout_and_iserror_projections
   层级: unit
   替身: 脚本化假 transport（可控延迟与错误结果）
@@ -216,7 +220,7 @@ Scenario: 超时与错误投影
 
 Scenario: 非法结果与 task 工具
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: invalid_result_and_task_required_errors
   假设 服务器返回不合 schema 的 CallToolResult 与声明 task 必需的工具
   当 结算时
@@ -224,7 +228,7 @@ Scenario: 非法结果与 task 工具
 
 Scenario: 非对象参数坍缩
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: non_object_arguments_collapse_to_empty
   假设 模型对某 MCP 工具提交非对象参数
   当 调用时
@@ -232,7 +236,7 @@ Scenario: 非对象参数坍缩
 
 Scenario: 特殊内容块逐字投影
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: content_blocks_project_verbatim
   假设 结果分别含 resource_link、audio、embedded resource、未知类型、非对象块
   当 投影时
@@ -240,7 +244,7 @@ Scenario: 特殊内容块逐字投影
 
 Scenario: 图片准入门控
   Test:
-    Package: fr-mcp
+    Package: fr-mcp-core
     Filter: image_admission_and_refusal_projection
   假设 图片结果分别为合法 canonical base64 且模型支持、与模型不支持 image input
   当 投影时
@@ -248,8 +252,8 @@ Scenario: 图片准入门控
 
 Scenario: 空内容占位
   Test:
-    Package: fr-mcp
-    Filter: empty_content_placeholder
+    Package: fr-mcp-core
+    Filter: empty_content_placeholder_uses_the_tool_name
   假设 工具成功返回零内容块
   当 投影时
   那么 产出 (<toolName> returned no model-visible content)

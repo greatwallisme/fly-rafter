@@ -1,0 +1,29 @@
+[package]
+name = "fr-mcp-core"
+description = "Fly Rafter MCP connection core (dsh mcp-client protocol/transport/connection), shared by the fr-mcp connection plugin and the fr-mcp-mount runtime mount manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# The shared wire vocabulary, the HTTP/subprocess facilities, and the timer
+# ceiling (the fr-llm-deepseek facility-rlib judgment).
+fr-wire = { workspace = true }
+fr-net = { workspace = true }
+fr-shell = { workspace = true }
+fr-timeout = { workspace = true }
+
+# The kernel ABI edge the shared wire seams implement (the plugin shells
+# link only dougong-abi across the kernel boundary).
+dougong-abi = { workspace = true }
+
+[lints]
+workspace = true

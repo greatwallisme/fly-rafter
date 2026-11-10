@@ -141,6 +141,7 @@ impl ToolsFace for ToolsClient {
             name: exec.name.clone(),
             arguments: exec.arguments.clone(),
             nested: false,
+            agent: Some(self.agent.clone()),
         };
         let Ok(reply) = self.require(METHOD_EXECUTION_MODE, &request) else {
             return ToolExecutionMode::Exclusive;

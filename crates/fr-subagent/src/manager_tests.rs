@@ -40,6 +40,7 @@ struct FakeSeams {
     directories: Mutex<BTreeMap<String, String>>,
     approval: Mutex<bool>,
     lifecycle: Mutex<Vec<(String, Value)>>,
+    disposes: Mutex<Vec<String>>,
 }
 
 impl FakeSeams {
@@ -90,6 +91,14 @@ impl FakeSeams {
 }
 
 impl Seams for FakeSeams {
+    fn agent_dispose(&self, id: &str) -> Result<(), String> {
+        self.disposes
+            .lock()
+            .expect("disposes lock")
+            .push(id.to_owned());
+        Ok(())
+    }
+
     fn session_read(&self, id: &str) -> Result<Observation, String> {
         self.observe_merged(id)
             .ok_or_else(|| format!("no session {id}"))
@@ -874,11 +883,13 @@ fn external_children_refuse_followups_and_absent_children_cold_resume() {
     });
     parent_fixture(&seams);
     let external_run = ExternalRun {
-        result: SubagentResult {
+        run_id: "run-1".to_owned(),
+        result: Arc::new(Mutex::new(Some(SubagentResult {
             output: Vec::new(),
             structured: None,
             stop_reason: crate::domain::StopReason::Completed,
-        },
+            diagnostic: None,
+        }))),
         stop: Arc::new(|_cause| {}),
     };
     let run = external_run;
@@ -1294,4 +1305,310 @@ fn delegated_children_pin_never_approval_and_record_delegation() {
             (wire::PERMISSION_PRESET_EVENT, json!({ "preset": "auto" })),
         ]
     );
+}
+
+/// The provider settle event writes the external run's result cell and
+/// settles the activation (the M3 ACP bridge's return leg).
+#[test]
+fn external_settlement_records_the_result_and_ends_the_probe() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let cell: Arc<Mutex<Option<SubagentResult>>> = Arc::new(Mutex::new(None));
+    let start_cell = Arc::clone(&cell);
+    manager
+        .register_provider(Provider::external(
+            "acp",
+            Capabilities {
+                agent_options: false,
+                agent_preset: false,
+                output_schema: false,
+                depth_limit: false,
+            },
+            false,
+            Arc::new(move |_request| {
+                Ok(ExternalRun {
+                    run_id: "run-7".to_owned(),
+                    result: Arc::clone(&start_cell),
+                    stop: Arc::new(|_cause| {}),
+                })
+            }),
+        ))
+        .expect("the external provider registers");
+    let external = manager
+        .start_external(&StartRequest {
+            provider: "acp".to_owned(),
+            label: "remote".to_owned(),
+            ..spawn_request("remote")
+        })
+        .expect("the external starts");
+    assert!(manager.descendants_progressing("parent-1"));
+    let settled = manager.external_settled(
+        "run-7",
+        SubagentResult {
+            output: vec![json!({ "type": "text", "text": "done" })],
+            structured: None,
+            stop_reason: crate::domain::StopReason::Completed,
+            diagnostic: None,
+        },
+    );
+    assert!(settled, "the live run settles");
+    assert!(
+        cell.lock().expect("cell lock").is_some(),
+        "the result cell is written"
+    );
+    assert!(
+        !manager.descendants_progressing("parent-1"),
+        "a settled external run stops progressing"
+    );
+    let _ = external;
+}
+
+/// The close drain disposes every descendant child-first: local children
+/// cancel then dispose their scope, external children are stopped.
+#[test]
+fn drain_descendants_disposes_local_and_stops_external_children() {
+    let (seams, manager) = harness(Config {
+        max_depth: 2,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let first = manager
+        .start_local(&spawn_request("research"))
+        .expect("the first child starts");
+    let second = manager
+        .start_local(&spawn_request("review"))
+        .expect("the second child starts");
+    manager
+        .drain_descendants(&["parent-1".to_owned()])
+        .expect("the drain succeeds");
+    let disposed = seams.disposes.lock().expect("disposes lock").clone();
+    assert_eq!(disposed.len(), 2, "every child is disposed: {disposed:?}");
+    assert!(disposed.contains(&first.child_id));
+    assert!(disposed.contains(&second.child_id));
+    let cancels = seams.cancels.lock().expect("cancels lock").clone();
+    assert_eq!(cancels.len(), 2, "each local child is cancelled first");
+    assert!(!manager.descendants_progressing("parent-1"));
+}
+
+/// The external provider gate: a provider with no start-time
+/// capabilities refuses agentOptions, an independent preset, an output
+/// schema, and a numeric depth; the provider-managed depth passes.
+#[test]
+fn external_start_gates_every_unsupported_capability() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    manager
+        .register_provider(Provider::external(
+            "acp".to_owned(),
+            Capabilities {
+                agent_options: false,
+                agent_preset: false,
+                output_schema: false,
+                depth_limit: false,
+            },
+            false,
+            Arc::new(|_request| {
+                Ok(ExternalRun {
+                    run_id: "run-cap".to_owned(),
+                    result: Arc::new(Mutex::new(None)),
+                    stop: Arc::new(|_cause| {}),
+                })
+            }),
+        ))
+        .expect("the external provider registers");
+    let base = StartRequest {
+        provider: "acp".to_owned(),
+        ..spawn_request("remote")
+    };
+    let mut options = base.clone();
+    options.route.provider = Some("alpha".to_owned());
+    let error = manager.start_external(&options).expect_err("agentOptions");
+    assert_eq!(error.code, "UNSUPPORTED_CAPABILITY");
+    assert!(
+        error.message.contains("\"agentOptions\""),
+        "{}",
+        error.message
+    );
+    let mut preset = base.clone();
+    preset.agent_preset = Some("research".to_owned());
+    let error = manager.start_external(&preset).expect_err("preset");
+    assert!(
+        error.message.contains("independent agent preset selection"),
+        "{}",
+        error.message
+    );
+    let mut structured = base.clone();
+    structured.output_schema = Some(json!({ "type": "object" }));
+    let error = manager
+        .start_external(&structured)
+        .expect_err("outputSchema");
+    assert!(
+        error.message.contains("\"outputSchema\""),
+        "{}",
+        error.message
+    );
+    let mut numeric = base.clone();
+    numeric.max_depth = Some(1);
+    let error = manager.start_external(&numeric).expect_err("depthLimit");
+    assert!(
+        error.message.contains("\"depthLimit\""),
+        "{}",
+        error.message
+    );
+    manager
+        .start_external(&base)
+        .expect("the provider-managed depth passes");
+}
+
+/// A targeted interrupt stops exactly one external run: the settled
+/// sibling is untouched.
+#[test]
+fn interrupting_one_external_child_leaves_the_other_running() {
+    let (seams, manager) = harness(Config {
+        max_depth: 2,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let stops: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let provider_counter = Arc::clone(&counter);
+    let provider_stops = Arc::clone(&stops);
+    manager
+        .register_provider(Provider::external(
+            "acp".to_owned(),
+            Capabilities {
+                agent_options: false,
+                agent_preset: false,
+                output_schema: false,
+                depth_limit: false,
+            },
+            false,
+            Arc::new(move |_request| {
+                let number =
+                    provider_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let run_id = format!("run-{number}");
+                let stop_id = run_id.clone();
+                let stops = Arc::clone(&provider_stops);
+                Ok(ExternalRun {
+                    run_id,
+                    result: Arc::new(Mutex::new(None)),
+                    stop: Arc::new(move |_cause| {
+                        stops.lock().expect("stops lock").push(stop_id.clone());
+                    }),
+                })
+            }),
+        ))
+        .expect("the external provider registers");
+    let first = manager
+        .start_external(&StartRequest {
+            provider: "acp".to_owned(),
+            ..spawn_request("one")
+        })
+        .expect("the first external starts");
+    let second = manager
+        .start_external(&StartRequest {
+            provider: "acp".to_owned(),
+            ..spawn_request("two")
+        })
+        .expect("the second external starts");
+    assert!(manager.descendants_progressing("parent-1"));
+    let settled = manager.external_settled(
+        "run-1",
+        SubagentResult {
+            output: vec![json!({ "type": "text", "text": "done" })],
+            structured: None,
+            stop_reason: crate::domain::StopReason::Completed,
+            diagnostic: None,
+        },
+    );
+    assert!(settled, "the first external settles");
+    manager
+        .interrupt(
+            &second.child_id,
+            &InterruptAuthority::Ancestor {
+                agent: "parent-1".to_owned(),
+            },
+        )
+        .expect("the second external interrupts");
+    assert_eq!(*stops.lock().expect("stops lock"), vec!["run-2".to_owned()]);
+    let _ = first;
+}
+
+/// A settlement that reaches the manager before its activation exists is
+/// parked and applied on registration (the bridge worker can settle
+/// before the START reply is consumed).
+#[test]
+fn an_early_external_settlement_is_applied_on_registration() {
+    let (seams, manager) = harness(Config {
+        max_depth: 2,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    let run_id = "run-early";
+    let accepted = manager.external_settled(
+        run_id,
+        SubagentResult {
+            output: vec![json!({ "type": "text", "text": "early" })],
+            structured: None,
+            stop_reason: crate::domain::StopReason::Completed,
+            diagnostic: None,
+        },
+    );
+    assert!(accepted, "an early settlement is accepted, not dropped");
+    let cell: Arc<Mutex<Option<SubagentResult>>> = Arc::new(Mutex::new(None));
+    let start_cell = Arc::clone(&cell);
+    manager
+        .register_provider(Provider::external(
+            "acp".to_owned(),
+            Capabilities {
+                agent_options: false,
+                agent_preset: false,
+                output_schema: false,
+                depth_limit: false,
+            },
+            false,
+            Arc::new(move |_request| {
+                Ok(ExternalRun {
+                    run_id: run_id.to_owned(),
+                    result: Arc::clone(&start_cell),
+                    stop: Arc::new(|_cause| {}),
+                })
+            }),
+        ))
+        .expect("the external provider registers");
+    let receipt = manager
+        .start_external(&StartRequest {
+            provider: "acp".to_owned(),
+            ..spawn_request("early")
+        })
+        .expect("the early run starts");
+    assert!(
+        cell.lock().expect("cell lock").is_some(),
+        "the parked settlement writes the result cell"
+    );
+    assert!(
+        !manager.descendants_progressing("parent-1"),
+        "the settled run stops progressing"
+    );
+    let delivered = seams
+        .followups
+        .lock()
+        .expect("followups lock")
+        .get("parent-1")
+        .is_some_and(|messages| !messages.is_empty());
+    assert!(delivered, "the settlement notice reaches the idle parent");
+    let ended = seams
+        .lifecycle
+        .lock()
+        .expect("lifecycle lock")
+        .iter()
+        .any(|(event, payload)| event == wire::EVENT_END && payload["provider"] == json!("acp"));
+    assert!(ended, "the end edge follows the early settlement");
+    let _ = receipt;
 }

@@ -497,7 +497,7 @@ fn required_slot_failure_fails_startup_while_non_required_warns() {
     let patch = home.path().join("overlay.yml");
     std::fs::write(
         &patch,
-        "- id: agent-loop\n  disabled: true\n- id: subagent\n  config:\n    provider: acp\n",
+        "- id: agent-loop\n  disabled: true\n- id: subagent\n  config:\n    provider: 7\n",
     )
     .expect("overlay patch written");
     let output = Command::new(env!("CARGO_BIN_EXE_fr"))

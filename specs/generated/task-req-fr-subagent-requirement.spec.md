@@ -11,13 +11,6 @@ satisfies: [REQ-FR-SUBAGENT]
 ## Decisions
 
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
-- Phase 19 D1-B（2026-11-06 用户裁决）：structured output 全实现 1:1——spawn/fork 能力面 outputSchema:true，attachStructuredRuntime 全移植（scoped structured_output 工具+两阶段提交+INPUT_CLOSED 门+guard 逐字拒答）；fr scoped 层最小面=assemble 上下文携带会话 id + 工具 schema 提供端点按会话过滤 + section 文本端点按会话过滤，不改 fr-tools 全局注册内核。
-- Phase 19 工具归位（PRD 4.5 唯一 crate 边界）：subagent/subagent_fork/send_message/interrupt_agent/list_agents/list_subagent_models 六工具适配器全归 fr-subagent；bt spec Allowed 同步扩边。
-- Phase 19 list_subagent_models 门控（dsh parity）：仅 model-selection 配置在场时注册（headless 默认不挂=dsh base bundle 无 modelSelectionSettings）；其 bt 场景绑 fr-subagent 定义级钉测。
-- Phase 19 ACP 两场景（桥端到端/委派桥清单）保持 pending_*：fr-subagent-acp 为 M3 切片（PRD 20 节 M3 ACP=fr-acp+subagent-acp），跨切片 skip 计 not-passing。
-- Phase 19 子会话创建载体：agent CREATE 载荷扩可选父系字段（parentSession/origin/delegationDepth/agentPreset/isSeeded/inheritedEventCount/seed）透传 session-persistence CREATE（该线已全备）；realm 隔离由 18e fiber_realm 机制免费成立（每新会话一 realm）。
-- Phase 19 settlement 载体（decision 46 非阻塞）：manager 经 descriptor listen agent/status + 每子锁内 STATUS 复查判定自然结算；结果=子日志自 outputStart 纯折叠（finalAssistantOutput+epochStopReason）；通知送达父 idle 走 FOLLOWUP（queue）/运行走 STEER（closing 则 INJECT），文案与 source 逐字 dsh。
-- Phase 19 preset 面：fr 无 agent-presets 服务（PRD 4.5 无此 crate）；M1=能力校验+agent-preset/selected 事件+agentPreset 投影折叠（fr-subagent 自注册）+meta 钉，preset 组合本体随服务后补。
 - 进程内 spawn MUST：child id = randomUUID 会话 id（external = provider 铸造、跨父跨 provider 唯一）；重复 id → `subagent "X" already exists` 码 DUPLICATE_CHILD；subagent 工具即时返回 `{kind:'activation', subagentId}` 渲染 `started subagent <id>`；父 durable log 收 subagent/catalog 分块清单记录（childId/label/mode）；生命周期边为事件 subagent/start（{runId,provider,id,local}）与 subagent/end（+stopReason,lastAssistantMessage?）作用于委派父；spawn 不共享任何对话上下文（inheritsParentContext:false、agentPreset 能力 true）。
 - 结果送达 MUST：manager 清理后以 user 消息投递（父空闲 queue、运行中 steer）；文案族逐字 `Background subagent <id> finished and will do no further work unless you send it more.` / `…finished. It cannot receive follow-up messages.` / `…was stopped before it finished.` / `…ran out of room…` / `…declined the task.` / `…failed before it finished.`，后接 `Its closing message:`（无则 `It left no closing message.`）与可选 `Structured result: <json>`；source {kind:'subagent-settled',form:'notice',summary,senderSessionId}；stop reasons completed/aborted/error/max-tokens/refusal；可续 provider 的子初始 prompt 追加返回指引（父 id 与 send_message 指令）。
 - fork MUST：种子 = 父日志最后一个 turn/end 为止的均衡完成 turn 前缀（in-flight turn 排除、无完成 turn 则空），创建时一次捕获为子自有持久 transcript；子继承 preset 组合与委托策略；cwd 默认父生效目录；fork agentPreset:false、inheritsParentContext:true。
@@ -27,19 +20,26 @@ satisfies: [REQ-FR-SUBAGENT]
 - 容量与深度 MUST：per-root ActivationPool 经不间断可续父链全后代共享；超限 → `subagent limit reached (active child limit: N); wait for an existing child to finish or complete this work with the current agents`；子深度 = 父 + 1、持久头为单调下界（resume 不归零）；超帽 → `subagent depth D exceeds maxDepth M`；数字 maxDepth 需 provider depthLimit 能力否则装载失败 `provider "X" cannot enforce maxDepth (no depthLimit capability) — set maxDepth: 'provider-managed'…`；到帽 agent 获模型上下文 `Delegation depth for \`subagent\`: current D, maximum M, remaining levels 0. Do not call…`。
 - preset 门控 MUST：请求 agentPreset 需能力且 !inheritsParentContext，否则 UNSUPPORTED_CAPABILITY "does not support independent agent preset selection"；缺 agent-presets 服务 → PRESET_UNAVAILABLE；新建 append agent-preset/selected 与 subagent/descriptor 事件；省略继承父 preset；独立选 preset 的子冷续需 preset 投影否则 NOT_RESUMABLE。
 - 委托策略 MUST：子审批钉 'never'；父沙箱 override 与 Auto/Full-access preset 以 source:'delegation' 事件捕获；子获固定上下文 "You are a delegated subagent: your permission scope was fixed…"。
-- subagent-acp 委派桥 MUST 把任务委派给外部 ACP agent（permission 默认 reject、disposeGraceMs 配置），与 fr-acp 共享 ACP 客户端代码；MUST NOT 实现 claude-code / codex 委派桥。
+- subagent-acp 委派桥 MUST 把任务委派给外部 ACP agent（permission 默认 reject；`disposeEofGraceMs`/`disposeGraceMs` 配置；spawn 环境在清洗后的父环境上合并显式 env），与 fr-acp 共享 ACP 客户端代码（fr-wire 的 acp 协议模块）；外部子进程只收集 `agent_message_chunk` 文本作为最终输出；stopReason 映射 end_turn→completed、max_tokens→max-tokens、refusal→refusal、cancelled→aborted、max_turn_requests 与未知→error；MUST NOT 实现 claude-code / codex 委派桥。
+- 外部 provider 线上面 MUST：subagents 服务接受外部 provider 注册（name、capabilities、inheritsParentContext、service 端点）；启动前按能力门控拒绝不支持的 agentOptions/agentPreset/outputSchema/数字 maxDepth；外部运行结果可轮询结算、stop 只中止该子；external 子代不列 catalog、send_message 报 NOT_CONTINUABLE、interrupt 永久停止；dispose 排干 external 子代；诊断只含 provider 级固定安全事实（不含工具标题/选项文本）。
+- 2026-11-10 用户裁 Q6A：subprocess 服务增 WRITE（流式 stdin）；委派桥经服务缝驱动子进程（stdin pipe、stdout collect、stderr inherit），不自建进程内管道、不走 PTY。
+- 2026-11-10 用户裁 Q7A：subagents 服务增 REGISTER_EXTERNAL/RESULT/STOP；External 槽改为可轮询结算 + 独立 stop；fr-subagent 行 config 的 provider 键接受任意已注册名（未注册在委派时 fail-closed）；fr-subagent-acp 激活期注册 acp provider（capabilities 四项 false、inheritsParentContext false）。
+- 2026-11-10 用户裁 Q8A：与 dsh 一致，acp bundle 不含 subagent-acp 行；委派桥 e2e 用 `--patch` 组合挂载该行（provider: acp）。
+- 2026-11-10 用户裁 Q1A：fr-schema 增 union 变体；fr-subagent 行 max-depth 接受整数|"provider-managed"（省略=宿主默认）；装载期按 provider 的 depthLimit 能力门控（数字深度×无能力 → 拒绝注册并提示 provider-managed；ACP 桥行的 max-depth 必须声明 provider-managed）。
+- 2026-11-10 用户裁 Q5A：ACP 客户端帧/类型/错误码复用 fr-wire 的 acp 协议模块，不复制协议实现。
+- 桥配置（kebab-case，fr-subagent-acp rail）：provider-name（默认 acp）、command（必填）、args（默认 []）、permission（reject|allow，默认 reject）、env（默认 {}）、dispose-eof-grace-ms（默认 6000）、dispose-grace-ms（默认 3000）；grace 为正有限且不超过 MAX_TIMER_DELAY_MS。
 
 ## Boundaries
 
 ### Allowed Changes
 - crates/fr-subagent/**
-- crates/fr-subagent-acp/**（M3 切片；本切片不触及，保留生成稿原界）
-- crates/fr/tests/**（Phase 19 进程级 e2e：子 realm 隔离与端到端送达）
-- crates/fr-agent-loop/**（Phase 19：CREATE 载荷扩 seed/meta 父系字段透传 + prompt 组装的 assemble 上下文带会话 id）
-- crates/fr-wire/src/services.rs（跨插件契约常量单文件，Q61A 判例同形：subagents 服务词汇）
-- crates/fr-system-prompt/**（Phase 19：assemble 上下文携带会话 id，scoped structured-output 可见面）
-- crates/fr-headless/**（Phase 19：runner children lane 激活 waitForChildren）
-- crates/fr-schema/**（Phase 19：subagents config rail 声明）
+- crates/fr-subagent-acp/**
+- crates/fr-wire/**（acp 协议模块共享；subagents 外部 provider 选择子）
+- crates/fr-shell/**（subprocess WRITE 流式 stdin 与句柄写入口）
+- crates/fr-schema/src/registry.rs（fr-subagent-acp rail）
+- crates/fr-schema/src/schema.rs（2026-11-10 用户裁 Q1A：Schema union 变体支撑 max-depth 的整数|"provider-managed" 表达）
+- crates/fr/tests/**（委派桥进程级 e2e 与 --patch 组合）
+- Cargo.toml（workspace 成员 fr-subagent-acp）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -153,7 +153,7 @@ Scenario: 深度超帽
   那么 报 subagent depth D exceeds maxDepth M；到帽 agent 收到逐字 Delegation depth 上下文
 
 Scenario: maxDepth 能力门控
-  Test: numeric_maxdepth_requires_the_depthlimit_capability
+  Test: the_acp_bridge_refuses_a_numeric_depth_at_mount
   假设 provider 无 depthLimit 能力而配置数字 maxDepth
   当 装载时
   那么 失败并报 cannot enforce maxDepth (no depthLimit capability) 指引 provider-managed
@@ -177,17 +177,47 @@ Scenario: 子审批与沙箱委托
   那么 子审批策略钉 never、委托事实以 delegation 来源事件留存、子获固定委派上下文文案
 
 Scenario: ACP 桥端到端委派
-  Test: pending_req_fr_subagent_acp
+  Test: the_patched_acp_provider_delegates_to_a_real_child_agent
   假设 外部 ACP agent 进程可用
   当 通过 subagent-acp 委派任务时
   那么 任务完成结果回流主会话且权限请求默认 reject
 
 Scenario: 委派桥清单仅含 ACP
-  Test: pending_req_fr_subagent_acp
+  Test: assembly_excludes_the_prd_191_items
   当 列举全部委派桥时
   那么 仅存在 subagent-acp，无 claude-code 与 codex 桥
 
+Scenario: 桥的 stopReason 与诊断映射
+  Test: stop_reason_mapping_covers_the_closed_union
+  假设 外部 ACP agent 分别以 end_turn、max_tokens、refusal、cancelled、max_turn_requests 结束
+  当 子代理结果结算时
+  那么 依次映射 completed、max-tokens、refusal、aborted、error；max_turn_requests 与未知不得记为 completed，诊断只含固定安全事实
+
+Scenario: 桥的权限策略
+  Test: permission_prompts_are_answered_by_the_policy
+  假设 permission 配置为 reject 或 allow，外部 agent 请求权限
+  当 应答时
+  那么 reject 模式回 cancelled（denied），allow 模式选择首个 allow_once 或 allow_always 选项
+
+Scenario: 外部 provider 注册与能力门控
+  Test: external_start_gates_every_unsupported_capability
+  假设 注册 acp provider（四项能力 false、inheritsParentContext false）
+  当 请求携带 agentOptions、agentPreset、outputSchema 或数字 maxDepth 时
+  那么 以 UNSUPPORTED_CAPABILITY 拒绝，provider-managed 深度放行
+
+Scenario: 外部运行结算与停止
+  Test: interrupting_one_external_child_leaves_the_other_running
+  假设 两个外部子任务分别运行中与已结算
+  当 轮询结果并 stop 运行中的子时
+  那么 结算返回 output/stopReason/diagnostic，stop 只中止该子且不触碰其他子代
+
+Scenario: external 子代语义
+  Test: external_children_refuse_followups_and_absent_children_cold_resume
+  假设 对外部子代发送消息、列举、interrupt
+  当 结算时
+  那么 send_message 报 NOT_CONTINUABLE、list 不列出、interrupt 永久停止
+
 ## Questions
 
-- Source trace: doc/prd.md#15: 进程内 spawn/fork、配套工具、ACP 委派桥、不做 claude-code/codex, confidence: high
+- Source trace: doc/prd.md#15: 进程内 spawn/fork、配套工具、ACP 委派桥、不做 claude-code/codex, doc/prd.md#18.3: ACP 方法面与委派桥共享客户端代码（fr-subagent-acp 行）, confidence: high, dsh `packages/subagent/subagent-acp/src/{index,run}.ts`：外部 provider 能力矩阵、stopReason 映射、permission 策略、dispose 阶梯（REQ-FR-SUBAGENT-10）, dsh `packages/subagent/subagent/src`：registerProvider 外部槽（REQ-FR-SUBAGENT-11）
 - Replace pending test selectors with real test names before lifecycle verification.

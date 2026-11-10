@@ -59,14 +59,17 @@ pub struct CollectedOutput {
     pub spill_path: Option<String>,
 }
 
-/// stdin disposition (dsh `SubprocessStdinMode`): `/dev/null`, or bytes
-/// written then closed.
+/// stdin disposition (dsh `SubprocessStdinMode`): `/dev/null`, bytes
+/// written then closed, or a stream the caller keeps writing.
 #[derive(Debug, Clone)]
 pub enum StdinMode {
     /// Leave fd 0 on `/dev/null`.
     Ignore,
     /// Write the bytes and close (the batch shape).
     Data(String),
+    /// Keep a writable stdin pipe open until the caller closes it or the
+    /// handle is terminated (the dsh `'pipe'` disposition; the ACP bridge).
+    Stream,
 }
 
 /// Spill storage for one collected stream; `None` means tail-only
@@ -195,6 +198,8 @@ static SPILL_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub struct OutputCollector {
     inner: Mutex<CollectorState>,
+    /// Wakes slice readers on append and seal (the `wait-output` face).
+    signal: std::sync::Condvar,
     /// In-memory tail cap in bytes.
     max_bytes: u64,
     /// Stream label used in spill file names.
@@ -212,6 +217,8 @@ struct CollectorState {
     spill_fd: Option<std::fs::File>,
     spill_disabled: bool,
     total: u64,
+    /// The stream ended (the process exited and the drain sealed it).
+    sealed: bool,
 }
 
 impl OutputCollector {
@@ -220,6 +227,7 @@ impl OutputCollector {
     pub fn new(max_bytes: u64, label: &'static str, spill: Option<SpillCap>) -> Self {
         Self {
             inner: Mutex::new(CollectorState::default()),
+            signal: std::sync::Condvar::new(),
             max_bytes,
             label,
             spill_cap: spill.map(|spill| spill.max_bytes),
@@ -229,10 +237,6 @@ impl OutputCollector {
     /// Ingests one stream chunk, counting it toward the whole-stream
     /// total (the dsh `push` semantics: spill on first overflow, tail
     /// keeps the last `max_bytes` byte-exact).
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the chunk ingestion and spill decision are one atomic collector mutation"
-    )]
     pub fn push(&self, chunk: &[u8]) {
         let mut state = recover(&self.inner);
         let chunk_len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
@@ -269,6 +273,8 @@ impl OutputCollector {
             }
             state.dropped = true;
         }
+        drop(state);
+        self.signal.notify_all();
     }
 
     /// Opens the spill file lazily and appends the chunk (and any prior
@@ -349,6 +355,45 @@ impl OutputCollector {
     pub fn seal(&self) {
         let mut state = recover(&self.inner);
         state.spill_fd = None;
+        state.sealed = true;
+        drop(state);
+        self.signal.notify_all();
+    }
+
+    /// Whether the collector sealed (the process ended and the drain
+    /// finished): no further growth can arrive.
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
+        recover(&self.inner).sealed
+    }
+
+    /// One bounded slice wait (the `wait-output` face): parks until the
+    /// stream grows past `from_byte` or the collector seals, then answers
+    /// whether data arrived. Event-driven: appends and seals notify.
+    #[must_use]
+    pub fn wait_for_growth(&self, from_byte: u64, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = recover(&self.inner);
+        loop {
+            if state.total > from_byte {
+                return true;
+            }
+            if state.sealed {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, wait) = self
+                .signal
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = guard;
+            if wait.timed_out() && state.total <= from_byte {
+                return false;
+            }
+        }
     }
 
     /// Seals and returns the final output (the dsh `finalize`).
@@ -482,7 +527,7 @@ const SIG_TERM: i32 = libc::SIGTERM;
 #[cfg(unix)]
 const SIG_KILL: i32 = libc::SIGKILL;
 
-/// The Windows signal-word placeholders for the compile arm: the
+/// The Windows signal-word stand-in values for the compile arm: the
 /// `is_windows` runtime check always takes the taskkill arm there, so
 /// the words never ride a real call.
 #[cfg(windows)]
@@ -581,6 +626,9 @@ struct HandleState {
     pid: u32,
     /// The spawned child's wait thread.
     waiter: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The streamed stdin writer, when the spawn asked for one; dropping it
+    /// sends EOF, and the termination ladder drops it before signalling.
+    stream_stdin: Mutex<Option<std::process::ChildStdin>>,
 }
 
 impl std::fmt::Debug for SubprocessHandle {
@@ -619,6 +667,30 @@ impl SubprocessHandle {
     #[must_use]
     pub fn kill_reason(&self) -> Option<String> {
         recover(&self.state.kill_reason).clone()
+    }
+
+    /// Writes one UTF-8 chunk to the streamed stdin pipe and flushes it
+    /// (the dsh `child.stdin.write`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a text when the spawn did not request a streamed stdin, when
+    /// the pipe was closed, or when the child stopped reading (EPIPE).
+    pub fn write_stdin(&self, data: &[u8]) -> Result<(), String> {
+        let mut slot = recover(&self.state.stream_stdin);
+        let Some(stdin) = slot.as_mut() else {
+            return Err("subprocess handle has no streamed stdin".to_owned());
+        };
+        let written = stdin.write_all(data).and_then(|()| stdin.flush());
+        drop(slot);
+        written.map_err(|error| format!("subprocess stdin write failed: {error}"))
+    }
+
+    /// Closes the streamed stdin pipe (EOF) without terminating the child;
+    /// a handle without one is a no-op (the dsh `child.stdin?.end()`).
+    pub fn close_stdin(&self) {
+        let taken = recover(&self.state.stream_stdin).take();
+        drop(taken);
     }
 
     /// Begins the provider's termination procedure on the managed range:
@@ -762,6 +834,10 @@ fn run_termination_ladder(state: &Arc<HandleState>) {
     if state.range_gone.load(Ordering::Acquire) {
         return;
     }
+    // The cooperative EOF leg first: a child that exits on stdin closure
+    // never needs the signals below (the dsh dispose ladder ordering).
+    let stdin = recover(&state.stream_stdin).take();
+    drop(stdin);
     if state.is_windows {
         taskkill_process_tree(state.pid);
     } else {
@@ -858,7 +934,7 @@ fn prepare_command(spec: &SpawnSpec) -> std::process::Command {
         StdinMode::Ignore => {
             command.stdin(std::process::Stdio::null());
         }
-        StdinMode::Data(_) => {
+        StdinMode::Data(_) | StdinMode::Stream => {
             command.stdin(std::process::Stdio::piped());
         }
     }
@@ -967,6 +1043,9 @@ pub fn spawn_detailed(
     let pid = child.id();
     let collected = drain_stdin_and_wire_collectors(spec, &mut child);
     let state = Arc::new(new_handle_state(pid, spec.grace_ms));
+    if matches!(spec.stdio.stdin, StdinMode::Stream) {
+        *recover(&state.stream_stdin) = child.stdin.take();
+    }
 
     // The direct-outcome thread: waits the child, then the bounded pipe
     // drain (the dsh `pipeDrainTimer`), then publishes the outcome.
@@ -989,9 +1068,12 @@ fn drain_stdin_and_wire_collectors(
     child: &mut std::process::Child,
 ) -> Option<(Arc<OutputCollector>, Arc<OutputCollector>)> {
     // Batch stdin is written and closed up front; write errors (EPIPE)
-    // are best-effort.
-    if let (StdinMode::Data(data), Some(stdin)) = (&spec.stdio.stdin, child.stdin.take()) {
-        let mut stdin = stdin;
+    // are best-effort. The take happens only in the Data arm: a tuple
+    // pattern would evaluate `child.stdin.take()` for every disposition
+    // and drop the pipe a streamed spawn still needs.
+    if let StdinMode::Data(data) = &spec.stdio.stdin
+        && let Some(mut stdin) = child.stdin.take()
+    {
         let _ignored = stdin.write_all(data.as_bytes());
         drop(stdin);
     }
@@ -1043,6 +1125,7 @@ fn new_handle_state(pid: u32, grace_ms: f64) -> HandleState {
         is_windows,
         pid,
         waiter: Mutex::new(None),
+        stream_stdin: Mutex::new(None),
     }
 }
 

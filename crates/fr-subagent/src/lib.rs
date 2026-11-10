@@ -39,6 +39,8 @@ pub mod structured;
 pub mod tools;
 pub mod wire;
 
+pub mod catalog_gen;
+
 // The manager's fake-seams scenario tests (the contract's 20 bound
 // manager scenarios) live beside the manager's own file: same-crate
 // access to the private helpers keeps the script small.

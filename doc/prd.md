@@ -124,7 +124,7 @@ Fly Rafter（飞椽，`fr`）是一个以 dougong 组合内核为基座的 AI ag
 
 ### 4.4 服务与事件契约总则
 
-- 服务缝名与事件名**与 dsh 逐字一致**（`llm`、`tools`、`fs`、`shell`、`terminals`、`subprocess`、`sandbox`、`sandbox-policy`、`web`、`lsp`、`jobs`、`subagents`、`goals`、`commands`、`session-title`、`session-persistence`、`spill-store`、`mcp-resources`、`agent`、`system-prompt`、`approval`、`permission-presets`、`guard-timeout`、`guard-repeat-reminder`（后七项=实装已用面 2026-10-29 Q111-A 全量对齐补齐+批 2b fr-sandbox 落地；`sandbox` 与 `sandbox-policy` 双缝同由 fr-sandbox 单 crate provide——dsh `sandbox`/`sandbox-local`/`sandbox-policy` 三包对 PRD 4.5 单 crate 基线，`sandbox` 缝方法占 1000+ 号段=同工件双服务全工件唯一判例）；事件 `agent/pre-step`、`agent/request`、`agent/request-error`、`agent/assistant-stream`、`agent/turn-stopping`、`tools/pre-execute`、`tools/execute`、`tools/post-execute`、`tools/pre-execute` 的 ask 语义等；另 dsh 服务缝 `session-projections` 由 fr-session provide）。fr 增设通知事件 `agent/user-admitted`（用户消息获准进入 step 批时 agent-loop 以 fire-and-forget 镜像发出，guard 插件经 descriptor listen 订阅——dsh agent/pre-step 用户消息观测语义的 fr 载体，2026-10-28 Q102′A）。服务名与方法选择子等跨插件契约常量集中声明于 `fr-wire` `services` 模块（2026-10-29 批 2a 判例：插件壳各导出一个 `DOUGONG_PLUGIN_EXPORTS` 符号，测试二进制链接两个插件 rlib 即撞符号；跨插件共享面经纯 rlib 的 fr-wire 承载，owner crate 以等值钉测防漂移——PRD 4.4「共享 wire 形状由 fr-wire 定义」既定原则的延伸适用）。
+- 服务缝名与事件名**与 dsh 逐字一致**（`llm`、`tools`、`fs`、`shell`、`terminals`、`subprocess`、`sandbox`、`sandbox-policy`、`web`、`lsp`、`jobs`、`subagents`、`goals`、`commands`、`session-title`、`session-persistence`、`spill-store`、`mcp-resources`、`agent`、`system-prompt`、`approval`、`permission-presets`、`guard-timeout`、`guard-repeat-reminder`（后七项=实装已用面 2026-10-29 Q111-A 全量对齐补齐+批 2b fr-sandbox 落地；`sandbox` 与 `sandbox-policy` 双缝同由 fr-sandbox 单 crate provide——dsh `sandbox`/`sandbox-local`/`sandbox-policy` 三包对 PRD 4.5 单 crate 基线，`sandbox` 缝方法占 1000+ 号段=同工件双服务全工件唯一判例）；事件 `agent/pre-step`、`agent/request`、`agent/request-error`、`agent/assistant-stream`、`agent/turn-stopping`、`tools/pre-execute`、`tools/execute`、`tools/post-execute`、`tools/pre-execute` 的 ask 语义等；另 dsh 服务缝 `session-projections` 由 fr-session provide）。fr 增设服务缝 `mcp`（fr-mcp-mount 单例 provide：会话运行时 MCP 挂载 `mount/unmount`，2026-11-10 Q11A 用户裁决；dsh 无对应缝——其挂载走 per-agent scope 插件）。fr 增设通知事件 `agent/user-admitted`（用户消息获准进入 step 批时 agent-loop 以 fire-and-forget 镜像发出，guard 插件经 descriptor listen 订阅——dsh agent/pre-step 用户消息观测语义的 fr 载体，2026-10-28 Q102′A）。服务名与方法选择子等跨插件契约常量集中声明于 `fr-wire` `services` 模块（2026-10-29 批 2a 判例：插件壳各导出一个 `DOUGONG_PLUGIN_EXPORTS` 符号，测试二进制链接两个插件 rlib 即撞符号；跨插件共享面经纯 rlib 的 fr-wire 承载，owner crate 以等值钉测防漂移——PRD 4.4「共享 wire 形状由 fr-wire 定义」既定原则的延伸适用）。
 - 会话事件类型名与字段**与 dsh 逐字一致**（第 7 节）。
 - 仅品牌级标识按第 5 节适配表替换。
 - **Invoker 消费统一经 `ctx.require::<Invoker>`，禁止 `ctx.get`**（实现约束）：require 带声明检查，与内核“未声明依赖即拒绝”的能力基线一致；跨 dylib/wasm 边界的服务调用一律走此通道（dougong `invoke.rs`，已一手核实）。
@@ -159,7 +159,9 @@ fly-rafter/
     fr-llm-openai       # OpenAI-compatible（可配 base-url）
     fr-llm-anthropic    # Anthropic 官方
     fr-llm-retry        # provider 重试插件（dsh llm-retry 1:1：挂 agent/request-error，持久 llm/retry+llm/retry-started 事件+投影状态，超限回落向循环抛错；策略所有权在 fr-llm；2026-11-04 决策 47 2A）
-    fr-mcp              # MCP 客户端（stdio + Streamable HTTP；每服务器一 loader slot 的 connection 插件，dsh mcp-client 1:1）
+    fr-mcp              # MCP 客户端 connection 插件（stdio + Streamable HTTP；每服务器一 loader slot，dsh mcp-client 1:1）
+    fr-mcp-core         # MCP 连接核心共享 rlib（协议/传输/配置/连接驱动/wire seams；fr-mcp 与 fr-mcp-mount 复用；2026-11-10 Q11A 用户裁决）
+    fr-mcp-mount        # 单实例 MCP 运行时挂载管理器（provide "mcp"：mount/unmount {sessionId, servers}；ACP session/new 的动态服务器；2026-11-10 Q11A）
     fr-mcp-resources    # MCP 资源 hub（单例：provide "mcp-resources" 服务+三资源工具+mcp-resource-servers section+realm-keyed 服务器注册表，dsh mcp-resources 1:1；2026-11-07 Phase 20 裁决 D1 1A 双 crate）
     fr-subagent         # 同进程 spawn/fork（子 realm）
     fr-subagent-acp     # ACP 委派桥（与 fr-acp 共享 ACP 客户端代码）
@@ -175,7 +177,7 @@ fly-rafter/
     fr-sdk              # JSON-RPC 服务器入口插件
 ```
 
-依赖方向：`crates/` 下除 `fr`、`fr-config`、`fr-wire` 外**全部为 cdylib 插件工件**（内核家族仅依赖 `dougong-abi`，五步契约经 descriptor 表达）；`fr` 只依赖 `fr-config` 与入口插件（经 dylib 工件装载）；任何领域 crate 不得依赖入口 crate；fr-config/fr-wire 为普通 rlib；插件之间只经服务缝与事件解耦。
+依赖方向：`crates/` 下除 `fr`、`fr-config`、`fr-wire`、`fr-mcp-core` 外**全部为 cdylib 插件工件**（内核家族仅依赖 `dougong-abi`，五步契约经 descriptor 表达）；`fr` 只依赖 `fr-config` 与入口插件（经 dylib 工件装载）；任何领域 crate 不得依赖入口 crate；fr-config/fr-wire 为普通 rlib；`fr-mcp-core` 为 2026-11-10 Q11A 用户裁决增设的唯一插件共用 rlib（仅承载 MCP 连接核心，fr-mcp 与 fr-mcp-mount 复用，不依赖 dougong 内核服务）；插件之间只经服务缝与事件解耦。
 
 ---
 

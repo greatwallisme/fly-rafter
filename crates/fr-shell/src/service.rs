@@ -85,6 +85,14 @@ pub struct WireStdinData {
     pub data: String,
 }
 
+/// The streamed stdin body (`{"stream": true}`): the caller writes later
+/// through `subprocess` `write` and closes with `closeStdin`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WireStdinStream {
+    /// The literal `true` marker (a `false` value is refused).
+    pub stream: fr_wire::content::TrueOnly,
+}
+
 /// The stdin wire shape (string or object).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -93,6 +101,8 @@ pub enum WireStdin {
     Plain(WireStdinPlain),
     /// The write-then-close shape.
     Data(WireStdinData),
+    /// The caller-writes-later shape.
+    Stream(WireStdinStream),
 }
 
 /// The passthrough output disposition on the spawn wire.
@@ -174,6 +184,7 @@ impl WireSpawnSpec {
         let stdin = match self.stdio.stdin {
             WireStdin::Plain(_) => StdinMode::Ignore,
             WireStdin::Data(body) => StdinMode::Data(body.data),
+            WireStdin::Stream(_) => StdinMode::Stream,
         };
         let stdout = wire_output(self.stdio.stdout);
         let stderr = wire_output(self.stdio.stderr);
@@ -692,7 +703,7 @@ impl ShellService {
             0 => Ok(json!({
                 "plugin": crate::plugin_shell::PLUGIN_NAME,
                 "service": "subprocess",
-                "methods": ["describe", "spawn", "read", "wait", "terminate", "resolveExecutable"],
+                "methods": ["describe", "spawn", "read", "wait", "terminate", "resolveExecutable", "write", "closeStdin", "waitOutput"],
             })),
             1 => {
                 let mut spec: WireSpawnSpec = serde_json::from_value(request.clone())
@@ -712,14 +723,7 @@ impl ShellService {
             }
             2 => {
                 let (handle, stream, from) = stream_request(request)?;
-                let entry = {
-                    let table = self
-                        .subprocesses
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    table.get(&handle).map(|entry| Arc::clone(&entry.handle))
-                }
-                .ok_or_else(|| format!("unknown subprocess handle {handle}"))?;
+                let entry = self.subprocess_handle(&handle)?;
                 let read = match stream.as_str() {
                     "stdout" => entry
                         .stdout_collector()
@@ -746,14 +750,7 @@ impl ShellService {
                         js_number(timeout_ms)
                     ));
                 }
-                let entry = {
-                    let table = self
-                        .subprocesses
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    table.get(&handle).map(|entry| Arc::clone(&entry.handle))
-                }
-                .ok_or_else(|| format!("unknown subprocess handle {handle}"))?;
+                let entry = self.subprocess_handle(&handle)?;
                 let settled = entry
                     .wait_for_exit(Some(Instant::now() + Duration::from_millis(ms(timeout_ms))));
                 if !settled {
@@ -766,14 +763,7 @@ impl ShellService {
             }
             4 => {
                 let handle = require_str(request, "handle", "subprocess terminate")?;
-                let entry = {
-                    let table = self
-                        .subprocesses
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    table.get(&handle).map(|entry| Arc::clone(&entry.handle))
-                }
-                .ok_or_else(|| format!("unknown subprocess handle {handle}"))?;
+                let entry = self.subprocess_handle(&handle)?;
                 entry.terminate();
                 Ok(json!({}))
             }
@@ -782,8 +772,66 @@ impl ShellService {
                 let path = crate::subprocess::resolve_executable(&command)?;
                 Ok(json!({ "path": path }))
             }
+            6 => {
+                let handle = require_str(request, "handle", "subprocess write")?;
+                let data = require_str(request, "data", "subprocess write")?;
+                let entry = self.subprocess_handle(&handle)?;
+                entry.write_stdin(data.as_bytes())?;
+                Ok(json!({}))
+            }
+            7 => {
+                let handle = require_str(request, "handle", "subprocess closeStdin")?;
+                let entry = self.subprocess_handle(&handle)?;
+                entry.close_stdin();
+                Ok(json!({}))
+            }
+            8 => self.wait_output(request),
             other => Err(format!("unknown subprocess method {other}")),
         }
+    }
+
+    /// One bounded slice wait over a collected stream (the M3 ACP
+    /// client's line pump): parks until data arrives or the stream seals.
+    fn wait_output(&self, request: &Value) -> Result<Value, String> {
+        let handle = require_str(request, "handle", "subprocess waitOutput")?;
+        let stream = require_str(request, "stream", "subprocess waitOutput")?;
+        let from = request.get("from").and_then(Value::as_u64).unwrap_or(0);
+        let timeout_ms = request
+            .get("timeout_ms")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "subprocess waitOutput payload requires timeout_ms".to_owned())?;
+        if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
+            return Err(format!(
+                "invalid waitOutput timeout: expected a positive number of milliseconds, got {}",
+                js_number(timeout_ms)
+            ));
+        }
+        let entry = self.subprocess_handle(&handle)?;
+        let collector = match stream.as_str() {
+            "stdout" => entry.stdout_collector().cloned(),
+            "stderr" => entry.stderr_collector().cloned(),
+            other => return Err(format!("unknown subprocess stream {other}")),
+        }
+        .ok_or_else(|| format!("handle {handle} has no collected {stream} stream"))?;
+        let _data = collector.wait_for_growth(from, Duration::from_millis(ms(timeout_ms)));
+        let read = collector.read_from(from);
+        Ok(json!({ "read": read, "sealed": collector.is_sealed() }))
+    }
+
+    /// Looks up one live subprocess handle by id (the low-band arms'
+    /// shared unknown-handle refusal).
+    fn subprocess_handle(
+        &self,
+        handle: &str,
+    ) -> Result<Arc<crate::subprocess::SubprocessHandle>, String> {
+        let table = self
+            .subprocesses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        table
+            .get(handle)
+            .map(|entry| Arc::clone(&entry.handle))
+            .ok_or_else(|| format!("unknown subprocess handle {handle}"))
     }
 
     /// Serves the `'jobs'` 1000+ band (the registry's fence and
@@ -1920,6 +1968,180 @@ mod tests {
         )
         .expect("decode");
         assert!(executable["path"].as_str().expect("path").ends_with("sh"));
+    }
+
+    /// The streamed stdin arm: the caller writes after spawn, EOF closes
+    /// the pipe, and the child's echo settles through the collect stream.
+    #[test]
+    fn subprocess_streamed_stdin_round_trip() {
+        let service = danger_service();
+        let spawned: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1,
+                    &serde_json::to_vec(&json!({
+                        "argv": ["/bin/sh", "-c", "cat"],
+                        "cwd": std::env::temp_dir().to_string_lossy(),
+                        "stdio": {
+                            "stdin": { "stream": true },
+                            "stdout": { "max_bytes": 4096 },
+                            "stderr": { "max_bytes": 4096 },
+                        },
+                        "grace_ms": 1000.0,
+                    }))
+                    .expect("encode"),
+                )
+                .expect("spawn"),
+        )
+        .expect("decode");
+        let handle = spawned["handle"].as_str().expect("handle").to_owned();
+        let write = |data: &str| {
+            service.serve(
+                6,
+                &serde_json::to_vec(&json!({ "handle": handle, "data": data })).expect("encode"),
+            )
+        };
+        write("hello\n").expect("first write");
+        service
+            .serve(
+                7,
+                &serde_json::to_vec(&json!({ "handle": handle })).expect("encode"),
+            )
+            .expect("close stdin");
+        write("late\n").expect_err("a closed stream refuses writes");
+        let waited: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    3,
+                    &serde_json::to_vec(&json!({ "handle": handle, "timeout_ms": 5000.0 }))
+                        .expect("encode"),
+                )
+                .expect("wait"),
+        )
+        .expect("decode");
+        assert_eq!(waited["settled"], true);
+        assert_eq!(waited["exit_code"], 0);
+        let read: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    2,
+                    &serde_json::to_vec(
+                        &json!({ "handle": handle, "stream": "stdout", "from": 0 }),
+                    )
+                    .expect("encode"),
+                )
+                .expect("read"),
+        )
+        .expect("decode");
+        assert_eq!(read["text"], "hello\n");
+    }
+
+    /// The slice-wait read arm: data wakes the reader, EOF seals it, and
+    /// the reply carries both facts (the M3 ACP client's line pump).
+    #[test]
+    fn subprocess_wait_output_slices_until_data_or_eof() {
+        let service = danger_service();
+        let spawned: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1,
+                    &serde_json::to_vec(&json!({
+                        "argv": ["/bin/sh", "-c", "cat"],
+                        "cwd": std::env::temp_dir().to_string_lossy(),
+                        "stdio": {
+                            "stdin": { "stream": true },
+                            "stdout": { "max_bytes": 4096 },
+                            "stderr": { "max_bytes": 4096 },
+                        },
+                        "grace_ms": 1000.0,
+                    }))
+                    .expect("encode"),
+                )
+                .expect("spawn"),
+        )
+        .expect("decode");
+        let handle = spawned["handle"].as_str().expect("handle").to_owned();
+        service
+            .serve(
+                6,
+                &serde_json::to_vec(&json!({ "handle": handle, "data": "line\n" }))
+                    .expect("encode"),
+            )
+            .expect("write");
+        let first: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    8,
+                    &serde_json::to_vec(&json!({
+                        "handle": handle, "stream": "stdout", "from": 0, "timeout_ms": 5000.0
+                    }))
+                    .expect("encode"),
+                )
+                .expect("wait-output"),
+        )
+        .expect("decode");
+        assert_eq!(first["read"]["text"], "line\n");
+        assert_eq!(first["sealed"], false);
+        service
+            .serve(
+                7,
+                &serde_json::to_vec(&json!({ "handle": handle })).expect("encode"),
+            )
+            .expect("close stdin");
+        let _ = service.serve(
+            3,
+            &serde_json::to_vec(&json!({ "handle": handle, "timeout_ms": 5000.0 }))
+                .expect("encode"),
+        );
+        let next = first["read"]["next_offset"].as_u64().expect("offset");
+        let second: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    8,
+                    &serde_json::to_vec(&json!({
+                        "handle": handle, "stream": "stdout", "from": next, "timeout_ms": 5000.0
+                    }))
+                    .expect("encode"),
+                )
+                .expect("wait-output"),
+        )
+        .expect("decode");
+        assert_eq!(second["sealed"], true);
+        assert_eq!(second["read"]["text"], "");
+    }
+
+    /// A non-streamed spawn refuses the write arm instead of silently
+    /// dropping the bytes.
+    #[test]
+    fn subprocess_write_requires_the_streamed_stdin() {
+        let service = danger_service();
+        let spawned: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1,
+                    &serde_json::to_vec(&json!({
+                        "argv": ["/bin/sh", "-c", "true"],
+                        "cwd": std::env::temp_dir().to_string_lossy(),
+                        "stdio": {
+                            "stdin": "ignore",
+                            "stdout": { "max_bytes": 1024 },
+                            "stderr": { "max_bytes": 1024 },
+                        },
+                        "grace_ms": 1000.0,
+                    }))
+                    .expect("encode"),
+                )
+                .expect("spawn"),
+        )
+        .expect("decode");
+        let handle = spawned["handle"].as_str().expect("handle").to_owned();
+        let error = service
+            .serve(
+                6,
+                &serde_json::to_vec(&json!({ "handle": handle, "data": "x" })).expect("encode"),
+            )
+            .expect_err("write refuses");
+        assert!(error.contains("no streamed stdin"), "got {error}");
     }
 
     /// The kill carrier's subprocess leg (the Q16b-3A ruling): a spawn

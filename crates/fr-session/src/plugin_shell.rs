@@ -45,10 +45,11 @@ use fr_wire::ids::SessionId;
 /// this path stable.
 pub use crate::service::{
     METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DERIVE_MESSAGES,
-    METHOD_DESCRIBE, METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_LIST, METHOD_REQUEST_HEADER,
-    METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH,
-    METHOD_SESSION_FORK, METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
-    METHOD_SURFACE_GENERATION, METHOD_TOOL_HISTORY, SERVICE_NAME,
+    METHOD_DESCRIBE, METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_LIST,
+    METHOD_PERSISTED_REQUEST_HEADER, METHOD_REQUEST_HEADER, METHOD_SESSION_APPEND,
+    METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK,
+    METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION,
+    METHOD_TOOL_HISTORY, SERVICE_NAME,
 };
 
 /// The projections service's name and selectors, re-exported for path
@@ -462,7 +463,8 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
         | METHOD_SURFACE_GENERATION
         | METHOD_DERIVE_MESSAGES
         | METHOD_PERSISTED_LIST
-        | METHOD_PERSISTED_COLD_READ => {
+        | METHOD_PERSISTED_COLD_READ
+        | METHOD_PERSISTED_REQUEST_HEADER => {
             crate::service::dispatch(method, payload, &mut state.service)
         }
         other if other >= METHOD_PROJECTIONS_REGISTER => {
@@ -690,8 +692,9 @@ mod tests {
     }
     use super::{
         DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DESCRIBE,
-        METHOD_PROJECTIONS_REGISTER, METHOD_PROJECTIONS_STATE_OF, METHOD_PROJECTIONS_UPDATE,
-        RowConfig, ShellState, baked_sessions_root_from, dispatch, resolve_sessions_root_from,
+        METHOD_PERSISTED_REQUEST_HEADER, METHOD_PROJECTIONS_REGISTER, METHOD_PROJECTIONS_STATE_OF,
+        METHOD_PROJECTIONS_UPDATE, RowConfig, ShellState, baked_sessions_root_from, dispatch,
+        resolve_sessions_root_from,
     };
     use crate::persist::{JsonlBackend, SESSION_FORMAT_VERSION};
     use crate::projections::{ColdLog, ColdLogRead, FoldCaller, Projections};
@@ -832,6 +835,23 @@ mod tests {
             serde_json::json!(["session-persistence", "session-projections"])
         );
         assert_eq!(parsed["inject"], serde_json::json!([]));
+    }
+
+    /// The M3 resume face routes through the dylib shell: the selector sits
+    /// in the persistence band (1009) and must reach the assembled service
+    /// runtime instead of the projections fallback (the 2026-11-10
+    /// fr-acp wiring finding).
+    #[test]
+    fn the_persisted_request_header_face_routes_through_the_shell() {
+        let mut state = shell_state();
+        let reply = dispatch(
+            METHOD_PERSISTED_REQUEST_HEADER,
+            br#"{"id":"absent"}"#,
+            &mut state,
+        )
+        .expect("the resume route face routes");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply, serde_json::json!({}));
     }
 
     #[test]

@@ -17,6 +17,8 @@ members = [
     "crates/fr-llm-openai",
     "crates/fr-llm-anthropic",
     "crates/fr-mcp",
+    "crates/fr-mcp-core",
+    "crates/fr-mcp-mount",
     "crates/fr-mcp-resources",
     "crates/fr-ptc",
     "crates/fr-agent-loop",
@@ -34,6 +36,8 @@ members = [
     "crates/fr-compaction",
     "crates/fr-tools-builtin",
     "crates/fr-subagent",
+    "crates/fr-subagent-acp",
+    "crates/fr-acp",
     "crates/fr-commands",
     "crates/fr-tui",
 ]
@@ -65,6 +69,9 @@ regex = "1.13"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10.9"
 sha1 = "0.10"
+# The M3 ACP acceptance e2e validates every wire frame against the frozen
+# @agentclientprotocol/sdk@1.4.0 schema fixture (test-only dependency).
+jsonschema = "0.61"
 uuid = { version = "1", features = ["v4"] }
 # Slice 4 facility rulings (PRD decision 41): ureq blocking client (rustls
 # default), image codecs, and libwebp advanced API (method=0 ladder effort).
@@ -87,6 +94,8 @@ fr-config = { path = "crates/fr-config" }
 fr-llm = { path = "crates/fr-llm" }
 fr-schema = { path = "crates/fr-schema" }
 fr-wire = { path = "crates/fr-wire" }
+fr-mcp-core = { path = "crates/fr-mcp-core" }
+fr-mcp-mount = { path = "crates/fr-mcp-mount" }
 fr-llm-retry = { path = "crates/fr-llm-retry" }
 fr-working-directory = { path = "crates/fr-working-directory" }
 fr-session = { path = "crates/fr-session" }

@@ -12,12 +12,16 @@
 //! This module is the crate's only `dougong-abi` consumer.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
-use crate::manager::{Capabilities, Config, Manager, Provider, ProviderKind, Seams};
+use crate::domain::SubagentError;
+use crate::manager::{
+    Capabilities, Config, ConfiguredDepth, ExternalRun, Manager, Provider, ProviderKind, Seams,
+    StartFn,
+};
 use crate::outbound::{Outbound, WireSeams, register_all};
 use crate::runtime::Runtime;
 use crate::wire;
@@ -28,8 +32,9 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"subagents\"],\"inject\":[",
     "\"session-persistence\",\"session-query\",\"agent\",\"working-directory\",",
-    "\"system-prompt\",\"tools\",\"session-projections\"],\"listen\":{",
-    "\"agent/status\":1,\"agent/error\":2,\"tools/result\":3}}"
+    "\"system-prompt\",\"tools\",\"session-projections\",\"llm\"],\"listen\":{",
+    "\"agent/status\":1,\"agent/error\":2,\"tools/result\":3,",
+    "\"subagents/external-settled\":4}}"
 )
 .as_bytes();
 
@@ -41,13 +46,20 @@ const EVENT_ERROR_ID: u32 = 2;
 /// Local listen-table id: one `tools/result` authoritative result (the
 /// scoped structured-output two-phase commit's observation arm).
 const EVENT_TOOLS_RESULT_ID: u32 = 3;
+/// Local listen-table id: one external provider run settlement.
+const EVENT_EXTERNAL_SETTLED_ID: u32 = 4;
 
 /// The parsed row config (the fr-subagent rail vocabulary): the
 /// provider the `subagent` tool starts runs on. The single fr row
 /// mounts both in-process providers; the fork twin stays fixed
-/// (PRD 19.2 item 41).
+/// (PRD 19.2 item 41). Any registered name is accepted (Q7A); an
+/// unregistered name fails closed at delegation.
 struct RowConfig {
     provider: String,
+    /// The configured delegation-depth policy (`max-depth`).
+    tool_depth: ConfiguredDepth,
+    /// Whether the advisory `list_subagent_models` tool mounts.
+    model_selection: bool,
 }
 
 impl RowConfig {
@@ -68,12 +80,34 @@ impl RowConfig {
             Some(_) => return Err("fr-subagent config: provider must be a string".to_owned()),
             None => return Err("fr-subagent config: provider is required".to_owned()),
         };
-        if provider != "spawn" && provider != "fork" {
-            return Err(format!(
-                "fr-subagent config: provider {provider:?} is not one of \"spawn\" or \"fork\""
-            ));
-        }
-        Ok(Self { provider })
+        let tool_depth = match value.get("max-depth") {
+            None => ConfiguredDepth::HostDefault,
+            Some(serde_json::Value::String(word)) if word == "provider-managed" => {
+                ConfiguredDepth::ProviderManaged
+            }
+            Some(value) => {
+                let Some(number) = value.as_u64() else {
+                    return Err(
+                        "fr-subagent config: max-depth must be a non-negative integer or \
+                         \"provider-managed\""
+                            .to_owned(),
+                    );
+                };
+                ConfiguredDepth::Numeric(number)
+            }
+        };
+        let model_selection = match value.get("model-selection") {
+            None => false,
+            Some(serde_json::Value::Bool(enabled)) => *enabled,
+            Some(_) => {
+                return Err("fr-subagent config: model-selection must be a boolean".to_owned());
+            }
+        };
+        Ok(Self {
+            provider,
+            tool_depth,
+            model_selection,
+        })
     }
 }
 
@@ -93,6 +127,11 @@ const fn provider_for(method: u32, default_provider: &str) -> &str {
 pub struct ShellState {
     runtime: Runtime,
     default_provider: String,
+    /// The row's configured delegation-depth policy.
+    tool_depth: ConfiguredDepth,
+    /// The activation's outbound seam copy (the external provider
+    /// registration's start/stop calls).
+    outbound: Outbound,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -156,6 +195,8 @@ impl ShellState {
                 .runtime
                 .list_descendants(request)
                 .map_err(|error| error_text(&error)),
+            wire::METHOD_REGISTER_EXTERNAL => self.register_external(request),
+            wire::METHOD_DRAIN_DESCENDANTS => self.drain_descendants(request),
             wire::METHOD_SUBAGENT_TOOL_EXECUTE
             | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE
             | wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE
@@ -164,9 +205,26 @@ impl ShellState {
                 .runtime
                 .list_agents_execute(request)
                 .map_err(|error| error_text(&error)),
-            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => Ok(json!({
-                "error": "list_subagent_models requires the model-selection setting",
-            })),
+            wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => {
+                if !self.runtime.model_selection_enabled() {
+                    return Ok(json!({
+                        "error": "list_subagent_models requires the model-selection setting",
+                    }));
+                }
+                let arguments = request
+                    .get("call")
+                    .and_then(|call| call.get("arguments"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let outbound = self.outbound;
+                match crate::tools::list_subagent_models(
+                    &|service, method, body| require_json(outbound, service, method, body),
+                    &arguments,
+                ) {
+                    Ok(text) => Ok(json!({ "value": text })),
+                    Err(error) => Ok(json!({ "error": error })),
+                }
+            }
             wire::METHOD_SUBAGENT_TOOL_RENDER
             | wire::METHOD_SUBAGENT_FORK_TOOL_RENDER
             | wire::METHOD_SEND_MESSAGE_TOOL_RENDER
@@ -186,6 +244,9 @@ impl ShellState {
             wire::METHOD_CONTEXT_DEPTH_TEXT => Ok(self.depth_context_text(request)),
             wire::METHOD_CONTEXT_DELEGATION_TEXT => Ok(self.delegation_context_text(request)),
             wire::METHOD_SECTION_STRUCTURED_TEXT => Ok(self.structured_section_text(request)),
+            wire::METHOD_SECTION_DELEGATION_TEXT => Ok(Value::String(
+                crate::tools::delegation_section_text().to_owned(),
+            )),
             wire::METHOD_STRUCTURED_TOOLS => Ok(self.structured_tool_schemas(request)),
             other => Err(format!("fr-subagent provides no service method {other}")),
         }
@@ -395,6 +456,156 @@ impl ShellState {
         self.runtime.manager.observe_error(&session_id);
     }
 
+    /// Registers one out-of-process provider (the M3 ACP bridge): the
+    /// provider plugin's own face offers `start` and `stop`, and its
+    /// settle event carries the result back.
+    fn register_external(&self, request: &Value) -> Result<Value, String> {
+        let name = request
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "register-external payload requires name".to_owned())?;
+        let service = request
+            .get("service")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "register-external payload requires service".to_owned())?;
+        let capabilities = request
+            .get("capabilities")
+            .ok_or_else(|| "register-external payload requires capabilities".to_owned())?;
+        let capabilities = Capabilities {
+            agent_options: capabilities
+                .get("agentOptions")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            agent_preset: capabilities
+                .get("agentPreset")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            output_schema: capabilities
+                .get("outputSchema")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            depth_limit: capabilities
+                .get("depthLimit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        };
+        let inherits = request
+            .get("inheritsParentContext")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let outbound = self.outbound;
+        let start_service = service.to_owned();
+        let start: StartFn = Arc::new(move |payload: Value| {
+            let reply = require_json(
+                outbound,
+                &start_service,
+                fr_wire::services::subagent_external::METHOD_START,
+                &payload,
+            )
+            .map_err(|error| SubagentError::new("PROVIDER_START_FAILED", error))?;
+            let run_id = reply
+                .get("runId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    SubagentError::new("PROVIDER_PROTOCOL", "external provider reply lacks runId")
+                })?
+                .to_owned();
+            let stop_outbound = outbound;
+            let stop_service = start_service.clone();
+            let stop_run_id = run_id.clone();
+            let stop = Arc::new(move |cause: &Value| {
+                let _ = require_json(
+                    stop_outbound,
+                    &stop_service,
+                    fr_wire::services::subagent_external::METHOD_STOP,
+                    &json!({ "runId": stop_run_id, "cause": cause }),
+                );
+            });
+            Ok(ExternalRun {
+                run_id,
+                result: Arc::new(Mutex::new(None)),
+                stop,
+            })
+        });
+        // The mount-time depth gate (dsh `assertSubagentProviderConfiguration`):
+        // the tool-bound provider must enforce a numeric cap unless the row
+        // declares `max-depth: provider-managed`.
+        if name == self.default_provider {
+            crate::tools::assert_provider_configuration(
+                name,
+                capabilities,
+                self.tool_depth,
+                self.runtime.manager.config().max_depth,
+                false,
+            )?;
+        }
+        self.runtime
+            .manager
+            .register_provider(Provider::external(
+                name.to_owned(),
+                capabilities,
+                inherits,
+                start,
+            ))
+            .map_err(|error| error_text(&error))?;
+        Ok(json!({}))
+    }
+
+    /// Disposes every descendant of the given roots child-first (the M3
+    /// ACP close drain).
+    fn drain_descendants(&self, request: &Value) -> Result<Value, String> {
+        let roots: Vec<String> = request
+            .get("sessionIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.runtime
+            .manager
+            .drain_descendants(&roots)
+            .map_err(|error| error_text(&error))?;
+        Ok(json!({}))
+    }
+
+    /// Applies one external provider settlement event (the M3 ACP
+    /// bridge): decodes the result and settles the matching activation.
+    fn on_external_settled(&self, payload: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(payload) else {
+            return;
+        };
+        let Some(run_id) = value.get("runId").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(result) = value.get("result") else {
+            return;
+        };
+        let Some(stop_reason) = result
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .map(crate::domain::StopReason::from_wire)
+        else {
+            return;
+        };
+        let settled = crate::domain::SubagentResult {
+            output: result
+                .get("output")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            structured: result.get("structured").cloned(),
+            stop_reason,
+            diagnostic: result
+                .get("diagnostic")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+        let _settled = self.runtime.manager.external_settled(run_id, settled);
+    }
+
     /// The authoritative-result entry: observes the scoped
     /// structured-output runtime's staged capture (dsh
     /// `attachStructuredRuntime`'s `tools/result` listener arm; the
@@ -583,7 +794,7 @@ pub(crate) unsafe extern "C" fn setup(
             max_active: 8,
         },
     ));
-    if let Err(error) = register_all(&outbound, &manager) {
+    if let Err(error) = register_all(&outbound, &manager, row.model_selection) {
         report_setup_failure(&error);
         return std::ptr::null_mut();
     }
@@ -597,12 +808,33 @@ pub(crate) unsafe extern "C" fn setup(
         report_setup_failure("manager Arc held during setup");
         return std::ptr::null_mut();
     };
-    let runtime = Runtime::new(manager, crate::manager::ConfiguredDepth::HostDefault, false);
+    let runtime = Runtime::new(manager, row.tool_depth, row.model_selection);
     Box::into_raw(Box::new(ShellState {
         runtime,
         default_provider: row.provider,
+        tool_depth: row.tool_depth,
+        outbound,
     }))
     .cast::<std::ffi::c_void>()
+}
+
+/// One provider-face round trip: encode the body, require the service,
+/// and decode the JSON reply (the external provider registration's
+/// start/stop carrier).
+fn require_json(
+    outbound: Outbound,
+    service: &str,
+    method: u32,
+    body: &Value,
+) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(body)
+        .map_err(|error| format!("provider payload encode failed: {error}"))?;
+    let reply = outbound
+        .require(service, method, &bytes)
+        .map_err(|(status, detail)| {
+            format!("require {service}.{method} failed with host status {status}: {detail}")
+        })?;
+    serde_json::from_slice(&reply).map_err(|error| format!("provider reply decode failed: {error}"))
 }
 
 /// The activation-failure diagnostic sink (one stderr line, the
@@ -750,6 +982,7 @@ pub(crate) unsafe extern "C" fn on_event(
         EVENT_STATUS_ID => state.on_status(payload),
         EVENT_ERROR_ID => state.on_error(payload),
         EVENT_TOOLS_RESULT_ID => state.on_tools_result(payload),
+        EVENT_EXTERNAL_SETTLED_ID => state.on_external_settled(payload),
         _ => {}
     }
     let body = b"{}";
@@ -790,29 +1023,69 @@ mod tests {
     use super::{RowConfig, provider_for, wire};
 
     #[test]
-    fn row_config_requires_a_known_provider() {
-        assert_eq!(
-            RowConfig::parse(br#"{"provider":"spawn"}"#)
-                .expect("spawn provider")
-                .provider,
-            "spawn"
-        );
-        assert_eq!(
-            RowConfig::parse(br#"{"provider":"fork"}"#)
-                .expect("fork provider")
-                .provider,
-            "fork"
-        );
+    fn row_config_requires_a_provider_name() {
+        for (bytes, expected) in [
+            (br#"{"provider":"spawn"}"#.as_slice(), "spawn"),
+            (br#"{"provider":"fork"}"#.as_slice(), "fork"),
+            (br#"{"provider":"acp"}"#.as_slice(), "acp"),
+        ] {
+            assert_eq!(
+                RowConfig::parse(bytes).expect("the provider name").provider,
+                expected
+            );
+        }
         for bytes in [
             b"".as_slice(),
             b"null".as_slice(),
             b"{}".as_slice(),
             br#"{"provider":""}"#.as_slice(),
-            br#"{"provider":"acp"}"#.as_slice(),
             br#"{"provider":7}"#.as_slice(),
         ] {
             assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
         }
+        // The depth policy: absent reads the host default, an integer is
+        // the explicit cap, and `provider-managed` leaves it to the
+        // provider (Q1A).
+        assert_eq!(
+            RowConfig::parse(br#"{"provider":"spawn"}"#)
+                .expect("the default depth")
+                .tool_depth,
+            crate::manager::ConfiguredDepth::HostDefault
+        );
+        assert_eq!(
+            RowConfig::parse(br#"{"provider":"acp","max-depth":3}"#)
+                .expect("the numeric depth")
+                .tool_depth,
+            crate::manager::ConfiguredDepth::Numeric(3)
+        );
+        assert_eq!(
+            RowConfig::parse(br#"{"provider":"acp","max-depth":"provider-managed"}"#)
+                .expect("the provider-managed depth")
+                .tool_depth,
+            crate::manager::ConfiguredDepth::ProviderManaged
+        );
+        for bytes in [
+            br#"{"provider":"spawn","max-depth":"managed"}"#.as_slice(),
+            br#"{"provider":"spawn","max-depth":-1}"#.as_slice(),
+            br#"{"provider":"spawn","max-depth":1.5}"#.as_slice(),
+        ] {
+            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
+        }
+        // The advisory model-selection switch defaults off.
+        assert!(
+            !RowConfig::parse(br#"{"provider":"spawn"}"#)
+                .expect("the default switch")
+                .model_selection
+        );
+        assert!(
+            RowConfig::parse(br#"{"provider":"spawn","model-selection":true}"#)
+                .expect("the enabled switch")
+                .model_selection
+        );
+        assert!(
+            RowConfig::parse(br#"{"provider":"spawn","model-selection":"yes"}"#).is_err(),
+            "a non-boolean switch refuses"
+        );
     }
 
     #[test]

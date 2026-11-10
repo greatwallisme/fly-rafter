@@ -801,8 +801,11 @@ impl LoopDriver {
         }
         let session_id = SessionId::new(session_id.to_owned());
         // Publish the declared route (the dsh `agent.options` face; the
-        // query route fields are the summarizer's third target fallback).
+        // query route fields are the summarizer's third target fallback)
+        // and seed the live-update cell the M3 ACP `SET_OPTIONS` face
+        // mutates.
         mailbox.set_route(options.provider.clone(), options.model.clone());
+        mailbox.set_declared_options(options.clone());
         let client = SessionClient::new(mailbox.outbound(), session_id.as_str());
         let inbox = LoopInbox::restored(client.clone(), Arc::clone(&events), &view.events)?;
         let runtime_context =
@@ -1311,13 +1314,15 @@ impl LoopDriver {
                 reason
             }
         };
-        // finally: every exit appends the turn ending.
+        // finally: every exit appends the turn ending and releases the
+        // turn's pinned selection (dsh `releaseTurn`).
         let end = self.commit(
             event_type::TURN_END,
             &TurnEndData { turn, reason },
             None,
             None,
         );
+        self.mailbox.release_turn_selection(turn);
         match (result, end) {
             (_, Err(error)) => Err(self.throw_error(error)),
             (Err(error), Ok(_)) => Err(error),
@@ -1503,6 +1508,10 @@ impl LoopDriver {
     ) -> Result<PreparedStep, DriverError> {
         self.running_position("pre-step outside running phase")?;
         let claimed = self.inbox.claim(target, turn).map_err(DriverError::Inbox)?;
+        // The admitted follow-up selection pins this turn (dsh
+        // `onInboxClaimed` + `pinTurn`); a later `SET_OPTIONS` only
+        // affects the next turn.
+        self.mailbox.pin_selection(turn, &claimed);
         let assembly = self.prompt.assemble().map_err(DriverError::Prompt)?;
         self.poll()?;
         // The kernel chain runs the bus listeners first (dsh: one kernel
@@ -1948,9 +1957,15 @@ impl LoopDriver {
         step: u64,
     ) -> Result<(LlmCallConfig, Option<PreparedCall>), DriverError> {
         let persisted = self.reads.request_header();
+        // The effective route: the turn-pinned selection first, then the
+        // live declared options (the M3 ACP model-control face).
+        let options = self
+            .mailbox
+            .pinned_selection(turn)
+            .unwrap_or_else(|| self.mailbox.declared_options());
         let route = LlmCallConfig {
-            provider: self.options.provider.clone().unwrap_or_default(),
-            model: self.options.model.clone().unwrap_or_default(),
+            provider: options.provider.clone().unwrap_or_default(),
+            model: options.model.clone().unwrap_or_default(),
             controls: CallControls::default(),
             agent_loop: false,
         };
@@ -1968,7 +1983,7 @@ impl LoopDriver {
                     .is_none_or(|defaults| defaults.reasoning_effort.is_none())
             })
             .and_then(|header| header.config.controls.reasoning_effort.clone());
-        let effort = self.options.reasoning_effort.clone().or(persisted_effort);
+        let effort = options.reasoning_effort.clone().or(persisted_effort);
         let seed = if self.request_header_logged {
             request_proposal(
                 persisted
@@ -1978,7 +1993,7 @@ impl LoopDriver {
         } else {
             let mut seed = route;
             seed.controls.reasoning_effort = effort;
-            seed.controls.max_tokens = self.options.max_tokens;
+            seed.controls.max_tokens = options.max_tokens;
             seed
         };
         let proposed = self

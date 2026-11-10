@@ -499,6 +499,10 @@ pub struct ExecutionModeRequest {
     pub arguments: Value,
     /// Whether the call is a transport sub-dispatch.
     pub nested: bool,
+    /// The agent on whose behalf the call runs, when bound (the session
+    /// overlay scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// The dispatch request (fast-path enqueue).
@@ -911,6 +915,22 @@ pub enum LogReply {
 
 /// Decodes one typed payload, mapping shape errors to the service
 /// failure text.
+/// Reads the optional calling-agent scope from a read payload: the
+/// system-prompt assemble context carries `sessionId`, while direct callers
+/// may send `agent`.
+fn scoped_agent_field(payload: &[u8]) -> Result<Option<String>, ServiceError> {
+    if payload.is_empty() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_slice(payload)
+        .map_err(|error| ServiceError(format!("scope payload decode failed: {error}")))?;
+    Ok(value
+        .get("agent")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("sessionId").and_then(Value::as_str))
+        .map(str::to_owned))
+}
+
 fn decode<T: serde::de::DeserializeOwned>(payload: &[u8], entry: &str) -> Result<T, ServiceError> {
     serde_json::from_slice(payload)
         .map_err(|error| ServiceError(format!("tools {entry} payload is not valid: {error}")))
@@ -1436,9 +1456,12 @@ impl ToolsService {
     fn serve_ptc_scheduled(&self, method: u32, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
         match method {
             METHOD_SET_PTC_TRANSPORT => self.serve_set_ptc_transport_arm(payload),
-            METHOD_LIST_ALL => encode(&serde_json::json!({
-                "schemas": self.registry.listed_tools(),
-            })),
+            METHOD_LIST_ALL => {
+                let agent = scoped_agent_field(payload)?;
+                encode(&serde_json::json!({
+                    "schemas": self.registry.listed_tools_for(agent.as_deref()),
+                }))
+            }
             METHOD_DEFER_CONTEXTS => {
                 let request: DeferContextsRequest = decode(payload, "defer-contexts")?;
                 self.registry.defer_contexts(
@@ -1483,9 +1506,12 @@ impl ToolsService {
             METHOD_UNREGISTER_LISTENER => self.serve_unregister_listener(payload),
             METHOD_EXECUTION_MODE => {
                 let request: ExecutionModeRequest = decode(payload, "execution-mode")?;
-                let mode =
-                    self.registry
-                        .execution_mode(&request.name, &request.arguments, request.nested);
+                let mode = self.registry.execution_mode(
+                    request.agent.as_deref(),
+                    &request.name,
+                    &request.arguments,
+                    request.nested,
+                );
                 encode(&mode)
             }
             METHOD_PREPARE => self.serve_prepare(payload),
@@ -1529,7 +1555,11 @@ impl ToolsService {
                 encode(&result)
             }
             METHOD_WIRE_SCHEMAS => {
-                let (schemas, known_names) = self.registry.wire_schemas().map_err(ServiceError)?;
+                let agent = scoped_agent_field(payload)?;
+                let (schemas, known_names) = self
+                    .registry
+                    .wire_schemas_for(agent.as_deref())
+                    .map_err(ServiceError)?;
                 encode(&serde_json::json!({ "schemas": schemas, "knownNames": known_names }))
             }
             METHOD_CANCEL => {
@@ -1578,14 +1608,17 @@ impl ToolsService {
             ServiceError("tools register requires the attached host seam".to_owned())
         })?;
         let request: WireToolRegistration = decode(payload, "register")?;
+        let scope = request.agent.clone();
         let definition = WireToolDefinition::build(seam, request, Arc::clone(&self.interner));
         let name = crate::definition::ToolDefinition::name(&definition).to_owned();
-        let registration = self
-            .registry
-            .register(Arc::new(definition))
-            .map_err(|error| ServiceError(error.to_string()))?;
-        self.wire_registrations.insert(name.clone(), registration);
-        encode(&serde_json::json!({ "id": name }))
+        let registration = match &scope {
+            Some(agent) => self.registry.register_scoped(agent, Arc::new(definition)),
+            None => self.registry.register(Arc::new(definition)),
+        }
+        .map_err(|error| ServiceError(error.to_string()))?;
+        let id = scope.map_or_else(|| name.clone(), |agent| format!("{agent}\u{0}{name}"));
+        self.wire_registrations.insert(id.clone(), registration);
+        encode(&serde_json::json!({ "id": id }))
     }
 
     /// Removes one wire registration by id; a second call is a no-op.
@@ -1828,8 +1861,13 @@ pub struct WireToolOutput {
 /// The register request (the dsh tool definition wire form).
 #[derive(Debug, Deserialize)]
 pub struct WireToolRegistration {
-    /// Tool name (unique within the global layer).
+    /// Tool name (unique within its layer: the global layer, or the
+    /// session overlay named by `agent`).
     pub name: String,
+    /// The owning session for a scoped registration (the M3 ACP MCP
+    /// mounts); absent for the global layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// Model-facing description.
     pub description: String,
     /// Raw JSON Schema parameters object.

@@ -257,7 +257,7 @@ impl FakeSeams {
 }
 
 impl ConnSeams for FakeSeams {
-    fn register_tool(&self, registration: &Value) -> Result<(), String> {
+    fn register_tool(&self, registration: &Value, _scope: Option<&str>) -> Result<String, String> {
         (self
             .register_tool_guard
             .lock()
@@ -266,18 +266,23 @@ impl ConnSeams for FakeSeams {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(registration.clone());
-        Ok(())
+        let id = registration
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(id)
     }
 
-    fn unregister_tool(&self, name: &str) -> Result<(), String> {
+    fn unregister_tool(&self, id: &str) -> Result<(), String> {
         self.unregistered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(name.to_owned());
+            .push(id.to_owned());
         Ok(())
     }
 
-    fn hub_register(&self, server: &str) -> Result<(u32, u32, u32), String> {
+    fn hub_register(&self, server: &str, _scope: Option<&str>) -> Result<(u32, u32, u32), String> {
         self.hub_registered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -285,7 +290,7 @@ impl ConnSeams for FakeSeams {
         Ok((100, 101, 102))
     }
 
-    fn hub_unregister(&self, server: &str) -> Result<(), String> {
+    fn hub_unregister(&self, server: &str, _scope: Option<&str>) -> Result<(), String> {
         self.hub_unregistered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -293,7 +298,12 @@ impl ConnSeams for FakeSeams {
         Ok(())
     }
 
-    fn register_section(&self, server: &str, text: &str) -> Result<(), String> {
+    fn register_section(
+        &self,
+        server: &str,
+        text: &str,
+        _scope: Option<&str>,
+    ) -> Result<(), String> {
         self.sections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -301,7 +311,7 @@ impl ConnSeams for FakeSeams {
         Ok(())
     }
 
-    fn unregister_section(&self, server: &str) -> Result<(), String> {
+    fn unregister_section(&self, server: &str, _scope: Option<&str>) -> Result<(), String> {
         self.unsections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1237,6 +1247,7 @@ fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -
         config: stdio_config("demo", false, 60_000.0),
         policy,
         seams,
+        scope: None,
         snapshot: Mutex::new(Snapshot {
             generation: None,
             instructions: String::new(),

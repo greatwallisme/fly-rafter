@@ -341,6 +341,15 @@ impl Seams for WireSeams {
         Ok(())
     }
 
+    fn agent_dispose(&self, id: &str) -> Result<(), String> {
+        self.require_json(
+            agent::SERVICE_NAME,
+            agent::METHOD_DISPOSE,
+            &json!({ "sessionId": id }),
+        )?;
+        Ok(())
+    }
+
     fn session_flush(&self, id: &str) -> Result<(), String> {
         self.require_json(
             session_persistence::SERVICE_NAME,
@@ -428,11 +437,15 @@ impl Seams for WireSeams {
 /// # Errors
 ///
 /// The first refused registration (the activation declines fail-closed).
-pub fn register_all(outbound: &Outbound, manager: &crate::manager::Manager) -> Result<(), String> {
+pub fn register_all(
+    outbound: &Outbound,
+    manager: &crate::manager::Manager,
+    model_selection: bool,
+) -> Result<(), String> {
     declare_vocabulary(outbound)?;
     register_projections(outbound)?;
     register_contexts(outbound)?;
-    register_tools(outbound, manager)?;
+    register_tools(outbound, manager, model_selection)?;
     // The D31 grants: the tools fabric consumes the six tools'
     // execute/render endpoints, and the prompt assembly consumes the
     // registered context/section textProvider endpoints plus the scoped
@@ -509,6 +522,10 @@ fn register_projections(outbound: &Outbound) -> Result<(), String> {
     Ok(())
 }
 
+/// The `tool:subagent` section order (the fr-system-prompt
+/// `TOOL_SUBAGENT` table entry, dsh `getSectionOrder`).
+pub const DELEGATION_SECTION_ORDER: f64 = 2800.0;
+
 /// Registers the depth and delegation context text providers.
 fn register_contexts(outbound: &Outbound) -> Result<(), String> {
     let contexts = [
@@ -557,13 +574,39 @@ fn register_contexts(outbound: &Outbound) -> Result<(), String> {
             &section,
         )
         .map_err(|(_, detail)| format!("section: {}", Outbound::message_of(&detail)))?;
+    // The delegation guidance section (dsh `tool:${toolName}` at the
+    // `TOOL_SUBAGENT` order; fr-system-prompt/src/orders.rs holds 2800).
+    let section = serde_json::to_vec(&json!({
+        "name": "tool:subagent",
+        "order": DELEGATION_SECTION_ORDER,
+        "text": {
+            "textProvider": { "service": wire::SERVICE_NAME, "method": wire::METHOD_SECTION_DELEGATION_TEXT },
+        },
+    }))
+    .map_err(|error| format!("section encode failed: {error}"))?;
+    outbound
+        .require(
+            system_prompt::SERVICE_NAME,
+            system_prompt::METHOD_REGISTER_SECTION,
+            &section,
+        )
+        .map_err(|(_, detail)| format!("section: {}", Outbound::message_of(&detail)))?;
     Ok(())
 }
 
 /// Registers the five global tool arms and the scoped structured tool
 /// provider with the tools service and the system-prompt tool provider.
-fn register_tools(outbound: &Outbound, _manager: &crate::manager::Manager) -> Result<(), String> {
+fn register_tools(
+    outbound: &Outbound,
+    _manager: &crate::manager::Manager,
+    model_selection: bool,
+) -> Result<(), String> {
     for spec in crate::tools::tool_registration_specs() {
+        if !model_selection
+            && spec.get("name").and_then(serde_json::Value::as_str) == Some("list_subagent_models")
+        {
+            continue;
+        }
         let bytes = serde_json::to_vec(&spec)
             .map_err(|error| format!("tool registration encode failed: {error}"))?;
         outbound

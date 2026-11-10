@@ -11,14 +11,9 @@
 //! The crate lands in slices within Phase 20; this root documents the
 //! final module layout.
 
-pub mod admission;
-pub mod bridge_text;
-pub mod config;
-pub mod connection;
-pub mod diagnostics;
-pub mod naming;
 pub mod plugin_shell;
-pub mod protocol;
-pub mod wire;
+
+/// The shared MCP connection core (2026-11-10 Q11A: fr-mcp-core).
+pub use fr_mcp_core::wire;
 
 mod export;

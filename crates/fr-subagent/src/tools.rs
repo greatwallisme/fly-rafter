@@ -40,14 +40,8 @@ pub struct ToolDefinition {
 }
 
 /// The spawn tool's standalone wording (dsh `providerWording(false)`,
-/// verbatim).
-pub const SUBAGENT_DESCRIPTION: &str = "Delegate a self-contained task to a subagent (a \
-separate agent that works in its own context) to offload focused, independent work — research, \
-a scoped implementation, an analysis — so it does not consume this conversation's context. The \
-subagent returns its result, not its intermediate steps. This tool starts an independently \
-managed subagent and immediately returns its id. The runtime notifies you when it finishes. The \
-child reports results with `send_message`; use `send_message` to steer it while running or \
-continue its conversation after it finishes.";
+/// verbatim; the generated catalog constant).
+pub const SUBAGENT_DESCRIPTION: &str = crate::catalog_gen::SUBAGENT_DESCRIPTION;
 
 /// The fork tool's inherited-context wording (dsh `providerWording(true)`,
 /// verbatim).
@@ -60,6 +54,12 @@ managed subagent and immediately returns its id. The runtime notifies you when i
 child reports results with `send_message`; use `send_message` to steer it while running or \
 continue its conversation after it finishes.";
 
+/// One generated catalog table, decoded (the constant is compile-time
+/// text, so a decode failure is unreachable by construction).
+fn catalog_parameters(table: &str) -> Value {
+    serde_json::from_str(table).expect("the generated tool table decodes")
+}
+
 /// The `subagent` tool parameters (dsh tool-subagent schema; the fork
 /// twin shares the three-parameter shape in the headless composition).
 ///
@@ -68,26 +68,7 @@ continue its conversation after it finishes.";
 /// `additionalProperties` override (the JSON Schema open default).
 #[must_use]
 pub fn delegation_parameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "cwd": {
-                "type": "string",
-                "description": "Initial child working directory. Relative paths use your current \
-    directory; omitted inherits it. Later directory changes in either agent are independent.",
-            },
-            "description": {
-                "type": "string",
-                "description": "A short (3-5 word) description of the delegated task, for display.",
-            },
-            "prompt": {
-                "type": "string",
-                "description": "The complete, self-contained task for the subagent. It does not \
-    share this conversation's context, so include everything it needs.",
-            },
-        },
-        "required": ["description", "prompt"],
-    })
+    catalog_parameters(crate::catalog_gen::SUBAGENT_PARAMETERS_JSON)
 }
 
 /// The fork twin's prompt parameter reuses the inherited wording (dsh
@@ -114,24 +95,8 @@ pub fn activation_output_schema() -> Value {
 pub fn send_message_definition() -> ToolDefinition {
     ToolDefinition {
         name: "send_message",
-        description: "Send a message to an agent. A working agent receives it at its next \
-step; an idle agent starts a new turn with it. Returns delivery confirmation, not the agent's \
-answer.",
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "agent_id": {
-                    "type": "string",
-                    "description": "The agent id of your direct continuable child, or your \
-        direct parent when you are a resident continuable child.",
-                },
-                "message": {
-                    "type": "string",
-                    "description": "The message to deliver to the agent.",
-                },
-            },
-            "required": ["agent_id", "message"],
-        }),
+        description: crate::catalog_gen::SEND_MESSAGE_DESCRIPTION,
+        parameters: catalog_parameters(crate::catalog_gen::SEND_MESSAGE_PARAMETERS_JSON),
         output_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -149,21 +114,8 @@ answer.",
 pub fn interrupt_agent_definition() -> ToolDefinition {
     ToolDefinition {
         name: "interrupt_agent",
-        description: "Ask a subagent to stop its current work. This call returns without \
-waiting for it to stop. You can continue a local direct child's conversation later with \
-send_message. External executions stop permanently and cannot receive follow-ups. Subagents it \
-started will keep running.",
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "agent_id": {
-                    "type": "string",
-                    "description": "The id of an agent created under you: your direct child or \
-        a deeper descendant.",
-                },
-            },
-            "required": ["agent_id"],
-        }),
+        description: crate::catalog_gen::INTERRUPT_AGENT_DESCRIPTION,
+        parameters: catalog_parameters(crate::catalog_gen::INTERRUPT_AGENT_PARAMETERS_JSON),
         output_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -181,22 +133,8 @@ started will keep running.",
 pub fn list_agents_definition() -> ToolDefinition {
     ToolDefinition {
         name: "list_agents",
-        description: "List subagents you started, with their ids, labels, and status. running \
-means it is working; inactive means it is not currently working. You will be notified when a \
-subagent finishes; there is no need to keep checking its status. Use send_message to continue \
-the conversation.",
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "scope": {
-                    "type": "string",
-                    "enum": ["children", "descendants"],
-                    "description": "children (default) lists direct children, which accept \
-        send_message in any status. descendants lists the whole tree below you with each entry's parent \
-        session id and depth; entries deeper than 1 accept only interrupt_agent.",
-                },
-            },
-        }),
+        description: crate::catalog_gen::LIST_AGENTS_DESCRIPTION,
+        parameters: catalog_parameters(crate::catalog_gen::LIST_AGENTS_PARAMETERS_JSON),
         output_schema: json!({
             "type": "array",
         }),
@@ -209,28 +147,166 @@ the conversation.",
 pub fn list_subagent_models_definition() -> ToolDefinition {
     ToolDefinition {
         name: "list_subagent_models",
-        description: "Discover LLM routes for subagents without changing the current Agent. \
-Call with no arguments to list registered providers, with `provider` to list its advertised \
-models, or with `provider` and `model` to inspect that exact model and its reasoning efforts. \
-Catalog membership is advisory: an adapter may accept an unlisted model id. Use the returned \
-ids with a delegation tool's `provider`, `model`, and `reasoning_effort` fields.",
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "provider": {
-                    "type": "string",
-                    "description": "Registered LLM provider id. Omit to list providers.",
-                },
-                "model": {
-                    "type": "string",
-                    "description": "Exact model id to inspect. Requires provider; omit to list \
-        that provider's advertised models.",
-                },
-            },
-        }),
+        description: crate::catalog_gen::LIST_SUBAGENT_MODELS_DESCRIPTION,
+        parameters: catalog_parameters(crate::catalog_gen::LIST_SUBAGENT_MODELS_PARAMETERS_JSON),
         output_schema: json!({ "type": "string" }),
         mode: ExecutionMode::Exclusive,
     }
+}
+
+/// One catalog model line (`${provider}/${id} — ${name}[: description]`).
+fn model_line(provider: &str, model: &Value) -> String {
+    let id = model.get("id").and_then(Value::as_str).unwrap_or_default();
+    let name = model
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut line = format!("{provider}/{id} — {name}");
+    if let Some(description) = model.get("description").and_then(Value::as_str) {
+        line.push_str(": ");
+        line.push_str(description);
+    }
+    line
+}
+
+/// The advisory LLM route discovery behind `list_subagent_models`
+/// (dsh `list-models.ts`): providers, one provider's advertised models,
+/// or one exact model's reasoning efforts over the live catalog.
+///
+/// # Errors
+///
+/// The argument-shape refusals and the unknown-provider refusal (the
+/// verbatim dsh texts).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the three catalog answer arms share one argument parse"
+)]
+pub fn list_subagent_models(
+    require: &dyn Fn(&str, u32, &Value) -> Result<Value, String>,
+    arguments: &Value,
+) -> Result<String, String> {
+    let provider = arguments.get("provider").and_then(Value::as_str);
+    let model = arguments.get("model").and_then(Value::as_str);
+    if model.is_some() && provider.is_none() {
+        return Err("`model` requires `provider`".to_owned());
+    }
+    let reply = require(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+        &json!({}),
+    )?;
+    let providers = reply
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(provider) = provider else {
+        if providers.is_empty() {
+            return Ok("(no LLM providers)".to_owned());
+        }
+        return Ok(providers
+            .iter()
+            .map(|candidate| {
+                let id = candidate
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let name = candidate
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                format!("{id} — {name}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"));
+    };
+    if provider.is_empty() {
+        return Err("`provider` must be non-empty".to_owned());
+    }
+    if !providers
+        .iter()
+        .any(|candidate| candidate.get("id").and_then(Value::as_str) == Some(provider))
+    {
+        let available: Vec<&str> = providers
+            .iter()
+            .filter_map(|candidate| candidate.get("id").and_then(Value::as_str))
+            .collect();
+        let available = if available.is_empty() {
+            "(none)".to_owned()
+        } else {
+            available.join(", ")
+        };
+        return Err(format!(
+            "LLM provider \"{provider}\" is not registered; available providers: {available}"
+        ));
+    }
+    let Some(model) = model else {
+        let reply = require(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_MODELS,
+            &json!({ "provider": provider }),
+        )?;
+        let models = reply
+            .get("models")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if models.is_empty() {
+            return Ok(format!("(no advertised models for {provider})"));
+        }
+        return Ok(models
+            .iter()
+            .map(|candidate| model_line(provider, candidate))
+            .collect::<Vec<_>>()
+            .join("\n"));
+    };
+    if model.is_empty() {
+        return Err("`model` must be non-empty".to_owned());
+    }
+    let info = require(
+        fr_wire::services::llm::SERVICE_NAME,
+        fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO,
+        &json!({ "provider": provider, "model": model }),
+    )?;
+    let default = info
+        .pointer("/reasoning/defaultEffort")
+        .and_then(Value::as_str);
+    let efforts: Vec<String> = info
+        .pointer("/reasoning/efforts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|effort| {
+            let id = effort.get("id").and_then(Value::as_str).unwrap_or_default();
+            let mut line = format!(
+                "{id}{} — {}",
+                if default == Some(id) {
+                    " (default)"
+                } else {
+                    ""
+                },
+                effort
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            );
+            if let Some(description) = effort.get("description").and_then(Value::as_str) {
+                line.push_str(": ");
+                line.push_str(description);
+            }
+            line
+        })
+        .collect();
+    let efforts = if efforts.is_empty() {
+        "(no advertised reasoning efforts)".to_owned()
+    } else {
+        efforts.join("\n")
+    };
+    Ok(format!(
+        "{}\nReasoning efforts:\n{efforts}",
+        model_line(provider, &info)
+    ))
 }
 
 /// The `subagent` tool definition (the spawn provider binding).
@@ -516,5 +592,179 @@ mod tests {
                 "{name} root must stay implicitly open"
             );
         }
+    }
+
+    #[test]
+    fn subagent_family_pins_the_catalog_tables() {
+        let frozen = |table: &str| {
+            serde_json::from_str::<Value>(table).expect("the generated catalog table parses")
+        };
+        let cases = [
+            (
+                super::subagent_definition(),
+                crate::catalog_gen::SUBAGENT_DESCRIPTION,
+                crate::catalog_gen::SUBAGENT_PARAMETERS_JSON,
+            ),
+            (
+                super::send_message_definition(),
+                crate::catalog_gen::SEND_MESSAGE_DESCRIPTION,
+                crate::catalog_gen::SEND_MESSAGE_PARAMETERS_JSON,
+            ),
+            (
+                super::interrupt_agent_definition(),
+                crate::catalog_gen::INTERRUPT_AGENT_DESCRIPTION,
+                crate::catalog_gen::INTERRUPT_AGENT_PARAMETERS_JSON,
+            ),
+            (
+                super::list_agents_definition(),
+                crate::catalog_gen::LIST_AGENTS_DESCRIPTION,
+                crate::catalog_gen::LIST_AGENTS_PARAMETERS_JSON,
+            ),
+            (
+                super::list_subagent_models_definition(),
+                crate::catalog_gen::LIST_SUBAGENT_MODELS_DESCRIPTION,
+                crate::catalog_gen::LIST_SUBAGENT_MODELS_PARAMETERS_JSON,
+            ),
+        ];
+        for (definition, description, parameters) in cases {
+            assert_eq!(
+                definition.description, description,
+                "{} carries the catalog description verbatim",
+                definition.name
+            );
+            assert_eq!(
+                definition.parameters,
+                frozen(parameters),
+                "{} carries the catalog parameter table",
+                definition.name
+            );
+        }
+        assert_eq!(
+            super::subagent_definition().mode,
+            super::ExecutionMode::Parallel
+        );
+        assert_eq!(
+            super::subagent_fork_definition().mode,
+            super::ExecutionMode::Parallel
+        );
+        for definition in [
+            super::send_message_definition(),
+            super::interrupt_agent_definition(),
+            super::list_agents_definition(),
+            super::list_subagent_models_definition(),
+        ] {
+            assert_eq!(
+                definition.mode,
+                super::ExecutionMode::Exclusive,
+                "{} is fail-closed exclusive",
+                definition.name
+            );
+        }
+        // The section text composes the dsh template with the visible pair.
+        let composed = format!(
+            "{}`subagent` or `subagent_fork`{}",
+            crate::catalog_gen::SUBAGENT_SECTION_TEXT_HEAD,
+            crate::catalog_gen::SUBAGENT_SECTION_TEXT_TAIL
+        );
+        assert_eq!(super::delegation_section_text(), composed);
+        assert!(
+            (1000.0..=3000.0).contains(&crate::outbound::DELEGATION_SECTION_ORDER),
+            "the tool:subagent section order sits in the catalog band"
+        );
+    }
+
+    #[test]
+    fn list_subagent_models_answers_the_live_catalog() {
+        let reply = |service: &str, method: u32, payload: &Value| -> Result<Value, String> {
+            if service != fr_wire::services::llm::SERVICE_NAME {
+                return Err(format!("unexpected service {service}"));
+            }
+            match method {
+                fr_wire::services::llm::METHOD_LIST_PROVIDERS => Ok(json!({
+                    "providers": [
+                        { "id": "alpha", "name": "Alpha" },
+                        { "id": "beta", "name": "Beta" }
+                    ]
+                })),
+                fr_wire::services::llm::METHOD_LIST_MODELS => Ok(json!({
+                    "models": [{ "id": "a-1", "name": "A One", "description": "fast" }]
+                })),
+                fr_wire::services::llm::METHOD_RESOLVE_MODEL_INFO => Ok(json!({
+                    "provider": payload["provider"],
+                    "id": payload["model"],
+                    "name": "A One",
+                    "inputModalities": ["text"],
+                    "reasoning": {
+                        "efforts": [
+                            { "id": "low", "name": "Low" },
+                            { "id": "high", "name": "High", "description": "deep" }
+                        ],
+                        "defaultEffort": "high"
+                    }
+                })),
+                other => Err(format!("unexpected llm method {other}")),
+            }
+        };
+        assert_eq!(
+            super::list_subagent_models(&reply, &json!({})).expect("the provider listing"),
+            "alpha — Alpha\nbeta — Beta"
+        );
+        assert_eq!(
+            super::list_subagent_models(&reply, &json!({ "provider": "alpha" }))
+                .expect("the model listing"),
+            "alpha/a-1 — A One: fast"
+        );
+        assert_eq!(
+            super::list_subagent_models(&reply, &json!({ "provider": "alpha", "model": "a-1" }))
+                .expect("the exact model"),
+            "alpha/a-1 — A One\nReasoning efforts:\nlow — Low\nhigh (default) — High: deep"
+        );
+        let error = super::list_subagent_models(&reply, &json!({ "model": "a-1" }))
+            .expect_err("model without provider");
+        assert_eq!(error, "`model` requires `provider`");
+        let error = super::list_subagent_models(&reply, &json!({ "provider": "gamma" }))
+            .expect_err("unknown provider");
+        assert_eq!(
+            error,
+            "LLM provider \"gamma\" is not registered; available providers: alpha, beta"
+        );
+    }
+
+    #[test]
+    fn provider_configuration_requires_the_depthlimit_for_numeric_caps() {
+        let no_depth = crate::manager::Capabilities {
+            depth_limit: false,
+            ..crate::manager::Capabilities::default()
+        };
+        let error = super::assert_provider_configuration(
+            "acp",
+            no_depth,
+            crate::manager::ConfiguredDepth::HostDefault,
+            1,
+            false,
+        )
+        .expect_err("the host default cap is numeric");
+        assert!(error.contains("cannot enforce maxDepth"), "{error}");
+        assert!(error.contains("provider-managed"), "{error}");
+        super::assert_provider_configuration(
+            "acp",
+            no_depth,
+            crate::manager::ConfiguredDepth::ProviderManaged,
+            1,
+            false,
+        )
+        .expect("the provider-managed depth passes");
+        let depth = crate::manager::Capabilities {
+            depth_limit: true,
+            ..crate::manager::Capabilities::default()
+        };
+        super::assert_provider_configuration(
+            "spawn",
+            depth,
+            crate::manager::ConfiguredDepth::Numeric(2),
+            1,
+            false,
+        )
+        .expect("a depth-capable provider passes the numeric cap");
     }
 }

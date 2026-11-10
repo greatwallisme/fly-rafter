@@ -42,6 +42,8 @@ use crate::generation::METHOD_ABORT;
 use crate::generation::METHOD_BEGIN;
 use crate::generation::METHOD_DRAIN;
 use crate::generation::METHOD_IMAGE_REQUEST_PRICING;
+use crate::generation::METHOD_LIST_MODELS;
+use crate::generation::METHOD_LIST_PROVIDERS;
 use crate::generation::METHOD_PREPARE_CALL;
 use crate::generation::PrepareCallReply;
 use crate::generation::PrepareCallRequest;
@@ -489,6 +491,77 @@ impl GenerationSource for ChannelSource {
             provider: provider.to_owned(),
             model: model.to_owned(),
         }))
+    }
+
+    fn provider_info(&self, provider: &str) -> crate::adapter::ProviderInfo {
+        let refused = crate::adapter::ProviderInfo {
+            id: provider.to_owned(),
+            name: provider.to_owned(),
+        };
+        let Ok(bytes) = serde_json::to_vec(&serde_json::json!({})) else {
+            return refused;
+        };
+        let Ok(reply) = self
+            .registry
+            .require(&self.service, METHOD_LIST_PROVIDERS, &bytes)
+        else {
+            return refused;
+        };
+        let Ok(document) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+            return refused;
+        };
+        document
+            .get("providers")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|providers| {
+                providers.iter().find_map(|entry| {
+                    let id = entry.get("id")?.as_str()?;
+                    if id != provider {
+                        return None;
+                    }
+                    Some(crate::adapter::ProviderInfo {
+                        id: id.to_owned(),
+                        name: entry.get("name")?.as_str()?.to_owned(),
+                    })
+                })
+            })
+            .unwrap_or(refused)
+    }
+
+    fn list_models(&self, provider: &str) -> Vec<crate::adapter::LlmModelInfo> {
+        let Ok(bytes) = serde_json::to_vec(&serde_json::json!({ "provider": provider })) else {
+            return Vec::new();
+        };
+        let Ok(reply) = self
+            .registry
+            .require(&self.service, METHOD_LIST_MODELS, &bytes)
+        else {
+            return Vec::new();
+        };
+        let Ok(document) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+            return Vec::new();
+        };
+        document
+            .get("models")
+            .and_then(serde_json::Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|model| {
+                        Some(crate::adapter::LlmModelInfo {
+                            provider: provider.to_owned(),
+                            id: model.get("id")?.as_str()?.to_owned(),
+                            name: model.get("name")?.as_str()?.to_owned(),
+                            description: model
+                                .get("description")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            input_modalities: None,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
