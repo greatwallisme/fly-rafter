@@ -4045,3 +4045,44 @@ Q12（MCP 服务器说明段的作用域）：
 - **修复（根因层）**：`Manager` 增有界 `pending_external`（cap 64）；`external_settled` 持 pending 锁扫 resident——未注册则入缓冲；`start_external` 在 resident 插入与 start 边之后持同一 pending 锁排空并立即结算（双锁握手：结算侧 pending→resident、注册侧 resident 插入→pending，两侧不可能同时错过）。早到结算现在会即时写 result cell、发 end 边并把 notice 投递给空闲父。
 - **防御层**：`acp_delegate` 两测试改 `run_with_watchdog`（120s 硬上限，超时 kill 并以 stderr 失败），未来任何结算丢失不再挂死 gate。
 - **待观察**：本次挂死的触发子是桥子进程「快速退出」（真实失败原因仍未知）；修复后快速失败会正常投递带 diagnostic 的 notice，不再挂起。压力复跑 10× + acp_flow 验证中。
+
+## 2026-11-10 — Phase 27 M4 SDK 勘察（dsh packages/sdk 全读，只读 subagent 报告落地）
+
+dsh checkout 版本 0.2.1-rc.2；缩写 `$SDK`=packages/sdk。全部锚点为 dsh 仓相对路径。
+
+**0 交付边界**：dsh SDK=四角色（protocol 纯库 / client TS / client Python / server 插件 `sdk-jsonrpc-server`，inject `['agents','workingDirectory']` server/src/index.ts:20-21）；fr 只交付 server 侧（PRD:622、19.1 条 14）。TS/Python client=协议行为参照，其差异不生 fr 分叉（initializeTimeoutMs 10s vs 30s、RunResult.finish_reason 仅 Python 有、Python 强制显式 home client.py:497-505——均客户端面）。`dsh --profile sdk`=dsh-base+dsh-sdk-app；`sdk-minimal`=不含 dsh-base 的独立变体（architecture.md:23）。
+
+**1 wire 面**（protocol/src/types.ts:145-153 请求 map、:137-142 通知 map）：
+- 7 请求逐字：initialize{cwd,provider,model,reasoningEffort?,maxTokens?}→serverInfo；session/prompt{sessionId,contentBlocks}→{messageId}（入队回执非因果，protocol README:60）；session/resume{sessionId}→{}；session/wait{sessionId}→{}；wd get{sessionId}→{cwd}；wd set{sessionId,path}→{cwd}；shutdown→{}
+- 4 通知逐字：session.event{sessionId,event}（SessionEvent 信封{type,seq,time,data,ignorable?} core/session/types.ts:494-517）；session.status{sessionId,status:'idle'|'running'}；subagent.started{parentSessionId,childSessionId}；subagent.finished{provider,agentId,parentSessionId,childSessionId,status:'ok'|'error',stopReason,lastAssistantMessage?}
+- 图片块{type:'image',data,mimeType:image/png|jpeg|webp|gif}；服务端先过 attachment store 落持久引用再入队，无 store 拒绝（server.ts:47-60）
+- **req_<uuid 系客户端 transport 生成**（protocol/src/transport.ts:122），服务端仅回显——PRD 18.4:623「请求 id 形如 req_<uuid>」归属写反，勘误候选（裁决 Q3）
+- 无 cancel 面（client.ts:181-183 超时=客户端放弃服务端照跑）、无审批应答面（client README:130；审批只作 approval/asked|decided|policy 事件流出可观察不可应答）
+- 帧规则/错误码与 PRD 一致；-32603 覆盖未知方法（default handler 恒装，server.ts:374-375）/handler 抛错/空 sessionId TypeError（server.ts:349-355）；-32601 仅 transport 未装 handler
+
+**2 server 语义细则**（server.ts 锚）：
+- initialize=就绪边界：等 loader settle 才答（index.ts:83-85）；未完成前 prompt/resume/wd 一律拒（server.ts:197,223,286）；一次性存 route（:187 initialized 门）；校验 reasoningEffort 非空串/maxTokens 正 safe integer（:156-163）
+- 路由：hasAdapterFor 查 ctx.get('llm').listProviders()（:422-424）；无 adapter 且 provider==='deepseek-official'→挂 LlmDeepSeek fallback（:170-173）；非 deepseek 无 adapter 直接拒；resolveCallConfig 验 exact route（不可用模型 spec:1083、不支持 effort spec:1152 均 initialize 拒）；adapter 已注册不重挂（spec:1002）；server 字段兜底 model='deepseek-official'（:86）实际不可达
+- 懒创建：prompt 与 wd get/set 两族都创建（types.ts:73-77 注释明言 unknown id creates it）；wait/resume 永不创建；并发创建去重合并（:379-396、spec:1204）；重复 resume 拒（共享 pending promise :226-229、resume.spec:125）；resume 拒绝面=missing/unreadable/incompatible/occupied，绝不创建替代（client README:28）；无持久化后端拒（resume.spec:189）
+- wait 退出算法：idle→记 seq→waitForChildren→复核 seq 未变才退（server.ts:246-256）；parked 子输入不阻塞（wait.spec:42）；活 failure 无后续 terminal 拒；非本根子孙失败隔离（wait.spec:99）
+- 通知语义：全量转发上下文内所有会话事件不过滤（server.ts:103-111「streamed as it is recorded」；过滤=客户端职责，lineage 由 started 边客户端累积 client.ts:453-475）；按 wire 序投递（client README:56）；**通知先于 session/wait 响应**（protocol README:54）；resume 历史不补发只报新提交（README:56）；status 转发不归属 turn 结果（spec:456）
+- subagent.finished 仅 info.local（:129-135+spec:604-1001 六钉测「id/lineage 相符都不建立 local」）；status 映射 completed→ok、max-tokens 仅 maxTokensAsSuccess 才 ok 否则 error（:73-76）
+- shutdown 单飞：应答先行→flush 持久化→清 map→逆序 pop disposers→drainDescendants→并行 dispose→失败聚合→exit 0（index.ts:65-92、server.ts:298-334、shutdown.spec:33 子孙先排空）；竞速 shutdown 只退一次；shutdown 等 pending resume 完成（:303-307）
+- stdout 纯净=部署约束非服务端执法（server README:132「does not inspect or veto sibling loggers」）；exit 前响应 flush（index.ts:65-73）
+- params 非对象（数组/标量）坍缩 {}；未知事件类型按信封透传不拒不解释（merge-extensible+ignorable 标记 core/session/types.ts:494-517；客户端只校验自己消费的字段 api.ts:299-321）
+- maxTokens 继承 in-process 子孙（protocol README:60）；compaction 摘要限额不受其管（client README:52）
+- finalResponse 非因果归属（steering/注入可先于 idle 混入，client README:52）——fr 合约措辞禁写成「该 prompt 的回答」
+
+**3 配置面**（config-catalog.md:2742-2764）：服务插件唯一键 maxTokensAsSuccess:boolean（schema 默认 false，index.ts:35-37）；**shipped sdk profile patch 把 env 映射进 bundle**：`maxTokensAsSuccess: !!js "process.env.DSH_MAX_TOKENS_AS_SUCCESS === undefined ? true : JSON.parse(...)"`（bundle/sdk-app/cordis.patch.yml:21）——unset→true，与 schema 默认 false 分歧（裁决 Q1）；e2e 有 DSH_MAX_TOKENS_AS_SUCCESS 非法值拒绝（apps/cli/tests/profiles/sdk/keyless-smoke.e2e.ts:437）。sdk-app 插件仅 profile 字段（help 面，catalog:2725-2740）；client 三包无配置（catalog:4778-4780）。fr 环境变量按命名规则转 FR_MAX_TOKENS_AS_SUCCESS（FR_ 前缀硬约束）。
+
+**4 钉测地图**（server 侧关键）：server.spec.ts:133/:287(重叠 prompt 不阻塞)/:327-419(图片准入三连)/:456/:480(child lineage)/:532-1001(local 六连)/:1002/:1023/:1065-1171(校验拒绝族)/:1187/:1204(并发合并)/:1240(相对 cwd 取绝对)/:1276(teardown 聚合)；resume.spec:52/85/117/125/160/189/197；plugin-apply.spec:173/193/248/290/333(竞速一次)/355(裸 fiber dispose 不 exit)；wait.spec:42/99/182；shutdown.spec:33；transport.spec:15/44/63/86/119/148/172(跨 chunk UTF-8)/192/230-252。SDK 协议无官方 JSON schema 真源（对比 ACP 的 SDK 1.4.0 schema fixture）——帧钉测手写。
+
+**5 fr 缝位映射**（设计预填，随合同细化）：
+- fr-sdk=cdylib+rlib 判例形（fr-acp 同构 15 模块可裁）；descriptor inject [agent, working-directory]（dsh ['agents','workingDirectory'] 的 fr 名）；listen 四事件=session 事件转发/agent 状态/会话创建/subagent 结束的 fr-wire 等价（落地时对 fr-wire event.rs 词表核定名）
+- dsh fallback 挂载→fr 组合等价：bundle llm-primary 行恒在则 deepseek-official 恒有 adapter、非 deepseek 无 adapter 拒——行为等价非偏差（内部结构按 dougong 重造口径）；resolveCallConfig 等价=fr-llm 路由验证面（M1 已有）
+- 图片经 fr-attachment（Phase 26 已接 SAVE_IMAGES/READ_IMAGE）；通知桥判例 fr-acp updates.rs/sync.rs；stdout 纯净=装配层默认无 stdout logger（headless 判例同款）
+- 装配面：EntryKind::Sdk（stack.rs:63）+ bundles/sdk/fr.patch.yml（headless 行集+sdk-entry 行；**无 mcp-mount**——18.4 方法表无挂载面，dsh sdk profile 的 MCP 经 settings/composition 面，fr 对应 fr-mcp 的 patch 面，非协议面）+ `fr sdk` 入口（main.rs USAGE 扩）+ exit 监听（headless/acp 判例同款）；fr-schema sdk_row：max-tokens-as-success 键（kebab，config spec:1255/1261 两场景绑 rail 钉测+bundle）
+- e2e 判例：crates/fr/tests/sdk_flow.rs 进程级（mock SSE+ndjson 驱动客户端写在测试内）；验收 2「session/wait 覆盖子孙」需 subagent spawn e2e（fr-subagent spawn 判例）
+- 合同扩展候选场景（约 9，裁决 Q4）：wd get/set 惰性创建；initialize 就绪边界三拒+loader 等待；重叠 prompt 排队+并发创建合并；通知先于 wait 响应；resume 历史不补发；shutdown 应答先行+逆序 dispose+聚合+竞速一次；图片无 store 拒绝；未知事件透传；status 不归属结果+adapter 不重挂
+
+**6 裁决点（呈报用户，2026-11-10）**：Q1 maxTokensAsSuccess 装配默认（A=shipped env 映射 unset→true / B=schema false 恒配）；Q2 serverInfo.version（A=CARGO_PKG_VERSION 归因判例 / B=逐字 '0.0.1'）；Q3 PRD 18.4 req_<uuid> 归属勘误治理（A=修正文+决策记录 / B=19.2 追记）；Q4 合同扩展路径（A=spec 级 Decision 行+场景，免全量 regen / B=intake→requirement 级全管线重生成+绑定脚本重放）。

@@ -89,8 +89,8 @@ fn handler(invocation: &Invocation<'_>) -> Result<CommandResult, String> {
         fr_wire::services::compaction::SERVICE_NAME,
         fr_wire::services::compaction::METHOD_COMPACT_NOW,
         &serde_json::json!({
-            "session_id": invocation.agent,
-            "source_command_id": invocation.command_id,
+            "sessionId": invocation.agent,
+            "sourceCommandId": invocation.command_id,
         }),
     ) {
         Ok(reply) => reply,
@@ -123,8 +123,12 @@ fn handler(invocation: &Invocation<'_>) -> Result<CommandResult, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUSY, CANCELLED, CHANGED, COMMIT, NO_COMPACTABLE, PERSISTENCE, SUMMARY, USAGE, success_text,
+        BUSY, CANCELLED, CHANGED, COMMIT, NO_COMPACTABLE, PERSISTENCE, SUMMARY, USAGE, definition,
+        success_text,
     };
+    use crate::types::{CommandHost, Invocation};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn texts_match_the_compaction_command_face() {
@@ -146,5 +150,47 @@ mod tests {
         assert!(
             PERSISTENCE.starts_with("Compaction finished, but the session could not be saved.")
         );
+    }
+
+    /// Records the compact-now request payloads crossing the host seam so
+    /// the wire face (camelCase keys, per the `fr-compaction` request
+    /// mirror) stays pinned against the `snake_case` regression.
+    #[derive(Debug, Default)]
+    struct RecordingHost {
+        requires: Mutex<Vec<Value>>,
+    }
+
+    impl CommandHost for RecordingHost {
+        fn append(&self, _session: &str, _event_type: &str, _data: Value) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn require(&self, _service: &str, _method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+            self.requires
+                .lock()
+                .expect("requires")
+                .push(serde_json::from_slice(payload).expect("compact-now payload decodes"));
+            Ok(br#"{"result":null}"#.to_vec())
+        }
+
+        fn emit(&self, _event: &str, _payload: &Value) {}
+    }
+
+    #[test]
+    fn compact_now_request_uses_wire_camel_case_keys() {
+        let host = Arc::new(RecordingHost::default());
+        let invocation = Invocation {
+            command_id: "cmd-1",
+            agent: "s1",
+            raw_input: "",
+            attachments: &[],
+            host: &*host,
+        };
+        let handler = definition().handler;
+        handler(&invocation).expect("handler succeeds");
+        let requires = host.requires.lock().expect("requires").clone();
+        assert_eq!(requires.len(), 1);
+        assert_eq!(requires[0]["sessionId"], json!("s1"));
+        assert_eq!(requires[0]["sourceCommandId"], json!("cmd-1"));
     }
 }

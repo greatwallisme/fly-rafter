@@ -2828,3 +2828,35 @@
 - 挂死修复后终验：fr-subagent 68 测；SUBAGENT lifecycle 28/28 exit 0；四关复跑全绿（fmt/clippy/workspace test/doc 均 EXIT=0）；acp_delegate 10× 压力 0 失败；acp_flow 2/2。
 - 四关细节：fmt（含 quality gate 内置 fmt 检查）绿；clippy 全绿（补 expect：schema validate/project、registry rail 测试、subagent catalog/manager 测试、acp_flow 长流程/guard 跨度）；workspace test TEST=0；doc DOC=0。
 - Phase 26 status → complete；Next Step → M4 SDK 勘察。待提交 + `cargo clean`。
+
+## 2026-11-10 — Phase 27 M4 SDK 勘察开工
+
+- 状态恢复核验：Phase 26 已提交（HEAD=7d3b18a，领先 github/master 1 提交未 push——用户决定项）；`target/` 已不存在，`cargo clean` 已执行，无遗留关闭项。
+- PRD 18.4 全文（doc/prd.md:604-623）+ REQ-FR-SDK（29 场景，knowledge/requirements/req-fr-sdk-sdk-json-rpc.md）+ sdk spec 草稿（Allowed=crates/fr-sdk/**，29 选择器全 pending）已读透。
+- fr 侧缝位已摸定（file:line）：EntryKind 三态 stack.rs:63、bundle 常量 stack.rs:51-59、bundle 名映射 stack.rs:704-706、宿主 USAGE main.rs:21（"headless, tui or acp"）、fr-schema rail 判例 registry.rs:882 acp_row、fr-acp 15 模块布局、config spec 2 枚 maxTokensAsSuccess（:1255/:1261，挂 dsh-sdk-jsonrpc-server 插件名）、acp bundle 判例（bundles/acp/fr.patch.yml：headless 行集+mcp-mount+acp-entry）。
+- dsh packages/sdk 勘察委派只读 subagent（server.ts/transport.ts/types 全读 + docs/config-catalog SDK 条目 + 钉测清单）。
+- 待：subagent 报告到齐 → findings 落盘 → 裁决点集中呈报 → 写合同（步骤 2）。
+
+## 2026-11-10 — Phase 27 勘察完成，裁决点已呈报
+
+- dsh packages/sdk 只读勘察报告到齐（657s/80 工具调用）：四角色地图、wire 7 请求+4 通知逐字形状、server 语义细则（initialize 就绪边界/懒创建两族/wait 退出算法/通知全量转发不过滤/shutdown 单飞/local 判据）、配置面（唯一键 maxTokensAsSuccess + shipped profile env 映射 unset→true 与 schema false 分歧）、钉测地图、fr 缝位映射全落 findings「2026-11-10 — Phase 27 M4 SDK 勘察」节。
+- 关键新发现：req_<uuid> 系客户端生成（transport.ts:122），PRD 18.4:623 归属写反（勘误候选）；SDK 协议无官方 schema fixture 真源（对比 ACP 有 SDK 1.4.0 schema）；dsh fallback 挂载在 fr=组合等价（bundle llm-primary 恒在）非偏差。
+- 裁决点 4 枚集中呈报：Q1 maxTokensAsSuccess 装配默认 / Q2 serverInfo.version / Q3 PRD req_<uuid> 勘误治理 / Q4 合同扩展路径（spec 级 vs requirement 级）。
+- 待：用户裁决 → 合同步骤（sdk spec 扩边+29 场景+扩展场景绑定计划+config 2 枚+fr-schema rail）→ lint 0.7 → 实现。
+
+## 2026-11-10 — Phase 27 合同步骤完成（Q1A/Q2A/Q3A/Q4B 落地）
+
+- 用户四裁：Q1A maxTokensAsSuccess=shipped env 映射（bundle 行 FR_MAX_TOKENS_AS_SUCCESS unset→true，rail 默认 false 不变）；Q2A serverInfo.version=CARGO_PKG_VERSION；Q3A req_<uuid> 归属勘误修正文；Q4B 合同扩展=requirement 级全管线。
+- PRD 三处：612 表 cell 版本钉值、623 细则行勘误+细则扩（就绪边界/并发合并/wd 惰性/通知语义/竞速）、820 决策记录 48。
+- intake REQ-FR-SDK：6 条款扩（version 钉值/图片无 store 拒/重叠排队/resume 语义/cancel 面声明/通知四语义/req id 归属/就绪边界/不重挂/竞速/in-flight resume）+10 新场景（29→39）+Source Trace 扩 2 行。写入退化两次（占位符污染），按 3-strike 改短锚点小步 Edit 全数落地并 rg 验证。
+- 全管线：import（20 文件重写→非 SDK HEAD 恢复）→ transition accepted → lint-knowledge 0 Error → graph 0 Error → regen 20 → refine → sed depends → 非目标 spec HEAD 恢复（仅 sdk spec 留新草稿）→ plan 门 OK → sdk spec 回植（Decision 5 行+Allowed 扩 5 路径）→ lint Quality 100%。
+- 执行序发现：bind-config-tests.py 对 HEAD 恢复态断言 pending 预态不兼容（config 绑定随提交内联维护，无需重放）；bind-session/bind-prompt 幂等 OK。判例补充：HEAD 恢复策略下 config 脚本仅在真正全量 regen 后跑。
+- 待：实现（步骤 3）——fr-sdk crate + 装配面 + 测试。
+
+## 2026-11-10 — TUI /compact 缺陷根修（wire 键名错位，用户实测报障）
+
+- 现象：TUI `/compact` 报 `compact-now payload is invalid: missing field \`sessionId\``。
+- 根因：发送侧 `fr-commands/src/builtins/compact.rs:92-93` json! 键为 `snake_case`（session_id/source_command_id），接收侧 `fr-compaction/src/plugin_shell.rs:677-684` CompactNowRequest `rename_all=camelCase` 要求 `sessionId`/`sourceCommandId` → serde missing field。两侧各自单测绿但集成缝（真实键名往返）从未被钉。
+- 病类审计：fr-commands 全仓仅此一处 snake_case 错位（goal/plan/builtins::mod 全 camelCase 或单词键）；fr-compaction 测试面全 camelCase。
+- 修复：发送侧键改 camelCase（单点）；新测试 `compact_now_request_uses_wire_camel_case_keys`（RecordingHost 捕获 require payload，断言 camelCase 键）钉住集成缝，红→绿。
+- 验证：fr-commands 15+12 测全绿；clippy -p fr-commands -D warnings 绿；fmt 绿；fr 二进制已重建。四关全跑随 M4 切片收口（当前工作树含未提交的 M4 合同变更）。
