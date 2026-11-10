@@ -83,7 +83,7 @@
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
 
 ## Next Step
-**M2 TUI 已收官（Phase 25 complete）。下一里程碑按 PRD 第 20 节为 M3 ACP 入口：先勘察 dsh `packages/acp` 与 PRD 18.3 字段级条款，列出裁决点后写合同。**
+**Phase 28 切片 28a 已收官（commit 90ff7ca；dougong 0.7.4 已发布）。下一片 28b 标题族：需求导入全管线（19.1:650 删+19.2 条 45/47 回填+4.5 增行）+3 crate（服务/纯库/first-prompt 插件）+fr-schema rails+bundle 行+golden 升级含标题行。**
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）
