@@ -26,6 +26,7 @@ plugin-export = []
 dougong-abi.workspace = true
 fr-wire.workspace = true
 fr-agent-loop.workspace = true
+fr-config.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 pulldown-cmark.workspace = true

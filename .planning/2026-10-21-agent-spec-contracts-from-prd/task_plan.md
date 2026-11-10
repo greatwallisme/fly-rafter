@@ -167,4 +167,22 @@
 4. 测试 ✓（fr-sdk 单测 47 枚含 worker verbatim 转发/resume 无回面/no-replay；e2e sdk_flow 4/4：全流+协议边+子孙覆盖 wait+entry faces）
 5. 收口 ✓（39 选择器全绑真实测试名+前缀碰撞 12 枚修复；lifecycle 39/39 quality 1.0；explain 全 pass；stamp 干跑 true；四关全绿；knowledge 三门 0 Error）
 
-**Next Step:** Phase 28 排期待用户裁决（M5 web 入口=PRD 第 20 节最后一块；或 22d 遗留 config pending 队列继续清账）。
+**Next Step:** Phase 28 已裁决开工（见下节）。
+
+### Phase 28 — config pending 12 枚清账 + session-title 族 + agents/credentials/lsp 全量（2026-11-10 用户裁决定稿）
+**Status:** in_progress（切片队列见下）
+
+**裁决总账（2026-11-10 两批）**：暂不推送（ahead 1=84e6ace）；F1 agents=全量（M）；F2 credentials-local=全量（M）+TUI **仅装配层**扩展（bundle 挂行+解析链经 store，无 UI 命令面，refs 手工编辑 YAML）；F3 lsp=全量（L，三 crate）；F4 time-context=延后留 pending（dsh 同态）；标题族=3 crate（服务/纯库/first-prompt 插件），all-prompts=延后（dsh 实验态同口径）；golden 对拍=**升级含标题行**（重生成 fixture）；条 21 凭证文案=维持现措辞。
+自答设计点（可否决）：缝名 "session-title" kebab（fr-wire 判例）；消息源字面 'dsh-session-title-llm' 逐字（19.2 条 29）；跨字段校验走激活期再校验（002/22d 判例）；服务四法 seam 级全量、不新增入口 rename wire 面；PRD 治理=19.1:650 删+19.2 条 45/47 回填+4.5 增行+需求导入全管线。
+
+| 切片 | 内容 | 状态 |
+|---|---|---|
+| 28t | TUI 内容区噪音根修（用户报障插片）：终端所有权 dup2+备用屏+全帧 Clear/source 感知折叠/[tool call:] 去重/Shift+Tab footer-only；连带 civil_from_days /100 宿主勘误（11,017 天偏移区）；冒烟噪音钉+退出锚 | complete（tmux 四屏验收+冒烟 3/3+四关全绿；详见 progress.md 2026-11-10 插片条目） |
+| 28a | fr-config 内部 2 钉测（dylib 镜像不卸载/isolate retire 重插，dougong Reconciler fr 级绑定） | pending |
+| 28b | 标题族：需求导入全管线+3 crate+fr-schema rails+bundle 行（base 双行 5/40/80+5/10/4096/4096/60000；sdk/acp disabled 同 dsh）+golden 升级含标题行 | pending |
+| 28c | F1 agents 全量（开机创建/恢复；carrier 勘察后定） | pending |
+| 28d | F2 credentials-local 全量+TUI 装配扩展 | pending |
+| 28e | F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝） | pending |
+| — | F4 留 pending 无动作（场景记队列）；条 21 文案不动 | 定稿 |
+
+执行序：28a（小片热身）→ 28b（用户点名的标题族）→ 28c → 28d → 28e；每片独立走七步合约流+四关。

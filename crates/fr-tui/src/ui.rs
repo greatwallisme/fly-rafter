@@ -29,7 +29,7 @@ pub const HELP_ROWS: [&str; 5] = [
     "↑/↓  history · PageUp/PageDown  page · wheel  scroll",
     "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
     "Ctrl+C  interrupt · double to exit · Esc  interrupt / close",
-    "Shift+Tab  permission mode · Ctrl+O/T/R  tool/task/subagent",
+    "Shift+Tab  permission mode · Ctrl+O/T/R  card/task/subagent",
     "?  close this help",
 ];
 
@@ -49,6 +49,11 @@ fn fg(palette_color: ratatui::style::Color, mode: ColorMode) -> Style {
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
+    // Full-frame clear each draw: the timeline shrinks rows freely (cards
+    // collapse, dialogs close) and ratatui's diff repaint keeps stale cell
+    // tails for any row that got shorter; clearing first makes every frame
+    // total.
+    frame.render_widget(ratatui::widgets::Clear, area);
     // The extreme-short ladder (PRD 18.2): below 8 rows the optional
     // bands yield in order — queued preview, help, activity, input.
     let tight = area.height < 8;
@@ -347,6 +352,7 @@ fn timeline_lines(
                 ))]
             }
             TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
+            TimelineBlock::Context(card) => context_lines(card, palette, mode),
             TimelineBlock::Command { name, done, .. } => {
                 command_lines(name, done.as_ref(), palette, mode)
             }
@@ -389,6 +395,28 @@ fn user_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'stati
             Line::from(Span::styled(format!("{prefix}{line}"), style))
         })
         .collect()
+}
+
+/// Context-card lines (the dsh historical TUI `ContextCardComponent`
+/// treatment: one dim `Context · <label>` header; the body joins it as
+/// dim prose when expanded via the shared Ctrl+O toggle).
+fn context_lines(
+    card: &crate::model::ContextCard,
+    palette: &Palette,
+    mode: ColorMode,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(Span::styled(
+        format!("Context · {}", card.label),
+        fg(palette.dim, mode),
+    ))];
+    if card.expanded {
+        lines.extend(
+            card.text
+                .lines()
+                .map(|line| Line::from(Span::styled(line.to_owned(), fg(palette.dim, mode)))),
+        );
+    }
+    lines
 }
 
 /// Markdown-styled lines (the ported renderer, table holdback included).

@@ -146,12 +146,14 @@ impl TermContext {
 
     /// Whether to take over the alternate screen.
     ///
-    /// Nested terminals (tmux/screen) already manage their own screen; grabbing
-    /// the alternate screen there would fight the outer multiplexer, so it is
-    /// left untouched and the TUI renders inline.
+    /// The TUI is a fullscreen ratatui app: it always takes the alternate
+    /// screen when interactive, including inside tmux/screen (the outer
+    /// multiplexer snapshots the main screen and restores it on exit —
+    /// rendering inline over it would leave boot-time residue in the
+    /// timeline).
     #[must_use]
     pub fn use_alternate_screen(&self) -> bool {
-        self.is_interactive() && !self.is_nested()
+        self.is_interactive()
     }
 
     /// Whether bracketed paste should be enabled.

@@ -4138,3 +4138,77 @@ dsh checkout 版本 0.2.1-rc.2；缩写 `$SDK`=packages/sdk。全部锚点为 ds
 **!!js 受限子集扩展（2026-11-10，Q1A 落地载体）：** fr 的 !!js 是受限声明式子集（PRD 5/CONFIG-4：env 链+??/等值/平台三元/字面量/profile 布尔；任意 JS 恒拒）。dsh Q1A 的 JSON.parse 映射无法照抄（求值器无函数调用形式，`undefined`/`JSON.parse` 都报 unsupported literal）。落地=cond.rs parse_operand 加 `jsonParse(<字符串表达式>)` 调用形式：实参须为字符串值表达式，严格 serde_json 解析，非法值解析期拒绝→bundle 行 config 失败→装配编译期拒绝（Q1A 语义+载体全保）。未知函数名仍落 literal 拒绝路径（fail-closed 不破）。bundle 行写法 `jsonParse(env.FR_MAX_TOKENS_AS_SUCCESS ?? 'true')`。
 
 **致命缺陷根修（2026-11-10，e2e 全挂的真正根因）：** fr-sdk 的 `Connection::write_frame` 写帧后不追加 `\n`——ndjson 帧未换行定界。行读取器（e2e 线程 reader、Python readline）永远等不到换行而饿死；select 读取器看到的是裸字节。铁证早在首次手动运行就可见：两帧连成一行输出（`{"id":2...}{"id":1...}`）。dsh transport 写面=`JSON.stringify(message)+"\n"`（换行属帧的一部分）；fr-acp 判例的 LineWriter 契约"caller includes the newline"由 encode_line 兑现，fr-sdk 无 encode_line 载体故须 write_frame 追加。修复=write_frame 组装 `line+"\n"`。调试方法论备案：select-vs-线程读取器的二分、pollfd 内存取证、feature 探针三件套定位；mini 复刻子进程排除环境因素。
+
+## 2026-11-10 — Phase 28 勘察（fr 侧缝位 + 12 枚场景分解）
+
+### 12 枚 pending 分解（specs/generated/task-req-fr-config-requirement.spec.md）
+- fr-config 内部 2 枚（无功能面，直接钉测）：
+  - :363 dylib 镜像永不卸载——dougong Reconciler 语义（retire 不卸 .so，换版本要求重启）；fr 宿主 assembly.rs:522-524 驱动 dougong Reconciler
+  - :421 isolate 变更 retire 加重插——同上，dougong Reconciler
+- 四族功能面（fr 无对应 crate，逐项裁决待呈报）：
+  - :655/661 agent-loop `agents`（启动时创建/恢复的 agents）
+  - :955-973 credentials-local `watch:true`+`debounceMs:100`
+  - :1087/1093 lsp-stdio `servers:Record 非空`
+  - :1483/1689→1489 time-context `refreshIntervalMs:600000（0=每合格 step 注入）`
+- session-title 消费面：fr-tui/fr-session query 均无 title 显示面；fr-llm 已有 CallPurpose::SessionTitle（adapter.rs:41-51/generation.rs:509）
+- **fr-session v4 校验器已预留标题事件**：persist/v4_checks.rs:49-50 kind 词表含 `session/title`+`session/title-llm-request`；:1719 分派 title_sources（:1860，messageSeqs 数组校验）；19.2 条 29 已钉 'dsh-session-title-llm' 源 kind 字面逐字保留
+- dsh 包定位：packages/session/{session-title,session-title-llm,session-title-first-prompt-llm} 三包；packages/credentials/credentials-local；packages/lsp/{lsp,lsp-stdio,tool-lsp}；time-context 归属待勘（subagent 在跑）
+
+### 2026-11-10 — fr-config 内部 2 枚勘察（dougong Reconciler 执法点）
+- 语义执法点：~/project/dougong/crates/dougong-loader/src/reconcile.rs——:197 fingerprint+isolate 同→unchanged；:204-211 isolate 变更→remove+uninstall+insert（report 只记 inserted，不记 retired）；:215 isolate 同 config 变→handle.update（report.updated）；:267 materialize=Dylib→dougong_dylib::load（dlopen 同路径 refcount 复用已驻镜像，不重读文件）
+- Report 结构（:64-76）：inserted/updated/retired/unchanged/failures
+- dougong 侧既有覆盖：tests/reconcile.rs scope_flip_storm_retires_reinserts_and_reconsumers（:239）+ lifecycle_insert_converge_update_retire——loader 层已钉，fr 测试绑 fr 级面（fr 文档行变更→report/lifecycle 可观察）
+- fr 测试判例：host_boot.rs:597 Reconciler 直驱 + require_artifacts 工件策略（2026-11-04 裁决）
+- 钉测设计草案：
+  - dylib 镜像：差异观察=同路径覆写不同插件工件后重收敛，旧镜像仍在服务（teardown-only 不重读文件=「换版本要求重启进程」可观察形态）
+  - isolate 变更：fr 文档行 isolate None→Some 后 apply，report.inserted 含该行、live() 含该行、其余行 unchanged
+
+### 2026-11-10 — dsh 四族勘状报告（subagent 只读勘察，file:line 引证在原报告，摘要如下）
+
+**F1 agent-loop `agents`**（catalog:88-118；schema packages/core/agent-loop/src/index.ts:345-357）：数组默认 `[]`，每项=一个具体顶层 loop agent（AgentOptions + id 必填 + sessionId xor resumeSessionId + cwd）；启动时构造器逐项创建/恢复（:392-421：resume 需持久化后端、restoreOrCreateConfigured 仅 NotFound 回退首建 :447-466、重复身份/双 id 互斥校验 :323-338、launcher 身份覆盖 :365-372）；失败包容不致命（warn+事件 agent-loop/config-start-failed :425-444）。base 行 agents:[]（cordis.patch.yml:511-514）；headless 测试 overlay 才有实条目（apps/cli/tests/profiles/headless/retry-snapshot.patch.yml:11-17）。fr 落位：A=rail+钉测（S，死行无消费者）vs B=fr-headless 壳消费 agents[] 开机建/恢复会话（M，resumeSessionId 映射既有持久化打开路径）。
+
+**F2 credentials-local**（catalog:775-795；schema credentials-local/src/index.ts:518-523）：watch:true 默认/debounceMs:100 默认（min 0）；提供 `credentials` 缝（resolve/describe/set/unset + records 半面 + notify）；YAML store `<home>/.credentials.yaml` version:1（refs+records 两族）；chokidar watch awaitWriteFinish stabilityThreshold=debounceMs（:582-588）；热载失败保旧快照不致命（:840-848）；0600 owner-only 纪律（:127-146）。**headless 明确 disabled:true**（bundle/headless/cordis.patch.yml:35-37，连带 authorization+deepseek-account）；关键消费者 llm-deepseek-api-key 对缝 optional（缺席走环境变量 fallback，llm-deepseek-api-key/src/index.ts:21-29）。fr 现状=PRD:476 已对齐（headless/SDK 不挂交互式凭证库）。fr 落位：A=维持延后（场景留 pending，19.2 条 45 已记 backlog；S）vs B=新 fr-credentials-local 全量（M）。
+
+**F3 lsp 三包**：lsp=lsp 缝（registerProvider 全有全无校验/query 按扩展名路由，四操作闭集 goToDefinition/findReferences/goToImplementation/hover，无缝 config）；lsp-stdio=inject [fs,lsp,subprocess] 消费缝注册 provider，config `servers:Record`（command/extensionToLanguage 必填 + args/env/initializationOptions/configuration/maxMessageBytes 16M/maxStderrBytes 1M/maxDocumentBytes 4M/shutdownTimeoutMs 5000/killGraceMs 2000；空表 load 期 throw :127-128；catalog:2143-2184）；tool-lsp=单工具 `lsp`（operation/file_path/line/character 一基 UTF-16，typed 输出 schema，system-prompt section，catalog:3876-3895 默认 100/16000/60000）。**dsh 无任何 shipped bundle 挂 lsp 行**（base/headless/web-app/sdk 全 absent），唯一组合=snapshot 测试（snapshots/session/lsp-definition/cordis.yml:3-18）。fr 落位：A=维持延后（与 dsh shipped 面一致；场景留 pending；S）vs B=三 crate 全量（L，3+ 天）。
+
+**F4 time-context**（packages/context/time-context；catalog:3633-3650；schema 无默认，600000 在 apply 期 :134）：inject [agents,sessionProjections]；注册投影 timeContext（stateVersion 2，user/message+source.kind='time-context' 推进注入戳）+**前置 agent/pre-step 监听**（:185-225）：gate=refreshIntervalMs>0 且 now-lastInjectionTime<interval 则跳过（0=每合格 step 注入）；注入=一条 user message，envelope `source{kind:'time-context',form:'snapshot',sections:[{name,text}]}`；文本逐字 `Time sampled while preparing turn ${turn}, step ${step}: ${ts}\n${browserText}\nElapsed since the preceding ${baseline}: ${elapsed}.`（baseline=step 1 时 'model-visible message' 否则 'step context'；elapsed=Nd Nh Nm Ns 紧凑式或 'unavailable'；时区=open turn 用户消息唯一浏览器时区→配置 timeZone→进程时区）。装配=仅 web-app agent presets（standard/cordis/ptc.patch.yml 各 :19-23，无 config）。fr 落位：A=rail+钉测（S，死行）vs B=pre-step 注入全量（M，fr 语义载体=agent/pre-step waterfall 监听插件+fr-session 投影或内存戳）。
+
+**subagent 建议序**（其言仅供参考，裁决权在用户）：F2A→F4B→F1B→F3A（F3B 延后）。
+
+- fr 标题实现形态确认：v4 校验器词表门控 `known.knows(kind)`（v4_checks.rs:1056），`session/title`/`session/title-llm-request` 已在关系类型常量表（:49-50）且 title_sources 校验就位（:1719/:1860/:1903 source kind 门控）——生产端 crate 经词表 declare 声明两 kind 后校验激活（18f 判例：词表 declare 接线），fr-session 侧零改动
+
+### 2026-11-10 — dsh 标题族四包深读报告（subagent 只读勘察；file:line 引证见原报告，本摘录保留裁决级事实）
+
+**包分解**：session-title=服务插件（provide 缝 `sessionTitle` camelCase 逐字，inject [sessions,sessionProjections]）；session-title-llm=**纯库非插件**（声明 session/title-llm-request 事件+消息源 'dsh-session-title-llm'+执行策略）；session-title-first-prompt-llm=生产插件（provider id 同名，automatic first-prompt，inject [sessionTitle,llm,sessions]）；session-title-all-prompts-llm=**实验包默认禁用**（packages/experimental，automatic all-prompts，锚 currentTitle）。
+
+**服务（session-title/src/index.ts 847 行）**：
+- config 三键全必填无默认：fallbackMaxWords/fallbackMaxBytes/maxTitleBytes（整数≥1；跨字段 fallbackMaxBytes≤maxTitleBytes :327-329；装配默认在 base 行 5/40/80）
+- 投影两单元：title（v1，client view string|null）、titleInput（v3，{first,count,lastSeq} 有界聚合）；listen session/event（只处理 user/message+request/header）+ llm/stream 全局前置（主请求观测）+ session/disposed
+- 事件 session/title log-only（3 源 kind：fallback/provider{id,model?}/user；user=钉住）；payload {title,messageSeqs,source}
+- 归一化（normalize.ts）：OSC 含未终止尾/CSI/ESC/C0C1/方向控制字符剥离→空白折叠→码点安全 UTF-8 截断；fallback=取前 N 词再截字节
+- 触发时机：合格用户消息（source.kind='user' 且文本非空）→ 调度 pending{revision,throughSeq}+异步保底 fallback；provider 实际启动双门=request/header 晚于消息且 route 匹配（:533-543）或同 route 主请求（isAgentLoopRequest 标记+turnBoundary lastStepBoundary.kind==='start' :546-558）；fork（parentSession 存在）不触发 first-prompt
+- 并发：每会话 {revision,fallback?,pending?,active?}；supersede 中止+revision++；陈旧完成四重校验拒绝；teardown drain
+- rename（:407-427）：归一化空→SessionTitleInvalidError；supersede 后 append {title,messageSeqs:[],source:user}=钉住
+- refresh（:436-469）=解钉：无 provider 时同步重导 fallback 覆盖用户钉（derive 与 append 间无 await）；有 provider 时 supersede+按 logged route 启动；错误 reject（与自动路径 warn 保底不同）
+- provider 注册：单槽，第二个注册 throw 直到首个 disposal 开始；disposer 等 in-flight quiesce
+- 结果校验（:635-682）：messageSeqs 非空/唯一/严格有序/全属请求消息快照
+
+**llm 库（session-title-llm/src/index.ts 286 行）**：
+- config 五键：maxInputBytes/maxOutputTokens/timeoutMs（≤MAX_TIMER_DELAY_MS=2^31-1）全必填；provider+model 成对可选（成对或全无；未知键拒绝）
+- executeSessionTitleLlm：字节上限**在 log/dispatch 之前**抛（:241-244）；route=显式对→logged route→报错；单条 user message 源 'dsh-session-title-llm'；deadline 组合 signal 码 SESSION_TITLE_TIMEOUT；prepare_call（maxTokens+provider 选 reasoningEffort，执行器不自选）；**先 append session/title-llm-request 后流式**（记录在失败时也存留）；每 chunk 后+完成后重检 abort（迟到成功仍拒）；finish 分类 stop|tool-calls|max-tokens 返回、error|aborted 抛原消息+码；maxTokens 是标题请求自有帽与会话日志帽无关
+- dsh purpose 联合='compaction'|'session-title'（api-catalog.ts:5326,5570）
+
+**first-prompt provider（167 行）**：
+- config=targetWords/targetCjkCharacters+五共享键（全必填）；系统提示 5 行逐字（"Create a concise title for an AI coding-assistant session…"等；纯 CJK 目标字数指令无检测代码）；输入=messages[0] 单条 JSON 数组框架（frameMessages :92-94）；reasoning=取 model.reasoning.efforts[0].id 地板（:75-76）；解析=逐行 trim 后首个非空行+整行星号强调剥离（EMPHASIS_WRAPPER /^\*{1,3}(\S(?:.*\S)?)\1$/u）；只收 finish=stop（tool-calls→"title output must contain text only"、max-tokens→"title output reached maxOutputTokens"）；工具块/纯 reasoning 流拒绝
+- 失败=保底 fallback 存活，仅 refresh 重试（README:12,40）
+
+**装配与消费者**：
+- base 行：cordis.patch.yml:60-65 session-title（5/40/80）+ :67-77 id=session-title-llm 挂 **first-prompt**（5/10/4096/4096/60000）；sdk-app/acp-app :8-9 disabled:true（服务行保留）；headless 继承 base 双行均启用
+- 消费者：session-controller rename 远程方法（{sessionId,title}→{title,seq}，错误 session/title-invalid；无服务→gateway/internal "renaming is unavailable…"）+ client title 投影键列表行；session-query readTitle/readTitleSnapshot/readTitleSnapshots；session-reference LABEL_KEYS=['title','subagent']；TUI/web 显示全走 client title 投影键（apps 无宿主侧直接消费）
+- 事件面：两 kind 在 known-event-types.ts:58-59；v0-v4 全迁移链含（v4 不变量 references.length===0 iff source.kind==='user'）；无任何事件总线消费者——全走 foldSessionTitle 或 title 投影
+
+**dsh 测试清单**：session-title 6 spec（188/566/459/188/83/130 行，钉归一化帽/触发门/supersession/rename 钉与解钉/持久化往返/投影 fold）；llm.spec 568 行（归因/上限/配对/超时/迟到成功）；first-prompt 3 spec（解析 7 案/逐字提示/loader 组成+继承 route 低 effort/e2e 真 API skipIf 无 key）
+
+**fr 实现草图**（subagent 提案）：3 crate（fr-session-title 服务/fr-session-title-llm 纯库/fr-session-title-first-prompt-llm 插件）+ all-prompts 实验包延后；跨字段校验走 fr 既有「激活期再校验」机制（002/22d 判例）；10 OQ 中大部分有 fr 既定判例可自答（源 kind 字面逐字=19.2 条 29 已裁；事件词表已备；投影版本自定；信号组合=token+流后重检）
+
+**fr 侧补充（本会话核实）**：v4 校验器两 kind+title_sources 已就位（词表 declare 后激活）；seam 命名判例待核 fr-wire services 模块（session_query::SERVICE_NAME 拼法）；PRD 4.5 需增三 crate 行；19.1:650 排除行重写+19.2 条 45/47 回填；22e golden 对拍现「两侧均禁用」——实现后可升级为含标题行重生成 fixture（裁决点）

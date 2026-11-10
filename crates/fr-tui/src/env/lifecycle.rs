@@ -90,8 +90,23 @@ pub trait TerminalControl: Debug {
 }
 
 /// The production [`TerminalControl`] backed by crossterm.
-#[derive(Debug, Default)]
-pub struct CrosstermControl;
+///
+/// Every terminal sequence rides the captured render handle — a dup of
+/// the original stderr taken before the diagnostics redirect — so mode
+/// negotiation and frame bytes always reach the tty while foreign stderr
+/// writers land in the diagnostics log.
+#[derive(Debug)]
+pub struct CrosstermControl {
+    render: std::fs::File,
+}
+
+impl CrosstermControl {
+    /// Wraps the captured render handle (the pre-redirect stderr dup).
+    #[must_use]
+    pub const fn new(render: std::fs::File) -> Self {
+        Self { render }
+    }
+}
 
 impl TerminalControl for CrosstermControl {
     fn enable_raw_mode(&mut self) -> io::Result<()> {
@@ -103,24 +118,24 @@ impl TerminalControl for CrosstermControl {
     }
 
     fn enter_alternate_screen(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), crossterm::terminal::EnterAlternateScreen)
+        crossterm::execute!(&mut self.render, crossterm::terminal::EnterAlternateScreen)
     }
 
     fn leave_alternate_screen(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen)
+        crossterm::execute!(&mut self.render, crossterm::terminal::LeaveAlternateScreen)
     }
 
     fn enable_bracketed_paste(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), crossterm::event::EnableBracketedPaste)
+        crossterm::execute!(&mut self.render, crossterm::event::EnableBracketedPaste)
     }
 
     fn disable_bracketed_paste(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), crossterm::event::DisableBracketedPaste)
+        crossterm::execute!(&mut self.render, crossterm::event::DisableBracketedPaste)
     }
 
     fn enable_keyboard_enhancement(&mut self) -> io::Result<()> {
         crossterm::execute!(
-            io::stderr(),
+            &mut self.render,
             PushKeyboardEnhancementFlags(
                 KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                     | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
@@ -130,15 +145,15 @@ impl TerminalControl for CrosstermControl {
     }
 
     fn disable_keyboard_enhancement(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), PopKeyboardEnhancementFlags)
+        crossterm::execute!(&mut self.render, PopKeyboardEnhancementFlags)
     }
 
     fn enable_mouse_capture(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), crossterm::event::EnableMouseCapture)
+        crossterm::execute!(&mut self.render, crossterm::event::EnableMouseCapture)
     }
 
     fn disable_mouse_capture(&mut self) -> io::Result<()> {
-        crossterm::execute!(io::stderr(), crossterm::event::DisableMouseCapture)
+        crossterm::execute!(&mut self.render, crossterm::event::DisableMouseCapture)
     }
 }
 

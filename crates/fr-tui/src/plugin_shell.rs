@@ -853,6 +853,34 @@ fn run_ui(
         link.emit("tui/exit", &json!({ "code": 1 }).to_string());
         return;
     }
+    // Terminal ownership: the render handles are dups of the original
+    // stderr captured before the diagnostics redirect. From the redirect
+    // on, every process stderr writer — every plugin warn sink included —
+    // lands in the per-boot diagnostics log and the alternate screen never
+    // sees a foreign byte.
+    let dup = |link: &HostLink| -> Option<std::fs::File> {
+        match crate::diagnostics::dup_stderr_handle() {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                let _ = writeln_stderr(&format!("fr: cannot capture the tty: {error}"));
+                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                None
+            }
+        }
+    };
+    let Some(control_render) = dup(&link) else {
+        return;
+    };
+    let Some(mut probe_render) = dup(&link) else {
+        return;
+    };
+    let Some(notice) = dup(&link) else {
+        return;
+    };
+    let Some(render) = dup(&link) else {
+        return;
+    };
+    let diagnostics = crate::diagnostics::redirect_diagnostics_to_log();
     let selection = facts.get("model").cloned().unwrap_or_else(|| json!({}));
     let provider = selection.get("provider").and_then(Value::as_str);
     let model_name = selection.get("model").and_then(Value::as_str);
@@ -899,7 +927,7 @@ fn run_ui(
     let palette = Palette::default();
     let color = context.color_mode();
     let mut guard = match TerminalGuard::enter(
-        env::CrosstermControl,
+        env::CrosstermControl::new(control_render),
         context.use_alternate_screen(),
         context.use_bracketed_paste(),
         false,
@@ -915,11 +943,11 @@ fn run_ui(
     // The kitty CSI-u probe runs in raw mode before the crossterm reader
     // starts; a failed negotiation keeps the legacy key encoding.
     if env::keyboard_probe_applicable(context.stdin_tty, context.stdout_tty)
-        && runtime.block_on(env::probe_keyboard_enhancement())
+        && runtime.block_on(env::probe_keyboard_enhancement(&mut probe_render))
     {
         let _ignored = guard.enable_keyboard_enhancement();
     }
-    let backend = ratatui::backend::CrosstermBackend::new(std::io::stderr());
+    let backend = ratatui::backend::CrosstermBackend::new(render);
     let mut terminal = match ratatui::Terminal::new(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -959,6 +987,15 @@ fn run_ui(
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
     let _ = guard.restore();
+    // Surface the diagnostics log when it captured anything, so the
+    // rerouted warnings stay discoverable after the session.
+    if let Some(path) = &diagnostics {
+        let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+        if size > 0 {
+            let mut notice = notice;
+            let _ = writeln!(notice, "fr: tui diagnostics: {}", path.display());
+        }
+    }
     let code = match result {
         Ok(code) => code,
         Err(message) => {
@@ -1435,7 +1472,7 @@ async fn ui_loop(
     bus_rx: &mut UnboundedReceiver<BusEvent>,
     ask_rx: &mut UnboundedReceiver<Ask>,
     key_rx: &mut UnboundedReceiver<UiEvent>,
-    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stderr>>,
+    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
     stop: Arc<AtomicBool>,
     palette: Palette,
     color: ColorMode,
@@ -1517,9 +1554,10 @@ async fn ui_loop(
                                 break;
                             }
                             KeyAction::CyclePreset => {
-                                if let Some(preset) = cycle_preset(&link, &mut core.model, &session_id) {
-                                    core.model.notice(format!("preset {preset}"), crate::model::Level::Info);
-                                }
+                                // The footer's mode segment is the single
+                                // display face; a transcript notice would
+                                // fake a conversation event.
+                                cycle_preset(&link, &mut core.model, &session_id);
                             }
                         }
                     }

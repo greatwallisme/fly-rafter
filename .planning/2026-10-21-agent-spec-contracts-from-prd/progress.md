@@ -2880,3 +2880,35 @@
 - **致命缺陷根修（调试战实录）**：write_frame 不追加 `\n`——ndjson 帧未换行定界，行读取器全饿死（select 能见裸字节、线程 reader 永等）。定位三件套：cargo shim 记 argv、/proc/pid/mem pollfd 取证、mini 复刻子进程二分；铁证=首跑两帧连一行输出。判例入 findings。
 - **并发缺陷**：open_session racer 分支 `return slot.wait()` 持 state 锁 park（return 求值序守卫未 drop）→ 死锁；修复=显式 drop 后 park。判例：park 调用点逐点审计守卫生命周期。
 - **收口账**：lifecycle sdk 39/39 quality 1.0；subagent spec pass；config 0 failed/12 skip（既定队列，sdk 2 枚已绑）；knowledge 三门 0 Error exit 0；四关全绿（fmt/clippy/doc/exclude-fr 2645 过 0 败+fr 包全绿含 sdk_flow 4/4）；stamp 干跑 39/39 Spec-Passing true；quality_scope_gates 13/13。
+
+## 2026-11-10 — Phase 27 后排期裁决（用户两裁）
+
+- Phase 28 方向=「B：config pending 12 枚清账」**追加裁决「session-title,session-title-llm 要实现」**（= 19.1:650 排除行修订 + 19.2 条 45/47 更新 + 需求导入全管线 + 新 crate 实现）；暂不推送（master 领先 github/master 1 提交 84e6ace，由用户自定时机）。
+- 12 枚 pending 分解：fr-config 内部 2 枚（dylib 镜像不卸载/isolate retire 重插）可直接钉测；四族功能面（agent-loop agents/credentials-local watch+debounceMs/lsp-stdio servers/time-context refreshIntervalMs）须逐项裁决纳入与否。
+- dsh 侧目标定位：packages/session/{session-title,session-title-llm,session-title-first-prompt-llm}（三包，第三包角色待勘）；packages/credentials/credentials-local；packages/lsp/{lsp,lsp-stdio,tool-lsp}；time-context 归属待勘（命中 preset/persona 与 core/agent-loop 测试）。
+- 待：两路只读勘察（标题族深读 + 四族勘状）→ 逐项裁决集中呈报 → 合同步骤。
+
+## 2026-11-10 — Phase 28 勘察完成与四族裁决（第一批）
+
+- 两路勘察报告齐（标题族四包深读+四族勘状），全部落盘 findings（file:line 引证保留）；事实修正：标题族=四包（session-title-llm 是纯库非插件；all-prompts-llm 实验包默认禁用）。
+- **四族裁决（2026-11-10 用户裁）**：F1 agents=全量实现（M）；F2 credentials-local=全量实现（M）**且 TUI 要扩展**（形态待细裁）；F3 lsp=全量实现（L，三 crate）；F4 time-context=延后留 pending（dsh 同态，场景记队列）。
+- 自答设计点（已呈报未否决）：标题 3 crate 布局（服务/纯库/first-prompt 插件）；缝名 "session-title" kebab（fr-wire services.rs 判例）；消息源字面 'dsh-session-title-llm' 逐字（19.2 条 29）；跨字段校验走激活期再校验（002/22d 判例）；服务四法全量移植不新增入口 wire 面；PRD 治理（19.1:650 删+19.2 条 45/47 回填+4.5 增行+需求导入全管线）。
+- 待第二批裁决：all-prompts 实验包纳入与否 / golden 对拍是否升级含标题行 / F2 的 TUI 扩展形态（仅装配 vs +命令面）/ 条 21 凭证文案是否随设施更新。
+- Phase 28 实际规模远超原估：标题 3 crate + F1 agents 全量 + F2 credentials 全量+TUI 扩展 + F3 lsp 三 crate + fr-config 内部 2 钉测 —— 需切片规划。
+
+## 2026-11-10 — TUI 内容输出区噪音缺陷根修（用户报障插片，Phase 28 前置）
+
+**缺陷三类别（tmux 实机取证定位，四轮 capture-pane 证据）**：
+- A. 插件 stderr 诊断与渲染并发互写：fr-compaction sweep 线程 `log_warn_global`=裸 eprintln（plugin_shell.rs:1846），TUI 渲染面=stderr（plugin_shell.rs CrosstermBackend::new(stderr)）→ spill 警告覆写头行/问题卡/转写。dsh 对照：cordis logger 默认 exporter 只入内存环（vendor/cordis/src/logger.ts:213-221），TUI 注册自有 exporter——fr 无 logger 设施是系统性缺口（约 20+ 告警站横跨 5 插件 crate）。
+- B. 内部消息当用户提示渲染：runtime-context 快照=user/message+source.kind=runtime-context（v4 日志 seq9 实证），fr-tui model.rs UserMessage 臂无条件推 Block::User。权威=历史 dsh TUI（7248b5ec8f src/index.ts:800）：仅 kind==='user' 渲染提示行，其余渲染暗色可折叠 Context 卡（label=plugin??kind??'context'）。
+- C. 备用屏未在 tmux 启用+ratatui 缩行残迹：use_alternate_screen 排除嵌套终端（shadow-tui 内联继承，与 ratatui 全屏模型错配）→ 启动回显残留在内容区；行缩短时 diff 留旧尾（工具卡残片/状态栏拼接）。
+
+**修复（全部 fr-tui 单 crate + 宿主一行勘误）**：
+- A=终端所有权：接管起点 dup_stderr_handle()×4（libc::dup，本工具链 std 无 Stderr::try_clone）→ redirect_diagnostics_to_log()（$FR_HOME/logs/tui-<stamp>-<uuid>.log，0700/0600=startup 面同款）dup2 fd2 → 渲染句柄=dup 的 std::fs::File 穿 CrosstermControl/kitty 探针/ratatui backend；退出后日志非空打印 fr: tui diagnostics: <path>。插件零改动、无 ABI 变更；dsh 全量 logger-exporter 对齐留作后续架构项（fr-wire 静态不跨 cdylib 共享，已排除）。
+- B=source 感知折叠：split_user_message（仅 Known-User 包+Known-User source=提示行；其余=Block::Context 暗卡，Ctrl+O 共享切换，帮助行文案 Ctrl+O/T/R card/task/subagent）。
+- C=交互态一律备用屏（env/mod.rs use_alternate_screen=is_interactive）+ 每帧全帧 Clear（ui.rs draw）。
+- 附带：assistant 消息可见文本改 text 块专属（assistant_visible_text）——tool-use 块的 `[tool call: x]` 字面行与工具卡重复展示，删除；Shift+Tab 权限切换删内容区 notice（plugin_shell.rs:1556 状态栏 footer 为唯一显示面，实测两跳 workspace-write→danger-full-access→read-only 全部 footer-only）。
+- **连带生产 bug 根修**：civil_from_days 反演行 `yoe/14_600` 误写（正典=Hinnant `yoe/100`，与正向 doe 公式对称）——1970-01-01 至 2000-02-29 共 11,017 天日期换算全偏移；fr-tui 新副本与 fr 宿主 diagnostics.rs:52 同病同修，钉测 day0+day20767 双向量。
+- 冒烟脚本硬化：噪音审计断言（spill-local 面板缺席/Current runtime context 缺席/Context · runtime-context 在场）+ 退出锚改 exit.code 文件（LeaveAlternateScreen 先恢复主屏使回显重现，面板文本不再是退出信号——157ms 排水窗实证）。
+
+**验收（tmux 实机逐屏）**：启动屏/问题卡/审批卡/全流程转写/Shift+Tab 全部零污染；诊断日志落两条 spill 警告（0600）；exit 0+终端恢复；冒烟 3/3；四关全绿（fmt/clippy -D warnings/workspace test EXIT=0 93 二进制 0 败/doc -D warnings）。acp_delegate 一次负载 flake（隔离 6/6 过，26 期已知型）。

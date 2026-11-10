@@ -1519,6 +1519,7 @@ dependencies = [
  "crossterm",
  "dougong-abi",
  "fr-agent-loop",
+ "fr-config",
  "fr-wire",
  "libc",
  "pulldown-cmark",

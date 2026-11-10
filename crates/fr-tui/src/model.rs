@@ -10,7 +10,7 @@ use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_wire::content::{ContentBlock, KnownContentBlock};
 use fr_wire::event::{SessionEvent, SessionEventData};
 use fr_wire::ids::ToolCallId;
-use fr_wire::message::{KnownMessage, Message};
+use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
 use fr_wire::stream::{KnownStreamChunk, StreamChunk};
 use serde_json::Value;
 
@@ -101,11 +101,29 @@ pub struct ToolCard {
     pub expanded: bool,
 }
 
+/// One injected context card (the dsh historical TUI
+/// `ContextCardComponent`).
+///
+/// Plugin sources render as a dim collapsible card, never as a human
+/// bubble; the label is the source `plugin` field, else `kind`, else
+/// `context`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextCard {
+    /// The dim header label (`Context · <label>`).
+    pub label: String,
+    /// The injected body text shown when expanded.
+    pub text: String,
+    /// Whether the body text is visible (Ctrl+O toggles).
+    pub expanded: bool,
+}
+
 /// One timeline block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     /// A user prompt.
     User(String),
+    /// An injected context card.
+    Context(ContextCard),
     /// A settled assistant message.
     Assistant(String),
     /// A reasoning block.
@@ -437,15 +455,25 @@ impl Model {
                 self.failure = None;
                 self.finish_stream();
             }
-            SessionEventData::UserMessage(message) => {
-                let text = message_text(message);
-                if !text.is_empty() {
-                    self.queue.pop();
-                    self.blocks.push(Block::User(text));
+            SessionEventData::UserMessage(message) => match split_user_message(message) {
+                UserSplit::Prompt(text) => {
+                    if !text.is_empty() {
+                        self.queue.pop();
+                        self.blocks.push(Block::User(text));
+                    }
                 }
-            }
+                UserSplit::Context { label, text } => {
+                    if !text.is_empty() {
+                        self.blocks.push(Block::Context(ContextCard {
+                            label,
+                            text,
+                            expanded: false,
+                        }));
+                    }
+                }
+            },
             SessionEventData::AssistantMessage(data) => {
-                let text = message_text(&data.message);
+                let text = assistant_visible_text(&data.message);
                 if !text.is_empty() {
                     self.blocks.push(Block::Assistant(text));
                 }
@@ -943,6 +971,123 @@ pub fn message_text(message: &Message) -> String {
     parts.join("\n")
 }
 
+/// The visible prose of one assistant message: its text blocks only.
+///
+/// The tool-call blocks are the tool cards' content — folding them into
+/// the prose drew a duplicate line beside the card.
+#[must_use]
+fn assistant_visible_text(message: &Message) -> String {
+    let Message::Known(message) = message else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for block in message.content() {
+        if let ContentBlock::Known(KnownContentBlock::Text { text }) = block {
+            parts.push(text.clone());
+        }
+    }
+    parts.join("\n")
+}
+
+/// One folded `user/message` view: only a direct human prompt (wire
+/// `source.kind === 'user'`) is a user prompt line; every other producer
+/// source renders as an injected context card (the dsh historical TUI
+/// dispatch, `packages/ui/tui@7248b5ec8f` `src/index.ts:798-830`).
+enum UserSplit {
+    Prompt(String),
+    Context {
+        /// The dim card label (`plugin` field, else `kind`, else `context`).
+        label: String,
+        /// The injected body text.
+        text: String,
+    },
+}
+
+/// Splits one `user/message` event into its timeline view. The dispatch
+/// key is the wire source kind; the human-prompt path is the exact
+/// known-user envelope with the known-user source. An envelope mismatch
+/// under `user/message` (a hand-edited log corner) keeps the context path,
+/// and the raw fallback message reads its label and text from the
+/// verbatim object.
+#[must_use]
+fn split_user_message(message: &Message) -> UserSplit {
+    let Message::Known(known) = message else {
+        let Message::Other(raw) = message else {
+            // Unreachable: the outer `let ... else` excluded the known
+            // envelope; the arm keeps the match total for the compiler.
+            return UserSplit::Context {
+                label: "context".to_owned(),
+                text: String::new(),
+            };
+        };
+        return UserSplit::Context {
+            label: foreign_source_label(raw.get("source").and_then(serde_json::Value::as_object)),
+            text: raw_message_text(raw),
+        };
+    };
+    let text = message_text(message);
+    let source = match known.as_ref() {
+        KnownMessage::User { source, .. } => Some(source),
+        _ => None,
+    };
+    match source {
+        Some(MessageSource::Known(KnownMessageSource::User { .. })) => UserSplit::Prompt(text),
+        Some(source) => UserSplit::Context {
+            label: source_label(source),
+            text,
+        },
+        None => UserSplit::Context {
+            label: "context".to_owned(),
+            text,
+        },
+    }
+}
+
+/// The context-card label for one message source: the raw `plugin` field,
+/// else the raw `kind`, else the known variant's tag, else `context`.
+#[must_use]
+fn source_label(source: &MessageSource) -> String {
+    match source {
+        MessageSource::Known(KnownMessageSource::User { .. }) => "user".to_owned(),
+        MessageSource::Known(KnownMessageSource::Model { .. }) => "model".to_owned(),
+        MessageSource::Known(KnownMessageSource::Tool { .. }) => "tool".to_owned(),
+        MessageSource::Known(KnownMessageSource::SystemPrompt { .. }) => "system-prompt".to_owned(),
+        MessageSource::Other(raw) => foreign_source_label(Some(raw)),
+    }
+}
+
+/// The label for a raw source object: `plugin`, else `kind`, else `context`
+/// (the dsh historical fallback chain).
+#[must_use]
+fn foreign_source_label(raw: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+    raw.and_then(|source| {
+        source
+            .get("plugin")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| source.get("kind").and_then(serde_json::Value::as_str))
+    })
+    .unwrap_or("context")
+    .to_owned()
+}
+
+/// The visible text of one raw fallback message (its `content` array's
+/// `text` blocks joined; the known-message twin of [`message_text`]).
+#[must_use]
+fn raw_message_text(raw: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut parts = Vec::new();
+    if let Some(blocks) = raw.get("content").and_then(serde_json::Value::as_array) {
+        for block in blocks {
+            if block.get("type").and_then(serde_json::Value::as_str) == Some("text")
+                && let Some(text) = block.get("text").and_then(serde_json::Value::as_str)
+            {
+                parts.push(text.to_owned());
+            }
+            // Other block types keep the known-message twin's silence.
+        }
+    }
+    parts.join("\n")
+}
+
 /// The call id of one tool result message's source, when present.
 #[must_use]
 pub fn tool_call_id_of(message: &Message) -> Option<&ToolCallId> {
@@ -1033,5 +1178,115 @@ mod tests {
         // The model folds by the wire names; the constant table stays the
         // single source (a typo would surface here).
         assert_eq!(event_type::TOOL_CALL, "tool/call");
+    }
+
+    #[test]
+    fn injected_context_folds_into_a_collapsed_context_card() {
+        let mut model = Model::new("s", "/w");
+        model.enqueue("queued one");
+        let message =
+            fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::User {
+                id: fr_wire::ids::MessageId::new("m-1"),
+                content: vec![fr_wire::content::ContentBlock::Known(
+                    fr_wire::content::KnownContentBlock::Text {
+                        text:
+                            "Current runtime context. This snapshot supersedes earlier snapshots."
+                                .to_owned(),
+                    },
+                )],
+                source: fr_wire::message::MessageSource::Other(
+                    json!({"kind": "runtime-context", "form": "snapshot"})
+                        .as_object()
+                        .expect("object")
+                        .clone(),
+                ),
+                extra: fr_wire::content::RawObject::new(),
+            }));
+        model.apply_event(&event(1, SessionEventData::UserMessage(message)));
+        assert!(
+            model
+                .blocks
+                .iter()
+                .all(|block| !matches!(block, Block::User(_))),
+            "an injected context message never renders as a user prompt"
+        );
+        let Block::Context(card) = &model.blocks[0] else {
+            panic!("context block");
+        };
+        assert_eq!(card.label, "runtime-context");
+        assert!(!card.expanded, "context cards start collapsed");
+        assert_eq!(model.queue.len(), 1, "the queued preview survives");
+    }
+
+    #[test]
+    fn a_direct_prompt_folds_into_a_user_block_and_pops_the_queue() {
+        let mut model = Model::new("s", "/w");
+        model.enqueue("queued one");
+        let message =
+            fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::User {
+                id: fr_wire::ids::MessageId::new("m-2"),
+                content: vec![fr_wire::content::ContentBlock::Known(
+                    fr_wire::content::KnownContentBlock::Text {
+                        text: "hello".to_owned(),
+                    },
+                )],
+                source: fr_wire::message::MessageSource::Known(
+                    fr_wire::message::KnownMessageSource::User {
+                        extra: fr_wire::content::RawObject::new(),
+                    },
+                ),
+                extra: fr_wire::content::RawObject::new(),
+            }));
+        model.apply_event(&event(1, SessionEventData::UserMessage(message)));
+        assert_eq!(model.blocks, vec![Block::User("hello".to_owned())]);
+        assert!(model.queue.is_empty(), "the queued preview is consumed");
+    }
+
+    #[test]
+    fn assistant_tool_call_blocks_stay_out_of_the_prose() {
+        let mut model = Model::new("s", "/w");
+        let message =
+            fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::Assistant {
+                id: fr_wire::ids::MessageId::new("m-3"),
+                content: vec![
+                    fr_wire::content::ContentBlock::Known(
+                        fr_wire::content::KnownContentBlock::Text {
+                            text: "Running the check now.".to_owned(),
+                        },
+                    ),
+                    fr_wire::content::ContentBlock::Known(
+                        fr_wire::content::KnownContentBlock::ToolCall {
+                            id: fr_wire::ids::ToolCallId("c-1".to_owned()),
+                            name: "bash".to_owned(),
+                            arguments: "{}".to_owned(),
+                        },
+                    ),
+                ],
+                source: fr_wire::message::MessageSource::Known(
+                    fr_wire::message::KnownMessageSource::Model {
+                        provider: "deepseek-official".to_owned(),
+                        model: "deepseek-flash".to_owned(),
+                        replay_state: None,
+                        extra: fr_wire::content::RawObject::new(),
+                    },
+                ),
+                extra: fr_wire::content::RawObject::new(),
+            }));
+        model.apply_event(&event(
+            1,
+            SessionEventData::AssistantMessage(fr_wire::event::AssistantMessageData {
+                turn: 1,
+                step: 1,
+                message,
+                stream: Vec::new(),
+                usage: None,
+                interrupted: None,
+            }),
+        ));
+        assert_eq!(
+            model.blocks,
+            vec![Block::Assistant("Running the check now.".to_owned())],
+            "tool calls belong to the tool cards, not the prose"
+        );
     }
 }

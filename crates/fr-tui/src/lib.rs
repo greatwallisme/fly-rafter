@@ -8,6 +8,7 @@
 //! else is the Fly Rafter rewrite PRD 18.2 specifies.
 
 pub mod complete;
+pub mod diagnostics;
 pub mod env;
 pub mod error;
 pub mod keys;

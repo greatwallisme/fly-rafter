@@ -128,12 +128,31 @@ wait_for "All done."
 expect_visible "half"
 expect_visible "a"
 
+# 5b. Content-area noise audit (2026-11-10 ruling): the pane never shows
+#     foreign stderr diagnostics, and injected context renders as the dim
+#     context card — never as a user prompt line.
+expect_absent "spill-local:"
+expect_absent "Current runtime context"
+expect_visible "Context · runtime-context"
+
 # 6. Idle double Ctrl+C exits with code 0 and restores the terminal; stdout
-#    stays data-only for the whole run.
+#    stays data-only for the whole run. The exit anchor is the exit-code
+#    file: LeaveAlternateScreen restores the main screen (and the launcher
+#    echo) before the host teardown finishes, so pane text is not an exit
+#    signal.
 wait_for "idle"
 tmux send-keys -t "$SESSION" C-c
 sleep 0.2
 tmux send-keys -t "$SESSION" C-c
+for _ in $(seq 1 100); do
+    [[ -s "$WORK/exit.code" ]] && break
+    sleep 0.1
+done
+if [[ ! -s "$WORK/exit.code" ]]; then
+    echo "the TUI never wrote its exit code" >&2
+    snapshot >&2
+    exit 1
+fi
 wait_for "TTY_RESTORED"
 
 if [[ "$(cat "$WORK/exit.code" 2>/dev/null || echo missing)" != "0" ]]; then

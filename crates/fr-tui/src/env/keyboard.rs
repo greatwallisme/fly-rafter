@@ -6,7 +6,9 @@
 //! key names) on supporting terminals and standard key events everywhere
 //! else.
 
-use std::io::{IsTerminal as _, Write as _};
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::fd::AsRawFd as _;
 
 /// An in-enhancement-mode report frame (kitty DSR response).
 ///
@@ -100,27 +102,19 @@ fn probe_read_loop(
 /// time out (the contract 130 enhancement never activated on real
 /// terminals). The CLI enters the terminal guard first, then probes, then
 /// negotiates.
-pub async fn probe_keyboard_enhancement() -> bool {
-    if !keyboard_probe_applicable(
-        std::io::stdin().is_terminal(),
-        std::io::stderr().is_terminal(),
-    ) {
-        return false;
-    }
+pub async fn probe_keyboard_enhancement(render: &mut std::fs::File) -> bool {
+    // The tty applicability gate sits with the caller, which captured the
+    // terminal context before the diagnostics redirect; the query must
+    // ride the render handle (the redirected stderr is the log file).
+    if render
+        .write_all(b"\x1b[?u")
+        .and_then(|()| render.flush())
+        .is_err()
     {
-        let mut stderr = std::io::stderr().lock();
-        if stderr
-            .write_all(b"\x1b[?u")
-            .and_then(|()| stderr.flush())
-            .is_err()
-        {
-            return false;
-        }
+        return false;
     }
     #[cfg(unix)]
     {
-        use std::os::fd::AsRawFd as _;
-
         let fd = std::io::stdin().as_raw_fd();
         // SAFETY: `fcntl` on the process stdin fd is a plain flag
         // read/modify/write with no aliasing side effects.

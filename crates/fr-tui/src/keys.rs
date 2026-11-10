@@ -331,10 +331,13 @@ fn history_next(model: &mut Model) {
 /// Toggles the latest tool card's expansion.
 fn toggle_latest_tool(model: &mut Model) {
     for block in model.blocks.iter_mut().rev() {
-        if let crate::model::Block::Tool(card) = block {
-            card.expanded = !card.expanded;
-            return;
-        }
+        let expanded = match block {
+            crate::model::Block::Tool(card) => &mut card.expanded,
+            crate::model::Block::Context(card) => &mut card.expanded,
+            _ => continue,
+        };
+        *expanded = !*expanded;
+        return;
     }
 }
 
