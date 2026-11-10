@@ -178,7 +178,7 @@
 | 切片 | 内容 | 状态 |
 |---|---|---|
 | 28t | TUI 内容区噪音根修（用户报障插片）：终端所有权 dup2+备用屏+全帧 Clear/source 感知折叠/[tool call:] 去重/Shift+Tab footer-only；连带 civil_from_days /100 宿主勘误（11,017 天偏移区）；冒烟噪音钉+退出锚 | complete（tmux 四屏验收+冒烟 3/3+四关全绿；详见 progress.md 2026-11-10 插片条目） |
-| 28a | fr-config 内部 2 钉测（dylib 镜像不卸载/isolate retire 重插，dougong Reconciler fr 级绑定） | pending |
+| 28a | fr-config 内部 2 钉测（dylib 镜像不卸载/isolate retire 重插，dougong Reconciler fr 级绑定） | complete（两测绿+绑定落+config lifecycle 310/0/10 队列；**测试逮出 dougong R1 兑现缺失真缺陷**→0.7.4 泄漏修复 commit 577c516 push+tag v0.7.4+crates.io 五件发布（用户指令 push/tag+裁决发布）；钉测技术判例=residency 换字节必须 stage+rename（原地覆写已映射镜像=glibc 懒加载页污染面，dlopen 复用同 handle 但 dlsym 返 NULL）；红绿判别实证；fr 四关全绿（workspace test 干净复跑 EXIT=0；首次跑 acp_delegate 负载 flake=26 期已知型，隔离 3/3 过）；subagent lifecycle 直跑 28/28 quality 1.0（guard 并行跑 1 transient fail=同 flake 面）；guard config 0 failed/10 skipped 队列；pending 12→10 |
 | 28b | 标题族：需求导入全管线+3 crate+fr-schema rails+bundle 行（base 双行 5/40/80+5/10/4096/4096/60000；sdk/acp disabled 同 dsh）+golden 升级含标题行 | pending |
 | 28c | F1 agents 全量（开机创建/恢复；carrier 勘察后定） | pending |
 | 28d | F2 credentials-local 全量+TUI 装配扩展 | pending |

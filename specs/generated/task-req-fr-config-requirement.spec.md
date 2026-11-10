@@ -361,7 +361,7 @@ Scenario: 第一方名解析为 wasm 被拒
   那么 该行进入 failures 且不装载
 
 Scenario: dylib 镜像永不卸载
-  Test: pending_req_fr_config_dylib
+  Test: dylib_images_are_never_unloaded
   假设 已加载一个第三方 dylib 插件
   当 变更其补丁行并 reconcile 时
   那么 代码镜像保持驻留不卸载，换版本要求重启进程
@@ -419,7 +419,7 @@ Scenario: dylib 与 wasm source 行装载
   那么 两种 source 按各自形态装载且能力边界生效
 
 Scenario: isolate 变更触发 retire 加重插
-  Test: pending_req_fr_config_isolate_retire
+  Test: isolate_change_retires_and_reinserts
   假设 某行的 isolate 列发生变化
   当 reconcile 时
   那么 该插件先 retire 再重插，其余行不受影响

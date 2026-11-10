@@ -2912,3 +2912,20 @@
 - 冒烟脚本硬化：噪音审计断言（spill-local 面板缺席/Current runtime context 缺席/Context · runtime-context 在场）+ 退出锚改 exit.code 文件（LeaveAlternateScreen 先恢复主屏使回显重现，面板文本不再是退出信号——157ms 排水窗实证）。
 
 **验收（tmux 实机逐屏）**：启动屏/问题卡/审批卡/全流程转写/Shift+Tab 全部零污染；诊断日志落两条 spill 警告（0600）；exit 0+终端恢复；冒烟 3/3；四关全绿（fmt/clippy -D warnings/workspace test EXIT=0 93 二进制 0 败/doc -D warnings）。acp_delegate 一次负载 flake（隔离 6/6 过，26 期已知型）。
+
+## 2026-11-11 — Phase 28a：fr-config 内部 2 钉测 + dougong 0.7.4 R1 兑现修复
+
+**切片范围**：config spec 两枚 pending（:363 dylib 镜像永不卸载 / :421 isolate retire 加重插）绑 fr 级真测；勘察+钉测设计在 findings「fr-config 内部 2 枚勘察」节。
+
+**调试战实录（SIGSEGV → 双根因）**：
+1. 两新测（crates/fr/tests/host_boot.rs）：`dylib_images_are_never_unloaded`（probe=fr-net 副本经字面路径第三方行走 compile_stage 全装配；覆写 fr-attachment 字节→retire→重插→断言仍服务 fr-net 旧镜像）+ `isolate_change_retires_and_reinserts`（全装配 net 行 isolate None→Some；report.inserted==[net]、其余 unchanged、live.isolate 记录新 scope）。首跑 SIGSEGV。
+2. gdb 取证：崩溃在 glibc dlclose 内部——retire 链 Runtime drop→plugin drop→Arc<Library> drop_slow→libloading Drop→dlclose。dougong R1 裁决（dougong-design.md:553「teardown-only，不 dlclose」）+ open_exports 自身安全注释（"keeps every plugin mapped for the process lifetime (D5)"）兑现缺失：Arc<Library> 仅存活于 Exports._lib，最后激活 retire 即 dlclose→卸载→重插静默热换版本（R1 明令禁止）。
+3. 泄漏修复（dougong-dylib open_exports `std::mem::forget(Arc::clone)`）后 dougong 级钉测仍败——dlclose 断点实证零调用（泄漏生效）但重载 dlsym 仍 NULL。独立最小复现（纯 glibc dlopen，无 dougong）：**同路径原地覆写（O_TRUNC 同 inode）会污染已映射镜像**——dlopen 按名复用同 handle 但 dlsym 返 NULL、退出期 fini 进死页 SIGSEGV；**换 stage+rename（新 inode）则干净**：同 handle+同符号地址+零退出错。结论=测试技术缺陷：覆写面换成新 inode 后钉测即绿。
+4. 红绿判别：临时撤泄漏重跑 dougong 钉测→重载服务 "grant-partner"（换版本字节被加载=热换）→回植→"greeter"。测试逮住 R1 违约的判别力实证。
+5. 判例锚定：映射文件的原地覆写是 glibc 危险面， residency 钉测必须走 rename 换字节。
+
+**dougong 0.7.4 发布物**：open_exports 泄漏一行+注释；钉测 `image_residency_survives_a_full_drop`（dougong-dylib，greeter/grant-partner 工件 require-loud 判例）；workspace version 0.7.4+内部依赖 req 五件同步 bump；CHANGELOG 0.7.4 条目（症状/根因/修复全文）。四关：fmt/clippy 绿、workspace test exit 0、doc 绿（版本 bump 后复跑）。**用户 mid-turn 指令：push+tag dougong**（commit→v0.7.4 tag→push→crates.io 五件发布，18f 判例同款流程）。
+
+**fr 侧验证**：Cargo.toml 临时 [patch.crates-io] 五件指本地 dougong（lock 需显式 cargo update——patch 版本与 lock 版本不同时 cargo 不自动采纳，warn 提示 run cargo update，判例锚定）→ 两测全绿。收口流程：撤 patch→cargo update 0.7.4（crates.io）→复验两测→fr 四关→config lifecycle（0 failed 预期：12→10 pending 队列）→guard/explain/stamp→提交。
+
+**28a 收口账（2026-11-11）**：fr 四关全绿——fmt ✓ / clippy --workspace --all-targets -D warnings ✓ / workspace test 干净复跑 EXIT=0（首次跑 acp_delegate `the_patched_acp_provider_delegates_to_a_real_child_agent` 负载 flake 一次：reentrancy_cycle 面+120s watchdog，隔离 3/3 过，与 2026-11-10 28t 期 0.7.3 上的已知 flake 同型同分类）/ doc -D warnings ✓。两钉测对 crates.io 0.7.4 绿。config lifecycle **310 passed / 0 failed / 10 skipped**（skip=F1 agents 2+F2 credentials 4 选择器+F3 lsp 2+F4 time-context 2，28b-28e 队列；quality 0.999）；subagent lifecycle 直跑 **28/28 pass quality 1.0**（guard 并行跑出 1 transient fail=同 flake 面，直跑为权威门）；guard：config 0 failed/10 skipped；pending 12→10。**用户裁决：发布 0.7.4 到 crates.io**（权限分类器拦截后 AskUserQuestion 裁 A；五件 abi→dougong→dylib/wasm→loader 依赖序发布成功；`cargo publish` 需 `--registry crates-io`——rsproxy source 替换时 publish 不走默认 registry，判例锚定）。

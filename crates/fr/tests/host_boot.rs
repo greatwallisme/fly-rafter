@@ -614,3 +614,171 @@ fn repeated_convergence_reports_only_unchanged() {
         );
     });
 }
+
+/// Resolves one first-party cdylib artifact from the search dirs.
+fn artifact_path(name: &str) -> PathBuf {
+    let file = format!("lib{}.so", name.replace('-', "_"));
+    let found = artifact_dirs()
+        .iter()
+        .map(|dir| dir.join(&file))
+        .find(|path| path.exists());
+    assert!(
+        found.is_some(),
+        "the artifact {file} is missing; run `cargo build --workspace` before `cargo test`"
+    );
+    // The assertion above pins presence; this lookup cannot fail.
+    found.expect("artifact presence asserted above")
+}
+
+/// The dylib image residency face (REQ-FR-CONFIG-8 / dougong R1): code
+/// images are process-lifetime, teardown-only — retiring a slot never
+/// unmaps its image, so an artifact swapped at the same path is ignored
+/// until a process restart. The re-inserted probe slot must keep serving
+/// the resident v1 image (fr-net), not the overwritten bytes (fr-attachment).
+#[test]
+fn dylib_images_are_never_unloaded() {
+    require_artifacts();
+    let home = TempHome::new("image-residency");
+    let net = artifact_path("fr-net");
+    let attachment = artifact_path("fr-attachment");
+    let probe_dir =
+        std::env::temp_dir().join(format!("fr-image-residency-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&probe_dir).expect("probe dir created");
+    let probe = probe_dir.join("libprobe.so");
+    std::fs::copy(&net, &probe).expect("probe v1 copied");
+    // The probe enters through the third-party literal-path row face
+    // (REQ-FR-CONFIG-2): an absolute path name resolves as a dylib source.
+    let overlay = home.path().join("probe-row.yml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "- insert:\n    - id: probe\n      name: {}\n",
+            probe.display()
+        ),
+    )
+    .expect("overlay written");
+    let ctx = EvalContext::process(true);
+    let mut probe_invocation = BootInvocation::new("headless", None, vec![overlay]);
+    probe_invocation.set_app_argv(Vec::new());
+    let stage =
+        compile_stage(&probe_invocation, home.path(), &ctx).expect("the composition compiles");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let kernel_ctx = dougong::Context::new();
+        let mut reconciler =
+            dougong_loader::Reconciler::new(std::collections::HashMap::new(), None);
+        reconciler.replace(stage.config.clone());
+        let first = reconciler.apply(&kernel_ctx).await;
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        assert!(
+            first.inserted.contains(&"probe".to_owned()),
+            "the probe row inserts: {:?}",
+            first.inserted
+        );
+        assert_eq!(
+            reconciler.live()["probe"].plugin.name(),
+            "fr-net",
+            "the probe serves the v1 image"
+        );
+        // Swap the artifact bytes at the same path (a version upgrade on
+        // disk), retire the row, then re-insert it. The swap goes through a
+        // fresh inode (stage + rename): rewriting a mapped image in place
+        // poisons it (lazy faults read the new bytes), which would test
+        // glibc's mapped-file hazards instead of the residency face.
+        let staged = probe_dir.join("libprobe-staged.so");
+        std::fs::copy(&attachment, &staged).expect("probe v2 staged");
+        std::fs::rename(&staged, &probe).expect("probe v2 swapped");
+        let without = dougong_loader::Config {
+            plugins: stage
+                .config
+                .plugins
+                .iter()
+                .filter(|spec| spec.name != "probe")
+                .cloned()
+                .collect(),
+        };
+        reconciler.replace(without);
+        let second = reconciler.apply(&kernel_ctx).await;
+        assert_eq!(
+            second.retired,
+            vec!["probe".to_owned()],
+            "dropping the row retires it: {:?}",
+            second.retired
+        );
+        reconciler.replace(stage.config.clone());
+        let third = reconciler.apply(&kernel_ctx).await;
+        assert!(third.failures.is_empty(), "{:?}", third.failures);
+        assert!(
+            third.inserted.contains(&"probe".to_owned()),
+            "the row re-inserts: {:?}",
+            third.inserted
+        );
+        assert_eq!(
+            reconciler.live()["probe"].plugin.name(),
+            "fr-net",
+            "the re-inserted slot still serves the resident v1 image; \
+             the swapped bytes need a process restart"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&probe_dir);
+}
+
+/// The isolate-scope change face (REQ-FR-CONFIG-2): changing a row's
+/// isolate column retires and re-inserts exactly that row while every
+/// other row reports unchanged.
+#[test]
+fn isolate_change_retires_and_reinserts() {
+    require_artifacts();
+    let home = TempHome::new("isolate-swap");
+    let ctx = EvalContext::process(true);
+    let stage =
+        compile_stage(&invocation(&[]), home.path(), &ctx).expect("the composition compiles");
+    let total = stage.config.plugins.len();
+    let mut changed = stage.config.clone();
+    for spec in &mut changed.plugins {
+        if spec.name == "net" {
+            spec.isolate = Some("probe-scope".to_owned());
+        }
+    }
+    assert!(
+        changed.plugins.iter().any(|spec| spec.isolate.is_some()),
+        "the net row exists in the composition"
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let kernel_ctx = dougong::Context::new();
+        let mut reconciler =
+            dougong_loader::Reconciler::new(std::collections::HashMap::new(), None);
+        reconciler.replace(stage.config);
+        let first = reconciler.apply(&kernel_ctx).await;
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        reconciler.replace(changed);
+        let second = reconciler.apply(&kernel_ctx).await;
+        assert!(second.failures.is_empty(), "{:?}", second.failures);
+        assert!(
+            second.inserted.contains(&"net".to_owned()),
+            "the isolate-changed row re-inserts: {:?}",
+            second.inserted
+        );
+        assert_eq!(
+            second.unchanged.len(),
+            total - 1,
+            "every other row is untouched: {second:?}"
+        );
+        assert!(
+            second.updated.is_empty() && second.retired.is_empty(),
+            "no other transition fires: {second:?}"
+        );
+        assert_eq!(
+            reconciler.live()["net"].isolate.as_deref(),
+            Some("probe-scope"),
+            "the re-inserted slot runs in its new scope"
+        );
+    });
+}
