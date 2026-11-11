@@ -83,7 +83,9 @@
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
 
 ## Next Step
-**Phase 28 切片 28a 已收官（commit 90ff7ca；dougong 0.7.4 已发布）。下一片 28b 标题族：需求导入全管线（19.1:650 删+19.2 条 45/47 回填+4.5 增行）+3 crate（服务/纯库/first-prompt 插件）+fr-schema rails+bundle 行+golden 升级含标题行。**
+**28b 剩余（2026-11-11 本轮实现后段收官，progress.md 2026-11-11 两节全录）：① 27 场景测试+绑定（服务纯核单测 fake seams+fr-schema rail 钉+host 装配钉；bind-session-tests.py 图扩 27 对）② golden 升级含标题行（gen-golden-session.py 撤 drop 步；dsh 快照 :14 fallback 标题"Prove the product headless profile"+:15 title-llm-request 含逐字五行提示/route cli-mock/reasoningEffort off/maxTokens 4096 已取证；e2e mock SSE 补标题请求 canned 臂；golden_session.rs TITLE_EVENTS 撤）③ 四关（workspace test 全量收口跑）→ lifecycle session spec 直跑 → guard → explain/stamp → 提交。**
+**28b 已完成面**：PRD 五处+intake 27 场景+合同 lint 100%；fr-wire session_title 缝（1700 band 七选择器）；fr-schema 两 rail+registry；四 bundle 双行（sdk/acp disabled）；fr-session-title-llm 纯库；fr-session-title 服务 crate（normalize/types/service/shell/export 五模块）；fr-session-title-first-prompt-llm（provider/prompt 抽取/shell）；装配四锚翻转+冻结名单 20 行（quality_scope_gates 13/13+dump_cli 12/12 绿）；clippy workspace 全绿；导出表撞号根修（export.rs 独立模块，18b 判例）。**事故**：refine-drafts.py --help 误跑（HEAD 恢复+patch 备份）；两批多丁 heredoc 因中途 assert 整批未写盘（逐丁小脚本判例强化）。**28c 下一片=F1 agents 全量。**
+**28b 合同态（2026-11-11）**：PRD 五处落盘（19.1 删行/条 45 回填 20 行/条 47 6A 撤销注记/4.5 增三行+fr-schema 补行+例外集/决策 50）；intake REQ-FR-SESSION-24（27 场景）导入+全 accepted+三门 0 errors；regen 全管线+bind-session 117 重绑+非目标 spec HEAD 恢复+session spec 四回植（词表 ensure/headerEquals/Allowed 11 行/ensure 场景）+三新 crate 扩边；lint Quality 100%。**事故录**：refine-drafts.py --help 误跑致 15 spec Allowed 清单被清（HEAD 恢复+patch 备份 /tmp/accidental-refine-28b.patch）；脚本无 argparse 守卫判例。**设计定案**：path 1 单路触发（path 2=all-prompts 延后推论，dsh provider.spec.ts:449 链）；fr-tui 不含显示面。**28b 收口时**：lifecycle 27 场景绑真测+golden fixture 重生成+四关+guard/explain/stamp。**28c 下一片=F1 agents 全量。**
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）
@@ -179,7 +181,7 @@
 |---|---|---|
 | 28t | TUI 内容区噪音根修（用户报障插片）：终端所有权 dup2+备用屏+全帧 Clear/source 感知折叠/[tool call:] 去重/Shift+Tab footer-only；连带 civil_from_days /100 宿主勘误（11,017 天偏移区）；冒烟噪音钉+退出锚 | complete（tmux 四屏验收+冒烟 3/3+四关全绿；详见 progress.md 2026-11-10 插片条目） |
 | 28a | fr-config 内部 2 钉测（dylib 镜像不卸载/isolate retire 重插，dougong Reconciler fr 级绑定） | complete（两测绿+绑定落+config lifecycle 310/0/10 队列；**测试逮出 dougong R1 兑现缺失真缺陷**→0.7.4 泄漏修复 commit 577c516 push+tag v0.7.4+crates.io 五件发布（用户指令 push/tag+裁决发布）；钉测技术判例=residency 换字节必须 stage+rename（原地覆写已映射镜像=glibc 懒加载页污染面，dlopen 复用同 handle 但 dlsym 返 NULL）；红绿判别实证；fr 四关全绿（workspace test 干净复跑 EXIT=0；首次跑 acp_delegate 负载 flake=26 期已知型，隔离 3/3 过）；subagent lifecycle 直跑 28/28 quality 1.0（guard 并行跑 1 transient fail=同 flake 面）；guard config 0 failed/10 skipped 队列；pending 12→10 |
-| 28b | 标题族：需求导入全管线+3 crate+fr-schema rails+bundle 行（base 双行 5/40/80+5/10/4096/4096/60000；sdk/acp disabled 同 dsh）+golden 升级含标题行 | pending |
+| 28b | 标题族：需求导入全管线+3 crate+fr-schema rails+bundle 行（base 双行 5/40/80+5/10/4096/4096/60000；sdk/acp disabled 同 dsh）+golden 升级含标题行 | in_progress（合同已落：PRD 五处+intake 27 场景+session spec 回植扩边+lint 100%；绑定复放 117；非目标 spec HEAD 恢复；下一步=fr-wire 缝→fr-schema rails→bundles→3 crate→host/tests） |
 | 28c | F1 agents 全量（开机创建/恢复；carrier 勘察后定） | pending |
 | 28d | F2 credentials-local 全量+TUI 装配扩展 | pending |
 | 28e | F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝） | pending |

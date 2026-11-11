@@ -1388,6 +1388,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-session-title"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-session-title-first-prompt-llm"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-llm",
+ "fr-schema",
+ "fr-session-title",
+ "fr-session-title-llm",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-session-title-llm"
+version = "0.1.0"
+dependencies = [
+ "fr-llm",
+ "fr-timeout",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-shell"
 version = "0.1.0"
 dependencies = [

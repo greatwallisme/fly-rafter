@@ -52,6 +52,26 @@
       config:
         write-every-events: 200
         write-interval-ms: 5000
+    # Session titles (REQ-FR-SESSION-24, decision 50): the deterministic
+    # fallback service plus the first-prompt provider (the dsh base rows
+    # 1:1, kebab keys).
+    - id: session-title
+      name: fr-session-title
+      config:
+        fallback-max-words: 5
+        fallback-max-bytes: 40
+        max-title-bytes: 80
+    - id: session-title-llm
+      name: fr-session-title-first-prompt-llm
+      config:
+        target-words: 5
+        target-cjk-characters: 10
+        max-input-bytes: 4096
+        # A ceiling against runaway output, not a length target: the prompt
+        # keeps titles short, while reasoning a model cannot switch off also
+        # counts as output. Stays within common model output limits.
+        max-output-tokens: 4096
+        timeout-ms: 60000
     - id: agent-loop
       name: fr-agent-loop
     - id: system-prompt

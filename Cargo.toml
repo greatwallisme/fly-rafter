@@ -32,6 +32,9 @@ members = [
     "crates/fr-shell",
     "crates/fr-storage",
     "crates/fr-session-projection-cache",
+    "crates/fr-session-title",
+    "crates/fr-session-title-llm",
+    "crates/fr-session-title-first-prompt-llm",
     "crates/fr-token-meter",
     "crates/fr-compaction",
     "crates/fr-tools-builtin",
@@ -110,6 +113,9 @@ fr-guard-repeat-reminder = { path = "crates/fr-guard-repeat-reminder" }
 fr-guard-timeout = { path = "crates/fr-guard-timeout" }
 fr-shell = { path = "crates/fr-shell" }
 fr-storage = { path = "crates/fr-storage" }
+fr-session-title = { path = "crates/fr-session-title" }
+fr-session-title-llm = { path = "crates/fr-session-title-llm" }
+fr-session-title-first-prompt-llm = { path = "crates/fr-session-title-first-prompt-llm" }
 fr-tools-builtin = { path = "crates/fr-tools-builtin" }
 fr-sandbox = { path = "crates/fr-sandbox" }
 fr-token-meter = { path = "crates/fr-token-meter" }

@@ -1,0 +1,25 @@
+[package]
+name = "fr-session-title-llm"
+description = "Fly Rafter shared execution policy for model-backed session-title providers: route resolution, input/token/time bounds, exact auxiliary request logging, and stream assembly (dsh session-title-llm parity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+# A pure library (the dsh session-title-llm package is a library, not a
+# plugin): no cdylib artifact, no descriptor, no dougong-abi dependency.
+crate-type = ["rlib"]
+
+[dependencies]
+fr-llm.workspace = true
+fr-timeout.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

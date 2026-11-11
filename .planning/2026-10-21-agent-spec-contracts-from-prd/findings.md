@@ -4212,3 +4212,51 @@ dsh checkout 版本 0.2.1-rc.2；缩写 `$SDK`=packages/sdk。全部锚点为 ds
 **fr 实现草图**（subagent 提案）：3 crate（fr-session-title 服务/fr-session-title-llm 纯库/fr-session-title-first-prompt-llm 插件）+ all-prompts 实验包延后；跨字段校验走 fr 既有「激活期再校验」机制（002/22d 判例）；10 OQ 中大部分有 fr 既定判例可自答（源 kind 字面逐字=19.2 条 29 已裁；事件词表已备；投影版本自定；信号组合=token+流后重检）
 
 **fr 侧补充（本会话核实）**：v4 校验器两 kind+title_sources 已就位（词表 declare 后激活）；seam 命名判例待核 fr-wire services 模块（session_query::SERVICE_NAME 拼法）；PRD 4.5 需增三 crate 行；19.1:650 排除行重写+19.2 条 45/47 回填；22e golden 对拍现「两侧均禁用」——实现后可升级为含标题行重生成 fixture（裁决点）
+
+### 2026-11-11 — Phase 28b 开工勘察（fr 缝位逐点核实）
+
+- **fr-wire**：services.rs 现有 32 个 SERVICE_NAME const（无 session-title）；模块判例=doc 注释+SERVICE_NAME+METHOD_* 选择器（band 判例：session-query 1400/skills 1500/user-questions 1200-1203/goals 1600+；session-title 需新 band，避开全部已占段——开工时 rg 全部 METHOD_ 值取空闲段）
+- **负向钉测四锚（28b 全部翻转）**：crates/fr/tests/quality_scope_gates.rs:37（roster 列表含 session-title，保留）/:54-55 `PRD_44_EXCLUDED_SEAMS=［"session-title"］`（删或清空+注释改写）/:851-852 `!manifest.contains("session-title")` 断言（翻转为正向行断言）；crates/fr/tests/golden_session.rs:121 `TITLE_EVENTS` const（6A 两侧禁用面——golden 升级含标题行时改道）
+- **fr-session 词表**：Vocabulary::declare(&[String])（vocabulary.rs:54，dup 报 "already declared"）；service.rs:1020 declare_types 门面；v4_checks.rs:49-50 两 kind 已在常量表、:1719/:1872-1908 title_sources 校验就位（生产端 declare 后校验激活，fr-session 零改动）
+- **fr-llm**：CallPurpose::SessionTitle 已有（adapter.rs:42,:51 purpose 字符串 "session-title"；adapter.rs:884 构造点；generation.rs:509 反解臂）——标题 LLM 请求 purpose 直通面现成
+- **bundles**（crates/fr-config/src/bundles/<entry>/fr.patch.yml 嵌入常量，include 判例待核 lib.rs）：headless+sdk+acp+tui 四份平铺 insert 组；headless/tui=启用双行落点，sdk/acp=disabled:true（dsh sdk-app/acp-app :8-9 同型）；tui=headless 行集+commands+tui-entry（继承语义→标题行随 headless 启用，裁决文本「base 双行+sdk/acp disabled」的直接读法）
+- **冻结名单测试**：`default_assembly_matches_the_frozen_m1_manifest`（18 bundle 行冻结）——28b 增行必更新+PRD 19.2 条 45 差集清单回填（session-title/session-title-llm 移出 19.1 排除组）
+- **dsh 触发双门判定（28b 合同关键推论）**：onMainRequest（llm/stream 全局前置+isAgentLoopRequest+turnBoundary start+route 同）唯一实载面=all-prompts 中途修订（provider.spec.ts:449 "runs an all-messages revision when the next main request reuses its logged header"）；first-prompt 下 count===1 首条消息后必有新 request/header（seq 晚于消息）→ path 1（session/event request/header 监听）全覆盖。fr 裁决 all-prompts 延后（dsh 实验态同口径）→ path 2 缺席=all-prompts 延后的直接推论，非新偏差；fr 移植 path 1（session/event 监听，projection-cache 同款 descriptor listen），path 2 场景记队列，19.2 条 47 回填时顺带载明
+- **agent/request 非载体**：fr `agent/request` 是 waterfall 中间件事件（payload 仅 turn/step，请求配置提案），非 dsh llm/stream 前置观测等价物——不可挪用
+- **28b 不含 fr-tui 显示面**：dsh 现行权威 apps/cli=headless 无 title 消费；title 显示面仅 web app（M5 延后用户裁决）；fr-tui 1:1 权威面不存在 → 不实现（投影注册即未来消费面）
+- **dsh base 双行逐字**（packages/bundle/base/cordis.patch.yml:60-77）：session-title 行 config {fallbackMaxWords:5, fallbackMaxBytes:40, maxTitleBytes:80}；session-title-llm 行 name=@deepseek-ai/dsh-session-title-first-prompt-llm config {targetWords:5, targetCjkCharacters:10, maxInputBytes:4096, maxOutputTokens:4096(带两行注释"A ceiling against runaway output..."/"counts as output. Stays within common model output limits."), timeoutMs:60000}；sdk-app/acp-app :8-9=`- id: session-title-llm`+`disabled: true`（覆盖行在 insert 组前）
+- **fr 载体判例四件**：fr-compaction llm_face（begin/drain/abort pull 三角+WireGenerateOptions+purpose 字段 CallPurpose::Compaction.as_str()，:165）→ 标题 LLM 调用同构；fr-permission-presets 投影注册 payload {"key","stateVersion",...}+METHOD_REGISTER(1000)；fr-agent-loop turn_boundary PROJECTION_KEY="turnBoundary"（camelCase 逐字）可 stateOf 读；词表 declare=METHOD_DECLARE_EVENT_TYPES_ENSURE(1005) 激活期（18f 判例）
+- **服务注册端点判例**：user-questions METHOD_REGISTER_ANSWERER(1202) {endpoint:{service,method}}→{token}——fr-session-title register 的 provider generate 端点引用同构
+
+### 2026-11-11 — 28b wire 面与并发载定（实现定案）
+
+- **方法 band**：1700-1999 空闲段（1606 与 2000 之间）→ session-title：DESCRIBE=1700/REGISTER=1701/GET=1702/RENAME=1703/REFRESH=1704/FOLD_TITLE=1705/FOLD_TITLE_INPUT=1706（投影 fold 端点同缝）；provider generate 端点由 provider crate 自 provide（answerer {endpoint:{service,method}} 判例）
+- **取消载体**：dsh AbortController→fr 无 require 中断 → generate 请求携 work id + provider 端点增 cancel(work_id) 臂（第二 require 翻 provider 本地 abort 旗）+ 服务侧提交前四重校验拒陈旧——dsh 早中止语义的忠实映射
+- **线程模型**：服务壳=状态 worker（mpsc 队列：user/message、request/header、disposed、完成回执）+ 每次生成一短命线程（provider require 阻塞其上）+ teardown join 全部（R1/teardown 纪律）；on_event 快路径仅解码入队（fast-path 判例）；fallback 纯推导+append 在 worker 上
+- **rlib 缝**：fr-session-title-llm 定义 TitleLlmStream trait（resolve_model_info? 不需要——route 元数据由 provider 选 effort 用；begin/drain/abort 三角=fr-compaction SummarizeStream 判例）+ LogAppend seam（session/title-llm-request append）；first-prompt 壳用 HostExports.require('llm') 实现
+- **投影注册 payload**：permission-presets 判例 {"key","stateVersion",...} 经 METHOD_REGISTER(1000)，fold 字段指本缝端点
+
+### 2026-11-11 — golden 升级取证（28b 剩余③设计输入）
+
+- dsh 快照 apps/cli/tests/profiles/headless/tests/expected/headless-profile/session.expected.jsonl:14 = `session/title`（title "Prove the product headless profile"，messageSeqs:[8]，source fallback）；:15 = `session/title-llm-request`（titleProvider session-title-first-prompt-llm/route {cli-mock,cli-mock}/system=五行提示逐字（与本轮 extract-title-prompt 产物一致）/input=frameMessages 单条 JSON 数组/maxTokens 4096/reasoningEffort "off"/messages[0].source.kind=dsh-session-title-llm）
+- 推论：cli-mock 适配器对标题请求返回 canned 文本（fallback 标题先落、provider 标题后落——两事件序与 fr 触发链一致：用户消息 seq8 → fallback 异步 → header 路由触发 provider → title-llm-request → session/title provider 源）。快照里 provider 臂的 session/title 行在 :15 之后（下一行待核）——fr e2e mock 需 canned 响应产生同一标题文本
+- fr 侧 golden 升级三件：gen-golden-session.py 撤 drop 两标题事件步（物化+占位解析保留）；crates/fr-session/tests/fixtures/golden 重生成；golden_session.rs 撤 TITLE_EVENTS skip（:121 常量与 :360 shapes 过滤）+ e2e mock SSE 补 purpose=session-title 臂
+
+### 2026-11-11 — "30 分钟测试挂死"调试战定案（多实例并发干扰，非代码缺陷）
+
+**症状**：cargo test --workspace 后台跑 30 分钟不完成；gdb 取证挂死进程栈=测试线程 park 在 dougong_dylib::settle_require——projection-cache FLUSH_ALL 内层 require(session-persistence READ=9) 永不结算。
+
+**取证与判别实验（systematic-debugging 四相）**：
+1. /proc 扫描：3 个 host_boot 进程跨三轮运行一致挂死（可复现）+ Nov10 遗留僵尸（12 个 tui-smoke-server + 3 个 16 小时 fr_sdk 孤儿 + 1 个 fr）。
+2. 撤两行 bundle 行 → 单测绿（0.16s）——初判"我的行致病"。
+3. 反证：行活跃单测绿（0.17s）+ host_boot 全二进制绿（8.14s，11/11）+ **干净单实例 workspace 全量绿（~7 分钟，FINAL_EXIT=0，99 套件）**。
+4. **真根因=进程管理事故链**：① 600s 超时转后台的两轮 workspace 测试没杀干净继续跑，我又在上面叠加新跑——最多 4 个 cargo test 实例同机竞速；② pkill 模式匹配到 compound 命令自身（命令行含同串）→ 三次 exit 144 自杀（含误杀最后一轮干净跑 SIGTERM host_boot）；③ Nov10 僵尸抢资源。gdb 捕获的 flush-all 卡点发生在 4 路并发+僵尸环境，隔离条件不可复现。
+5. acp_delegate 负载 flake 一次（隔离 2/2 绿 1.03s）——28a 已知型同款同分类。
+
+**判例锚定**：
+- 同时只允许一个 cargo test 实例；超时转后台的跑必须先确认完成/终止再重跑。
+- pkill 永不用会匹配自身 compound 命令行的模式；用精确 pid 或先 ps 确认。
+- 挂死诊断三板斧：tail 日志看 "has been running for over 60s" → ps -eo etime 找 elapsed 测试进程 → gdb -p <pid> -batch -ex "thread apply all bt" 取栈。
+- 保留意见：4 路人工并发下的 flush-all 卡点未归因到具体机制；若未来**单实例**干净跑再现该卡点=真缺陷（我的 teardown/投影交互），须以新证据重查。
+
+**清理动作**：僵尸全清（12 tui-server + 3 fr_sdk + 1 fr，count=0 复核）。

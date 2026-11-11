@@ -435,6 +435,8 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             "permission-presets",
             "session-persistence",
             "session-projection-cache",
+            "session-title",
+            "session-title-llm",
             "agent-loop",
             "system-prompt",
             "tools",

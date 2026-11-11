@@ -2929,3 +2929,33 @@
 **fr 侧验证**：Cargo.toml 临时 [patch.crates-io] 五件指本地 dougong（lock 需显式 cargo update——patch 版本与 lock 版本不同时 cargo 不自动采纳，warn 提示 run cargo update，判例锚定）→ 两测全绿。收口流程：撤 patch→cargo update 0.7.4（crates.io）→复验两测→fr 四关→config lifecycle（0 failed 预期：12→10 pending 队列）→guard/explain/stamp→提交。
 
 **28a 收口账（2026-11-11）**：fr 四关全绿——fmt ✓ / clippy --workspace --all-targets -D warnings ✓ / workspace test 干净复跑 EXIT=0（首次跑 acp_delegate `the_patched_acp_provider_delegates_to_a_real_child_agent` 负载 flake 一次：reentrancy_cycle 面+120s watchdog，隔离 3/3 过，与 2026-11-10 28t 期 0.7.3 上的已知 flake 同型同分类）/ doc -D warnings ✓。两钉测对 crates.io 0.7.4 绿。config lifecycle **310 passed / 0 failed / 10 skipped**（skip=F1 agents 2+F2 credentials 4 选择器+F3 lsp 2+F4 time-context 2，28b-28e 队列；quality 0.999）；subagent lifecycle 直跑 **28/28 pass quality 1.0**（guard 并行跑出 1 transient fail=同 flake 面，直跑为权威门）；guard：config 0 failed/10 skipped；pending 12→10。**用户裁决：发布 0.7.4 到 crates.io**（权限分类器拦截后 AskUserQuestion 裁 A；五件 abi→dougong→dylib/wasm→loader 依赖序发布成功；`cargo publish` 需 `--registry crates-io`——rsproxy source 替换时 publish 不走默认 registry，判例锚定）。
+
+## 2026-11-11 — Phase 28b 开工：勘察收束 + PRD 治理五处落盘
+
+**勘察收束**（findings「28b 开工勘察」节全录）：fr-wire 32 SERVICE_NAME 无 session-title；负向钉测四锚（quality_scope_gates.rs:37/:54-55/:851-852 + golden_session.rs:121 TITLE_EVENTS）；词表 declare=METHOD_DECLARE_EVENT_TYPES_ENSURE(1005)；fr-llm CallPurpose::SessionTitle 已备；bundles=crates/fr-config/src/bundles/<entry>/fr.patch.yml 四份（headless/tui 启用落点+sdk/acp disabled）；fr-compaction llm begin/drain/abort pull 面判例；user-questions register-answerer 端点引用判例。**触发双门推论**：dsh onMainRequest（llm/stream 前置观测）唯一实载面=all-prompts（provider.spec.ts:449），fr all-prompts 延后 → path 1（session/event request/header）单路移植，path 2 场景记队列；agent/request 是 waterfall 事件不可挪用；fr-tui 显示面不入 28b（dsh 现行权威无 TUI，title 显示仅 web=M5）。
+
+**PRD 治理五处**：19.1:650 排除行删除；19.2 条 45 回填（20 bundle 行+差集 25→23，标题两行移出 19.1 排除组）；条 47 6A 撤销注记；4.5 增三 crate 行+fr-schema 布局补行+依赖方向例外集补全（fr-timeout/fr-schema/fr-session-title-llm）；决策 50 全文落盘。**Edit/Write 退化判例再录**：条 45 三处退化（command-updated/typo-loader/并入充）+决策 50 重复片段（18f 删除外）——全部当场验证逮出并 regex 修复；长中文行写入必须写后即验。
+
+## 2026-11-11 — Phase 28b 实现中段：wire/rails/bundles/两 crate 落码
+
+- **fr-wire** session_title 模块（1700 band：DESCRIBE=1700/REGISTER=1701/GET=1702/RENAME=1703/REFRESH=1704/FOLD_TITLE=1705/FOLD_TITLE_INPUT=1706）；**fr-schema** 两 rail（session-title_row 三必填+first_prompt_row 五必填+timeout 上限 2^31-1+provider/model 可选）+registry 两行；**bundles** 四文件（headless/tui 双行启用 5/40/80+5/10/4096/4096/60000 含 dsh 注释行；sdk/acp 覆盖行 `- id: session-title-llm`+`disabled: true` 在 insert 组前）
+- **fr-session-title-llm 纯 rlib**：resolve（kebab 键+未知键拒/成对校验/timeout 帽，dsh 文案逐字）+resolve_route 三级+execute_session_title_llm（字节上限先于 log/派发；先 append session/title-llm-request 后流；purpose=session-title；UserInput 单 text 块；deadline 走 drain 循环重检+abort 面+SESSION_TITLE_TIMEOUT 码；terminal_finish 分类 stop/tool-calls/max-tokens 返回+error/aborted 抛）；两 seam trait（TitleLlmStream=begin/drain/abort/resolve_model_info 四法 compaction 判例 + TitleLog）
+- **fr-session-title 服务 crate**（cdylib+rlib）：normalize 纯移植（OSC/CSI/ESC/C0C1/方向控制剥离+空白折叠+码点安全截断+fallback 词/字节双帽；strip_csi 按 regex 三段类精确语义重写）+types（wire camelCase 逐字）+service 核心（TitleSeams 五法 trait+并发账 revision/pending/active/fallback_in_flight+ensure_fallback 检查-推导-append 重查+supersede 返回 cancel 目标后 fire+assert_current 四重校验+run_provider 生成线程+start_generation 携 reply 通道供 refresh 同步等待+validate_provider_result 文案逐字）+plugin_shell（descriptor provide/inject/listen 三事件+setup 内投影注册（title v1/titleInput v3 fold 端点回指）+词表 ENSURE declare+serve 六臂+on_event 快路径入队+teardown dispose join 纪律）
+- **调试实录**：约 15 轮 clippy -D warnings 收敛（significant_drop_tightening 显式 drop MutexGuard/derive_partial_eq_without_eq 全类型补 Eq/while_let_on_iterator allow reason/needless_pass_by_value 引用化）+三轮借用冲突修复（闭包内双借/线程逃逸引用 route_owned 克隆）；**教训**：多修丁合一批 python heredoc 时常因中途 assert 失败整批不写盘（两次）——复杂多丁必须逐丁独立小脚本+每步 cargo check
+
+## 2026-11-11 — Phase 28b 实现后段：装配翻转完成 + 剩余队列
+
+**装配翻转（已完成并验证）**：
+- 冻结名单测试 `default_assembly_matches_the_frozen_m1_manifest`（dump_cli.rs）：20 行清单落（session-title/session-title-llm 插 session-projection-cache 后）→ 12/12 绿
+- quality_scope_gates 四锚翻转全绿（13/13）：PRD_44_EXCLUDED_SEAMS 清空（注释载决策 50 撤销）；FR_WIRE_SERVICE_NAMES 增 session-title；manifest 负向断言转正（headless bundle 双行正向钉）；PRD_191_EXCLUDED_NAMES 删 session-title；测试文档注释同步
+- **导出表撞号根修（18b 判例复用）**：provider cdylib 链接 fr-session-title rlib 时 DOUGONG_PLUGIN_EXPORTS 重复——根因=服务 crate 导出表与泛型单态化同模块，依赖 crate rlib 链接把整个 codegen unit 拉进工件；修复=导出表独立 src/export.rs 模块（fr-llm/fr-attachment 判例同款：version script 把导出符号提升为 GC root，符号 codegen unit 不得与可被拉取的单态化共存）；provider 依赖走 default-features=false+feature 守卫照 cache 判例
+- acp_delegate 并行负载 flake 一次（串行过，28a 已知型）
+
+**剩余队列（28b 收口前）**：
+1. **27 场景测试**：normalize/fallback 帽/触发门/supersession/rename 钉与解钉/fold 两投影/llm 库六面/first-prompt 解析与逐字提示/装配双行与 disabled/跨字段校验——服务 crate 纯核单测（fake seams 判例）+fr-schema rail 钉测+host 装配钉测；绑 session spec 27 个 pending 选择器（bind-session-tests.py 图扩）
+2. **golden 升级含标题行**：gen-golden-session.py 撤「drop 两标题事件」步（保留物化+占位解析）；golden_session.rs 撤 TITLE_EVENTS skip 面；e2e mock SSE 服务器补标题请求臂（purpose=session-title 的 canned 响应，对齐 dsh cli-mock 的 canned title 产出——开工先读 dsh apps/cli cli-mock-llm.ts 的标题臂与 expected 快照的两标题行文本）；golden_session.rs:121 TITLE_EVENTS 常量改道
+3. **四关全跑**（fmt 已随翻转跑过；clippy workspace 全绿已验；workspace test 后台跑动中；doc 未跑）→ lifecycle（session spec 直跑）→ guard → explain/stamp → 提交
+
+## 2026-11-11 — "30 分钟挂死"定案 + workspace 全量绿收据
+
+干净单实例跑：**FINAL_EXIT=0，99 套件全绿**（~7 分钟），标题族行全程活跃。根因=我自己叠加并发 cargo test 实例 + Nov10 僵尸堆积 + pkill 自匹配误杀（三次 exit 144）；非新代码缺陷（判别实验三连：行撤/行留单测/行留全二进制全绿）。acp_delegate 负载 flake 一次（隔离绿，28a 已知型）。僵尸 16 个全清。调试全录 findings「30 分钟测试挂死调试战定案」节。**剩余队列不变**：27 场景测试+绑定 → golden 升级含标题行 → 四关+七步收口。

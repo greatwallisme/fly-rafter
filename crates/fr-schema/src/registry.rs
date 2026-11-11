@@ -737,6 +737,11 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-subagent-acp", subagent_acp_row()),
         ("fr-ptc", ptc_row()),
         ("fr-session-projection-cache", projection_cache_row()),
+        ("fr-session-title", session_title_row()),
+        (
+            "fr-session-title-first-prompt-llm",
+            session_title_first_prompt_row(),
+        ),
         ("fr-agent-loop", agent_loop_row()),
         ("fr-system-prompt", system_prompt_row()),
         ("fr-tools", tools_row()),
@@ -1152,6 +1157,79 @@ fn required_integer_property(name: &str, min: i64, description: &str) -> Propert
             description: Some(description.to_owned()),
         },
     }
+}
+
+/// The `fr-session-title` declaration (dsh session-title Config 1:1,
+/// kebab-case keys): the three required deterministic-fallback and
+/// accepted-title limits with no defaults (the bundle rows supply
+/// 5/40/80). The cross-field `fallback-max-bytes` <= `max-title-bytes`
+/// bound is the activation-time revalidation (the 002/22d judgment).
+fn session_title_row() -> Schema {
+    object(vec![
+        required_integer_property(
+            "fallback-max-words",
+            1,
+            "Maximum whitespace-delimited words in the built-in fallback title.",
+        ),
+        required_integer_property(
+            "fallback-max-bytes",
+            1,
+            "Maximum UTF-8 bytes in the built-in fallback title.",
+        ),
+        required_integer_property(
+            "max-title-bytes",
+            1,
+            "Maximum UTF-8 bytes in any accepted title.",
+        ),
+    ])
+}
+
+/// The `fr-session-title-first-prompt-llm` declaration (dsh
+/// session-title-first-prompt-llm Config 1:1, kebab-case keys): the
+/// provider's two title-length targets plus the five shared execution
+/// controls, all required with no defaults (the bundle row supplies
+/// 5/10/4096/4096/60000). The `timeout-ms` ceiling is the shared timer
+/// bound (2^31-1); `provider`/`model` are the optional explicit route
+/// pair the execution library resolves together.
+fn session_title_first_prompt_row() -> Schema {
+    object(vec![
+        required_integer_property("target-words", 1, "Target word count for non-CJK titles."),
+        required_integer_property(
+            "target-cjk-characters",
+            1,
+            "Target character count for Chinese, Japanese, or Korean titles.",
+        ),
+        required_integer_property(
+            "max-input-bytes",
+            1,
+            "Maximum UTF-8 bytes in the provider-prepared user input.",
+        ),
+        required_integer_property(
+            "max-output-tokens",
+            1,
+            "Output-token cap for the title request, independent of conversation requests.",
+        ),
+        Property {
+            name: "timeout-ms".to_owned(),
+            required: true,
+            schema: Schema::Integer {
+                min: Some(1),
+                max: Some(2_147_483_647),
+                default: None,
+                description: Some(
+                    "End-to-end auxiliary request deadline in milliseconds.".to_owned(),
+                ),
+            },
+        },
+        optional_string_property(
+            "provider",
+            "Explicit provider route half; must be paired with `model`.",
+        ),
+        optional_string_property(
+            "model",
+            "Explicit model id half; must be paired with `provider`.",
+        ),
+    ])
 }
 
 /// The `fr-session-projection-cache` declaration: both write-behind

@@ -443,6 +443,44 @@ pub mod session_projections {
     pub const METHOD_VIEW: u32 = 1008;
 }
 
+/// The `'session-title'` service face (owner crate `fr-session-title`;
+/// the dsh `ctx.sessionTitle` seam, kebab per the fr-wire judgment —
+/// PRD 4.4 roster name realized by REQ-FR-SESSION-24, decision 50).
+///
+/// Four dsh service methods (get/rename/refresh/register) plus the two
+/// projection fold endpoints the registration carries (`title` v1 and
+/// `titleInput` v3, the dsh projection keys verbatim). The selectors sit
+/// in the 1700+ band: free of the tool, fs, session-query, skills,
+/// user-questions, goals and projections bands of the shared artifacts.
+pub mod session_title {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "session-title";
+    /// Shell metadata echo (`{}`).
+    pub const METHOD_DESCRIBE: u32 = 1700;
+    /// Register the sole title provider (`{id, automatic, endpoint}`
+    /// → `{}`; the dsh `sessionTitle.register`, the answerer
+    /// endpoint-reference precedent).
+    pub const METHOD_REGISTER: u32 = 1701;
+    /// Read the latest folded title snapshot (`{id}` → `{snapshot}` or
+    /// `{}`; the dsh `sessionTitle.get`).
+    pub const METHOD_GET: u32 = 1702;
+    /// Accept an explicit user title (`{id, title}` → `{snapshot}`; the
+    /// dsh `sessionTitle.rename`; empty-normalized input refuses with
+    /// the title-invalid diagnostic).
+    pub const METHOD_RENAME: u32 = 1703;
+    /// Retry the provider or re-derive the fallback over a user pin
+    /// (`{id}` → `{snapshot}` or `{}`; the dsh `sessionTitle.refresh`).
+    pub const METHOD_REFRESH: u32 = 1704;
+    /// The `title` projection's pure folding endpoint — the full log
+    /// (`{header, inheritedEventCount, events}`) to `{state: string|null}`
+    /// (Q110′A′; the dsh client view shape).
+    pub const METHOD_FOLD_TITLE: u32 = 1705;
+    /// The `titleInput` projection's pure folding endpoint — the full
+    /// log to `{state: {first, count, lastSeq}|null}` (the bounded
+    /// aggregate).
+    pub const METHOD_FOLD_TITLE_INPUT: u32 = 1706;
+}
+
 /// The `'permission-presets'` service face (owner crate
 /// `fr-permission-presets`).
 pub mod permission_presets {

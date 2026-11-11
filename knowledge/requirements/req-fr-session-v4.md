@@ -37,6 +37,7 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - [REQ-FR-SESSION-21] 写侧坐标正数 MUST（2026-10-24 裁决 B 案，19.2 条 17）：system/message 与 developer/message 的写侧 admission 对 turn 或 step 为 0 即拒（文案 `session event <type> turn must be positive` / `session event <type> step must be positive` 四条），镜像存储侧 positivity 门（dsh assertV4SystemMessageFields / assertV4DeveloperData developer 分支的读侧族）；turn/step 编号自 1 起；turn 链单调性不入写侧（读侧专属不变量）。
 - [REQ-FR-SESSION-22] 写侧 system/message 保护头 MUST（2026-10-24 裁决 B 案，19.2 条 18）：surface 非空且保护头缺席时的 system/message 写入即拒，文案与存储侧逐字一致（`system/message requires a protected first surface head`）；空 surface 首插 system/message 建立保护头，单节点 system/message 重写转移保护头——写侧折叠状态与读侧 fold_surface 语义逐点一致，seed 重放同受检。
 - [REQ-FR-SESSION-23] 投影缓存 MUST（2026-11-09 用户裁「新开功能切片」，dsh session-projection-cache 1:1）：fr-session 投影注册表按 (sessionId, key) 持有单元状态与 observedSeq；fr-session-projection-cache 插件在 storage-domain 的 `session_projcache` 域（v7、表 `sessions`、per-record 布局）持久化每会话 checkpoint `{identity, rows: {key: {ver, seq, val}}}`；三个 mandatory 写点 = `session/created`、`turn/end`、`session/disposed`，其余事件按 `write-every-events`/`write-interval-ms`（默认 bundle 200/5000，kebab 键）节流；写失败 fail-soft（警告后自愈，不损事件路径）；读路径按身份（formatVersion/createdAt/cwd/isSeeded/inheritedEventCount）与 ver 匹配接受记录，不匹配即丢并回落全量冷读；coldSnapshot 从 checkpoint 水位补尾事件并回写；hydratePrepared 播种并在 malformed 时回退全量；cachedSnapshot/cachedPredecessorTitle 提供零 I/O listing 视图；缓存永不作为权威，不得产生错误值。
+- [REQ-FR-SESSION-24] 会话标题生成面 MUST（2026-11-10 用户裁「session-title,session-title-llm 要实现」+批 2 定稿，dsh packages/session/{session-title,session-title-llm,session-title-first-prompt-llm} 1:1）：三 crate 布局=fr-session-title（服务插件，provide `session-title` 缝：get/rename/refresh/register 四法 seam 级全量、单槽 provider 注册、title/titleInput 两投影注册、session/event 监听与并发账 revision/pending/active、teardown drain）+ fr-session-title-llm（纯库：辅助标题 LLM 执行策略——route 解析（显式对→logged route→报错）、字节上限在 log/dispatch 之前抛、先 append `session/title-llm-request` 后流式、purpose=session-title、deadline 组合、迟到成功拒绝、finish 分类）+ fr-session-title-first-prompt-llm（provider 插件：automatic=first-prompt，五行系统提示逐字（脚本抽取）、target-words/target-cjk-characters 与五共享键全必填、EMPHASIS_WRAPPER 解析、只收 finish=stop、reasoning effort 取 efforts[0] 地板）；事件两 kind `session/title`+`session/title-llm-request` 经词表 declare 激活（v4 校验器已预留，fr-session 零改动）；config 三键 fallback-max-words/fallback-max-bytes/max-title-bytes 全必填+跨字段 fallback-max-bytes≤max-title-bytes 激活期再校验；装配=base/headless/tui 双行启用（session-title 5/40/80 + session-title-llm 挂 first-prompt provider 5/10/4096/4096/60000 含 dsh 注释行），sdk/acp 双行 disabled:true（dsh sdk-app/acp-app 同型）；触发=path 1 单路（合格用户消息→pending 调度+异步保底 fallback；provider 启动=request/header 晚于消息且 route 匹配；fork 不触发；user 钉住）；dsh onMainRequest（llm/stream 全局前置观测）不移植（其唯一实载面=all-prompts 中途修订，fr all-prompts 延后同 dsh 实验态口径）；服务四法不新增入口 rename wire 面（fr 无 session-controller/gateway，web M5 延后）；golden 对拍升级含标题行（22e fixture 重生成）。
 ## Scenarios
 
 Rule: REQ-FR-SESSION-1 — v4 事件全集与 EpochHeader
@@ -678,6 +679,143 @@ Rule: REQ-FR-SESSION-23 — 投影缓存持久化
   当 分别 checkpoint 与读取时
   那么 两会话的记录与状态互不串扰
 
+Rule: REQ-FR-SESSION-24 — 会话标题生成面
+
+场景: 首条合格消息触发 fallback 标题
+  假设 会话收到首条 source.kind=user 且归一化非空的文本消息
+  当 服务收到该 user/message 事件且尚无标题时
+  那么 异步保底导出 fallback 标题（首 N 词再截字节帽）并 append session/title（source=fallback，messageSeqs=[首条 seq]）
+
+场景: 归一化剥离控制序列并截断
+  假设 标题文本含 OSC/CSI/ESC/C0C1/方向控制字符
+  当 服务归一化该文本时
+  那么 剥离全部控制序列、折叠空白为单空格、UTF-8 码点安全截断到 max-title-bytes 并 trimEnd
+
+场景: fallback 词数与字节双帽
+  假设 首条消息文本超过 fallbackMaxWords 或 fallbackMaxBytes
+  当 服务导出 fallback 时
+  那么 先取前 fallback-max-words 个空白词再截 fallback-max-bytes 字节，两帽取更严者
+
+场景: rename 钉住标题
+  假设 会话已有自动标题或尚无标题
+  当 调 rename 写入合法文本时
+  那么 supersede 在途自动生成并 append source=user 的 session/title（messageSeqs=[]），此后自动生成停止调度
+
+场景: rename 空归一化拒绝
+  假设 rename 收到归一化为空的输入（纯控制字符/空白）
+  当 校验该输入时
+  那么 拒绝并返回标题无效错误（SessionTitleInvalidError 语义）
+
+场景: refresh 解钉
+  假设 有 standing user 钉且 refresh 到达
+  当 无 provider 时 refresh
+  那么 同步重导 fallback 覆盖用户钉；有 provider 时 supersede 后按 logged route 启动一次生成
+
+场景: provider 启动双门
+  假设 pending 在册
+  当 request/header 事件晚于该消息且 route 与主请求一致时
+  那么 启动 provider 生成；header 不晚于消息的事件序不启动
+
+场景: fork 不触发
+  假设 会话由 fork 创建（parentSession 存在）
+  当 首条合格用户消息到达时
+  那么 不调度 provider 生成（fallback 仍可用）
+
+场景: supersession 中止在途生成
+  假设 provider 生成在途且新合格消息到达（或 rename/refresh 竞入）
+  当 服务 supersede 时
+  那么 在途工作被中止（revision++），陈旧完成的四重校验（注册/revision/活跃槽/会话身份）拒绝提交
+
+场景: provider 单槽注册
+  假设 已有一个 provider 在册且未开始 disposal
+  当 第二个 provider 尝试注册时
+  那么 拒绝并报已注册错误；首个 disposal 开始后允许新注册，closing provider 的迟到结果永不提交
+
+场景: provider 结果校验拒绝畸形
+  假设 provider 返回畸形结果（title 非串/空、messageSeqs 空/无序/越快照）
+  当 服务校验该结果时
+  那么 拒绝提交并保持既有标题不变
+
+场景: 持久化往返 fold 最新胜
+  假设 会话日志含多个 session/title 事件
+  当 折叠该日志时
+  那么 返回最新事件快照（title/messageSeqs/source/eventSeq/updatedAt）
+
+场景: titleInput 有界聚合
+  假设 会话累计大量合格用户消息
+  当 折叠 titleInput 投影时
+  那么 状态保持 {first, count, lastSeq} 有界聚合，不随日志长度增长
+
+场景: 字节上限在日志与派发之前抛
+  假设 provider 准备的输入超过 max-input-bytes
+  当 执行标题 LLM 请求时
+  那么 在 append 日志与派发之前即拒绝
+
+场景: route 解析三级
+  假设 配置了显式 provider/model 对
+  当 解析 route 时
+  那么 显式对优先；未配对时用 logged route；两者皆无报错
+
+场景: provider/model 成对校验
+  假设 配置只给 provider 或只给 model
+  当 激活期校验该配置时
+  那么 拒绝（provider and model must be supplied together）
+
+场景: timeoutMs 上限
+  假设 timeoutMs 超过 MAX_TIMER_DELAY_MS
+  当 激活期校验该配置时
+  那么 拒绝（must not exceed 2^31-1）
+
+场景: 先记录后派发
+  假设 标题 LLM 请求通过输入帽检查
+  当 执行时
+  那么 先 append session/title-llm-request（记录在失败时也存留）再流式
+
+场景: 迟到成功拒绝
+  假设 流期间或完成后 deadline/abort 触发
+  当 迟到的成功结算到达时
+  那么 仍按取消拒绝，不提交
+
+场景: finish 分类
+  假设 流正常结算
+  当 分类 finish 时
+  那么 stop/tool-calls/max-tokens 返回给 provider 解释；error/aborted 抛原消息与码
+
+场景: first-prompt 解析七案
+  假设 模型输出含首非空行/星号整行强调/内部强调/多行
+  当 provider 解析输出时
+  那么 取首非空行；整行星号包裹剥离（inner 含 marker 则保留原行）；纯 reasoning 流与工具块拒绝
+
+场景: first-prompt 只收 stop
+  假设 模型以 tool-calls 或 max-tokens 结束
+  当 provider 解释响应时
+  那么 拒绝（逐字文案 'title output must contain text only'/'title output reached maxOutputTokens'）
+
+场景: first-prompt 系统提示逐字
+  假设 first-prompt provider 构造标题请求
+  当 生成系统提示时
+  那么 五行提示逐字等于 dsh 源（含 targetWords/targetCjkCharacters 插值），由脚本从 dsh 源文件抽取生成常量
+
+场景: 装配默认双行启用
+  假设 headless/tui 入口装载默认 bundle
+  当 列举装配行时
+  那么 session-title 行（5/40/80）与 session-title-llm 行（挂 first-prompt，5/10/4096/4096/60000）在册且启用
+
+场景: sdk/acp 标题行禁用
+  假设 sdk/acp 入口装载默认 bundle
+  当 列举装配行时
+  那么 两行在册但 disabled:true（dsh sdk-app/acp-app 同型）
+
+场景: 跨字段校验拒绝
+  假设 fallback-max-bytes > max-title-bytes
+  当 激活期再校验该行时
+  那么 拒绝（must not exceed maxTitleBytes）
+
+场景: golden 对拍含标题行
+  假设 22e golden fixture 已重生成（含标题行）
+  当 headless 全流程对拍时
+  那么 fr 会话日志与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）
+
 ## Dependencies
 
 None.
@@ -696,7 +834,12 @@ None.
 - doc/prd.md#7.4: deriveMessages 冻结请求必须可逐字节重现——对照测试锚点
 - doc/prd.md#7.5: fork 与子代理会话不可被续用
 - doc/prd.md#7.6: abort 补合成 tool/result
-- doc/prd.md#19.1: 会话标题生成面排除（session-title/session-title-llm 装配双行与标题请求，fr 不实现；2026-11-04 用户裁决 6A，决策 47）——「会话标题生成」Rule 两场景随排除撤除，M1 验收 3 对拍基准两侧无标题行
+- dsh packages/session/session-title/{src,tests}: 服务/归一化/types 全实现（REQ-FR-SESSION-24 真源，决策 50）
+- dsh packages/session/session-title-llm/src/index.ts: 辅助 LLM 执行策略全实现（REQ-FR-SESSION-24 真源）
+- dsh packages/session/session-title-first-prompt-llm/src/index.ts: first-prompt provider 全实现（REQ-FR-SESSION-24 真源）
+- dsh packages/bundle/base/cordis.patch.yml:60-77: 装配双行真源（5/40/80 + 5/10/4096/4096/60000 含注释）
+- dsh packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9: disabled:true 覆盖行真源
+- doc/prd.md#19.1: 会话标题生成面排除行已随 2026-11-10 决策 50 删除（原 2026-11-04 用户裁决 6A 撤销）；「会话标题生成」Rule 场景随决策 50 回归并按 dsh 三包深读全量重建（27 场景）
 - confidence: high（PRD 第 7 节字段级规格）
 - doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）
 

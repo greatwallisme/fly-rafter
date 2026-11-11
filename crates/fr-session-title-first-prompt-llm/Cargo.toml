@@ -1,0 +1,35 @@
+[package]
+name = "fr-session-title-first-prompt-llm"
+description = "Fly Rafter first-human-message model provider for the session-title service: verbatim five-line system prompt, one-line parsing with emphasis stripping, and stop-only acceptance (dsh session-title-first-prompt-llm parity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["plugin-export"]
+# The dylib export symbol is omitted when the rlib is linked into another
+# plugin's test binary (two `DOUGONG_PLUGIN_EXPORTS` symbols collide).
+plugin-export = []
+
+[dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
+dougong-abi.workspace = true
+fr-llm.workspace = true
+# The dylib export symbol is omitted (two `DOUGONG_PLUGIN_EXPORTS`
+# symbols collide when this crate's test binary links the service rlib).
+fr-session-title = { workspace = true, default-features = false }
+fr-session-title-llm.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

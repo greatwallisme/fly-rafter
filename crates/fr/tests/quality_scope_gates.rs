@@ -50,9 +50,10 @@ const PRD_44_SEAM_NAMES: &[&str] = &[
 /// `fr-tools-builtin`, not a standalone service seam.
 const PRD_44_TOOL_CARRIED_SEAMS: &[&str] = &["web", "lsp", "goals"];
 
-/// The 4.4 roster name excluded from implementation by the PRD 19.1
-/// ruling 6A row (the session-title generation face; 2026-11-04).
-const PRD_44_EXCLUDED_SEAMS: &[&str] = &["session-title"];
+/// The 4.4 roster names excluded from implementation. The session-title
+/// generation face joined the implementation at REQ-FR-SESSION-24
+/// (decision 50, 2026-11-10), so the ruling-6A exclusion is empty today.
+const PRD_44_EXCLUDED_SEAMS: &[&str] = &[];
 
 /// The frozen fr-wire service-name extension set (the M1 seams beyond
 /// the dsh roster, bidirectionally pinned against the const values).
@@ -78,6 +79,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "session-persistence",
     "session-projections",
     "session-query",
+    "session-title",
     "shell",
     "skills",
     "spill-store",
@@ -126,7 +128,6 @@ const PRD_191_EXCLUDED_NAMES: &[&str] = &[
     "session-format",
     "subagent-claude-code",
     "subagent-codex",
-    "session-title",
 ];
 
 /// The entry crates no domain crate may depend on (PRD 4.5 direction).
@@ -778,8 +779,8 @@ fn no_crate_depends_on_the_entry_crates() {
 /// fr-wire const values are bidirectionally pinned against the frozen
 /// M1 extension set, the guard seams carry their own consts, the
 /// tool-carried seams (web/lsp/goals) keep their baked carriers, the
-/// excluded `session-title` stays absent, and every rostered event name
-/// appears verbatim in the tree.
+/// exclusion set stays empty since decision 50 (session-title is a real
+/// seam now), and every rostered event name appears verbatim in the tree.
 #[test]
 fn service_seams_and_events_match_the_prd_44_roster() {
     let root = workspace_root();
@@ -845,11 +846,15 @@ fn service_seams_and_events_match_the_prd_44_roster() {
             "the {carrier} carrier stays in the builtin shell"
         );
     }
-    let manifest =
-        std::fs::read_to_string(root.join("crates/fr/src/manifest.rs")).expect("manifest readable");
+    // Decision 50 revoked ruling 6A: the headless bundle now carries the
+    // two session-title rows (the golden bundle read pins them).
+    let headless_bundle =
+        std::fs::read_to_string(root.join("crates/fr-config/src/bundles/headless/fr.patch.yml"))
+            .expect("headless bundle readable");
     assert!(
-        !manifest.contains("session-title"),
-        "no session-title assembly row may exist (19.1 ruling 6A)"
+        headless_bundle.contains("- id: session-title\n")
+            && headless_bundle.contains("- id: session-title-llm\n"),
+        "the headless bundle carries both session-title rows (decision 50)"
     );
     let mut missing_events = Vec::new();
     let sources = all_source_texts();
