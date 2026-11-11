@@ -119,6 +119,32 @@ impl HostLink {
         serde_json::from_slice(&reply)
             .map_err(|error| format!("session-title reply decode failed: {error}"))
     }
+
+    /// One capability grant: the committed provider of `target_service`
+    /// may require this activation's `granted_service` without a static
+    /// inject (the fr-ptc D31 judgment; the projection fold relay is the
+    /// narrow participation this activation shares).
+    fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until this activation's
+        // teardown returns; both names are read-only byte strings for
+        // the call's duration (the same contract as `require`/`emit`).
+        let status = unsafe {
+            (self.host.grant)(
+                self.host.host_handle,
+                target_service.as_ptr(),
+                target_service.len(),
+                granted_service.as_ptr(),
+                granted_service.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "grant {granted_service} to {target_service} failed with host status {status}"
+            ))
+        }
+    }
 }
 
 /// The wire seams one title service consumes (the dsh ctx faces over the
@@ -193,6 +219,12 @@ impl ShellState {
     /// declares (the dsh constructor registrations).
     fn setup(link: HostLink, config: &Value) -> Result<Self, String> {
         let resolved = resolve_service_config(config)?;
+        // The fold relay runs in the session kernel's activation: grant it
+        // this service before the projection registrations can trigger a
+        // fold (the dsh projections registry shares the fold closure with
+        // the relay; the grant is the dougong capability carrier).
+        link.grant(session_persistence::SERVICE_NAME, "session-title")
+            .map_err(|error| format!("session-title fold relay grant failed: {error}"))?;
         let service = Arc::new(TitleService::new(resolved, Arc::new(WireSeams { link })));
         service.start_worker();
         link.require(

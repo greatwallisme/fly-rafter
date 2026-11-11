@@ -136,7 +136,12 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
         eprintln!("fr: cannot resolve the fr home");
         return ExitCode::from(1);
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers run as runtime tasks, and a
+    // blocking drive on one worker is serviced by the others (a
+    // current-thread runtime's only thread starving the driver is the
+    // 2026-11-11 deadlock the kernel now refuses outright).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build();
     let Ok(runtime) = runtime else {

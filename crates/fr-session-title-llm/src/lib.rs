@@ -11,6 +11,8 @@
 
 use std::time::Instant;
 
+use serde_json::Value;
+
 use fr_llm::adapter::CallPurpose;
 use fr_llm::assembler::BlockAssembler;
 use fr_llm::generation::{DrainReply, WireGenerateOptions, WireModelInfo, WireRequestMessage};
@@ -295,6 +297,38 @@ fn drain_into(
     }
 }
 
+/// Assembles the exact `session/title-llm-request` record body (the dsh
+/// record literal; the wire keys are camelCase verbatim).
+fn title_llm_request_record(
+    title_provider: &str,
+    message_seqs: &[u64],
+    route: &SessionTitleModelIdentity,
+    system: &str,
+    input: &str,
+    max_tokens: u64,
+    reasoning_effort: Option<&fr_wire::ReasoningEffortId>,
+) -> Value {
+    let mut record = serde_json::json!({
+        "titleProvider": title_provider,
+        "messageSeqs": message_seqs,
+        "route": route,
+        "system": system,
+        "maxTokens": max_tokens,
+    });
+    // The auxiliary request message carries a fresh identity (the dsh
+    // createUserMessage shape: every message gets a random id).
+    record["messages"] = serde_json::json!([{
+        "id": uuid::Uuid::new_v4().to_string(),
+        "role": "user",
+        "content": [{ "type": "text", "text": input }],
+        "source": { "kind": "dsh-session-title-llm" },
+    }]);
+    if let Some(effort) = reasoning_effort {
+        record["reasoningEffort"] = serde_json::json!(effort);
+    }
+    record
+}
+
 /// Execute one prepared auxiliary title request (the dsh
 /// `executeSessionTitleLlm` 1:1).
 ///
@@ -370,21 +404,15 @@ pub fn execute_session_title_llm(
     if let Some(effort) = (prepared.select_reasoning_effort)(&model_info) {
         options.reasoning_effort = Some(effort);
     }
-    let mut record = serde_json::json!({
-        "titleProvider": title_provider,
-        "messageSeqs": prepared.message_seqs,
-        "route": route,
-        "system": prepared.system,
-        "maxTokens": config.max_output_tokens,
-    });
-    record["messages"] = serde_json::json!([{
-        "role": "user",
-        "content": [{ "type": "text", "text": prepared.input }],
-        "source": { "kind": "dsh-session-title-llm" },
-    }]);
-    if let Some(effort) = &options.reasoning_effort {
-        record["reasoningEffort"] = serde_json::json!(effort);
-    }
+    let record = title_llm_request_record(
+        title_provider,
+        &prepared.message_seqs,
+        &route,
+        &prepared.system,
+        &prepared.input,
+        config.max_output_tokens,
+        options.reasoning_effort.as_ref(),
+    );
     log.append("session/title-llm-request", record)
         .map_err(|message| TitleLlmError {
             message,
@@ -423,4 +451,583 @@ pub fn execute_session_title_llm(
         finish,
         model: route,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use fr_wire::KnownContentBlock;
+    use fr_wire::stream::{KnownStreamChunk, StreamChunk};
+
+    fn config() -> SessionTitleLlmConfig {
+        SessionTitleLlmConfig {
+            max_input_bytes: 4096,
+            max_output_tokens: 256,
+            timeout_ms: 60_000,
+            provider: None,
+            model: None,
+        }
+    }
+
+    fn logged_route() -> SessionTitleModelIdentity {
+        SessionTitleModelIdentity {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+        }
+    }
+
+    fn prepared(input: &str) -> PreparedRequest {
+        PreparedRequest {
+            system: "SYS".to_owned(),
+            input: input.to_owned(),
+            message_seqs: vec![1],
+            select_reasoning_effort: |_model| None,
+        }
+    }
+
+    fn model_info(efforts: &[(&str, &str)]) -> WireModelInfo {
+        let efforts: Vec<serde_json::Value> = efforts
+            .iter()
+            .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "provider": "p",
+            "id": "m",
+            "name": "Model M",
+            "reasoning": { "efforts": efforts },
+        }))
+        .expect("model info fixture")
+    }
+
+    /// Shared call-order log for the log-before-stream ordering pin.
+    type Trace = Arc<Mutex<Vec<&'static str>>>;
+
+    fn trace() -> Trace {
+        Arc::new(Mutex::new(Vec::new()))
+    }
+
+    fn push_op(trace: &Trace, op: &'static str) {
+        trace.lock().expect("trace lock").push(op);
+    }
+
+    fn trace_ops(trace: &Trace) -> Vec<&'static str> {
+        trace.lock().expect("trace lock").clone()
+    }
+
+    struct VecLog {
+        records: Mutex<Vec<(String, Value)>>,
+        trace: Trace,
+    }
+
+    impl VecLog {
+        fn records(&self) -> Vec<(String, Value)> {
+            self.records.lock().expect("records lock").clone()
+        }
+    }
+
+    impl TitleLog for VecLog {
+        fn append(&self, event_type: &str, data: Value) -> Result<(), String> {
+            push_op(&self.trace, "log");
+            self.records
+                .lock()
+                .expect("records lock")
+                .push((event_type.to_owned(), data));
+            Ok(())
+        }
+    }
+
+    /// One scripted drain step: optional pre-drain delay, chunks, and the
+    /// done flag; an Err fails that drain call.
+    struct Step {
+        delay: Option<Duration>,
+        outcome: Result<(Vec<StreamChunk>, bool), String>,
+    }
+
+    fn step(chunks: Vec<StreamChunk>, done: bool) -> Step {
+        Step {
+            delay: None,
+            outcome: Ok((chunks, done)),
+        }
+    }
+
+    struct FakeStream {
+        script: VecDeque<Step>,
+        trace: Trace,
+        begins: Vec<Value>,
+        aborts: u32,
+        model_info: WireModelInfo,
+        begin_error: Option<String>,
+    }
+
+    impl FakeStream {
+        fn new(trace: Trace, model_info: WireModelInfo) -> Self {
+            Self {
+                script: VecDeque::new(),
+                trace,
+                begins: Vec::new(),
+                aborts: 0,
+                model_info,
+                begin_error: None,
+            }
+        }
+    }
+
+    impl TitleLlmStream for FakeStream {
+        fn resolve_model_info(
+            &mut self,
+            _provider: &str,
+            _model: &str,
+        ) -> Result<WireModelInfo, String> {
+            Ok(self.model_info.clone())
+        }
+
+        fn begin(&mut self, request: WireGenerateOptions) -> Result<String, String> {
+            push_op(&self.trace, "begin");
+            if let Some(error) = self.begin_error.take() {
+                return Err(error);
+            }
+            self.begins
+                .push(serde_json::to_value(&request).expect("options serialize"));
+            Ok("g1".to_owned())
+        }
+
+        fn drain(&mut self, _generation: &str) -> Result<DrainReply, String> {
+            match self.script.pop_front() {
+                Some(Step { delay, outcome }) => {
+                    if let Some(delay) = delay {
+                        std::thread::sleep(delay);
+                    }
+                    let (chunks, done) = outcome?;
+                    Ok(DrainReply {
+                        session_id: None,
+                        generation_id: "g1".to_owned(),
+                        chunks,
+                        done,
+                    })
+                }
+                None => Ok(DrainReply {
+                    session_id: None,
+                    generation_id: "g1".to_owned(),
+                    chunks: Vec::new(),
+                    done: true,
+                }),
+            }
+        }
+
+        fn abort(&mut self, _generation: &str) -> Result<(), String> {
+            self.aborts += 1;
+            Ok(())
+        }
+    }
+
+    fn text_then_finish(text: &str, reason: FinishReason) -> Vec<StreamChunk> {
+        vec![
+            StreamChunk::Known(KnownStreamChunk::TextDelta {
+                index: 0,
+                text: text.to_owned(),
+            }),
+            StreamChunk::Known(KnownStreamChunk::Finish {
+                reason,
+                replay_state: None,
+            }),
+        ]
+    }
+
+    fn stop_finish() -> FinishReason {
+        FinishReason::Known(FinishReasonKind::Stop)
+    }
+
+    /// One failure-tagged finish built from its wire shape (the Failure
+    /// struct carries adapter-owned fields the wire defaults).
+    fn failure_finish(kind: &str, message: &str, code: &str) -> FinishReason {
+        serde_json::from_value(serde_json::json!({
+            "kind": kind,
+            "failure": { "message": message, "code": code },
+        }))
+        .expect("finish reason fixture")
+    }
+
+    fn run(
+        stream: &mut FakeStream,
+        log: &VecLog,
+        config: &SessionTitleLlmConfig,
+        prepared: &PreparedRequest,
+    ) -> Result<SessionTitleLlmResponse, TitleLlmError> {
+        let route = logged_route();
+        execute_session_title_llm(stream, log, config, Some(&route), "s1", "prov", prepared)
+    }
+
+    // The kebab config resolves its three required limits, refuses unknown
+    // keys and non-positive values with the dsh diagnostics verbatim.
+    #[test]
+    fn resolve_config_rejects_unknown_keys_and_bad_limits() {
+        assert_eq!(
+            resolve_session_title_llm_config(&serde_json::json!(3)),
+            Err("session-title-llm: configuration is required".to_owned())
+        );
+        assert_eq!(
+            resolve_session_title_llm_config(&serde_json::json!({
+                "max-input-bytes": 1,
+                "max-output-tokens": 1,
+                "timeout-ms": 1,
+                "nope": true,
+            })),
+            Err("session-title-llm: unknown config key \"nope\"".to_owned())
+        );
+        assert_eq!(
+            resolve_session_title_llm_config(&serde_json::json!({
+                "max-input-bytes": 1,
+                "timeout-ms": 1,
+            })),
+            Err("session-title-llm: max-output-tokens must be a positive integer".to_owned())
+        );
+        assert_eq!(
+            resolve_session_title_llm_config(&serde_json::json!({
+                "max-input-bytes": 1,
+                "max-output-tokens": 1,
+                "timeout-ms": 0,
+            })),
+            Err("session-title-llm: timeout-ms must be a positive integer".to_owned())
+        );
+    }
+
+    // The optional route override is supplied together or not at all, and
+    // the timeout ceiling is the shared timer bound (2^31-1).
+    #[test]
+    fn resolve_config_enforces_pairing_and_timeout_ceiling() {
+        let shared = |pair: Value, timeout: Value| {
+            let mut map = serde_json::json!({
+                "max-input-bytes": 1,
+                "max-output-tokens": 1,
+                "timeout-ms": timeout,
+            });
+            map.as_object_mut()
+                .expect("object fixture")
+                .extend(pair.as_object().expect("pair fixture").clone());
+            resolve_session_title_llm_config(&map)
+        };
+        assert_eq!(
+            shared(serde_json::json!({ "provider": "x" }), serde_json::json!(1)),
+            Err("session-title-llm: provider and model must be supplied together".to_owned())
+        );
+        assert_eq!(
+            shared(serde_json::json!({ "model": "m" }), serde_json::json!(1)),
+            Err("session-title-llm: provider and model must be supplied together".to_owned())
+        );
+        assert_eq!(
+            shared(
+                serde_json::json!({ "provider": "", "model": "m" }),
+                serde_json::json!(1),
+            ),
+            Err(
+                "session-title-llm: provider and model overrides must be non-empty strings"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            shared(serde_json::json!({}), serde_json::json!(2_147_483_648_u64)),
+            Err("session-title-llm: timeoutMs must not exceed 2147483647".to_owned())
+        );
+        assert_eq!(
+            shared(
+                serde_json::json!({ "provider": "x", "model": "m" }),
+                serde_json::json!(2_147_483_647_u64),
+            ),
+            Ok(SessionTitleLlmConfig {
+                max_input_bytes: 1,
+                max_output_tokens: 1,
+                timeout_ms: 2_147_483_647,
+                provider: Some("x".to_owned()),
+                model: Some("m".to_owned()),
+            })
+        );
+    }
+
+    // Route resolution: the explicit pair wins, the logged route carries
+    // the request otherwise, and neither is a refusal.
+    #[test]
+    fn resolve_route_prefers_explicit_pair_then_logged_route() {
+        let explicit = SessionTitleLlmConfig {
+            provider: Some("x".to_owned()),
+            model: Some("y".to_owned()),
+            ..config()
+        };
+        let route = resolve_route(&explicit, Some(&logged_route())).expect("explicit");
+        assert_eq!(
+            route,
+            SessionTitleModelIdentity {
+                provider: "x".to_owned(),
+                model: "y".to_owned(),
+            }
+        );
+        let route = resolve_route(&config(), Some(&logged_route())).expect("logged");
+        assert_eq!(route.provider, "p");
+        assert_eq!(route.model, "m");
+        assert_eq!(
+            resolve_route(&config(), None),
+            Err("session-title-llm: no logged request route is available; configure provider and model together"
+                .to_owned())
+        );
+    }
+
+    // The input byte cap refuses before the log record and before any
+    // dispatch; a request with no source messages refuses the same way.
+    #[test]
+    fn execute_refuses_oversized_input_before_logging() {
+        let trace = trace();
+        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&trace),
+        };
+        let mut capped = config();
+        capped.max_input_bytes = 4;
+        let error = run(&mut stream, &log, &capped, &prepared("123456")).expect_err("capped");
+        assert_eq!(
+            error.message,
+            "session-title-llm: input is 6 bytes, exceeding maxInputBytes 4"
+        );
+        assert_eq!(error.code, None);
+        assert!(log.records().is_empty(), "no record before the cap");
+        assert!(stream.begins.is_empty(), "no dispatch before the cap");
+        let mut no_source = prepared("tiny");
+        no_source.message_seqs = Vec::new();
+        let error = run(&mut stream, &log, &config(), &no_source).expect_err("no source");
+        assert_eq!(
+            error.message,
+            "session-title-llm: at least one source message is required"
+        );
+        assert_eq!(log.records(), Vec::<(String, Value)>::new());
+        assert_eq!(trace_ops(&trace), Vec::<&str>::new());
+    }
+
+    // The exact record appends before the dispatch and carries the
+    // provider identity, seqs, route, system prompt, and token cap.
+    #[test]
+    fn execute_logs_the_record_before_dispatch() {
+        let trace = trace();
+        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        stream
+            .script
+            .push_back(step(text_then_finish("T", stop_finish()), true));
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&trace),
+        };
+        let response = run(&mut stream, &log, &config(), &prepared("IN")).expect("runs");
+        assert_eq!(response.finish, TitleFinish::Stop);
+        assert_eq!(response.model.provider, "p");
+        assert_eq!(
+            response.blocks,
+            vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: "T".to_owned(),
+            })]
+        );
+        assert_eq!(trace_ops(&trace), vec!["log", "begin"]);
+        let records = log.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, "session/title-llm-request");
+        let record = &records[0].1;
+        assert_eq!(
+            record.get("titleProvider"),
+            Some(&serde_json::json!("prov"))
+        );
+        assert_eq!(record.get("messageSeqs"), Some(&serde_json::json!([1])));
+        assert_eq!(
+            record.get("route"),
+            Some(&serde_json::json!({ "provider": "p", "model": "m" }))
+        );
+        assert_eq!(record.get("system"), Some(&serde_json::json!("SYS")));
+        assert_eq!(record.get("maxTokens"), Some(&serde_json::json!(256)));
+        let recorded = record
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|messages| messages.first())
+            .expect("one recorded message");
+        assert_eq!(recorded.get("role"), Some(&serde_json::json!("user")));
+        assert_eq!(
+            recorded.get("source"),
+            Some(&serde_json::json!({ "kind": "dsh-session-title-llm" }))
+        );
+        assert!(
+            recorded
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty()),
+            "the recorded message carries a fresh identity"
+        );
+        assert!(record.get("reasoningEffort").is_none());
+        assert_eq!(stream.begins.len(), 1);
+        let begin = &stream.begins[0];
+        assert_eq!(begin.get("provider"), Some(&serde_json::json!("p")));
+        assert_eq!(begin.get("model"), Some(&serde_json::json!("m")));
+        assert_eq!(begin.get("maxTokens"), Some(&serde_json::json!(256)));
+        assert_eq!(
+            begin.get("purpose"),
+            Some(&serde_json::json!("session-title"))
+        );
+        assert_eq!(begin.get("system"), Some(&serde_json::json!("SYS")));
+    }
+
+    // A failed dispatch leaves the exact record in the log (the record is
+    // written before the stream starts).
+    #[test]
+    fn execute_keeps_the_record_when_dispatch_fails() {
+        let trace = trace();
+        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        stream.begin_error = Some("boom".to_owned());
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&trace),
+        };
+        let error = run(&mut stream, &log, &config(), &prepared("IN")).expect_err("fails");
+        assert_eq!(error.message, "boom");
+        // The record precedes the (failed) dispatch attempt and survives it.
+        assert_eq!(trace_ops(&trace), vec!["log", "begin"]);
+        assert_eq!(log.records().len(), 1);
+    }
+
+    // The deadline fires at the first drain-loop check: the generation
+    // aborts through the abort face and the refusal carries the
+    // capability code.
+    #[test]
+    fn execute_enforces_the_deadline() {
+        let trace = trace();
+        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        stream
+            .script
+            .push_back(step(text_then_finish("T", stop_finish()), true));
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&trace),
+        };
+        let mut expired = config();
+        expired.timeout_ms = 0;
+        let error = run(&mut stream, &log, &expired, &prepared("IN")).expect_err("expires");
+        assert_eq!(error.code, Some(SESSION_TITLE_TIMEOUT_CODE.to_owned()));
+        assert_eq!(
+            error.message,
+            "session-title-llm: title request timed out after 0ms"
+        );
+        assert_eq!(stream.aborts, 1);
+        assert_eq!(trace_ops(&trace), vec!["log", "begin"]);
+    }
+
+    // A success that settles only after the deadline is still refused:
+    // the post-drain clock re-check rejects the assembled text.
+    #[test]
+    fn execute_refuses_a_late_success() {
+        let trace = trace();
+        let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+        stream.script.push_back(Step {
+            delay: Some(Duration::from_millis(30)),
+            outcome: Ok((text_then_finish("Late", stop_finish()), true)),
+        });
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&trace),
+        };
+        let mut short = config();
+        short.timeout_ms = 5;
+        let error = run(&mut stream, &log, &short, &prepared("IN")).expect_err("late");
+        assert_eq!(error.code, Some(SESSION_TITLE_TIMEOUT_CODE.to_owned()));
+        assert_eq!(stream.aborts, 1);
+    }
+
+    // Terminal finishes classify: the three non-operational kinds return
+    // for the provider to accept or reject; error and aborted carry the
+    // failure facts verbatim; an unknown kind refuses.
+    #[test]
+    fn execute_classifies_terminal_finishes() {
+        let cases: Vec<(FinishReason, Result<TitleFinish, TitleLlmError>)> = vec![
+            (
+                FinishReason::Known(FinishReasonKind::Stop),
+                Ok(TitleFinish::Stop),
+            ),
+            (
+                FinishReason::Known(FinishReasonKind::ToolCalls),
+                Ok(TitleFinish::ToolCalls),
+            ),
+            (
+                FinishReason::Known(FinishReasonKind::MaxTokens),
+                Ok(TitleFinish::MaxTokens),
+            ),
+            (
+                failure_finish("error", "boom", "E1"),
+                Err(TitleLlmError {
+                    message: "boom".to_owned(),
+                    code: Some("E1".to_owned()),
+                }),
+            ),
+            (
+                failure_finish("aborted", "cancelled", "CANCEL"),
+                Err(TitleLlmError {
+                    message: "cancelled".to_owned(),
+                    code: Some("CANCEL".to_owned()),
+                }),
+            ),
+            (
+                FinishReason::Other(serde_json::Map::new()),
+                Err(TitleLlmError {
+                    message: "session-title-llm: unknown terminal finish reason".to_owned(),
+                    code: None,
+                }),
+            ),
+        ];
+        for (reason, expected) in cases {
+            let trace = trace();
+            let mut stream = FakeStream::new(Arc::clone(&trace), model_info(&[]));
+            stream
+                .script
+                .push_back(step(text_then_finish("T", reason), true));
+            let log = VecLog {
+                records: Mutex::new(Vec::new()),
+                trace: Arc::clone(&trace),
+            };
+            let outcome =
+                run(&mut stream, &log, &config(), &prepared("IN")).map(|response| response.finish);
+            assert_eq!(outcome, expected);
+        }
+    }
+
+    // The provider-owned reasoning selector rides the request options and
+    // the durable record; an absent selection leaves both untouched.
+    #[test]
+    fn execute_carries_the_reasoning_selection() {
+        let select_first = |model: &WireModelInfo| {
+            model
+                .reasoning
+                .as_ref()
+                .and_then(|reasoning| reasoning.efforts.first())
+                .map(|effort| effort.id.clone())
+        };
+        let mut prepared = prepared("IN");
+        prepared.select_reasoning_effort = select_first;
+        let trace = trace();
+        let mut stream = FakeStream::new(
+            Arc::clone(&trace),
+            model_info(&[("low", "Low"), ("high", "High")]),
+        );
+        stream
+            .script
+            .push_back(step(text_then_finish("T", stop_finish()), true));
+        let log = VecLog {
+            records: Mutex::new(Vec::new()),
+            trace: Arc::clone(&trace),
+        };
+        let response = run(&mut stream, &log, &config(), &prepared).expect("runs");
+        assert_eq!(response.finish, TitleFinish::Stop);
+        assert_eq!(
+            log.records()[0].1.get("reasoningEffort"),
+            Some(&serde_json::json!("low"))
+        );
+        assert_eq!(
+            stream.begins[0].get("reasoningEffort"),
+            Some(&serde_json::json!("low"))
+        );
+    }
 }

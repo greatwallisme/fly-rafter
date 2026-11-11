@@ -5,7 +5,7 @@
 //! `cargo build --workspace` first; these tests fail loud with the
 //! instruction when the artifacts are missing.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -163,7 +163,11 @@ fn invocation(app: &[&str]) -> BootInvocation {
 fn headless_assembly_boots_real_dylibs() {
     require_artifacts();
     let home = TempHome::new("boot");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -246,7 +250,11 @@ fn entry_facts_injected_through_document_rows() {
         Some(&serde_json::json!(app)),
         "the app argv snapshot is baked into the entry slot config"
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -352,7 +360,22 @@ fn assert_signal_exit(signal: &str, expected: i32) {
     let hold = std::net::TcpListener::bind("127.0.0.1:0").expect("the hold binds");
     let hold_port = hold.local_addr().expect("hold addr").port();
     let _hold_thread = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = hold.accept() {
+        // The auxiliary title request errors so it never consumes the one
+        // dripping connection (the default assembly carries the title
+        // face; the main request must be the one that holds).
+        loop {
+            let Ok((mut stream, _)) = hold.accept() else {
+                return;
+            };
+            let mut buf = [0_u8; 16 * 1024];
+            let _ = stream.read(&mut buf);
+            let request = String::from_utf8_lossy(&buf).into_owned();
+            if request.contains("\"purpose\":\"session-title\"") {
+                let rejection = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(rejection.as_bytes());
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                continue;
+            }
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ping\n\n";
             let _ = stream.write_all(head.as_bytes());
             loop {
@@ -402,7 +425,11 @@ fn assert_signal_exit(signal: &str, expected: i32) {
 fn event_pump_delivers_listened_events() {
     require_artifacts();
     let home = TempHome::new("pump");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -529,7 +556,11 @@ fn required_slot_failure_fails_startup_while_non_required_warns() {
 fn missing_inject_pends_non_required_and_fails_required() {
     require_artifacts();
     let tolerated_home = TempHome::new("pending-inject");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -587,7 +618,11 @@ fn repeated_convergence_reports_only_unchanged() {
     let ctx = EvalContext::process(true);
     let stage =
         compile_stage(&invocation(&[]), home.path(), &ctx).expect("the composition compiles");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -662,7 +697,11 @@ fn dylib_images_are_never_unloaded() {
     probe_invocation.set_app_argv(Vec::new());
     let stage =
         compile_stage(&probe_invocation, home.path(), &ctx).expect("the composition compiles");
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -747,7 +786,11 @@ fn isolate_change_retires_and_reinserts() {
         changed.plugins.iter().any(|spec| spec.isolate.is_some()),
         "the net row exists in the composition"
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // The multi-thread runtime is the dougong fail-closed contract's
+    // sanctioned host shape: kernel fibers must not run on a
+    // current-thread runtime's only thread (the runtime_starvation
+    // refusal fires there by design).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");

@@ -913,7 +913,10 @@ fn run_ui(
             id
         }
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    // Multi-thread: the sanctioned host shape (kernel fibers must not run
+    // on a current-thread runtime's only thread — the runtime_starvation
+    // contract refuses those drives outright).
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {

@@ -775,55 +775,55 @@ Scenario: 跨会话 checkpoint 隔离
   那么 两会话的记录与状态互不串扰
 
 Scenario: 首条合格消息触发 fallback 标题
-  Test: pending_req_fr_session_fallback
+  Test: first_eligible_message_appends_the_fallback_title
   假设 会话收到首条 source.kind=user 且归一化非空的文本消息
   当 服务收到该 user/message 事件且尚无标题时
   那么 异步保底导出 fallback 标题（首 N 词再截字节帽）并 append session/title（source=fallback，messageSeqs=[首条 seq]）
 
 Scenario: 归一化剥离控制序列并截断
-  Test: pending_req_fr_session_requirement
+  Test: normalize_strips_controls_and_caps_bytes
   假设 标题文本含 OSC/CSI/ESC/C0C1/方向控制字符
   当 服务归一化该文本时
   那么 剥离全部控制序列、折叠空白为单空格、UTF-8 码点安全截断到 max-title-bytes 并 trimEnd
 
 Scenario: fallback 词数与字节双帽
-  Test: pending_req_fr_session_fallback
+  Test: fallback_takes_leading_words_within_both_caps
   假设 首条消息文本超过 fallbackMaxWords 或 fallbackMaxBytes
   当 服务导出 fallback 时
   那么 先取前 fallback-max-words 个空白词再截 fallback-max-bytes 字节，两帽取更严者
 
 Scenario: rename 钉住标题
-  Test: pending_req_fr_session_rename
+  Test: rename_pins_the_title_and_stops_scheduling
   假设 会话已有自动标题或尚无标题
   当 调 rename 写入合法文本时
   那么 supersede 在途自动生成并 append source=user 的 session/title（messageSeqs=[]），此后自动生成停止调度
 
 Scenario: rename 空归一化拒绝
-  Test: pending_req_fr_session_rename
+  Test: rename_refuses_an_empty_normalized_title
   假设 rename 收到归一化为空的输入（纯控制字符/空白）
   当 校验该输入时
   那么 拒绝并返回标题无效错误（SessionTitleInvalidError 语义）
 
 Scenario: refresh 解钉
-  Test: pending_req_fr_session_refresh
+  Test: refresh_rederives_fallback_or_restarts_the_provider
   假设 有 standing user 钉且 refresh 到达
   当 无 provider 时 refresh
   那么 同步重导 fallback 覆盖用户钉；有 provider 时 supersede 后按 logged route 启动一次生成
 
 Scenario: provider 启动双门
-  Test: pending_req_fr_session_provider
+  Test: provider_starts_only_on_a_later_matching_header
   假设 pending 在册
   当 request/header 事件晚于该消息且 route 与主请求一致时
   那么 启动 provider 生成；header 不晚于消息的事件序不启动
 
 Scenario: fork 不触发
-  Test: pending_req_fr_session_fork
+  Test: forked_sessions_skip_provider_generation
   假设 会话由 fork 创建（parentSession 存在）
   当 首条合格用户消息到达时
   那么 不调度 provider 生成（fallback 仍可用）
 
 Scenario: supersession 中止在途生成
-  Test: pending_req_fr_session_supersession
+  Test: supersession_cancels_and_refuses_stale_results
   假设 provider 生成在途且新合格消息到达（或 rename/refresh 竞入）
   当 服务 supersede 时
   那么 在途工作被中止（revision++），陈旧完成的四重校验（注册/revision/活跃槽/会话身份）拒绝提交
@@ -835,103 +835,103 @@ Scenario: provider 单槽注册
   那么 拒绝并报已注册错误；首个 disposal 开始后允许新注册，closing provider 的迟到结果永不提交
 
 Scenario: provider 结果校验拒绝畸形
-  Test: pending_req_fr_session_provider
+  Test: malformed_provider_results_are_refused
   假设 provider 返回畸形结果（title 非串/空、messageSeqs 空/无序/越快照）
   当 服务校验该结果时
   那么 拒绝提交并保持既有标题不变
 
 Scenario: 持久化往返 fold 最新胜
-  Test: pending_req_fr_session_fold
+  Test: fold_title_takes_the_latest_event
   假设 会话日志含多个 session/title 事件
   当 折叠该日志时
   那么 返回最新事件快照（title/messageSeqs/source/eventSeq/updatedAt）
 
 Scenario: titleInput 有界聚合
-  Test: pending_req_fr_session_titleinput
+  Test: fold_title_input_stays_bounded
   假设 会话累计大量合格用户消息
   当 折叠 titleInput 投影时
   那么 状态保持 {first, count, lastSeq} 有界聚合，不随日志长度增长
 
 Scenario: 字节上限在日志与派发之前抛
-  Test: pending_req_fr_session_requirement
+  Test: execute_refuses_oversized_input_before_logging
   假设 provider 准备的输入超过 max-input-bytes
   当 执行标题 LLM 请求时
   那么 在 append 日志与派发之前即拒绝
 
 Scenario: route 解析三级
-  Test: pending_req_fr_session_route
+  Test: resolve_route_prefers_explicit_pair_then_logged_route
   假设 配置了显式 provider/model 对
   当 解析 route 时
   那么 显式对优先；未配对时用 logged route；两者皆无报错
 
 Scenario: provider/model 成对校验
-  Test: pending_req_fr_session_provider_model
+  Test: resolve_config_enforces_pairing_and_timeout_ceiling
   假设 配置只给 provider 或只给 model
   当 激活期校验该配置时
   那么 拒绝（provider and model must be supplied together）
 
 Scenario: timeoutMs 上限
-  Test: pending_req_fr_session_timeoutms
+  Test: resolve_config_enforces_pairing_and_timeout_ceiling
   假设 timeoutMs 超过 MAX_TIMER_DELAY_MS
   当 激活期校验该配置时
   那么 拒绝（must not exceed 2^31-1）
 
 Scenario: 先记录后派发
-  Test: pending_req_fr_session_requirement
+  Test: execute_logs_the_record_before_dispatch
   假设 标题 LLM 请求通过输入帽检查
   当 执行时
   那么 先 append session/title-llm-request（记录在失败时也存留）再流式
 
 Scenario: 迟到成功拒绝
-  Test: pending_req_fr_session_requirement
+  Test: execute_refuses_a_late_success
   假设 流期间或完成后 deadline/abort 触发
   当 迟到的成功结算到达时
   那么 仍按取消拒绝，不提交
 
 Scenario: finish 分类
-  Test: pending_req_fr_session_finish
+  Test: execute_classifies_terminal_finishes
   假设 流正常结算
   当 分类 finish 时
   那么 stop/tool-calls/max-tokens 返回给 provider 解释；error/aborted 抛原消息与码
 
 Scenario: first-prompt 解析七案
-  Test: pending_req_fr_session_first_prompt
+  Test: title_output_parses_and_gates_the_model_reply
   假设 模型输出含首非空行/星号整行强调/内部强调/多行
   当 provider 解析输出时
   那么 取首非空行；整行星号包裹剥离（inner 含 marker 则保留原行）；纯 reasoning 流与工具块拒绝
 
 Scenario: first-prompt 只收 stop
-  Test: pending_req_fr_session_first_prompt_stop
+  Test: title_response_refuses_tool_calls_and_max_tokens
   假设 模型以 tool-calls 或 max-tokens 结束
   当 provider 解释响应时
   那么 拒绝（逐字文案 'title output must contain text only'/'title output reached maxOutputTokens'）
 
 Scenario: first-prompt 系统提示逐字
-  Test: pending_req_fr_session_first_prompt
+  Test: system_prompt_is_the_verbatim_five_lines
   假设 first-prompt provider 构造标题请求
   当 生成系统提示时
   那么 五行提示逐字等于 dsh 源（含 targetWords/targetCjkCharacters 插值），由脚本从 dsh 源文件抽取生成常量
 
 Scenario: 装配默认双行启用
-  Test: pending_req_fr_session_requirement
+  Test: session_title_rows_enable_on_headless_and_tui_bundles
   假设 headless/tui 入口装载默认 bundle
   当 列举装配行时
   那么 session-title 行（5/40/80）与 session-title-llm 行（挂 first-prompt，5/10/4096/4096/60000）在册且启用
 
 Scenario: sdk/acp 标题行禁用
-  Test: pending_req_fr_session_sdk_acp
+  Test: sdk_acp_bundles_disable_only_the_title_llm_row
   假设 sdk/acp 入口装载默认 bundle
   当 列举装配行时
-  那么 两行在册但 disabled:true（dsh sdk-app/acp-app 同型）
+  那么 session-title-llm 行在册但 disabled:true，session-title 服务行保留启用（dsh sdk-app/acp-app 同型：两入口 patch 只禁 LLM 行，fallback 标题仍可用；本勘误 2026-11-11 经用户裁决，对勘真源 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）
 
 Scenario: 跨字段校验拒绝
-  Test: pending_req_fr_session_requirement
+  Test: service_config_refuses_malformed_limits
   假设 fallback-max-bytes > max-title-bytes
   当 激活期再校验该行时
   那么 拒绝（must not exceed maxTitleBytes）
 
 Scenario: golden 对拍含标题行
-  Test: pending_req_fr_session_golden
+  Test: headless_session_log_matches_the_frozen_dsh_structure
   假设 22e golden fixture 已重生成（含标题行）
   当 headless 全流程对拍时
   那么 fr 会话日志与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）

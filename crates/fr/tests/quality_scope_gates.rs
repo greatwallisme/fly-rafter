@@ -1108,3 +1108,83 @@ fn walk_rs_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     files
 }
+
+/// The verbatim session-title rows block the two enabled bundles carry
+/// (the dsh base row values and the three dsh comment lines included).
+const SESSION_TITLE_ROWS: &str = concat!(
+    "    - id: session-title\n",
+    "      name: fr-session-title\n",
+    "      config:\n",
+    "        fallback-max-words: 5\n",
+    "        fallback-max-bytes: 40\n",
+    "        max-title-bytes: 80\n",
+    "    - id: session-title-llm\n",
+    "      name: fr-session-title-first-prompt-llm\n",
+    "      config:\n",
+    "        target-words: 5\n",
+    "        target-cjk-characters: 10\n",
+    "        max-input-bytes: 4096\n",
+    "        # A ceiling against runaway output, not a length target: the prompt\n",
+    "        # keeps titles short, while reasoning a model cannot switch off also\n",
+    "        # counts as output. Stays within common model output limits.\n",
+    "        max-output-tokens: 4096\n",
+    "        timeout-ms: 60000\n",
+);
+
+fn bundle_source(entry: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the workspace root");
+    std::fs::read_to_string(
+        root.join("crates/fr-config/src/bundles")
+            .join(entry)
+            .join("fr.patch.yml"),
+    )
+    .expect("bundle source readable")
+}
+
+// The headless and tui default assemblies carry both session-title rows
+// enabled with the dsh values verbatim (decision 50).
+#[test]
+fn session_title_rows_enable_on_headless_and_tui_bundles() {
+    for entry in ["headless", "tui"] {
+        let bundle = bundle_source(entry);
+        assert!(
+            bundle.contains(SESSION_TITLE_ROWS),
+            "the {entry} bundle carries the enabled session-title rows verbatim"
+        );
+        let rows_start = bundle
+            .find("- id: session-title\n")
+            .expect("the session-title rows");
+        let rows_end = bundle.find("- id: agent-loop\n").expect("the next row");
+        let rows = &bundle[rows_start..rows_end];
+        assert!(
+            !rows.contains("disabled"),
+            "no session-title row is disabled on {entry}"
+        );
+    }
+}
+
+// The sdk and acp assemblies keep the service row enabled and disable
+// only the title-llm row (the dsh sdk-app/acp-app patches disable the
+// LLM row alone: fallback titles still work without a provider route).
+#[test]
+fn sdk_acp_bundles_disable_only_the_title_llm_row() {
+    for entry in ["sdk", "acp"] {
+        let bundle = bundle_source(entry);
+        assert!(
+            bundle.contains(SESSION_TITLE_ROWS),
+            "the {entry} bundle carries the enabled session-title rows verbatim"
+        );
+        assert!(
+            bundle.contains("\n- id: session-title-llm\n  disabled: true\n"),
+            "the {entry} bundle disables the title-llm row at the top level"
+        );
+        assert!(
+            !bundle.contains("- id: session-title\n      disabled")
+                && !bundle.contains("- id: session-title\n  disabled"),
+            "the {entry} bundle keeps the session-title service row enabled"
+        );
+    }
+}

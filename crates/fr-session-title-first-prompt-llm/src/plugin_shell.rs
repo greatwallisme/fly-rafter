@@ -127,6 +127,32 @@ impl HostLink {
         serde_json::from_slice(&reply)
             .map_err(|error| format!("title provider reply decode failed: {error}"))
     }
+
+    /// One capability grant: the committed provider of `target_service`
+    /// may require this activation's `granted_service` without a static
+    /// inject (the fr-ptc D31 judgment; the title service's generation
+    /// threads are the narrow participation this activation shares).
+    fn grant(&self, target_service: &str, granted_service: &str) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until this activation's
+        // teardown returns; both names are read-only byte strings for
+        // the call's duration (the same contract as `require`/`emit`).
+        let status = unsafe {
+            (self.host.grant)(
+                self.host.host_handle,
+                target_service.as_ptr(),
+                target_service.len(),
+                granted_service.as_ptr(),
+                granted_service.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "grant {granted_service} to {target_service} failed with host status {status}"
+            ))
+        }
+    }
 }
 
 /// The LLM generation seam over the outbound vtable (the dsh
@@ -175,6 +201,10 @@ impl TitleLlmStream for WireTitleStream {
         &mut self,
         request: fr_llm::generation::WireGenerateOptions,
     ) -> Result<String, String> {
+        let request = fr_llm::generation::BeginRequest {
+            request,
+            prepared_id: None,
+        };
         let reply = self.link.require(
             llm::SERVICE_NAME,
             llm::METHOD_BEGIN,
@@ -196,19 +226,27 @@ impl TitleLlmStream for WireTitleStream {
         {
             return Err("session-title-llm: title request was cancelled".to_owned());
         }
+        let request = fr_llm::generation::DrainRequest {
+            generation_id: generation.to_owned(),
+        };
         let reply = self.link.require(
             llm::SERVICE_NAME,
             llm::METHOD_DRAIN,
-            &json!({ "generationId": generation }),
+            &serde_json::to_value(request)
+                .map_err(|error| format!("drain request encode failed: {error}"))?,
         )?;
         serde_json::from_value(reply).map_err(|error| format!("drain reply decode failed: {error}"))
     }
 
     fn abort(&mut self, generation: &str) -> Result<(), String> {
+        let request = fr_llm::generation::AbortRequest {
+            generation_id: generation.to_owned(),
+        };
         self.link.require(
             llm::SERVICE_NAME,
             llm::METHOD_ABORT,
-            &json!({ "generationId": generation }),
+            &serde_json::to_value(request)
+                .map_err(|error| format!("abort request encode failed: {error}"))?,
         )?;
         Ok(())
     }
@@ -374,6 +412,14 @@ unsafe extern "C" fn setup(
     };
     let link = HostLink::new(host);
     let cancel = Arc::new(WorkFlags::default());
+    // The title service calls this activation's generate/cancel endpoints
+    // on its generation threads: grant the service access before the
+    // registration require can succeed into a live schedule (the mirror
+    // of the service's own fold-relay grant; the dougong capability
+    // carrier for the dsh registered closure).
+    if link.grant("session-title", PROVIDER_SERVICE).is_err() {
+        return std::ptr::null_mut();
+    }
     // The activation-time registration (the dsh `ctx.sessionTitle.register`
     // with `automatic: 'first-prompt'`; the endpoint triple carries the
     // generate and cancel selectors).

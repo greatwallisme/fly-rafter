@@ -96,7 +96,11 @@ impl BootInvocation {
 /// The boot deadline: the longest the tree join may take before the boot
 /// names the parked slots and fails closed. Local activations are
 /// millisecond-scale; the bound only bites a genuinely broken composition.
-const BOOT_JOIN_BOUND: Duration = Duration::from_secs(5);
+/// The boot convergence failsafe. The wait is event-driven (`wait_active`
+/// returns the moment each fiber settles), so the bound only arms against
+/// a genuinely stuck boot; concurrent boots (multi-thread fibers, parallel
+/// test processes) need headroom over the sequential-era 5s.
+const BOOT_JOIN_BOUND: Duration = Duration::from_secs(30);
 
 /// The bounded shutdown grace (dsh `PROCESS_SHUTDOWN_TIMEOUT_MS` twin).
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -448,6 +452,16 @@ const METHOD_ADOPT_FACTS: u32 = 2;
 ///
 /// Returns [`BootFatal`] when any boot stage fails closed; the caller
 /// routes it to the startup diagnostics face and exit 1.
+/// Boots and serves until shutdown.
+///
+/// Kernel fibers run as runtime tasks on the host's multi-thread runtime:
+/// a blocking drive on one worker is serviced by the others (the dougong
+/// fail-closed contract's sanctioned host shape). The pump relay keeps its
+/// dedicated lane thread so its periodic ticks never occupy a worker.
+///
+/// # Errors
+///
+/// Returns [`BootFatal`] when any boot stage fails closed.
 pub async fn boot_and_serve(
     invocation: &BootInvocation,
     home: &std::path::Path,
@@ -465,8 +479,8 @@ pub struct LiveTree {
     pub ctx: Context,
     /// The reconciler holding every live slot.
     pub reconciler: Reconciler,
-    /// The host pump task handle.
-    pub pump: tokio::task::JoinHandle<()>,
+    /// The host pump lane thread and its stop flag.
+    pub pump: (std::thread::JoinHandle<()>, crate::pump::PumpStop),
     /// The headless exit request lane (the 退出守望): the receiver side of
     /// the in-process watcher plugin's channel.
     pub exit: exit_watcher::ExitRequest,
@@ -553,11 +567,11 @@ pub async fn boot(
         )));
     }
     let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
-    join_tree(&reconciler, entry).await?;
+    join_tree(&reconciler, entry, deadline).await?;
     rearm_parked(&reconciler, entry, deadline).await?;
     let exit = exit_watcher::spawn_watcher(&kernel_ctx, deadline).await?;
     relay_facts(&kernel_ctx, invocation, &stage.model_facts, entry).await?;
-    let pump = pump::spawn(kernel_ctx.clone());
+    let pump = pump::spawn(tokio::runtime::Handle::current(), kernel_ctx.clone());
     Ok(LiveTree {
         ctx: kernel_ctx,
         reconciler,
@@ -573,26 +587,34 @@ pub async fn boot(
 ///
 /// Returns [`BootFatal`] when a slot fails to activate within
 /// [`BOOT_JOIN_BOUND`]; parked slots are left to [`rearm_parked`].
-async fn join_tree(reconciler: &Reconciler, kind: EntryKind) -> Result<(), BootFatal> {
-    let deadline = tokio::time::Instant::now() + BOOT_JOIN_BOUND;
+async fn join_tree(
+    reconciler: &Reconciler,
+    kind: EntryKind,
+    deadline: tokio::time::Instant,
+) -> Result<(), BootFatal> {
     let mut failed: Vec<String> = Vec::new();
     for (name, entry) in reconciler.live() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match entry.handle.join_with_timeout(remaining).await {
-            Ok(()) => {}
-            Err(error) => {
-                if is_required_row(kind, name) {
+        if is_required_row(kind, name) {
+            // Required slots must converge: on the multi-thread runtime
+            // fibers commit while other fibers are still spawning, so a
+            // parked drive task's exit is NOT the commit frontier.
+            // `wait_active` rides the fiber's own state transitions (a
+            // commit wakes the parked fiber); only the deadline bounds it.
+            let wait_until = deadline.min(tokio::time::Instant::now() + remaining);
+            match entry.handle.wait_active(wait_until).await {
+                dougong::FiberState::Active => {}
+                state => {
+                    let error = format!("slot did not activate: {state:?}");
                     failed.push(format!("{name}: {error}"));
-                } else {
-                    warn_startup(&format!(
-                        "fr: slot {name} did not activate: {error} (non-required; continuing)"
-                    ));
                 }
             }
+        } else {
+            // Non-required slots only join their drive task: a tolerated
+            // park (the PRD 6.3 missing-inject policy) stays Pending
+            // forever by design and must not consume the deadline.
+            let _ = entry.handle.join_with_timeout(remaining).await;
         }
-        // A settled join that is still Pending is a transient park: the
-        // re-arm sweep settles it (the 2026-11-04 wake-race finding); a
-        // required slot still parked afterwards is fatal there.
     }
     if failed.is_empty() {
         return Ok(());
@@ -612,7 +634,7 @@ async fn join_tree(reconciler: &Reconciler, kind: EntryKind) -> Result<(), BootF
 ///
 /// # Errors
 ///
-/// Returns [`BootFatal`] when a re-armed slot still does not activate.
+/// Returns [`BootFatal`] when a required slot still does not activate.
 async fn rearm_parked(
     reconciler: &Reconciler,
     kind: EntryKind,
@@ -627,37 +649,35 @@ async fn rearm_parked(
     let mut stuck: Vec<String> = Vec::new();
     for name in parked {
         let entry = &reconciler.live()[&name];
-        // The list above is a snapshot: an earlier restart in this sweep
-        // commits services whose natural wake converges a later slot in
-        // the background. `join` absorbs that in-flight activation (a
-        // woken fiber is busy through its dirty flag), while a slot with
-        // a genuinely lost wake is settled-parked and returns at once;
-        // restarting a slot that has meanwhile become active would force
-        // an unload-load round trip and run its setup twice.
+        // The snapshot can name a slot that converges while this loop
+        // reaches it (earlier waits let commits land in the background);
+        // the state wait itself re-checks. A restart is deliberately NOT
+        // used: re-activating a slot mid-commit-wave would create a fresh
+        // activation and invalidate the D31 grant bindings every dependent
+        // committed against (the 2026-11-11 delegate run: the sweep
+        // restarted system-prompt and the subagent's section grants died
+        // with the old activation). The kernel's commit notification is
+        // the convergence carrier (dougong 0.6.1 fixed the lost-wake
+        // class; 0.8.0 carries the state-transition notify).
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let _settled = entry.handle.join_with_timeout(remaining).await;
-        if entry.handle.state() == dougong::FiberState::Active {
+        let wait_until = deadline.min(tokio::time::Instant::now() + remaining);
+        let state = entry.handle.wait_active(wait_until).await;
+        if state == dougong::FiberState::Active {
             continue;
         }
-        let _restarted = entry.handle.restart().await;
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let _settled = entry.handle.join_with_timeout(remaining).await;
-        let state = entry.handle.state();
-        if state != dougong::FiberState::Active {
-            if is_required_row(kind, &name) {
-                stuck.push(format!("{name}: {state:?}"));
-            } else {
-                warn_startup(&format!(
-                    "fr: slot {name} stays {state:?} after the re-arm sweep (non-required; pending tolerated)"
-                ));
-            }
+        if is_required_row(kind, &name) {
+            stuck.push(format!("{name}: {state:?}"));
+        } else {
+            warn_startup(&format!(
+                "fr: slot {name} stays {state:?} after the convergence wait (non-required; pending tolerated)"
+            ));
         }
     }
     if stuck.is_empty() {
         return Ok(());
     }
     let summary = format!(
-        "fr: required slots failed: {} (pending after the re-arm sweep)",
+        "fr: required slots failed: {} (pending after the convergence wait)",
         stuck.join(", ")
     );
     Err(BootFatal {
@@ -776,13 +796,17 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
     }
     // Drain the mirror lane one last time with a synchronous dispatch so
     // the final turn/end or disposed edge reaches its listeners before the
-    // pump is aborted (the projection cache's durable checkpoint).
-    pump::final_drain(&live.ctx).await;
+    // pump lane stops (the projection cache's durable checkpoint).
+    pump::final_drain(&tokio::runtime::Handle::current(), &live.ctx);
     // Quiesce the host pump first: its 50ms drain requires race the
     // retire's dispose chain on the target plugins' instance locks, and a
     // tick landing mid-dispose can stall the retire (2026-11-04
-    // shutdown-hang finding).
-    live.pump.abort();
+    // shutdown-hang finding). The kernel's teardown quiescence fails a
+    // queued require with `provider_gone` instead of parking, so the join
+    // converges.
+    live.pump.1.stop();
+    let pump_thread = std::mem::replace(&mut live.pump.0, std::thread::spawn(|| {}));
+    let _ = pump_thread.join();
     let ctx = live.ctx.clone();
     let mut reconciler = std::mem::replace(
         &mut live.reconciler,
@@ -791,6 +815,10 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
     reconciler.replace(Config {
         plugins: Vec::new(),
     });
+    // The retire runs as a detached task: a converge stall (dispose
+    // deferrals) cannot pin the caller past the grace, and the leaked task
+    // dies with the process. On the multi-thread runtime the other workers
+    // keep the driver alive while one worker blocks inside the retire.
     let retire = tokio::spawn(async move {
         let _retired = reconciler.apply(&ctx).await;
     });

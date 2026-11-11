@@ -804,7 +804,7 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: sdk/acp 标题行禁用
   假设 sdk/acp 入口装载默认 bundle
   当 列举装配行时
-  那么 两行在册但 disabled:true（dsh sdk-app/acp-app 同型）
+  那么 session-title-llm 行在册但 disabled:true，session-title 服务行保留启用（dsh sdk-app/acp-app 同型：两入口 patch 只禁 LLM 行，fallback 标题仍可用；本勘误 2026-11-11 经用户裁决，对勘真源 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）
 
 场景: 跨字段校验拒绝
   假设 fallback-max-bytes > max-title-bytes

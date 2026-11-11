@@ -3387,6 +3387,150 @@ mod tests {
             "expected integer"
         );
     }
+    // The session-title rail pins the three required fallback and
+    // accepted-title limits with no defaults (the bundle rows supply
+    // 5/40/80); the cross-field bound is the activation-time revalidation,
+    // not a schema clause.
+    #[test]
+    fn session_title_rail_pins_the_three_required_limits() {
+        let schema = lookup("fr-session-title").expect("the session-title declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the session-title declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "fallback-max-words",
+                "fallback-max-bytes",
+                "max-title-bytes"
+            ]
+        );
+        for property in properties.iter() {
+            let Schema::Integer {
+                min, max, default, ..
+            } = &property.schema
+            else {
+                panic!("{} is an integer", property.name);
+            };
+            assert!(property.required, "{} is required", property.name);
+            assert_eq!(*min, Some(1), "{} floors at one", property.name);
+            assert_eq!(*max, None, "{} has no ceiling", property.name);
+            assert_eq!(*default, None, "{} has no default", property.name);
+        }
+        let full = serde_json::json!({
+            "fallback-max-words": 5,
+            "fallback-max-bytes": 40,
+            "max-title-bytes": 80,
+        });
+        assert!(violations_empty(schema, &full));
+        assert_eq!(validate(schema, &serde_json::json!({})).len(), 3);
+        assert!(
+            !validate(
+                schema,
+                &serde_json::json!({
+                    "fallback-max-words": 0,
+                    "fallback-max-bytes": 40,
+                    "max-title-bytes": 80,
+                })
+            )
+            .is_empty(),
+            "a zero limit refuses"
+        );
+    }
+
+    // The first-prompt rail pins the two title-length targets plus the
+    // five shared execution controls, all required with the timeout
+    // ceiling at the shared timer bound; provider/model are optional
+    // strings whose pairing is the activation-time check.
+    #[test]
+    fn first_prompt_llm_rail_pins_targets_and_execution_controls() {
+        let schema =
+            lookup("fr-session-title-first-prompt-llm").expect("the first-prompt declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the first-prompt declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "target-words",
+                "target-cjk-characters",
+                "max-input-bytes",
+                "max-output-tokens",
+                "timeout-ms",
+                "provider",
+                "model",
+            ]
+        );
+        let timeout = properties
+            .iter()
+            .find(|property| property.name == "timeout-ms")
+            .expect("the timeout key");
+        let Schema::Integer { min, max, .. } = &timeout.schema else {
+            panic!("timeout-ms is an integer");
+        };
+        assert_eq!(*min, Some(1));
+        assert_eq!(*max, Some(2_147_483_647));
+        let provider = properties
+            .iter()
+            .find(|property| property.name == "provider")
+            .expect("the provider key");
+        assert!(!provider.required, "the route override stays optional");
+        let full = serde_json::json!({
+            "target-words": 5,
+            "target-cjk-characters": 10,
+            "max-input-bytes": 4096,
+            "max-output-tokens": 4096,
+            "timeout-ms": 60000,
+        });
+        assert!(violations_empty(schema, &full));
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({
+                "target-words": 5,
+                "target-cjk-characters": 10,
+                "max-input-bytes": 4096,
+                "max-output-tokens": 4096,
+                "timeout-ms": 60000,
+                "provider": "x",
+                "model": "y",
+            })
+        ));
+        assert_eq!(validate(schema, &serde_json::json!({})).len(), 5);
+        assert!(
+            !validate(
+                schema,
+                &serde_json::json!({
+                    "target-words": 5,
+                    "target-cjk-characters": 10,
+                    "max-input-bytes": 4096,
+                    "max-output-tokens": 4096,
+                    "timeout-ms": 2_147_483_648_u64,
+                })
+            )
+            .is_empty(),
+            "a ceiling overrun refuses"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ pub const PLUGIN_NAME: &str = "fr-shell";
 /// cut: it closed the agent-loop → skills → tools-builtin → shell →
 /// agent declaration cycle once skills became a declared inject.
 const DESCRIPTOR: &str = "{\"name\":\"fr-shell\",\"provide\":[\"shell\",\"subprocess\",\"jobs\
-\",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\"\
+\",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\",\"tools\"\
 ],\"listen\":{}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
@@ -281,7 +281,11 @@ impl ShellState {
         let bytes = serde_json::to_vec(&declared).ok()?;
         link.require(
             fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES,
+            // The ensure channel: a re-arm restart re-activates the
+            // plugin, and the strict declare refuses the re-declaration
+            // (the 18f judgment — the session service accepts an
+            // already-declared type set).
+            fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
             &bytes,
         )
         .ok()?;
@@ -289,7 +293,11 @@ impl ShellState {
         // The D31 grant: the tools fabric's abort watcher requires the
         // jobs kill-by-tool-call face directly (its own wire face is
         // instance-lock blocked during a dispatch, so the kill cannot
-        // ride the tools fabric or the tool plugin).
+        // ride the tools fabric or the tool plugin). The `tools` inject
+        // edge guarantees the tools provider committed before this setup
+        // runs — the grant contract requires a committed target, and the
+        // fiber interleaving on a multi-thread runtime makes the old
+        // accidental ordering a race.
         link.grant(
             fr_wire::services::tools::SERVICE_NAME,
             fr_wire::services::jobs::SERVICE_NAME,

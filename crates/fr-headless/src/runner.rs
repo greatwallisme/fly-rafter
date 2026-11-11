@@ -511,6 +511,11 @@ struct Observer {
     /// only a contiguous prefix; the durable log supersedes this map at
     /// collection time (it also fills mid-slice gaps).
     pending: BTreeMap<u64, SessionEvent>,
+    /// An inbox splice landed whose followup turn has not committed idle
+    /// yet (the dsh `whenIdle` drains scheduled work before resolving;
+    /// the log mirror cannot see the driver's queued decision, so the
+    /// splice announces it).
+    splice_pending: bool,
 }
 
 /// Feeds one run-slice event to the JSON projection when the mode has one.
@@ -570,11 +575,19 @@ impl Observer {
                 let seq = event.seq.get();
                 // The failure cure: the first same-session terminal at or
                 // past the failure offset (the dsh tracker).
-                if event.event_type() == "turn/end"
-                    && let Some((_, at_offset)) = self.failure
-                    && seq >= at_offset
-                {
-                    self.failure = None;
+                if event.event_type() == "turn/end" {
+                    // The turn cycle committed: any splice it consumed is
+                    // drained, and the tracker cures at or past the offset.
+                    self.splice_pending = false;
+                    if let Some((_, at_offset)) = self.failure
+                        && seq >= at_offset
+                    {
+                        self.failure = None;
+                    }
+                } else if event.event_type() == "agent/inbox/spliced" {
+                    // A next-turn splice announces queued driver work: the
+                    // idle mirror must not settle before that turn cycle.
+                    self.splice_pending = true;
                 }
                 // Ordered projection: the live lane projects only a
                 // contiguous prefix of the run slice; an out-of-order
@@ -625,7 +638,8 @@ impl Observer {
         err: &mut E,
     ) -> bool {
         while {
-            let idle = self.status.is_none_or(|status| status == AgentStatus::Idle);
+            let idle = self.status.is_none_or(|status| status == AgentStatus::Idle)
+                && !self.splice_pending;
             !idle || (expect_activity && !self.running_latched)
         } {
             let Some(event) = deps.bus.pop_wait() else {

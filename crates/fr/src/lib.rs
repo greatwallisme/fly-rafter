@@ -11,6 +11,7 @@
 pub mod assembly;
 pub mod diagnostics;
 pub mod exit_watcher;
+pub mod lane;
 pub mod logging;
 pub mod manifest;
 pub mod pump;

@@ -129,6 +129,17 @@ impl MockMessages {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let mut buf = vec![0_u8; 64 * 1024];
                     let _ = stream.read(&mut buf);
+                    // The auxiliary title request errors: its record stays
+                    // logged, the provider work cancels, and no scripted
+                    // body is consumed (the default assembly carries the
+                    // title face on every session).
+                    let request = String::from_utf8_lossy(&buf).into_owned();
+                    if request.contains("\"purpose\":\"session-title\"") {
+                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        continue;
+                    }
                     let body = bodies[served.min(bodies.len() - 1)];
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"

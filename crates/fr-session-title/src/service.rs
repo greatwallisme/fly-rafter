@@ -749,8 +749,18 @@ impl<S: TitleSeams> TitleService<S> {
                     provider_id.as_deref().unwrap_or_default(),
                     route_owned.as_ref(),
                 );
-                if let Some(reply) = reply {
-                    let _ = reply.send(result);
+                match reply {
+                    Some(reply) => {
+                        let _ = reply.send(result);
+                    }
+                    // The automatic paths warn on failure (the dsh
+                    // automatic-generation warn; the refresh path
+                    // propagates through its reply channel instead).
+                    None => {
+                        if let Err(error) = result {
+                            eprintln!("fr: session-title: automatic generation failed: {error}");
+                        }
+                    }
                 }
             })
             .expect("generation spawn");
@@ -1252,4 +1262,868 @@ fn validate_provider_result(
         }
     };
     Ok((title, message_seqs, model))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+    use std::time::Duration;
+
+    /// Upper bound for one deterministic wait (a stalled test means the
+    /// worker never produced the expected seam call).
+    const WAIT: Duration = Duration::from_secs(2);
+
+    /// One session's persisted slice (the fake read seam's store).
+    #[derive(Default)]
+    struct StoredSession {
+        header: Value,
+        events: Vec<Value>,
+    }
+
+    /// The provider generation script one fake call consumes (taken so a
+    /// replayed call trips the unexpected-generate refusal).
+    enum GenerateScript {
+        Immediate(Result<Value, String>),
+        Gated {
+            started: Sender<Value>,
+            release: Receiver<Result<Value, String>>,
+        },
+    }
+
+    /// The fake seam set: an in-memory store, signal channels for the
+    /// append and cancel calls, and one scripted provider generation.
+    struct FakeSeams {
+        store: Mutex<HashMap<String, StoredSession>>,
+        headers: Mutex<HashMap<String, Value>>,
+        appends: Mutex<Vec<(String, String, Value)>>,
+        append_signal: Mutex<Sender<(String, String)>>,
+        requests: Mutex<Vec<Value>>,
+        script: Mutex<GenerateScript>,
+        cancels: Mutex<Vec<u64>>,
+        cancel_signal: Mutex<Sender<()>>,
+    }
+
+    impl TitleSeams for FakeSeams {
+        fn append_event(&self, session: &str, event_type: &str, data: Value) -> Result<(), String> {
+            let mut store = self.store.lock().expect("store lock");
+            let stored = store.entry(session.to_owned()).or_default();
+            let seq = stored
+                .events
+                .iter()
+                .filter_map(|event| event.get("seq").and_then(Value::as_u64))
+                .max()
+                .unwrap_or_default()
+                + 1;
+            stored.events.push(serde_json::json!({
+                "type": event_type,
+                "seq": seq,
+                "time": 42,
+                "data": data,
+            }));
+            drop(store);
+            self.appends.lock().expect("appends lock").push((
+                session.to_owned(),
+                event_type.to_owned(),
+                data,
+            ));
+            self.append_signal
+                .lock()
+                .expect("append signal lock")
+                .send((session.to_owned(), event_type.to_owned()))
+                .expect("append signal");
+            Ok(())
+        }
+
+        fn read_events(&self, session: &str) -> Result<(Value, Vec<Value>), String> {
+            let store = self.store.lock().expect("store lock");
+            let stored = store
+                .get(session)
+                .ok_or_else(|| "no such session".to_owned())?;
+            let cloned = (stored.header.clone(), stored.events.clone());
+            drop(store);
+            Ok(cloned)
+        }
+
+        fn request_header(&self, session: &str) -> Result<Option<Value>, String> {
+            Ok(self
+                .headers
+                .lock()
+                .expect("headers lock")
+                .get(session)
+                .cloned())
+        }
+
+        fn provider_generate(
+            &self,
+            _endpoint: &ProviderEndpoint,
+            request: Value,
+        ) -> Result<Value, String> {
+            self.requests
+                .lock()
+                .expect("requests lock")
+                .push(request.clone());
+            let script = {
+                let mut guard = self.script.lock().expect("script lock");
+                std::mem::replace(
+                    &mut *guard,
+                    GenerateScript::Immediate(Err("unexpected generate".to_owned())),
+                )
+            };
+            match script {
+                GenerateScript::Immediate(result) => result,
+                GenerateScript::Gated { started, release } => {
+                    let _ = started.send(request);
+                    release
+                        .recv()
+                        .unwrap_or_else(|_error| Err("release channel dropped".to_owned()))
+                }
+            }
+        }
+
+        fn provider_cancel(
+            &self,
+            _endpoint: &ProviderEndpoint,
+            work_id: u64,
+        ) -> Result<(), String> {
+            self.cancels.lock().expect("cancels lock").push(work_id);
+            self.cancel_signal
+                .lock()
+                .expect("cancel signal lock")
+                .send(())
+                .expect("cancel signal");
+            Ok(())
+        }
+    }
+
+    struct Harness {
+        service: Arc<TitleService<FakeSeams>>,
+        seams: Arc<FakeSeams>,
+        appends: Receiver<(String, String)>,
+        cancels: Receiver<()>,
+    }
+
+    fn endpoint() -> ProviderEndpoint {
+        ProviderEndpoint {
+            service: "provider".to_owned(),
+            method: 1,
+            cancel_method: 2,
+        }
+    }
+
+    fn harness() -> Harness {
+        let (append_tx, append_rx) = mpsc::channel();
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        let seams = Arc::new(FakeSeams {
+            store: Mutex::new(HashMap::new()),
+            headers: Mutex::new(HashMap::new()),
+            appends: Mutex::new(Vec::new()),
+            append_signal: Mutex::new(append_tx),
+            requests: Mutex::new(Vec::new()),
+            script: Mutex::new(GenerateScript::Immediate(Err(
+                "unexpected generate".to_owned()
+            ))),
+            cancels: Mutex::new(Vec::new()),
+            cancel_signal: Mutex::new(cancel_tx),
+        });
+        let config = ServiceConfig {
+            fallback_max_words: 5,
+            fallback_max_bytes: 40,
+            max_title_bytes: 80,
+        };
+        let service = Arc::new(TitleService::new(config, Arc::clone(&seams)));
+        service.start_worker();
+        service.note_session_created("s1");
+        service.note_session_created("s2");
+        Harness {
+            service,
+            seams,
+            appends: append_rx,
+            cancels: cancel_rx,
+        }
+    }
+
+    /// Mirrors the real order: the event is persisted first, then the
+    /// service observes it through the worker.
+    fn deliver(harness: &Harness, session: &str, event: Value) {
+        harness
+            .seams
+            .store
+            .lock()
+            .expect("store lock")
+            .entry(session.to_owned())
+            .or_default()
+            .events
+            .push(event.clone());
+        harness
+            .service
+            .enqueue(EventJob::Event {
+                session: session.to_owned(),
+                event,
+            })
+            .expect("enqueue");
+    }
+
+    /// One persisted eligible user message the worker observes.
+    fn deliver_user_message(harness: &Harness, session: &str, seq: u64, text: &str) {
+        deliver(harness, session, seeded_user_message(seq, text));
+    }
+
+    /// One persisted main-request header event the worker observes.
+    fn deliver_header(harness: &Harness, session: &str, seq: u64, provider: &str, model: &str) {
+        deliver(
+            harness,
+            session,
+            serde_json::json!({
+                "type": "request/header",
+                "seq": seq,
+                "time": 1,
+                "data": { "header": { "config": { "provider": provider, "model": model } } },
+            }),
+        );
+    }
+
+    /// One eligible user message row (also the store seed shape).
+    fn seeded_user_message(seq: u64, text: &str) -> Value {
+        serde_json::json!({
+            "type": "user/message",
+            "seq": seq,
+            "time": 1,
+            "data": {
+                "content": [{ "type": "text", "text": text }],
+                "source": { "kind": "user" },
+            },
+        })
+    }
+
+    /// Replaces one session's whole persisted slice.
+    fn seed_session(harness: &Harness, session: &str, header: Value, events: Vec<Value>) {
+        harness
+            .seams
+            .store
+            .lock()
+            .expect("store lock")
+            .insert(session.to_owned(), StoredSession { header, events });
+    }
+
+    /// Blocks until one append of `event_type` lands on `session`; any
+    /// other landing fails loudly.
+    fn wait_append(harness: &Harness, session: &str, event_type: &str) {
+        let (landed_session, landed_type) =
+            harness.appends.recv_timeout(WAIT).expect("append in time");
+        assert_eq!(
+            (landed_session.as_str(), landed_type.as_str()),
+            (session, event_type),
+            "unexpected append {landed_type} on {landed_session}"
+        );
+    }
+
+    /// The worker processes jobs FIFO, so once the marker session's
+    /// fallback lands, every earlier job has been fully processed.
+    fn marker_processed(harness: &Harness) {
+        deliver_user_message(harness, "s2", 1, "marker prompt");
+        wait_append(harness, "s2", "session/title");
+    }
+
+    /// Installs the gated generation script; the started receiver hands
+    /// the test each provider request, the release sender answers it.
+    fn gate(harness: &Harness) -> (Receiver<Value>, Sender<Result<Value, String>>) {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *harness.seams.script.lock().expect("script lock") = GenerateScript::Gated {
+            started: started_tx,
+            release: release_rx,
+        };
+        (started_rx, release_tx)
+    }
+
+    /// Runs `refresh` on a helper thread so the test can gate the
+    /// generation script while the reply channel keeps it synchronous.
+    fn refresh_async(
+        harness: &Harness,
+    ) -> std::thread::JoinHandle<Result<Option<TitleSnapshot>, TitleOpError>> {
+        let service = Arc::clone(&harness.service);
+        std::thread::spawn(move || service.refresh("s1"))
+    }
+
+    /// One valid provider result for the fixture messages.
+    fn valid_result(title: &str, seqs: &[u64]) -> Value {
+        serde_json::json!({ "title": title, "messageSeqs": seqs })
+    }
+
+    // The first eligible human message derives the deterministic fallback
+    // once; later eligible messages never append a second title.
+    #[test]
+    fn first_eligible_message_appends_the_fallback_title() {
+        let harness = harness();
+        deliver_user_message(&harness, "s1", 1, "Build the login form");
+        wait_append(&harness, "s1", "session/title");
+        {
+            let appends = harness.seams.appends.lock().expect("appends lock");
+            assert_eq!(appends.len(), 1, "{appends:?}");
+            assert_eq!(appends[0].0, "s1");
+            assert_eq!(
+                appends[0].2,
+                serde_json::json!({
+                    "title": "Build the login form",
+                    "messageSeqs": [1],
+                    "source": { "kind": "fallback" },
+                })
+            );
+        }
+        let snapshot = harness.service.get("s1").expect("read").expect("title");
+        assert_eq!(snapshot.title, "Build the login form");
+        assert_eq!(snapshot.message_seqs, vec![1]);
+        assert_eq!(snapshot.source, TitleSource::Fallback);
+        // The title event lands after the delivered user message (seq 1).
+        assert_eq!(snapshot.event_seq, 2);
+        assert_eq!(snapshot.updated_at, 42);
+        deliver_user_message(&harness, "s1", 2, "Second message");
+        marker_processed(&harness);
+        harness.appends.try_recv().unwrap_err();
+        harness.service.dispose();
+    }
+
+    // A rename supersedes in-flight work, pins the title with an empty
+    // messageSeqs list, and stops every later automatic schedule.
+    #[test]
+    fn rename_pins_the_title_and_stops_scheduling() {
+        let harness = harness();
+        harness
+            .service
+            .register("prov", "first-prompt", endpoint())
+            .expect("register");
+        deliver_user_message(&harness, "s1", 1, "Before rename");
+        wait_append(&harness, "s1", "session/title");
+        let snapshot = harness
+            .service
+            .rename("s1", "  Pinned  Title  ")
+            .expect("rename");
+        wait_append(&harness, "s1", "session/title");
+        assert_eq!(snapshot.title, "Pinned Title");
+        assert_eq!(snapshot.message_seqs, Vec::<u64>::new());
+        assert_eq!(snapshot.source, TitleSource::User);
+        deliver_user_message(&harness, "s1", 2, "After rename");
+        deliver_header(&harness, "s1", 3, "p", "m");
+        marker_processed(&harness);
+        harness.appends.try_recv().unwrap_err();
+        assert!(
+            harness
+                .seams
+                .requests
+                .lock()
+                .expect("requests lock")
+                .is_empty()
+        );
+        harness.service.dispose();
+    }
+
+    // An input that normalizes to empty is the dsh SessionTitleInvalidError;
+    // a non-live session and a disposed service carry their refusals.
+    #[test]
+    fn rename_refuses_an_empty_normalized_title() {
+        let harness = harness();
+        seed_session(&harness, "s1", Value::Null, Vec::new());
+        assert_eq!(
+            harness.service.rename("s1", ""),
+            Err(TitleOpError::InvalidTitle)
+        );
+        assert_eq!(
+            harness.service.rename("s1", " \u{1b}[31m \u{200b} "),
+            Err(TitleOpError::InvalidTitle)
+        );
+        assert!(harness.service.get("s1").expect("read").is_none());
+        assert_eq!(
+            harness.service.rename("s9", "Anywhere"),
+            Err(TitleOpError::Failed(
+                "session \"s9\" is not live in this store".to_owned()
+            ))
+        );
+        harness.service.dispose();
+        assert_eq!(
+            harness.service.rename("s1", "Late"),
+            Err(TitleOpError::Failed(
+                "session-title service disposed".to_owned()
+            ))
+        );
+    }
+
+    // Without a provider, refresh re-derives the fallback over a standing
+    // user pin synchronously; with a provider, refresh supersedes and
+    // starts one generation on the logged route.
+    #[test]
+    fn refresh_rederives_fallback_or_restarts_the_provider() {
+        {
+            let harness = harness();
+            deliver_user_message(&harness, "s1", 1, "Fallback words here");
+            wait_append(&harness, "s1", "session/title");
+            harness.service.rename("s1", "Pinned").expect("rename");
+            wait_append(&harness, "s1", "session/title");
+            let snapshot = harness
+                .service
+                .refresh("s1")
+                .expect("refresh")
+                .expect("title");
+            wait_append(&harness, "s1", "session/title");
+            assert_eq!(snapshot.title, "Fallback words here");
+            assert_eq!(snapshot.source, TitleSource::Fallback);
+            assert_eq!(snapshot.message_seqs, vec![1]);
+            {
+                let appends = harness.seams.appends.lock().expect("appends lock");
+                assert_eq!(appends.len(), 3, "{appends:?}");
+                assert_eq!(
+                    appends[2].2.get("source"),
+                    Some(&serde_json::json!({ "kind": "fallback" }))
+                );
+            }
+            harness.service.dispose();
+        }
+
+        {
+            let harness = harness();
+            harness
+                .service
+                .register("prov", "first-prompt", endpoint())
+                .expect("register");
+            seed_session(
+                &harness,
+                "s1",
+                Value::Null,
+                vec![seeded_user_message(7, "Seeded input")],
+            );
+            harness.seams.headers.lock().expect("headers lock").insert(
+                "s1".to_owned(),
+                serde_json::json!({ "provider": "p", "model": "m" }),
+            );
+            let (started_rx, release_tx) = gate(&harness);
+            let handle = refresh_async(&harness);
+            let request = started_rx.recv_timeout(WAIT).expect("generation starts");
+            assert_eq!(request.get("sessionId"), Some(&serde_json::json!("s1")));
+            assert_eq!(
+                request.pointer("/route/provider"),
+                Some(&serde_json::json!("p"))
+            );
+            assert_eq!(
+                request.pointer("/route/model"),
+                Some(&serde_json::json!("m"))
+            );
+            assert!(request.get("currentTitle").is_some(), "no title yet");
+            let _ = release_tx.send(Ok(serde_json::json!({
+                "title": "Provider Title",
+                "messageSeqs": [7],
+                "model": { "provider": "p", "model": "m" },
+            })));
+            let snapshot = handle
+                .join()
+                .expect("refresh thread")
+                .expect("refresh")
+                .expect("title");
+            assert_eq!(snapshot.title, "Provider Title");
+            assert_eq!(
+                snapshot.source,
+                TitleSource::Provider {
+                    provider: "prov".to_owned(),
+                    model: Some(ModelIdentity {
+                        provider: "p".to_owned(),
+                        model: "m".to_owned(),
+                    }),
+                }
+            );
+            wait_append(&harness, "s1", "session/title");
+            {
+                let appends = harness.seams.appends.lock().expect("appends lock");
+                assert_eq!(appends.len(), 2, "{appends:?}");
+                assert_eq!(
+                    appends[1].2.get("source"),
+                    Some(&serde_json::json!({
+                        "kind": "provider",
+                        "provider": "prov",
+                        "model": { "provider": "p", "model": "m" },
+                    }))
+                );
+            }
+            harness.service.dispose();
+        }
+    }
+
+    // A pending revision starts only on a request/header strictly later
+    // than its message and carrying the registration; an early header
+    // leaves the pending work in place.
+    #[test]
+    fn provider_starts_only_on_a_later_matching_header() {
+        let harness = harness();
+        harness
+            .service
+            .register("prov", "first-prompt", endpoint())
+            .expect("register");
+        let (started_rx, release_tx) = gate(&harness);
+        deliver_user_message(&harness, "s1", 1, "First prompt");
+        wait_append(&harness, "s1", "session/title");
+        deliver_header(&harness, "s1", 1, "p", "m");
+        marker_processed(&harness);
+        started_rx.try_recv().unwrap_err();
+        harness.appends.try_recv().unwrap_err();
+        deliver_header(&harness, "s1", 2, "p", "m");
+        let request = started_rx.recv_timeout(WAIT).expect("generation starts");
+        assert_eq!(request.get("sessionId"), Some(&serde_json::json!("s1")));
+        assert!(
+            request.get("workId").and_then(Value::as_u64).is_some(),
+            "the service issues a work id"
+        );
+        assert_eq!(
+            request.pointer("/route/provider"),
+            Some(&serde_json::json!("p"))
+        );
+        assert_eq!(
+            request.pointer("/route/model"),
+            Some(&serde_json::json!("m"))
+        );
+        let messages = request
+            .get("messages")
+            .and_then(Value::as_array)
+            .expect("messages array");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].get("seq"), Some(&serde_json::json!(1)));
+        assert!(request.get("currentTitle").is_some(), "fallback exists");
+        let _ = release_tx.send(Ok(valid_result("Provider Title", &[1])));
+        wait_append(&harness, "s1", "session/title");
+        {
+            let appends = harness.seams.appends.lock().expect("appends lock");
+            assert_eq!(appends.len(), 3, "{appends:?}");
+            assert_eq!(
+                appends[2].2.get("source"),
+                Some(&serde_json::json!({
+                    "kind": "provider",
+                    "provider": "prov",
+                }))
+            );
+        }
+        harness.service.dispose();
+    }
+
+    // A fork child keeps the fallback but never schedules a provider
+    // generation, no matter how late the matching header arrives.
+    #[test]
+    fn forked_sessions_skip_provider_generation() {
+        let harness = harness();
+        harness
+            .service
+            .register("prov", "first-prompt", endpoint())
+            .expect("register");
+        let (started_rx, _release_tx) = gate(&harness);
+        seed_session(
+            &harness,
+            "s1",
+            serde_json::json!({ "parentSession": "parent-1" }),
+            Vec::new(),
+        );
+        deliver_user_message(&harness, "s1", 1, "Fork child");
+        wait_append(&harness, "s1", "session/title");
+        deliver_header(&harness, "s1", 2, "p", "m");
+        marker_processed(&harness);
+        started_rx.try_recv().unwrap_err();
+        harness.appends.try_recv().unwrap_err();
+        harness.service.dispose();
+    }
+
+    // Supersession aborts the in-flight generation through the cancel
+    // face, bumps the revision, and the stale completion's four-fold
+    // check refuses the commit even for a valid result.
+    #[test]
+    fn supersession_cancels_and_refuses_stale_results() {
+        let harness = harness();
+        harness
+            .service
+            .register("prov", "first-prompt", endpoint())
+            .expect("register");
+        let (started_rx, release_tx) = gate(&harness);
+        deliver_user_message(&harness, "s1", 1, "First prompt");
+        wait_append(&harness, "s1", "session/title");
+        deliver_header(&harness, "s1", 2, "p", "m");
+        let request = started_rx.recv_timeout(WAIT).expect("generation starts");
+        let work_id = request
+            .get("workId")
+            .and_then(Value::as_u64)
+            .expect("work id");
+        harness.service.rename("s1", "Mine").expect("rename");
+        wait_append(&harness, "s1", "session/title");
+        harness.cancels.recv_timeout(WAIT).expect("cancel fired");
+        assert_eq!(
+            *harness.seams.cancels.lock().expect("cancels lock"),
+            vec![work_id]
+        );
+        // The stale completion arrives as a perfectly valid result; only
+        // the currency check can refuse it. Disposing joins the generation
+        // thread, so the observation after it is race-free.
+        let _ = release_tx.send(Ok(valid_result("Stale", &[1])));
+        harness.service.dispose();
+        harness.appends.try_recv().unwrap_err();
+        let snapshot = harness.service.get("s1").expect("read").expect("title");
+        assert_eq!(snapshot.source, TitleSource::User);
+    }
+
+    // The provider slot is single: a second registration refuses with the
+    // dsh diagnostic until the slot frees; the fr carrier folds the dsh
+    // closing window (provider disposal in progress) to zero width, so the
+    // only observable release is the disposed service, which refuses too.
+    #[test]
+    fn provider_registration_is_single_slot() {
+        let harness = harness();
+        harness
+            .service
+            .register("prov-a", "first-prompt", endpoint())
+            .expect("register");
+        assert_eq!(
+            harness
+                .service
+                .register("prov-b", "first-prompt", endpoint()),
+            Err("session-title provider \"prov-a\" is already registered".to_owned())
+        );
+        assert_eq!(
+            harness
+                .service
+                .register("prov-a", "all-prompts", endpoint()),
+            Err("session-title provider \"prov-a\" is already registered".to_owned())
+        );
+        assert_eq!(
+            harness.service.register("", "first-prompt", endpoint()),
+            Err("session-title provider id must be a non-empty string".to_owned())
+        );
+        assert_eq!(
+            harness.service.register("prov", "sometimes", endpoint()),
+            Err("session-title provider automatic mode is invalid".to_owned())
+        );
+        harness.service.dispose();
+        assert_eq!(
+            harness
+                .service
+                .register("prov-c", "first-prompt", endpoint()),
+            Err("session-title service disposed".to_owned())
+        );
+    }
+
+    // The malformed-result matrix (raw reply, expected dsh diagnostic).
+    fn malformed_cases() -> Vec<(Value, &'static str)> {
+        let seq_error =
+            "session-title provider messageSeqs must be unique, ordered seqs from the request";
+        vec![
+            (
+                serde_json::json!([1]),
+                "session-title provider returned an invalid result",
+            ),
+            (
+                serde_json::json!({ "messageSeqs": [3] }),
+                "session-title provider title must be a string",
+            ),
+            (
+                serde_json::json!({ "title": 5, "messageSeqs": [3] }),
+                "session-title provider title must be a string",
+            ),
+            (
+                serde_json::json!({ "title": "   ", "messageSeqs": [3] }),
+                "session-title provider returned an empty title",
+            ),
+            (
+                serde_json::json!({ "title": "T" }),
+                "session-title provider must identify at least one source message seq",
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [] }),
+                "session-title provider must identify at least one source message seq",
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [9] }),
+                seq_error,
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [5, 3] }),
+                seq_error,
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [3, 3] }),
+                seq_error,
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [3, "x"] }),
+                seq_error,
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [3], "model": {} }),
+                "session-title provider result model must contain non-empty provider and model strings",
+            ),
+            (
+                serde_json::json!({ "title": "T", "messageSeqs": [3], "model": { "provider": "", "model": "m" } }),
+                "session-title provider result model must contain non-empty provider and model strings",
+            ),
+        ]
+    }
+
+    // Malformed provider results refuse with the dsh diagnostics verbatim
+    // and keep the current title untouched; a valid result commits.
+    #[test]
+    fn malformed_provider_results_are_refused() {
+        let harness = harness();
+        harness
+            .service
+            .register("prov", "first-prompt", endpoint())
+            .expect("register");
+        seed_session(
+            &harness,
+            "s1",
+            Value::Null,
+            vec![
+                seeded_user_message(3, "First"),
+                seeded_user_message(5, "Second"),
+            ],
+        );
+        harness.seams.headers.lock().expect("headers lock").insert(
+            "s1".to_owned(),
+            serde_json::json!({ "provider": "p", "model": "m" }),
+        );
+        let mut appends_after = 0;
+        for (raw, message) in malformed_cases() {
+            *harness.seams.script.lock().expect("script lock") = GenerateScript::Immediate(Ok(raw));
+            let outcome = refresh_async(&harness).join().expect("refresh thread");
+            assert_eq!(outcome, Err(TitleOpError::Failed(message.to_owned())));
+            // The first call also derives the fallback (no title existed);
+            // after that the title stays and no further append happens.
+            appends_after =
+                appends_after.max(harness.seams.appends.lock().expect("appends lock").len());
+        }
+        assert_eq!(appends_after, 1, "only the first fallback may append");
+        *harness.seams.script.lock().expect("script lock") =
+            GenerateScript::Immediate(Ok(serde_json::json!({
+                "title": "Provider Title",
+                "messageSeqs": [5],
+                "model": { "provider": "p", "model": "m" },
+            })));
+        let snapshot = refresh_async(&harness)
+            .join()
+            .expect("refresh thread")
+            .expect("refresh")
+            .expect("title");
+        assert_eq!(snapshot.title, "Provider Title");
+        assert_eq!(
+            snapshot.source,
+            TitleSource::Provider {
+                provider: "prov".to_owned(),
+                model: Some(ModelIdentity {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                }),
+            }
+        );
+        assert_eq!(
+            harness.seams.appends.lock().expect("appends lock").len(),
+            2,
+            "fallback plus the accepted provider title"
+        );
+        harness.service.dispose();
+    }
+
+    // The fold takes the latest session/title event with its durable
+    // envelope facts; sessions without any title fold to nothing.
+    #[test]
+    fn fold_title_takes_the_latest_event() {
+        let events = vec![
+            seeded_user_message(1, "Input"),
+            serde_json::json!({
+                "type": "session/title",
+                "seq": 2,
+                "time": 10,
+                "data": {
+                    "title": "First",
+                    "messageSeqs": [1],
+                    "source": { "kind": "fallback" },
+                },
+            }),
+            serde_json::json!({
+                "type": "session/title",
+                "seq": 3,
+                "time": 20,
+                "data": {
+                    "title": "Pinned",
+                    "messageSeqs": [],
+                    "source": { "kind": "user" },
+                },
+            }),
+            seeded_user_message(4, "Later input"),
+        ];
+        let snapshot = fold_session_title(&events).expect("latest title");
+        assert_eq!(snapshot.title, "Pinned");
+        assert_eq!(snapshot.message_seqs, Vec::<u64>::new());
+        assert_eq!(snapshot.source, TitleSource::User);
+        assert_eq!(snapshot.event_seq, 3);
+        assert_eq!(snapshot.updated_at, 20);
+        let untyped = vec![seeded_user_message(1, "Input")];
+        assert!(fold_session_title(&untyped).is_none());
+    }
+
+    // The titleInput projection stays a bounded {first, count, lastSeq}
+    // aggregate no matter how many eligible messages accumulate.
+    #[test]
+    fn fold_title_input_stays_bounded() {
+        let mut events = Vec::new();
+        for seq in 1_u64..=500 {
+            events.push(seeded_user_message(seq * 2 - 1, &format!("message {seq}")));
+            events.push(serde_json::json!({
+                "type": "assistant/message",
+                "seq": seq * 2,
+                "time": 1,
+                "data": {},
+            }));
+        }
+        let state = fold_title_input(&events);
+        assert_eq!(
+            state.first,
+            Some(UserMessage {
+                seq: 1,
+                text: "message 1".to_owned(),
+            })
+        );
+        assert_eq!(state.count, 500);
+        assert_eq!(state.last_seq, Some(999));
+    }
+
+    // The required limits validate as positive integers and the fallback
+    // byte budget may not exceed the accepted-title budget.
+    #[test]
+    fn service_config_refuses_malformed_limits() {
+        assert_eq!(
+            resolve_service_config(&serde_json::json!(5)),
+            Err("session-title: configuration is required".to_owned())
+        );
+        assert_eq!(
+            resolve_service_config(&serde_json::json!({})),
+            Err("session-title: fallback-max-words must be a positive integer".to_owned())
+        );
+        assert_eq!(
+            resolve_service_config(&serde_json::json!({
+                "fallback-max-words": 0,
+                "fallback-max-bytes": 40,
+                "max-title-bytes": 80,
+            })),
+            Err("session-title: fallbackMaxWords must be a positive integer".to_owned())
+        );
+        assert_eq!(
+            resolve_service_config(&serde_json::json!({
+                "fallback-max-words": 5,
+                "fallback-max-bytes": 80,
+                "max-title-bytes": 40,
+            })),
+            Err("session-title: fallbackMaxBytes must not exceed maxTitleBytes".to_owned())
+        );
+        assert_eq!(
+            resolve_service_config(&serde_json::json!({
+                "fallback-max-words": 5,
+                "fallback-max-bytes": 40,
+                "max-title-bytes": 80,
+            })),
+            Ok(ServiceConfig {
+                fallback_max_words: 5,
+                fallback_max_bytes: 40,
+                max_title_bytes: 80,
+            })
+        );
+    }
 }

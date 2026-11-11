@@ -38,7 +38,10 @@ fn dylib_artifact_loads_and_serves_the_vocabulary_service() {
     let fr_session_plugin: std::sync::Arc<dyn dougong::Plugin> =
         load(&path).expect("load the fr-session dylib");
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // Multi-thread: the sanctioned host shape (kernel fibers must not run
+    // on a current-thread runtime's only thread — the runtime_starvation
+    // contract).
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("runtime");

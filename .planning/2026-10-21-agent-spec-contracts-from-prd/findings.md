@@ -4260,3 +4260,140 @@ dsh checkout 版本 0.2.1-rc.2；缩写 `$SDK`=packages/sdk。全部锚点为 ds
 - 保留意见：4 路人工并发下的 flush-all 卡点未归因到具体机制；若未来**单实例**干净跑再现该卡点=真缺陷（我的 teardown/投影交互），须以新证据重查。
 
 **清理动作**：僵尸全清（12 tui-server + 3 fr_sdk + 1 fr，count=0 复核）。
+
+## 2026-11-11 — 28b 队列①开工勘察（27 场景测试设计输入，全源码核verified）
+
+**session spec 27 pending 全账**（task-req-fr-session-v4.spec.md:778-934）：全部为标题族场景；仅最后一枚 `pending_req_fr_session_golden`（:934）归队列②。选择器名五个共享 `pending_req_fr_session_requirement`（场景 2/14/18/19/26）——绑定脚本按场景标题定位、逐场景独立替换，无冲突。
+
+**三 crate 测试面事实**：
+- fr-session-title service.rs（1255 行）：TitleSeams 五法 trait（append_event/read_events/request_header/provider_generate/provider_cancel）；worker（start_worker+enqueue EventJob）+每生成一线程；`ensure_fallback` in-flight 去重+derive-append 重查；`assert_current` 四重校验（disposed/registration generation/active slot+revision/live）；`supersede` 返回 cancel 目标锁外 fire；`rename`/`refresh`（provider 路径 rx.recv 同步等待）；`validate_provider_result` 私有（畸形账经公共流走）；`resolve_service_config` 跨字段执法。
+- **`closing` 字段零置位**（全仓 rg 核实）：fr M1 无运行中 provider 替换；closing 窗口宽度为零；provider-gone=transport failure（first-prompt plugin_shell teardown 注释载明载体映射）。→ 场景 10 Then「首个 disposal 开始后允许新注册」在 fr 无触发面，产生裁决点 A。
+- fr-session-title-llm lib.rs（426 行）：resolve config（kebab 五键/未知键拒/成对/空对/timeout 帽 2^31-1 逐字文案）；resolve_route 三级；execute（空 seqs/字节帽先于 log/先 append 后 begin/drain 循环逐次重检时钟/终检 ：414 迟到成功拒/abort 面/SESSION_TITLE_TIMEOUT 码/terminal_finish 分类 error+aborted 抛 failure 原文+Other 未知拒）。
+- first-prompt provider.rs（202 行）：resolve_provider_config（target 两键+共享执行键委托）；select_reasoning_effort=efforts[0] 地板；frame_messages JSON 框架；title_from_output 首非空行+EMPHASIS_WRAPPER（1-3 星整行包裹、inner 端非空白、inner 含 marker 保留、尾前反斜杠豁免）；title_from_response（stop-only；tool-calls/max-tokens 逐字文案；tool-call 块拒；空文本 "title model produced no text"）。
+- fr-schema registry.rs:1167/:1194 两 rail（session-title_row 三必填 Integer min=1 无默认；first_prompt_row 五必填+timeout max=2147483647+provider/model optional string；object() additional_properties=false——working_directory 测试 ：1892 判例）。registry.rs:1852 有 tests 模块（lookup+validate 判例可循）。
+
+**host 装配事实**：四 bundle 标题行原文核verified——headless/tui :58-74 双行启用（5/40/80+5/10/4096/4096/60000+三行 dsh 注释）；sdk/acp :11-12 仅 `- id: session-title-llm`+`disabled: true` 覆盖行（服务行保留启用）。
+
+**裁决点 A（场景 10，绑定规则 7/8 边界）**：Then「第二个注册拒绝+首个 disposal 开始后允许新注册+closing provider 迟到结果永不提交」——前半+迟到拒可测；「允许新注册」closing 窗口 fr 宽度为零（dispose 后 register=disposed 拒，与 dsh serviceActive 门一致）。选项：(a) 绑定单槽测试+测试注释载明零宽窗口载体映射；(b) 保持 pending 记队列。
+
+**裁决点 B（场景 25，绑定规则 8 合同勘误）**：Then「两行在册但 disabled:true」与 dsh 真源冲突——当场补核 packages/bundle/sdk-app/cordis.patch.yml:8-9 与 acp-app 同文：**只禁 session-title-llm，session-title 服务行保留启用**（fallback 标题在 sdk/acp 仍可用）。fr bundle 现状=dsh 同型。须合同勘误（Then 改「session-title-llm 行 disabled:true、服务行保留启用」）后才能绑定；dsh 真源测试 `sdk_acp_bundles_disable_only_the_title_llm_row` 照常落码。
+
+**测试矩阵定稿**（24 枚无争议绑定；场景 10/25 待裁决；golden 待队列②）：
+- normalize.rs 2 测（strip/fold/truncate 全类别；fallback 双帽取严）
+- service.rs 13 测（FakeSeams 判例：store+append 信号通道+gated generate 脚本+cancel 记录；worker FIFO 对位观察法观察「未发生」；refresh 走 helper 线程全同步零竞；dispose-join 定案观察）
+- fr-session-title-llm 10 测（FakeStream 判例=fr-compaction ScriptedStream 同款：VecDeque 脚本+begin/drain/abort 计数；VecLog 记录序）
+- provider.rs 7 测（解析七案并入一测绑定场景 21 全条款；逐字提示钉测=测试内重述五行常量作漂移探测器）
+- fr-schema registry 2 测（两 rail 形状钉+违例钉；成对校验=激活期语义非 schema 面，注释载明分工）
+- fr/tests/quality_scope_gates.rs 2 测（headless/tui 双行逐字块钉含值与注释；sdk/acp 仅 llm 行 disabled 钉）
+
+**队列② golden 取证（补核 dsh 快照）**：expected/session.expected.jsonl:14=session/title fallback（"Prove the product headless profile"，messageSeqs:[8]）；:15=session/title-llm-request 全形（titleProvider/route cli-mock/system 五行逐字插值 5/10/input=frameMessages 单条 JSON 数组/maxTokens 4096/reasoningEffort "off"）；:16 起为 assistant/message——**快照无 provider 源 session/title 后续行**（fr e2e mock 标题臂设计输入：cli-mock 对标题请求的 canned 行为待读 cli-mock-llm.ts 后定）。
+
+## 2026-11-11 — 28b 队列② golden 升级实施全录（四中段实施缺陷根修）
+
+**golden 升级三件**（用户裁 B 同批）：gen-golden-session.py 撤 TITLE_TYPES 过滤步（README/doc 双注释改「decision 50 撤销 6A」）；fixture 重生成 26 行（fallback 标题 seq12+title-llm-request seq13，`FR_DSH_SOURCE` 对勘 dsh 快照 :14-15）；golden_session.rs 撤 TITLE_EVENTS skip 面+REQUIRED_ARTIFACTS 增 fr-session-title/fr-session-title-first-prompt-llm 两工件+mock 标题臂（purpose 探测→HTTP 500：记录落账、provider 工作取消、无 provider 标题事件——镜像 dsh 快照形态，对勘 dsh headless.expected.e2e.ts:111-136 keep-alive 语义）。**对拍=结构级**（类型集+每类型字段路径集），非逐值。
+
+**e2e 逮出并根修四中段实施缺陷**（全为 28b 实现主体遗留，修实现不改测试）：
+4. **折叠中继 inject 门拒绝**：WireFoldCaller（fr-session 激活内，inject=[]）require session-title fold 端点被宿主拒（「cannot get property session-title without inject」）——投影 CHECKPOINT(1006) 链路炸。dsh 真源=投影注册表把 fold 闭包直接共享给中继（无边界）；fr 载体=**dougong ABI v4 grant**（fr-ptc D31 判例）：fr-session-title setup 前置 grant("session-persistence"→"session-title")。
+5. **provider 端点同门拒绝**：服务 generation 线程 require "fr-session-title-provider" 被拒且**失败被 reply=None 静默吞**。修双管：provider setup 前置 grant("session-title"→"fr-session-title-provider")；**自动路径失败显式 warn**（eprintln in core，dsh automatic-path warn 对齐；refresh 走 reply 通道传播不变）。
+6. **记录 messages[0] 缺 id**（wire 逐字偏差）：dsh createUserMessage→createMessage 恒注入 id=randomUUID（packages/llm/llm/src/message.ts:221-228）；fr 记录构造器补 uuid::Uuid::new_v4 id。llm 测试断言同步（id 非空串存在断言）。
+7. **golden 工件名单缺两标题 cdylib**（从未构建过——cargo test 不产 cdylib 目标；「11-11 全量绿之谜」第二重谜底）：REQUIRED_ARTIFACTS += fr-session-title + fr-session-title**-first-prompt**-llm（注意命名：crate 名 first-prompt 非第一版记错的 first-prompt→session-title-first-prompt-llm）。
+8. （组织性）is_required_row 只含 agent-loop+entry——bug#3 静默漏网的组织性根因，用户裁 C=维持现状，warn-and-continue 面保持。
+
+**裁决落账**：A=场景「provider 单槽注册」保持 pending 记队列（未来运行中 provider 替换机制再绑）；B=场景 25 勘误（intake→knowledge→spec 全链回正+绑定 sdk_acp_bundles_disable_only_the_title_llm_row）；C=维持现状。**勘误管线教训（重要判例）**：draft-specs 全量重生成**丢失全部内联维护的手工润色**（22h bullets/三场景/Allowed 扩边/22a 回植面）——正确流程=HEAD 恢复三 spec+只叠加本片增量（session：勘误 Then+25 绑定；config/prompt 零变更字节一致）。「applied 142/47」全量重放数据作废勿引用。
+
+## 2026-11-11 — acp_delegate 不稳定性排查战实录（八轮判别+三缺陷修复+升级呈报）
+
+**新修复（本轮排查中）**：
+- bug#6（真缺陷）：first-prompt provider 的 llm 三法 wire 包络错配——begin 直传裸 WireGenerateOptions，llm 服务要求 `BeginRequest{request,prepared_id}` 包络（fr-compaction LlmStream 判例 fr-llm generation.rs:354-409）；drain/abort 同改 `DrainRequest/AbortRequest`。**修复前标题生成从未端到端跑通**（11-11 全量绿之谜第三重谜底=工件缺失从未暴露）。
+- 修复后 delegate 父会话日志证实**标题生成端到端成功**（fallback+provider 两枚 session/title+title-llm-request 全落，seq15/16/17）。
+
+**排查判别账**（每轮单变量；`let _ = grant(...)` 不算禁用——第一轮 neuter 无效教训）：
+1. HEAD 全 stash+arm 无 → 绿×2（=标题服务 gate 拒生成，零 HTTP，≈HEAD 原态）
+2. 全量（grants+包络修+arm）→ 红（turn2 subagents.906 -3 inject 门）
+3. grant 半禁（`let _=`）→ 红无效判别
+4. 双 grant 全注释+arm 撤 → 绿×2（同 1 态）
+5. 仅撤 fold grant → 红
+6. provider grant 存留+endpoint 指不存在服务 → 红 0/2（解析期失败亦触发）
+7. 4a=双 grant 禁+arm 在 → 绿一次红一次（**同二进制翻转=非确定性**）
+8. 终态（grants 全开+包络修）→ 3/3 红，签名漂移：turn2 授权拒（-3/-4 漂移）→ exit 竞态（turn2 splice 后无 step、exit 0、无错误 turn-end）→ stderr 现 `reentrancy_cycle: 20→1→20`（checkpoint 经 permission-presets#2 回环，dougong 跨实例守卫）
+
+**定性**：标题面在场使 turn 边界的并发核工作增加（fold 中继跨激活执行/generation 线程三级 require 链/checkpoint 折叠），暴露三类内核交互面：①跨线程 require 的上下文执法（-4 inactive）②inject/grant 门时序（-3）③跨实例 reentrancy 守卫（20→1→20）；叠加 runner 退出与 followup turn 的竞态窗口。机制跨 fr 边界入 dougong 层，fr 侧判别已尽。
+
+**升级呈报（三振纪律）**：golden/27 场景/六缺陷修复全绿且稳定；唯 acp_delegate（已知 28a flake 史）在新并发面下翻转。选项待裁：深挖 runner 竞态/内核侧排查/先提交绿面立新片。
+
+## 2026-11-11 — delegate 竞态根因定案与 runner 修复（用户裁：继续深挖不提交）
+
+**根因（fr 边界内，18bd 载体缺口）**：runner 的 whenIdle 事件镜像（Observer.status）无法区分「空闲」与「空闲但 inbox 已 splice、driver 即将翻转 Running」——break 三条件（children_progressing=false + status==Idle + seq 两次读相等）在 settlement splice 落入采样窗（turn/start 已记、Running flip 未被镜像消费、下一步未落 seq）时全部满足 → break → flush → exit → teardown 掐死在途 followup turn。签名 A（turn2 授权拒 -3/-4 漂移）=teardown 时序副产物；签名 B（splice 后日志截止、exit 0）=竞态本体。标题面在 turn 边界新增的核工作（checkpoint fold 中继/标题 worker 事件消费）加宽窗口使竞态从偶发变必现。
+
+**dsh 真源**：`agent.whenIdle()` 由 driver 权威发布（排队工作排空才 resolve）——fr 事件镜像的缺口=看不到 driver 的排队决策。
+
+**修复（事件驱动、零睡眠，反一次性补丁三问自查通过）**：Observer 增 `splice_pending`——absorb 的 SessionEvent 臂对 `agent/inbox/spliced` 置位、对 `turn/end`（turn cycle 提交=splice 已消费）清位；wait_turn_cycle 的 idle 条件增 `&& !splice_pending`。安全性：settlement splice 必然后随 followup turn（closing-message 语义），阻塞有界（下一 turn/end 或 bus 关闭）。**首轮修复挂死教训：只置位不清位**（120s watchdog 全军覆没）——turn/end 清位补上。
+
+**验证中**：5 连跑 acp_delegate（后台 bm3e50k94）。
+
+## 2026-11-11 — workspace 负载挂死追猎 + 僵尸清理 + 自诊断补强
+
+**workspace 复红案**：隔离 5/5 绿后 workspace run 中 acp_delegate 双测 120s watchdog 超时（tail 截断再次吞收据——收据必须落文件不落 tail）。**ps 遗孤取证**：两枚僵尸 `fr headless delegate the research`（Nov10 0:41CPU + 今日 09:56=失败 run 遗孤；prompt 属本测试文件更早版本文本=历次挂死残骸）——watchdog kill 后 ACP 子进程遗孤化路径存在。CPU 负载复现实验 4/4 绿（挂死不可按需复现）。处置：kill -9 清两僵尸（SIGTERM 被抑）；watchdog 超时断言补 parent log 自诊断（下次挂死自带现场）；复跑 workspace 观察中。疑点存留：挂死与僵尸累积的因果未定（30 分钟挂死判例同型：僵尸是毒化因子）。
+
+## 2026-11-11 — dougong settle_require 丢唤醒缺陷卷宗（单实例复现，30 分钟挂死战保留意见触发）
+
+**触发条件**：golden e2e（单实例隔离）中标题生成线程（session-title-gen-N）在 provider 标题 append **成功结算后**、紧随的 `read_events` require（session-persistence#9? method=9，53B={"id":<uuid>}）park 于 `dougong_dylib::settle_require`（src/lib.rs:959→block_on:778）永不结算。同目标同线程前一 require（append）刚成功；目标侧 fr-session-hand 线程栈=mpmc recv 空闲等 Op（**Op 永未送达/唤醒丢失**）；title worker（session-title-w）正常空闲。mock 侧健康（accept/sleep 循环）。
+
+**复现账**：workspace run 一次（acp_delegate 双测 120s watchdog，遗留 09:56 僵尸 fr）+ golden 隔离一次（本次 gdb 取证）。CPU 负载模拟 4/4 未复现（窗口窄）。与 30 分钟挂死战 gdb 栈同型（settle_require park）——当日判例明言单实例再现=真缺陷，**保留意见现已触发**。
+
+**定性**：dougong_dylib require 路由/唤醒机制缺陷（丢唤醒类），非 fr 侧代码可修；18d 曾在 fr-llm 代理侧修过同分类（丢唤醒+rearm 双 setup）。证据链完整可交内核仓。
+
+**现场取证物**：gdb 全栈已捕获（fr 16 线程+测试 3 线程）；park 帧 settle_require(activation=0x557bbabbb380, service_len=19, method=9, in_len=53)；fr-session-title plugin_shell.rs:80 require_raw 调用面。进程已 kill -9 清理（count=0）。
+
+## 2026-11-11 — dougong drive() 饿死死锁根因定案（内核仓，栈证据全链闭合）
+
+**机制**：fr 宿主=current-thread tokio runtime（fr main.rs:139），唯一驱动线程=主线程。内核 `dougong_dylib::drive()`（lib.rs:755-778）=rt.enter()+手写 block_on（ThreadWaker park 循环）——当 require 从 runtime 线程的 task 内发起（fr 的 kernel pump 在 runtime 上派发 plugin export），park 主线程=runtime 全饿死：deferred CPS bridge 的 continuation 解析、timer、IO 全停。死锁环（gdb 全栈证实）：
+- Thread 1（主线程）：park 于 require(session-projections#1004 UPDATE,131B)——fr-tools-builtin push_projection_states（runtime task 内）→ 等 projections 实例锁；
+- projections 锁被 deferred session/event waterfall bridge 持有（dylib-plugin.md：instance lock spans deferred continuation），continuation 解析=host runtime 驱动→runtime 线程正被 park→永不解析；
+- Thread 2（session-title-gen）：park 于 require(session-persistence#9,53B)=同类第二受难者（等 fr-session 锁）；
+- 30 分钟挂死战 flush-all 卡点=同机制第三例；今日 golden/workspace 两现=标题面新要求使窗口必现化。
+
+**缺陷定性**：dougong drive() 对「current-thread runtime 的 runtime 线程内调用」无防护——手写 block_on 绕过 tokio 嵌套 block_on 检测，静默死锁违反 fail-closed。doc 声明「works on runtime workers alike」对该形态不成立。
+
+**修复方向选项**（内核仓裁决）：
+A. drive() 检测「当前线程即所入 runtime 之线程」→ 确定性报错（fail-closed；host 侧架构须改为插件线程派发——fr 改动大）。
+B. 内核 CPS deferred continuation 解析改专内核泵线程驱动（锁不跨 runtime 依赖）——内核内改，fr 零改动，但 dispatch 面改动大。
+C. drive() 在 runtime 线程场景改 spawn+专用 waker 泵（自旋泵 runtime 队列）——语义复杂易错。
+D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核文档钉，绕开而非修死锁面（多线程 runtime 下其他 worker 可泵，静默死锁转低概率）。
+
+## 2026-11-11 — B 可行性核查定案：前提证伪，注入点实钉于宿主泵
+
+**B 证伪证据链**：①内核 event_bridge DEFERRED 臂（dylib lib.rs:1848-1890）在 await 链续段**之前 drop(hold.0) 释放实例锁**（文档注释「lock spans deferred continuation」与现实不符——锁不跨 continuation，仅 ChainPoll 保持链可见性）；②整条瀑布链=派发者线程 drive() 上的内联 async 递归（events.rs waterfall 无 spawn 无调度）；③内核派发面零 runtime 依赖。**B（内核专泵解 CPS continuation）无靶可修。**
+
+**真注入点（实钉）**：fr pump.rs:23-37=宿主泵是 tokio::spawn 的 runtime 任务（50ms tokio timer），泵体内 require(session-persistence#8)+ctx.emit 重派发 session/*。drive() park runtime 线程→tokio timer 轮与 spawn 队列冻结（仅 runtime 线程 park 循环推进）→泵停→依赖泵 tick 的锁持有者/事件链冻结→其他 drive() 等锁者（title-gen 等 fr-session 锁；main 等 projections 锁）永等。**Thread 1 栈证实 plugin export 在 runtime 线程执行**（fr-tools-builtin 帧于主线程）。
+
+**重塑后选项空间**：
+- **A（内核 fail-closed+fr 全派发改造）**：不变，根除类缺陷；fr 需把泵+export 执行全部迁离 runtime 线程（泵=marshal 到内核 lane 线程；export 派发面同改）。成本大，语义最干净。
+- **E（fr 本地小改：仅泵迁离 runtime）**：泵 marshal 到专用宿主线程执行 requires/dispatches（该线程自带执行上下文，非 runtime task）；runtime 上仅留无 require 的轻任务。死锁面大概率闭合（泵永续→锁持有者永续推进），但「export 在 runtime 线程」面未根除（任何 runtime task 内 require 仍可 starve——需全量盘点 fr 的 runtime 任务清单，若有漏网=残余窗口）。内核零改动。
+- **D（multi-thread runtime+文档钉）**：>1 worker 时被 park 的 worker 之外仍有泵/定时推进→死锁概率趋零但机制不根除（全 worker 同时 park 理论仍可能）；fr 一行+审计。
+- **C**：维持排除。
+
+**待用户裁决**：A/E/D 及组合（如 D 即时解锁+E 或 A 排期）。
+
+## 2026-11-11 — A 路线实施全录（内核 fail-closed 已落+fr multi-thread 迁移；新内核缺陷卷宗）
+
+**内核侧已完成（dougong 0.8.0 两提交，四关绿）**：
+- 354ac01=drive() runtime_starvation fail-closed（线程本地标记区分嵌套 drive 与驱动线程；settle/dispatch/realm 调用点 Result 化；测试线束迁插件线程；新钉测驱动线程必拒+export 不运行）。
+- 80ead54=enter_kernel_lane（核准 lane 载体 API）。
+
+**fr 侧已完成**：
+- runtime 换 multi_thread（A 的宿主形态=守卫裁决：fiber=runtime 任务，lane 迁 boot 救不了 fiber——首轮 lane-boot 实验被守卫全拒实证后回摆）。
+- pump 迁专用 lane 线程（fr-pump-lane，sleep 定频+PumpStop+join；final_drain 签名带 Handle）。
+- fr-shell 三修：①setup grant(tools→jobs) 无前置提交序保证→descriptor inject 增 "tools"（提交序边，无环：grant 边非依赖边）；②DECLARE 改 ENSURE（re-arm 重启再声明被严格 declare 拒，18f 判例同款）；③临时插桩取证已撤。
+
+**新内核缺陷卷宗（commit-wake 丢通知，多线程形态）**：全部插件 active 后 headless-entry fiber 仍 Pending（re-arm 单次重启后仍 Pending→boot fatal；五轮复现）。机制：fiber 依赖等待注册与 provider commit 通知之间存在 check-then-register 竞窗（TS Algorithm 6 两级检查声称原子实未原子）——多线程 fiber 并发使窗口必现（current_thread 串行化时代靠单次 re-arm band-aid 掩盖）。位点在内核 in-process fiber 依赖唤醒机制（dougong crate fiber.rs/events.rs 邻域），与 drive() 修复同族（丢唤醒类）不同点。**当前 current_thread+串行 re-arm 时代该缺陷被掩盖；multi-thread 下必须根修**（重试 N 次=band-aid 禁）。
+
+**裁决请求**：A 路线继续=入内核根修 commit-wake 竞窗（ fiber 依赖注册原子化）——这是 multi-thread 形态的最后一个已知内核缺陷；或当前时点 checkpoint（内核两提交+fr 半程改造成果保全，commit-wake 根修立新片）。
+
+## 2026-11-11 — re-arm restart 危害根修+delegate 新挂死卷宗（checkpoint 时点）
+
+**re-arm restart 根修（已落码待验证）**：sweep restart 在多线程时序下重启仍在收敛中的非必要槽（system-prompt）→ 新激活使 D31 grant 绑定全灭（subagent 的 section 授权随旧激活死）→ delegate turn 2 `subagents.906` undeclared。commit-wake 已被 wait_active 根修后，restart 纯有害（2026-11-04 时代它是丢唤醒 band-aid，0.6.1/0.8.0 唤醒已修）。改法=rearm_parked 换 wait_active 纯收敛复等、零 restart；必要槽限期不收敛才 fatal。
+
+**delegate 新挂死（rearm 根修后验证轮逮出，未解）**：delegate 测试轮在 child `fr acp` 进程挂死——gdb 取证=两 worker 线程各 park 于 settle_require（method=1004 projections UPDATE / method=3 system-prompt），两个不同 rt handle=跨激活互等，内核 wait-graph 未检出该环（应按 2026-10-25 修订在环闭合线程报 reentrancy_cycle）。附带面：投影 checkpoint 在 session/event 派发链内触发 fold→折叠端点再 require session-persistence=真 reentrancy 环 9→1→9/27→1→27（守卫正确拒绝，fail-soft tolerated——但说明 checkpoint 时序在并发下有新的拓扑面）。挂死 trio 已 kill，进程清零。
+
+**时点账**：内核 0.8.0 三提交全绿未发布；fr 工作树=multi-thread 迁移+七缺陷修复+sweep 根修已落码；golden/host_boot/session-e2e/tui 稳绿；delegate=新挂死缺陷未解（rearm 根修后的验证轮逮出，属内核 wait-graph/并发拓扑层）。会话已达 checkpoint 边界：rearm 根修后 delegate 仍暴露新内核缺陷，需要独立会话以内核 wait-graph 为主攻。

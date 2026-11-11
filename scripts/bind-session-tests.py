@@ -119,6 +119,45 @@ PAIRS = [
     ("状态版本不匹配丢弃记录", "hydrate_seeds_push_rows_and_advances_fold_units"),
     ("listing 最低水位视图", "view_serves_only_version_matching_rows_at_the_lowest_watermark"),
     ("跨会话 checkpoint 隔离", "checkpoint_answers_per_session_rows_and_keeps_sessions_isolated"),
+    # Phase 28b: the session-title family (decision 50). Scenario
+    # provider 单槽注册 stays pending per the 2026-11-11 ruling: the dsh
+    # closing window folds to zero width in the fr carrier (provider-gone
+    # is a transport failure), so the "allowed once disposal starts"
+    # clause has no observable state — revisit when a mid-run provider
+    # replacement mechanism exists. Scenario sdk/acp 标题行禁用 bound
+    # after the 2026-11-11 contract erratum (the Then now matches the dsh
+    # sdk-app/acp-app truth: only the title-llm row disables). golden
+    # 对拍含标题行 stays pending for the golden-regeneration slice.
+    ("首条合格消息触发 fallback 标题", "first_eligible_message_appends_the_fallback_title"),
+    ("归一化剥离控制序列并截断", "normalize_strips_controls_and_caps_bytes"),
+    ("fallback 词数与字节双帽", "fallback_takes_leading_words_within_both_caps"),
+    ("rename 钉住标题", "rename_pins_the_title_and_stops_scheduling"),
+    ("rename 空归一化拒绝", "rename_refuses_an_empty_normalized_title"),
+    ("refresh 解钉", "refresh_rederives_fallback_or_restarts_the_provider"),
+    ("provider 启动双门", "provider_starts_only_on_a_later_matching_header"),
+    ("fork 不触发", "forked_sessions_skip_provider_generation"),
+    ("supersession 中止在途生成", "supersession_cancels_and_refuses_stale_results"),
+    ("provider 结果校验拒绝畸形", "malformed_provider_results_are_refused"),
+    ("持久化往返 fold 最新胜", "fold_title_takes_the_latest_event"),
+    ("titleInput 有界聚合", "fold_title_input_stays_bounded"),
+    ("字节上限在日志与派发之前抛", "execute_refuses_oversized_input_before_logging"),
+    ("route 解析三级", "resolve_route_prefers_explicit_pair_then_logged_route"),
+    ("provider/model 成对校验", "resolve_config_enforces_pairing_and_timeout_ceiling"),
+    ("timeoutMs 上限", "resolve_config_enforces_pairing_and_timeout_ceiling"),
+    ("先记录后派发", "execute_logs_the_record_before_dispatch"),
+    ("迟到成功拒绝", "execute_refuses_a_late_success"),
+    ("finish 分类", "execute_classifies_terminal_finishes"),
+    ("first-prompt 解析七案", "title_output_parses_and_gates_the_model_reply"),
+    ("first-prompt 只收 stop", "title_response_refuses_tool_calls_and_max_tokens"),
+    ("first-prompt 系统提示逐字", "system_prompt_is_the_verbatim_five_lines"),
+    ("装配默认双行启用", "session_title_rows_enable_on_headless_and_tui_bundles"),
+    ("跨字段校验拒绝", "service_config_refuses_malformed_limits"),
+    ("sdk/acp 标题行禁用", "sdk_acp_bundles_disable_only_the_title_llm_row"),
+    # Bound with the golden regeneration (decision 50): the structural
+    # comparison now includes the two title events, and the e2e mock
+    # errors the auxiliary title request so the live log mirrors the dsh
+    # snapshot shape (record logged, provider work cancelled).
+    ("golden 对拍含标题行", "headless_session_log_matches_the_frozen_dsh_structure"),
 ]
 
 # The 14 core types x 触发/表面归属/回环 map to their per-type pin test

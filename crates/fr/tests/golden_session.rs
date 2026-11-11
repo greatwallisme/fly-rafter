@@ -37,6 +37,8 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-llm-retry",
     "fr-session",
     "fr-session-projection-cache",
+    "fr-session-title",
+    "fr-session-title-first-prompt-llm",
     "fr-system-prompt",
     "fr-tools",
     "fr-shell",
@@ -115,10 +117,6 @@ event: message_stop
 data: {\"type\":\"message_stop\"}
 
 ";
-
-/// The dsh Session event types excluded by ruling 6A (the title face is
-/// absent on both sides of the comparison).
-const TITLE_EVENTS: &[&str] = &["session/title", "session/title-llm-request"];
 
 /// Protocol-declared subtrees that are provider- or tool-private, or that
 /// the projected golden cannot carry (`{{tools}}`): route call config,
@@ -221,6 +219,57 @@ impl Drop for TempDirs {
     }
 }
 
+/// Reads one HTTP request to its declared end: headers, then up to
+/// Content-Length body bytes (a single read may return only the headers
+/// under load, and the purpose probe needs the body).
+fn read_request(stream: &mut std::net::TcpStream, buf: &mut [u8]) -> String {
+    let mut total = 0_usize;
+    loop {
+        let read = stream.read(&mut buf[total..]).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        total += read;
+        let text = String::from_utf8_lossy(&buf[..total]).into_owned();
+        // The purpose probe as soon as either marker shows up: under load
+        // the body may land in a segment after the headers, and the title
+        // request must never be served a scripted main body.
+        if text.contains("\"purpose\":\"session-title\"")
+            || text.contains("Generate the session title from this JSON array")
+        {
+            break;
+        }
+        let Some(header_end) = text.find("\r\n\r\n") else {
+            if total == buf.len() {
+                break;
+            }
+            continue;
+        };
+        let declared = text[..header_end]
+            .lines()
+            .find_map(|line| {
+                let value = line.split_once(':')?.1.trim().to_owned();
+                line.split_once(':')?
+                    .0
+                    .eq_ignore_ascii_case("content-length")
+                    .then_some(value)
+            })
+            .and_then(|value| value.parse::<usize>().ok());
+        match declared {
+            Some(length) if total >= header_end + 4 + length => break,
+            Some(_) if total == buf.len() => break,
+            // No Content-Length (or not yet satisfied): keep reading for
+            // the markers or the buffer bound; a satisfied main request
+            // ends above.
+            _ => {}
+        }
+        if total == buf.len() {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf[..total]).into_owned()
+}
+
 struct MockMessages {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -241,12 +290,25 @@ impl MockMessages {
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let mut buf = [0_u8; 16 * 1024];
-                    let _ = stream.read(&mut buf);
-                    let body = bodies[served.min(bodies.len() - 1)];
-                    served += 1;
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
+                    let request = read_request(&mut stream, &mut buf);
+
+                    let is_title = request.contains("\"purpose\":\"session-title\"")
+                        || request.contains("Generate the session title from this JSON array");
+                    let response = if is_title {
+                        // The auxiliary title request errors: the record
+                        // stays logged, the provider work cancels, and no
+                        // provider title event lands (the dsh snapshot
+                        // shape, where one-shot teardown cancels the
+                        // background title generation).
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    } else {
+                        let body = bodies[served.min(bodies.len() - 1)];
+                        served += 1;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                        )
+                    };
                     let _ = stream.write_all(response.as_bytes());
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                 } else {
@@ -357,9 +419,6 @@ fn shapes(events: &[Value]) -> BTreeMap<String, BTreeSet<String>> {
         let Some(event_type) = event.get("type").and_then(Value::as_str) else {
             continue;
         };
-        if TITLE_EVENTS.contains(&event_type) {
-            continue;
-        }
         walk(event, "", map.entry(event_type.to_owned()).or_default());
     }
     map

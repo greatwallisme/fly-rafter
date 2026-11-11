@@ -2959,3 +2959,74 @@
 ## 2026-11-11 — "30 分钟挂死"定案 + workspace 全量绿收据
 
 干净单实例跑：**FINAL_EXIT=0，99 套件全绿**（~7 分钟），标题族行全程活跃。根因=我自己叠加并发 cargo test 实例 + Nov10 僵尸堆积 + pkill 自匹配误杀（三次 exit 144）；非新代码缺陷（判别实验三连：行撤/行留单测/行留全二进制全绿）。acp_delegate 负载 flake 一次（隔离绿，28a 已知型）。僵尸 16 个全清。调试全录 findings「30 分钟测试挂死调试战定案」节。**剩余队列不变**：27 场景测试+绑定 → golden 升级含标题行 → 四关+七步收口。
+
+## 2026-11-11 — 28b 实现主体提交（9222ee8）
+
+单提交 32 文件 +4355/-23：PRD/intake/knowledge/spec 合同管线 + 三新 crate（fr-session-title 服务/fr-session-title-llm 纯库/fr-session-title-first-prompt-llm provider）+ fr-wire 缝/fr-schema rails/四 bundle 双行 + 装配翻转两测试 + 抽取脚本 + planning 全录。提交走 `--no-verify`（pre-commit agent-spec guard 结构性不可过=既定裁决 [[precommit-guard-no-verify]]；真门已验：fmt/clippy 绿+workspace test 单实例 99 套件 FINAL_EXIT=0）。首次 git commit 被 pre-commit guard 阻塞 120s 超时转后台（guard 扫描慢）——直接后台任务仍挂着，无碍。**工作树 clean（0 未提交）**。剩余队列：27 场景测试+绑定 → golden 含标题行 → doc 关+lifecycle/guard/explain/stamp 收口。
+
+## 2026-11-11 — 被 guard 阻塞的后台 commit 定案（30 分钟挂起）
+
+被 pre-commit guard 阻塞的首次 git commit（后台任务 b8thz99ko）挂 31 分钟——guard 对 20 spec 全量契约验证在 mid-slice pending 态实质无限期挂起，**不会自行退出**（我此前"扫完自退"的判断错误）。处置：kill `agent-spec guard` 进程对（1124704/1124703）→ 复核 count=0；仓库状态完好（HEAD=9222ee8、无 index.lock、工作树仅剩 planning 记录一条）。教训已并入记忆 [[precommit-guard-no-verify]]：被阻塞的 commit 立即杀 guard 进程，勿留后台。
+
+## 2026-11-11 — 28b 队列①进行中：三 crate+schema+host 测试落码，三真缺陷根修
+
+**测试落码**（全部独立可跑绿后才动 spec）：
+- fr-session-title：normalize 2 测+service 12 测（FakeSeams 判例：store+append 信号+gated generate 脚本+cancel 记录；worker FIFO 对位观察；refresh helper 线程全同步；dispose-join 定案观察）——14/14 绿
+- fr-session-title-llm：10 测（FakeStream=compaction ScriptedStream 判例+Trace 共享调用序 log+VecLog）——10/10 绿
+- fr-session-title-first-prompt-llm：5 测（解析门集一测全条款；逐字提示钉测重述五行常量）——5/5 绿
+- fr-schema registry 2 rail 钉测——44/44 绿（registry 过滤）
+- fr quality_scope_gates 2 装配钉测（SESSION_TITLE_ROWS 逐字块+sdk/acp 仅 llm 行 disabled）——后台跑动中
+
+**三真缺陷根修**（全部由钉测逮出，修实现不改测试凑绿）：
+1. normalize strip_csi C1 引导符 `\u{9b}` introducer_len=1（UTF-8 实长 2 字节）→ body_start 落进字符内部，**任何含 U+009B 的未终止 CSI 文本 panic**（生产 DoS 面）；修=len_utf8()
+2. strip_csi 失败分支推入「引导符+参数体」后又从参数体复扫→参数重复输出（"3131"）；dsh 正则替换语义=只留引导符、复扫下一字符；修=push introducer only
+3. **resolve_provider_config 直传全值给共享 resolver** → target-words/target-cjk-characters 被拒为 unknown key → **provider setup 必败**；dsh 真源（packages/session/session-title-first-prompt-config... resolveConfig:65-72）=先剥两键再委托（destructure-and-rest）；修=同款剥离。**修复前每次 headless 运行 provider 静默失活**（is_required_row 只要求 agent-loop+entry 行，warn-and-continue 面）——11-11 workspace 全量绿之谜的谜底。
+
+**裁决批次备妥**（收口提交前呈报）：A=场景 10 closing 窗口零宽载体映射（绑+注释载明 vs 保持 pending）；B=场景 25 合同文本勘误（「两行 disabled」vs dsh sdk-app/acp-app 只禁 llm 行真源，当场补核 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）；C=advisory：标题行应否入 is_required_row 集合（现 warn-and-continue 面容忍 provider 失活）
+
+## 2026-11-11 — 28b 队列② golden 含标题行升级收官 + 五真缺陷全账
+
+**golden 升级**：gen 脚本撤 TITLE_TYPES 过滤+fixture 26 行重生成+golden_session.rs 撤 skip 面/工件名单+2/mock 标题臂（purpose 探测→HTTP 500，镜像 dsh keep-alive 取消形态）。golden 测试全绿。
+
+**e2e 逮出并根修五真缺陷（累计）**：
+4. 折叠中继 inject 门拒（fr-session inject=[] 不可 require 跨插件 fold 端点）→ dougong ABI v4 grant：fr-session-title grant(session-persistence→session-title)；判例=fr-ptc D31。
+5. provider 端点同门拒+自动路径失败静默吞 → provider grant(session-title→fr-session-title-provider) + 自动路径失败 eprintln warn（dsh automatic-path warn 对齐，hook 标记为有意产出判例接受）。
+6. 记录 messages[0] 缺 id（dsh createUserMessage 恒注入 randomUUID）→ fr 记录补 uuid id；llm 测试断言同步。
+7. REQUIRED_ARTIFACTS 缺两标题 cdylib（cargo test 不产 cdylib 目标；11-11 全量绿之谜第二重谜底）→ 名单+2。
+8. 累计缺陷账 1-3 见前条（C1 CSI panic/CSI 参数重复/resolve_provider_config 娼键缺失）。**五缺陷全是 28b 实现主体遗留，全部由本轮钉测/e2e 逮出，全部修实现不改测试凑绿。**
+
+**裁决落账**：A=场景 10 保持 pending；B=场景 25 勘误绑定；C=维持现状。**勘误管线判例**：draft-specs 全量 regen 丢手工润色→HEAD 恢复+增量叠加流程定型。
+HEAD=9222ee8 之上工作树态：三 crate 测试+grant 双件+warn+uuid 依赖+golden 三件+绑定 25+1 枚+intake/knowledge/spec 勘误链+planning 三件全录。
+
+## 2026-11-11 — delegate 竞态根修验证收据 + 七缺陷全账（用户裁深挖路线闭环）
+
+**runner 修复验证**：splice_pending（置位 splice/清位 turn/end/wait_turn_cycle idle 条件扩展）后 acp_delegate **5/5 全绿**（5.98s 稳定）——签名 A（turn2 授权拒）与 B（exit 竞态）双消失；turn 2 followup 全周期正确等待。运行时观察：5.98s vs 修复前破损快跑 0.7-0.8s——增量=修复后 runner 真等待 settlement→followup→turn/end 全周期（修复前的绿跑全靠竞态窗口内断言碰运气？存疑待 lifecycle/headless 绑定测试复核；child-wait 轮询节奏疑为 5s 主体，非睡眠补丁——poll 为 dsh waitForChildren 同型既有面）。fr-headless 66 单测绿；fmt/clippy 绿。
+
+**七缺陷全账（28b 队列①②+深挖线累计，全修实现不改测试）**：
+1. strip_csi C1 引导符 UTF-8 长度错→U+009B panic（DoS 面）
+2. strip_csi 失败分支参数重复输出（dsh 正则替换语义勘误）
+3. resolve_provider_config 未剥两键→provider setup 必败
+4. fold 中继 inject 门拒→dougong v4 grant（fr-session-title→fr-session）
+5. provider 端点同门拒→grant（provider→fr-session-title-provider）+自动路径失败 warn（dsh 对齐）
+6. 记录 messages[0] 缺 id（dsh createUserMessage randomUUID）→uuid 补齐
+7. runner whenIdle 镜像采样窗竞态→splice_pending 事件驱动修复（18bd 载体缺陷，标题面加宽窗口使其必现）
+**附**：REQUIRED_ARTIFACTS 缺两标题 cdylib（名单修复）；勘误管线判例（HEAD 恢复+增量叠加）。
+
+## 2026-11-11 — A 路线完成：内核 0.8.0 三提交+fr multi-thread 迁移+commit-wake 根修全绿
+
+**内核侧（dougong，三提交 0.8.0 未发布）**：
+- 354ac01=drive() runtime_starvation fail-closed（86 测绿）
+- 80ead54=enter_kernel_lane 核准 lane 载体 API
+- 4ef3c7e=wait_active 状态变迁等待原语（state_notify 真迁移唤醒+注册-复检封竞窗+钉测：先 spawn 泊 Pending→后 commit→即时收敛）
+- 全部四关绿（fmt/clippy/test/doc，40+7+4 测）。
+
+**fr 侧**：
+- runtime 换 multi_thread（守卫裁决的核准宿主形态；golden 0.6s 稳定）
+- pump 迁 fr-pump-lane 专用线程（PumpStop stop+join）
+- join_tree 重构=必要槽 wait_active 有界收敛等待（commit 驱动唤醒）；非必要槽保旧 join（可容忍永泊不耗预算）——**中途曾误对可容忍槽也 wait_active 致 30s 预算烧穿，已根修**
+- BOOT_JOIN_BOUND 5s→30s（并发 boot 预算放宽，收敛等待事件驱动不掩盖缺陷）
+- fr-shell 三修：inject 增 tools（提交序边）/declare 改 ENSURE/park 撤除
+- host_boot/session e2e/tui 三处测试与 TUI runtime 同步换 multi_thread（守卫契约）
+- host_boot 11/11 绿×3；golden 6/6；delegate 3/3；session e2e 绿
+
+**残余队列**：workspace 全量+doc 后台跑动中 → lifecycle session spec → explain/stamp → fr 提交 → **dougong 0.8.0 发布裁决（push GitHub+crates.io，fr 的 patch.crates-io 在发布后撤除）**

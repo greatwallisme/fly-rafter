@@ -786,9 +786,7 @@ dependencies = [
 
 [[package]]
 name = "dougong"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "254674f89d29dace7edf146f49ccd3d38b97a302a9621f01207d9d79a2fe903e"
+version = "0.8.0"
 dependencies = [
  "parking_lot",
  "serde",
@@ -799,15 +797,11 @@ dependencies = [
 
 [[package]]
 name = "dougong-abi"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adb3890942a6776d42e5b26f3998a8a5031ddb2c5b38af58818085c4f9252a5b"
+version = "0.8.0"
 
 [[package]]
 name = "dougong-dylib"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edc2967711302b31fe0debe34f7393020cf56cad74d44125693e21452e42419e"
+version = "0.8.0"
 dependencies = [
  "dougong",
  "dougong-abi",
@@ -819,9 +813,7 @@ dependencies = [
 
 [[package]]
 name = "dougong-loader"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d96c4fd3ebab8d1f8b6482363baeb273eac8d86ae30c4d013375843349226dbb"
+version = "0.8.0"
 dependencies = [
  "dougong",
  "dougong-dylib",
@@ -833,9 +825,7 @@ dependencies = [
 
 [[package]]
 name = "dougong-wasm"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c36da18a1a736ea312e803eeb7437cc2a23eaac6b83dc3143e3c10163b3df28"
+version = "0.8.0"
 dependencies = [
  "dougong",
  "parking_lot",
@@ -1017,6 +1007,7 @@ name = "fr"
 version = "0.1.0"
 dependencies = [
  "dougong",
+ "dougong-dylib",
  "dougong-loader",
  "fr-config",
  "fr-schema",
@@ -1421,6 +1412,7 @@ dependencies = [
  "fr-wire",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

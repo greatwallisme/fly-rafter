@@ -142,7 +142,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802 - the stdlib signature
         length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        if '"purpose":"session-title"' in body:
+            # The auxiliary title request errors: the record stays logged
+            # and the provider work cancels without consuming a script
+            # entry (the default assembly carries the title face).
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         index = self.server.served
         self.server.served += 1
         payload, delay = SCRIPT[index] if index < len(SCRIPT) else (FALLBACK, 0.0)

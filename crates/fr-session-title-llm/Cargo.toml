@@ -20,6 +20,7 @@ fr-timeout.workspace = true
 fr-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid = { workspace = true }
 
 [lints]
 workspace = true
