@@ -5,7 +5,8 @@
 //! the settlement notice.
 
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -136,13 +137,27 @@ impl MockMessages {
             let mut served = 0_usize;
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = [0_u8; 16 * 1024];
-                    let _ = stream.read(&mut buf);
+                    // The full request must be read before answering: a
+                    // single read can return mid-request (TCP segment
+                    // splits under load), which silently dropped the
+                    // `"purpose":"session-title"` marker (the 500 branch
+                    // never fired) and raced an RST against a still-open
+                    // client write once the request outgrew one read
+                    // window.
+                    let peer = stream
+                        .peer_addr()
+                        .map(|addr| addr.to_string())
+                        .unwrap_or_default();
+                    eprintln!("[mock] accepted {peer}");
+                    let Some(bytes) = read_request(&mut stream) else {
+                        eprintln!("[mock] {peer} request read failed");
+                        continue;
+                    };
                     // The auxiliary title request errors: its record stays
                     // logged, the provider work cancels, and no scripted
                     // body is consumed (the default assembly carries the
                     // title face on every session).
-                    let request = String::from_utf8_lossy(&buf).into_owned();
+                    let request = String::from_utf8_lossy(&bytes).into_owned();
                     if request.contains("\"purpose\":\"session-title\"") {
                         let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(response.as_bytes());
@@ -182,10 +197,60 @@ impl Drop for MockMessages {
     }
 }
 
+/// Reads one full HTTP request: the header block, then exactly the
+/// Content-Length body bytes. Returns none when the connection dies
+/// mid-read.
+fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let header_end = loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => {
+                if std::env::var_os("FR_KERNEL_DEBUG").is_some() {
+                    eprintln!(
+                        "[mock] read {} bytes total {} (head: {:?})",
+                        n,
+                        buf.len() + n,
+                        String::from_utf8_lossy(&chunk[..n.min(64)])
+                    );
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break end + 4;
+                }
+                if buf.len() > 1024 * 1024 {
+                    return None;
+                }
+            }
+        }
+    };
+    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_length: usize = headers
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
+        .and_then(|line| line.split(':').nth(1))
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0);
+    while buf.len() < header_end + content_length {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    Some(buf)
+}
+
 /// Runs one command with a hard wall-clock cap: a lost settlement wakeup
-/// must fail the test instead of hanging the gate.
+/// must fail the test instead of hanging the gate. The command gets its
+/// own process group so the timeout path can kill the whole tree: the
+/// bridge's `fr acp` grandchild inherits the stderr pipe (`stderr:
+/// inherit` in the subprocess spawn), and killing the fr process alone
+/// would leave that pipe open past the cap while `wait_with_output`
+/// blocks on EOF.
 fn run_with_watchdog(mut command: Command, timeout: Duration) -> (std::process::Output, bool) {
     command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -197,7 +262,13 @@ fn run_with_watchdog(mut command: Command, timeout: Duration) -> (std::process::
                 return (child.wait_with_output().expect("the child output"), false);
             }
             None if Instant::now() >= deadline => {
-                let _ = child.kill();
+                // The grandchild holds inherited pipe fds; killing the
+                // whole group is the only way they all close.
+                //
+                // SAFETY: killpg only delivers a signal to the child's own
+                // process group; no pointers are involved and a stale group
+                // id merely fails with ESRCH.
+                let _ = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
                 return (child.wait_with_output().expect("the child output"), true);
             }
             None => std::thread::sleep(Duration::from_millis(50)),
@@ -361,7 +432,7 @@ fn the_patched_acp_provider_delegates_to_a_real_child_agent() {
 
     let patch = parent_home.path().join("acp-delegate.patch.yml");
     let patch_text = format!(
-        "- id: subagent\n  config:\n    provider: acp\n    max-depth: provider-managed\n- insert:\n    - id: subagent-acp\n      name: fr-subagent-acp\n      config:\n        command: '{fr}'\n        args:\n          - acp\n        permission: reject\n        env:\n          DEEPSEEK_API_KEY: test-key\n          DEEPSEEK_BASE_URL: '{child_url}'\n          FR_HOME: '{child_home}'\n",
+        "- id: subagent\n  config:\n    provider: acp\n    max-depth: provider-managed\n- insert:\n    - id: subagent-acp\n      name: fr-subagent-acp\n      config:\n        command: '{fr}'\n        args:\n          - acp\n        permission: reject\n        env:\n          DEEPSEEK_API_KEY: test-key\n          DEEPSEEK_BASE_URL: '{child_url}'\n          FR_HOME: '{child_home}'\n          FR_KERNEL_DEBUG: '1'\n",
         fr = env!("CARGO_BIN_EXE_fr"),
         child_url = child_mock.base_url(),
         child_home = child_home.path().display(),
@@ -380,7 +451,7 @@ fn the_patched_acp_provider_delegates_to_a_real_child_agent() {
         .env("DEEPSEEK_API_KEY", "test-key")
         .env("DEEPSEEK_BASE_URL", parent_mock.base_url())
         .current_dir(workspace.path());
-    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(120));
+    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(300));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !timed_out,
@@ -480,7 +551,7 @@ fn the_acp_bridge_refuses_a_numeric_depth_at_mount() {
         .env("DEEPSEEK_API_KEY", "test-key")
         .env("DEEPSEEK_BASE_URL", mock.base_url())
         .current_dir(workspace.path());
-    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(120));
+    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(300));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !timed_out,

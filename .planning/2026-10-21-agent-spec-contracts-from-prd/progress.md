@@ -3030,3 +3030,43 @@ HEAD=9222ee8 之上工作树态：三 crate 测试+grant 双件+warn+uuid 依赖
 - host_boot 11/11 绿×3；golden 6/6；delegate 3/3；session e2e 绿
 
 **残余队列**：workspace 全量+doc 后台跑动中 → lifecycle session spec → explain/stamp → fr 提交 → **dougong 0.8.0 发布裁决（push GitHub+crates.io，fr 的 patch.crates-io 在发布后撤除）**
+
+## 2026-11-11（晚）— 用户裁 1=攻内核：settle_require/锁链 wedge 专项战况
+- dougong 侧插桩两轮：stderr 版（FR_KERNEL_DEBUG）→ 发现自身毒化（写管道阻塞持锁）→ 文件版 /tmp/kdebug_<pid>.log。
+- 内核侧现状：dougong checkout 带文件版锁插桩（enter_exclusive/ChainGuard drop）；fr Cargo.toml 带临时 [patch.crates-io] 四件（诊断用，收口前撤）。
+- 测试文件 acp_delegate.rs 带 mock accept/read 插桩 + 子进程 FR_KERNEL_DEBUG env（诊断用，收口前撤）。
+- fr 侧已有修复待验证（内核除阻后）：manager in-flight delivery marker（exit race）+ builtin descriptor session-projection-cache inject（死接线）。
+- 遗留孤儿已清理；dsh 代理偏离（ureq Proxy::try_from_env 默认读 env）已记待修。
+
+## 2026-11-12（续）— 内核专项：停滞观察器落地 + tokio 层排除 + gdb 34 线程全清点
+
+**插桩 round-3（dougong-dylib，FR_KERNEL_DEBUG 门内）**：enter_exclusive 取锁路径加 `lock_with_stall_watch`——proxy waker 记录 waker 是否真触发（ObservedAcquire+StallProxyWaker）+ std 线程定时器 10s（oneshot 通道，不依赖 time driver）→ 停滞超时记 `[kdebug] lock-stall instance=N waker_fired=<bool>` 并确定性报错 `lock_stall`（fail-closed：wedge 变自诊断有界失败）。clippy --all-targets -D warnings 零警告、86 测绿。gate-off 路径零改动。
+
+**gdb 34 线程活体全清点（pid 3648668，挂死现场）**：
+- T22=唯一阻塞 worker：builtin on_event（持 21）→ seed_cells → require cache#5（in=263）→ drive/block_on park。
+- 15 worker=tokio 调度器 idle-park（park.rs:203 Condvar——**虚惊澄清**：非外来阻塞，runtime 健康）；T27=IO 驱动；T12/T8=插件 worker 线程（notice/compaction relay，mpmc recv 空闲）；其余命名线程全空闲 park。
+- **无任何线程执行被唤醒未 poll 的任务**——permit 骑在未 poll 的 Acquisition 上。
+
+**tokio 1.54.1 源码审查（本地 registry）**：semaphore release=pop_back+take waker+drop lock+wake_all 逐步健全；permit 记 node.state、re-poll 无需计数器即完成；队列 push_front+pop_back=FIFO。**tokio sync 层排除**。残余盲区=waker 触发到任务 poll 之间的调度层（锁内无法观察）→ 停滞观察器即为该盲区的判别器：waker_fired=true=调度层丢任务；false=唤醒未送达。
+
+**WebSearch 拦截记录**：tokio 已知问题检索被用户 deny 规则拦截（MCP 搜索工具同罪名），已改用本地源码审查替代——不绕行。
+
+**现象漂移记录**：本轮 serial 复现中 delegate 测试过、mount 测试挂（挂死在两测间漂移）；同一内核机制、随机命中面。
+
+## 2026-11-12（终局）— 用户裁 1A/2A：内核 lane 根修落地（dougong 四关绿+原始挂死扑灭）+ 新世界首案（fr 真环被正确拒绝）
+
+**裁决执行（Q1A=lane 根修，Q2A=全量设施后续片）**：
+- 新模块 `lane.rs`（dougong-dylib）：每激活一条内核 lane 线程（enter_kernel_lane 标记 plain 线程）；LaneMsg::Job/Close 双消息通道；catch_unwind 保 lane；execute=oneshot 回包；close=pill+ack（disposer 异步收尾，无阻塞 join）。
+- 五处 FFI 段全部 marshal 到 lane：call_full（DylibInvoke::call）、dispatch_event/deliver_next（event_bridge）、setup、teardown。调用方异步等回包——**worker poll 永不执行插件代码，LIFO 自锁结构性不可能**。
+- 锁契约收缩：InstanceHold=(ChainGuard,OwnedMutexGuard)→OwnedMutexGuard；异步持锁上下文不再持线程本地链（跨 await 迁移即断裂——测试逮出）；链=lane 概念，ChainRestore 显式传递（五站点显式 push instance_id）。ChainGuard 退役为 #[cfg(test)]。
+- **副产品=等待图结构性治愈**：lane 世界里所有持锁等待者都带恢复链，空链盲区消失——本轮即实证：真环 13→1→13 被确定性拒绝（旧世界盲区掩盖的拓扑）。
+- 坑账（供后续切片避让）：edition-2021 精度捕获会按字段捕获裸指针绕过包装 Send impl（host_handle 地址以 usize 跨线程）；Disposer 返回 () 非 Result（错误路径=日志+继续）；clippy similar_names/redundant_pub_crate（私有 mod 内用 pub）。
+
+**验证**：dougong 四关全绿（fmt/clippy --all-targets -D warnings/86 测/doc）；fr serial acp_delegate 多轮——**挂死形态绝迹**（原 120s watchdog+孤儿→现全为有界快败），最好 4/4 连绿。
+**新世界首案（fr 侧待破环）**：约 1/3 serial run 快败——`reentrancy_cycle: 13 -> 1 -> 13`：fr-session fold 步（持 sp 上下文内）调 permission-presets#2，而 presets 折叠端点经 'n'(sp) 读日志=真环。内核拒绝正确；fr 需破环（候选=presets fold 改吃 Phase 24 种子而非活 require，或 fold 步移出 sp 持锁上下文）——待裁决后小片处理。stderr 佐证：`require permission-presets#2 bytes_in=254 failed cause=reentrancy_cycle`。
+**临时物状态**：dougong 插桩+stall 看门狗仍在树（Q2A 正式化时升级为设施后撤）；fr watchdog 300s 待回落 120s；patch.crates-io 待 dougong 发布后撤。
+
+## 2026-11-13（续）— Q3A 终态：presets 环绝迹，环族普查确认
+
+serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐轮实例号漂移=不同族）——**presets 环彻底消失**。余下失败=同病族（working-directory/token-meter/title-provider 等，各自 read sp 的 fold 端点插件 vs sp 的 fold 腿）。presets crate 四关绿（fmt/clippy -D warnings/25 测）。
+**待裁立片**：六投影族逐一施药（离 lane worker 或数据随 payload 走）——presets=判例（PinLane Worker/Inline+teardown 有界 join+stderr 失败面）。

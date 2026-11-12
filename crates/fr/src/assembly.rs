@@ -648,29 +648,32 @@ async fn rearm_parked(
         .collect();
     let mut stuck: Vec<String> = Vec::new();
     for name in parked {
+        // Non-required parked slots are tolerated immediately (the PRD 6.3
+        // missing-inject policy): waiting would burn the whole failsafe
+        // budget on a slot that legitimately never activates.
+        if !is_required_row(kind, &name) {
+            warn_startup(&format!(
+                "fr: slot {name} stays parked (non-required; pending tolerated)"
+            ));
+            continue;
+        }
         let entry = &reconciler.live()[&name];
-        // The snapshot can name a slot that converges while this loop
-        // reaches it (earlier waits let commits land in the background);
-        // the state wait itself re-checks. A restart is deliberately NOT
-        // used: re-activating a slot mid-commit-wave would create a fresh
-        // activation and invalidate the D31 grant bindings every dependent
-        // committed against (the 2026-11-11 delegate run: the sweep
-        // restarted system-prompt and the subagent's section grants died
-        // with the old activation). The kernel's commit notification is
-        // the convergence carrier (dougong 0.6.1 fixed the lost-wake
-        // class; 0.8.0 carries the state-transition notify).
+        // The snapshot can name a required slot that converges while this
+        // loop reaches it (earlier waits let commits land in the
+        // background); the state wait itself re-checks. A restart is
+        // deliberately NOT used: re-activating a slot mid-commit-wave
+        // would create a fresh activation and invalidate the D31 grant
+        // bindings every dependent committed against (the 2026-11-11
+        // delegate run: the sweep restarted system-prompt and the
+        // subagent's section grants died with the old activation). The
+        // kernel's commit notification is the convergence carrier
+        // (dougong 0.6.1 fixed the lost-wake class; 0.8.0 carries the
+        // state-transition notify).
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let wait_until = deadline.min(tokio::time::Instant::now() + remaining);
         let state = entry.handle.wait_active(wait_until).await;
-        if state == dougong::FiberState::Active {
-            continue;
-        }
-        if is_required_row(kind, &name) {
+        if state != dougong::FiberState::Active {
             stuck.push(format!("{name}: {state:?}"));
-        } else {
-            warn_startup(&format!(
-                "fr: slot {name} stays {state:?} after the convergence wait (non-required; pending tolerated)"
-            ));
         }
     }
     if stuck.is_empty() {

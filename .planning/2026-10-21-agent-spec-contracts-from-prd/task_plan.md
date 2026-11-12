@@ -83,8 +83,8 @@
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
 
 ## Next Step
-**28b 收口（2026-11-11 更新，队列①②完成）：workspace test 全量（后台跑动中）→ cargo doc 关 → 终局 lifecycle session spec（143 绑定；预计 142 过/1 skip=provider 单槽注册既裁队列/golden 已绑真测）→ explain/stamp 干跑 → 单提交（--no-verify 判例）。28c 下一片=F1 agents 全量。**
-**28b 全账**：27 场景测试 33 枚新测全绿（服务 14+llm 10+provider 5+schema 2+host 2）；五真缺陷根修（C1 CSI panic/CSI 参数重复/resolve_provider_config 剥键/fold 中继 grant/provider 端点 grant+自动路径 warn）全录 findings；勘误管线判例=HEAD 恢复+增量叠加（regen 丢手工润色）；裁决 A/B/C 全落账；golden 含标题行对拍全绿。
+**2026-11-12 checkpoint（用户裁 2）：新会话以内核专项为主攻——起点=event_bridge 锁路径文件账插桩（/tmp/kdebug_<pid>.log 判例，禁 stderr 版=会持锁毒化现场）→ 锁定"instance 14 于 ledger 680 released 后被谁重持且永不释放"→ 内层停滞精确位点 → 内核根修（wait-graph 去线程本地化方向）→ 钉测 → 回验 fr（manager in-flight marker + builtin cache inject 两修复在树上待验）。卷宗：findings.md 2026-11-11 三条（含 stderr 自毒化更正）。临时物清单：dougong checkout 文件版锁插桩、fr Cargo.toml [patch.crates-io] 四件、acp_delegate.rs mock 插桩+子进程 debug env——全部诊断用，收口前撤。**
+**28b 收口队列（内核除阻后恢复）**：workspace 四关 → lifecycle session spec（143 绑定）→ explain/stamp → fr 单提交。
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）
@@ -193,3 +193,12 @@
 28b 队列①收尾：lifecycle session spec 后台跑动中（bfxcz5rhi，24 新绑定）→ 用户裁决 A/B/C 三点 → 按裁决完成场景 10/25 绑定或保持 pending → 四关全跑（fmt/clippy/test/doc）→ 队列② golden 含标题行升级 → guard/explain/stamp → 提交。
 
 **队列①已完成**：27 场景测试落码全绿（fr-session-title 14+fr-session-title-llm 10+provider 5+fr-schema 2+fr host 2=33 新测）；三真缺陷根修（C1 CSI panic/CSI 参数重复/resolve_provider_config 剥键缺失）；24 枚绑定已落 spec。
+
+
+### Phase 29 — 内核 lane 根修（2026-11-12 用户裁 Q1A/Q2A）
+**Status:** in_progress（内核侧完成，fr 破环与 Q2A 设施待续）
+
+1. **K1 lane 根修**（dougong-dylib）：每激活 lane 线程 + 五处 FFI 段 marshal + 锁契约收缩（ChainRestore 显式链，ChainGuard 退役 test-only）。dougong 四关绿；fr serial 挂死绝迹。
+2. **fr 破环片**（待裁决）：新等待图正确拒绝真环 presets#2↔sp（13→1→13，serial ~1/3 快败）；候选=presets fold 吃种子/移出 sp 持锁上下文。
+3. **K2 诊断设施正式化**（Q2A 全量）：journal（集中格式化/串行写/ThreadId 统一）、stall 看门狗转正式、全局持有注册表投影；dougong 文档钉 D 条目；随后撤全部临时插桩。
+4. 收口：fr watchdog 300→120s；dougong 0.9.0 发布裁决（push+crates.io，fr patch 撤除）；28b 收口队列恢复。

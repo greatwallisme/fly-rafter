@@ -225,13 +225,94 @@ impl ApprovalSetPolicy for WireApprovalSetPolicy {
     }
 }
 
+/// The initial-permission pin lane: the `session/created` hook forwards
+/// the session to this worker instead of running the pin inline, so the
+/// pin's session-log operations park OFF the plugin lane — no instance
+/// lock is held while they wait, which arms no wait-graph edges and
+/// cannot close the cross-lane reentrancy cycle the 2026-11-12 kernel
+/// lanes surfaced (presets pin ↔ session-persistence fold).
+enum PinLane {
+    /// Production shape: one plain worker thread; teardown joins it
+    /// (bounded — post-flip session-log calls fail `provider_gone`).
+    Worker {
+        tx: std::sync::mpsc::Sender<String>,
+        join: std::thread::JoinHandle<()>,
+    },
+    /// Test shape: the pin runs inline on the caller thread, keeping the
+    /// seam-requires assertions synchronous.
+    #[cfg(test)]
+    Inline {
+        domain: PermissionPresets,
+        log: Arc<WireSessionLog>,
+        mode_read: Arc<WireSandboxModeRead>,
+    },
+}
+
+impl PinLane {
+    /// Spawns the worker thread. `None` declines the activation when the
+    /// thread cannot spawn (fail-closed, matching the wiring doctrine).
+    fn spawn(
+        domain: PermissionPresets,
+        log: Arc<WireSessionLog>,
+        mode_read: Arc<WireSandboxModeRead>,
+    ) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let join = std::thread::Builder::new()
+            .name("fr-presets-pin".to_owned())
+            .spawn(move || {
+                while let Ok(session) = rx.recv() {
+                    if let Err(error) = domain
+                        .pin_initial_permission(&session, log.as_ref(), mode_read.as_ref())
+                    {
+                        // The synchronous listener surfaced pin failures
+                        // through the kernel's listener-failure log;
+                        // off-lane the process stderr is the surface.
+                        eprintln!(
+                            "[fr-permission-presets] initial-permission pin failed for {session}: {error}"
+                        );
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self::Worker { tx, join })
+    }
+
+    fn submit(&self, session: &str) -> Result<(), String> {
+        match self {
+            Self::Worker { tx, .. } => tx
+                .send(session.to_owned())
+                .map_err(|err| format!("initial-permission pin lane is closed: {err}")),
+            #[cfg(test)]
+            Self::Inline {
+                domain,
+                log,
+                mode_read,
+            } => domain.pin_initial_permission(session, log.as_ref(), mode_read.as_ref()),
+        }
+    }
+
+    fn shutdown(self) {
+        match self {
+            Self::Worker { tx, join } => {
+                drop(tx);
+                // Bounded: the loop drains its current pin, whose
+                // post-flip session-log calls fail, then exits on the
+                // closed channel.
+                let _ = join.join();
+            }
+            #[cfg(test)]
+            Self::Inline { .. } => {}
+        }
+    }
+}
+
 /// The shell state: the `'permission-presets'` service over one copied
 /// vtable.
 pub struct ShellState {
     service: PresetService,
     domain: PermissionPresets,
-    log: Arc<WireSessionLog>,
-    mode_read: Arc<WireSandboxModeRead>,
+    /// The off-lane pin worker ([`PinLane`]).
+    pin: PinLane,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -298,11 +379,71 @@ impl ShellState {
             Arc::clone(&mode_read) as Arc<dyn SandboxModeRead>,
             Arc::new(WireApprovalSetPolicy { link }) as Arc<dyn crate::ApprovalSetPolicy>,
         );
+        let pin = PinLane::spawn(domain.clone(), Arc::clone(&log), Arc::clone(&mode_read))?;
         Some(Self {
             service: wired_service,
             domain,
+            pin,
+        })
+    }
+
+    /// Test constructor: identical wiring with the pin running inline so
+    /// the seam-requires assertions stay synchronous.
+    #[cfg(test)]
+    fn try_new_inline(link: Option<HostLink>) -> Option<Self> {
+        let link = link?;
+        // The relay's fold-call right: fr-session's activation may require
+        // this plugin's fold endpoint (Q110′A′).
+        link.grant(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            service::SERVICE_NAME,
+        )
+        .ok()?;
+        let mode = WireSandboxModeRead { link }.sandbox_mode().ok();
+        let domain = PermissionPresets::try_new(
+            baked_presets(),
+            baked_default_preset(),
+            mode.as_ref(),
+            baked_default_approval_policy(),
+        )
+        .ok()?;
+        let declared = json!({ "types": ["permission/preset"] });
+        let bytes = serde_json::to_vec(&declared).ok()?;
+        link.require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES,
+            &bytes,
+        )
+        .ok()?;
+        let registration = json!({
+            "key": PROJECTION_KEY,
+            "stateVersion": PROJECTION_STATE_VERSION,
+            "fold": { "service": service::SERVICE_NAME, "method": service::METHOD_FOLD },
+        });
+        let bytes = serde_json::to_vec(&registration).ok()?;
+        link.require(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_REGISTER,
+            &bytes,
+        )
+        .ok()?;
+        let log = Arc::new(WireSessionLog { link });
+        let mode_read = Arc::new(WireSandboxModeRead { link });
+        let wired_service = PresetService::new(
+            domain.clone(),
+            Arc::clone(&log) as Arc<dyn SessionLog>,
+            Arc::clone(&mode_read) as Arc<dyn SandboxModeRead>,
+            Arc::new(WireApprovalSetPolicy { link }) as Arc<dyn crate::ApprovalSetPolicy>,
+        );
+        let pin = PinLane::Inline {
+            domain: domain.clone(),
             log,
             mode_read,
+        };
+        Some(Self {
+            service: wired_service,
+            domain,
+            pin,
         })
     }
 
@@ -321,8 +462,7 @@ impl ShellState {
             .get("sessionId")
             .and_then(Value::as_str)
             .ok_or_else(|| "session/created payload requires a sessionId".to_owned())?;
-        self.domain
-            .pin_initial_permission(session, self.log.as_ref(), self.mode_read.as_ref())
+        self.pin.submit(session)
     }
 }
 
@@ -505,7 +645,10 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly
     // once.
-    drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Join the pin worker before the seams drop; bounded — post-flip
+    // session-log calls fail and the loop exits on the closed channel.
+    state.pin.shutdown();
 }
 
 /// Export table for the fr-permission-presets dylib artifact.
@@ -892,7 +1035,7 @@ mod tests {
     #[test]
     fn the_created_listener_seeds_through_the_wire_seams() {
         let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
-        let state = ShellState::try_new(Some(super::HostLink::new(exports(host))))
+        let state = ShellState::try_new_inline(Some(super::HostLink::new(exports(host))))
             .expect("wiring succeeds against the scripted host");
         state
             .serve_event(1, br#"{"sessionId":"s-new"}"#)

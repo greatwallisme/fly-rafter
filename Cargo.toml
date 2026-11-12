@@ -162,8 +162,8 @@ unused_result_ok = "warn"
 multiple_crate_versions = "allow"
 literal_string_with_formatting_args = "allow"
 
-# The 0.8.0 kernel (runtime_starvation fail-closed + kernel lane) rides the
-# local checkout until it publishes; drop this block once crates.io has it.
+# TEMPORARY kernel-diagnosis patch (lock-chain instrumentation); remove
+# together with the dougong checkout's [kdebug] prints.
 [patch.crates-io]
 dougong = { path = "../dougong/crates/dougong" }
 dougong-abi = { path = "../dougong/crates/dougong-abi" }

@@ -420,6 +420,32 @@ pub fn resolve_child_route(
 /// bound.
 const PENDING_SETTLEMENTS_CAP: usize = 64;
 
+/// Marks one settlement delivery as in flight for its parent session for
+/// the guard's whole lifetime (RAII; a panicking delivery also clears the
+/// mark on unwind).
+struct DeliveryInFlight<'a>(&'a Manager, String);
+
+impl<'a> DeliveryInFlight<'a> {
+    fn new(manager: &'a Manager, parent_id: String) -> Self {
+        manager
+            .in_flight_deliveries
+            .lock()
+            .expect("in-flight delivery lock")
+            .insert(parent_id.clone());
+        Self(manager, parent_id)
+    }
+}
+
+impl Drop for DeliveryInFlight<'_> {
+    fn drop(&mut self) {
+        self.0
+            .in_flight_deliveries
+            .lock()
+            .expect("in-flight delivery lock")
+            .remove(&self.1);
+    }
+}
+
 /// The continuation manager.
 pub struct Manager {
     seams: Arc<dyn Seams>,
@@ -436,6 +462,13 @@ pub struct Manager {
     locks: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
     /// The managed session ids by their root, for the join probe.
     roots: Mutex<std::collections::BTreeMap<String, Arc<ActivationPool>>>,
+    /// Parent session ids with a settlement delivery still in flight: the
+    /// result cell turns the descendant probe terminal before the
+    /// delivery's inbox splice lands, and a `waitForChildren` probe inside
+    /// that window must keep reporting progressing — otherwise the runner
+    /// exits mid-delivery and the teardown wave reclaims live grants under
+    /// the followup turn (the 2026-11-11 delegate exit race).
+    in_flight_deliveries: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl Manager {
@@ -450,6 +483,7 @@ impl Manager {
             pending_external: Mutex::new(std::collections::BTreeMap::new()),
             locks: Mutex::new(std::collections::BTreeMap::new()),
             roots: Mutex::new(std::collections::BTreeMap::new()),
+            in_flight_deliveries: Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -1015,7 +1049,7 @@ impl Manager {
     #[must_use]
     pub fn descendants_progressing(&self, session_id: &str) -> bool {
         let resident = self.resident.lock().expect("resident lock");
-        resident.values().any(|activation| {
+        let resident_progressing = resident.values().any(|activation| {
             activation.child_id != session_id
                 && activation.ancestry.iter().any(|id| id == session_id)
                 && match &activation.resource {
@@ -1027,7 +1061,14 @@ impl Manager {
                     }
                     Resource::External { run, stopped } => !*stopped && !is_terminal(run),
                 }
-        })
+        });
+        drop(resident);
+        resident_progressing
+            || self
+                .in_flight_deliveries
+                .lock()
+                .expect("in-flight delivery lock")
+                .contains(session_id)
     }
 
     /// Applies one provider-reported external settlement (the M3 ACP
@@ -1187,6 +1228,7 @@ impl Manager {
             }
         }
         if activation.announced {
+            let _guard = DeliveryInFlight::new(self, activation.parent_id.clone());
             self.deliver_settlement(activation, &result);
         }
         activation.pool.release();

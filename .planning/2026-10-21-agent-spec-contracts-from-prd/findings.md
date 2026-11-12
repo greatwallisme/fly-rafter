@@ -4397,3 +4397,144 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 **delegate 新挂死（rearm 根修后验证轮逮出，未解）**：delegate 测试轮在 child `fr acp` 进程挂死——gdb 取证=两 worker 线程各 park 于 settle_require（method=1004 projections UPDATE / method=3 system-prompt），两个不同 rt handle=跨激活互等，内核 wait-graph 未检出该环（应按 2026-10-25 修订在环闭合线程报 reentrancy_cycle）。附带面：投影 checkpoint 在 session/event 派发链内触发 fold→折叠端点再 require session-persistence=真 reentrancy 环 9→1→9/27→1→27（守卫正确拒绝，fail-soft tolerated——但说明 checkpoint 时序在并发下有新的拓扑面）。挂死 trio 已 kill，进程清零。
 
 **时点账**：内核 0.8.0 三提交全绿未发布；fr 工作树=multi-thread 迁移+七缺陷修复+sweep 根修已落码；golden/host_boot/session-e2e/tui 稳绿；delegate=新挂死缺陷未解（rearm 根修后的验证轮逮出，属内核 wait-graph/并发拓扑层）。会话已达 checkpoint 边界：rearm 根修后 delegate 仍暴露新内核缺陷，需要独立会话以内核 wait-graph 为主攻。
+
+## 2026-11-11 — acp_delegate watchdog 超时失效双缺陷根修（用户裁「测试错了」确认）
+
+**触发场景**：workspace 并行 run 中 `the_patched_acp_provider_delegates_to_a_real_child_agent` 120s watchdog 击杀（父日志止于 turn/end seq 23，settlement 未落地，stderr 全空）；隔离复跑 0.92s 绿。
+
+**层 1 测试实错（本次修复）**：
+1. `run_with_watchdog` 只 kill 父 fr 进程；桥孙进程 `fr acp` 的 stderr=inherit（fr-subagent-acp/src/child.rs:99）继承父进程 stderr 管道 fd；kill 后 `wait_with_output()` 等 EOF——孙进程不死则管道永不 EOF，**watchdog 之后测试本体挂死、硬上限失效**。实证：--nocapture 隔离跑 >600s 无输出（fd 路径挂死）；watchdog kill 后孤儿 fr 遗留路径卷宗先例 findings:4336。
+2. `MockMessages` 单次 `read(16KB)`：请求体跨 TCP 分段时只读到第一段——失败 run 父日志实证 `"purpose":"session-title"` 探测未命中（title 拿 200 消费了 PARENT_FINAL_BODY 而非设计中的 500）；且请求 >16KB（工具 schema 场景）时 shutdown(Both) 对未读完数据发 RST，客户端读响应竞态。
+
+**层 2 底因（未解，非本测试）**：负载下 child `fr acp` 静默挂死=settlement 永不到来的触发子，与卷宗 findings:4393-4399 同型（child 内两 worker 跨激活互等 park 于 settle_require，内核 wait-graph 未检出 reentrancy 环；checkpoint 裁决=独立会话以内核 wait-graph 为主攻）。watchdog 修复只让失败有界+不再孤儿化，workspace gate 在内核根修前仍负载敏感。
+
+**修复**：`process_group(0)`（CommandExt）+ 超时路径 `libc::killpg(SIGKILL)` 杀全组；mock 改读全请求（头块+按 Content-Length 读满体）。libc 入 fr dev-deps。
+
+## 2026-11-11 — settlement turn 2 报错堆全量证据（watchdog 修复后首次有界失败，实现层根修开工）
+
+**workspace run（bmpxa6feo，TEST_EXIT=101）**：watchdog 修复生效——不再挂死，1.68s 有界失败且首次拿到全量双日志+stderr。cargo test 无 --no-fail-fast 在 acp_delegate 二进制即止（后续二进制未跑）；mount 测试败于 E2E_GATE PoisonError（前测 panic 毒化，二阶噪声）。
+
+**报错堆逐行定性**（父进程 settlement followup turn 2）：
+- FATAL（turn 2 turn/end reason error："system-prompt service call failed"）：`require system-prompt#3 ... endpoint require subagents.906 failed host status -3 undeclared_dependency "cannot get property 'subagents' without inject"`（trace=32）——turn 2 的 system-prompt 重建走 endpoint require subagents.906 时缺 `subagents` property inject。turn 1 同重建成功=两 turn 调用上下文不同。
+- TOLERATED（卷宗 4397 同型）：reentrancy_cycle 27→1→27（trace=7 subagents#900，bytes=40438）与 20→1→20（working-directory#900）→ session-projections#1006 链式失败 → projection-cache write failed（cache stays stale）。fail-soft。
+- NEW SUSPECT：`require session-persistence#4 ... session "815b9f06..." is not live in this store`（trace=19）——**child session id 出现在父进程的 session-persistence 调用里**（childId=子会话 id），需查谁拿 child id 查父 store。
+- 背景噪声：spill-local unsafe-root 跳过 4 行（/tmp/dsh-spill-* 权限，既有面）。
+
+**主攻排序**：undeclared_dependency（turn 2 致命）→ not-live child session 查父 store → reentrancy 环拓扑（卷宗既记，fail-soft 面是否升级待评估）。
+
+## 2026-11-11 — delegate 挂死终极取签（gdb 双进程活体栈，PRIMARY=内核缺陷实锤）
+
+**退出竞态修复（in-flight delivery marker）验证结果**：runner 确实改为等待 settlement 投递，但**投递链路本身挂死**——失败形态从有界快败（0.5s）转为 120s watchdog+孤儿进程（转化而非修复，PRIMARY 未除）。
+
+**gdb 活体取签（两枚 33 分钟孤儿进程，kill 前）**：
+- **child `fr acp`（pid 2239204）**：tokio worker park 于 `dougong_dylib::settle_require(service="session-projection-cache"(24字符), method=5)` ——require 发出后永不结算；cache worker 线程 idle 在 recv_deadline（未被唤醒）= **内核 require 丢唤醒类缺陷（findings 4338 同族，multi_thread 形态新实例）**。child turn 1 卡死在 wait_step → 整进程静默僵死。
+- **parent fr（pid 2239165）**：runner 线程（fr-headless:run）卡在 `fr_subagent::ShellState::serve(method=4)` 内部（children probe require 已进 handler 未返回）——被 wedge 的投递链/跨激活互等拖住（findings 4397 wait-graph 未检出环实锤新证）。
+
+**结论**：PRIMARY = dougong 内核（settle_require 丢唤醒 + wait-graph 跨激活环漏检）两缺陷，即 checkpoint 卷宗 4393-4399 记录的"独立会话攻内核 wait-graph"既定裁决；fr 侧两修（exit race marker + builtin cache inject）为真缺陷修复但非 blocker。
+
+**孤儿清理**：2239165/2239204 已 kill -9；fr_sdk 三枚 Nov10 僵尸（264779/265200/283382）已 kill -9。
+
+## 2026-11-11 — 内核 wait-graph 盲区死锁终局卷宗（gdb+锁账双铁证，三环全现形）
+
+**锁插桩**（enter_exclusive/ChainGuard drop，FR_KERNEL_DEBUG 门）+ 活体 gdb 于挂死现场（pid 2265268）取得终局证据：
+
+**三环死锁（父进程内）**：
+- T-event-queue-worker（tokio worker）：event_bridge **持 builtin 实例锁**执行 on_event → seed_cells require cache#5 → **等 cache 实例锁**（锁账：held=[21] 等 14，永不 acquired）
+- cache worker 线程：持 **cache 实例锁**执行 view → require session-persistence#9 → 等 sp 锁（gdb #13 帧 enter_exclusive）
+- 第三环：另一 tokio worker **等 builtin 锁**（锁账：held=[] 等 21，永不 acquired）——该等待者链为空 → **wait-graph 零边注册**
+
+**内核根因（dougong-dylib，机制级）**：
+`arm_wait_edges`（lib.rs:384）对 `held.is_empty()` 走快速路径——**零注册零检环**。跨实例等待图只覆盖"同线程经 LOCK_CHAIN 持有另一锁"的等待者；tokio 任务迁移/纯 worker 线程持锁（不经 enter_exclusive 的 ChainGuard 链）或空链等待者全部不可见 → 真实三环（builtin→cache→sp→builtin）在任何 arm 时刻都不完整 → `reentrancy_cycle` 拒绝永不触发 → 死锁。2026-10-25 修订的"跨线程/跨实例环确定性拒绝"承诺在多线程宿主形态下不成立。
+
+**修复方向（内核，待 dougong 治理流程）**：等待图去线程本地化——全局锁归属登记（instance→owner 持有映射 + 全局 wait 边），ChainGuard/ChainPoll 的 thread-local 链退役为调试断言；环检测在每次 arm 与每次 release 时增量重算。
+
+**附带发现（fr 侧，已修/待修）**：
+- ureq `Proxy::try_from_env()` 默认读代理环境变量——dsh/undici 语义偏离（本机 mihomo 环境会路由 127.0.0.1 mock 流量）；修法=fr-net UreqFetch config 显式 `.no_proxy()`。
+- 测试 watchdog killpg 后仍有 `fr acp` 子进程逃逸进程组成孤儿（fr-shell spawn 面待查 setsid/进程组处理）。
+
+## 2026-11-11 — 文件账终局（stderr 插桩自毒化更正 + 死锁机制链定案）
+
+**更正**：stderr 版锁插桩会因 libtest 捕获管道 64KB 充满而反毒化现场（pump lane 在 ChainGuard drop 的 eprintln write() 阻塞且持 sp 锁）——stderr 插桩时代的挂死证据全部作废。改写 /tmp/kdebug_<pid>.log 文件账后挂死仍 100% 复现=真缺陷。
+
+**文件账终局读数**（pid 2268101，挂死 run）：
+- instance 14（cache）于 ledger 680 released 后，两个等待者（730 held=[]、731 held=[21]）**永不再被授予**——14 被未走 enter_exclusive 的路径（event_bridge 直取或 worker 持有）重新拿走且永不释放，或 tokio Mutex 唤醒链断裂。
+- 终态全进程只有 pump lane 在循环 require sp#READ（每次都成功）——其余全部静默。
+- 机制链：**event_bridge/worker 持实例锁执行 handler → handler 内同步 require（block_on park）→ 内层跨线程应答链（persist scheduler 等）任一环停滞 → 整条锁链冻结 → wait-graph 因空链/桥持锁不可见而不拒绝 → 无限 wedge**。
+- pump lane 曾被观察到持 sp 锁卡在自身 eprintln（stderr 时代）；文件账时代 pump lane 正常循环——内层停滞点随 run 漂移（cache worker recv_deadline / persist scheduler condvar / lock 授予），同族多表征。
+
+**下一步（内核专项的精确切入点）**：再一轮文件账插桩覆盖 event_bridge 的 lock 路径（当前不打印）→ 锁定"谁在 680 之后重新持住 14 且永不释放"→ 即为内层停滞点的精确服务名与 await 位点。
+
+## 2026-11-12 — 内核专项：文件账 round-2 破案（三环闭合实钉，ThreadId 定责）
+
+**插桩升级**（dougong-dylib lib.rs，全部 FR_KERNEL_DEBUG 门内临时物）：kdebug_log 中央毫秒时间戳；全身份行加 ThreadId（16 worker 同名 tokio-rt-worker，无 id 无法定责）；新增五类 span 行——require-start/end（settle_require）、call-start/end（DylibInvoke::call，覆盖宿主 in-process 直调）、bridge-start（event_bridge 入口）、continuation-start/end（DEFERRED 续段）、teardown-lock-wait/acquired+teardown-export、activation instance→provides 身份行。OnceLock 缓存 gate；KScope 守卫延迟构建标签（off 零分配）。86 测绿。
+
+**复现升级**：serial 单测即可复现（上会话需 workspace 负载）——插桩开销把窗口拉宽为近确定性，迭代成本从 30 分钟降到 2 分钟。
+
+**终局读数（/tmp/kdebug_3647159.log，13473 行，serial 复现 run）**：
+- 锁账完美配对（全部 acquired 有 released）——无持锁不释放者。
+- 恰一对失配：require-start caller=21 svc=session-projection-cache m=5 chain=[21]（1531 行）无 end；对应 call-start 同失配。
+- 实例映射：14=session-projection-cache、21=builtin-tools、1=session-persistence。
+- **三环全钉**：T#4 执行 21 的 on_event（持 21 锁）→ require cache#5 → park 等 14（1533）；T#14 在 1448 以 bridge-start ev=2 inst=14 排队 14 → 1450 被 grant+唤醒 → **该任务此后永不被 poll**（permit 划给其 Acquisition，14 名义被占实无持有者）；T#14 的活动任务于 1459-1460 park 在 21 上（bridge ev=3 inst=21）。环=T#4 持21等14 → 14 的 permit 在 T#14 未 poll 任务 → T#14 活动任务等 21 → 21 在 T#4 手里。
+- **不可见边定性**：14→21 是 granted-permit 等待（permit 已划、任务未 poll），非 arm_wait_edges 注册——`arm_wait_edges`（lib.rs:391）对空链快速返回零注册，granted-permit 形态完全不入图。上会话卷宗的"第三环"（findings 4444）自此有精确机制。
+- **残余未知**：被唤醒任务为何 120s 无人 poll（16 worker 大多空闲、本地队列可偷取）。假说 A=任务不可达（调度层异常/LIFO 私有槽）；假说 B=wake 未真正到达 waiter。判别手段=终态活体 gdb（worker 栈停 runtime idle-park=假说 A 坐实）。
+- **附发现**：账本并发 append 出现多行交叠腐蚀（多线程无锁写同一 fd）——正式化日志设施需行级串行化；require-end/call-end 缺 ThreadId（身份应集中格式化）。
+- **tokio 1.54.1 默认 worker 线程名=\"tokio-rt-worker\"**（builder.rs:327，非旧版 tokio-runtime-worker）——排障时勿误判为自命名线程。
+- **2026-11-12 用户问询裁决中**：dougong 诊断日志正式化（选项 A 全量设施/B 最小持久子集+注册表投影同片/C 全临时收口撤除；推荐 B，1-5 判据保留+6/7 修正+8 随根修同片）。
+
+**下一步**：watchdog 临时 120→300s（诊断）→ serial 复现 → T+150s 活体 gdb 终态取 16 worker 精确栈 → 判别 A/B → 内核根修（全局持有注册表+全边入图+增量检环）→ 钉测 → 回验 fr 两修复 → 撤全部临时物。
+
+## 2026-11-12（终）— 内核 wedge 根因定案：LIFO 槽自死锁（tokio 源码级实证）
+
+**停滞观察器判决（/tmp/kdebug_3944454.log）**：lock-stall instance=14 waker_fired=true——permit 划给 T#10 的 ev=2 桥任务、waker 真触发，任务却 10s 无 poll。观察器错误传播后内核 fail-soft 自愈（进程继续 700s+，pump lane 正常）——有界失败根修方向当场验证有效。
+
+**根因（tokio worker.rs:1354-1410 源码级）**：
+1. `schedule_task` 唤醒路由按**唤醒发生线程**（with_current）而非任务属主：释放方持核 worker 释放实例锁 → grant → waker 在释放者线程触发 → `schedule_local` → 非 yield 路径 → **被唤醒任务进释放者自己的 LIFO 槽**（worker.rs:1399-1407）。
+2. LIFO 槽不可偷取（steal 只碰 run_queue，worker.rs:480-482 注释明言），只在属主 run loop 的 next_task（1160）被取。
+3. dougong `drive()`（手写 block_on）在 worker 的 task poll 内 park 线程——**run loop 冻结在 poll 之下**，core 保持 acquired，LIFO 槽里的 grant 永不可达。
+4. 完整环：handler（持 22 桥）→ 释放 14 → grant 落自己 LIFO 槽 → 继续 sync require 14（drive park）→ 等 14 的 grant=自己 LIFO 槽里的任务被 poll → poll 需 run loop 复活 → run loop 需 drive 返回。**自死锁，与实例锁等待图无关（WAIT_EDGES 只见 22→14 单边，无环可检）**。
+
+**条件窗口（解释 flaky）**：需同时满足 (a) 释放方=持核 worker 线程 (b) 被唤醒任务走 schedule_local 非 yield 路径 (c) 释放者随后在 handler 内 sync require 不可立得的目标 (d) 阻塞目标依赖该被唤醒任务。负载拉宽窗口→workspace 高频、serial 偶发。
+
+**各假说终局**：tokio semaphore 释放路径=源码审查排除（batch_semaphore.rs:238-405 健全）；permit 蒸发=排除（drop 归还路径存在且后继者应立得）；current-thread runtime=排除（fr/dougong 零 current_thread）；调度饥饿=排除（15 worker idle）；**LIFO 自锁=成立，全证据链闭合**。
+
+**既有背景对齐**：354ac01（drive 对 current-thread 驱动线程 fail-closed）修的是同族第一形态（runtime 全饿死）；本形态是 multi_thread worker + LIFO 槽的第三形态，354ac01 的 hazard 检测未覆盖（它只查 CurrentThread flavor）。
+
+**修复选项（dougong 治理=用户裁决）**：
+- A. **liveness 根修**：event_bridge/dispatch 的 FFI handler 执行迁离 worker poll（marshal 到内核 lane 线程执行）——worker 永不在 poll 内 sync park → LIFO 自锁结构性不可能；改动面大（dispatch/bridge/realm 全线），需重审 teardown 淬火序。
+- B. **drive() hazard 检测+ marshal**：drive() 检测「当前线程=持核 multi_thread worker 且在 poll 内」→ 拒绝（fail-closed，同 354ac01 学说）→ fr 侧把 handler 内 sync require 改走 lane——同样需 fr dispatch 面改造，语义上与 A 重叠。
+- C. **检测+有界失败**：全局持有注册表（含 granted-unpolled 状态）+ 已落机的 stall 看门狗转正式 → 环可见即确定性拒绝（reentrancy_cycle 族）——不根除 wedge，把它变成有界错误；fr fail-soft 路径可容忍（本轮已实证自愈），但 fail-hard 路径（turn 内致命 require）会翻成 turn 失败。
+- D. **tokio 侧规避（内核小改）**：bridge 唤醒后立即可跑性不依赖 LIFO——不可行（waker 语义归 tokio，内核无法干预路由）。
+
+**附带裁决项（用户问询中）**：dougong 诊断日志正式化（A 全量/B 最小持久+注册表投影同片/C 全临时撤除；推荐 B）。
+
+**临时物清单（收口前撤）**：dougong lib.rs 全部 FR_KERNEL_DEBUG 插桩（含 stall 看门狗）、fr Cargo.toml [patch.crates-io] 四件、acp_delegate.rs watchdog 300s+mock 插桩。
+
+## 2026-11-13 — Q3A 执行：presets pin 移出 lane（Worker/Inline 双形）+ 环族定性（六族同病）
+
+**presets 修复（已落地，25 测+clippy 绿）**：PinLane（Worker=插件自有线程 fire-and-forget；Inline=#[cfg(test)] 同步形保既有缝断言）；serve_event 改转发；teardown 有界 join（post-flip sp 调用 provider_gone→worker 退出）；pin 失败面改 stderr（原 kernel listener-failure log 等价可见）；ShellState 冗余 log/mode_read 字段删除。
+
+**e2e 复验（serial 六连）**：4/6 绿；2/6 仍快败——但环已换腿：stderr `cycle 15->1->15`。**账本身份修正（教训）**：失败进程的 15=fr-session-title-provider 非 presets（presets=18）——多进程账本混读需按 activation 行定位。真环对=**标题族**：title-provider lane 的 read_events（15→1，in=1022）vs sp 的 title-fold（1→15，标题族注册了投影折叠端点）。
+
+**环族定性（本轮最重要结论）**：lane 世界的 ChainRestore 使每条 lane 的跨实例 require 都武装边——六个投影族中凡「fold 端点插件自身也读/写 sp」者皆成互等对（presets pin=已修一例；title read_events=现症；token-meter/working-directory/subagent/sandbox 各族待审计）。这些对在旧内核（盲区）下=隐形真死锁候选（原 wedge 族成员），新内核=正确拒绝（fail-soft 面容忍、承重面翻失败）。
+**系统修法方向（待裁决立片）**：按族施同一药——读 sp 的 fold 端点插件改 (a) 离 lane worker（presets 判例）或 (b) 数据随 fold payload/种子走。+账本判例：多进程混合读取必先对 activation 映射。
+
+**presets 侧残余竞态说明**：pin 三事件落日志与 turn-1 的 STATE_OF 读取间存在理论窗（boot ~100ms vs worker ~1ms，实践有序；旧代码同窗且伴死锁类，今仅良性竞态）。恢复路径容忍部分旋钮（pin 幂等补齐）。
+
+## 2026-11-13 — Q5A 立片：环族普查完成，定性升维（架构裁决项）
+
+**普查账**（五族 lane 持锁态 sp 触点）：
+- fr-session-title：read_events/append_event/request_header（generate 流，lane 持锁）+ 标题投影 fold 注册=同插件 → 15↔1 对（实测复现）。
+- fr-token-meter：serve_measure 内 link.require（lane 持锁）+ fold 注册 → 同型对。
+- fr-sandbox：facts()（lane 持锁读 sp）+ fold 注册 → 同型对。
+- fr-working-directory：fold 注册在（outbound.rs:314），lane 触点待细查（plugin_shell 无直连 require）。
+- fr-subagent：outbound/manager 触 sp，fold 注册待核。
+- presets：已修（PinLane 判例）。
+
+**关键否证（presets 判例不可推广的证明）**：同步流族（title generate 要回传标题）——worker+等待=lasso（sp lane 持 [1] 等通道、family lane 等 worker、worker 等 sp=隐形挂）；fire-and-forget=破坏同步契约；payload 化=对挪到 orchestrator（orchestrator lane 读 sp vs sp fold 腿调 orchestrator=同病）。**逐族打补丁=打地鼠。**
+
+**唯一结构性终止点**：sp 的 lane 永不执行 fold 调用。可行形：
+- 形 1（fold-at-caller 倒置，推荐）：HYDRATE/STATE_OF 返回原始折叠面（冷读+seed，不调 fold）；fold 执行移到调用方侧——cache 成为投影读面（cache lane 持 [cache] 执行 fold，边 cache→family 单向；family→1 单向；sp 无回边）→ 全类环消失。消费者（请求上下文装配、cache hydrate）改走 cache 面。spec 面：Phase 24 session 投影场景/绑定需核对，fold 端点契约不变（纯函数）。
+- 形 2（registry 搬家到 cache 插件）：更彻底但动 grant 接线（Q110′A′ 的 fold-call grant 改挂 cache）、注册面迁移，波及最大。
+- 形 3（逐族 worker 补丁）：已否证，排除。
+
+**裁决项**：形 1/形 2/其他；裁后按七步合约流立片（Phase 30）。

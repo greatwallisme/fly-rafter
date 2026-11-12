@@ -30,6 +30,10 @@ fr-wire.workspace = true
 fr-subagent-acp = { path = "../fr-subagent-acp" }
 jsonschema.workspace = true
 sha2.workspace = true
+# The delegate e2e watchdog kills the whole process group: the bridge's
+# grandchild `fr acp` inherits the stderr pipe, and a lone parent kill
+# leaves that pipe open past the wall-clock cap.
+libc.workspace = true
 
 [lints]
 workspace = true

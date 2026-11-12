@@ -65,7 +65,7 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -5633,6 +5633,30 @@ mod tests {
                 "goals",
                 "session-query",
                 "skills"
+            ])
+        );
+        // The consumed-service face: the projection-cache push/seed face
+        // rides a declared inject (an undeclared require is rejected by
+        // the kernel's grant gate, which silently starved the producer
+        // side of the projection cache).
+        assert_eq!(
+            parsed["inject"],
+            serde_json::json!([
+                "tools",
+                "shell",
+                "jobs",
+                "sandbox-policy",
+                "approval",
+                "session-persistence",
+                "system-prompt",
+                "subprocess",
+                "attachments",
+                "llm",
+                "session-projections",
+                "session-projection-cache",
+                "storage-domain",
+                "terminals",
+                "working-directory"
             ])
         );
     }
