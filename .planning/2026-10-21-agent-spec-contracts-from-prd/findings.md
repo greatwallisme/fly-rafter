@@ -4586,3 +4586,34 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - checkpoint 测试（title grant 修复）：隔离绿。
 - delegate the_patched：修复后各批次绿率显著上升（60 连插桩批=被污染不可信；release 批 solo 波动 7-33%），**未达 ≥6 连绿铁律的定案标准**——100 轮后台长猎（bv5wz4l42）+ 冷追踪自动捕获进行中。
 - 手续性回归：handoff/reorder/fence 各有单测；三处 convergence 语义="Idle 发布 ⇒ 既定工作排空"（dsh whenIdle 契约的正名实现）。
+
+## 2026-11-12 — Phase 31 开工勘察：pump-lane panic 简报假设推翻与真实机制定位
+
+### 用户更正与 dougong checkout 状态
+- dougong checkout（HEAD=c9ee184=v0.9.0 已发版）之上有未提交改动 49 行（dougong-dylib lib.rs +43/-2、realm.rs +8）：全部为 grant/realm 冷路径追踪（/tmp/grant_trace_<pid>.log，grant_trace() 无 env 门；miss/b1-fail/insert + realm-b1-fail 四站点；唯一非日志改动=root_id 提局部变量）。**纯诊断零行为差异**——fr 跑 registry 0.9.0 与 checkout 行为等价，Phase 31 不依赖；它们服务 grant 异常族（另一诊断队列）。
+
+### Gate 日志实证（/tmp/p30-ws3.log:42、p30-ws5.log:45 仍在）
+- panic 在 **fr 子进程** stderr（acp_delegate 捕获段），时序=测试 watchdog(:456) 先炸后打印捕获 stderr——pump panic 发生于委托运行中途（或停摆期内），**非 teardown**。
+- 简报"runtime drop 先于泵车道终止"假设**被推翻**：serve_until_shutdown 终点=无条件 std::process::exit（assembly.rs:776），watchdog 同走 process::exit（:767）；优雅路径 runtime 根本不 drop。join 纪律在 shutdown_tree:810-812 存在（stop+join 先于 retire）。
+- fr bin=multi_thread runtime（main.rs:144）。
+
+### 真实机制（代码级，registry dougong-0.9.0）
+- event_queue.rs:152:17 = `EventDispatcher::start()` 内惰性一次性 worker spawn：`started.get_or_init(|| { for _ in 0..workers { tokio::spawn(worker_loop) } })`（:148-155）。
+- start() 仅由 enqueue_sync(:112)/enqueue_async(:130) 触发；enqueue 仅当该事件名有 ≥1 匹配监听者才发生（events.rs emit:473 per-entry 循环空 entries 即早退；emit_internal:753 同型）。**无 boot 主动 start**（全仓唯二调用点）。
+- dispatcher=每 RootState 一个（context.rs:248），Context #[derive(Clone)] 共享 Arc；realm 子 Context 共享同一 root（registry.rs:78-81）——**全进程恰一个 dispatcher**。
+- pump 车道裸 emit：pump.rs:69 `ctx.emit` 在 drive_on_lane 的 `rt.enter()` 窗口外；enter_kernel_lane（dougong-dylib lib.rs:1079-1082）只设线程本地标记、不进 runtime。**桥 emit 判例=emit_impl:1420-1422 `let _runtime = activation.rt.enter(); activation.ctx.emit(...)`**——内核给无 context 线程的合法化模板，也是修复模板。
+
+### 竞窗模型与未合拢矛盾
+- 模型：谁先完成"首个带 ≥1 匹配监听的 dispatch"，谁触发 start() 的 tokio::spawn。无 context 线程（pump 裸 emit）抢先即 panic@152（OnceLock get_or_init 闭包内 panic→线程死→泵永久静默）。
+- 监听表实证：acp bundle 含 session-projection-cache（descriptor listen {session/created:1, session/event:2, session/disposed:3}，plugin_shell 字面量）；fr-acp listen {agent/status:1, agent/error:2, session/event:3}（fr-acp wire.rs:40）。pump 首条 relay=session/created（cache 应匹配）——按此模型 **solo 也必炸，但 solo 10 连全绿**：模型有一前提错误，待复现回溯裁决。
+- 简报因果链（泵死→帧断→挂死）未经实证，候选反向=先因 120s watchdog 负载不足停摆，停摆期内首个带监听 dispatch 才轮到 pump（桥 emit 永不到来）。
+- 复现任务后台跑（bys02dzu2 → ~/fr-test-tmp/p31-repro.log）：build → serial delegate 10 连基线 → -p fr 全套两轮，RUST_BACKTRACE=full，TMPDIR 已定向（判例）。
+
+### Phase 31 根因终审与修复（2026-11-12 续）
+- **pump panic 根因（红测复现后钉死）**：event_queue.rs:152 的 `EventDispatcher::start()` 惰性 spawn（`get_or_init`+`tokio::spawn`，仅 enqueue_sync/enqueue_async 两个触发点、仅在该事件名有 ≥1 匹配监听者时 enqueue）——pump 车道 `ctx.emit`（pump.rs relay）在 drive_on_lane 的 rt.enter 窗口外裸调，无 reactor 线程若赢得"全进程首个带监听 enqueue"竞速即 panic。修复=relay 进入 `rt.enter()`（内核桥 emit_impl 同款模式，dougong-dylib lib.rs:1420）。钉测 `relay_delivers_on_a_thread_without_a_runtime_context`（fr lib，红→绿实证）。
+- **简报三处更正**：①"runtime drop 先于 join"不成立（serve 终点=无条件 process::exit，join 纪律在 shutdown_tree:810-812）；②"泵死→帧断→挂死"因果从 gate 日志相邻性推断、非实证——真窗口在 runner 退出判定；③ **Phase 30 账面"查询面 has_commands 折叠保留"与代码不符：`has_commands` 全仓零消费者，fence 从未落地**（回退批把实现一并撤了）。
+- **closing-message 残窗根因（FR_CLOSING_TRACE 冷追踪判决）**：followup 投递成功后，driver 把 Input 从 mailbox 挪进 inbox（splice）的瞬间 has_commands 清零，而消息尚在 next_turn 桶待认领——`agent_settled`（METHOD_STATUS 查询面）对 inbox 桶盲 → runner 四条件全过 → 通知 turn 未跑即退场。修复=查询面双折叠（`has_commands || pending_inbox>0 → Running`）：SessionMailbox 增 `pending_inbox: Arc<AtomicUsize>`，LoopInbox 增 `set_pending_sink`+`publish_pending`（mutate 单点发布增减差），driver ctor 接线。钉测两枚：`status_query_folds_commands_and_inbox_pending_into_running`（plugin_shell）+`pending_sink_tracks_the_splice_total`（loop_inbox）。
+- **验证**：修复前同机同环境 delegate=3-5/10 败（含 :456 watchdog 挂死）；修复后 **20/20 绿**。带负载 -p fr 套件与全仓门：零 "no reactor"/pump-lane 命中。
+- **连带修的两枚 TMPDIR 耦合既有测试债**：fr-sandbox roots 测试（硬编码 /tmp 假设→按 env::temp_dir() 推导期望）；fr-compaction spill shape 测试（harness 壳的 startup sweep 线程经 `gather_sweep_roots` 全局发现 TMPDIR 下所有 dsh-spill-* 并 `prune_when_empty:true` 删空目录——真删根竞速，30 天默认 30=config 默认；修法=测试改用同构造器 `create_private_root` 在发现盲区（temp_root 子目录）建根+首行补 create_dir_all（temp_root 只拼路径不建目录））。compaction 130/130×5 绿。
+- **残余已知族（非本片回归，Phase 30 基线对勘在案）**：tui_smoke tmux（批次审批卡与视口轮询时序竞态，直跑绿/败交替）+ headless_run 套件负载形态（隔离 11/11 绿）+ provider_wiring 负载连接错误（mock 端口拒绝）。
+- **过程教训**：`rg -rn` 空模式第三次踩坑（44MB 输出）；Edit 生成退化 4 次（坏路径/占位文本入文件/命令串腐化）——小步锚定+写后即验纪律不可松；RUST_BACKTRACE=full 全量导出会经 catch_unwind 站点扰动 fr 子进程时序（观测者效应第二例，追竞态时禁用）。

@@ -71,6 +71,11 @@ pub struct LoopInbox {
     client: SessionClient,
     events: Arc<AgentEvents>,
     state: InboxState,
+    /// The shared pending-inbox counter the query face folds: published
+    /// after every committed splice (insert minus removal) so the whenIdle
+    /// fence sees inbox work that no mailbox command covers (the driver
+    /// wiring attaches the session mailbox's cell at setup).
+    pending_sink: Option<Arc<std::sync::atomic::AtomicUsize>>,
     /// The last committed splice's log seq (the Q4B `agent/error` seq
     /// fact's second in-thread writer: the driver's commit counter and
     /// the inbox splices interleave on one thread, and the emission-time
@@ -86,6 +91,7 @@ impl LoopInbox {
             client,
             events,
             state: InboxState::default(),
+            pending_sink: None,
             last_seq: 0,
         }
     }
@@ -116,6 +122,7 @@ impl LoopInbox {
             client,
             events,
             state,
+            pending_sink: None,
             last_seq,
         })
     }
@@ -143,6 +150,23 @@ impl LoopInbox {
     #[must_use]
     pub const fn has_pending(&self) -> bool {
         !self.state.next_turn.is_empty() || !self.state.next_step.is_empty()
+    }
+
+    /// Attaches the shared pending-inbox counter the query face folds:
+    /// the loop driver wires its session mailbox's cell at setup, and the
+    /// counter tracks every committed splice's insert-minus-removal total
+    /// (the whenIdle fence must see inbox work no mailbox command covers).
+    pub fn set_pending_sink(&mut self, sink: Arc<std::sync::atomic::AtomicUsize>) {
+        self.pending_sink = Some(sink);
+        self.publish_pending();
+    }
+
+    /// Republishes the total pending count after a committed mutation.
+    fn publish_pending(&self) {
+        let pending = self.state.next_turn.len() + self.state.next_step.len();
+        if let Some(sink) = &self.pending_sink {
+            sink.store(pending, std::sync::atomic::Ordering::Release);
+        }
     }
 
     /// The pending next-step batch.
@@ -311,6 +335,7 @@ impl LoopInbox {
         let committed = committed_splice(&event).map_err(InboxError::SpliceDecode)?;
         self.state =
             fold_inbox(&self.state, event.seq.get(), &committed).map_err(InboxError::Fold)?;
+        self.publish_pending();
         if discard_removed {
             for message in &removed {
                 self.events.emit_inbox_discarded(&InboxMessagePayload {
@@ -527,6 +552,33 @@ mod tests {
             *harness.discarded.lock().expect("test lock"),
             Vec::<String>::new()
         );
+    }
+
+    /// The pending-inbox sink publishes every committed splice's total so
+    /// the whenIdle fence sees inbox work no mailbox command covers (the
+    /// settlement-notice closing-message window).
+    #[test]
+    fn pending_sink_tracks_the_splice_total() {
+        let mut harness = harness();
+        let sink = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        harness.inbox.set_pending_sink(Arc::clone(&sink));
+        let load = || sink.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(load(), 0);
+        harness
+            .inbox
+            .splice(InboxTarget::NextTurn, 0, 0, vec![user_message("m1")])
+            .expect("splice");
+        assert_eq!(load(), 1);
+        harness
+            .inbox
+            .splice(InboxTarget::NextStep, 0, 0, vec![user_message("m2")])
+            .expect("splice");
+        assert_eq!(load(), 2);
+        harness
+            .inbox
+            .claim(InboxTarget::NextTurn, 1)
+            .expect("claim");
+        assert_eq!(load(), 0);
     }
 
     #[test]

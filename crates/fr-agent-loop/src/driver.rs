@@ -807,7 +807,8 @@ impl LoopDriver {
         mailbox.set_route(options.provider.clone(), options.model.clone());
         mailbox.set_declared_options(options.clone());
         let client = SessionClient::new(mailbox.outbound(), session_id.as_str());
-        let inbox = LoopInbox::restored(client.clone(), Arc::clone(&events), &view.events)?;
+        let mut inbox = LoopInbox::restored(client.clone(), Arc::clone(&events), &view.events)?;
+        inbox.set_pending_sink(mailbox.pending_inbox_handle());
         let runtime_context =
             RuntimeContextProjection::restore(view.events.iter().rev(), &view.surface);
         let request_surface_generation = deps.reads.surface_generation();

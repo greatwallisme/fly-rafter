@@ -148,6 +148,12 @@ pub struct SessionMailbox {
     /// driver's phase machine commits through this same shared cell, so
     /// the query face and the driver can never disagree.
     status: std::sync::Arc<crate::phase::StatusCell>,
+    /// The inbox's pending-message count the query face folds: a message
+    /// spliced into the inbox still awaits a turn boundary's claim, so the
+    /// query answers Running until the loop claims it (the
+    /// settlement-notice closing-message window — the driver draining the
+    /// command clears the mailbox half of the fence before the claim).
+    pending_inbox: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The declared agent route (dsh `AgentOptions.provider`/`.model`,
     /// fixed at construction): the query face's additive route fields
     /// (the 17f Q1 ruling). Re-created by a live `SET_OPTIONS` call.
@@ -232,6 +238,7 @@ impl SessionMailbox {
         Self {
             outbound,
             status: std::sync::Arc::new(crate::phase::StatusCell::new()),
+            pending_inbox: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             route: Mutex::new(None),
             declared: Mutex::new(AgentOptions::default()),
             turn_selection: Mutex::new(None),
@@ -264,6 +271,21 @@ impl SessionMailbox {
     #[must_use]
     pub fn status(&self) -> crate::phase::AgentStatus {
         self.status.load()
+    }
+
+    /// The shared pending-inbox counter the query face folds (the loop
+    /// inbox publishes splice deltas through it).
+    #[must_use]
+    pub fn pending_inbox_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        std::sync::Arc::clone(&self.pending_inbox)
+    }
+
+    /// Whether the inbox holds messages awaiting a turn boundary's claim.
+    #[must_use]
+    pub fn pending_inbox(&self) -> bool {
+        self.pending_inbox
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
     }
 
     /// Whether inbound commands sit undrained (enqueued, not yet applied
@@ -1023,11 +1045,19 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
         METHOD_STATUS => {
             let request: StatusRequest = parse(payload, "status")?;
             let mailbox = session_mailbox(sessions, &request.session_id);
-            // Undrained inbound commands are scheduled work: the query
-            // answers Running so the whenIdle consumers cannot settle
-            // between the enqueue and the driver's wake (the dsh
-            // whenIdle contract — resolve only on drained work).
-            let status = mailbox.status();
+            // Scheduled work folds into Running on both legs: an undrained
+            // inbound command awaits the driver's wake (the dsh whenIdle
+            // contract — resolve only on drained work), and a message
+            // already spliced into the inbox awaits a turn boundary's
+            // claim — the window between the driver draining the command
+            // and the claim is exactly the settlement-notice
+            // closing-message race the whenIdle fence must cover.
+            let published = mailbox.status();
+            let status = if mailbox.has_commands() || mailbox.pending_inbox() {
+                crate::phase::AgentStatus::Running
+            } else {
+                published
+            };
             let route = mailbox.route();
             let mut reply = serde_json::json!({ "status": status });
             if let Some(route) = route {
@@ -2298,6 +2328,56 @@ mod tests {
         assert_eq!(reply["status"], "idle");
         assert!(reply.get("provider").is_none());
         assert!(reply.get("model").is_none());
+    }
+
+    /// The whenIdle fence folds scheduled work on both legs: an undrained
+    /// inbound command and an inbox message awaiting a turn boundary's
+    /// claim each answer Running (the settlement-notice closing-message
+    /// race — the runner's fence must not settle between the driver
+    /// draining the command and the claim).
+    #[test]
+    fn status_query_folds_commands_and_inbox_pending_into_running() {
+        use fr_wire::content::RawObject;
+        use fr_wire::ids::MessageId;
+        use fr_wire::message::{KnownMessage, KnownMessageSource, MessageSource};
+
+        fn probe_user_message() -> Message {
+            Message::Known(Box::new(KnownMessage::User {
+                id: MessageId::new("m-probe".to_owned()),
+                content: vec![],
+                source: MessageSource::Known(KnownMessageSource::User {
+                    extra: RawObject::new(),
+                }),
+                extra: RawObject::new(),
+            }))
+        }
+
+        let map = empty_map();
+        let mailbox = session_mailbox(&map, "s1");
+        let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["status"], "idle");
+
+        // The mailbox leg: a queued command holds the answer at Running.
+        mailbox.enqueue(InboundCommand::Input {
+            target: InboxTarget::NextTurn,
+            message: probe_user_message(),
+            wakeup: false,
+        });
+        let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["status"], "running");
+
+        // The inbox leg: once the driver drained the command and
+        // published the splice, the pending inbox count alone keeps the
+        // answer at Running until the turn boundary claims the message.
+        mailbox.drain_commands();
+        mailbox
+            .pending_inbox_handle()
+            .store(1, std::sync::atomic::Ordering::Release);
+        let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["status"], "running");
     }
 
     /// The remote maintenance window: begin mints the capability token,

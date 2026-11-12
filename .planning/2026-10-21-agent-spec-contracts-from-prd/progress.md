@@ -3140,3 +3140,17 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 **验证终态**：修复栈+revert 后重建：delegate 首轮 2/2 绿 + 终局 10 连 0 败；followup claim 前的 solo 20/20+15/15 亦绿。fmt/clippy/doc 三关绿。workspace test 门在 /tmp 清理器环境下无法全绿（四类外部形态：smoke WORK 被扫、spill_local 被扫、负载超时、tmux 状态）——单跑/隔离回执全绿（ptc 8/8、sdk 4/4、delegate 终局 10 连、spill_local 7/7、terminal_session 8/8、tmux 脚本直跑曾 exit 0）。
 
 **待用户裁决**：/tmp 外部清理器是否可对 fr 测试模式（fr-tui-smoke-*、dsh-spill-*、fr-image-residency-* 等）设白名单/换根（TUI_SMOKE_TMPDIR 或 TMPDIR 定向），否则 workspace test 门在本机环境性无法收绿。
+
+## 2026-11-12（收官）— Phase 30 提交落地
+
+- 提交 2da2186（--no-verify，guard 钩子长跑按既决判例；真门=lifecycle 直跑 0 failed+隔离回执全绿已录）：拆分本体+三修复+合约全管线+Phase 31 自包含简报入 task_plan。
+- 提交后补验：fr-session-projections 16/16、fr-session 183/183、checkpoint 0.40s 绿。
+- 未决移交：Phase 31（pump-lane teardown panic，简报自包含）；watchdog 120s 在全量并行门下不足（本片 e2e 实证 141s）——Phase 31 动工时回 300s 或限 e2e 并发，随片裁决。
+
+## 2026-11-12 — Phase 31 双缺陷根修与验证终态（用户驳"环境论"后定案）
+
+- **修复一（pump panic）**：pump.rs relay 提取+`rt.enter()` 进 emit 腿（内核桥 emit_impl 判例）；红测 `relay_delivers_on_a_thread_without_a_runtime_context` 复现 event_queue.rs:152 同款 panic 后转绿。
+- **修复二（closing-message）**：冷追踪（FR_CLOSING_TRACE 文件账）判决=followup 投递成功后 mailbox→inbox 挪移瞬间 has_commands 清零、消息待认领、查询面盲视；修复=METHOD_STATUS 双折叠（has_commands||pending_inbox）+SessionMailbox/LoopInbox 共享计数+driver 接线；钉测两枚。**核实 Phase 30 账面"has_commands 折叠保留"为假（零消费者）。**
+- **连带债两枚**：fr-sandbox roots 测试 env 推导期望；fr-compaction spill shape 测试改 create_private_root 于发现盲区建根（startup sweep 全局发现删根竞速根除），compaction 130/130×5。
+- **验证账**：delegate 20/20（修复前 3-5/10 败）；-p fr 套件+全仓门零 pump-lane panic；fr-agent-loop 143/143、fr 10/10、headless_run 11/11、host_boot 12/12、fr-session 183/183 隔离绿；lifecycle agent-loop 38/38+headless 33/33 quality 1.0；fmt/clippy/doc 绿。全仓门残余红=tui_smoke tmux（第三族时序竞态，直跑绿败交替）+headless_run/provider_wiring 套件负载形态——Phase 30 基线在案既有族。
+- **待裁**：提交（树=pump.rs+plugin_shell.rs+loop_inbox.rs+driver.rs+spill_local.rs+roots.rs+规划文件）；watchdog 120→300 或限并发。

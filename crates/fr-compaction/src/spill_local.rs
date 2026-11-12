@@ -28,27 +28,27 @@ static DEFAULT_ROOT: OnceLock<PathBuf> = OnceLock::new();
 #[must_use]
 pub fn private_root() -> PathBuf {
     DEFAULT_ROOT
-        .get_or_init(|| {
-            let base = std::env::temp_dir();
-            for _ in 0..64 {
-                let candidate = base.join(format!("{DEFAULT_ROOT_PREFIX}{}", random_suffix()));
-                if std::fs::create_dir(&candidate).is_ok() {
-                    // The dsh mkdtemp mode is 0700 regardless of
-                    // umask; re-assert it after creation.
-                    let _ = std::fs::set_permissions(
-                        &candidate,
-                        std::fs::Permissions::from_mode(0o700),
-                    );
-                    return candidate;
-                }
-                // Either the name collided (retry with a fresh suffix)
-                // or the temp dir itself failed; both take the next
-                // candidate and surface on the first save when all
-                // fail.
-            }
-            base.join(format!("{DEFAULT_ROOT_PREFIX}fallback"))
-        })
+        .get_or_init(|| create_private_root(&std::env::temp_dir()))
         .clone()
+}
+
+/// Creates one fresh `mkdtemp`-shaped root under `base` (the shared
+/// `private_root` and the shape test build on the same constructor).
+fn create_private_root(base: &std::path::Path) -> PathBuf {
+    for _ in 0..64 {
+        let candidate = base.join(format!("{DEFAULT_ROOT_PREFIX}{}", random_suffix()));
+        if std::fs::create_dir(&candidate).is_ok() {
+            // The dsh mkdtemp mode is 0700 regardless of
+            // umask; re-assert it after creation.
+            let _ = std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o700));
+            return candidate;
+        }
+        // Either the name collided (retry with a fresh suffix)
+        // or the temp dir itself failed; both take the next
+        // candidate and surface on the first save when all
+        // fail.
+    }
+    base.join(format!("{DEFAULT_ROOT_PREFIX}fallback"))
 }
 
 /// Six alphanumeric characters (the dsh `mkdtemp` suffix shape the
@@ -283,7 +283,7 @@ mod windows_gate {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_ROOT_PREFIX, LocalSpillStore, encode_segment, private_root, save_text_file,
+        DEFAULT_ROOT_PREFIX, LocalSpillStore, create_private_root, encode_segment, save_text_file,
         session_dir,
     };
     use crate::spill::{SaveTextSpill, SpillOwner, SpillSource, SpillStore};
@@ -412,7 +412,13 @@ mod tests {
 
     #[test]
     fn private_root_is_the_mkdtemp_shape_under_the_temp_dir() {
-        let root = private_root();
+        // A fresh root under a nested scratch dir: the startup sweep's
+        // discovery only scans direct dsh-spill-* children of the OS
+        // temp dir, so a harness shell's sweep thread cannot delete this
+        // fixture mid-run (the shared process root stays untouched).
+        let outer = temp_root("shape");
+        std::fs::create_dir_all(&outer).expect("the scratch base creates");
+        let root = create_private_root(&outer);
         let name = root
             .file_name()
             .expect("segment")
@@ -427,5 +433,6 @@ mod tests {
         );
         let mode = std::fs::metadata(&root).expect("meta").permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "mkdtemp creates the root private");
+        let _ = std::fs::remove_dir_all(&outer);
     }
 }

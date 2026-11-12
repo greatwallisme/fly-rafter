@@ -82,19 +82,31 @@ mod tests {
 
     #[test]
     fn workspace_write_dedupes_the_canonical_roots() {
-        // A temp dir that is itself /tmp collapses the three grants into
-        // a two-entry list, canonically spelled.
         let roots = writable_roots(SandboxMode::WorkspaceWrite, "/");
         assert_eq!(roots.first().map(String::as_str), Some("/"));
-        assert_eq!(
-            roots.len(),
-            2,
-            "the /tmp alias dedupes against the host temp dir: {roots:?}"
-        );
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();
-        assert_eq!(
-            roots.get(1).map(String::as_str),
-            Some(canonical_path(&tmp).as_str())
-        );
+        let canonical_tmp = canonical_path(&tmp);
+        if canonical_tmp == "/tmp" {
+            // A temp dir that is itself /tmp collapses the grants into a
+            // two-entry list, canonically spelled.
+            assert_eq!(
+                roots.len(),
+                2,
+                "the /tmp alias dedupes against the host temp dir: {roots:?}"
+            );
+        } else {
+            // A redirected temp root keeps every grant distinct (the gate
+            // practice redirects TMPDIR away from the swept /tmp).
+            assert_eq!(
+                roots.len(),
+                3,
+                "distinct temp roots keep their grants: {roots:?}"
+            );
+            assert_eq!(
+                roots.get(2).map(String::as_str),
+                Some(canonical_tmp.as_str())
+            );
+        }
+        assert_eq!(roots.get(1).map(String::as_str), Some("/tmp"));
     }
 }

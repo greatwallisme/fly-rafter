@@ -62,12 +62,7 @@ pub fn spawn(rt: tokio::runtime::Handle, ctx: Context) -> (std::thread::JoinHand
             let _lane = dougong_dylib::enter_kernel_lane();
             while !lane_stop.stopped() {
                 std::thread::sleep(PUMP_TICK);
-                for (name, payload) in drain_records(&rt, &ctx) {
-                    // Re-emit verbatim: the record payload crosses
-                    // unchanged (the fr-session Q43-A contract names the
-                    // pump as the relay).
-                    ctx.emit(&name, payload);
-                }
+                relay(&rt, &ctx, drain_records(&rt, &ctx));
             }
         })
         .expect("the pump lane spawns");
@@ -85,6 +80,24 @@ pub fn spawn(rt: tokio::runtime::Handle, ctx: Context) -> (std::thread::JoinHand
 pub fn final_drain(rt: &tokio::runtime::Handle, ctx: &Context) {
     for (name, payload) in drain_records(rt, ctx) {
         drop(ctx.serial(&name, payload));
+    }
+}
+
+/// Relays drained records onto the kernel bus from the calling thread.
+///
+/// The emit leg enters the captured runtime: the kernel event queue spawns
+/// its workers lazily via `tokio::spawn` on the first matched enqueue, and
+/// a lane thread carries no reactor of its own. The tick that wins that
+/// first-enqueue race on a bare thread otherwise panics mid-run (the
+/// 2026-11-12 `fr-pump-lane` panic) and the relay dies; entering the
+/// runtime is the kernel's own bridge pattern (`emit_impl` in
+/// dougong-dylib).
+fn relay(rt: &tokio::runtime::Handle, ctx: &Context, records: Vec<(String, serde_json::Value)>) {
+    let _runtime = rt.enter();
+    for (name, payload) in records {
+        // Re-emit verbatim: the record payload crosses unchanged (the
+        // fr-session Q43-A contract names the pump as the relay).
+        ctx.emit(&name, payload);
     }
 }
 
@@ -116,4 +129,56 @@ fn drain_records(rt: &tokio::runtime::Handle, ctx: &Context) -> Vec<(String, ser
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use dougong::{BoxFuture, Listener, Next};
+
+    use super::relay;
+
+    /// The relay is the pump lane's emit leg: a lane thread carries no tokio
+    /// reactor of its own, and the kernel event queue spawns its workers
+    /// lazily on the first matched enqueue. A plain thread relaying into a
+    /// virgin dispatcher must deliver instead of panicking (the
+    /// 2026-11-12 `fr-pump-lane` mid-run panic).
+    #[test]
+    fn relay_delivers_on_a_thread_without_a_runtime_context() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        let ctx = dougong::Context::new();
+        let (tx, rx) = mpsc::channel();
+        let listener: Listener = Arc::new(move |_ctx, _value: serde_json::Value, _next: Next| {
+            let tx = tx.clone();
+            Box::pin(async move {
+                let _ = tx.send(());
+                Ok(serde_json::Value::Null)
+            }) as BoxFuture<dougong::Result<serde_json::Value>>
+        });
+        let _guard = rt
+            .block_on(ctx.on("session/created", listener))
+            .expect("the probe listener registers");
+        let handle = rt.handle().clone();
+        let relay_ctx = ctx;
+        std::thread::spawn(move || {
+            relay(
+                &handle,
+                &relay_ctx,
+                vec![(
+                    "session/created".to_owned(),
+                    serde_json::json!({"probe": true}),
+                )],
+            );
+        })
+        .join()
+        .expect("the relay thread survives without a caller-side reactor");
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the relayed record reaches the listener");
+    }
 }

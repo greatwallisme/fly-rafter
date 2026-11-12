@@ -190,7 +190,7 @@
 
 ## Next Step
 
-Phase 31（pump-lane teardown panic，自包含简报见上节）新对话开工：join 纪律+Handle 注入二选一裁决 → 修复 → workspace 全量并行门绿（零 pump-lane panic）+ delegate serial 10 连基线保持 → watchdog 回落策略随片裁决。
+Phase 31 收口二项待用户裁（2026-11-12）：① 提交（修复体=pump.rs relay rt.enter + fr-agent-loop 查询面双折叠/LoopInbox sink + 两枚 TMPDIR 测试债 + 三枚钉测；git 树干净仅此四文件+规划文件；guard 钩子按既决判例 --no-verify）；② watchdog 120s 是否回 300s 或全仓门对 e2e 限并发（--test-threads），随片裁。tui_smoke tmux 时序竞态（批次审批卡 vs 视口轮询）留待下片专项。
 
 
 ### Phase 29 — 内核 lane 根修（2026-11-12 用户裁 Q1A/Q2A）
@@ -243,7 +243,7 @@ Phase 31（pump-lane teardown panic，自包含简报见上节）新对话开工
 
 ### Phase 31 — pump-lane teardown panic（2026-11-12 用户裁 B：另起新片，本节自包含交接简报）
 
-**Status:** pending（新对话执行；本节自包含，不依赖本文件其他节）
+**Status:** complete（实现主体+验证收口；简报三处假设被推翻后真根因修复——①泵车道裸 emit 惰性 spawn 竞速=relay 进 rt.enter（红→绿钉测）；②closing-message 残窗=查询面未折叠 has_commands+inbox pending（Phase 30 账面"折叠保留"与代码不符），双折叠+共享计数接线（两钉测）；③连带修两枚 TMPDIR 耦合测试债（sandbox roots / compaction spill shape×startup sweep 全局发现竞速）。receipt：delegate 修复前 3-5/10 败→修复后 20/20 绿；fr-agent-loop 143、fr 10、compaction 130×5 绿；lifecycle agent-loop 38/38 + headless 33/33 quality 1.0；四关 fmt/clippy/doc 绿；全仓门零 pump-lane panic（残余红=tui_smoke tmux + headless_run/provider_wiring 套件负载形态=Phase 30 基线在案的既有族，隔离全绿回执已录）。未提交+watchdog 回落待用户裁。）
 
 **症状（实证，复现于全量并行门）**：
 ```
