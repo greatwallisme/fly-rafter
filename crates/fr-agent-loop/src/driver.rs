@@ -971,14 +971,17 @@ impl LoopDriver {
             } => (abort.aborted_cause().cloned(), *wake_requested, *last_turn),
             _ => unreachable!("the job cannot leave the maintenance phase"),
         };
+        let disposed = matches!(cause, Some(CancelCause::Disposed));
+        if !disposed && wake_requested && self.inbox.has_pending() {
+            self.machine.commit_handoff(Phase::Idle { last_turn });
+            let _ = self.mailbox.maintenance_end(&token);
+            self.wake_driver(false);
+            return result;
+        }
         self.machine.commit(Phase::Idle { last_turn });
         // Drop the local window; the phase is already converged, so the
         // convergence rider is not needed.
         let _ = self.mailbox.maintenance_end(&token);
-        let disposed = matches!(cause, Some(CancelCause::Disposed));
-        if !disposed && wake_requested && self.inbox.has_pending() {
-            self.wake_driver(false);
-        }
         result
     }
 
@@ -1047,11 +1050,13 @@ impl LoopDriver {
             return;
         };
         let cause = latch.aborted_cause().cloned();
-        self.machine.commit(Phase::Idle { last_turn });
         let disposed = matches!(cause, Some(CancelCause::Disposed));
         if !disposed && wake_requested && self.inbox.has_pending() {
+            self.machine.commit_handoff(Phase::Idle { last_turn });
             self.wake_driver(false);
+            return;
         }
+        self.machine.commit(Phase::Idle { last_turn });
     }
 
     /// Queues one input (dsh `send`): waking input that cannot join an
@@ -1150,10 +1155,16 @@ impl LoopDriver {
         } = self.machine.phase()
         {
             let (turn, wake_requested) = (*turn, *wake_requested);
-            self.machine.commit(Phase::Idle { last_turn: turn });
             if wake_requested && self.inbox.has_pending() {
+                // The wake handoff: publish no transient Idle — the
+                // queued turn re-enters Running immediately, so the
+                // whenIdle mirror cannot settle between the turns (the
+                // settlement-notice turn must run to its end).
+                self.machine.commit_handoff(Phase::Idle { last_turn: turn });
                 self.wake_driver(false);
+                return;
             }
+            self.machine.commit(Phase::Idle { last_turn: turn });
         }
     }
 

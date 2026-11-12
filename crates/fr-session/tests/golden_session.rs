@@ -25,8 +25,10 @@ fn golden_path() -> PathBuf {
 /// The plugin-owned durable types the golden log carries, declared by the
 /// same plugins that declare them at runtime: fr-permission-presets
 /// (`permission/preset`), fr-sandbox (`sandbox/mode`), fr-approval
-/// (`approval/policy`), fr-agent-loop (`agent/inbox/spliced`) and
-/// fr-shell (`job/registered`, `job/settled`).
+/// (`approval/policy`), fr-agent-loop (`agent/inbox/spliced`), fr-shell
+/// (`job/registered`, `job/settled`) and the session-title family
+/// (`session/title`, `session/title-llm-request`; the fixture carries the
+/// two title events per decision 50).
 fn golden_vocabulary() -> EventVocabulary {
     let mut known = EventVocabulary::core();
     known
@@ -37,6 +39,8 @@ fn golden_vocabulary() -> EventVocabulary {
             "agent/inbox/spliced".to_owned(),
             "job/registered".to_owned(),
             "job/settled".to_owned(),
+            "session/title".to_owned(),
+            "session/title-llm-request".to_owned(),
         ])
         .expect("the golden plugin types declare");
     known

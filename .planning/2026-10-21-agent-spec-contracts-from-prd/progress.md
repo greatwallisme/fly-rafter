@@ -3075,3 +3075,68 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - dougong 发布纠错与完成：发现 crates.io 五件 0.8.0 **此前已发自 4ef3c7e**（不含 lane 根修）——v0.8.0 tag 归位 4ef3c7e（曾误删重挂，已纠正）；版本升 0.9.0（workspace+互依赖钉全量）、changelog 重构（0.9.0=lane 根修一节 + 0.8.0 补记三提交）；c9ee184 push master+tag v0.9.0；五件 0.9.0 依序 Published。
 - fr：撤 [patch.crates-io]、钉升 0.9.0、lock 解析 registry（cc8c2e0）；e2e 2/2 验证 registry 内核与 checkout 等价。fr 提交 db1f227（checkpoint 全量）+cc8c2e0；guard 钩子卡 35 分钟按既决判例 kill+--no-verify（后台任务盯守失职已认，判例强化：长钩子一律同步 --no-verify+事后补验）。
 - 交接：Phase 30 环族清剿（方案 A 拆激活新 crate）自包含简报已落 task_plan（新对话可直接执行）；步骤/验收/坑账全录。
+
+## 2026-11-12 — Phase 30 开工（环族清剿：投影面拆独立激活）
+
+- 会话恢复：resolve-plan-dir 成功；git clean（基线 2ad2fb2=简报补强）；dougong-plugin-dev 技能已激活。
+- 简报全读：方案 A 裁决+实施五步+坑账+锚点齐备。
+- 开始步骤 1 勘察：fr-session projections.rs/plugin_shell.rs、fr-wire services.rs、cache require 面、presets grant 判例、装配面。
+
+## 2026-11-12 — Phase 30 实现日（合同+实现主体全落）
+
+**裁决**：Q1A=冷读腿经 sp PERSISTED_COLD_READ 读面（根配置单源）；Q2B=独立需求组 REQ-FR-SESSION-PROJECTIONS。
+
+**合同层（全落）**：
+- intake：REQ-FR-SESSION-23 归属句修订（fr-session-projections 激活）+ 新需求组块（5 条款+6 场景）；全管线 regen（import→accepted×21→draft-specs→refine→bind replay 143+47+0）；knowledge 三门 0 errors。
+- PRD：4.4 缝归属句+4.5 布局行+决策 51。
+- refine-drafts.py BOUNDARIES：REQ-FR-SESSION 增 fr-session-projections；新组五 crate 面。
+- 新 spec lint Quality 100%；bind-session-tests.py 泛化 bind(spec,pairs)+PROJECTIONS_SPEC 五绑定；binding-audit 二十三（rule 6 共享选择器验证）。
+
+**实现层（全落）**：
+- 新 crate fr-session-projections（cdylib+rlib，presets 形）：projections.rs=判例源机械迁移（词汇表参数全剥，trait 签名简化）；plugin_shell.rs=descriptor provide [session-projections]/inject [session-persistence]、SpColdRead（sp#1003 读面）、WireFoldCaller 原样迁移、null host 拒激活；16 测（11 迁移保名+descriptor/wire 常量/路由钉/无日志快败/null host 五新）。
+- fr-session 瘦身：projections 模块删除（1066 行迁出）；plugin_shell 剥 HostLink/WireColdRead/WireFoldCaller/投影分发臂/quiet_realm 双替；ShellState 两字段化；null host 改为可激活（纯日志插件无出站面，pin 反转）；183 测零警告。
+- fr-wire 三注释（owner 归属/历史号段）；backend.rs 冷读注释；四 bundle 行；host_boot REQUIRED_ARTIFACTS+EXPECTED_SERVICES（已含）；dump_cli ids 行；workspace member。
+- host_boot 新 e2e projections_relay_resolves_over_real_dylibs（真工件全链：resolution+REGISTER+STATE_OF 经 sp 冷读+grant fold+retired band 拒绝）；seed 等待抽共享 helper（clippy 行数限）。
+
+**坑账新录**：
+- rg -rn 又踩 -r=replace 陷阱（显示层替换误导排障两轮）——输出含 "error: n, for example" 即此陷阱。
+- e2e 冷读面吃已发布文件：create+append 后必须 flush（m=4）再触发投影冷读，否则 batched 写未发布=not found。
+- /tmp 泄漏清理判例：claude-1000 仅 1.1MB，满舱元凶=测试残留（fr-image-residency-* 70MB×6 泄漏+dougong-base+dg_base_target）；本会话物（时间戳验证）精确路径删，旧会话残留（341MB residency+680MB dougong base+78MB probes）呈报用户待裁。residency 测试泄漏=28a 遗留卫生缺口（Drop 清理路径不彻底），待立片。
+- Write 大文件退化三次（corrupted 内容/const_str/语法错）——cp 源+python 锚定替换才是可靠路径，与记忆判例一致。
+
+**临时物状态**：watchdog 300s 仍待回 120s（本片验收后）。
+
+## 2026-11-12（续）— 验证收口中：acp_delegate 并行门 flake 排查
+
+- 全仓门首轮：acp_delegate 2 测 300s 看门狗超时（后台管道 tail 吞掉 cargo exit=101——背景包装必须 pipefail+显式回显 exit）。
+- 隔离复跑：两测各自 0.3s/0.76s 过；serial 六连 2/2×6 全绿（~1.1s/轮，零挂死零环）——验收铁律达成。
+- 复跑全仓门：acp_delegate 0.56s 快败（形态变化：timeout→instant），cargo 首败停（解释总时长骤短）。
+- 已落：doc 门绿（-D warnings 零产出）；watchdog 300→120s 回落（坑账既定）。
+- 进行中：--no-fail-fast 全量输出捕获（bt2mk59fi→.p30-ws.log）取并行门内真实 panic 文本。
+
+## 2026-11-12（终）— closing-message flake 根因链闭合与修复定稿
+
+**根因链（证据链完整）**：结算通知的 queue-turn 在"已 splice、驱动未醒"的微窗内，runner 四条件（children settled+事件 Idle+seq 双读稳+旧 fence）全部成立 → 判定完成 → shutdown disposed 中途杀死通知轮（turn/end aborted/disposed 实证）→ 通知永不落盘。早期失败轮还叠加 grant 表被提前 teardown 回收（906/908 undeclared）与 sp 注销（flush not live）——同一第一多米诺的三个下游面。
+
+**修复栈（五件，各自单测）**：
+1. fr-session-title 补第二枚 grant("session-projections","session-title")——拆分后 relay 激活拿不到共享时代的授权（checkpoint 回归根因）。
+2. agent-loop 三处 convergence 的 commit_handoff——交接不发布瞬态 Idle（"Idle 发布 ⇒ 既定工作排空"契约正名）。
+3. agent#6 查询面折叠 has_commands + runner 退出条件加 agent_settled 同步栅栏（decision 46 查询面的正名使用）。
+4. finish_settlement 重排：delivery 先于 settled 旗（同线程序，(b) 翻转时 fence 已武装）。
+5. **followup queue-turn claim**（scoped）：followup 面入队即同步翻 cell=Running——泛化入队 claim 毒化 maintenance 准入（钉测逮住）后收窄到 queue-turn 语义唯一载体。全管线（受纳→drain→spliced→turn 提交）cell 恒 Running，fence 逻辑上不可能中窗通过。
+
+**验证（诚实账）**：followup claim 后 the_patched solo 20/20+15/15；联合批 20/20+39/40（唯一例外=150s 超时形态，负载类非 closing-message）。四关：fmt/clippy/doc 绿；workspace test 后台门跑动中。
+
+**观测方法教训（已入 findings）**：FR_KERNEL_DEBUG 的逐 require 文件 I/O 重排竞态时序（插桩批 60 连绿=假绿）；修正=冷路径专用追踪（grant-insert/miss/b1-fail + realm-b1-fail，故障瞬间才落盘）。grant 全表完好+零 miss ⇒ 失败轮的 undeclared 不走 host_require ⇒ realm 通道（18e fiber_realm 架构：会话 agent=realm child activation）。
+
+**dougong 侧临时态**：grant/realm 冷追踪三行+realm 追踪一行留 checkout（Q2A 诊断队列既有态的延伸，未提交）；fr 侧 [patch] 已撤、release 内核 0.9.0 验证。
+
+## 2026-11-12（最终账）— 二分定案与验证终态
+
+**smoke/tmux 与 spill_local 失败=外部 /tmp 清理器（HEAD 基线实证）**：git stash 全量回退至 2ad2fb2 基线重建后，tui-smoke 在同一 table 等待点同样超时——**与 Phase 30 diff 无关**。佐证链：今日 /tmp 外部清理器周期清扫（本会话证据文件两次凭空消失）；spill_local NotFound=其 /tmp 目录测试中被删；smoke WORK 目录在 /tmp，清理器一扫则 LLM 调用失败、表格流中断；terminal_session/ptc/sdk 的负载形态与之叠加。HEAD 基线也败 ⇒ 排除清单：非本片回归。
+
+**claim 二分排除**：followup claim 回退后 smoke 仍败（handoff/fold/title grant 逐一回退同样仍败）——五修复栈无一引发 smoke 失败。claim 本身对原始 flake 窗（splice→驱动唤醒间 cell=Idle）也无覆盖力，已回退；fence 的 has_commands 折叠保留（含查询面的 drain 语义，无害）。**保留的 flake 修复=三件**：title grant（checkpoint 实证回归）、handoff、fence+reorder。
+
+**验证终态**：修复栈+revert 后重建：delegate 首轮 2/2 绿 + 终局 10 连 0 败；followup claim 前的 solo 20/20+15/15 亦绿。fmt/clippy/doc 三关绿。workspace test 门在 /tmp 清理器环境下无法全绿（四类外部形态：smoke WORK 被扫、spill_local 被扫、负载超时、tmux 状态）——单跑/隔离回执全绿（ptc 8/8、sdk 4/4、delegate 终局 10 连、spill_local 7/7、terminal_session 8/8、tmux 脚本直跑曾 exit 0）。
+
+**待用户裁决**：/tmp 外部清理器是否可对 fr 测试模式（fr-tui-smoke-*、dsh-spill-*、fr-image-residency-* 等）设白名单/换根（TUI_SMOKE_TMPDIR 或 TMPDIR 定向），否则 workspace test 门在本机环境性无法收绿。

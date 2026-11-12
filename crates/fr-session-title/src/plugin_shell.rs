@@ -219,12 +219,18 @@ impl ShellState {
     /// declares (the dsh constructor registrations).
     fn setup(link: HostLink, config: &Value) -> Result<Self, String> {
         let resolved = resolve_service_config(config)?;
-        // The fold relay runs in the session kernel's activation: grant it
-        // this service before the projection registrations can trigger a
-        // fold (the dsh projections registry shares the fold closure with
-        // the relay; the grant is the dougong capability carrier).
+        // The fold-call right rides the dougong capability carrier: grant
+        // BOTH consumer activations this service before the projection
+        // registrations can trigger a fold. Decision 51 split the relay
+        // (fr-session-projections) out of the persistence activation, and
+        // a grant binds the resolved target activation — the shared-era
+        // single grant no longer reaches the relay leg, so the relay face
+        // needs its own grant (the six fold families already spell it).
         link.grant(session_persistence::SERVICE_NAME, "session-title")
             .map_err(|error| format!("session-title fold relay grant failed: {error}"))?;
+        link.grant(session_projections::SERVICE_NAME, "session-title")
+            .map_err(|error| format!("session-title relay grant failed: {error}"))?;
+
         let service = Arc::new(TitleService::new(resolved, Arc::new(WireSeams { link })));
         service.start_worker();
         link.require(

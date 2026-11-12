@@ -8,14 +8,13 @@
 //! declare-event-types method, and duplicate declarations fail closed as
 //! assembly errors.
 //!
-//! The artifact provides two services (Q105′A): `session-persistence`
-//! (selectors 0-9; the store face's shell wiring is the Phase 18
-//! assembler's Q44-B fabric-INIT work) and `session-projections`
-//! (selectors 1000+, wired here now). The projections relay's outbound
-//! fold call needs the copied host vtable, so a null host declines the
-//! whole activation fail-closed (the approval-shell judgment: a
-//! half-wired seam must not exist). The relay's read source is the baked
-//! sessions root — dougong delivers no config to dylib artifacts, so the
+//! The artifact provides one service (Q105′A): `session-persistence`
+//! (selectors 0-1009; the store face's shell wiring is the Phase 18
+//! assembler's Q44-B fabric-INIT work). Decision 51 moved the
+//! `session-projections` face to its own activation
+//! (fr-session-projections): this shell is a pure log plugin — no
+//! outbound vtable use, so a null host still activates (the projection
+//! relay's fold-call leg lives in the split artifact now). The sessions
 //! root carries the baked-config judgment: `FR_SESSIONS_ROOT` wins, else
 //! the Fly Rafter home (`FR_HOME`, else the OS home's `.fly-rafter`)
 //! plus `sessions`, the dsh `dshHomePath('sessions')` equivalent. An
@@ -33,10 +32,7 @@ use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
 
-use crate::persist::backend::{DEFAULT_COMPRESSION, cold_read_stored_log};
-use crate::projections::{ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, Projections};
 use crate::vocabulary::EventVocabulary;
-use fr_wire::ids::SessionId;
 
 /// The provided-service name consumers inject (the dsh domain service
 /// name; batch 2a renamed it from the crate name — every consumer already
@@ -52,168 +48,25 @@ pub use crate::service::{
     METHOD_TOOL_HISTORY, SERVICE_NAME,
 };
 
-/// The projections service's name and selectors, re-exported for path
-/// stability (the constants live in the shell-free projections module).
-pub use crate::projections::METHOD_CHECKPOINT as METHOD_PROJECTIONS_CHECKPOINT;
-pub use crate::projections::METHOD_HYDRATE as METHOD_PROJECTIONS_HYDRATE;
-pub use crate::projections::METHOD_REGISTER as METHOD_PROJECTIONS_REGISTER;
-pub use crate::projections::METHOD_STATE_OF as METHOD_PROJECTIONS_STATE_OF;
-pub use crate::projections::METHOD_UPDATE as METHOD_PROJECTIONS_UPDATE;
-pub use crate::projections::METHOD_VIEW as METHOD_PROJECTIONS_VIEW;
-pub use crate::projections::SERVICE_NAME as PROJECTIONS_SERVICE_NAME;
-
 /// The descriptor the loader consumes: both provided services over the
 /// dynamic channel, no listeners in M1 (the store wiring is a later
 /// slice).
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-session\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"session-persistence\",\"session-projections\"],",
+    "\",\"provide\":[\"session-persistence\"],",
     "\"inject\":[],\"listen\":{}}"
 )
 .as_bytes();
 
-/// Upper bound for one outbound round trip on the growable buffer
-/// protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The dylib artifact's plugin name.
 const PLUGIN_NAME: &str = "fr-session";
 
-/// One copied host vtable with the outbound arm this shell uses:
-/// `require` (the projections relay's fold call).
-#[derive(Debug, Clone, Copy)]
-pub struct HostLink {
-    host: HostExports,
-}
-
-// SAFETY: the ABI vtable contract allows require from any plugin thread,
-// concurrently; the copy stays valid until this activation's `teardown`
-// returns, and this shell never outlives its activation.
-unsafe impl Send for HostLink {}
-
-// SAFETY: sharing one copy only issues concurrent vtable calls, which the
-// same contract explicitly allows.
-unsafe impl Sync for HostLink {}
-
-impl HostLink {
-    /// Wraps a vtable copied at `setup`.
-    const fn new(host: HostExports) -> Self {
-        Self { host }
-    }
-
-    /// Performs one synchronous cross-plugin call (growable buffer
-    /// protocol).
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
-        loop {
-            let mut buf = vec![0_u8; cap];
-            let mut len = 0_usize;
-            // SAFETY: the copied vtable is live until this activation's
-            // `teardown` returns; buffers are caller-owned per the
-            // export-table contract.
-            let status = unsafe {
-                (self.host.require)(
-                    self.host.host_handle,
-                    service.as_ptr(),
-                    service.len(),
-                    method,
-                    payload.as_ptr(),
-                    payload.len(),
-                    buf.as_mut_ptr(),
-                    buf.len(),
-                    &raw mut len,
-                )
-            };
-            if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
-                }
-                cap = cap.saturating_mul(2);
-                continue;
-            }
-            buf.truncate(len);
-            if status == STATUS_OK {
-                return Ok(buf);
-            }
-            return Err(format!(
-                "require {service}.{method} failed with host status {status}: {}",
-                String::from_utf8_lossy(&buf)
-            ));
-        }
-    }
-}
-
-/// The projections relay's read source: the baked root's stored logs.
-struct WireColdRead {
-    root: PathBuf,
-}
-
-impl ColdLogRead for WireColdRead {
-    fn cold_read(&self, id: &str, known: &EventVocabulary) -> Result<Option<ColdLog>, String> {
-        let outcome = cold_read_stored_log(
-            &self.root,
-            DEFAULT_COMPRESSION,
-            known.clone(),
-            &SessionId::new(id.to_owned()),
-        )
-        .map_err(|error| error.to_string())?;
-        outcome
-            .map(|stored| {
-                Ok(ColdLog {
-                    header: serde_json::to_value(&stored.meta)
-                        .map_err(|error| format!("projection header encode failed: {error}"))?,
-                    inherited_event_count: stored.inherited_event_count,
-                    events: stored
-                        .events
-                        .iter()
-                        .map(serde_json::to_value)
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|error| format!("projection events encode failed: {error}"))?,
-                })
-            })
-            .transpose()
-    }
-}
-
-/// The fold-call seam over one copied vtable.
-struct WireFoldCaller {
-    link: HostLink,
-}
-
-impl FoldCaller for WireFoldCaller {
-    fn call_fold(
-        &self,
-        endpoint: &FoldEndpoint,
-        log: &ColdLog,
-        seed: Option<&serde_json::Value>,
-        from_seq: Option<i64>,
-    ) -> Result<serde_json::Value, String> {
-        let payload = serde_json::json!({
-            "header": log.header,
-            "inheritedEventCount": log.inherited_event_count,
-            "events": log.events,
-            "seed": seed,
-            "fromSeq": from_seq,
-        });
-        let bytes = serde_json::to_vec(&payload)
-            .map_err(|error| format!("projection fold encode failed: {error}"))?;
-        let reply = self
-            .link
-            .require(&endpoint.service, endpoint.method, &bytes)?;
-        let reply: serde_json::Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("projection fold reply decode failed: {error}"))?;
-        reply
-            .get("state")
-            .cloned()
-            .ok_or_else(|| "projection fold reply requires a state".to_owned())
-    }
-}
-
-/// The shell state: the vocabulary aggregate and the projections service.
+/// The shell state: the vocabulary aggregate and the persistence
+/// service (decision 51: the projections registry moved to its own
+/// activation).
 pub struct ShellState {
     vocabulary: EventVocabulary,
-    projections: Projections,
     service: crate::service::SessionService,
 }
 
@@ -221,7 +74,6 @@ impl std::fmt::Debug for ShellState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShellState")
             .field("vocabulary", &self.vocabulary)
-            .field("projections", &self.projections)
             .finish_non_exhaustive()
     }
 }
@@ -256,21 +108,19 @@ impl RowConfig {
 }
 
 impl ShellState {
-    /// Assembles the state over the vocabulary and the projections
-    /// service; `None` declines the activation fail-closed (the relay's
-    /// fold call needs the copied vtable — the approval-shell judgment:
-    /// a half-wired seam must not exist). The baked environment chain
-    /// resolves the sessions root.
+    /// Assembles the state over the vocabulary and the persistence
+    /// service; the baked environment chain resolves the sessions root.
+    /// The shell makes no outbound calls (decision 51: pure log plugin),
+    /// so there is no host vtable to copy and nothing to decline on.
     #[must_use]
-    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
-        Self::try_new_with_root(link, None)
+    pub fn try_new() -> Option<Self> {
+        Self::try_new_with_root(None)
     }
 
     /// Assembles the state over an explicit root override (the row
     /// `root` key); an absent or blank value keeps the baked chain.
     #[must_use]
-    pub fn try_new_with_root(link: Option<HostLink>, explicit_root: Option<&str>) -> Option<Self> {
-        let link = link?;
+    pub fn try_new_with_root(explicit_root: Option<&str>) -> Option<Self> {
         let vocabulary = EventVocabulary::core();
         // The session-persistence band rides the same assembled runtime the
         // rlib face tests drive: resolved root, core vocabulary, the wall
@@ -292,10 +142,6 @@ impl ShellState {
             crate::service::SessionService::new(&root, vocabulary.clone(), clock, warn).ok()?;
         Some(Self {
             vocabulary,
-            projections: Projections::new(
-                Arc::new(WireColdRead { root }),
-                Arc::new(WireFoldCaller { link }),
-            ),
             service,
         })
     }
@@ -310,12 +156,10 @@ impl ShellState {
     #[must_use]
     pub const fn with_parts(
         vocabulary: EventVocabulary,
-        projections: Projections,
         service: crate::service::SessionService,
     ) -> Self {
         Self {
             vocabulary,
-            projections,
             service,
         }
     }
@@ -434,19 +278,6 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
             "knownTypes": state.vocabulary.known_count(),
         }))
         .unwrap_or_default()),
-        METHOD_PROJECTIONS_REGISTER
-        | METHOD_PROJECTIONS_STATE_OF
-        | METHOD_PROJECTIONS_UPDATE
-        | METHOD_PROJECTIONS_CHECKPOINT
-        | METHOD_PROJECTIONS_HYDRATE
-        | METHOD_PROJECTIONS_VIEW => {
-            let ShellState {
-                vocabulary,
-                projections,
-                ..
-            } = state;
-            projections.serve(method, payload, vocabulary)
-        }
         // The session-persistence band (create/append/flush/fork/resume/
         // restore/drain/read/request-header + the persisted list/cold
         // read faces) routes to the assembled service runtime.
@@ -467,9 +298,9 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
         | METHOD_PERSISTED_REQUEST_HEADER => {
             crate::service::dispatch(method, payload, &mut state.service)
         }
-        other if other >= METHOD_PROJECTIONS_REGISTER => {
-            Err(format!("unknown session-projections method {other}"))
-        }
+        // Decision 51: the 1000+ projections band moved to the
+        // fr-session-projections artifact; every selector this artifact
+        // does not serve is a persistence-band refusal.
         other => Err(format!("unknown session-persistence method {other}")),
     }
 }
@@ -493,22 +324,14 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
-// ABI v3 hands the outbound `HostExports` vtable here; the projections
-// relay copies it by value (the sanctioned pattern) and the copy lives no
-// longer than this activation — the state it feeds is dropped in
-// `teardown`, before the documented UB window opens.
+// The host hands the outbound `HostExports` vtable at `setup`; this shell
+// makes no outbound calls (decision 51: pure log plugin), so the pointer
+// is neither copied nor dereferenced.
 unsafe extern "C" fn setup(
-    host: *const HostExports,
+    _host: *const HostExports,
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    let link = if host.is_null() {
-        None
-    } else {
-        // SAFETY: the vtable contract guarantees validity for this call;
-        // copying by value is the sanctioned pattern (dylib-plugin.md).
-        Some(HostLink::new(unsafe { *host }))
-    };
     let config_bytes: &[u8] = if config.is_null() {
         b"null"
     } else {
@@ -526,9 +349,7 @@ unsafe extern "C" fn setup(
         // A malformed row config declines activation fail-closed.
         return std::ptr::null_mut();
     };
-    let Some(state) = ShellState::try_new_with_root(link, row.root.as_deref()) else {
-        // Decline activation (null handle): the relay cannot exist
-        // without its fold-call leg.
+    let Some(state) = ShellState::try_new_with_root(row.root.as_deref()) else {
         return std::ptr::null_mut();
     };
     Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()
@@ -628,112 +449,17 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     teardown,
 };
 
-/// Test double for the host side of the ABI v6 `realm_spawn` entry (D33):
-/// no session test drives a realm activation, so the double accepts quietly.
-#[cfg(test)]
-pub(crate) const unsafe extern "C" fn quiet_realm_spawn(
-    _host: *mut std::ffi::c_void,
-    _realm: u64,
-    _path: *const u8,
-    _path_len: usize,
-    _out_buf: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
-) -> i32 {
-    dougong_abi::STATUS_OK
-}
-
-/// Test double for the host side of the ABI v6 `realm_retire` entry (D33):
-/// no session test drives a realm retirement, so the double accepts quietly.
-#[cfg(test)]
-pub(crate) const unsafe extern "C" fn quiet_realm_retire(
-    _host: *mut std::ffi::c_void,
-    _child: u64,
-) -> i32 {
-    dougong_abi::STATUS_OK
-}
-
-/// Test double for the host side of the ABI v6 `realm_require` entry (D33):
-/// no session test drives a realm call, so the double accepts quietly.
-#[cfg(test)]
-pub(crate) const unsafe extern "C" fn quiet_realm_require(
-    _host: *mut std::ffi::c_void,
-    _realm: u64,
-    _service: *const u8,
-    _service_len: usize,
-    _method: u32,
-    _in_data: *const u8,
-    _in_len: usize,
-    _out_buf: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
-) -> i32 {
-    dougong_abi::STATUS_OK
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
-    /// Test double for the host side of `dispatch` (D32): no fr test drives an
-    /// outbound dispatch, so any surprise call fails loudly.
-    #[cfg(test)]
-    const unsafe extern "C" fn noop_dispatch(
-        _host: *mut std::ffi::c_void,
-        _event: *const u8,
-        _event_len: usize,
-        _mode: u32,
-        _payload: *const u8,
-        _payload_len: usize,
-        _out_buf: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        dougong_abi::STATUS_FAILED
-    }
     use super::{
         DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DESCRIBE,
-        METHOD_PERSISTED_REQUEST_HEADER, METHOD_PROJECTIONS_REGISTER, METHOD_PROJECTIONS_STATE_OF,
-        METHOD_PROJECTIONS_UPDATE, RowConfig, ShellState, baked_sessions_root_from, dispatch,
+        METHOD_PERSISTED_REQUEST_HEADER, RowConfig, ShellState, baked_sessions_root_from, dispatch,
         resolve_sessions_root_from,
     };
-    use crate::persist::{JsonlBackend, SESSION_FORMAT_VERSION};
-    use crate::projections::{ColdLog, ColdLogRead, FoldCaller, Projections};
     use crate::vocabulary::EventVocabulary;
-    use dougong_abi::HostExports;
-    use fr_wire::event::{SessionEvent, SessionEventData, UnknownEventData};
-    use fr_wire::ids::{SessionId, SessionSeq};
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
-
-    /// A read source with no logs (the vocabulary-face tests).
-    struct EmptyRead;
-
-    impl ColdLogRead for EmptyRead {
-        fn cold_read(
-            &self,
-            _id: &str,
-            _known: &EventVocabulary,
-        ) -> Result<Option<ColdLog>, String> {
-            Ok(None)
-        }
-    }
-
-    /// A fold caller that always fails (the vocabulary-face tests never
-    /// reach it).
-    struct NoFold;
-
-    impl FoldCaller for NoFold {
-        fn call_fold(
-            &self,
-            _endpoint: &super::FoldEndpoint,
-            _log: &ColdLog,
-            _seed: Option<&Value>,
-            _from_seq: Option<i64>,
-        ) -> Result<Value, String> {
-            Err("no fold in this test".to_owned())
-        }
-    }
+    use std::sync::Arc;
 
     fn shell_state() -> ShellState {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -748,11 +474,7 @@ mod tests {
         let service =
             crate::service::SessionService::new(&root, EventVocabulary::core(), clock, warn)
                 .expect("test service");
-        ShellState::with_parts(
-            EventVocabulary::core(),
-            Projections::new(Arc::new(EmptyRead), Arc::new(NoFold)),
-            service,
-        )
+        ShellState::with_parts(EventVocabulary::core(), service)
     }
 
     #[test]
@@ -828,11 +550,11 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_declares_both_provided_services() {
+    fn descriptor_declares_the_persistence_service_only() {
         let parsed: Value = serde_json::from_slice(DESCRIPTOR).expect("descriptor is JSON");
         assert_eq!(
             parsed["provide"],
-            serde_json::json!(["session-persistence", "session-projections"])
+            serde_json::json!(["session-persistence"])
         );
         assert_eq!(parsed["inject"], serde_json::json!([]));
     }
@@ -862,42 +584,9 @@ mod tests {
             "unknown session-persistence method 99"
         );
         assert_eq!(
-            dispatch(1501, b"{}", &mut state).expect_err("projections band"),
-            "unknown session-projections method 1501"
+            dispatch(1501, b"{}", &mut state).expect_err("retired projections band"),
+            "unknown session-persistence method 1501"
         );
-    }
-
-    /// The wire band routes the push-mode update (the 3A ruling): one
-    /// foldless registration, one update through the shell dispatch, and
-    /// the state-of read answers the pushed cell — the routing-gap
-    /// regression pin (the unit tests exercise `Projections::serve`
-    /// directly; only this test drives the shell's method arm).
-    #[test]
-    fn the_wire_band_routes_the_push_mode_update() {
-        let mut state = shell_state();
-        let register = serde_json::json!({ "key": "plan", "stateVersion": 3 });
-        dispatch(
-            METHOD_PROJECTIONS_REGISTER,
-            register.to_string().as_bytes(),
-            &mut state,
-        )
-        .expect("the foldless registration");
-        let update =
-            serde_json::json!({ "id": "s1", "key": "plan", "state": { "active": true }, "seq": 4 });
-        dispatch(
-            METHOD_PROJECTIONS_UPDATE,
-            update.to_string().as_bytes(),
-            &mut state,
-        )
-        .expect("the push-mode update");
-        let reply = dispatch(
-            METHOD_PROJECTIONS_STATE_OF,
-            br#"{"id":"s1","key":"plan"}"#,
-            &mut state,
-        )
-        .expect("the pushed read");
-        let reply: Value = serde_json::from_slice(&reply).expect("json");
-        assert_eq!(reply["state"], serde_json::json!({ "active": true }));
     }
 
     #[test]
@@ -962,131 +651,6 @@ mod tests {
         );
     }
 
-    /// The activation body re-validates the row against the linked
-    /// fr-schema copy (PRD 6.3 dual-side validation): a foreign key the
-    /// plugin's own reader ignores still declines the activation.
-    #[test]
-    fn activation_revalidation_refuses_foreign_keys() {
-        let host = Box::leak(Box::new(FoldHost {
-            requires: Mutex::new(Vec::new()),
-            state: json!({}),
-        })) as &'static FoldHost;
-        let exports = HostExports {
-            host_handle: std::ptr::from_ref(host)
-                .cast::<std::os::raw::c_void>()
-                .cast_mut(),
-            require: fold_require,
-            emit: ok_emit,
-            grant: ok_grant,
-            dispatch: noop_dispatch,
-            realm_spawn: quiet_realm_spawn,
-            realm_retire: quiet_realm_retire,
-            realm_require: quiet_realm_require,
-        };
-        let foreign = br#"{"root":"/srv","foreign":1}"#;
-        // SAFETY: the exports vtable is valid for the call and the
-        // config bytes outlive it.
-        let state = unsafe {
-            super::setup(
-                std::ptr::from_ref(&exports),
-                foreign.as_ptr(),
-                foreign.len(),
-            )
-        };
-        assert!(
-            state.is_null(),
-            "the linked rail refuses the foreign key before activation"
-        );
-
-        let root = TempRoot::new("activation");
-        let valid = serde_json::json!({"root": root.path().to_string_lossy()});
-        let bytes = serde_json::to_vec(&valid).expect("config bytes");
-        // SAFETY: the exports vtable is valid for the call and the
-        // config bytes outlive it.
-        let state =
-            unsafe { super::setup(std::ptr::from_ref(&exports), bytes.as_ptr(), bytes.len()) };
-        assert!(!state.is_null(), "the valid row activates");
-        // SAFETY: the handle came from the setup call above and is
-        // torn down exactly once.
-        unsafe { super::teardown(state) };
-    }
-
-    /// A fake host whose require captures the fold payload and replies a
-    /// fixed state (the real vtable is exercised — only the far side is
-    /// scripted).
-    #[derive(Default)]
-    struct FoldHost {
-        requires: Mutex<Vec<(String, u32, Value)>>,
-        state: Value,
-    }
-
-    // SAFETY: the recorded state is only touched behind its mutex from
-    // the vtable callbacks, which the ABI contract may invoke from any
-    // plugin thread.
-    unsafe impl Send for FoldHost {}
-    // SAFETY: same mutex-only access contract as `Send`.
-    unsafe impl Sync for FoldHost {}
-
-    unsafe extern "C" fn fold_require(
-        host: *mut std::os::raw::c_void,
-        service: *const u8,
-        service_len: usize,
-        method: u32,
-        in_data: *const u8,
-        in_len: usize,
-        out: *mut u8,
-        cap: usize,
-        out_len: *mut usize,
-    ) -> i32 {
-        // SAFETY: the fake vtable's own contract — the handle is the
-        // FoldHost reference the test set.
-        let host = unsafe { &*(host.cast::<FoldHost>()) };
-        // SAFETY: the name buffer is valid for `service_len` per the
-        // vtable contract.
-        let service = unsafe {
-            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
-        };
-        let payload: Value = if in_len == 0 || in_data.is_null() {
-            Value::Null
-        } else {
-            // SAFETY: nonzero length with a non-null pointer, valid for
-            // `in_len` bytes.
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
-                .unwrap_or(Value::Null)
-        };
-        host.requires
-            .lock()
-            .expect("lock")
-            .push((service, method, payload));
-        let reply = json!({ "state": host.state }).to_string();
-        // SAFETY: caller-owned out-buffer contract.
-        if unsafe { dougong_abi::write_out(reply.as_bytes(), out, cap, out_len) } {
-            dougong_abi::STATUS_OK
-        } else {
-            dougong_abi::STATUS_CAPACITY
-        }
-    }
-
-    unsafe extern "C" fn ok_emit(
-        _host: *mut std::os::raw::c_void,
-        _event: *const u8,
-        _event_len: usize,
-        _payload: *const u8,
-        _payload_len: usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
-    unsafe extern "C" fn ok_grant(
-        _host: *mut std::os::raw::c_void,
-        _target: *const u8,
-        _target_len: usize,
-        _granted: *const u8,
-        _granted_len: usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
     /// One temp directory removed on drop (the backend-test pattern).
     struct TempRoot(PathBuf);
 
@@ -1114,141 +678,38 @@ mod tests {
         }
     }
 
-    fn plugin_event(seq: u64, type_name: &str, data: &Value) -> SessionEvent {
-        SessionEvent {
-            seq: SessionSeq::new(seq).expect("seq in range"),
-            time: 0,
-            data: SessionEventData::Unknown(UnknownEventData {
-                type_name: type_name.to_owned(),
-                data: data.as_object().cloned().unwrap_or_default(),
-            }),
-            ignorable: None,
-            surface_op: None,
-            source_event_seqs: None,
-        }
-    }
+    /// The activation body re-validates the row against the linked
+    /// fr-schema copy (PRD 6.3 dual-side validation): a foreign key the
+    /// plugin's own reader ignores still declines the activation. The
+    /// shell makes no outbound calls (decision 51), so a null host is
+    /// enough to drive `setup`.
+    #[test]
+    fn activation_revalidation_refuses_foreign_keys() {
+        let foreign = br#"{"root":"/srv","foreign":1}"#;
+        // SAFETY: setup reads only the config bytes for this call.
+        let state = unsafe { super::setup(std::ptr::null(), foreign.as_ptr(), foreign.len()) };
+        assert!(
+            state.is_null(),
+            "the linked rail refuses the foreign key before activation"
+        );
 
-    /// Writes one stored log carrying a plugin-declared event (the
-    /// reader's declare arm must make the type known before the fold).
-    fn write_log_with_declared_event(root: &TempRoot) {
-        let mut writer_vocabulary = EventVocabulary::core();
-        writer_vocabulary
-            .declare(&["permission/preset".to_owned()])
-            .expect("declare");
-        let backend = JsonlBackend::builder(
-            root.path(),
-            std::sync::Arc::new(std::sync::Mutex::new(writer_vocabulary)),
-        )
-        .batch_max_delay(std::time::Duration::from_millis(30))
-        .build()
-        .expect("backend builds");
-        let header = fr_wire::event::SessionHeader {
-            version: SESSION_FORMAT_VERSION,
-            id: SessionId::new("s-relay".to_owned()),
-            created_at: 0,
-            cwd: None,
-            parent_session: None,
-            agent_preset: None,
-            delegation_depth: None,
-            origin: None,
-            is_seeded: false,
-        };
-        let handle = backend.create(&header, 0).expect("create");
-        let batch = vec![plugin_event(
-            0,
-            "permission/preset",
-            &json!({ "preset": "read-only" }),
-        )];
-        handle.append(&batch).expect("append");
-        handle.flush().expect("flush");
-        drop(handle);
-        drop(backend);
+        let root = TempRoot::new("activation");
+        let valid = serde_json::json!({"root": root.path().to_string_lossy()});
+        let bytes = serde_json::to_vec(&valid).expect("config bytes");
+        // SAFETY: setup reads only the config bytes for this call.
+        let state = unsafe { super::setup(std::ptr::null(), bytes.as_ptr(), bytes.len()) };
+        assert!(!state.is_null(), "the valid row activates");
+        // SAFETY: the handle came from the setup call above and is
+        // torn down exactly once.
+        unsafe { super::teardown(state) };
     }
 
     #[test]
-    fn state_of_relays_over_a_real_stored_log() {
-        let root = TempRoot::new("relay");
-        write_log_with_declared_event(&root);
-        // The shell over the same root: declare the type (the vocabulary
-        // the cold read decodes against), register a unit, then relay.
-        let host = Box::leak(Box::new(FoldHost {
-            requires: Mutex::new(Vec::new()),
-            state: json!({ "preset": "read-only" }),
-        })) as &'static FoldHost;
-        let exports = || HostExports {
-            host_handle: std::ptr::from_ref(host)
-                .cast::<std::os::raw::c_void>()
-                .cast_mut(),
-            require: fold_require,
-            emit: ok_emit,
-            grant: ok_grant,
-            dispatch: noop_dispatch,
-            realm_spawn: quiet_realm_spawn,
-            realm_retire: quiet_realm_retire,
-            realm_require: quiet_realm_require,
-        };
-        let mut vocabulary = EventVocabulary::core();
-        vocabulary
-            .declare(&["permission/preset".to_owned()])
-            .expect("declare");
-        let link = super::HostLink::new(exports());
-        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 0);
-        let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
-        let service =
-            crate::service::SessionService::new(root.path(), EventVocabulary::core(), clock, warn)
-                .expect("test service");
-        let mut state = ShellState::with_parts(
-            vocabulary,
-            Projections::new(
-                Arc::new(super::WireColdRead {
-                    root: root.path().to_owned(),
-                }),
-                Arc::new(super::WireFoldCaller { link }),
-            ),
-            service,
+    fn a_null_host_still_activates_the_pure_log_plugin() {
+        assert!(
+            ShellState::try_new().is_some(),
+            "decision 51: the shell makes no outbound calls, so no vtable is needed"
         );
-
-        let registration = json!({
-            "key": "permissions",
-            "stateVersion": 2,
-            "fold": { "service": "permission-presets", "method": 2 },
-        });
-        dispatch(
-            METHOD_PROJECTIONS_REGISTER,
-            registration.to_string().as_bytes(),
-            &mut state,
-        )
-        .expect("register");
-
-        let reply = dispatch(
-            METHOD_PROJECTIONS_STATE_OF,
-            json!({ "id": "s-relay", "key": "permissions" })
-                .to_string()
-                .as_bytes(),
-            &mut state,
-        )
-        .expect("relay");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&reply).expect("json"),
-            json!({ "state": { "preset": "read-only" } })
-        );
-
-        let requires = host.requires.lock().expect("lock");
-        assert_eq!(requires.len(), 1, "exactly one fold call");
-        assert_eq!(requires[0].0, "permission-presets");
-        assert_eq!(requires[0].1, 2);
-        assert_eq!(requires[0].2["events"][0]["type"], "permission/preset");
-        assert_eq!(
-            requires[0].2["events"][0]["data"],
-            json!({ "preset": "read-only" })
-        );
-        assert_eq!(requires[0].2["header"]["id"], "s-relay");
-        assert_eq!(requires[0].2["inheritedEventCount"], 0);
-    }
-
-    #[test]
-    fn a_null_host_declines_the_activation() {
-        assert!(ShellState::try_new(None).is_none());
     }
 
     #[test]

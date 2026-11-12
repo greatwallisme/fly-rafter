@@ -1,24 +1,20 @@
 //! The `'session-projections'` service face over the dougong dynamic
 //! channel (Q105′A seam; Q110′A′ folding ownership).
 //!
-//! M1 faces: register (1000) and state-of (1001). The two selectors sit in
-//! the 1000+ band because the dougong dynamic channel hands one artifact
-//! only the method selector — this service shares fr-session's export
-//! table with `session-persistence`, so the bands stay disjoint.
+//! Decision 51: the registry activation split out of fr-session so fold
+//! calls never originate from the persistence activation's held lane
+//! lock — the ring-family termination.
 //!
-//! Folding ownership (Q110′A′): the registrant self-holds the fold. Its
-//! own reads pull the log tail over the `session-persistence` read face
-//! and fold locally; third-party reads relay here — the crate cold-reads
-//! the stored log, hands the full log to the registrant's pure folding
-//! endpoint (no outbound requires inside it), and returns the state. The
-//! registry keeps no cell in M1 (a cached cell is a pure optimization to
-//! add later; the incremental-advance refusal dsh carries with it — the
-//! missing-seq text — is unreachable on the full-log relay and stays
-//! documented, not dead-coded).
-//!
-//! The relay's outbound require rides the runtime grant the registrant
-//! issued at its setup (D31); this artifact's inject list stays empty
-//! because a static inject cannot name future registrants.
+//! Every behavioral face of REQ-FR-SESSION-23 is kept (the six methods'
+//! semantics and wire shapes are unchanged; the session spec's scenarios
+//! keep pinning them). The selectors stay in the 1000+ band (the
+//! shared-artifact era numbering is wire-stable). The cold-read leg
+//! routes through the `session-persistence` read face (the Q1A ruling:
+//! single root-config source, no direct disk reads, no second vocabulary
+//! aggregate). The outbound fold call rides the runtime grant each
+//! registrant issued at its setup (D31); the artifact's inject list names
+//! only the persistence read face, because a static inject cannot name
+//! future registrants.
 //!
 //! Register refusals reuse the dsh session-projection texts verbatim
 //! (the `JSON.stringify` quoted-key forms); refs counting mirrors the
@@ -26,14 +22,10 @@
 //! count, and the dispose leg rides the registrant activation's teardown
 //! (the Phase 18 assembler's wiring), not a wire method.
 
-#![forbid(unsafe_code)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::Value;
-
-use crate::vocabulary::EventVocabulary;
 
 /// The provided-service name consumers inject (the dsh domain service
 /// name; cross-plugin constants live in the fr-wire table and the tests
@@ -94,16 +86,18 @@ pub struct ColdLog {
     pub events: Vec<Value>,
 }
 
-/// The read-source seam: cold-reads one session's stored log against a
-/// vocabulary snapshot taken per call (event types declared after setup
-/// must still decode).
+/// The read-source seam: cold-reads one session's stored log.
+///
+/// Decision 51 Q1A: routed through the `session-persistence` persisted
+/// cold-read face, so the relay keeps no vocabulary aggregate and never
+/// reads disk directly.
 pub trait ColdLogRead: Send + Sync {
     /// Reads the stored log, or `None` when no log exists for the id.
     ///
     /// # Errors
     ///
     /// Returns the persistence-layer refusal text.
-    fn cold_read(&self, id: &str, known: &EventVocabulary) -> Result<Option<ColdLog>, String>;
+    fn cold_read(&self, id: &str) -> Result<Option<ColdLog>, String>;
 }
 
 /// The fold-call seam: invokes one registrant's pure folding endpoint.
@@ -170,24 +164,17 @@ impl Projections {
         }
     }
 
-    /// Serves one method invocation. The vocabulary snapshot comes from
-    /// the caller per call, so event types declared after this service
-    /// was assembled still decode on the relay's cold read.
+    /// Serves one method invocation.
     ///
     /// # Errors
     ///
     /// Returns the failure text the host surfaces as `STATUS_FAILED`.
-    pub fn serve(
-        &mut self,
-        method: u32,
-        payload: &[u8],
-        known: &EventVocabulary,
-    ) -> Result<Vec<u8>, String> {
+    pub fn serve(&mut self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         match method {
             METHOD_REGISTER => self.serve_register(payload),
-            METHOD_STATE_OF => self.serve_state_of(payload, known),
+            METHOD_STATE_OF => self.serve_state_of(payload),
             METHOD_UPDATE => self.serve_update(payload),
-            METHOD_CHECKPOINT => self.serve_checkpoint(payload, known),
+            METHOD_CHECKPOINT => self.serve_checkpoint(payload),
             METHOD_HYDRATE => self.serve_hydrate(payload),
             METHOD_VIEW => self.serve_view(payload),
             other => Err(format!("unknown session-projections method {other}")),
@@ -265,11 +252,7 @@ impl Projections {
 
     /// The state-of face: the per-session cell when pushed, else the
     /// fold relay (Q110′A′).
-    fn serve_state_of(
-        &mut self,
-        payload: &[u8],
-        known: &EventVocabulary,
-    ) -> Result<Vec<u8>, String> {
+    fn serve_state_of(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
             .map_err(|error| format!("state-of payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
@@ -290,7 +273,7 @@ impl Projections {
             // not observed this session. The wire form omits the state.
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
-        let Some(log) = self.read.cold_read(&id, known)? else {
+        let Some(log) = self.read.cold_read(&id)? else {
             return Err(format!("session \"{id}\" not found"));
         };
         let state = self.fold.call_fold(&fold, &log, None, None)?;
@@ -308,11 +291,7 @@ impl Projections {
     /// Checkpoints every registered unit for one session
     /// (REQ-FR-SESSION-23): push units answer their current cell, fold
     /// units materialize through their fold endpoint when no cell exists.
-    fn serve_checkpoint(
-        &mut self,
-        payload: &[u8],
-        known: &EventVocabulary,
-    ) -> Result<Vec<u8>, String> {
+    fn serve_checkpoint(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
             .map_err(|error| format!("checkpoint payload must be JSON: {error}"))?;
         let id = word(&request, "id")?;
@@ -321,7 +300,7 @@ impl Projections {
         for key in keys {
             let cell = match self.cells.get(&id).and_then(|cells| cells.get(&key)) {
                 Some(cell) => Some(cell.clone()),
-                None => self.materialize(&id, &key, known)?,
+                None => self.materialize(&id, &key)?,
             };
             let Some(cell) = cell else {
                 continue;
@@ -467,19 +446,14 @@ impl Projections {
     }
 
     /// Materializes one fold unit from the stored log and caches it.
-    fn materialize(
-        &mut self,
-        id: &str,
-        key: &str,
-        known: &EventVocabulary,
-    ) -> Result<Option<Cell>, String> {
+    fn materialize(&mut self, id: &str, key: &str) -> Result<Option<Cell>, String> {
         let Some(registration) = self.registrations.get(key) else {
             return Ok(None);
         };
         let Some(fold) = registration.fold.clone() else {
             return Ok(None);
         };
-        let Some(log) = self.read.cold_read(id, known)? else {
+        let Some(log) = self.read.cold_read(id)? else {
             return Ok(None);
         };
         let state = self.fold.call_fold(&fold, &log, None, None)?;
@@ -609,11 +583,7 @@ mod tests {
     }
 
     impl ColdLogRead for FixedRead {
-        fn cold_read(
-            &self,
-            _id: &str,
-            _known: &crate::vocabulary::EventVocabulary,
-        ) -> Result<Option<ColdLog>, String> {
+        fn cold_read(&self, _id: &str) -> Result<Option<ColdLog>, String> {
             Ok(self.log.clone())
         }
     }
@@ -671,11 +641,7 @@ mod tests {
             "stateVersion": version,
             "fold": { "service": "permission-presets", "method": method },
         });
-        service.serve(
-            METHOD_REGISTER,
-            payload.to_string().as_bytes(),
-            &crate::vocabulary::EventVocabulary::core(),
-        )
+        service.serve(METHOD_REGISTER, payload.to_string().as_bytes())
     }
 
     #[test]
@@ -764,7 +730,6 @@ mod tests {
                 json!({ "id": "s1", "key": "permissions" })
                     .to_string()
                     .as_bytes(),
-                &crate::vocabulary::EventVocabulary::core(),
             )
             .expect("relay");
         assert_eq!(
@@ -788,7 +753,6 @@ mod tests {
             .serve(
                 METHOD_STATE_OF,
                 json!({ "id": "s1", "key": "nope" }).to_string().as_bytes(),
-                &crate::vocabulary::EventVocabulary::core(),
             )
             .expect("absence");
         assert_eq!(
@@ -803,7 +767,6 @@ mod tests {
                 json!({ "id": "s1", "key": "permissions" })
                     .to_string()
                     .as_bytes(),
-                &crate::vocabulary::EventVocabulary::core(),
             )
             .expect_err("unknown session");
         assert_eq!(error, "session \"s1\" not found");
@@ -812,43 +775,35 @@ mod tests {
     #[test]
     fn malformed_payloads_and_unknown_methods_fail_with_text() {
         let (mut service, _fold) = projections(None, json!("unused"));
-        let known = crate::vocabulary::EventVocabulary::core();
         assert!(
             service
-                .serve(METHOD_REGISTER, b"not json", &known)
+                .serve(METHOD_REGISTER, b"not json")
                 .expect_err("bad json")
                 .contains("register payload must be JSON")
         );
         assert!(
             service
-                .serve(METHOD_STATE_OF, b"not json", &known)
+                .serve(METHOD_STATE_OF, b"not json")
                 .expect_err("bad json")
                 .contains("state-of payload must be JSON")
         );
         assert_eq!(
-            service
-                .serve(1003, b"{}", &known)
-                .expect_err("unknown method"),
+            service.serve(1003, b"{}").expect_err("unknown method"),
             "unknown session-projections method 1003"
         );
         // The 3A push ruling: update stores the registrant-held state
         // and state-of answers it without a fold relay.
         service
-            .serve(
-                METHOD_REGISTER,
-                br#"{"key":"plan","stateVersion":3}"#,
-                &known,
-            )
+            .serve(METHOD_REGISTER, br#"{"key":"plan","stateVersion":3}"#)
             .expect("the push-mode registration");
         service
             .serve(
                 METHOD_UPDATE,
                 br#"{"id":"s1","key":"plan","state":{"mode":"plan"},"seq":3}"#,
-                &known,
             )
             .expect("the state push");
         let reply = service
-            .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"plan"}"#, &known)
+            .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"plan"}"#)
             .expect("the pushed read");
         let parsed: Value = serde_json::from_slice(&reply).expect("the reply decodes");
         assert_eq!(parsed["state"], serde_json::json!({ "mode": "plan" }));
@@ -873,31 +828,24 @@ mod tests {
             Arc::new(FixedRead { log: Some(log) }),
             Arc::clone(&fold) as Arc<dyn FoldCaller>,
         );
-        let known = crate::vocabulary::EventVocabulary::core();
         service
-            .serve(
-                METHOD_REGISTER,
-                br#"{"key":"todos","stateVersion":2}"#,
-                &known,
-            )
+            .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
             .expect("push registration");
         register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
         service
             .serve(
                 METHOD_UPDATE,
                 br#"{"id":"s1","key":"todos","state":{"a":1},"seq":2}"#,
-                &known,
             )
             .expect("s1 push");
         service
             .serve(
                 METHOD_UPDATE,
                 br#"{"id":"s2","key":"todos","state":{"b":2},"seq":1}"#,
-                &known,
             )
             .expect("s2 push");
         let reply = service
-            .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#, &known)
+            .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#)
             .expect("s1 checkpoint");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(
@@ -910,7 +858,7 @@ mod tests {
             "the fold unit materializes at the log end"
         );
         let reply = service
-            .serve(METHOD_CHECKPOINT, br#"{"id":"s2"}"#, &known)
+            .serve(METHOD_CHECKPOINT, br#"{"id":"s2"}"#)
             .expect("s2 checkpoint");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(
@@ -921,7 +869,7 @@ mod tests {
         let mut read = |id: &str| -> Value {
             let payload = json!({ "id": id, "key": "todos" });
             let reply = service
-                .serve(METHOD_STATE_OF, payload.to_string().as_bytes(), &known)
+                .serve(METHOD_STATE_OF, payload.to_string().as_bytes())
                 .expect("state-of");
             serde_json::from_slice(&reply).expect("json")
         };
@@ -940,13 +888,8 @@ mod tests {
             Arc::new(FixedRead { log: None }),
             Arc::clone(&fold) as Arc<dyn FoldCaller>,
         );
-        let known = crate::vocabulary::EventVocabulary::core();
         service
-            .serve(
-                METHOD_REGISTER,
-                br#"{"key":"todos","stateVersion":2}"#,
-                &known,
-            )
+            .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
             .expect("push registration");
         register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
         let payload = json!({
@@ -963,7 +906,7 @@ mod tests {
             }
         });
         let reply = service
-            .serve(METHOD_HYDRATE, payload.to_string().as_bytes(), &known)
+            .serve(METHOD_HYDRATE, payload.to_string().as_bytes())
             .expect("hydrate");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(
@@ -978,7 +921,7 @@ mod tests {
         );
         assert_eq!(parsed["asOfSeq"], json!(2), "the lowest served watermark");
         let read = service
-            .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"todos"}"#, &known)
+            .serve(METHOD_STATE_OF, br#"{"id":"s1","key":"todos"}"#)
             .expect("state-of");
         let parsed: Value = serde_json::from_slice(&read).expect("json");
         assert_eq!(parsed["state"], json!({ "a": 1 }));
@@ -987,13 +930,8 @@ mod tests {
     #[test]
     fn view_serves_only_version_matching_rows_at_the_lowest_watermark() {
         let (mut service, _fold) = projections(None, json!("unused"));
-        let known = crate::vocabulary::EventVocabulary::core();
         service
-            .serve(
-                METHOD_REGISTER,
-                br#"{"key":"todos","stateVersion":2}"#,
-                &known,
-            )
+            .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
             .expect("push registration");
         register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
         let payload = json!({
@@ -1004,7 +942,7 @@ mod tests {
             }
         });
         let reply = service
-            .serve(METHOD_VIEW, payload.to_string().as_bytes(), &known)
+            .serve(METHOD_VIEW, payload.to_string().as_bytes())
             .expect("view");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["values"], json!({"todos": {"a": 1}}));
@@ -1022,7 +960,6 @@ mod tests {
             Arc::new(FixedRead { log: None }),
             Arc::clone(&fold) as Arc<dyn FoldCaller>,
         );
-        let known = crate::vocabulary::EventVocabulary::core();
         register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
         let payload = json!({
             "id": "s1",
@@ -1032,7 +969,7 @@ mod tests {
             "rows": {"permissions": {"ver": 2, "seq": 1, "val": "seeded"}},
         });
         let reply = service
-            .serve(METHOD_HYDRATE, payload.to_string().as_bytes(), &known)
+            .serve(METHOD_HYDRATE, payload.to_string().as_bytes())
             .expect("hydrate");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(
@@ -1047,16 +984,11 @@ mod tests {
     #[test]
     fn checkpoint_skips_push_units_without_a_cell() {
         let (mut service, _fold) = projections(None, json!("unused"));
-        let known = crate::vocabulary::EventVocabulary::core();
         service
-            .serve(
-                METHOD_REGISTER,
-                br#"{"key":"todos","stateVersion":2}"#,
-                &known,
-            )
+            .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
             .expect("push registration");
         let reply = service
-            .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#, &known)
+            .serve(METHOD_CHECKPOINT, br#"{"id":"s1"}"#)
             .expect("checkpoint");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["rows"], json!({}), "no cell, no row");

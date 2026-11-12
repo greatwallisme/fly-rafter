@@ -18,7 +18,18 @@ SPECS = ROOT / "specs" / "generated"
 
 BOUNDARIES: dict[str, list[str]] = {
     "REQ-FR-CONFIG": ["crates/fr-config/**", "crates/fr-schema/**", "crates/fr/**"],
-    "REQ-FR-SESSION": ["crates/fr-session/**"],
+    # 2026-11-12 决策 51 拆激活：REQ-FR-SESSION-23 行为面测试随投影注册表迁
+    # fr-session-projections（选择器保名），行为合约边界随之含两 crate。
+    "REQ-FR-SESSION": ["crates/fr-session/**", "crates/fr-session-projections/**"],
+    # 2026-11-12 决策 51 拆激活（Phase 30 环族清剿）：拆分面=新工件+sp 瘦身+
+    # fr-wire 归属注释+四 bundle 装配行+宿主 boot/scope 测试。
+    "REQ-FR-SESSION-PROJECTIONS": [
+        "crates/fr-session-projections/**",
+        "crates/fr-session/**",
+        "crates/fr-wire/**",
+        "crates/fr-config/**",
+        "crates/fr/**",
+    ],
     "REQ-FR-AGENT-LOOP": ["crates/fr-agent-loop/**"],
     "REQ-FR-TOOLS": [
         "crates/fr-tools/**",

@@ -434,6 +434,7 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             "sandbox",
             "permission-presets",
             "session-persistence",
+            "session-projections",
             "session-projection-cache",
             "session-title",
             "session-title-llm",

@@ -349,3 +349,14 @@ TUI 与 commands 两份任务合约的全部场景经 `scripts/bind-tui-tests.py
 - **服务名勘误（PRD 4.4 硬约束）**：fr 原实现把 dsh `goals` 缝命名为 `goal`（25c 合同沿用了错误名）。本轮按 PRD 4.4“服务缝名与 dsh 逐字一致”更正为 `goals`：fr-wire 模块/常量、fr-tools-builtin provide、fr-commands inject 与调用、commands 合同文本、PRD 4.4 列表（并补 M2 新增 `commands` 缝）、`FR_WIRE_SERVICE_NAMES` 冻结名单同步。无行为变化，属命名勘误非 19.2 偏差。
 - **测试基线**：fr-tui 80 lib + 54 scenarios + 1 tmux e2e；fr-commands 14 lib + 12 builtins e2e；fr-approval 33（含 subject 透传）；fr-tools-builtin 412（+subject 断言）。四关：fmt/clippy --workspace --all-targets -D warnings/`FR_DSH_SOURCE` workspace test EXIT=0/doc EXIT=0。guard：0 failed；非 passing 仅 5 份既定队列 spec（acp 30/config 22/builtin 37/subagent 2/sdk 29 skipped）。explain 全 pass；stamp 干跑两份 Spec-Passing true。
 - **已知结构性限制（沿用 25a 记录）**：command/run|done/feedback/record 由 fr-commands 激活期声明，headless 未装 fr-commands 不可读含这些事件的 TUI 会话（Q34A 结构，M2 不改）。
+
+## 二十三、Phase 30 投影拆分绑定审计（decision 51，2026-11-12）
+
+新需求组 REQ-FR-SESSION-PROJECTIONS（task-req-fr-session-projections-requirement.spec.md，6 场景）经 bind-session-tests.py 扩展的 PROJECTIONS_SPEC 映射绑定（幂等；5 绑 1 pending）。
+
+**共享选择器验证（绑定纪律第 6 条，>2 场景映射）**：`projections_relay_resolves_over_real_dylibs` 同时钉「投影服务缝由独立激活 provide」「注册族 grant 落新激活」「sp 投影方法带退役」三场景：同一真工件 e2e 内——REGISTER+STATE_OF 经新激活成功（provide 面成立）、STATE_OF 的冷读腿经 session-persistence 读面成功（inject 声明在运行时成立的唯一可观测面：未声明即 undeclared_dependency 拒绝）、fold 端点经 grant 调用成功（grant 落新激活）、session-persistence#1000 拒绝为 unknown session-persistence method 1000（retired band）。三场景的 Then 均为同一装配生命周期的不同截面，拆分测试只会重复整段 boot 驱动。
+
+- `state_of_relay_routes_the_cold_read_through_the_persistence_face`（新 crate 壳钉测）：scripted vtable 捕获 require 序列，断言冷读命中 session-persistence#1003 且 fold 载荷携带 sp 回复日志。
+- `headless_assembly_boots_real_dylibs`：EXPECTED_SERVICES 含 session-projections（按名解析）+ REQUIRED_ARTIFACTS 含 fr-session-projections（工件存在性门）。
+- 「serial 反环连绿」保持 pending：验收=serial acp_delegate ≥6 连绿人工回执（非单测可断言面），回执录 progress.md。
+- fr-session 侧退化钉测（无 spec 场景，行为面回归保障）：descriptor 单服务钉、1501 归 persistence 拒绝文案、null host 激活（纯日志插件无出站面）。

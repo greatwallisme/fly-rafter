@@ -1,0 +1,672 @@
+//! The C-ABI dylib plugin shell (PRD 4.3): fr-session-projections'
+//! artifact surface over the dougong dynamic channel (decision 51).
+//!
+//! The activation provides `session-projections` (selectors 1000-1008;
+//! the wire constants are unchanged from the shared-artifact era) and
+//! consumes `session-persistence` for its cold-read leg: `STATE_OF` relay
+//! misses and CHECKPOINT materialization route through the persistence
+//! read face (`PERSISTED_COLD_READ`) instead of touching the disk
+//! directly — the root-config single source and no second vocabulary
+//! aggregate (the Q1A ruling). The outbound fold call rides the runtime
+//! grant each registrant issued at its setup (D31); the inject list names
+//! only the persistence face, because a static inject cannot name future
+//! registrants. A null host declines the activation fail-closed (the
+//! approval-shell judgment: the fold-call leg needs the copied vtable).
+
+use std::sync::Arc;
+
+use dougong_abi::{
+    ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
+};
+use fr_wire::services::session_persistence;
+use serde_json::{Value, json};
+
+use crate::projections::{ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, Projections};
+
+/// The dylib artifact's plugin name.
+const PLUGIN_NAME: &str = "fr-session-projections";
+
+/// The descriptor the loader consumes: the projections service over the
+/// dynamic channel, plus the persistence read face for the cold-read leg.
+const DESCRIPTOR: &[u8] = concat!(
+    "{\"name\":\"fr-session-projections\",\"version\":\"",
+    env!("CARGO_PKG_VERSION"),
+    "\",\"provide\":[\"session-projections\"],\"inject\":[\"session-persistence\"],",
+    "\"listen\":{}}"
+)
+.as_bytes();
+
+/// Upper bound for one outbound round trip on the growable buffer
+/// protocol (the dougong host documents a 16 MiB ceiling).
+const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
+
+/// One copied host vtable with the outbound arm this shell uses:
+/// `require` (the persistence cold-read leg and the fold-call leg).
+#[derive(Debug, Clone, Copy)]
+pub struct HostLink {
+    host: HostExports,
+}
+
+// SAFETY: the ABI vtable contract allows require from any plugin thread,
+// concurrently; the copy stays valid until this activation's `teardown`
+// returns, and this shell never outlives its activation.
+unsafe impl Send for HostLink {}
+
+// SAFETY: sharing one copy only issues concurrent vtable calls, which the
+// same contract explicitly allows.
+unsafe impl Sync for HostLink {}
+
+impl HostLink {
+    /// Wraps a vtable copied at `setup`.
+    const fn new(host: HostExports) -> Self {
+        Self { host }
+    }
+
+    /// Performs one synchronous cross-plugin call (growable buffer
+    /// protocol).
+    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
+        loop {
+            let mut buf = vec![0_u8; cap];
+            let mut len = 0_usize;
+            // SAFETY: the copied vtable is live until this activation's
+            // `teardown` returns; buffers are caller-owned per the
+            // export-table contract.
+            let status = unsafe {
+                (self.host.require)(
+                    self.host.host_handle,
+                    service.as_ptr(),
+                    service.len(),
+                    method,
+                    payload.as_ptr(),
+                    payload.len(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut len,
+                )
+            };
+            if status == STATUS_CAPACITY {
+                if cap >= MAX_REPLY_CAPACITY {
+                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                }
+                cap = cap.saturating_mul(2);
+                continue;
+            }
+            buf.truncate(len);
+            if status == STATUS_OK {
+                return Ok(buf);
+            }
+            return Err(format!(
+                "require {service}.{method} failed with host status {status}: {}",
+                String::from_utf8_lossy(&buf)
+            ));
+        }
+    }
+}
+
+/// The cold-read seam over one copied vtable: the persistence read face
+/// (`PERSISTED_COLD_READ`, method 1003) — the Q1A single-root-source
+/// routing.
+struct SpColdRead {
+    link: HostLink,
+}
+
+impl ColdLogRead for SpColdRead {
+    fn cold_read(&self, id: &str) -> Result<Option<ColdLog>, String> {
+        let payload = serde_json::to_vec(&json!({ "id": id }))
+            .map_err(|error| format!("projection cold read encode failed: {error}"))?;
+        let reply = self.link.require(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            &payload,
+        )?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("projection cold read decode failed: {error}"))?;
+        let Some(log) = parsed.get("log") else {
+            return Ok(None);
+        };
+        Ok(Some(ColdLog {
+            header: log.get("header").cloned().unwrap_or(Value::Null),
+            inherited_event_count: log
+                .get("inheritedEventCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            events: log
+                .get("events")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        }))
+    }
+}
+
+/// The fold-call seam over one copied vtable (migrated verbatim from the
+/// shared-artifact era).
+struct WireFoldCaller {
+    link: HostLink,
+}
+
+impl FoldCaller for WireFoldCaller {
+    fn call_fold(
+        &self,
+        endpoint: &FoldEndpoint,
+        log: &ColdLog,
+        seed: Option<&serde_json::Value>,
+        from_seq: Option<i64>,
+    ) -> Result<serde_json::Value, String> {
+        let payload = serde_json::json!({
+            "header": log.header,
+            "inheritedEventCount": log.inherited_event_count,
+            "events": log.events,
+            "seed": seed,
+            "fromSeq": from_seq,
+        });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("projection fold encode failed: {error}"))?;
+        let reply = self
+            .link
+            .require(&endpoint.service, endpoint.method, &bytes)?;
+        let reply: serde_json::Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("projection fold reply decode failed: {error}"))?;
+        reply
+            .get("state")
+            .cloned()
+            .ok_or_else(|| "projection fold reply requires a state".to_owned())
+    }
+}
+
+/// The shell state: the projections registry (the persistence-side state
+/// stayed behind in fr-session).
+pub struct ShellState {
+    projections: Projections,
+}
+
+impl std::fmt::Debug for ShellState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellState")
+            .field("projections", &self.projections)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ShellState {
+    /// Assembles the state over the persistence cold-read face and the
+    /// fold-call vtable; `None` declines the activation fail-closed (the
+    /// relay cannot exist without its fold-call leg — the approval-shell
+    /// judgment).
+    #[must_use]
+    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+        let link = link?;
+        Some(Self {
+            projections: Projections::new(
+                Arc::new(SpColdRead { link }),
+                Arc::new(WireFoldCaller { link }),
+            ),
+        })
+    }
+
+    /// Serves one method invocation against the registry (the pure
+    /// testable face).
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure text the host surfaces as `STATUS_FAILED`.
+    pub fn serve(&mut self, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.projections.serve(method, payload)
+    }
+}
+
+unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    // SAFETY: the host guarantees a `cap`-sized out-buffer and a writable
+    // `len` slot (export-table contract).
+    if unsafe { write_out(PLUGIN_NAME.as_bytes(), out, cap, len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+    // SAFETY: same host buffer contract as `plugin_name`.
+    if unsafe { write_out(DESCRIPTOR, out, cap, len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+// ABI v3 hands the outbound `HostExports` vtable here; the relay copies it
+// by value (the sanctioned pattern) and the copy lives no longer than this
+// activation — the state it feeds is dropped in `teardown`, before the
+// documented UB window opens.
+unsafe extern "C" fn setup(
+    host: *const HostExports,
+    config: *const u8,
+    config_len: usize,
+) -> *mut std::os::raw::c_void {
+    let link = if host.is_null() {
+        None
+    } else {
+        // SAFETY: the vtable contract guarantees validity for this call;
+        // copying by value is the sanctioned pattern (dylib-plugin.md).
+        Some(HostLink::new(unsafe { *host }))
+    };
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for
+        // this call; absent config arrives as null (the fr-ptc judgment).
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        return std::ptr::null_mut();
+    };
+    if fr_schema::validate_plugin_config("fr-session-projections", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Some(state) = ShellState::try_new(link) else {
+        // Decline activation (null handle): the relay cannot exist
+        // without its fold-call leg.
+        return std::ptr::null_mut();
+    };
+    Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()
+}
+
+unsafe extern "C" fn call(
+    handle: *mut std::os::raw::c_void,
+    method: u32,
+    in_data: *const u8,
+    in_len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the host passes back a handle previously returned by `setup`
+    // and not yet released via `teardown`.
+    let state = unsafe { &mut *(handle.cast::<ShellState>()) };
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
+        // for `in_len` readable bytes per the host contract.
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+    };
+    let reply = match state.serve(method, payload) {
+        Ok(reply) => reply,
+        Err(message) => {
+            let body = serde_json::json!({ "error": message }).to_string();
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+            return STATUS_FAILED;
+        }
+    };
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(&reply, out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+const unsafe extern "C" fn on_event(
+    _handle: *mut std::os::raw::c_void,
+    _event: u32,
+    _mode: u32,
+    _in_data: *const u8,
+    _in_len: usize,
+    _next_available: u32,
+    _out: *mut u8,
+    _cap: usize,
+    _out_len: *mut usize,
+) -> i32 {
+    // No listeners: the descriptor's listen map stays empty, so the host
+    // never routes events here.
+    STATUS_FAILED
+}
+
+const unsafe extern "C" fn on_next(
+    _handle: *mut std::os::raw::c_void,
+    _event: u32,
+    _chain_status: i32,
+    _data: *const u8,
+    _len: usize,
+    _out: *mut u8,
+    _cap: usize,
+    _out_len: *mut usize,
+) -> i32 {
+    STATUS_FAILED
+}
+
+unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: the handle was produced by `setup` and torn down exactly once.
+    drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+}
+
+/// Export table for the fr-session-projections dylib artifact; the host
+/// resolves this symbol by name at load time.
+#[unsafe(no_mangle)]
+pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
+    abi_version: ABI_VERSION,
+    name: plugin_name,
+    descriptor,
+    setup,
+    call,
+    on_event,
+    on_next,
+    teardown,
+};
+
+// Rust guideline compliant 2026-11-12
+
+#[cfg(test)]
+mod tests {
+    use super::{DESCRIPTOR, HostLink, ShellState};
+    use crate::projections::{METHOD_REGISTER, METHOD_STATE_OF, SERVICE_NAME};
+    use dougong_abi::HostExports;
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    /// Test double for the host side of the ABI v6 `realm_spawn` entry
+    /// (D33): no projections test drives a realm activation.
+    #[cfg(test)]
+    const unsafe extern "C" fn quiet_realm_spawn(
+        _host: *mut std::ffi::c_void,
+        _realm: u64,
+        _path: *const u8,
+        _path_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// Test double for the host side of the ABI v6 `realm_retire` entry
+    /// (D33): no projections test drives a realm retirement.
+    #[cfg(test)]
+    const unsafe extern "C" fn quiet_realm_retire(
+        _host: *mut std::ffi::c_void,
+        _child: u64,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// Test double for the host side of the ABI v6 `realm_require` entry
+    /// (D33): no projections test drives a realm call.
+    #[cfg(test)]
+    const unsafe extern "C" fn quiet_realm_require(
+        _host: *mut std::ffi::c_void,
+        _realm: u64,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// Test double for the host side of `dispatch` (D32): no projections
+    /// test drives an outbound dispatch, so any surprise call fails loudly.
+    #[cfg(test)]
+    const unsafe extern "C" fn noop_dispatch(
+        _host: *mut std::ffi::c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _mode: u32,
+        _payload: *const u8,
+        _payload_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_FAILED
+    }
+
+    /// A scripted host whose require records every call and answers the
+    /// persistence cold-read leg with a fixed stored log and the fold leg
+    /// with a fixed state (the real vtable is exercised — only the far
+    /// side is scripted).
+    #[derive(Default)]
+    struct ScriptedHost {
+        requires: Mutex<Vec<(String, u32, Value)>>,
+        log: Value,
+        state: Value,
+    }
+
+    // SAFETY: the recorded state is only touched behind its mutex from
+    // the vtable callbacks, which the ABI contract may invoke from any
+    // plugin thread.
+    unsafe impl Send for ScriptedHost {}
+    // SAFETY: same mutex-only access contract as `Send`.
+    unsafe impl Sync for ScriptedHost {}
+
+    unsafe extern "C" fn scripted_require(
+        host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the fake vtable's own contract — the handle is the
+        // ScriptedHost reference the test set.
+        let host = unsafe { &*(host.cast::<ScriptedHost>()) };
+        // SAFETY: the name buffer is valid for `service_len` per the
+        // vtable contract.
+        let service = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+        };
+        let payload: Value = if in_len == 0 || in_data.is_null() {
+            Value::Null
+        } else {
+            // SAFETY: nonzero length with a non-null pointer, valid for
+            // `in_len` bytes.
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                .unwrap_or(Value::Null)
+        };
+        host.requires
+            .lock()
+            .expect("lock")
+            .push((service.clone(), method, payload));
+        let reply = match (service.as_str(), method) {
+            // The real persistence face replies `{}` (no `log` key) when
+            // the session has no stored log (service.rs readColdSessionLog
+            // wire form).
+            ("session-persistence", 1003) if host.log.is_null() => json!({}),
+            ("session-persistence", 1003) => json!({ "log": host.log }),
+            (_, _) => json!({ "state": host.state }),
+        }
+        .to_string();
+        // SAFETY: caller-owned out-buffer contract.
+        if unsafe { dougong_abi::write_out(reply.as_bytes(), out, cap, out_len) } {
+            dougong_abi::STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn ok_emit(
+        _host: *mut std::ffi::c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _payload: *const u8,
+        _payload_len: usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn ok_grant(
+        _host: *mut std::ffi::c_void,
+        _target: *const u8,
+        _target_len: usize,
+        _granted: *const u8,
+        _granted_len: usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    fn scripted_exports(host: &'static ScriptedHost) -> HostExports {
+        HostExports {
+            host_handle: std::ptr::from_ref(host)
+                .cast::<std::os::raw::c_void>()
+                .cast_mut(),
+            require: scripted_require,
+            emit: ok_emit,
+            grant: ok_grant,
+            dispatch: noop_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+        }
+    }
+
+    #[test]
+    fn descriptor_declares_the_split_faces() {
+        let parsed: Value = serde_json::from_slice(DESCRIPTOR).expect("descriptor is JSON");
+        assert_eq!(
+            parsed["provide"],
+            serde_json::json!(["session-projections"])
+        );
+        assert_eq!(parsed["inject"], serde_json::json!(["session-persistence"]));
+        assert_eq!(parsed["name"], "fr-session-projections");
+        assert_eq!(parsed["listen"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn wire_constants_match_the_fr_wire_table() {
+        assert_eq!(
+            SERVICE_NAME,
+            fr_wire::services::session_projections::SERVICE_NAME
+        );
+        assert_eq!(
+            METHOD_REGISTER,
+            fr_wire::services::session_projections::METHOD_REGISTER
+        );
+        assert_eq!(
+            METHOD_STATE_OF,
+            fr_wire::services::session_projections::METHOD_STATE_OF
+        );
+        assert_eq!(
+            crate::projections::METHOD_UPDATE,
+            fr_wire::services::session_projections::METHOD_UPDATE
+        );
+        assert_eq!(
+            crate::projections::METHOD_CHECKPOINT,
+            fr_wire::services::session_projections::METHOD_CHECKPOINT
+        );
+        assert_eq!(
+            crate::projections::METHOD_HYDRATE,
+            fr_wire::services::session_projections::METHOD_HYDRATE
+        );
+        assert_eq!(
+            crate::projections::METHOD_VIEW,
+            fr_wire::services::session_projections::METHOD_VIEW
+        );
+    }
+
+    /// The split's routing pin (REQ-FR-SESSION-PROJECTIONS-3): a `STATE_OF`
+    /// relay miss cold-reads through the persistence read face (service
+    /// `session-persistence`, method 1003) and drives the registrant's
+    /// fold endpoint with the returned log — never a direct disk read.
+    #[test]
+    fn state_of_relay_routes_the_cold_read_through_the_persistence_face() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            log: json!({
+                "header": { "id": "s1" },
+                "inheritedEventCount": 0,
+                "events": [{ "type": "permission/preset", "data": { "preset": "read-only" } }],
+            }),
+            state: json!({ "preset": "read-only" }),
+        })) as &'static ScriptedHost;
+        let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
+            .expect("activation over the scripted vtable");
+        let registration = json!({
+            "key": "permissions",
+            "stateVersion": 2,
+            "fold": { "service": "permission-presets", "method": 2 },
+        });
+        state
+            .serve(METHOD_REGISTER, registration.to_string().as_bytes())
+            .expect("register");
+        let reply = state
+            .serve(
+                METHOD_STATE_OF,
+                json!({ "id": "s1", "key": "permissions" })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("relay");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({ "state": { "preset": "read-only" } })
+        );
+        let requires = host.requires.lock().expect("lock");
+        assert_eq!(requires.len(), 2, "one cold read + one fold call");
+        assert_eq!(requires[0].0, "session-persistence");
+        assert_eq!(requires[0].1, 1003);
+        assert_eq!(requires[0].2["id"], "s1");
+        assert_eq!(requires[1].0, "permission-presets");
+        assert_eq!(requires[1].1, 2);
+        assert_eq!(requires[1].2["header"]["id"], "s1");
+        assert_eq!(requires[1].2["inheritedEventCount"], 0);
+        assert_eq!(requires[1].2["events"][0]["type"], "permission/preset");
+        assert_eq!(requires[1].2["seed"], Value::Null);
+        assert_eq!(requires[1].2["fromSeq"], Value::Null);
+    }
+
+    /// A persistence cold read without a stored log fails closed with the
+    /// session-not-found text (the relay keeps the shared-artifact-era
+    /// refusal).
+    #[test]
+    fn a_logless_cold_read_fails_closed() {
+        let host = Box::leak(Box::new(ScriptedHost {
+            requires: Mutex::new(Vec::new()),
+            log: Value::Null,
+            state: json!({ "unused": true }),
+        })) as &'static ScriptedHost;
+        let mut state = ShellState::try_new(Some(HostLink::new(scripted_exports(host))))
+            .expect("activation over the scripted vtable");
+        let registration = json!({
+            "key": "permissions",
+            "stateVersion": 2,
+            "fold": { "service": "permission-presets", "method": 2 },
+        });
+        state
+            .serve(METHOD_REGISTER, registration.to_string().as_bytes())
+            .expect("register");
+        let error = state
+            .serve(
+                METHOD_STATE_OF,
+                json!({ "id": "s1", "key": "permissions" })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect_err("no stored log");
+        assert_eq!(error, "session \"s1\" not found");
+        let requires = host.requires.lock().expect("lock");
+        assert_eq!(requires.len(), 1, "only the cold read ran");
+        assert_eq!(requires[0].0, "session-persistence");
+        assert_eq!(requires[0].1, 1003);
+    }
+
+    #[test]
+    fn a_null_host_declines_the_activation() {
+        assert!(ShellState::try_new(None).is_none());
+    }
+}
+
+// Rust guideline compliant 2026-11-12

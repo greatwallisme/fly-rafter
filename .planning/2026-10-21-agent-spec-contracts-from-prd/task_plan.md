@@ -190,9 +190,7 @@
 
 ## Next Step
 
-28b 队列①收尾：lifecycle session spec 后台跑动中（bfxcz5rhi，24 新绑定）→ 用户裁决 A/B/C 三点 → 按裁决完成场景 10/25 绑定或保持 pending → 四关全跑（fmt/clippy/test/doc）→ 队列② golden 含标题行升级 → guard/explain/stamp → 提交。
-
-**队列①已完成**：27 场景测试落码全绿（fr-session-title 14+fr-session-title-llm 10+provider 5+fr-schema 2+fr host 2=33 新测）；三真缺陷根修（C1 CSI panic/CSI 参数重复/resolve_provider_config 剥键缺失）；24 枚绑定已落 spec。
+Phase 31（pump-lane teardown panic，自包含简报见上节）新对话开工：join 纪律+Handle 注入二选一裁决 → 修复 → workspace 全量并行门绿（零 pump-lane panic）+ delegate serial 10 连基线保持 → watchdog 回落策略随片裁决。
 
 
 ### Phase 29 — 内核 lane 根修（2026-11-12 用户裁 Q1A/Q2A）
@@ -210,7 +208,7 @@
 
 ### Phase 30 — 环族清剿：投影面拆独立激活（2026-11-13 用户裁方案 A，自包含交接简报）
 
-**Status:** pending（新对话执行；本节自包含，不依赖本文件其他节）
+**Status:** complete（2026-11-12 用户裁 B 按现状提交；拆分全链+三修复落码；delegate serial 10 连 0 败；lifecycle 两 spec 0 failed/既定 skip×2；五门 receipts 见 progress 2026-11-12 终账；workspace 全量门=pump-lane panic（立 Phase 31）+/tmp 清理器环境形态，隔离回执全绿）
 
 **裁决**：环族清剿采用方案 A=拆激活——fr-session 的投影面（投影 registry+STATE_OF/HYDRATE/VIEW/REGISTER/UPDATE/CHECKPOINT 面+fold 调用者）拆为**独立插件激活（新 crate/artifact `fr-session-projections`）**，`session-projections` 服务名由新激活 provide（wire 服务名不变，内核按名解析，消费者零改）。sp（fr-session）退化为纯日志插件（append/read/declare，零跨实例 require）。fold-call grants（Q110′A′）：**各族零改**——grant 按目标服务名寻址（判例 presets plugin_shell.rs:338 `link.grant(session_projections::SERVICE_NAME, service::SERVICE_NAME)`），服务名迁到新激活后内核按名解析自动重定向（已核）。不含 cache 插件（Phase 24 的 fr-session-projection-cache 保持独立，其 HYDRATE require 目标随服务名解析自动切到新激活）。
 
@@ -242,3 +240,37 @@
 - 验收补全：除 serial ≥6 连绿外，golden 对拍（日志结构不变预期）、host_boot、session e2e 全绿。
 - 基线锚点：fr master=db1f227(checkpoint)+cc8c2e0(撤 patch/registry 0.9.0)+ee0f6df(简报初版)；**fr 领先未 push（用户裁决暂不推）**；dougong=0.9.0 已发（c9ee184，tag v0.9.0；crates.io 0.8.0=4ef3c7e 旧内容勿用）。
 - 绑定脚本：bind-session-tests.py 的 selector=cargo test 名（非路径）——测试随迁保名则绑定存活；脚本图是否需随迁核对留实现时确认。
+
+### Phase 31 — pump-lane teardown panic（2026-11-12 用户裁 B：另起新片，本节自包含交接简报）
+
+**Status:** pending（新对话执行；本节自包含，不依赖本文件其他节）
+
+**症状（实证，复现于全量并行门）**：
+```
+thread 'fr-pump-lane' panicked at dougong-0.9.0/src/event_queue.rs:152:
+there is no reactor running, must be called from the context of a Tokio 1.x runtime
+fr: acp: frame delivery failed: the ACP connection is closed
+```
+泵车道 panic → 泵死 → ACP 帧投递断 → delegate e2e 挂死至看门狗（acp_delegate.rs:456 "the delegation run completes without hanging"）。当日复现于 workspace 全量并行门三轮（ws3/ws4/ws5 捕获日志）；**solo/serial delegate 从未复现**（终局 10 连 0 败）——拆序竞速，负载拉宽窗口。
+
+**架构事实（勘察锚点，动手前仍须复核行号）**：
+- 泵车道：`crates/fr/src/pump.rs`——宿主专属 OS 线程跑周期 drain tick（Q43-A drain lane），"pump relay keeps its dedicated lane thread so its periodic ticks never occupy a worker"（assembly.rs 注释）。
+- 生命周期：`crates/fr/src/assembly.rs` `boot_and_serve`/`RunningTree`（ctx + reconciler + pump: (JoinHandle, PumpStop) + exit-watcher channel）；tokio multi-thread runtime 承载内核 fiber。
+- 内核侧：dougong 0.9.0 `src/event_queue.rs:152`——event-queue 操作要求**调用线程处于 tokio runtime context**（thread-local reactor）。
+- 根因：`serve_until_shutdown` 收尾序 = **runtime drop 先于泵车道线程终止**；泵车道在 runtime 已 drop 后的最后一次 tick 触碰 event-queue → thread-local reactor 缺失 → panic。
+
+**修复方向（新对话裁决后择一/组合）**：
+1. **join 先于 drop**：RunningTree 的 Drop/关闭序把 `pump.0.join()`（经 PumpStop 停旗）放到 tokio runtime drop **之前**——注意泵车道 tick 若 `block_on` 内核调用，join 前必须先停旗否则死等。
+2. **Handle 注入**：boot 时 `runtime.handle().clone()` 存入 PumpStop/LiveTree，泵车道全部 event-queue 交互经 `handle.block_on(...)` 路由——线程不再依赖 thread-local reactor（对 runtime drop 也免疫，但 drop 后 handle.block_on 会 panic，仍需 join 纪律）。
+3. 方向 1+2 组合为正解候选：Handle 注入消 thread-local 依赖 + join 纪律消 drop 竞争。
+
+**验收铁律**：
+- workspace 全量并行门绿（含 acp_delegate），且门日志零 `fr-pump-lane` panic；
+- delegate solo/serial 既有绿态保持（当日终局 10 连 0 败基线）；
+- `git grep` 门日志无 "no reactor running"。
+
+**坑账（必读）**：
+- **watchdog**：本片已回 120s（简报清单），但**全量并行门下 e2e 需 300s**（当日 delegate 141s 超时实证）——本片动工时将 watchdog 回 300s 或在门指令对 e2e 二进制限并发（`--test-threads`），收口时再裁回落策略。
+- **/tmp 外部清理器**：本机 /tmp 有周期清扫（Phase 30 当日两次证据文件被删、smoke WORK 目录被扫）——全量门需 `TMPDIR` 定向（如 `TMPDIR=$HOME/fr-test-tmp`，目录须 700 否则 spill 安全检查拒绝）或对 `fr-*`/`dsh-spill-*` 模式设白名单，否则 tmux_smoke/spill_local 环境性失败。
+- 插桩纪律：FR_KERNEL_DEBUG 热路径日志会**重排竞态时序**（当日 60 连绿=假绿实证）；竞态诊断一律用冷路径专用追踪（dougong checkout 已有 grant_trace 范例）。
+- delegate closing-message flake 已修（三修复：title 第二枚 grant / convergence handoff / runner 同步 fence+settlement 重排），本片动工前先 serial 10 连确认基线仍绿。

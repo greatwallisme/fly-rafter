@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+
 members = [
     "crates/fr",
     "crates/fr-headless",
@@ -10,6 +11,7 @@ members = [
     "crates/fr-net",
     "crates/fr-attachment",
     "crates/fr-session",
+    "crates/fr-session-projections",
     "crates/fr-llm",
     "crates/fr-llm-deepseek",
     "crates/fr-llm-retry",
@@ -161,6 +163,3 @@ unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 multiple_crate_versions = "allow"
 literal_string_with_formatting_args = "allow"
-
-# TEMPORARY kernel-diagnosis patch (lock-chain instrumentation); remove
-# together with the dougong checkout's [kdebug] prints.

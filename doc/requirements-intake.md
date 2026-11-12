@@ -1694,7 +1694,7 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - [REQ-FR-SESSION-20] tools 投影 MUST（2026-10-23 Q36A 补遗，dsh tool-history.ts）：request/header 进 headers 表，reason==='series' 或 startsSeries 或同名工具定义变更（JSON.stringify 比较）即重置基线；developer/message 的 tool-addition 经 headerSeq 解析定义追加进 updates；快照 = {tools: 基线, updates: [{messageId, additions}]}；active≠available 时 legacy 回退 updates: []。
 - [REQ-FR-SESSION-21] 写侧坐标正数 MUST（2026-10-24 裁决 B 案，19.2 条 17）：system/message 与 developer/message 的写侧 admission 对 turn 或 step 为 0 即拒（文案 `session event <type> turn must be positive` / `session event <type> step must be positive` 四条），镜像存储侧 positivity 门（dsh assertV4SystemMessageFields / assertV4DeveloperData developer 分支的读侧族）；turn/step 编号自 1 起；turn 链单调性不入写侧（读侧专属不变量）。
 - [REQ-FR-SESSION-22] 写侧 system/message 保护头 MUST（2026-10-24 裁决 B 案，19.2 条 18）：surface 非空且保护头缺席时的 system/message 写入即拒，文案与存储侧逐字一致（`system/message requires a protected first surface head`）；空 surface 首插 system/message 建立保护头，单节点 system/message 重写转移保护头——写侧折叠状态与读侧 fold_surface 语义逐点一致，seed 重放同受检。
-- [REQ-FR-SESSION-23] 投影缓存 MUST（2026-11-09 用户裁「新开功能切片」，dsh session-projection-cache 1:1）：fr-session 投影注册表按 (sessionId, key) 持有单元状态与 observedSeq；fr-session-projection-cache 插件在 storage-domain 的 `session_projcache` 域（v7、表 `sessions`、per-record 布局）持久化每会话 checkpoint `{identity, rows: {key: {ver, seq, val}}}`；三个 mandatory 写点 = `session/created`、`turn/end`、`session/disposed`，其余事件按 `write-every-events`/`write-interval-ms`（默认 bundle 200/5000，kebab 键）节流；写失败 fail-soft（警告后自愈，不损事件路径）；读路径按身份（formatVersion/createdAt/cwd/isSeeded/inheritedEventCount）与 ver 匹配接受记录，不匹配即丢并回落全量冷读；coldSnapshot 从 checkpoint 水位补尾事件并回写；hydratePrepared 播种并在 malformed 时回退全量；cachedSnapshot/cachedPredecessorTitle 提供零 I/O listing 视图；缓存永不作为权威，不得产生错误值。
+- [REQ-FR-SESSION-23] 投影缓存 MUST（2026-11-09 用户裁「新开功能切片」，dsh session-projection-cache 1:1）：fr-session-projections 激活的投影注册表按 (sessionId, key) 持有单元状态与 observedSeq（2026-11-12 用户裁方案 A 拆激活：投影面独立插件 fr-session-projections，环族清剿——fold 调用永不从 sp 持锁态发起；结构面见 REQ-FR-SESSION-PROJECTIONS）；fr-session-projection-cache 插件在 storage-domain 的 `session_projcache` 域（v7、表 `sessions`、per-record 布局）持久化每会话 checkpoint `{identity, rows: {key: {ver, seq, val}}}`；三个 mandatory 写点 = `session/created`、`turn/end`、`session/disposed`，其余事件按 `write-every-events`/`write-interval-ms`（默认 bundle 200/5000，kebab 键）节流；写失败 fail-soft（警告后自愈，不损事件路径）；读路径按身份（formatVersion/createdAt/cwd/isSeeded/inheritedEventCount）与 ver 匹配接受记录，不匹配即丢并回落全量冷读；coldSnapshot 从 checkpoint 水位补尾事件并回写；hydratePrepared 播种并在 malformed 时回退全量；cachedSnapshot/cachedPredecessorTitle 提供零 I/O listing 视图；缓存永不作为权威，不得产生错误值。
 - [REQ-FR-SESSION-24] 会话标题生成面 MUST（2026-11-10 用户裁「session-title,session-title-llm 要实现」+批 2 定稿，dsh packages/session/{session-title,session-title-llm,session-title-first-prompt-llm} 1:1）：三 crate 布局=fr-session-title（服务插件，provide `session-title` 缝：get/rename/refresh/register 四法 seam 级全量、单槽 provider 注册、title/titleInput 两投影注册、session/event 监听与并发账 revision/pending/active、teardown drain）+ fr-session-title-llm（纯库：辅助标题 LLM 执行策略——route 解析（显式对→logged route→报错）、字节上限在 log/dispatch 之前抛、先 append `session/title-llm-request` 后流式、purpose=session-title、deadline 组合、迟到成功拒绝、finish 分类）+ fr-session-title-first-prompt-llm（provider 插件：automatic=first-prompt，五行系统提示逐字（脚本抽取）、target-words/target-cjk-characters 与五共享键全必填、EMPHASIS_WRAPPER 解析、只收 finish=stop、reasoning effort 取 efforts[0] 地板）；事件两 kind `session/title`+`session/title-llm-request` 经词表 declare 激活（v4 校验器已预留，fr-session 零改动）；config 三键 fallback-max-words/fallback-max-bytes/max-title-bytes 全必填+跨字段 fallback-max-bytes≤max-title-bytes 激活期再校验；装配=base/headless/tui 双行启用（session-title 5/40/80 + session-title-llm 挂 first-prompt provider 5/10/4096/4096/60000 含 dsh 注释行），sdk/acp 双行 disabled:true（dsh sdk-app/acp-app 同型）；触发=path 1 单路（合格用户消息→pending 调度+异步保底 fallback；provider 启动=request/header 晚于消息且 route 匹配；fork 不触发；user 钉住）；dsh onMainRequest（llm/stream 全局前置观测）不移植（其唯一实载面=all-prompts 中途修订，fr all-prompts 延后同 dsh 实验态口径）；服务四法不新增入口 rename wire 面（fr 无 session-controller/gateway，web M5 延后）；golden 对拍升级含标题行（22e fixture 重生成）。
 ## Scenarios
 
@@ -2504,6 +2504,63 @@ None.
 ## Open Questions
 
 None.
+<!-- /agent-spec:requirement -->
+
+<!-- agent-spec:requirement id=REQ-FR-SESSION-PROJECTIONS title="投影激活拆分" tags=session,projections,assembly source=doc/prd.md -->
+## Problem
+
+dougong 0.9.0 lane 根修后等待图全盲区消失，正确拒绝一类真死锁环：sp 的 lane 持锁执行投影 fold 转发时调各族 fold 端点（等 family 锁），各族 fold 端点回读 sp（等 sp 锁）——互等。逐族补丁被否证（同步流 worker+等待=lasso、fire-and-forget=破契约、payload 化=病挪 orchestrator），唯一结构性终止=fold 调用永不从 sp 持锁态发起=投影面拆独立激活（2026-11-12 用户裁方案 A）。
+
+## Requirements
+
+- [REQ-FR-SESSION-PROJECTIONS-1] `session-projections` 服务缝 MUST 由独立插件激活 fr-session-projections provide（cdylib 工件；descriptor provide ["session-projections"]、inject ["session-persistence"]、listen {}；fr-wire 常量真源不动、选择子号段不变）。fr-session 退化为纯日志插件：descriptor 仅 provide `session-persistence`，跨实例 require 面为零。
+- [REQ-FR-SESSION-PROJECTIONS-2] 六方法（register/state-of/update/checkpoint/hydrate/view）行为面与 wire 形状 MUST 不变（REQ-FR-SESSION-23 场景继续钉住）。注册表迁新激活后，全体注册族与读者的 require/grant（按目标服务名寻址）MUST 零改自动重定向：各族注册者的 grant("session-projections"→自身服务) 经内核按名解析落新激活（消费者 inject 已声明该缝，提交序保证新激活先 committed 后 grant 落位；presets plugin_shell grant 判例）。
+- [REQ-FR-SESSION-PROJECTIONS-3] 投影激活的冷读腿（STATE_OF relay 未命中与 CHECKPOINT 物化两处）MUST 经 `session-persistence` 的 persisted cold-read 读面（回复 `{log: {header, inheritedEventCount, events}}`；根配置单源：sp 行 root 覆盖自动生效）；投影激活不直读磁盘、不持独立词表聚合（2026-11-12 用户裁 Q1A）。
+- [REQ-FR-SESSION-PROJECTIONS-4] 装配 MUST：四个入口 bundle（headless/tui/sdk/acp）在 session-persistence 行后各增投影激活行（id: session-projections，无 config）；工件进 host_boot REQUIRED_ARTIFACTS 清单；cache 插件对投影缝的 require 零改（按名解析跟随）。
+- [REQ-FR-SESSION-PROJECTIONS-5] 反环验收 MUST：serial acp_delegate ≥6 连绿（挂死绝迹+reentrancy_cycle 快败绝迹）；golden 对拍复跑日志结构不变。
+
+## Scenarios
+
+Rule: REQ-FR-SESSION-PROJECTIONS-1 — 独立激活与纯日志退化
+
+场景: 投影服务缝由独立激活 provide
+  假设 装配引导完成
+  当 检查两工件 descriptor 与服务解析
+  那么 fr-session-projections 提供 session-projections 且 inject 含 session-persistence，fr-session 仅提供 session-persistence，全部消费者按名解析到新激活
+
+场景: sp 投影方法带退役
+  假设 fr-session 工件收到 1000+ 号段方法（原共享投影带）
+  当 按名 require session-persistence 携带该选择子
+  那么 报 unknown session-persistence method 文案，投影带随拆分退役
+
+Rule: REQ-FR-SESSION-PROJECTIONS-2 — grant 按名重定向
+
+场景: 注册族 grant 落新激活
+  假设 注册族（presets/wd/token-meter/sandbox/tools-builtin/subagent）已 grant("session-projections", 自身服务)
+  当 投影激活 STATE_OF relay 调用注册族 fold 端点
+  那么 调用成功且注册族代码零改
+
+Rule: REQ-FR-SESSION-PROJECTIONS-3 — 冷读腿经 sp 读面
+
+场景: relay 冷读走 persistence 读面
+  假设 投影激活持有 fold 单元且该 (session, unit) 无 cell
+  当 STATE_OF relay 触发冷读
+  那么 投影激活 require session-persistence 的 persisted cold-read，以回复日志驱动 fold 端点并缓存 cell
+
+Rule: REQ-FR-SESSION-PROJECTIONS-4 — 装配行与工件
+
+场景: bundle 行解析到投影工件
+  假设 四个入口 bundle 编译并引导装配
+  当 解析全部插件行
+  那么 session-projections 行解析到 fr-session-projections 工件并 committed，host_boot 清单含该工件
+
+Rule: REQ-FR-SESSION-PROJECTIONS-5 — 反环验收
+
+场景: serial 反环连绿
+  假设 拆分后的完整装配
+  当 serial 连续运行 acp_delegate e2e
+  那么 ≥6 连绿且零挂死零 reentrancy_cycle 快败
+
 <!-- /agent-spec:requirement -->
 
 <!-- agent-spec:requirement id=REQ-FR-AGENT-LOOP title="Agent 主循环插件" tags=agent-loop,core source=doc/prd.md -->

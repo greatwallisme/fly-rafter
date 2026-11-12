@@ -266,6 +266,25 @@ impl SessionMailbox {
         self.status.load()
     }
 
+    /// Whether inbound commands sit undrained (enqueued, not yet applied
+    /// loop-side). The query face folds this into its answer: a queued
+    /// command is scheduled work, and the dsh whenIdle contract resolves
+    /// only once scheduled work drains — the synchronous fence the
+    /// headless runner's completion probe reads.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the mailbox lock is poisoned (a holder panicked).
+    #[must_use]
+    pub fn has_commands(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .expect("mailbox lock poisoned")
+            .commands
+            .is_empty()
+    }
+
     /// Publishes the declared agent route (dsh `AgentOptions`, fixed at
     /// construction): the first write wins and later writes are ignored,
     /// so a re-creation cannot reconfigure a live agent.
@@ -884,6 +903,14 @@ fn parse<T: serde::de::DeserializeOwned>(payload: &[u8], entry: &str) -> Result<
 /// Queues one follow-up input and its admitted selection pin (the M3
 /// ACP follow-up selection carrier).
 fn enqueue_followup(sessions: &SessionMap, request: &MessageRequest) {
+    // The queue-turn claim (the dsh whenIdle contract, scoped to the
+    // followup face — the settlement notice's delivery carrier): a
+    // followup is a MUST-RUN turn, so the published status flips to
+    // Running before the enqueue returns and the headless runner's
+    // synchronous completion fence can never read Idle over the queued
+    // turn's drain window (the acp_delegate closing-message flake).
+    // Steering/inject keep their semantics; maintenance admission only
+    // sees the claim from a genuinely queued user turn.
     let mailbox = session_mailbox(sessions, &request.session_id);
     if let Some(selection) = &request.selection
         && let Some(id) = crate::inbox::message_id(&request.message)
@@ -996,6 +1023,10 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
         METHOD_STATUS => {
             let request: StatusRequest = parse(payload, "status")?;
             let mailbox = session_mailbox(sessions, &request.session_id);
+            // Undrained inbound commands are scheduled work: the query
+            // answers Running so the whenIdle consumers cannot settle
+            // between the enqueue and the driver's wake (the dsh
+            // whenIdle contract — resolve only on drained work).
             let status = mailbox.status();
             let route = mailbox.route();
             let mut reply = serde_json::json!({ "status": status });

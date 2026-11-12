@@ -66,6 +66,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-guard-timeout",
     "fr-guard-repeat-reminder",
     "fr-session",
+    "fr-session-projections",
     "fr-session-projection-cache",
     "fr-system-prompt",
     "fr-tools",
@@ -414,6 +415,36 @@ fn assert_signal_exit(signal: &str, expected: i32) {
     );
 }
 
+/// Waits until the presets listener has seeded `permission/preset` into
+/// the session's log (the pump-relay wait shared by the event and relay
+/// scenarios).
+async fn wait_for_preset_seed(persistence: &Invoker, session: &str) {
+    let seeded = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let request = serde_json::json!({ "id": session })
+                .to_string()
+                .into_bytes();
+            let Ok(reply) = persistence.call(9, request).await else {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            };
+            let Ok(log) = serde_json::from_slice::<Value>(&reply) else {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            };
+            if log.to_string().contains("permission/preset") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        seeded.is_ok(),
+        "the pump relay must reach the presets listener (permission/preset seeded)"
+    );
+}
+
 /// 18a scenario: a published event reaches a subscribed dylib plugin's
 /// `on_event` verbatim. The real emitter→listener pair: the host pump
 /// relays the fr-session outbound lane onto the kernel bus
@@ -455,30 +486,7 @@ fn event_pump_delivers_listened_events() {
             .ctx
             .require::<Invoker>("session-persistence")
             .expect("the session service resolves");
-        let seeded = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let request = serde_json::json!({ "id": session })
-                    .to_string()
-                    .into_bytes();
-                let Ok(reply) = persistence.call(9, request).await else {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    continue;
-                };
-                let Ok(log) = serde_json::from_slice::<Value>(&reply) else {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    continue;
-                };
-                if log.to_string().contains("permission/preset") {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
-        assert!(
-            seeded.is_ok(),
-            "the pump relay must reach the presets listener (permission/preset seeded)"
-        );
+        wait_for_preset_seed(&persistence, &session).await;
         let reply = persistence
             .call(
                 9,
@@ -508,6 +516,110 @@ fn event_pump_delivers_listened_events() {
         assert!(
             types.contains(&"approval/policy"),
             "approval/policy seeded: {types:?}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0);
+    });
+}
+
+/// Decision-51 split scenario over real artifacts: the projections relay
+/// activation serves `session-projections`, a fold-unit registration
+/// relays a stored session's log to the registrant's fold endpoint under
+/// the runtime grant, and the persistence artifact refuses the retired
+/// 1000+ band (the registry no longer rides fr-session's export table).
+#[test]
+fn projections_relay_resolves_over_real_dylibs() {
+    require_artifacts();
+    let home = TempHome::new("projections");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(&invocation(&[]), home.path())
+            .await
+            .expect("the composition boots");
+        let persistence = live
+            .ctx
+            .require::<Invoker>("session-persistence")
+            .expect("the session service resolves");
+        let created = persistence
+            .call(2, b"{}".to_vec())
+            .await
+            .expect("session create");
+        let created: Value = serde_json::from_slice(&created).expect("json create reply");
+        let session = created
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .expect("create replies with the session id")
+            .to_owned();
+        // The presets listener seeds the durable permission/preset events
+        // the fold will fold (the pump-relay wait, as in the pump test).
+        wait_for_preset_seed(&persistence, &session).await;
+        // The relay's cold read rides the persisted face (the published
+        // file), so the batched writes must be flushed to a generation
+        // file before the relay can see the session.
+        persistence
+            .call(
+                4,
+                serde_json::json!({ "id": session })
+                    .to_string()
+                    .into_bytes(),
+            )
+            .await
+            .expect("session flush");
+
+        // The relay registration: the fold endpoint constants pin the
+        // presets service face (fr-permission-presets PROJECTION_KEY/
+        // PROJECTION_STATE_VERSION, fr-wire permission_presets::METHOD_FOLD).
+        let projections = live
+            .ctx
+            .require::<Invoker>("session-projections")
+            .expect("the projections relay resolves from its own artifact");
+        let registration = serde_json::json!({
+            "key": "permissions",
+            "stateVersion": 2,
+            "fold": { "service": "permission-presets", "method": 2 },
+        });
+        let reply = projections
+            .call(1000, registration.to_string().into_bytes())
+            .await
+            .expect("register");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            Value::Null
+        );
+
+        let reply = projections
+            .call(
+                1001,
+                serde_json::json!({ "id": session, "key": "permissions" })
+                    .to_string()
+                    .into_bytes(),
+            )
+            .await
+            .expect("state-of relay");
+        let state: Value = serde_json::from_slice(&reply).expect("json state reply");
+        let state = state
+            .get("state")
+            .expect("the fold relay answered with a state (the grant reached the new activation)");
+        assert!(
+            state.to_string().contains("workspace-write") || state.to_string().contains("preset"),
+            "the presets fold state came through the relay: {state}"
+        );
+
+        // The retired band: the persistence artifact no longer serves the
+        // 1000+ projections selectors.
+        let error = persistence
+            .call(1000, registration.to_string().into_bytes())
+            .await
+            .expect_err("the retired band refuses");
+        assert!(
+            error
+                .message
+                .contains("unknown session-persistence method 1000"),
+            "the persistence artifact refuses the projections selector: {}",
+            error.message
         );
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0);

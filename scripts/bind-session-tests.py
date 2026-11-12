@@ -194,10 +194,28 @@ WITHDRAW = [
 ]
 
 
-def main() -> None:
-    lines = SPEC.read_text(encoding="utf-8").splitlines(keepends=True)
+# Phase 30 (decision 51): the projections-split contract. The relay e2e
+# asserts all three clauses of the provide scenario (the cold-read leg
+# succeeding proves the inject declaration at runtime; the retired-band
+# refusal proves fr-session only serves persistence), so it legitimately
+# pins three scenarios (rule 6 verification entry: binding-audit 二十三).
+PROJECTIONS_SPEC = Path("specs/generated/task-req-fr-session-projections-requirement.spec.md")
+PROJECTIONS_PAIRS = [
+    ("投影服务缝由独立激活 provide", "projections_relay_resolves_over_real_dylibs"),
+    ("注册族 grant 落新激活", "projections_relay_resolves_over_real_dylibs"),
+    ("sp 投影方法带退役", "projections_relay_resolves_over_real_dylibs"),
+    ("relay 冷读走 persistence 读面", "state_of_relay_routes_the_cold_read_through_the_persistence_face"),
+    ("bundle 行解析到投影工件", "headless_assembly_boots_real_dylibs"),
+    # serial 反环连绿 stays pending: the six-fold serial receipt is a
+    # manual acceptance run (acp_delegate >= 6 green), not a single
+    # asserting test.
+]
+
+
+def bind(spec: Path, pairs: list[tuple[str, str]]) -> int:
+    lines = spec.read_text(encoding="utf-8").splitlines(keepends=True)
     bound = 0
-    for title, new in PAIRS:
+    for title, new in pairs:
         hits = [i for i, line in enumerate(lines) if line.rstrip("\n") == f"Scenario: {title}"]
         if len(hits) != 1:
             raise SystemExit(f"scenario title not unique: {title} ({len(hits)} hits)")
@@ -224,9 +242,15 @@ def main() -> None:
             raise SystemExit(f"{title}: already pending ({current}), refusing to double-withdraw")
         lines[index] = f"  Test: {pending}\n"
         bound += 1
-    SPEC.write_text("".join(lines), encoding="utf-8")
-    total = len(PAIRS) + len(WITHDRAW)
-    print(f"applied {bound} changes ({total} total in map, rest already bound)")
+    spec.write_text("".join(lines), encoding="utf-8")
+    return bound
+
+
+def main() -> None:
+    session_bound = bind(SPEC, PAIRS)
+    projections_bound = bind(PROJECTIONS_SPEC, PROJECTIONS_PAIRS)
+    total = len(PAIRS) + len(WITHDRAW) + len(PROJECTIONS_PAIRS)
+    print(f"applied {session_bound + projections_bound} changes ({total} total in map, rest already bound)")
 
 
 if __name__ == "__main__":

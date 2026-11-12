@@ -49,7 +49,11 @@ impl StatusCell {
         Self(AtomicU8::new(0))
     }
 
-    fn store(&self, status: AgentStatus) {
+    /// The enqueue-side scheduled-work claim (the whenIdle contract's
+    /// enqueue half): waking input flips the published status to Running
+    /// before its driver wakes, so synchronous completion probes never
+    /// read Idle over a queued turn. The driver's commits stay the truth.
+    pub(crate) fn store(&self, status: AgentStatus) {
         let encoded = match status {
             AgentStatus::Idle => 0,
             AgentStatus::Running => 1,
@@ -204,6 +208,21 @@ impl PhaseMachine {
         if status != previous {
             self.events.emit_status(&self.session_id, status);
         }
+    }
+
+    /// The wake-handoff commit: enters Idle internally while the published
+    /// status stays Running, for the convergence sites that replay a
+    /// latched wake into pending inbox work. A transient Idle publication
+    /// would let the whenIdle mirror settle mid-handoff — the run then
+    /// tears down under the queued turn (the `acp_delegate`
+    /// closing-message flake: the settlement notice's turn died with its
+    /// section requires undeclared under the early teardown). The
+    /// immediately following `wake_driver` Running commit publishes the
+    /// next real flip.
+    pub fn commit_handoff(&mut self, next: Phase) {
+        let published = self.phase.status();
+        self.phase = next;
+        self.cell.store(published);
     }
 }
 

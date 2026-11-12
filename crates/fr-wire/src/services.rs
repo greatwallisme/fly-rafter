@@ -394,12 +394,15 @@ pub mod approval {
     pub const METHOD_CONTEXT_TEXT: u32 = 6;
 }
 
-/// The `'session-projections'` service face (owner crate `fr-session`).
+/// The `'session-projections'` service face.
 ///
-/// Q105′A/Q110′A′: the seam's two M1 faces ride the same artifact that
-/// provides `session-persistence`, and the dougong dynamic channel hands a
-/// plugin only the method selector — so this service's selectors occupy the
-/// 1000+ band to stay unique across both faces of one export table.
+/// Owner crate `fr-session-projections` since decision 51: the projection
+/// registry split out of fr-session so fold calls never originate from
+/// the persistence activation's held lane lock.
+///
+/// Q105′A/Q110′A′ history: the M1 faces once shared fr-session's export
+/// table with `session-persistence`, which is why the selectors occupy the
+/// 1000+ band; the split kept the numbering (wire-stable constants).
 pub mod session_projections {
     /// The provided service name consumers inject.
     pub const SERVICE_NAME: &str = "session-projections";
@@ -415,9 +418,9 @@ pub mod session_projections {
     ///
     /// A foldless registration pairs with updates here, and state-of
     /// answers the latest pushed cell with no fold relay (the
-    /// prompt-assembly ring cut). The selector sits at 1004 because the
-    /// shared fr-session artifact hands 1002-1003 to the persistence
-    /// band's persisted face (list/cold-read).
+    /// prompt-assembly ring cut). The selector's 1004 value predates the
+    /// decision-51 split (the shared artifact handed 1002-1003 to the
+    /// persistence band) and stays for wire stability.
     pub const METHOD_UPDATE: u32 = 1004;
     /// Checkpoint every registered unit for one session
     /// (`{id}` → `{rows: {key: {ver, seq, val}}}`).

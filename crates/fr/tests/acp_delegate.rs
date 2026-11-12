@@ -451,7 +451,7 @@ fn the_patched_acp_provider_delegates_to_a_real_child_agent() {
         .env("DEEPSEEK_API_KEY", "test-key")
         .env("DEEPSEEK_BASE_URL", parent_mock.base_url())
         .current_dir(workspace.path());
-    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(300));
+    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(120));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !timed_out,
@@ -551,7 +551,7 @@ fn the_acp_bridge_refuses_a_numeric_depth_at_mount() {
         .env("DEEPSEEK_API_KEY", "test-key")
         .env("DEEPSEEK_BASE_URL", mock.base_url())
         .current_dir(workspace.path());
-    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(300));
+    let (output, timed_out) = run_with_watchdog(command, Duration::from_secs(120));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !timed_out,

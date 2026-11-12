@@ -49,6 +49,11 @@
             approval: never
     - id: session-persistence
       name: fr-session
+    # The projections relay activation (decision 51): the session-projections
+    # service face lives in its own artifact; the relay cold-reads through
+    # the session-persistence read face (single root-config source).
+    - id: session-projections
+      name: fr-session-projections
     # Durable projection checkpoints (REQ-FR-SESSION-23): the two
     # write-behind throttles are required deployment choices (dsh base
     # patch 200/5000). The plugin injects storage-domain (manifest row),

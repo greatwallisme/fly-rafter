@@ -4538,3 +4538,51 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - 形 3（逐族 worker 补丁）：已否证，排除。
 
 **裁决项**：形 1/形 2/其他；裁后按七步合约流立片（Phase 30）。
+
+## 2026-11-12 — Phase 30 勘察定稿（投影面拆激活：全部锚点与事实链）
+
+### 消费面全景（按名 require，拆分后零改的机制基础）
+- 注册族（REGISTER/UPDATE + grant("session-projections", 自身服务)）：fr-permission-presets（plugin_shell.rs:338 grant、:369/:425 REGISTER，fold 模式）、fr-working-directory（outbound.rs:261-262 REGISTER、plugin_shell.rs:220 grant 循环 ["system-prompt","session-projections"]）、fr-token-meter（:221 grant、:234 REGISTER）、fr-sandbox（:213 grant、:259 REGISTER）、fr-tools-builtin（:2814 grant、:1215 REGISTER+:1251 UPDATE=push 模式；STATE_OF 读者 :3172/:3231/:3625）、fr-subagent（outbound.rs:469 grant、:515 REGISTER、:386 STATE_OF）。
+- session-title：REGISTER :232/:245 为 push 模式（无 fold 端点），grant 只指向 sp（:226）——零改同样成立。
+- 读者：fr-tui（inject 含 session-projections，plugin_shell.rs:71）、fr-subagent STATE_OF、fr-tools-builtin STATE_OF。
+- cache（fr-session-projection-cache/plugin_shell.rs）：inject ["storage-domain","session-projections","session-persistence"]；CHECKPOINT/HYDRATE/VIEW 三面全按名 require（:184/:210/:221）；HYDRATE 载荷自带 events（cache 侧已有日志），仅 STATE_OF 转发腿+CHECKPOINT 物化腿触发投影激活冷读。
+- 机制结论：全体消费者 descriptor inject 已含 session-projections（提交序保证新激活先 committed）；grants 按目标服务名解析（presets 判例已核）→ 服务名迁新激活后内核自动重定向，**七族+cache+读者代码零改**。
+
+### 冷读腿事实链（决定新激活依赖形态）
+1. 拆分后注册表冷读的两条腿会触发磁盘读：STATE_OF relay 模式（projections.rs:293）与 CHECKPOINT 物化（:482）。HYDRATE 不触发（载荷自带 events）。
+2. WireColdRead（fr-session/plugin_shell.rs:147-177）现走 fr-session 内部 pub(crate) cold_read_stored_log（backend.rs:1279，未导出）+ EventVocabulary 快照。
+3. 词汇表在冷读路径惰性（三证据）：a) fr-wire/event.rs:6+测试「unknown_event_type_is_retained_verbatim_with_ignorable」——未知类型解码为 Unknown 逐字保留且 JSON 往返恒等（fold 载荷本就是 JSON）；b) v4 行准入（persist/v4_checks.rs:987 assert_v4_row_admission）对未知类型不拒——仅 ignorable developer/message 走 knows() 早退臂（core 词表下跳过更多形状检查=更宽，绝不新增拒绝）；c) refuse_unknown_required 唯一调用点=restore 门（session.rs），不在冷读路径。
+4. 但直读磁盘需 sessions root：fr-session 行有 root 覆盖键（RowConfig/fr-schema rail），四个 bundle 现均无 root 配置（烘焙链 FR_SESSIONS_ROOT→FR_HOME→HOME）；用户 patch 设 root 时直读激活若不同步配置=静默错读。经 sp 读面（METHOD_PERSISTED_COLD_READ 回复 {"log":{header,inheritedEventCount,events}} 完整，service.rs:966-969）则根配置单源、零 fr-session 依赖、零词汇表问题；拓扑=projections→sp（声明 inject），sp 零出边（纯汇）无环。
+5. 折叠腿（WireFoldCaller）迁新激活原样（grant 覆盖）；descriptor=provide ["session-projections"]、inject 依冷读腿选项、listen {}。
+
+### 拆分面精确锚点
+- fr-session 瘦身：lib.rs:20 `pub mod projections` 删；plugin_shell.rs: :37 use、:57-63 七个 re-export、:71 descriptor provide 双改单、:147-211 WireColdRead+WireFoldCaller 迁移、:214-218/:293-301/:310-321 ShellState 三字段→两字段（with_parts 签名变）、:437-449 投影分发臂删、:470-472 `other >= METHOD_PROJECTIONS_REGISTER` 臂并入通用 unknown（error 文案 866 测试同步改）、:700/:712-756/:831-838/:858-901 壳测试四处投影引用删；backend.rs:1267 注释更新。词表/declare/describe/persistence 全臂不动。
+- 新 crate fr-session-projections：形态判例=fr-permission-presets Cargo.toml（cdylib+rlib、无 feature gate；无 rlib 消费者无撞号险；cache 的 plugin-export feature 仅因其 rlib 被别家测试二进制链接）；依赖=dougong-abi+fr-wire+serde+serde_json（+fr-session 仅在直读腿选项）；projections.rs 1066 行代码+11 内联测试随迁（ColdLogRead trait 签名可随冷读腿选项简化）；壳=cache/plugin_shell.rs 形（HostLink 复制+require 环+setup null host 拒激活）。
+- workspace：Cargo.toml members 增行（显式清单）；四 bundle（headless/tui/sdk/acp fr.patch.yml）session-persistence 行后各增一行（id: session-projections、name: fr-session-projections、无 config）；crates/fr/tests/host_boot.rs:68 REQUIRED_ARTIFACTS 增 "fr-session-projections"。
+- fr-wire：services.rs:397 owner 注释+:399-402「ride the same artifact」句+METHOD_UPDATE :511-515 号段理由句改历史性措辞；常量值全部不动。quality_scope_gates.rs:80 FR_WIRE_SERVICE_NAMES 含 session-projections=服务名清单，不动。
+- cache：ProjectionsWire 零改（按名解析跟随）；其 core.rs/worker.rs 测试承载 REQ-FR-SESSION-23 另 6 枚绑定选择器，不动。
+
+### 合同与绑定面
+- 绑定存活机制：bind-session-tests.py 选择器=cargo test 名（非路径）；REQ-FR-SESSION-23 的 4 枚绑定指向 fr-session/src/projections.rs 内联测试（hydrate_seeds_push_rows_and_advances_fold_units / hydrate_passes_the_seed_and_watermark_to_fold_units / view_serves_only_version_matching_rows_at_the_lowest_watermark / checkpoint_answers_per_session_rows_and_keeps_sessions_isolated）——随迁保名即存活；lifecycle 选择器解析按名跑 cargo test，跨 crate 同名匹配。cache 侧 6 枚选择器宿主不变。
+- 治理面（拆分的必然后果，非分叉）：PRD 127 行「另 dsh 服务缝 session-projections 由 fr-session provide」句改归属；PRD 184（4.5 布局段）新 crate 归入 cdylib 插件清单（无例外集变化）；doc/requirements-intake.md REQ-FR-SESSION-23 块「fr-session 投影注册表」句改「fr-session-projections 激活的投影注册表」→ 全管线 regen（import→accepted×20→draft-specs→refine-drafts→sed depends→三绑定脚本重放）。
+- 验收铁律（简报）：serial acp_delegate ≥6 连绿（挂死绝迹+reentrancy_cycle 快败绝迹）+golden 对拍复跑（日志结构不变）+host_boot+session e2e 全绿+四关。
+- 坑账继承：Edit 大块退化用 python 锚定替换；rg -r 陷阱；watchdog 300s 待回 120s；dougong 勿降 0.8.0；FR_KERNEL_DEBUG 账本判例；多进程混读先对 activation 映射。
+
+## 2026-11-12（续二）— closing-message flake 排查全账（systematic-debugging 流程）
+
+### 已证缺陷与修复（各自独立可证）
+1. **title grant 缺失**（checkpoint 回归，基线对照已证）：fr-session-title 的 grant 指向 session-persistence 面一枚；拆分后 relay（fr-session-projections）拿不到授权 → cache CHECKPOINT 物化 title fold 单元 → session-title.1705 undeclared → checkpoint 全空。修复=title 补第二枚 grant("session-projections","session-title")（plugin_shell.rs setup）。checkpoint 测试 0.42s 绿。
+2. **瞬态 Idle 发布**（三处 convergence）：kick/run_maintenance/converge_maintenance 都是先 commit(Idle)（发布 Idle）再 replay wake——whenIdle 消费者在交接窗可误判完成。修复=commit_handoff（内部入 Idle、发布状态保持 Running），三处走 handoff 分支。agent-loop 141 测绿。
+3. **agent#6 查询面不含排队命令**：decision 46 查询面只读 StatusCell；mailbox 里已入队未 drain 的命令（结算通知的 queue-turn）对查询不可见。修复=查询面折叠 has_commands（有未 drain 命令即答 Running）+ runner 退出条件加 agent_settled 同步栅栏（fail-soft）。headless 66 测绿。
+4. **finish_settlement 顺序**：delivery 先于 settled 旗（同线程序：通知入队先于 wait-for-children 旗翻转）。
+
+### 观测方法教训（observer effect 实证）
+- FR_KERNEL_DEBUG=1 的逐 require 文件 I/O **重排了竞态时序**：插桩批 60/60 绿、release 批 ~30% 败——被观测行为被观测手段改变。修正=新增三条**冷路径**追踪（grant-insert/grant-miss/grant-b1-fail + realm-b1-fail，仅故障瞬间落盘 /tmp/grant_trace_<pid>.log），热路径 kdebug 保持门控。
+- 失败轮的 grant trace 全表完好（subagents→system-prompt 每轮正确插入、零 miss/零 b1-fail）⇒ **undeclared 不走 host_require 的 grant 路径** ⇒ realm_require（realm.rs:455，兜底解析全局服务后 is_child_of 拒绝，不查 grant 表）。realm-b1-fail 追踪已装，等待下一次失败落值。
+- 架构层认知（18e fiber_realm）：headless 会话 agent=realm-spawned child activation；其 section require 走 realm 通道。turn 1 的 906 成功/turn 2 失败的解析差异=委托动作对 session realm 内容的改变（待 realm-b1-fail 值终审）。
+- depth 测试单跑 12/12 绿——联合跑的失败含 CPU 争用成分。
+
+### 验证状态（诚实账）
+- checkpoint 测试（title grant 修复）：隔离绿。
+- delegate the_patched：修复后各批次绿率显著上升（60 连插桩批=被污染不可信；release 批 solo 波动 7-33%），**未达 ≥6 连绿铁律的定案标准**——100 轮后台长猎（bv5wz4l42）+ 冷追踪自动捕获进行中。
+- 手续性回归：handoff/reorder/fence 各有单测；三处 convergence 语义="Idle 发布 ⇒ 既定工作排空"（dsh whenIdle 契约的正名实现）。

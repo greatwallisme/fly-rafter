@@ -1221,15 +1221,21 @@ impl Manager {
     fn finish_settlement(&self, activation: &Activation) {
         let result = self.capture_result(activation);
         let _ = self.seams.session_flush(&activation.child_id);
+        // Delivery precedes the settled flag, in this thread's order: the
+        // delivery's agent require enqueues the notice (the runner's
+        // agent-status fence reads Running from that instant), so the
+        // wait-for-children flag can only flip false after the fence is
+        // armed — the runner can never settle between the flag and the
+        // queued turn (the acp_delegate closing-message flake).
+        if activation.announced {
+            let _guard = DeliveryInFlight::new(self, activation.parent_id.clone());
+            self.deliver_settlement(activation, &result);
+        }
         {
             let mut resident = self.resident.lock().expect("resident lock");
             if let Some(current) = resident.get_mut(&activation.child_id) {
                 current.settled = true;
             }
-        }
-        if activation.announced {
-            let _guard = DeliveryInFlight::new(self, activation.parent_id.clone());
-            self.deliver_settlement(activation, &result);
         }
         activation.pool.release();
         {

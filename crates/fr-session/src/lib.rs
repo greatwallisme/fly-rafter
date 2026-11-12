@@ -12,7 +12,6 @@ pub mod fork;
 pub mod message_projection;
 pub mod persist;
 pub mod plugin_shell;
-pub mod projections;
 pub mod repair;
 pub mod service;
 pub mod session;

@@ -310,6 +310,29 @@ fn read_total(deps: &RunnerDeps, session_id: &str) -> Result<u64, String> {
 /// The probe is advisory and fail-soft: an absent or refusing service
 /// reads as "no children" (the dsh optional-chaining face — a headless
 /// composition without the subagent plugin must not hang the run).
+/// The synchronous whenIdle fence (decision 46's query face): the
+/// event-observed status lags the queue — a settlement notice enqueued
+/// between the turns publishes no new event until the queued turn's
+/// driver wakes — so the completion check must probe the agent's query
+/// face, which folds undrained inbound commands into Running. Fail-soft:
+/// an absent or refusing service reads as idle (the headless composition
+/// without the agent plugin must not hang the run).
+fn agent_settled(deps: &RunnerDeps, session_id: &str) -> bool {
+    let Ok(payload) = encode(
+        &serde_json::json!({ "sessionId": session_id }),
+        "agent status probe",
+    ) else {
+        return true;
+    };
+    let Ok(reply) = require(deps, agent::SERVICE_NAME, agent::METHOD_STATUS, &payload) else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+        return true;
+    };
+    value.get("status").and_then(serde_json::Value::as_str) != Some("running")
+}
+
 fn children_progressing(deps: &RunnerDeps, session_id: &str) -> bool {
     let Ok(payload) = encode(
         &serde_json::json!({ "sessionId": session_id }),
@@ -872,6 +895,7 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
             let idle_seq = read_total(deps, &session_id)?;
             if !children_progressing(deps, &session_id)
                 && observer.status == Some(AgentStatus::Idle)
+                && agent_settled(deps, &session_id)
                 && read_total(deps, &session_id)? == idle_seq
             {
                 break;

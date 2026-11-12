@@ -1263,9 +1263,11 @@ fn not_found(id: &SessionId) -> PersistError {
 }
 
 /// Cold-reads one stored session's decoded log — header, inherited count,
-/// and events — without opening a handle or taking any lease: the
-/// `session-projections` relay's read source (Q110′A′: the crate reads
-/// the log; the registry holds no cell in M1, so every read re-scans).
+/// and events — without opening a handle or taking any lease: the backing
+/// read of the persistence face's `PERSISTED_COLD_READ` wire method (the
+/// dsh `readColdSessionLog` form; the fr-session-projections relay
+/// consumes it through the wire face since decision 51, so this path
+/// never crosses a plugin boundary directly).
 ///
 /// The vocabulary snapshot is taken per call, so events of types declared
 /// after this backend-free path was set up still decode. `Ok(None)` marks
