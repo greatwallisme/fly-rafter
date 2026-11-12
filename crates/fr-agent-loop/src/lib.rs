@@ -19,6 +19,7 @@ pub mod agent_service;
 pub mod assistant_stream;
 pub mod driver;
 pub mod driver_factory;
+pub mod fold_endpoint;
 pub mod inbox;
 pub mod llm_client;
 pub mod loop_inbox;

@@ -4621,3 +4621,25 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 ### 更正记录（2026-11-12，用户质问后补全）
 - 此前对 tui_smoke 的记录只有标签（"时序竞态/直跑绿败交替"），无实况。已补全证据档案 `tui-smoke-flake-evidence.md`（同目录）：今日运行账（直跑 1 绿 2 败+门内恒败）、失败点 tui-smoke.sh:106 wait_for "echo smoke-one"（可见视口轮询无 -S 回滚）、超时时刻 pane 原文、**关键未解释观测=脚本未发 y 而 smoke-one 卡已 ✓ 结案**、假说三枚（H-a 视口滚动/H-b 批量工具卡时序（dump 相容度最高）/H-c 本片查询折叠嫌疑待排除）与四步取证协议。
 - 承认缺口：失败轮工作目录与会话日志被脚本退出清理销毁（工具调用序无法追溯），pane dump 仅存于本会话 transcript——本档为准。
+
+## 2026-11-12 — /plan 不可用根因调查（Phase 32 前置插片，tmux 实机取证）
+
+**定性：真缺陷（装配漏接线），非"未实现"。** /plan 命令、plan-mode 控制器、服务面、文案族、合同场景全部在案，唯独 fr-agent-loop 漏注册 `turnBoundary` 会话投影。
+
+**证据链（tmux 探针 + 源码锚点，探针工作区 /tmp/fr-plan-probe-vq9cZQ 已留档）**：
+1. `/plan`（裸/带消息）→ dylib call(method=1301 plan-mode SET) 失败：`plan-mode requires the turnBoundary session projection`；缓冲不清、只吐原始 JSON notice。`/plan off` 在 plan 未开启时因 set() Noop 早退（plan_controller.rs:149-151）侥幸可用。
+2. 投影读取点：fr-tools-builtin/plan_controller.rs:236-242 `has_open_turn` 读 `turnBoundary` STATE_OF → None → fail-closed。
+3. 注册缺口：`fold_turn_boundary` 仅 driver.rs:798-800 本地 fold 自用；fr-agent-loop descriptor（plugin_shell.rs:81-86）inject 无 session-projections、全 crate 零 METHOD_REGISTER 调用。dsh 真源 packages/core/agent-loop/src/index.ts:378-380 激活期注册 turnBoundary + inbox 两投影。
+4. 同根断裂面（全部读 turnBoundary）：exit_plan_mode 工具（mid-turn set 必经 has_open_turn，模型侧同样炸）；goal_tools.rs:123-136 open_turn_events → None 即 `GOAL_TOOL_DRIVER_REQUIRED`（模型侧 goal update/blocked 动作全断）；session_query_tools.rs:253-255 caller_of 拿 None 静默降级（in-turn 判定失真）。
+5. dsh 投影注册全普查 vs fr：token-meter 3 件/llm-retry 1/plan/goal/userQuestion/permission-presets/working-directory/title 等均已在 fr 对位注册；缺口=turnBoundary+inbox 两件（均属 agent-loop）。
+6. 合同面：agent spec（task-req-fr-agent-loop-agent.spec.md）零投影注册场景=漏项（洞穿过 lifecycle 的原因，同 tui_bug.md 第 5 节形态）；commands spec `/plan` 场景绑域测+控制器 fake-seams 单测，替身 stub 掉 plan-mode 应答（tests/builtins.rs:622-638），装配缺口在替身边界外——验证层级缺口，需真装配链钉测。
+7. 修复载体判例勘察：六族 fold 端点判例（permission-presets/plugin_shell.rs:362-366）=`{key, stateVersion, fold:{service,method}}`，relay 回调 registrant 服务面 FOLD（FoldEndpoint: projections.rs:67-72，cold-read log 含 header+inherited prefix+events）；3A foldless+push 判例（fr-tools-builtin/plugin_shell.rs:1189-1222）=自持状态四件。turnBoundary 属日志折叠型（纯 fold、事件驱动），判例内归类=fold 端点族。
+8. 顺带观察（范围外，登记不修）：TUI 命令结果块把 \n 吞成一行（/goal 输出 "Goal createdStatus: activeObjective:…" 全粘连）；/goal 命令本体全链正常。
+9. 探针脚本缺陷教训：tmux 冒烟脚本连续探点必须 C-u 清缓冲，否则上一探点输入污染下一探点（首轮 P1-P3 的 `//plan` 形态即此）；生成退化复现一次（bash 脚本出现 `de ]]`/`0.Fifty` 碎片），bash -n 写后即验拦住。
+
+## 2026-11-12 — Phase 32 前置勘察：dsh /details 命令面真源（pinned commit 7248b5ec8f）
+- `/details` 是 **TUI 层本地命令**（apps 期 packages/ui/tui/src/index.ts:1169-1190 runDetails）：直接改 UI 态（showReasoning/toolsVisibility）+rebuildTranscript，非 commands 服务往返——fr 侧对位载体应在 fr-tui 输入路径本地注册（服务化反而跨边界绕远）。
+- 语法逐字：无参=details 选择器；`collapsed|expanded|hidden`=工具卡可见性；`reasoning [on|off]`（裸 reasoning=取反）；未知参=`Unknown /details argument "X". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]`。
+- setReasoning（index.ts:1117-1132）：置态+rebuild+活跃流 setShowReasoning+notice `Reasoning blocks shown/hidden.`（Reasoning 先于 visibility，注释=reasoning 的 rebuild 会吞 visibility notice）。
+- showReasoning 初值来自 config（config.ts:71 默认 true）——fr 对位：fr-config tui 段 show-reasoning 键（boot 读初值，/details 改会话态，渲染读会话态），与已裁方案 2 一致。
+- 帮助行（index.ts:1200）：`Ctrl+R toggle reasoning`——fr 键位表无此行（Ctrl+R 已判给子代理视图），/details 入口下帮助文案需对齐（是否加 hint 行待裁）。

@@ -360,7 +360,9 @@ fn queue_len(inbox: &LoopInbox, target: InboxTarget) -> i64 {
 
 /// Reads the committed splice payload back out of the appended event (the
 /// insert events read the log, not the caller's input).
-fn committed_splice(event: &fr_wire::event::SessionEvent) -> Result<InboxSplice, String> {
+pub(crate) fn committed_splice(
+    event: &fr_wire::event::SessionEvent,
+) -> Result<InboxSplice, String> {
     let SessionEventData::Unknown(unknown) = &event.data else {
         return Err(format!(
             "inbox splice event \"{}\" carries typed {} data",

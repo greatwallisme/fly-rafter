@@ -52,10 +52,10 @@ use crate::session_reads::SessionReadsClient;
 /// them without pulling this shell's FFI export object into their
 /// link); the re-exports keep this path stable.
 pub use crate::agent_service::{
-    METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INJECT,
-    METHOD_LIVE, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
-    METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
-    METHOD_STEER, SERVICE_NAME,
+    METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX,
+    METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
+    METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS,
+    METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
 };
 
 /// The dylib artifact's plugin name.
@@ -75,14 +75,14 @@ pub const EV_TOOLS_SETTLED: u32 = 2;
 pub const EVENT_TOOLS_SETTLED: &str = "tools/settled";
 
 /// The descriptor the loader consumes: provides the `agent` service,
-/// injects the five consumed services, listens for the provider stream
+/// injects the six consumed services, listens for the provider stream
 /// and tool settle notifications. The version is sourced from crate
 /// metadata so it cannot drift from the artifact.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-agent-loop\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"agent\"],\"inject\":[\"llm\",\"tools\",\"system-prompt\",",
-    "\"session-persistence\",\"skills\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
+    "\"session-persistence\",\"session-projections\",\"skills\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
 )
 .as_bytes();
 
@@ -1033,7 +1033,8 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
                 "name": PLUGIN_NAME,
                 "service": SERVICE_NAME,
                 "injects": [
-                    "llm", "tools", "system-prompt", "session-persistence", "skills"
+                    "llm", "tools", "system-prompt", "session-persistence",
+                    "session-projections", "skills"
                 ],
                 "abiVersion": ABI_VERSION,
             }))
@@ -1135,6 +1136,7 @@ fn dispatch_lifecycle(
             Role::Child => dispose_local_session(state, payload),
             _ => parent_dispose_arm(state, payload),
         }),
+        METHOD_FOLD | METHOD_FOLD_INBOX => Some(crate::fold_endpoint::serve(method, payload)),
         _ => None,
     }
 }
@@ -1838,6 +1840,31 @@ unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         }
     }
+    // The projection registrations (the 2026-11-12 assembly-gap fix; dsh
+    // agent-loop/index.ts:378-380 registers the same pair at activation).
+    // The relay cold-folds through this activation's fold endpoints, so
+    // the fold-call grant rides the committed inject — session-projections
+    // resolves before setup runs (the presets grant is the precedent).
+    if let Err(error) = outbound.grant(
+        fr_wire::services::session_projections::SERVICE_NAME,
+        fr_wire::services::agent::SERVICE_NAME,
+    ) {
+        eprintln!("fr-agent-loop: grant session-projections <- agent failed: {error:?}");
+        return std::ptr::null_mut();
+    }
+    for registration in crate::fold_endpoint::registrations(METHOD_FOLD, METHOD_FOLD_INBOX) {
+        let Ok(bytes) = serde_json::to_vec(&registration) else {
+            return std::ptr::null_mut();
+        };
+        if let Err(error) = outbound.require(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_REGISTER,
+            &bytes,
+        ) {
+            eprintln!("fr-agent-loop: projection register failed: {error:?}");
+            return std::ptr::null_mut();
+        }
+    }
     // Declare the loop's durable extension event to the process-wide
     // vocabulary aggregate (the Q34A activation-time channel; the
     // fr-approval setup declare is the precedent). The driver writes
@@ -2068,6 +2095,153 @@ mod tests {
         })
     }
 
+    // --- The projection registrations (the 2026-11-12 assembly-gap
+    // fix): a recording vtable drives the real `setup` and pins the two
+    // REGISTER payloads plus the fold-call grant.
+
+    /// One recording host: grants and requires land here; every require
+    /// answers the empty-object JSON reply.
+    struct SetupRecording {
+        grants: Mutex<Vec<(String, String)>>,
+        requires: Mutex<Vec<(String, u32, Vec<u8>)>>,
+    }
+
+    impl SetupRecording {
+        fn new() -> Self {
+            Self {
+                grants: Mutex::new(Vec::new()),
+                requires: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    unsafe extern "C" fn recording_require(
+        host: *mut c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake.
+        let recording = unsafe { &*(host.cast::<SetupRecording>()) };
+        // SAFETY: both slices are readable for their lengths per the
+        // vtable contract.
+        let service =
+            unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
+                .unwrap_or_default()
+                .to_owned();
+        // SAFETY: the payload slice is readable for `in_len` bytes per
+        // the vtable contract.
+        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+        recording
+            .requires
+            .lock()
+            .expect("requires lock")
+            .push((service, method, payload));
+        let reply = b"{}";
+        // SAFETY: the reply follows the caller-owned buffer protocol.
+        // The recording fake answers best-effort: a capacity loss only
+        // degrades a reply the setup arms never decode.
+        let _ = unsafe { dougong_abi::write_out(reply, out_buf, cap, out_len) };
+        STATUS_OK
+    }
+
+    unsafe extern "C" fn recording_grant(
+        host: *mut c_void,
+        target: *const u8,
+        target_len: usize,
+        granted: *const u8,
+        granted_len: usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake.
+        let recording = unsafe { &*(host.cast::<SetupRecording>()) };
+        // SAFETY: the target name slice is readable for `target_len`
+        // bytes per the vtable contract.
+        let target = unsafe { std::str::from_utf8(std::slice::from_raw_parts(target, target_len)) }
+            .unwrap_or_default()
+            .to_owned();
+        // SAFETY: the granted name slice is readable for `granted_len`
+        // bytes per the vtable contract.
+        let granted =
+            unsafe { std::str::from_utf8(std::slice::from_raw_parts(granted, granted_len)) }
+                .unwrap_or_default()
+                .to_owned();
+        recording
+            .grants
+            .lock()
+            .expect("grants lock")
+            .push((target, granted));
+        STATUS_OK
+    }
+
+    #[test]
+    fn setup_registers_turn_boundary_and_inbox_with_fold_grant() {
+        use dougong_abi::HostExports;
+        let recording = Box::leak(Box::new(SetupRecording::new()));
+        let host = HostExports {
+            host_handle: std::ptr::from_ref(recording).cast_mut().cast::<c_void>(),
+            require: recording_require,
+            emit: quiet_emit,
+            grant: recording_grant,
+            dispatch: crate::outbound::noop_dispatch,
+            realm_spawn: crate::outbound::quiet_realm_spawn,
+            realm_retire: crate::outbound::quiet_realm_retire,
+            realm_require: crate::outbound::quiet_realm_require,
+        };
+        let config = b"{}";
+        // SAFETY: `setup` is the ABI entry the loader calls once per
+        // activation; the vtable and config bytes stay alive for the
+        // call, and the returned handle is reconstructed below.
+        let handle =
+            unsafe { super::setup(std::ptr::from_ref(&host), config.as_ptr(), config.len()) };
+        assert!(
+            !handle.is_null(),
+            "setup declines: the fake host refused a leg"
+        );
+        // SAFETY: the handle is the Box pointer `setup` leaked; the
+        // reconstruction mirrors `Box::into_raw`.
+        drop(unsafe { Box::from_raw(handle.cast::<super::ShellState>()) });
+
+        let grants = recording.grants.lock().expect("grants lock").clone();
+        assert!(
+            grants.contains(&(
+                fr_wire::services::session_projections::SERVICE_NAME.to_owned(),
+                "agent".to_owned()
+            )),
+            "the fold-call grant is missing: {grants:?}"
+        );
+
+        let requires = recording.requires.lock().expect("requires lock").clone();
+        let registers: Vec<_> = requires
+            .iter()
+            .filter(|(service, method, _)| {
+                service == fr_wire::services::session_projections::SERVICE_NAME
+                    && *method == fr_wire::services::session_projections::METHOD_REGISTER
+            })
+            .collect();
+        assert_eq!(registers.len(), 2, "exactly two projection registrations");
+        let rows: Vec<serde_json::Value> = registers
+            .iter()
+            .map(|(_, _, payload)| serde_json::from_slice(payload).expect("register payload json"))
+            .collect();
+        assert_eq!(rows[0]["key"], "turnBoundary");
+        assert_eq!(rows[0]["stateVersion"], 2);
+        assert_eq!(
+            rows[0]["fold"],
+            serde_json::json!({"service": "agent", "method": super::METHOD_FOLD})
+        );
+        assert_eq!(rows[1]["key"], "inbox");
+        assert_eq!(rows[1]["stateVersion"], 1);
+        assert_eq!(
+            rows[1]["fold"],
+            serde_json::json!({"service": "agent", "method": super::METHOD_FOLD_INBOX})
+        );
+    }
+
     #[test]
     fn descriptor_declares_the_loop_surface() {
         let parsed: serde_json::Value = serde_json::from_slice(super::DESCRIPTOR).expect("json");
@@ -2081,6 +2255,7 @@ mod tests {
                 "tools",
                 "system-prompt",
                 "session-persistence",
+                "session-projections",
                 "skills"
             ])
         );

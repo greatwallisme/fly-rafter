@@ -96,6 +96,18 @@ pub mod agent {
     /// activation joins its local driver directly. Callers cancel and
     /// flush first.
     pub const METHOD_DISPOSE: u32 = 15;
+    /// `{header, inheritedEventCount, events, seed, fromSeq}` → `{state}`.
+    ///
+    /// The session-projections relay's fold-call face for the
+    /// `turnBoundary` and `inbox` registrations (dsh
+    /// agent-loop/index.ts:378-380 registers the same pair). Pure: no
+    /// outbound requires inside; the parent activation answers for any
+    /// session, including realm children (the fold reads only the
+    /// supplied rows).
+    pub const METHOD_FOLD: u32 = 16;
+    /// The same fold-call face for the `inbox` registration; one
+    /// endpoint per registration because the request names no key.
+    pub const METHOD_FOLD_INBOX: u32 = 17;
 }
 
 /// The `'session-persistence'` service face (owner crate `fr-session`).

@@ -136,6 +136,21 @@ expect_absent "spill-local:"
 expect_absent "Current runtime context"
 expect_visible "Context · runtime-context"
 
+# 5c. The /plan probe (2026-11-12 projection-registration wiring): the
+#     plan-mode SET rides the turnBoundary STATE_OF cold read, whose fold
+#     call lands on the agent-loop's fold endpoint. Before the registration
+#     existed this exact step failed fail-closed with "plan-mode requires
+#     the turnBoundary session projection". Ctrl+U first: every probe here
+#     starts from a clean line.
+wait_for "idle"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/plan"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Plan mode on. Use /plan off to leave."
+expect_absent "plan-mode requires"
+
 # 6. Idle double Ctrl+C exits with code 0 and restores the terminal; stdout
 #    stays data-only for the whole run. The exit anchor is the exit-code
 #    file: LeaveAlternateScreen restores the main screen (and the launcher

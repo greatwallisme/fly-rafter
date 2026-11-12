@@ -273,9 +273,32 @@ fr: acp: frame delivery failed: the ACP connection is closed
 - 插桩纪律：FR_KERNEL_DEBUG 热路径日志会**重排竞态时序**（当日 60 连绿=假绿实证）；竞态诊断一律用冷路径专用追踪（dougong checkout 已有 grant_trace 范例）。
 - delegate closing-message flake 已修（三修复：title 第二枚 grant / convergence handoff / runner 同步 fence+settlement 重排），本片动工前先 serial 10 连确认基线仍绿。
 
+### Phase 32 — TUI reasoning 渲染专项（2026-11-12 用户裁：单独立项）
+**Status:** pending（本节自包含；卷宗=tui_bug.md（本目录）——流式思考已接、落定思考被 assistant_visible_text 丢弃（model.rs:477-484/979-991）、Block::Reasoning 死变体（model.rs:130/ui.rs:342 无构造点）、零测试覆盖、合同零场景=漏项非违约）
+
+**待裁决（开工时先呈，编号沿用）**：Q2a 落定思考渲染（a 对齐 dsh / b 不渲染写明）；Q2b show-reasoning 键（a 默认开 / b 默认关 / c 不引入）；Q2c 切换入口（a `/details reasoning` / b Ctrl+E；Ctrl+R 已被 PRD 18.2 占用，动键位=PRD 修订先裁）；Q2d 视觉（a dsh Reasoning 小标题+暗斜体 / b 现状 `…` 前缀）；Q2e 七步序（a 先补合同场景再改码）；观察项 F（`--session-id` 无 transcript 回填）已并入本片核查范围。
+**dsh 真源锚点**：packages/ui/tui@7248b5ec8f——config.ts:34,71,105,148,179,207（showReasoning 默认 true）/ transcript.ts:190-214,330-370 / index.ts:1117-1132（Ctrl+R toggleReasoning）,1169-1190,1200。
+**坑账**：修复面=fr-tui model.rs assistant_visible_text 拆两路（text→Block::Assistant，reasoning→Block::Reasoning 相邻推入）；数据层无损（v4 日志 reasoning 块完整，task-req-fr-session-v4.spec.md:22）；候选方案三选一互斥（报告第 8 节），禁保留现状（死变体+零覆盖=最差档）。
+
 ### Phase 31.5 — 测试残留自清理专项（2026-11-12 用户硬规矩：临时物只进 /tmp + 谁创建谁自动删除）
-**Status:** complete（2026-11-12：夹具自清理 8 文件 + 6 件 residue 钉测 + 连带卫生两件；随片根修 compile_bug release 链接失败（37 build.rs，全量 release 门 EXIT=0）与 tui 冒烟竞态（7 处 mock 守卫=标题边带偷剧本槽位，直跑三连 PASS）；四关判例形状收口——no-fail-fast 全量 2775 过/8 败全为负载形态既有族且隔离复跑全绿。提交待用户裁 Q1。）
+**Status:** complete（2026-11-12 commit c326cd0：夹具自清理 8 文件 + 6 件 residue 钉测 + 连带卫生两件；随片根修 compile_bug release 链接失败（37 build.rs，全量 release 门 EXIT=0）与 tui 冒烟竞态（7 处 mock 守卫=标题边带偷剧本槽位，直跑三连 PASS）；四关判例形状收口——no-fail-fast 全量 2775 过/8 败全为负载形态既有族且隔离复跑全绿。用户裁 Q1 提交/Q2 立项 Phase 32/Q3 删 compile_bug.md+tui_bug.md 移卷宗，均已执行。）
 **已修**：landlock_e2e（拒绝臂改 ReadOnly 授权集+目标落 /tmp+全路径 teardown；spec 选择器保持原名零合同改动，lifecycle passed）；compaction spill shape/store_persists teardown。home 残留已清零（fr-test-tmp/probe-tmp 690MB/fr-sandbox-e2e-out 全删）。
 **残留家族清单（创建点已定位，待逐族补 teardown）**：fr-compaction-shell-{compact-now-cancel-mid,success,spill-image-wire,spill-store-face}-*（fr-compaction plugin_shell.rs:2739 temp_root 帮手——失败/取消路径漏清理）；fr-session-service-drain-*、fr-file-store-reclaim-idx-*、fr-acp-delegate-work-*（acp_delegate.rs）、fr-tui-smoke-*（tui_smoke.rs/tui-smoke.sh）。
 **2026-11-12 核实**：fr-acp-delegate-*（acp_delegate.rs:93-117 已有 Drop TempDir）与 fr-tui-smoke-*（tui-smoke.sh:26-38 已有 trap cleanup EXIT+rm -rf，TUI_SMOKE_KEEP=1 显式保留例外）两族无需补 teardown；前四族自清理已落树（8 文件 diff，五 crate 测试全绿）。
 **做法**：每族测试尾 teardown（含 panic 路径=结构化清理或 std::process 内 atexit 兜底），tmp 根统一 std::env::temp_dir()；补"零残留"钉测（跑后断言 temp_dir 下无本族前缀目录）。每族独立验收+四关。/tmp 磁盘型切换完成后本片全量跑一遍全仓门验证零残留。
+
+### Phase 33 — /plan 装配修复：agent-loop 注册 turnBoundary+inbox 投影（2026-11-12 用户四裁 A/A/方案2/a）
+**Status:** complete（单提交已入：fold 端点载体+inbox 同片补注册+合同四场景 lifecycle 42/42 quality 1.0+四关判例形状回执+tui 冒烟 /plan 探点首轮实跑即绿；guard 4 线=既定队列+provider_wiring 负载形态族隔离 6/6；stamp 干跑 Spec-Passing true 42/42；底层经验判例落 doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md。片 2=Phase 32 reasoning 渲染方案 2 待开工。）
+
+**裁决**：载体 A=fold 端点注册（六族判例）；inbox 同片补注册；Phase 32 reasoning=方案 2（对齐 dsh 全量）+入口 /details reasoning on|off。
+
+**实施步骤**：
+1. 合同：agent spec（task-req-fr-agent-loop-agent.spec.md）补三场景——①激活期注册两投影带 fold 端点+grant relay（绑真装配链 e2e）②turnBoundary FOLD 冷读折叠语义（绑单测）③inbox FOLD 重建 pending 输入（绑单测）；Decision 行记 Q1-A 载体与 inbox 同片两裁决 → lint 0.7
+2. 实现：descriptor inject += session-projections；agent_service.rs METHOD_FOLD=16；setup 增 grant(session-projections←agent)+两 REGISTER（turnBoundary v2/inbox v1，fold:{service:"agent",method:16}）；dispatch 增 FOLD 臂（payload {header,inheritedEventCount,events,seed,fromSeq}→{state}；turnBoundary=serde 解码行→fold_turn_boundary；inbox=spliced 解码→fold_inbox）；driver.rs 本地 fold 保留（消 agent↔relay 互读环，注释记因）
+3. 测试：fr-agent-loop fold handler 单测（两投影解码+尾折+应答形状+无效 splice 拒绝）+descriptor 钉测更新；真装配链 e2e=tui_smoke.sh 增 /plan 探点（"Plan mode on." 断言）+tui_smoke.rs 适配
+4. 收口：四关 → lifecycle（agent spec+commands spec）→ guard → explain/stamp → 提交
+
+**契约锚点（已勘察）**：fold wire 请求 {header,inheritedEventCount,events,seed,fromSeq}→应答 {state}（fr-session-projections/plugin_shell.rs:143-176）；REGISTER {key,stateVersion,fold:{service,method}}（projections.rs:190-199）；FoldEndpoint service=registrant 自己的 provide 名；grant 判例 presets plugin_shell.rs:362-366+agent-loop setup 已有 D31 grant 循环（plugin_shell.rs:1826-1836）；SessionEvent serde 往返判例 fr-session/session.rs:1572；fold_inbox 类型件 inbox.rs:167。
+
+### Phase 32 执行细节（裁决后补记）
+方案 2 落地面：fr-tui model.rs assistant_visible_text 拆两路（reasoning→Block::Reasoning 相邻推入，激活死变体）；纯 reasoning 消息也产块（dsh hasVisibleBody 同态）；ui.rs Reasoning 小标题+暗斜体（对齐 dsh transcript.ts:210-214 视觉）；show-reasoning 配置键（默认 true）落 fr-config tui 段+fr-schema rail；流式渲染同一门控（model.stream_reasoning 消费点）；切换入口 /details reasoning on|off（fr-commands 新命令，dsh /details 面）；合同=TUI spec 补渲染场景+config spec 补键场景+commands spec 补 /details 场景；观察项 F（--session-id 回填）随片核查。

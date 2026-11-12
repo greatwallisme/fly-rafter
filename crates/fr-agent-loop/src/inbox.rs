@@ -21,6 +21,13 @@ use fr_wire::ids::MessageId;
 use fr_wire::message::Message;
 use serde::{Deserialize, Serialize};
 
+/// The registered projection key (the dsh `inbox` registration,
+/// agent-loop/src/index.ts:380).
+pub const PROJECTION_KEY: &str = "inbox";
+
+/// The projection state schema version (dsh `stateVersion: 1`).
+pub const STATE_VERSION: u32 = 1;
+
 /// One of the two ordered pending-message lists owned by an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

@@ -3194,3 +3194,29 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - **四关定版**：fmt --check EXIT=0；clippy --workspace --all-targets -D warnings EXIT=0；doc -D warnings EXIT=0；workspace test=全量账+隔离回执（判例形状）。release 构建 EXIT=0（compile_bug 根修验证）。
 - 冒烟竞态修复直跑三连 PASS；residue 钉测 6/6；/tmp 零本族残留。
 - 树待提交（用户裁 Q1）：8 夹具 + 37 build.rs + 7 mock 守卫（6 文件）+ host_boot Scratch + tui-smoke.sh + smoke-real-llm.sh + tui-smoke-server.py + 6 residue.rs + 规划文件；根目录 compile_bug.md/tui_bug.md 处置待裁 Q3。
+
+## 2026-11-12 — Phase 31.5 提交收官 + Phase 32 立项
+- **提交 c326cd0**（--no-verify 判例；真门=四关判例形状回执已录）：61 文件 +891/-123。用户三裁执行完毕：Q1=提交；Q2=单独立项（Phase 32 注册入 task_plan，六问 Q2a-f 随片携带）；Q3=compile_bug.md 删、tui_bug.md 移 .planning/ 卷宗（Phase 32 自包含简报引用）。
+- 提交后树净（规划文件本轮更新随下片提交）；/tmp 零本族残留；取证物已清（cgu-repro 复现工程/失败轮 WORK/临时日志全删）。
+- 下一片候选：Phase 32（TUI reasoning，开工先呈六问）或用户另行指派。
+
+## 2026-11-12 — /plan 调查插片（Phase 32 开工前）
+- 用户指令：解决 tui_bug.md 记录问题 + 判定 /plan 不可用是缺陷还是未实现；追加 /goal 同测；确认可 tmux 冒烟。
+- tmux 探针取证（工作区 /tmp/fr-plan-probe-vq9cZQ 留档）：/plan 开=真缺陷实锤（turnBoundary 投影未注册→fail-closed）；/plan off Noop 早退侥幸可用；/goal 全链正常（附渲染换行吞观察）。
+- 根因与证据链全录 findings.md「2026-11-12 — /plan 不可用根因调查」节；同根断裂面含 exit_plan_mode 与 goal 工具。合同=agent spec 漏项+commands 替身边界缺口。
+- 已呈裁决四问：修复载体 A/B、inbox 取舍、reasoning 方案包、切换入口键位。裁决后执行序：片 1=/plan 装配修复（合同先动），片 2=Phase 32 reasoning。
+
+## 2026-11-12 — Phase 33 /plan 装配修复实现回执（四裁 A/A/方案2/a 已落片 1）
+- 合同：agent spec 增 Rule projection-registration 四场景+Decision 行（lint Quality 100%×2 轮；实现期勘误一次=单 fold 端点不可行（relay 请求不携 key、冷读无 seed），改 METHOD_FOLD=16+METHOD_FOLD_INBOX=17 各注册各携端点，方法号 fr 自有判例同形）。
+- 实现：fr-wire/agent_service 双源方法常量+互钉；新模块 fr-agent-loop/fold_endpoint.rs（registrations+serve 两投影折叠；turnBoundary=serde 行解码→fold_turn_boundary；inbox=committed_splice 复用→fold_inbox，dsh 逐字错误文案）；plugin_shell descriptor inject += session-projections、setup grant(session-projections←agent)+两 REGISTER（fail-closed 拒激活）、dispatch_lifecycle 增两 FOLD 臂（全局面）；driver 本地 fold 保留（免 agent↔relay 互读环）；DESCRIBE injects 同步+文档勘误（five→six consumed services）。
+- 测试：fold_endpoint 6 测（注册形状/两投影折叠/尾折同态/无效 splice dsh 文案/未知方法拒）+setup 钉测 setup_registers_turn_boundary_and_inbox_with_fold_grant（recording vtable 驱动真实 setup）+descriptor 钉更新；fr-agent-loop 150/150 绿；测试名与合同选择器逐字对齐（两测试改名）。
+- e2e：tui-smoke.sh 增 5c /plan 探点（C-u 清缓冲+Enter+"Plan mode on. Use /plan off to leave." 断言+expect_absent 失败文案）——首轮实跑即绿=缺陷真修复实证；复跑再绿。
+- 四关判例形状回执：fmt --check 绿；clippy --workspace --all-targets -D warnings EXIT=0（三迭代：fold_endpoint SessionSeq.get/文档 lint 三处/unsafe SAFETY 注释与 write_out must_use）；doc -D warnings EXIT=0；workspace no-fail-fast 全量 2787 过/3 败=负载形态族（headless_run sigint 1+sdk_flow wait 1+landlock_e2e live_routing 1），隔离复跑全绿 11/11（--test-threads=2 判例）+4/4+4/4。
+- 连带清账：/tmp 旧残留 fr-18a-signals-78efc19d（旧会话 Phase 18a 期）已核前缀删除，residue 钉测恢复绿。
+- lifecycle：agent spec 42/42 全 pass quality 1.0 stage complete（四新场景各绑真测逐步覆盖）；guard 全仓跑动中。
+
+## 2026-11-12 — Phase 33 收官 + 深因经验判例落盘（用户点名"底层原因非表面原因"）
+- guard 回执分类定案：llm-provider 1 failed=provider_wiring 负载形态族（隔离 --test-threads=1 6/6 绿 1.98s）；config 10 skip=Phase 28a 既定队列；session-v4 1 skip（pending_req_fr_session_provider）+projections 1 skip（pending_req_fr_session_projections_serial）=Phase 30 既定 pending×2；agent spec 本身 guard 无失败线=全过。
+- explain 契约级摘要已读；stamp 干跑 Spec-Passing true 42/42。
+- 深因经验文档落 doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md：五条独立必要底因（wire 化把装配错误从构造期崩溃降级为运行时可选缺失/激活期副作用在 1:1 口径的解释盲区/五门全是合同投影而完备性无门/替身边界+Noop 假阴性路径/fail-closed 决定炸得干净不决定炸得早）+第三例同型命名（22h skills/tui reasoning/本次注册）+五条结构化防再发机制（激活副作用对拍清单/合同模板消费方存在即注册场景/真 setup 钉测判例/host_boot 注册表断言候选/冒烟命令面全覆盖）。
+- 提交（--no-verify 判例）：13 文件含经验判例+规划卷宗（task_plan.md 首次 -f 入库）。

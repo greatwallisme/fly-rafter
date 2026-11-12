@@ -1,0 +1,354 @@
+// Rust guideline compliant 2026-11-12
+//! The activation-level projection fold endpoints (`METHOD_FOLD` for
+//! `turnBoundary`, `METHOD_FOLD_INBOX` for `inbox`).
+//!
+//! The pure cold-log faces the session-projections relay calls back
+//! (dsh agent-loop/index.ts:378-380 registers the same pair). Each
+//! registration carries its own endpoint because the relay's fold
+//! request (`{header, inheritedEventCount, events, seed, fromSeq}` →
+//! `{"state": …}`) names no key and a first cold read carries no seed,
+//! so one shared endpoint could not route between the two folds.
+//! `seed`/`fromSeq` tail-fold semantics mirror the presets precedent:
+//! a present seed replaces `init` and rows at or below `fromSeq` are
+//! already folded into it. No outbound requires inside (the
+//! `FoldEndpoint` contract); the parent activation answers for any
+//! session, including realm children — the fold reads only the
+//! supplied rows.
+
+#![forbid(unsafe_code)]
+
+use serde_json::{Value, json};
+
+use crate::inbox::{self, InboxState};
+use crate::loop_inbox::EVENT_INBOX_SPLICED;
+use crate::turn_boundary::{self, TurnBoundaryState};
+
+/// The registration rows the setup face posts to the relay
+/// (`{key, stateVersion, fold}`); each fold endpoint is this
+/// activation's own `agent` service at its method selector.
+#[must_use]
+pub fn registrations(method_fold: u32, method_fold_inbox: u32) -> Vec<Value> {
+    [
+        (
+            turn_boundary::PROJECTION_KEY,
+            turn_boundary::STATE_VERSION,
+            method_fold,
+        ),
+        (
+            inbox::PROJECTION_KEY,
+            inbox::STATE_VERSION,
+            method_fold_inbox,
+        ),
+    ]
+    .into_iter()
+    .map(|(key, version, method)| {
+        json!({
+            "key": key,
+            "stateVersion": version,
+            "fold": { "service": crate::agent_service::SERVICE_NAME, "method": method },
+        })
+    })
+    .collect()
+}
+
+/// Serves one fold call.
+///
+/// # Errors
+///
+/// The unknown-method refusal, the payload decode refusal, or a
+/// rejected persisted splice (the dsh verbatim `invalid persisted
+/// inbox splice at session seq N` text).
+pub fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let turn_boundary_fold = match method {
+        crate::agent_service::METHOD_FOLD => true,
+        crate::agent_service::METHOD_FOLD_INBOX => false,
+        other => return Err(format!("unknown fold method {other}")),
+    };
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("fold payload must be JSON: {error}"))?;
+    let events = request
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "fold payload requires an events array".to_owned())?;
+    let seed = request.get("seed").filter(|value| !value.is_null());
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+    let state = if turn_boundary_fold {
+        fold_turn_boundary_rows(seed, from_seq, events)?
+    } else {
+        fold_inbox_rows(seed, from_seq, events)?
+    };
+    let reply = json!({ "state": state });
+    serde_json::to_vec(&reply).map_err(|error| format!("fold reply encode: {error}"))
+}
+
+fn fold_turn_boundary_rows(
+    seed: Option<&Value>,
+    from_seq: Option<i64>,
+    events: &[Value],
+) -> Result<Value, String> {
+    let mut state: TurnBoundaryState = seed
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| format!("turnBoundary seed decode: {error}"))
+        })
+        .transpose()?
+        .unwrap_or_else(turn_boundary::init);
+    for row in events {
+        let event = decode_row(row)?;
+        if skip_row(event.seq.get(), from_seq) {
+            continue;
+        }
+        state = turn_boundary::fold_turn_boundary(state, &event);
+    }
+    serde_json::to_value(state).map_err(|error| format!("turnBoundary state encode: {error}"))
+}
+
+fn fold_inbox_rows(
+    seed: Option<&Value>,
+    from_seq: Option<i64>,
+    events: &[Value],
+) -> Result<Value, String> {
+    let mut state: InboxState = seed.map(decode_inbox_seed).transpose()?.unwrap_or_default();
+    for row in events {
+        let event = decode_row(row)?;
+        if skip_row(event.seq.get(), from_seq) {
+            continue;
+        }
+        if event.event_type() != EVENT_INBOX_SPLICED {
+            continue;
+        }
+        let splice = crate::loop_inbox::committed_splice(&event)?;
+        state = inbox::fold_inbox(&state, event.seq.get(), &splice)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(json!({
+        "next-turn": state.next_turn,
+        "next-step": state.next_step,
+    }))
+}
+
+fn skip_row(seq: u64, from_seq: Option<i64>) -> bool {
+    from_seq.is_some_and(|from| i64::try_from(seq).is_ok_and(|seq| seq <= from))
+}
+
+fn decode_row(row: &Value) -> Result<fr_wire::event::SessionEvent, String> {
+    serde_json::from_value(row.clone()).map_err(|error| format!("fold row decode: {error}"))
+}
+
+fn decode_inbox_seed(seed: &Value) -> Result<InboxState, String> {
+    let empty: Vec<Value> = Vec::new();
+    Ok(InboxState {
+        next_turn: decode_messages(
+            seed.get("next-turn")
+                .and_then(Value::as_array)
+                .unwrap_or(&empty),
+        )?,
+        next_step: decode_messages(
+            seed.get("next-step")
+                .and_then(Value::as_array)
+                .unwrap_or(&empty),
+        )?,
+    })
+}
+
+fn decode_messages(rows: &[Value]) -> Result<Vec<fr_wire::message::Message>, String> {
+    rows.iter()
+        .map(|row| {
+            serde_json::from_value(row.clone())
+                .map_err(|error| format!("inbox seed decode: {error}"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{registrations, serve};
+    use crate::agent_service::{METHOD_FOLD, METHOD_FOLD_INBOX};
+    use crate::inbox;
+    use crate::loop_inbox::EVENT_INBOX_SPLICED;
+    use crate::turn_boundary;
+    use fr_wire::event::{
+        SessionEvent, SessionEventData, TurnEndData, TurnEndReason, TurnEndReasonKind,
+        TurnStartData, UnknownEventData,
+    };
+    use fr_wire::ids::SessionSeq;
+    use serde_json::{Value, json};
+
+    fn seq(value: u64) -> SessionSeq {
+        SessionSeq::new(value).expect("test seqs fit")
+    }
+
+    fn turn_start_row(n: u64, turn: u64, time: i64) -> Value {
+        serde_json::to_value(SessionEvent {
+            seq: seq(n),
+            time,
+            data: SessionEventData::TurnStart(TurnStartData { turn }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        })
+        .expect("turn/start serializes")
+    }
+
+    fn turn_end_row(n: u64, turn: u64, time: i64) -> Value {
+        serde_json::to_value(SessionEvent {
+            seq: seq(n),
+            time,
+            data: SessionEventData::TurnEnd(TurnEndData {
+                turn,
+                reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        })
+        .expect("turn/end serializes")
+    }
+
+    fn spliced_row(n: u64, time: i64, target: &str, text: &str) -> Value {
+        let data = json!({
+            "target": target,
+            "start": 0,
+            "inserted": [
+                {"id": format!("m-{n}"), "role": "user",
+                 "content": [{"type": "text", "text": text}],
+                 "source": {"kind": "user"}}
+            ],
+        });
+        serde_json::to_value(SessionEvent {
+            seq: seq(n),
+            time,
+            data: SessionEventData::Unknown(UnknownEventData {
+                type_name: EVENT_INBOX_SPLICED.to_owned(),
+                data: data.as_object().expect("object").clone(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        })
+        .expect("spliced row serializes")
+    }
+
+    fn fold_request(rows: &[Value], seed: &Value, from_seq: &Value) -> Value {
+        json!({
+            "header": {},
+            "inheritedEventCount": 0,
+            "events": rows,
+            "seed": seed,
+            "fromSeq": from_seq,
+        })
+    }
+
+    #[test]
+    fn registrations_carry_each_owns_endpoint() {
+        let rows = registrations(METHOD_FOLD, METHOD_FOLD_INBOX);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["key"], json!(turn_boundary::PROJECTION_KEY));
+        assert_eq!(rows[0]["stateVersion"], json!(turn_boundary::STATE_VERSION));
+        assert_eq!(
+            rows[0]["fold"],
+            json!({"service": "agent", "method": METHOD_FOLD})
+        );
+        assert_eq!(rows[1]["key"], json!(inbox::PROJECTION_KEY));
+        assert_eq!(rows[1]["stateVersion"], json!(inbox::STATE_VERSION));
+        assert_eq!(
+            rows[1]["fold"],
+            json!({"service": "agent", "method": METHOD_FOLD_INBOX})
+        );
+    }
+
+    #[test]
+    fn fold_endpoint_folds_the_cold_log_rows() {
+        let request = fold_request(
+            &[
+                turn_start_row(1, 1, 10),
+                turn_end_row(2, 1, 20),
+                turn_start_row(3, 2, 30),
+            ],
+            &Value::Null,
+            &Value::Null,
+        );
+        let reply: Value = serde_json::from_slice(
+            &serve(METHOD_FOLD, request.to_string().as_bytes()).expect("fold"),
+        )
+        .expect("reply decodes");
+        assert_eq!(reply["state"]["openTurnStartSeq"], json!(3));
+        assert_eq!(reply["state"]["lastTurn"], json!(2));
+        assert_eq!(reply["state"]["lastStepStartSeq"], json!(Value::Null));
+    }
+
+    #[test]
+    fn turn_boundary_tail_fold_matches_the_full_fold() {
+        let full = fold_request(
+            &[turn_start_row(1, 1, 10), turn_end_row(2, 1, 20)],
+            &Value::Null,
+            &Value::Null,
+        );
+        let seed = json!({"openTurnStartSeq": 1, "lastStepStartSeq": null,
+                          "lastStepBoundary": null, "lastTurn": 1});
+        let from = json!(1);
+        let seeded = fold_request(&[turn_end_row(2, 1, 20)], &seed, &from);
+        for request in [full, seeded] {
+            let reply: Value = serde_json::from_slice(
+                &serve(METHOD_FOLD, request.to_string().as_bytes()).expect("fold"),
+            )
+            .expect("reply decodes");
+            assert_eq!(reply["state"]["openTurnStartSeq"], json!(Value::Null));
+            assert_eq!(reply["state"]["lastTurn"], json!(1));
+        }
+    }
+
+    #[test]
+    fn fold_endpoint_reconstructs_pending_inbox_input() {
+        let request = fold_request(
+            &[
+                spliced_row(1, 10, "next-turn", "first"),
+                spliced_row(2, 20, "next-step", "second"),
+            ],
+            &Value::Null,
+            &Value::Null,
+        );
+        let reply: Value = serde_json::from_slice(
+            &serve(METHOD_FOLD_INBOX, request.to_string().as_bytes()).expect("fold"),
+        )
+        .expect("reply decodes");
+        assert_eq!(
+            reply["state"]["next-turn"][0]["content"][0]["text"],
+            json!("first")
+        );
+        assert_eq!(
+            reply["state"]["next-step"][0]["content"][0]["text"],
+            json!("second")
+        );
+    }
+
+    #[test]
+    fn inbox_invalid_splice_history_refuses() {
+        let bad = json!({"target": "next-turn", "start": 5, "inserted": []});
+        let request = fold_request(
+            &[serde_json::to_value(SessionEvent {
+                seq: seq(1),
+                time: 10,
+                data: SessionEventData::Unknown(UnknownEventData {
+                    type_name: EVENT_INBOX_SPLICED.to_owned(),
+                    data: bad.as_object().expect("object").clone(),
+                }),
+                ignorable: None,
+                surface_op: None,
+                source_event_seqs: None,
+            })
+            .expect("row serializes")],
+            &Value::Null,
+            &Value::Null,
+        );
+        let error = serve(METHOD_FOLD_INBOX, request.to_string().as_bytes())
+            .expect_err("invalid splice refuses");
+        assert_eq!(error, "invalid persisted inbox splice at session seq 1");
+    }
+
+    #[test]
+    fn unknown_fold_method_refuses() {
+        let error = serve(99, b"{}").expect_err("unknown method refuses");
+        assert_eq!(error, "unknown fold method 99");
+    }
+}

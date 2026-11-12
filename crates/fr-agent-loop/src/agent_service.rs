@@ -87,6 +87,19 @@ pub const METHOD_SET_OPTIONS: u32 = 14;
 /// driver; the M3 ACP `session/close`).
 pub const METHOD_DISPOSE: u32 = 15;
 
+/// Method selector: the relay's fold-call face for `turnBoundary`
+/// (`{header, inheritedEventCount, events, seed, fromSeq}` → `{state}`).
+///
+/// Pure, no outbound requires; the 2026-11-12 projection-registration
+/// wiring.
+pub const METHOD_FOLD: u32 = 16;
+
+/// Method selector: the relay's fold-call face for `inbox`.
+///
+/// The same wire contract as `METHOD_FOLD`; one endpoint per
+/// registration because the request names no key.
+pub const METHOD_FOLD_INBOX: u32 = 17;
+
 #[cfg(test)]
 mod tests {
     /// The local face pins the shared protocol table selector-for-selector
@@ -95,19 +108,20 @@ mod tests {
     #[test]
     fn face_matches_the_shared_protocol_table() {
         use super::{
-            METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLLOWUP,
-            METHOD_INJECT, METHOD_LIVE, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
-            METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND,
-            METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
+            METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD,
+            METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE,
+            METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
+            METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
+            METHOD_STEER, SERVICE_NAME,
         };
         use fr_wire::services::agent::{
             METHOD_CANCEL as W_CANCEL, METHOD_CREATE as W_CREATE, METHOD_DESCRIBE as W_DESCRIBE,
-            METHOD_DISPOSE as W_DISPOSE, METHOD_FOLLOWUP as W_FOLLOWUP, METHOD_INJECT as W_INJECT,
-            METHOD_LIVE as W_LIVE, METHOD_MAINTENANCE_BEGIN as W_BEGIN,
-            METHOD_MAINTENANCE_END as W_END, METHOD_MAINTENANCE_POLL as W_POLL,
-            METHOD_REALM_ADOPT as W_REALM_ADOPT, METHOD_RESUME as W_RESUME, METHOD_SEND as W_SEND,
-            METHOD_SET_OPTIONS as W_SET_OPTIONS, METHOD_STATUS as W_STATUS,
-            METHOD_STEER as W_STEER, SERVICE_NAME as W_SERVICE,
+            METHOD_DISPOSE as W_DISPOSE, METHOD_FOLD as W_FOLD, METHOD_FOLD_INBOX as W_FOLD_INBOX,
+            METHOD_FOLLOWUP as W_FOLLOWUP, METHOD_INJECT as W_INJECT, METHOD_LIVE as W_LIVE,
+            METHOD_MAINTENANCE_BEGIN as W_BEGIN, METHOD_MAINTENANCE_END as W_END,
+            METHOD_MAINTENANCE_POLL as W_POLL, METHOD_REALM_ADOPT as W_REALM_ADOPT,
+            METHOD_RESUME as W_RESUME, METHOD_SEND as W_SEND, METHOD_SET_OPTIONS as W_SET_OPTIONS,
+            METHOD_STATUS as W_STATUS, METHOD_STEER as W_STEER, SERVICE_NAME as W_SERVICE,
         };
         assert_eq!(SERVICE_NAME, W_SERVICE);
         assert_eq!(METHOD_SEND, W_SEND);
@@ -126,6 +140,8 @@ mod tests {
         assert_eq!(METHOD_REALM_ADOPT, W_REALM_ADOPT);
         assert_eq!(METHOD_SET_OPTIONS, W_SET_OPTIONS);
         assert_eq!(METHOD_DISPOSE, W_DISPOSE);
+        assert_eq!(METHOD_FOLD, W_FOLD);
+        assert_eq!(METHOD_FOLD_INBOX, W_FOLD_INBOX);
     }
 }
 
