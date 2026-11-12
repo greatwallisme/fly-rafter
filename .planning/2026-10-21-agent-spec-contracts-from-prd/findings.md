@@ -4617,3 +4617,7 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - **连带修的两枚 TMPDIR 耦合既有测试债**：fr-sandbox roots 测试（硬编码 /tmp 假设→按 env::temp_dir() 推导期望）；fr-compaction spill shape 测试（harness 壳的 startup sweep 线程经 `gather_sweep_roots` 全局发现 TMPDIR 下所有 dsh-spill-* 并 `prune_when_empty:true` 删空目录——真删根竞速，30 天默认 30=config 默认；修法=测试改用同构造器 `create_private_root` 在发现盲区（temp_root 子目录）建根+首行补 create_dir_all（temp_root 只拼路径不建目录））。compaction 130/130×5 绿。
 - **残余已知族（非本片回归，Phase 30 基线对勘在案）**：tui_smoke tmux（批次审批卡与视口轮询时序竞态，直跑绿/败交替）+ headless_run 套件负载形态（隔离 11/11 绿）+ provider_wiring 负载连接错误（mock 端口拒绝）。
 - **过程教训**：`rg -rn` 空模式第三次踩坑（44MB 输出）；Edit 生成退化 4 次（坏路径/占位文本入文件/命令串腐化）——小步锚定+写后即验纪律不可松；RUST_BACKTRACE=full 全量导出会经 catch_unwind 站点扰动 fr 子进程时序（观测者效应第二例，追竞态时禁用）。
+
+### 更正记录（2026-11-12，用户质问后补全）
+- 此前对 tui_smoke 的记录只有标签（"时序竞态/直跑绿败交替"），无实况。已补全证据档案 `tui-smoke-flake-evidence.md`（同目录）：今日运行账（直跑 1 绿 2 败+门内恒败）、失败点 tui-smoke.sh:106 wait_for "echo smoke-one"（可见视口轮询无 -S 回滚）、超时时刻 pane 原文、**关键未解释观测=脚本未发 y 而 smoke-one 卡已 ✓ 结案**、假说三枚（H-a 视口滚动/H-b 批量工具卡时序（dump 相容度最高）/H-c 本片查询折叠嫌疑待排除）与四步取证协议。
+- 承认缺口：失败轮工作目录与会话日志被脚本退出清理销毁（工具调用序无法追溯），pane dump 仅存于本会话 transcript——本档为准。

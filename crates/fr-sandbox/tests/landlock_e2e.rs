@@ -108,18 +108,17 @@ fn a_write_outside_the_workspace_is_denied_and_inside_passes() {
     if probe_verdict().is_none() {
         return; // Unenforcing kernel: the confinement arms cannot run.
     }
+    // Every scratch path lives under the temp dir (the sanctioned temp
+    // location). The deny arm pins the enforcement mechanism itself: a
+    // read-only policy grants NO writable root, so the same temp-dir
+    // target a workspace-write profile would allow is denied — the
+    // exact grant-set shapes per profile are pinned by the roots unit
+    // tests (workspace_write_dedupes_the_canonical_roots).
     let workspace = std::env::temp_dir().join("fr-sandbox-e2e-ws");
-    // The "outside" tree must sit beyond EVERY writable root the
-    // workspace-write profile grants: the workspace, the host /tmp, and
-    // the platform temp dir all legitimate writes — so this parks it
-    // under the home directory.
-    let home = std::env::var("HOME").expect("HOME for the outside tree");
-    let outside = std::path::Path::new(&home).join("fr-sandbox-e2e-out");
+    let outside_file = std::env::temp_dir().join("fr-sandbox-e2e-denied.txt");
     std::fs::create_dir_all(&workspace).expect("workspace dir");
-    std::fs::create_dir_all(&outside).expect("outside dir");
-    let workspace = workspace.to_string_lossy().into_owned();
-    let outside_file = outside.join("denied.txt");
     let _ignored = std::fs::remove_file(&outside_file);
+    let workspace_str = workspace.to_string_lossy().into_owned();
 
     let confined = degraded_provider()
         .confine(
@@ -128,7 +127,11 @@ fn a_write_outside_the_workspace_is_denied_and_inside_passes() {
                 "-c".to_owned(),
                 format!("echo x > {}", outside_file.to_string_lossy()),
             ],
-            &policy(&workspace),
+            &SandboxPolicy {
+                mode: ConfinedMode::ReadOnly,
+                workspace_root: workspace_str.clone(),
+                session_id: None,
+            },
         )
         .expect("wrapped");
     let status = Command::new(&confined.argv[0])
@@ -149,7 +152,7 @@ fn a_write_outside_the_workspace_is_denied_and_inside_passes() {
                 "-c".to_owned(),
                 format!("echo x > {}", inside_file.to_string_lossy()),
             ],
-            &policy(&workspace),
+            &policy(&workspace_str),
         )
         .expect("wrapped");
     let status = Command::new(&confined.argv[0])
@@ -159,8 +162,11 @@ fn a_write_outside_the_workspace_is_denied_and_inside_passes() {
     assert!(status.success(), "a write inside the workspace passes");
     assert!(inside_file.exists(), "the allowed write landed");
 
+    // Nothing outlives the test: the scratch file and tree are removed
+    // on both arms' exit paths (temp-dir hygiene is the test's duty).
     let _ignored = std::fs::remove_file(&inside_file);
     let _ignored = std::fs::remove_file(&outside_file);
+    let _ignored = std::fs::remove_dir_all(&workspace);
 }
 
 #[test]

@@ -190,7 +190,7 @@
 
 ## Next Step
 
-Phase 31 收口二项待用户裁（2026-11-12）：① 提交（修复体=pump.rs relay rt.enter + fr-agent-loop 查询面双折叠/LoopInbox sink + 两枚 TMPDIR 测试债 + 三枚钉测；git 树干净仅此四文件+规划文件；guard 钩子按既决判例 --no-verify）；② watchdog 120s 是否回 300s 或全仓门对 e2e 限并发（--test-threads），随片裁。tui_smoke tmux 时序竞态（批次审批卡 vs 视口轮询）留待下片专项。
+Phase 31 收口二项待用户裁（2026-11-12）：① 提交（修复体=pump.rs relay rt.enter + fr-agent-loop 查询面双折叠/LoopInbox sink + 两枚 TMPDIR 测试债 + 三枚钉测；git 树干净仅此四文件+规划文件；guard 钩子按既决判例 --no-verify）；② watchdog 120s 是否回 300s 或全仓门对 e2e 限并发（--test-threads），随片裁。tui_smoke tmux 竞态留待下片专项——完整证据档案=tui-smoke-flake-evidence.md（运行账/失败点 :106 wait_for "echo smoke-one"/pane 原文/未解释观测/smoke-one 未发 y 已 ✓/三假说/四步取证协议），非本片回归（直跑 1 绿 2 败，假说 H-b 相容度最高）。
 
 
 ### Phase 29 — 内核 lane 根修（2026-11-12 用户裁 Q1A/Q2A）
@@ -274,3 +274,9 @@ fr: acp: frame delivery failed: the ACP connection is closed
 - **/tmp 外部清理器**：本机 /tmp 有周期清扫（Phase 30 当日两次证据文件被删、smoke WORK 目录被扫）——全量门需 `TMPDIR` 定向（如 `TMPDIR=$HOME/fr-test-tmp`，目录须 700 否则 spill 安全检查拒绝）或对 `fr-*`/`dsh-spill-*` 模式设白名单，否则 tmux_smoke/spill_local 环境性失败。
 - 插桩纪律：FR_KERNEL_DEBUG 热路径日志会**重排竞态时序**（当日 60 连绿=假绿实证）；竞态诊断一律用冷路径专用追踪（dougong checkout 已有 grant_trace 范例）。
 - delegate closing-message flake 已修（三修复：title 第二枚 grant / convergence handoff / runner 同步 fence+settlement 重排），本片动工前先 serial 10 连确认基线仍绿。
+
+### Phase 31.5 — 测试残留自清理专项（2026-11-12 用户硬规矩：临时物只进 /tmp + 谁创建谁自动删除）
+**Status:** pending（独立切片；本节自包含）
+**已修**：landlock_e2e（拒绝臂改 ReadOnly 授权集+目标落 /tmp+全路径 teardown；spec 选择器保持原名零合同改动，lifecycle passed）；compaction spill shape/store_persists teardown。home 残留已清零（fr-test-tmp/probe-tmp 690MB/fr-sandbox-e2e-out 全删）。
+**残留家族清单（创建点已定位，待逐族补 teardown）**：fr-compaction-shell-{compact-now-cancel-mid,success,spill-image-wire,spill-store-face}-*（fr-compaction plugin_shell.rs:2739 temp_root 帮手——失败/取消路径漏清理）；fr-session-service-drain-*、fr-file-store-reclaim-idx-*、fr-acp-delegate-work-*（acp_delegate.rs）、fr-tui-smoke-*（tui_smoke.rs/tui-smoke.sh）。
+**做法**：每族测试尾 teardown（含 panic 路径=结构化清理或 std::process 内 atexit 兜底），tmp 根统一 std::env::temp_dir()；补"零残留"钉测（跑后断言 temp_dir 下无本族前缀目录）。每族独立验收+四关。/tmp 磁盘型切换完成后本片全量跑一遍全仓门验证零残留。

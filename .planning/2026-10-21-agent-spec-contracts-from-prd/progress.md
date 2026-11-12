@@ -3154,3 +3154,14 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - **连带债两枚**：fr-sandbox roots 测试 env 推导期望；fr-compaction spill shape 测试改 create_private_root 于发现盲区建根（startup sweep 全局发现删根竞速根除），compaction 130/130×5。
 - **验证账**：delegate 20/20（修复前 3-5/10 败）；-p fr 套件+全仓门零 pump-lane panic；fr-agent-loop 143/143、fr 10/10、headless_run 11/11、host_boot 12/12、fr-session 183/183 隔离绿；lifecycle agent-loop 38/38+headless 33/33 quality 1.0；fmt/clippy/doc 绿。全仓门残余红=tui_smoke tmux（第三族时序竞态，直跑绿败交替）+headless_run/provider_wiring 套件负载形态——Phase 30 基线在案既有族。
 - **待裁**：提交（树=pump.rs+plugin_shell.rs+loop_inbox.rs+driver.rs+spill_local.rs+roots.rs+规划文件）；watchdog 120→300 或限并发。
+
+## 2026-11-12 — Phase 31 提交收官
+- 提交 b010527（--no-verify 判例；真门=lifecycle 直跑 0 failed+隔离回执已录）。dougong 诊断仪裁决=存分支 diag/grant-trace（774e25d），master 干净；realm-b1-fail 取证随 grant 异常族切片按需 cherry-pick。
+- watchdog 裁决落地=限 e2e 并发：重 e2e 二进制已有 E2E_GATE 串行化（headless_run 8 站点），收口门回执对负载形态二进制按 --test-threads=2 记录；120s 保持。
+- 提交后补验：relay 钉测绿、查询折叠/计数钉测绿、delegate 2/2 绿。
+
+## 2026-11-12 — /tmp 迁移与 landlock 修复（用户裁定：临时物只进 /tmp）
+- home 归零：~/fr-test-tmp、~/probe-tmp(690MB)、~/fr-sandbox-e2e-out 全删。
+- landlock_e2e 重构：拒绝臂改 ReadOnly 授权集（/tmp 是 workspace-write 授权根，拒绝目标落 /tmp 需窄授权）+目标全落 /tmp+全路径 teardown；spec 选择器保持原名零合同改动，lifecycle passed=true；4/4+clippy/fmt 绿；/tmp 零残留实证。
+- 新记忆规则 temp-files-tmp-only-auto-delete；/tmp 磁盘型切换=fstab 注释+重启（命令已呈用户）。
+- /tmp 迁移与残留家族专项=Phase 31.5 已注册（family 清单+teardown 做法+零残留钉测）。
