@@ -3165,3 +3165,32 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - landlock_e2e 重构：拒绝臂改 ReadOnly 授权集（/tmp 是 workspace-write 授权根，拒绝目标落 /tmp 需窄授权）+目标全落 /tmp+全路径 teardown；spec 选择器保持原名零合同改动，lifecycle passed=true；4/4+clippy/fmt 绿；/tmp 零残留实证。
 - 新记忆规则 temp-files-tmp-only-auto-delete；/tmp 磁盘型切换=fstab 注释+重启（命令已呈用户）。
 - /tmp 迁移与残留家族专项=Phase 31.5 已注册（family 清单+teardown 做法+零残留钉测）。
+
+## 2026-11-12 — 会话恢复：Phase 31.5 续作 + compile_bug 复现（本会话条目，随进展续写）
+- 现场恢复：resolve-plan-dir 成功；rust-guidelines + dougong-plugin-dev + systematic-debugging 已激活；MEMORY.md 索引补 3 条缺失指针（temp-files-tmp-only-auto-delete / release-requires-github-push-and-tag / no-complain-rework-root-cause）；/tmp 仍 tmpfs（fstab 切换未执行）、本族现存残留=0。
+- 五 crate 测试全绿（FR_DSH_SOURCE 门）：compaction 130+3、deepseek 88、session 183、storage 34、shell（EXIT=0）——8 文件夹具自清理改造验证完成。
+- 族清单核实：acp_delegate.rs:93-117 已有 Drop TempDir；tui-smoke.sh:26-38 已有 trap cleanup EXIT+rm -rf（TUI_SMOKE_KEEP=1 保留例外）——两族无需补 teardown。
+- **compile_bug.md 复现并取证**：`cargo build --workspace --release` EXIT=101，13 个 cdylib 插件 crate 链接全灭 `duplicate symbol: DOUGONG_PLUGIN_EXPORTS`（本 crate 定义 vs 依赖 rlib 成员对象的同名强符号，如 fr_mcp 自身 cgu.2 vs libfr_shell.rlib cgu.13 + libfr_net.rlib cgu.00）；debug 同拓扑绿；日志 /tmp/fr-release-build.log。
+- **根因定性（Phase 1-2 完成）**：全部 37 插件 crate 手写 `#[no_mangle] pub static DOUGONG_PLUGIN_EXPORTS`（dougong-abi 仅提供类型）；cdylib 链接把依赖插件 rlib 的成员对象抽取进来时，若该对象含导出表=强符号相撞。是否抽取由 CGU 分区决定——release 16 CGU 会把小模块 CGU 合并进大 CGU（fr-llm/fr-working-directory/fr-session-title 三个已有独立 export.rs 的 crate 仍 offender=明证，模块隔离仅尽力而为；debug 256 CGU 不触发）。fr-mcp/src/export.rs:1-6 注释=18b 判例在案，但只对小 crate 成立。
+- 计划簿记：task_plan 两个过时 Next Step 收敛为一个；Phase 31.5 转态 in_progress；28c/d/e 账面不一致登记（progress 无完成条目 vs task_plan 表格 pending）。
+
+## 2026-11-12 — compile_bug 根修落地 + tui 冒烟竞态根因定案与修复（用户令：修复后解决冒烟竞态）
+- **release 链接失败已修**：37 个 cdylib 插件 crate 各加 5 行 build.rs（`cargo:rustc-link-arg=-Wl,--allow-multiple-definition`；lld first-wins=本地表，rustc 命令行本地对象先于 rlib 档案成员）。修复方案经实验淘汰定案：V1 版本脚本别名被 lld 语法拒绝（`; expected, but got =`）、V2 defsym 符号不进动态符号表（dlsym 找不到）、V3 真实案例 fr-token-meter 实证（EXIT=0 + nm -D 导出面完好）。**全量 release 门：Finished 1m01s EXIT=0，37 .so 齐全，nm -D 导出面完好。** build.rs 三轮 lint 迭代：missing-docs（补 `//!`）→ clippy::doc_markdown（符号加反引号）→ use_self（host_boot Scratch 构造器）。
+- **tui 冒烟竞态根因（证据链完整，会话日志铁证）**：mock 的标题请求守卫 `"purpose":"session-title"` 精确子串**永不匹配**——fr M1 装配不挂 extensions 服务，`CallPurpose::SessionTitle` 走 request_extensions 的 no-op default（request_extensions.rs:53-61 明文），purpose 从不进 HTTP body。28b 的 first-prompt 标题 provider 在首个 prompt 即发边带 LLM POST，与 agent turn POST 竞速**偷走 mock 按连接计数的剧本槽位**：偷 SCRIPT[1]=call-b1（echo smoke-one）→ 该工具调用从未存在，脚本 `wait_for "echo smoke-one"` 必超时（:106）；偷 SCRIPT[2]=call-b2 → 后续卡文案前缀子串兼容 + y/a/n 盲批 → 整脚本竟 PASS——这就是历史"绿败交替"的全貌。fr 日志 "title output must contain text only" = 标题请求吃到 tool-call 体的直接证据。证据档案三假说（H-a 滚动/H-b 批量卡/H-c status 折叠）全部落空，真因不在其列。
+- **修复**：7 处 mock 守卫（acp_delegate:161、acp_flow:158、headless_run:144/197、host_boot:407、mcp_run:246、tui-smoke-server.py:146）条件加**逐字标题 system prompt 识别**（"Create a concise title for an AI coding-assistant session"，prompt.rs:11 抽取常量，无特殊字符可原子匹配）；原 purpose 子串保留（挂了 extensions 服务后仍正确）。tui-smoke.sh wait_for 超时臂加 `capture-pane -S -200` 全回滚 dump 落 $WORK（取证协议步骤 1）。
+- **连带卫生**：host_boot `fr-image-residency-` probe_dir 改 Scratch guard（panic 路径自清理）；smoke-real-llm.sh 失败路径 `trap - EXIT` 改 FR_SMOKE_KEEP=1 显式保留、默认删（自动删除规矩）。
+- **验证账**：冒烟直跑三连 PASS（修复后首轮三连全绿，此前直跑 1 绿 2 败）；clippy --workspace --all-targets -D warnings EXIT=0；fmt --check 绿；workspace test 门后台跑动中。
+- 证据物：/tmp/fr-tui-smoke-EDgqUu（失败轮 WORK 含会话日志+pane-dump）/tmp/smoke-session.jsonl（23 事件解压账）/tmp/tui-evidence-1.log——分析完毕后删。
+
+## 2026-11-12 — Phase 31.5 门禁回执（滚动更新）
+- fmt --check 绿；clippy --workspace --all-targets -D warnings EXIT=0（含 6 件 residue 钉测与 37 build.rs，doc_markdown/map_unwrap_or/use_self/missing_docs 四轮 lint 迭代后清零）；doc -D warnings EXIT=0。
+- residue 钉测 6/6 绿；/tmp 本族残留归零（21 项 fr-compaction-shell 旧账按拦截指引改枚举显式路径删除，逐一核前缀）。
+- workspace test 裸跑：headless_run `sigint_mid_run_repairs_the_orphan_on_resume` 1 败（53s 形态）=Phase 30 基线在案负载形态族，`--test-threads=2` 隔离 11/11 绿（b010527 判例回执形状）。裸跑 fail-fast 截断其后二进制，补 `--no-fail-fast` 全量回执跑动中。
+- 冒烟竞态修复验证：直跑三连 PASS（此前 1 绿 2 败）。
+- Phase 31.5 无合同面改动（landlock 判例同款），无需 lifecycle/guard 新跑；树待提交清单见 task_plan 收口队列。
+
+## 2026-11-12 — Phase 31.5 终账（四关以判例形状收口，待提交裁决）
+- **no-fail-fast 全量账**：107 二进制，passed=2775 / failed=8 / skipped=0。8 败分布 4 二进制（headless_run 1、provider_wiring 4、ptc_run 3、fr-session lib 1）——**隔离复跑全部全绿**：headless_run 11/11（--test-threads=2 判例）、provider_wiring 6/6（1.59s）、ptc_run 8/8（4.54s）、fr-session lib 183/183（0.22s）。全部为全量并行负载形态既有族（Phase 30 基线在案），零真实回归。
+- **四关定版**：fmt --check EXIT=0；clippy --workspace --all-targets -D warnings EXIT=0；doc -D warnings EXIT=0；workspace test=全量账+隔离回执（判例形状）。release 构建 EXIT=0（compile_bug 根修验证）。
+- 冒烟竞态修复直跑三连 PASS；residue 钉测 6/6；/tmp 零本族残留。
+- 树待提交（用户裁 Q1）：8 夹具 + 37 build.rs + 7 mock 守卫（6 文件）+ host_boot Scratch + tui-smoke.sh + smoke-real-llm.sh + tui-smoke-server.py + 6 residue.rs + 规划文件；根目录 compile_bug.md/tui_bug.md 处置待裁 Q3。

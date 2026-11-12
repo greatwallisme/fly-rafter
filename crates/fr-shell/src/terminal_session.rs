@@ -1500,16 +1500,38 @@ mod tests {
     }
 
     /// The bash rcfile that emits startup output (the positive initialize
-    /// path needs the startup-output gate open).
-    fn rcfile_with_banner() -> String {
-        let path = std::env::temp_dir().join("fr-shell-session-test-rc.sh");
-        std::fs::write(&path, "echo fr-banner\n").expect("rcfile writable");
-        path.to_string_lossy().into_owned()
+    /// path needs the startup-output gate open). The file removes itself
+    /// on drop — panic paths included; the session reads it once at
+    /// spawn, so a test-lifetime guard is enough.
+    struct RcFile(String);
+
+    impl RcFile {
+        fn with_banner() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "fr-shell-session-test-rc-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |duration| duration.as_nanos())
+            ));
+            std::fs::write(&path, "echo fr-banner\n").expect("rcfile writable");
+            Self(path.to_string_lossy().into_owned())
+        }
+
+        fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl Drop for RcFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
     #[test]
     fn initialize_settles_after_startup_output() {
-        let rcfile = rcfile_with_banner();
+        let rcfile = RcFile::with_banner();
         let session = make_session(&[
             "/bin/bash",
             "--noprofile",

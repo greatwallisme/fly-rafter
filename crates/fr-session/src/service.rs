@@ -1082,16 +1082,36 @@ mod tests {
 
     const ALL: u64 = fr_wire::ids::SAFE_INTEGER_MAX;
 
-    fn temp_root(tag: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "fr-session-service-{tag}-{nanos}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A scratch root that removes itself on drop — panic paths included
+    /// (temp-dir hygiene is the test's own duty; nothing outlives the run).
+    struct TempRoot(std::path::PathBuf);
+
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_nanos());
+            let dir = std::env::temp_dir().join(format!(
+                "fr-session-service-{tag}-{nanos}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("temp root");
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_root(tag: &str) -> TempRoot {
+        TempRoot::new(tag)
     }
 
     fn make_service_at(root: &std::path::Path) -> SessionService {
@@ -1119,7 +1139,8 @@ mod tests {
 
     #[test]
     fn create_append_flush_mirror_round_trip() {
-        let mut service = make_service_at(&temp_root("round-trip"));
+        let root = temp_root("round-trip");
+        let mut service = make_service_at(root.path());
         let reply = call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1189,7 +1210,8 @@ mod tests {
 
     #[test]
     fn read_returns_slice_header_and_refuses_out_of_range() {
-        let mut service = make_service_at(&temp_root("read"));
+        let root = temp_root("read");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1276,7 +1298,8 @@ mod tests {
     /// (the Q16b-1A route-gate seam).
     #[test]
     fn request_header_folds_the_latest_snapshot() {
-        let mut service = make_service_at(&temp_root("req-header"));
+        let root = temp_root("req-header");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1325,7 +1348,8 @@ mod tests {
 
     #[test]
     fn veto_rolls_back_without_residue() {
-        let mut service = make_service_at(&temp_root("veto"));
+        let root = temp_root("veto");
+        let mut service = make_service_at(root.path());
         let gate = service.store_mut().subscribe_created(Arc::new(|id| {
             if id.as_str() == "s-v" {
                 Err("veto!".to_owned())
@@ -1372,7 +1396,8 @@ mod tests {
 
     #[test]
     fn append_rejection_family() {
-        let mut service = make_service_at(&temp_root("reject"));
+        let root = temp_root("reject");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1431,7 +1456,8 @@ mod tests {
 
     #[test]
     fn plugin_record_round_trip() {
-        let mut service = make_service_at(&temp_root("plugin-record"));
+        let root = temp_root("plugin-record");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1463,7 +1489,7 @@ mod tests {
     #[test]
     fn resume_repairs_interrupted_turn() {
         let root = temp_root("resume");
-        let mut service = make_service_at(&root);
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1485,7 +1511,7 @@ mod tests {
         service.teardown().expect("teardown");
         drop(service);
 
-        let mut resumed = make_service_at(&root);
+        let mut resumed = make_service_at(root.path());
         call(
             &mut resumed,
             METHOD_SESSION_RESUME,
@@ -1508,7 +1534,7 @@ mod tests {
         )
         .expect_err("double resume");
         assert!(error.contains("already owned"));
-        let mut third = make_service_at(&root);
+        let mut third = make_service_at(root.path());
         let error = call(
             &mut third,
             METHOD_SESSION_RESUME,
@@ -1520,7 +1546,8 @@ mod tests {
 
     #[test]
     fn fork_stores_child_and_inherits() {
-        let mut service = make_service_at(&temp_root("fork"));
+        let root = temp_root("fork");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1593,7 +1620,8 @@ mod tests {
 
     #[test]
     fn fork_mints_child_when_absent() {
-        let mut service = make_service_at(&temp_root("fork-mint"));
+        let root = temp_root("fork-mint");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             METHOD_SESSION_CREATE,
@@ -1617,7 +1645,8 @@ mod tests {
 
     #[test]
     fn restore_rebuilds_in_memory_without_persistence() {
-        let mut service = make_service_at(&temp_root("restore"));
+        let root = temp_root("restore");
+        let mut service = make_service_at(root.path());
         // The dsh constructor refuses an inherited cut whose next event is
         // not the tagged marker: the marker sits at the cut index, so the
         // seed leads with the copied event and marks the cut behind it.
@@ -1642,7 +1671,8 @@ mod tests {
 
     #[test]
     fn drain_cursor_floors_are_per_session() {
-        let mut service = make_service_at(&temp_root("drain"));
+        let root = temp_root("drain");
+        let mut service = make_service_at(root.path());
         for id in ["a", "b"] {
             call(
                 &mut service,
@@ -1712,7 +1742,8 @@ mod tests {
 
     #[test]
     fn unknown_methods_and_malformed_payloads_fail_with_text() {
-        let mut service = make_service_at(&temp_root("unknown"));
+        let root = temp_root("unknown");
+        let mut service = make_service_at(root.path());
         let error = dispatch(99, b"{}", &mut service).expect_err("unknown method");
         assert!(error.contains("unknown session-persistence method 99"));
         let error =
@@ -1785,7 +1816,8 @@ mod tests {
 
     #[test]
     fn persisted_list_answers_stored_headers_and_empty_deployments() {
-        let mut service = make_service_at(&temp_root("persisted-list"));
+        let root = temp_root("persisted-list");
+        let mut service = make_service_at(root.path());
         let empty = call(
             &mut service,
             super::METHOD_PERSISTED_LIST,
@@ -1809,7 +1841,8 @@ mod tests {
 
     #[test]
     fn persisted_cold_read_answers_balanced_log_and_absence() {
-        let mut service = make_service_at(&temp_root("persisted-cold"));
+        let root = temp_root("persisted-cold");
+        let mut service = make_service_at(root.path());
         call(
             &mut service,
             super::METHOD_PERSISTED_COLD_READ,
@@ -1845,7 +1878,8 @@ mod tests {
     /// route preference).
     #[test]
     fn persisted_request_header_folds_the_last_snapshot() {
-        let mut service = make_service_at(&temp_root("persisted-req-header"));
+        let root = temp_root("persisted-req-header");
+        let mut service = make_service_at(root.path());
         let absent = call(
             &mut service,
             super::METHOD_PERSISTED_REQUEST_HEADER,
@@ -1899,7 +1933,8 @@ mod tests {
 
     #[test]
     fn persisted_cold_read_refuses_unknown_methods_only() {
-        let mut service = make_service_at(&temp_root("persisted-bands"));
+        let root = temp_root("persisted-bands");
+        let mut service = make_service_at(root.path());
         let error = call(&mut service, 1004, &serde_json::json!({}))
             .expect_err("unknown session-persistence method");
         assert_eq!(error, "unknown session-persistence method 1004");

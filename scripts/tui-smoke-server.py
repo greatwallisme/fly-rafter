@@ -143,10 +143,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - the stdlib signature
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length).decode("utf-8", "replace")
-        if '"purpose":"session-title"' in body:
+        if '"purpose":"session-title"' in body or (
+            "Create a concise title for an AI coding-assistant session" in body
+        ):
             # The auxiliary title request errors: the record stays logged
             # and the provider work cancels without consuming a script
-            # entry (the default assembly carries the title face).
+            # entry. The M1 assembly mounts no extensions service, so the
+            # `purpose` marker never serializes into the body — match the
+            # verbatim title system prompt instead.
             self.send_response(500)
             self.send_header("Content-Length", "0")
             self.end_headers()

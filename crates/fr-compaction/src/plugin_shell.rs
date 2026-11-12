@@ -2734,7 +2734,31 @@ mod tests {
         STATUS_OK
     }
 
-    fn temp_root(name: &str) -> std::path::PathBuf {
+    /// A scratch root that removes itself on drop — panic paths included
+    /// (temp-dir hygiene is the test's own duty; nothing outlives the run).
+    struct TempRoot(std::path::PathBuf);
+
+    impl std::ops::Deref for TempRoot {
+        type Target = std::path::PathBuf;
+
+        fn deref(&self) -> &std::path::PathBuf {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for TempRoot {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_root(name: &str) -> TempRoot {
         let dir = std::env::temp_dir().join(format!(
             "fr-compaction-shell-{name}-{}",
             std::time::SystemTime::now()
@@ -2742,8 +2766,8 @@ mod tests {
                 .expect("clock")
                 .as_nanos()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+        std::fs::create_dir_all(&dir).expect("temp root");
+        TempRoot(dir)
     }
 
     /// The harness shell over the real session store plus the scripted
@@ -2753,7 +2777,7 @@ mod tests {
         name: &str,
         llm_batches: Vec<serde_json::Value>,
         auto: bool,
-    ) -> (Box<ShellState>, Arc<TestHost>) {
+    ) -> (TempRoot, Box<ShellState>, Arc<TestHost>) {
         harness_seeded(name, llm_batches, auto, 4)
     }
 
@@ -2764,7 +2788,7 @@ mod tests {
         llm_batches: Vec<serde_json::Value>,
         auto: bool,
         user_messages: usize,
-    ) -> (Box<ShellState>, Arc<TestHost>) {
+    ) -> (TempRoot, Box<ShellState>, Arc<TestHost>) {
         let mut vocabulary = EventVocabulary::core();
         vocabulary
             .declare(&[
@@ -2775,10 +2799,11 @@ mod tests {
                 "image/offload".to_owned(),
             ])
             .expect("compaction vocabulary declares");
+        let sessions_root = temp_root(name);
         let mut sessions = {
             let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000);
             let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
-            SessionService::new(&temp_root(name), vocabulary, clock, warn).expect("service")
+            SessionService::new(&sessions_root, vocabulary, clock, warn).expect("service")
         };
         session_dispatch(
             fr_wire::services::session_persistence::METHOD_SESSION_CREATE,
@@ -2861,7 +2886,7 @@ mod tests {
         };
         let config = resolve_config(&gate).expect("harness config resolves");
         let state = Box::new(ShellState::assembled(super::HostLink::new(exports), config));
-        (state, host)
+        (sessions_root, state, host)
     }
 
     /// Drives one `on_event` crossing through the shell's FFI entry,
@@ -2929,7 +2954,7 @@ mod tests {
     /// chain (the dsh always-`next()` listener).
     #[test]
     fn pre_step_compacts_and_defers() {
-        let (mut state, host) =
+        let (_sessions_root, mut state, host) =
             harness("pressure", vec![checkpoint_batch("checkpoint body")], true);
         let pre_step_payload = br#"{"sessionId":"s1","messages":[],"turn":1,"step":1}"#.to_vec();
         let (status, reply) = drive(&mut state, EV_PRE_STEP, &pre_step_payload);
@@ -2959,7 +2984,7 @@ mod tests {
     /// not have registered).
     #[test]
     fn auto_gate_keeps_the_listeners_inert() {
-        let (mut state, host) = harness("inert", vec![], false);
+        let (_sessions_root, mut state, host) = harness("inert", vec![], false);
         let (status, _reply) = drive(
             &mut state,
             EV_PRE_STEP,
@@ -2980,7 +3005,7 @@ mod tests {
     /// `warnedPressureConfigTargets` discipline).
     #[test]
     fn missing_capacity_warns_once_and_defers() {
-        let (mut state, host) = harness("no-capacity", Vec::new(), true);
+        let (_sessions_root, mut state, host) = harness("no-capacity", Vec::new(), true);
         host.no_context_window.store(true, Ordering::Release);
         let pre_step_payload = br#"{"sessionId":"s1","messages":[],"turn":1,"step":1}"#.to_vec();
         let (status, _reply) = drive(&mut state, EV_PRE_STEP, &pre_step_payload);
@@ -3011,7 +3036,7 @@ mod tests {
     #[test]
     fn summarize_request_composes_the_cacheable_prefix() {
         let gate = serde_json::json!({ "auto": true });
-        let (mut state, host) =
+        let (_sessions_root, mut state, host) =
             harness_with_config("summarize-compose", vec![checkpoint_batch("body")], &gate);
         {
             let mut sessions = host.sessions.lock().expect("host session lock");
@@ -3103,7 +3128,7 @@ mod tests {
     /// max-overflow-retries of one) into the preserved-error arm.
     #[test]
     fn request_error_recovery_rules_retry_then_budget_exhausts() {
-        let (mut state, _host) =
+        let (_sessions_root, mut state, _host) =
             harness("overflow", vec![checkpoint_batch("checkpoint body")], true);
         let failure =
             br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
@@ -3124,7 +3149,7 @@ mod tests {
     /// overflow rules a retry again.
     #[test]
     fn bookkeeping_resets_the_overflow_sequence() {
-        let (mut state, host) = harness(
+        let (_sessions_root, mut state, host) = harness(
             "bookkeeping",
             vec![
                 checkpoint_batch("first checkpoint"),
@@ -3171,7 +3196,7 @@ mod tests {
     /// dsh in-transaction trace).
     #[test]
     fn capture_failure_leaves_the_paired_failed_close() {
-        let (mut state, host) = harness("capture-fail", vec![], true);
+        let (_sessions_root, mut state, host) = harness("capture-fail", vec![], true);
         host.agent_fails.store(true, Ordering::Release);
         let (status, _reply) = drive(
             &mut state,
@@ -3271,7 +3296,7 @@ mod tests {
     /// completes the compaction into a ruled retry.
     #[test]
     fn overflow_offload_recovery_completes_with_marks() {
-        let (mut state, host) = harness(
+        let (_sessions_root, mut state, host) = harness(
             "offload-recover",
             vec![offload_fail_batch(1), checkpoint_batch("recovered body")],
             true,
@@ -3308,7 +3333,7 @@ mod tests {
         // A summary failure under a DIFFERENT code never offloads: the
         // waterfall arm matches the offload code only (the dsh default
         // false), and the recovery preserves the original error.
-        let (mut state2, host2) = harness(
+        let (_sessions_root, mut state2, host2) = harness(
             "offload-recover-other-code",
             vec![serde_json::json!({
                 "generationId": "g1",
@@ -3340,7 +3365,7 @@ mod tests {
     /// the retry without spending overflow budget.
     #[test]
     fn request_error_offload_arm_rules_retry() {
-        let (mut state, host) = harness("offload-req", vec![], true);
+        let (_sessions_root, mut state, host) = harness("offload-req", vec![], true);
         seed_image_user(&host, "u-a", 1);
         seed_image_user(&host, "u-b", 2);
 
@@ -3408,7 +3433,7 @@ mod tests {
     /// arm): no decision event and the identity echo.
     #[test]
     fn request_error_offload_arm_defers_without_targets() {
-        let (mut state, _host) = harness("offload-defer", vec![], true);
+        let (_sessions_root, mut state, _host) = harness("offload-defer", vec![], true);
         let failure = br#"{"sessionId":"s1","failure":{"message":"budget","code":"IMAGE_OFFLOAD_REQUIRED","offloadImages":1}}"#;
         let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
         assert_eq!(status, STATUS_OK);
@@ -3421,7 +3446,7 @@ mod tests {
     /// before the range selection (the dsh overflow arm).
     #[test]
     fn overflow_prune_lands_shadow_priced_replacements() {
-        let (mut state, host) = harness(
+        let (_sessions_root, mut state, host) = harness(
             "prune-recover",
             vec![checkpoint_batch("checkpoint body")],
             true,
@@ -3524,7 +3549,7 @@ mod tests {
     /// the provider failure facts the offload consumer reads).
     #[test]
     fn summary_error_payload_pins_and_identity_means_no_recovery() {
-        let (mut state, host) = harness("recover", vec![], true);
+        let (_sessions_root, mut state, host) = harness("recover", vec![], true);
         // A failing capture inside the transaction routes the failure
         // through the recovery hook: the identity echo answers false,
         // and the dispatched summary-error payload pins.
@@ -3547,7 +3572,7 @@ mod tests {
         // A ruled recovery re-prepares the summarizer input from the
         // current surface: the retry is a fresh begin with re-derived
         // messages (the dsh re-prepare-on-retry semantics).
-        let (mut state2, host2) = harness(
+        let (_sessions_root, mut state2, host2) = harness(
             "recover-reprepare",
             vec![offload_fail_batch(1), checkpoint_batch("re-prepared body")],
             true,
@@ -3573,7 +3598,7 @@ mod tests {
     /// The spill harness: the standard seed plus the cap, the temp
     /// spill root, and a disabled sweep (the sweep runs on its own
     /// tests).
-    fn spill_harness(name: &str) -> (Box<ShellState>, Arc<TestHost>, std::path::PathBuf) {
+    fn spill_harness(name: &str) -> (TempRoot, TempRoot, Box<ShellState>, Arc<TestHost>) {
         let root = temp_root(name);
         let gate = serde_json::json!({
                 "auto": false,
@@ -3583,8 +3608,8 @@ mod tests {
                 "spill-root": root.display().to_string(),
                 "cleanup-period-days": 0,
         });
-        let host_pairs = harness_with_config(name, Vec::new(), &gate);
-        (host_pairs.0, host_pairs.1, root)
+        let (sessions_root, state, host) = harness_with_config(name, Vec::new(), &gate);
+        (root, sessions_root, state, host)
     }
 
     /// Builds the harness over an explicit config gate.
@@ -3592,7 +3617,7 @@ mod tests {
         name: &str,
         llm_batches: Vec<serde_json::Value>,
         gate: &serde_json::Value,
-    ) -> (Box<ShellState>, Arc<TestHost>) {
+    ) -> (TempRoot, Box<ShellState>, Arc<TestHost>) {
         let mut vocabulary = EventVocabulary::core();
         vocabulary
             .declare(&[
@@ -3603,10 +3628,11 @@ mod tests {
                 "image/offload".to_owned(),
             ])
             .expect("compaction vocabulary declares");
+        let sessions_root = temp_root(name);
         let mut sessions = {
             let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000);
             let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
-            SessionService::new(&temp_root(name), vocabulary, clock, warn).expect("service")
+            SessionService::new(&sessions_root, vocabulary, clock, warn).expect("service")
         };
         session_dispatch(
             fr_wire::services::session_persistence::METHOD_SESSION_CREATE,
@@ -3651,7 +3677,7 @@ mod tests {
         };
         let config = resolve_config(gate).expect("harness config resolves");
         let state = Box::new(ShellState::assembled(super::HostLink::new(exports), config));
-        (state, host)
+        (sessions_root, state, host)
     }
 
     /// The oversized plain-text dispatch-stage result the spill arms
@@ -3712,7 +3738,7 @@ mod tests {
     /// configured root.
     #[test]
     fn spill_post_execute_bounds_the_accepted_result() {
-        let (mut state, _host, root) = spill_harness("spill-post");
+        let (root, _sessions_root, mut state, _host) = spill_harness("spill-post");
         let enter = serde_json::json!({
             "stage": "post-execute",
             "leg": "enter",
@@ -3822,7 +3848,8 @@ mod tests {
             "spill-root": root.display().to_string(),
             "cleanup-period-days": 0,
         });
-        let (mut state, _host) = harness_with_config("spill-refusal", Vec::new(), &gate);
+        let (_sessions_root, mut state, _host) =
+            harness_with_config("spill-refusal", Vec::new(), &gate);
         let enter = serde_json::json!({
             "stage": "post-execute", "leg": "enter", "token": 5,
             "call": { "callId": "c1", "name": "huge_read", "agent": "s1" },
@@ -3879,7 +3906,7 @@ mod tests {
     /// read tool, value replacements, blocks, and text-only PTC parents.
     #[test]
     fn spill_post_execute_gates_pass_through() {
-        let (mut state, _host, _root) = spill_harness("spill-gates");
+        let (_root, _sessions_root, mut state, _host) = spill_harness("spill-gates");
         let run = |state: &mut ShellState,
                    token: u64,
                    call: serde_json::Value,
@@ -3949,7 +3976,7 @@ mod tests {
     /// non-text declines, and within-cap logs stay untouched.
     #[test]
     fn spill_dispatch_log_bounds_only_the_log_copy() {
-        let (mut state, _host, _root) = spill_harness("spill-log");
+        let (_root, _sessions_root, mut state, _host) = spill_harness("spill-log");
         let enter = serde_json::json!({
             "stage": "dispatch-log",
             "leg": "enter",
@@ -4023,7 +4050,7 @@ mod tests {
     /// answers the dsh `SpillRef` wire shape.
     #[test]
     fn spill_store_face_saves_and_answers_the_reference() {
-        let (mut state, _host, root) = spill_harness("spill-store-face");
+        let (root, _sessions_root, mut state, _host) = spill_harness("spill-store-face");
         let reply = super::dispatch(
             fr_wire::services::spill_store::METHOD_SAVE_TEXT,
             br#"{"owner":{"sessionId":"s1"},"source":{"kind":"tool","toolName":"grep","callId":"c9","label":"result"},"suggestedName":"grep.txt","content":"hello spill"}"#,
@@ -4049,7 +4076,7 @@ mod tests {
     /// the dsh order, gated on the configured cap.
     #[test]
     fn spill_endpoints_register_into_the_tools_face() {
-        let (mut state, host, _root) = spill_harness("spill-register");
+        let (_root, _sessions_root, mut state, host) = spill_harness("spill-register");
         state.register_spill_endpoints().expect("registers");
         let grants = host.grants.lock().expect("grants").clone();
         assert_eq!(grants, vec![("tools".to_owned(), "compaction".to_owned())]);
@@ -4070,7 +4097,8 @@ mod tests {
         // The policy omitted: registration is a no-op (the dsh apply's
         // early return).
         let inert_gate = serde_json::json!({ "auto": false, "cleanup-period-days": 0 });
-        let (mut inert, inert_host) = harness_with_config("spill-inert", Vec::new(), &inert_gate);
+        let (_sessions_root, mut inert, inert_host) =
+            harness_with_config("spill-inert", Vec::new(), &inert_gate);
         inert.register_spill_endpoints().expect("no-op");
         assert!(inert_host.tools_calls.lock().expect("tools").is_empty());
         assert!(inert_host.grants.lock().expect("grants").is_empty());
@@ -4118,13 +4146,15 @@ mod tests {
             "spill-root": root.display().to_string(),
             "cleanup-period-days": 1,
         });
-        let (mut state, _host) = harness_with_config("spill-sweep", Vec::new(), &sweep_gate);
+        let (_sessions_root, mut state, _host) =
+            harness_with_config("spill-sweep", Vec::new(), &sweep_gate);
         state.join_threads();
         // A second join is a no-op (the handle is taken).
         state.join_threads();
         // The disabled sweep: nothing to join, the call still converges.
         let off_gate = serde_json::json!({ "auto": false, "cleanup-period-days": 0 });
-        let (mut inert, _host) = harness_with_config("spill-sweep-off", Vec::new(), &off_gate);
+        let (_sessions_root, mut inert, _host) =
+            harness_with_config("spill-sweep-off", Vec::new(), &off_gate);
         inert.join_threads();
     }
 
@@ -4133,7 +4163,7 @@ mod tests {
     /// the artifact, and the footer counts the omitted image.
     #[test]
     fn spill_images_price_and_render_through_the_wire() {
-        let (mut state, _host, root) = spill_harness("spill-image-wire");
+        let (root, _sessions_root, mut state, _host) = spill_harness("spill-image-wire");
         let image = serde_json::json!({
             "type": "image",
             "attachment": {
@@ -4239,7 +4269,7 @@ mod tests {
     /// durability flush, and the window convergence.
     #[test]
     fn manual_compaction_lands_the_full_face() {
-        let (mut state, host) = harness(
+        let (_sessions_root, mut state, host) = harness(
             "compact-now-success",
             vec![checkpoint_batch("a summary that frames small")],
             false,
@@ -4320,7 +4350,8 @@ mod tests {
         host.agent_busy.store(false, Ordering::Release);
         // The exhausted surface resolves null (the presentation falls to
         // the no-history text).
-        let (mut state2, host2) = harness_seeded("compact-now-success-null", Vec::new(), false, 0);
+        let (_sessions_root, mut state2, host2) =
+            harness_seeded("compact-now-success-null", Vec::new(), false, 0);
         let reply = compact_now(&mut state2, &serde_json::json!({ "sessionId": "s1" }))
             .expect("the null outcome is a success");
         assert!(
@@ -4336,7 +4367,7 @@ mod tests {
 
     #[test]
     fn manual_compaction_reports_busy_verbatim() {
-        let (mut state, host) = harness("compact-now-busy", Vec::new(), false);
+        let (_sessions_root, mut state, host) = harness("compact-now-busy", Vec::new(), false);
         host.agent_busy.store(true, Ordering::Release);
         let error = compact_now(&mut state, &serde_json::json!({ "sessionId": "s1" }))
             .expect_err("busy refusal");
@@ -4352,7 +4383,8 @@ mod tests {
 
     #[test]
     fn manual_compaction_reports_no_compactable_history() {
-        let (mut state, host) = harness_seeded("compact-now-null", Vec::new(), false, 0);
+        let (_sessions_root, mut state, host) =
+            harness_seeded("compact-now-null", Vec::new(), false, 0);
         let reply = compact_now(&mut state, &serde_json::json!({ "sessionId": "s1" }))
             .expect("the null outcome is a success");
         assert!(
@@ -4372,7 +4404,7 @@ mod tests {
     /// `agentSignal.aborted` arbitration).
     #[test]
     fn manual_compaction_cancelled_mid_summary_maps_to_cancelled() {
-        let (mut state, host) = harness(
+        let (_sessions_root, mut state, host) = harness(
             "compact-now-cancel-mid",
             vec![
                 serde_json::json!({
@@ -4425,7 +4457,8 @@ mod tests {
 
     #[test]
     fn manual_compaction_cancelled_before_work_skips_the_transaction() {
-        let (mut state, host) = harness("compact-now-cancel-entry", Vec::new(), false);
+        let (_sessions_root, mut state, host) =
+            harness("compact-now-cancel-entry", Vec::new(), false);
         host.cancel_at_entry.store(true, Ordering::Release);
         let error = compact_now(&mut state, &serde_json::json!({ "sessionId": "s1" }))
             .expect_err("the entry-cancelled attempt");
@@ -4446,7 +4479,7 @@ mod tests {
 
     #[test]
     fn manual_compaction_persistence_failure_classifies() {
-        let (mut state, host) = harness(
+        let (_sessions_root, mut state, host) = harness(
             "compact-now-persistence",
             vec![checkpoint_batch("a summary that frames small")],
             false,
@@ -4470,7 +4503,7 @@ mod tests {
 
     #[test]
     fn manual_compaction_summary_failure_classifies() {
-        let (mut state, host) =
+        let (_sessions_root, mut state, host) =
             harness("compact-now-summary", vec![checkpoint_batch("   ")], false);
         close_turn(&host);
         let replacements_before = event_types(&host)
@@ -4498,7 +4531,7 @@ mod tests {
 
     #[test]
     fn compact_now_rejects_malformed_payload() {
-        let (mut state, _host) = harness("compact-now-bad", Vec::new(), false);
+        let (_sessions_root, mut state, _host) = harness("compact-now-bad", Vec::new(), false);
         let error = super::dispatch(MANUAL_COMPACT_NOW, br#"{"session_id": 42}"#, &mut state)
             .expect_err("malformed payload");
         assert!(

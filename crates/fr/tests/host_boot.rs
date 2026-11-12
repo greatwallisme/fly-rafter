@@ -111,6 +111,38 @@ impl Drop for TempHome {
     }
 }
 
+/// A scratch directory removed on drop — panic paths included (temp-dir
+/// hygiene is the test's own duty; nothing outlives the run).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{prefix}{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("scratch dir created");
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Scratch {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The artifact search dirs (the assembly resolver twin).
 fn artifact_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -371,7 +403,9 @@ fn assert_signal_exit(signal: &str, expected: i32) {
             let mut buf = [0_u8; 16 * 1024];
             let _ = stream.read(&mut buf);
             let request = String::from_utf8_lossy(&buf).into_owned();
-            if request.contains("\"purpose\":\"session-title\"") {
+            if request.contains("\"purpose\":\"session-title\"")
+                || request.contains("Create a concise title for an AI coding-assistant session")
+            {
                 let rejection = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 let _ = stream.write_all(rejection.as_bytes());
                 let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -788,9 +822,7 @@ fn dylib_images_are_never_unloaded() {
     let home = TempHome::new("image-residency");
     let net = artifact_path("fr-net");
     let attachment = artifact_path("fr-attachment");
-    let probe_dir =
-        std::env::temp_dir().join(format!("fr-image-residency-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&probe_dir).expect("probe dir created");
+    let probe_dir = Scratch::new("fr-image-residency-");
     let probe = probe_dir.join("libprobe.so");
     std::fs::copy(&net, &probe).expect("probe v1 copied");
     // The probe enters through the third-party literal-path row face
@@ -874,7 +906,6 @@ fn dylib_images_are_never_unloaded() {
              the swapped bytes need a process restart"
         );
     });
-    let _ = std::fs::remove_dir_all(&probe_dir);
 }
 
 /// The isolate-scope change face (REQ-FR-CONFIG-2): changing a row's

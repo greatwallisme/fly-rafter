@@ -156,9 +156,15 @@ impl MockMessages {
                     // The auxiliary title request errors: its record stays
                     // logged, the provider work cancels, and no scripted
                     // body is consumed (the default assembly carries the
-                    // title face on every session).
+                    // title face on every session). The M1 assembly mounts
+                    // no extensions service, so the `purpose` marker never
+                    // serializes into the body — match the verbatim title
+                    // system prompt instead.
                     let request = String::from_utf8_lossy(&bytes).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"") {
+                    if request.contains("\"purpose\":\"session-title\"")
+                        || request
+                            .contains("Create a concise title for an AI coding-assistant session")
+                    {
                         let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(response.as_bytes());
                         let _ = stream.shutdown(std::net::Shutdown::Both);

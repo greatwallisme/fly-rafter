@@ -917,14 +917,38 @@ mod tests {
         })
     }
 
-    fn scratch(tag: &str) -> std::path::PathBuf {
+    /// A scratch root that removes itself on drop — panic paths included
+    /// (temp-dir hygiene is the test's own duty).
+    struct ScratchRoot(std::path::PathBuf);
+
+    impl std::ops::Deref for ScratchRoot {
+        type Target = std::path::PathBuf;
+
+        fn deref(&self) -> &std::path::PathBuf {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for ScratchRoot {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> ScratchRoot {
         let directory = std::env::temp_dir().join(format!(
             "fr-file-store-{tag}-{}-{}",
             std::process::id(),
             fr_attachment::request_image_pipeline::random_hex_suffix()
         ));
         std::fs::create_dir_all(&directory).expect("scratch dir");
-        directory
+        ScratchRoot(directory)
     }
 
     /// The provider-side name pins file-store.ts:114-118: `dsh-` + 16

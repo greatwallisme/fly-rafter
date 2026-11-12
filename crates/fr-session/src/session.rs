@@ -949,6 +949,11 @@ mod tests {
 
     impl TempLog {
         fn new(tag: &str) -> Self {
+            // A raw event type carries a slash ("approval/asked"): the
+            // slash would escape the root component and strand its parent
+            // on the temp dir forever (TempLog only removes the child).
+            // Sanitize at the constructor so every caller is covered.
+            let tag = tag.replace('/', "-");
             let dir = std::env::temp_dir().join(format!(
                 "fr-session-type-{tag}-{}-{}",
                 std::process::id(),

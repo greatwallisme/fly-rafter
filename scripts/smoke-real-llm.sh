@@ -210,8 +210,12 @@ for provider in $PROVIDERS; do
 done
 
 if [[ "$failed" -ne 0 ]]; then
-    echo "smoke failed; workspace kept at $WORK" >&2
-    trap - EXIT
+    if [[ "${FR_SMOKE_KEEP:-0}" == "1" ]]; then
+        echo "smoke failed; workspace kept at $WORK" >&2
+        trap - EXIT
+    else
+        echo "smoke failed (artifacts deleted; set FR_SMOKE_KEEP=1 to keep $WORK)" >&2
+    fi
     exit 1
 fi
 echo "smoke passed"

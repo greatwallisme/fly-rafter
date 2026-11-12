@@ -461,25 +461,44 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    fn shell_state() -> ShellState {
+    /// A scratch root that removes itself on drop — panic paths included
+    /// (temp-dir hygiene is the test's own duty).
+    struct ShellRoot(std::path::PathBuf);
+
+    impl ShellRoot {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ShellRoot {
+        fn drop(&mut self) {
+            let _ignored = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn shell_state() -> (ShellRoot, ShellState) {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = ShellRoot(std::env::temp_dir().join(format!(
             "fr-session-shell-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        ));
-        std::fs::create_dir_all(&root).expect("test sessions root");
+        )));
+        std::fs::create_dir_all(root.path()).expect("test sessions root");
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 0);
         let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
         let service =
-            crate::service::SessionService::new(&root, EventVocabulary::core(), clock, warn)
+            crate::service::SessionService::new(root.path(), EventVocabulary::core(), clock, warn)
                 .expect("test service");
-        ShellState::with_parts(EventVocabulary::core(), service)
+        (
+            root,
+            ShellState::with_parts(EventVocabulary::core(), service),
+        )
     }
 
     #[test]
     fn declare_accepts_new_types_and_refuses_duplicates() {
-        let mut state = shell_state();
+        let (_root, mut state) = shell_state();
         let payload = serde_json::json!({ "types": ["compaction/start", "compaction/end"] });
         let reply = dispatch(
             METHOD_DECLARE_EVENT_TYPES,
@@ -509,7 +528,7 @@ mod tests {
     /// declare's refusal face stays unchanged.
     #[test]
     fn ensure_declare_skips_known_types_and_lands_fresh_ones() {
-        let mut state = shell_state();
+        let (_root, mut state) = shell_state();
         let fresh = serde_json::json!({ "types": ["compaction/start"] });
         dispatch(
             METHOD_DECLARE_EVENT_TYPES,
@@ -541,7 +560,7 @@ mod tests {
 
     #[test]
     fn describe_reports_the_shell_metadata() {
-        let mut state = shell_state();
+        let (_root, mut state) = shell_state();
         let reply = dispatch(METHOD_DESCRIBE, b"{}", &mut state).expect("describe");
         let reply: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(reply["name"], "session-persistence");
@@ -565,7 +584,7 @@ mod tests {
     /// fr-acp wiring finding).
     #[test]
     fn the_persisted_request_header_face_routes_through_the_shell() {
-        let mut state = shell_state();
+        let (_root, mut state) = shell_state();
         let reply = dispatch(
             METHOD_PERSISTED_REQUEST_HEADER,
             br#"{"id":"absent"}"#,
@@ -578,7 +597,7 @@ mod tests {
 
     #[test]
     fn unknown_methods_fail_per_band() {
-        let mut state = shell_state();
+        let (_root, mut state) = shell_state();
         assert_eq!(
             dispatch(99, b"{}", &mut state).expect_err("persistence band"),
             "unknown session-persistence method 99"
@@ -714,7 +733,7 @@ mod tests {
 
     #[test]
     fn malformed_declare_payloads_fail_with_text() {
-        let mut state = shell_state();
+        let (_root, mut state) = shell_state();
         assert!(
             dispatch(METHOD_DECLARE_EVENT_TYPES, b"not json", &mut state)
                 .expect_err("bad json")

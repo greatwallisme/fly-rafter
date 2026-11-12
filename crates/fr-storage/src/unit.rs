@@ -694,11 +694,35 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn scratch_root(tag: &str) -> PathBuf {
+    /// A scratch root that removes itself on drop — panic paths included
+    /// (temp-dir hygiene is the test's own duty).
+    struct ScratchRoot(PathBuf);
+
+    impl std::ops::Deref for ScratchRoot {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for ScratchRoot {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchRoot {
+        fn drop(&mut self) {
+            let _ignored = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch_root(tag: &str) -> ScratchRoot {
         let root =
             std::env::temp_dir().join(format!("fr-storage-unit-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
-        root
+        ScratchRoot(root)
     }
 
     fn descriptor(name: &str) -> UnitDescriptor {

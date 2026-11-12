@@ -568,13 +568,26 @@ mod tests {
         }
     }
 
-    fn scratch_index(tag: &str) -> DeepSeekUploadIndex {
+    /// A scratch root that removes itself on drop — panic paths included
+    /// (temp-dir hygiene is the test's own duty; the trailing removes in
+    /// each test stay as belt-and-braces).
+    struct ScratchRoot(std::path::PathBuf);
+
+    impl Drop for ScratchRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch_index(tag: &str) -> (ScratchRoot, DeepSeekUploadIndex) {
         let directory = std::env::temp_dir().join(format!(
             "fr-upload-index-{tag}-{}-{}",
             std::process::id(),
             fr_attachment::request_image_pipeline::random_hex_suffix()
         ));
-        DeepSeekUploadIndex::new(directory.join("llm-deepseek").join("files-v3.json"))
+        std::fs::create_dir_all(&directory).expect("scratch dir");
+        let index = DeepSeekUploadIndex::new(directory.join("llm-deepseek").join("files-v3.json"));
+        (ScratchRoot(directory), index)
     }
 
     /// get/commit walk: the first commit accepts and persists, a reusable
@@ -583,7 +596,7 @@ mod tests {
 
     #[test]
     fn commit_and_get_pin_reuse_semantics() {
-        let index = scratch_index("commit");
+        let (_root, index) = scratch_index("commit");
         let scope = DeepSeekFileScope::new(hex(64));
         let fresh = committed_record(scope.as_str(), &"b".repeat(64), 1_000);
         let winner = index.commit(fresh.clone(), 2_000, 500).unwrap();
@@ -616,7 +629,7 @@ mod tests {
     /// rewrite when nothing matched; clear drops a whole namespace.
     #[test]
     fn remove_and_clear_pin_scope_filtering() {
-        let index = scratch_index("remove");
+        let (_root, index) = scratch_index("remove");
         let scope = DeepSeekFileScope::new(hex(64));
         let other_scope = DeepSeekFileScope::new("b".repeat(64));
         let first = committed_record(scope.as_str(), &"b".repeat(64), 1_000);
@@ -702,7 +715,7 @@ mod tests {
     #[test]
     fn persistence_pins_layout_and_recovery() {
         use std::os::unix::fs::PermissionsExt as _;
-        let index = scratch_index("layout");
+        let (_root, index) = scratch_index("layout");
         let scope = DeepSeekFileScope::new(hex(64));
         index
             .commit(
@@ -738,7 +751,7 @@ mod tests {
 
         // Missing file: empty. Corrupt document: empty (dsh ENOENT and
         // InvalidUploadIndexError both fall back to an empty index).
-        let empty = scratch_index("empty");
+        let (_root, empty) = scratch_index("empty");
         assert_eq!(empty.load().unwrap().records.len(), 0);
         std::fs::create_dir_all(empty.path.parent().unwrap()).unwrap();
         std::fs::write(&empty.path, "not json").unwrap();

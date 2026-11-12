@@ -62,6 +62,7 @@ wait_for() {
         sleep 0.1
     done
     echo "timed out waiting for: $pattern" >&2
+    tmux capture-pane -p -S -200 -t "$SESSION" >"$WORK/pane-dump.txt" 2>/dev/null || true
     snapshot >&2
     return 1
 }

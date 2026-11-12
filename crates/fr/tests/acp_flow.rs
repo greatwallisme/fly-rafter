@@ -155,7 +155,10 @@ impl MockMessages {
                     // body is consumed (the default assembly carries the
                     // title face on every session).
                     let request = String::from_utf8_lossy(&buf).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"") {
+                    if request.contains("\"purpose\":\"session-title\"")
+                        || request
+                            .contains("Create a concise title for an AI coding-assistant session")
+                    {
                         let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(response.as_bytes());
                         let _ = stream.shutdown(std::net::Shutdown::Both);

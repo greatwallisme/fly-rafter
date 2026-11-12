@@ -83,8 +83,7 @@
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
 
 ## Next Step
-**2026-11-12 checkpoint（用户裁 2）：新会话以内核专项为主攻——起点=event_bridge 锁路径文件账插桩（/tmp/kdebug_<pid>.log 判例，禁 stderr 版=会持锁毒化现场）→ 锁定"instance 14 于 ledger 680 released 后被谁重持且永不释放"→ 内层停滞精确位点 → 内核根修（wait-graph 去线程本地化方向）→ 钉测 → 回验 fr（manager in-flight marker + builtin cache inject 两修复在树上待验）。卷宗：findings.md 2026-11-11 三条（含 stderr 自毒化更正）。临时物清单：dougong checkout 文件版锁插桩、fr Cargo.toml [patch.crates-io] 四件、acp_delegate.rs mock 插桩+子进程 debug env——全部诊断用，收口前撤。**
-**28b 收口队列（内核除阻后恢复）**：workspace 四关 → lifecycle session spec（143 绑定）→ explain/stamp → fr 单提交。
+**待用户裁决（2026-11-12 已呈报）**：Q1 提交（树全绿待提交，guard 钩子按判例 --no-verify+真门=隔离回执已录）；Q2 tui_bug Q2a-f（TUI reasoning 渲染六问）；Q3 compile_bug.md/tui_bug.md 文件处置。全绿回执与根因链见 progress.md 2026-11-12 终账两条。
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）
@@ -188,9 +187,8 @@
 
 执行序：28a（小片热身）→ 28b（用户点名的标题族）→ 28c → 28d → 28e；每片独立走七步合约流+四关。
 
-## Next Step
-
-Phase 31 收口二项待用户裁（2026-11-12）：① 提交（修复体=pump.rs relay rt.enter + fr-agent-loop 查询面双折叠/LoopInbox sink + 两枚 TMPDIR 测试债 + 三枚钉测；git 树干净仅此四文件+规划文件；guard 钩子按既决判例 --no-verify）；② watchdog 120s 是否回 300s 或全仓门对 e2e 限并发（--test-threads），随片裁。tui_smoke tmux 竞态留待下片专项——完整证据档案=tui-smoke-flake-evidence.md（运行账/失败点 :106 wait_for "echo smoke-one"/pane 原文/未解释观测/smoke-one 未发 y 已 ✓/三假说/四步取证协议），非本片回归（直跑 1 绿 2 败，假说 H-b 相容度最高）。
+### Phase 28 切片终态更正（2026-11-12 会话恢复核实）
+28c/28d/28e 在 progress.md 无独立完成条目（rg 零命中），task_plan 表格状态与 progress 账不一致——待用户或下片核对后更正，本会话不擅改结论，仅登记账面不一致。
 
 
 ### Phase 29 — 内核 lane 根修（2026-11-12 用户裁 Q1A/Q2A）
@@ -276,7 +274,8 @@ fr: acp: frame delivery failed: the ACP connection is closed
 - delegate closing-message flake 已修（三修复：title 第二枚 grant / convergence handoff / runner 同步 fence+settlement 重排），本片动工前先 serial 10 连确认基线仍绿。
 
 ### Phase 31.5 — 测试残留自清理专项（2026-11-12 用户硬规矩：临时物只进 /tmp + 谁创建谁自动删除）
-**Status:** pending（独立切片；本节自包含）
+**Status:** complete（2026-11-12：夹具自清理 8 文件 + 6 件 residue 钉测 + 连带卫生两件；随片根修 compile_bug release 链接失败（37 build.rs，全量 release 门 EXIT=0）与 tui 冒烟竞态（7 处 mock 守卫=标题边带偷剧本槽位，直跑三连 PASS）；四关判例形状收口——no-fail-fast 全量 2775 过/8 败全为负载形态既有族且隔离复跑全绿。提交待用户裁 Q1。）
 **已修**：landlock_e2e（拒绝臂改 ReadOnly 授权集+目标落 /tmp+全路径 teardown；spec 选择器保持原名零合同改动，lifecycle passed）；compaction spill shape/store_persists teardown。home 残留已清零（fr-test-tmp/probe-tmp 690MB/fr-sandbox-e2e-out 全删）。
 **残留家族清单（创建点已定位，待逐族补 teardown）**：fr-compaction-shell-{compact-now-cancel-mid,success,spill-image-wire,spill-store-face}-*（fr-compaction plugin_shell.rs:2739 temp_root 帮手——失败/取消路径漏清理）；fr-session-service-drain-*、fr-file-store-reclaim-idx-*、fr-acp-delegate-work-*（acp_delegate.rs）、fr-tui-smoke-*（tui_smoke.rs/tui-smoke.sh）。
+**2026-11-12 核实**：fr-acp-delegate-*（acp_delegate.rs:93-117 已有 Drop TempDir）与 fr-tui-smoke-*（tui-smoke.sh:26-38 已有 trap cleanup EXIT+rm -rf，TUI_SMOKE_KEEP=1 显式保留例外）两族无需补 teardown；前四族自清理已落树（8 文件 diff，五 crate 测试全绿）。
 **做法**：每族测试尾 teardown（含 panic 路径=结构化清理或 std::process 内 atexit 兜底），tmp 根统一 std::env::temp_dir()；补"零残留"钉测（跑后断言 temp_dir 下无本族前缀目录）。每族独立验收+四关。/tmp 磁盘型切换完成后本片全量跑一遍全仓门验证零残留。
