@@ -3220,3 +3220,4 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - explain 契约级摘要已读；stamp 干跑 Spec-Passing true 42/42。
 - 深因经验文档落 doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md：五条独立必要底因（wire 化把装配错误从构造期崩溃降级为运行时可选缺失/激活期副作用在 1:1 口径的解释盲区/五门全是合同投影而完备性无门/替身边界+Noop 假阴性路径/fail-closed 决定炸得干净不决定炸得早）+第三例同型命名（22h skills/tui reasoning/本次注册）+五条结构化防再发机制（激活副作用对拍清单/合同模板消费方存在即注册场景/真 setup 钉测判例/host_boot 注册表断言候选/冒烟命令面全覆盖）。
 - 提交（--no-verify 判例）：13 文件含经验判例+规划卷宗（task_plan.md 首次 -f 入库）。
+- 追加（用户指令）：装配完备性纪律四条提炼入项目 CLAUDE.md「架构要点」1:1 口径邻位（勘察义务=激活 effect 全集/合同模板消费方存在即注册场景/真 setup+fake vtable 钉测判例/完备性双源命题），指针回经验判例全文。

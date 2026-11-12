@@ -74,6 +74,11 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 ## 架构要点（需要跨文件理解的部分）
 
 - **1:1 口径 = 行为与协议对齐**：工具名、提示词文本、会话格式、SDK/ACP wire 逐字对齐 dsh；内部结构按 dougong 插件模型重造，不镜像 dsh 的 TypeScript 模块划分
+- **装配完备性纪律**（2026-11-12 /plan 缺陷判例，全文见 `doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md`）：wire 架构下接线义务没有对象引用强制，装配错误表现为运行时 `None` 而非构造期崩溃——必须主动补载体：
+  1. 勘察义务=读 dsh 对位包 `index.ts` 的**激活期 effect 全集**（register/grant/declare/listen/provide/setFactory），不是只读要移植的函数；
+  2. 合同场景凡消费服务 X 的投影/状态，必须携带「提供方激活期注册 X」场景——消费方存在即注册义务存在；
+  3. 跨插件接线的测试判例=**真实 setup + fake vtable** 钉测（可以 stub 服务应答，不许 stub setup 本身）；命令面 EXECUTE 走真装配链探点（tmux 冒烟）；
+  4. 五道门全是合同的投影：门验证「写了的写得对」，完备性只有合同全集与真机探点两个来源——两者缺一即是盲区。
 - **命名硬约束**：Rust 标识符 snake_case（禁 camelCase）；自有用户可见命名（CLI flag、配置键、crate 名）kebab-case；环境变量 `FR_` 前缀 SCREAMING_SNAKE；dsh 的 camelCase 配置键转 kebab-case；协议 wire 层（会话事件字段、工具 schema、SDK/ACP 参数）豁免、保持逐字
 - **协议即会话日志**：会话只实现 v4（追加式 JSONL + 可选 zstd，世代命名永不改名）；每次 LLM 请求由 deriveMessages 从日志确定性重建并冻结（逐字节可重现，对照测试锚点）；`tool/ptc-dispatch*` 子调用不进模型历史
 - **fail-closed**：审批应答链缺席或失败 → `'unavailable'`（唯一授予值 `'allowed-once'`，无持久 allow-list）；沙箱后端缺失 → `sandbox-unavailable`；绝不静默放行
