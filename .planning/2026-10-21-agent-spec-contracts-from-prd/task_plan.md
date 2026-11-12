@@ -212,7 +212,7 @@
 
 **Status:** pending（新对话执行；本节自包含，不依赖本文件其他节）
 
-**裁决**：环族清剿采用方案 A=拆激活——fr-session 的投影面（投影 registry+STATE_OF/HYDRATE/VIEW/REGISTER/UPDATE/CHECKPOINT 面+fold 调用者）拆为**独立插件激活（新 crate/artifact `fr-session-projections`）**，`session-projections` 服务名由新激活 provide（wire 服务名不变，内核按名解析，消费者零改）。sp（fr-session）退化为纯日志插件（append/read/declare，零跨实例 require）。fold-call grants（Q110′A′ 判例：各族 setup 里 grant fr-session→本族 fold 端点）改挂新激活。不含 cache 插件（Phase 24 的 fr-session-projection-cache 保持独立，其 HYDRATE require 目标随服务名解析自动切到新激活）。
+**裁决**：环族清剿采用方案 A=拆激活——fr-session 的投影面（投影 registry+STATE_OF/HYDRATE/VIEW/REGISTER/UPDATE/CHECKPOINT 面+fold 调用者）拆为**独立插件激活（新 crate/artifact `fr-session-projections`）**，`session-projections` 服务名由新激活 provide（wire 服务名不变，内核按名解析，消费者零改）。sp（fr-session）退化为纯日志插件（append/read/declare，零跨实例 require）。fold-call grants（Q110′A′）：**各族零改**——grant 按目标服务名寻址（判例 presets plugin_shell.rs:338 `link.grant(session_projections::SERVICE_NAME, service::SERVICE_NAME)`），服务名迁到新激活后内核按名解析自动重定向（已核）。不含 cache 插件（Phase 24 的 fr-session-projection-cache 保持独立，其 HYDRATE require 目标随服务名解析自动切到新激活）。
 
 **背景（一句话版）**：dougong lane 根修（0.9.0）后等待图全盲区消失，正确拒绝了一类真死锁环：sp 的 lane 持 [1] 执行 STATE_OF/HYDRATE 时调各族 fold 端点（等 family 锁），而各族 lane 持自己锁回读 sp（等 1 锁）——互等。presets 族已修（PinLane 判例，db1f227），其余族经普查定性为同病，逐族补丁被否证（title 同步流 worker+等待=lasso/fire-and-forget=破契约/payload 化=病挪 orchestrator）——唯一结构性终止=「fold 调用永不从 [1] 持锁态发起」=本片。证据链全录 findings.md 2026-11-12/13 各节（搜「环族」「LIFO」）。
 
@@ -230,3 +230,15 @@
 - rg -r 陷阱：`rg -r` 是 --replace 非 recursive。
 - fr watchdog 临时 300s；本片验收后回 120s。
 - dougong 依赖勿降 0.8.0（不含 lane 契约）。
+- dougong 依赖勿降 0.8.0（不含 lane 契约）。
+
+**已核事实与文件锚点（2026-11-13 补强，实现前仍须复核行号）**：
+- fr-session/src/projections.rs=1066 行（registry+六方法分发+ColdLog 定义+内联测试）；fr-wire 依赖仅 `crate::vocabulary::EventVocabulary` 一条——新 crate 依赖方向=fr-session-projections→fr-session（单向，合法）或 EventVocabulary 下沉 fr-wire，勘察定。
+- fr-session/src/plugin_shell.rs：WireFoldCaller:180 邻、投影方法分发臂 ~437（METHOD_PROJECTIONS_* 六常量 re-export 57-62）。
+- cache 对 sp 的 require 面：fr-session-projection-cache/src/plugin_shell.rs:142-320（storage-domain GET/PUT、session-projections CHECKPOINT/HYDRATE/VIEW、session-persistence READ/COLD_READ）——服务名解析切新激活后自动跟随，代码零改。
+- wire 常量真源：fr-wire/src/services.rs:403 `pub mod session_projections`（SERVICE_NAME="session-projections"、METHOD_REGISTER=1000 起）——**常量定义不动**，动的是 provide 它的激活。
+- 装配面：fr.patch.yml bundle 行 + assembly.rs host_boot 清单 + 新 artifact 的 cdylib 构建入 workspace。
+- fr-session 瘦身面：ShellState 的 Projections 字段、plugin_shell 分发臂、descriptor 的 provide 表（["session-persistence","session-projections"]→仅前者）。
+- 验收补全：除 serial ≥6 连绿外，golden 对拍（日志结构不变预期）、host_boot、session e2e 全绿。
+- 基线锚点：fr master=db1f227(checkpoint)+cc8c2e0(撤 patch/registry 0.9.0)+ee0f6df(简报初版)；**fr 领先未 push（用户裁决暂不推）**；dougong=0.9.0 已发（c9ee184，tag v0.9.0；crates.io 0.8.0=4ef3c7e 旧内容勿用）。
+- 绑定脚本：bind-session-tests.py 的 selector=cargo test 名（非路径）——测试随迁保名则绑定存活；脚本图是否需随迁核对留实现时确认。
