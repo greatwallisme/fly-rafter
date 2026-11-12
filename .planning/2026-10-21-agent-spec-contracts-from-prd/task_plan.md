@@ -196,9 +196,37 @@
 
 
 ### Phase 29 — 内核 lane 根修（2026-11-12 用户裁 Q1A/Q2A）
-**Status:** in_progress（内核侧完成，fr 破环与 Q2A 设施待续）
+**Status:** complete（内核 lane 根修已发 dougong 0.9.0；presets 破环落地；环族清剿裁决=方案 A，移交 Phase 30 新对话执行）
+
+- 内核：dougong 0.9.0 五件已发 crates.io（commit c9ee184/tag v0.9.0；**0.8.0 五件此前已发自 4ef3c7e、不含 lane 根修，fr 勿降级**）；tag v0.8.0 已归位 4ef3c7e。fr 已撤 [patch.crates-io]，lock 解析 registry 0.9.0（cc8c2e0），e2e 验证等价。
+- fr checkpoint：db1f227（presets PinLane 破环+会话壳两修复+watchdog/mock 根修+插桩临时物+卷宗）。guard 钩子按既决判例 --no-verify。
+- 临时物（收口前撤）：dougong lib.rs 的 FR_KERNEL_DEBUG 插桩+stall 看门狗（Q2A 正式化时升级为设施后撤）；fr watchdog 300s 待回 120s；acp_delegate mock 插桩。
 
 1. **K1 lane 根修**（dougong-dylib）：每激活 lane 线程 + 五处 FFI 段 marshal + 锁契约收缩（ChainRestore 显式链，ChainGuard 退役 test-only）。dougong 四关绿；fr serial 挂死绝迹。
 2. **fr 破环片**（待裁决）：新等待图正确拒绝真环 presets#2↔sp（13→1→13，serial ~1/3 快败）；候选=presets fold 吃种子/移出 sp 持锁上下文。
 3. **K2 诊断设施正式化**（Q2A 全量）：journal（集中格式化/串行写/ThreadId 统一）、stall 看门狗转正式、全局持有注册表投影；dougong 文档钉 D 条目；随后撤全部临时插桩。
 4. 收口：fr watchdog 300→120s；dougong 0.9.0 发布裁决（push+crates.io，fr patch 撤除）；28b 收口队列恢复。
+
+
+### Phase 30 — 环族清剿：投影面拆独立激活（2026-11-13 用户裁方案 A，自包含交接简报）
+
+**Status:** pending（新对话执行；本节自包含，不依赖本文件其他节）
+
+**裁决**：环族清剿采用方案 A=拆激活——fr-session 的投影面（投影 registry+STATE_OF/HYDRATE/VIEW/REGISTER/UPDATE/CHECKPOINT 面+fold 调用者）拆为**独立插件激活（新 crate/artifact `fr-session-projections`）**，`session-projections` 服务名由新激活 provide（wire 服务名不变，内核按名解析，消费者零改）。sp（fr-session）退化为纯日志插件（append/read/declare，零跨实例 require）。fold-call grants（Q110′A′ 判例：各族 setup 里 grant fr-session→本族 fold 端点）改挂新激活。不含 cache 插件（Phase 24 的 fr-session-projection-cache 保持独立，其 HYDRATE require 目标随服务名解析自动切到新激活）。
+
+**背景（一句话版）**：dougong lane 根修（0.9.0）后等待图全盲区消失，正确拒绝了一类真死锁环：sp 的 lane 持 [1] 执行 STATE_OF/HYDRATE 时调各族 fold 端点（等 family 锁），而各族 lane 持自己锁回读 sp（等 1 锁）——互等。presets 族已修（PinLane 判例，db1f227），其余族经普查定性为同病，逐族补丁被否证（title 同步流 worker+等待=lasso/fire-and-forget=破契约/payload 化=病挪 orchestrator）——唯一结构性终止=「fold 调用永不从 [1] 持锁态发起」=本片。证据链全录 findings.md 2026-11-12/13 各节（搜「环族」「LIFO」）。
+
+**实施步骤**：
+1. 勘察：fr-session 的 projections.rs/ShellState 面/plugin_shell 分发臂全读；cache 插件对 sp#HYDRATE/VIEW/CHECKPOINT 的 require 面；各族 fold-call grant 挂点（presets/plugin_shell.rs:255 邻判例）；装配行/bundle 的插件清单（新 artifact 要进 host_boot 清单与 bundle yaml）。
+2. 合同：七步合约流立片（新 spec 或扩 session spec——投影面服务名不变故 wire 场景大概率不动，重点是 grant 挂点与装配场景）；lint 0.7。
+3. 实现：新 crate fr-session-projections（cdylib，判例=fr-permission-presets 形）；projections.rs 代码迁移（fr-session 删除该模块与 ShellState 投影字段/分发臂）；sp 保留服务名 session-persistence；新激活 provide session-projections；装配行+bundle+host_boot 清单+grants 改挂；fr-session 的 session/created 等 emit 不变。
+4. 测试：projections.rs 测试随迁；各族 fold-call grant 场景核对；serial acp_delegate ≥6 连绿（验收铁律：挂死绝迹+reentrancy_cycle 快败绝迹）；golden 对拍复跑（日志结构不变预期）。
+5. 收口：fr 四关（fmt/clippy --workspace --all-targets -D warnings/FR_DSH_SOURCE workspace test/doc）→ lifecycle/guard/explain/stamp → 提交。
+
+**坑账（必读）**：
+- 内核 lane 契约：每激活一条 lane；FFI 段 marshal 至 lane；held-chain=ChainRestore 显式——新插件天然免疫 LIFO 自锁，但**跨实例互等仍会被等待图正确拒绝**（本片要消的正是拓扑环，不是内核缺陷）。
+- 账本判例：FR_KERNEL_DEBUG=1 出 /tmp/kdebug_<pid>.log（毫秒时间戳+ThreadId+activation 身份行）；多进程混读必先对 activation 映射（实例号逐 run 漂移）。
+- 生成退化判例：Edit 大块 new_string 会腐化——一律 python 锚定替换+count 断言+写后 cargo check。
+- rg -r 陷阱：`rg -r` 是 --replace 非 recursive。
+- fr watchdog 临时 300s；本片验收后回 120s。
+- dougong 依赖勿降 0.8.0（不含 lane 契约）。

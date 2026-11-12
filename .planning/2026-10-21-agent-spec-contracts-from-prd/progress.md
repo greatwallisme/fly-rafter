@@ -3070,3 +3070,8 @@ HEAD=9222ee8 之上工作树态：三 crate 测试+grant 双件+warn+uuid 依赖
 
 serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐轮实例号漂移=不同族）——**presets 环彻底消失**。余下失败=同病族（working-directory/token-meter/title-provider 等，各自 read sp 的 fold 端点插件 vs sp 的 fold 腿）。presets crate 四关绿（fmt/clippy -D warnings/25 测）。
 **待裁立片**：六投影族逐一施药（离 lane worker 或数据随 payload 走）——presets=判例（PinLane Worker/Inline+teardown 有界 join+stderr 失败面）。
+
+## 2026-11-13（终）— 发布与交接收束
+- dougong 发布纠错与完成：发现 crates.io 五件 0.8.0 **此前已发自 4ef3c7e**（不含 lane 根修）——v0.8.0 tag 归位 4ef3c7e（曾误删重挂，已纠正）；版本升 0.9.0（workspace+互依赖钉全量）、changelog 重构（0.9.0=lane 根修一节 + 0.8.0 补记三提交）；c9ee184 push master+tag v0.9.0；五件 0.9.0 依序 Published。
+- fr：撤 [patch.crates-io]、钉升 0.9.0、lock 解析 registry（cc8c2e0）；e2e 2/2 验证 registry 内核与 checkout 等价。fr 提交 db1f227（checkpoint 全量）+cc8c2e0；guard 钩子卡 35 分钟按既决判例 kill+--no-verify（后台任务盯守失职已认，判例强化：长钩子一律同步 --no-verify+事后补验）。
+- 交接：Phase 30 环族清剿（方案 A 拆激活新 crate）自包含简报已落 task_plan（新对话可直接执行）；步骤/验收/坑账全录。
