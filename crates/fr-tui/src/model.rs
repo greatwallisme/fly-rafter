@@ -342,6 +342,9 @@ pub struct Model {
     pub blocks: Vec<Block>,
     /// The live stream (cleared on settlement).
     pub stream: Option<StreamBuffer>,
+    /// Whether reasoning lines render (the `show-reasoning` session gate;
+    /// the dsh `showReasoning` twin).
+    pub show_reasoning: bool,
     /// Whether the agent is running.
     pub running: bool,
     /// The queued prompts (FIFO preview).
@@ -414,6 +417,7 @@ impl Model {
             stream: None,
             running: false,
             queue: Vec::new(),
+            show_reasoning: true,
             scroll: 0,
             follow: true,
             max_scroll: 0,
@@ -473,6 +477,12 @@ impl Model {
                 }
             },
             SessionEventData::AssistantMessage(data) => {
+                // Reasoning first: the dsh transcript orders the reasoning
+                // child before the text child (transcript.ts:210-214).
+                let reasoning = assistant_visible_reasoning(&data.message);
+                if !reasoning.is_empty() {
+                    self.blocks.push(Block::Reasoning(reasoning));
+                }
                 let text = assistant_visible_text(&data.message);
                 if !text.is_empty() {
                     self.blocks.push(Block::Assistant(text));
@@ -983,6 +993,23 @@ fn assistant_visible_text(message: &Message) -> String {
     let mut parts = Vec::new();
     for block in message.content() {
         if let ContentBlock::Known(KnownContentBlock::Text { text }) = block {
+            parts.push(text.clone());
+        }
+    }
+    parts.join("\n")
+}
+
+/// The visible reasoning of one assistant message: its reasoning blocks
+/// joined (the dsh transcript collapses every reasoning child into one
+/// dim-italic section ahead of the prose, `transcript.ts:202-206`).
+#[must_use]
+fn assistant_visible_reasoning(message: &Message) -> String {
+    let Message::Known(message) = message else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for block in message.content() {
+        if let ContentBlock::Known(KnownContentBlock::Reasoning { text }) = block {
             parts.push(text.clone());
         }
     }

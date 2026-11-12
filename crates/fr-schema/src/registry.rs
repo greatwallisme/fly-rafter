@@ -753,6 +753,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-storage", storage_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
+        ("fr-tui", tui_row()),
     ]
 }
 
@@ -915,6 +916,19 @@ fn sdk_row() -> Schema {
         "max-tokens-as-success",
         false,
         "Report max-token turn/subagent termination as a successful SDK result.",
+    )])
+}
+
+/// The `fr-tui` row (the dsh `TuiConfig.showReasoning` twin at the pinned
+/// tui commit): the one reasoning-display deployment key. The schema
+/// default stays true (the dsh `z.boolean().default(true)` twin); the
+/// plugin applies the same fallback when the key is absent from the
+/// activation config (PRD 18.2 reasoning display, decision 52).
+fn tui_row() -> Schema {
+    object(vec![boolean_default_property(
+        "show-reasoning",
+        true,
+        "Render model reasoning blocks in the timeline (settled and streamed).",
     )])
 }
 
@@ -1939,6 +1953,40 @@ mod tests {
         assert_eq!(violations.len(), 1, "{violations:?}");
         let violations = validate(schema, &serde_json::json!({"max-tokens-as-success": true}));
         assert_eq!(violations.len(), 0, "{violations:?}");
+    }
+
+    #[test]
+    fn tui_rail_declares_show_reasoning_default_true() {
+        let schema = lookup("fr-tui").expect("the tui rail declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the tui declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, ["show-reasoning"]);
+        // The schema default stays true (the dsh
+        // `z.boolean().default(true)` twin); the plugin applies the same
+        // fallback when the key is absent.
+        let Schema::Boolean { default, .. } = &properties[0].schema else {
+            panic!("the show-reasoning key is a boolean");
+        };
+        assert_eq!(*default, Some(true));
+        // An absent key is legal; both boolean values are legal; a
+        // non-boolean violates.
+        let violations = validate(schema, &serde_json::json!({}));
+        assert_eq!(violations.len(), 0, "{violations:?}");
+        let violations = validate(schema, &serde_json::json!({"show-reasoning": false}));
+        assert_eq!(violations.len(), 0, "{violations:?}");
+        let violations = validate(schema, &serde_json::json!({"show-reasoning": "yes"}));
+        assert_eq!(violations.len(), 1, "{violations:?}");
     }
 
     #[test]

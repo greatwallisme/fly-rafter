@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::complete::{CompletionItem, fuzzy_score, rank_files};
+use crate::details::{DetailsOutcome, run_local};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
@@ -255,6 +256,9 @@ pub enum AskKind {
 pub struct ShellState {
     link: HostLink,
     facts: Mutex<Option<Value>>,
+    /// The reasoning-display gate resolved from the activation config
+    /// (`show-reasoning`, default true; read once by `adopt`).
+    show_reasoning: Mutex<bool>,
     bus_tx: UnboundedSender<BusEvent>,
     bus_rx: Mutex<Option<UnboundedReceiver<BusEvent>>>,
     ask_tx: UnboundedSender<Ask>,
@@ -277,6 +281,7 @@ impl ShellState {
         Self {
             link,
             facts: Mutex::new(None),
+            show_reasoning: Mutex::new(true),
             bus_tx,
             bus_rx: Mutex::new(Some(bus_rx)),
             ask_tx,
@@ -305,9 +310,10 @@ impl ShellState {
         };
         let link = self.link;
         let stop = Arc::clone(&self.stop);
+        let show_reasoning = self.show_reasoning.lock().map_or(true, |slot| *slot);
         let spawned = std::thread::Builder::new()
             .name("fr-tui:ui".to_owned())
-            .spawn(move || run_ui(link, &facts, bus_rx, ask_rx, &stop));
+            .spawn(move || run_ui(link, &facts, bus_rx, ask_rx, &stop, show_reasoning));
         match spawned {
             Ok(handle) => *ui = Some(handle),
             Err(error) => {
@@ -551,8 +557,8 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     if host.is_null() {
         return std::ptr::null_mut();
@@ -562,6 +568,19 @@ unsafe extern "C" fn setup(
     let host = unsafe { *host };
     let link = HostLink::new(host);
     let state = Box::new(ShellState::new(link));
+    // The activation config carries the tui row (the fr-tui rail); the
+    // reasoning gate is the one key consumed today (PRD 19.2 item 52).
+    // Anything absent or malformed keeps the `true` default (the dsh
+    // `resolveTuiConfig ?? true` twin).
+    if !config.is_null() && config_len > 0 {
+        // SAFETY: the loader-owned config buffer is valid for `setup`.
+        let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
+        if let Ok(value) = serde_json::from_slice::<Value>(bytes)
+            && let Ok(mut slot) = state.show_reasoning.lock()
+        {
+            *slot = resolve_show_reasoning(Some(&value));
+        }
+    }
     // The answerer endpoints need the granted capability: grant it to the
     // two providers before registering (the D31 pattern).
     for target in [
@@ -820,6 +839,7 @@ fn run_ui(
     mut bus_rx: UnboundedReceiver<BusEvent>,
     mut ask_rx: UnboundedReceiver<Ask>,
     stop: &Arc<AtomicBool>,
+    show_reasoning: bool,
 ) {
     let argv: Vec<String> = facts
         .pointer("/app/argv")
@@ -979,6 +999,7 @@ fn run_ui(
         cwd,
         model_name.map(str::to_owned),
         provider.map(str::to_owned),
+        show_reasoning,
         &mut bus_rx,
         &mut ask_rx,
         &mut key_rx,
@@ -1358,6 +1379,24 @@ fn completion_items(
     }
 }
 
+/// One locally served command row ranked for a `/` query: the dsh
+/// `commandCtx.commands` registry face with the name and description
+/// verbatim.
+fn local_command_row(name: &str, description: &str, query: &str) -> Option<(i64, String, String)> {
+    let score = fuzzy_score(name, query)?;
+    Some((score, format!("/{name}"), description.to_owned()))
+}
+
+/// The `show-reasoning` gate resolved from the activation config (the
+/// fr-tui rail key, PRD 19.2 item 52): absent or non-boolean values keep
+/// the `true` default (the dsh `resolveTuiConfig ?? true` twin).
+fn resolve_show_reasoning(config: Option<&Value>) -> bool {
+    config
+        .and_then(|value| value.get("show-reasoning"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 /// The commands service descriptors ranked for one `/` query.
 fn command_completion_items(link: &HostLink, session: &str, query: &str) -> Vec<CompletionItem> {
     let Ok(bytes) = serde_json::to_vec(&json!({ "agent": session })) else {
@@ -1391,6 +1430,13 @@ fn command_completion_items(link: &HostLink, session: &str, query: &str) -> Vec<
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(row) = local_command_row(
+        "details",
+        "Select tool-card visibility and reasoning display",
+        query,
+    ) {
+        scored.push(row);
+    }
     scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
     scored
         .into_iter()
@@ -1472,6 +1518,7 @@ async fn ui_loop(
     cwd: String,
     model_name: Option<String>,
     provider: Option<String>,
+    show_reasoning: bool,
     bus_rx: &mut UnboundedReceiver<BusEvent>,
     ask_rx: &mut UnboundedReceiver<Ask>,
     key_rx: &mut UnboundedReceiver<UiEvent>,
@@ -1481,6 +1528,7 @@ async fn ui_loop(
     color: ColorMode,
 ) -> Result<u32, String> {
     let mut core = UiCore::new(&session_id, &cwd, model_name, provider);
+    core.model.show_reasoning = show_reasoning;
     let (cmd_tx, mut cmd_rx) = unbounded_channel::<CommandReply>();
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
@@ -1541,13 +1589,28 @@ async fn ui_loop(
                                 submit_prompt(&link, &mut core.model, &text, true)?;
                             }
                             KeyAction::Command(line) => {
-                                let tx = cmd_tx.clone();
-                                let session = session_id.clone();
-                                let input = line.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    let reply = execute_command(&link, &session, &input);
-                                    let _ = tx.send(CommandReply { line: input, reply });
-                                });
+                                // The local `/details` command settles on
+                                // the UI thread and never reaches the
+                                // commands service (PRD 19.2 item 52).
+                                if matches!(
+                                    run_local(&mut core.model, &line),
+                                    DetailsOutcome::Applied
+                                ) {
+                                    // The service-hit disposition: clear
+                                    // the consumed line into the history.
+                                    core.model.input.clear();
+                                    core.model.caret = 0;
+                                    core.model.invalidate_completion();
+                                    core.model.history.push(line);
+                                } else {
+                                    let tx = cmd_tx.clone();
+                                    let session = session_id.clone();
+                                    let input = line.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        let reply = execute_command(&link, &session, &input);
+                                        let _ = tx.send(CommandReply { line: input, reply });
+                                    });
+                                }
                             }
                             KeyAction::Interrupt => {
                                 let _ = cancel_turn(&link, &session_id);
@@ -1736,8 +1799,8 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, ShellState, UiCore,
-        adopt_session, collect_project_paths, cycle_preset, parse_args, serve_interaction, setup,
-        submit_prompt, teardown,
+        adopt_session, collect_project_paths, cycle_preset, local_command_row, parse_args,
+        resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::keys::{ApprovalChoice, KeyAction};
     use crate::model::{Block, Model};
@@ -2726,5 +2789,43 @@ mod tests {
         assert!(!paths.iter().any(|path| path.starts_with("target/")));
         assert!(!paths.iter().any(|path| path.starts_with(".git/")));
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn details_ranks_in_the_slash_completion() {
+        let row = local_command_row(
+            "details",
+            "Select tool-card visibility and reasoning display",
+            "det",
+        )
+        .expect("the local row ranks");
+        assert_eq!(row.1, "/details");
+        assert_eq!(row.2, "Select tool-card visibility and reasoning display");
+        // An unrelated query hides the entry (the same fuzzy gate as the
+        // service rows).
+        assert!(
+            local_command_row(
+                "details",
+                "Select tool-card visibility and reasoning display",
+                "compact",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn show_reasoning_config_resolves_with_the_default() {
+        assert!(resolve_show_reasoning(None));
+        assert!(resolve_show_reasoning(Some(&json!({}))));
+        assert!(resolve_show_reasoning(Some(
+            &json!({"show-reasoning": true})
+        )));
+        assert!(!resolve_show_reasoning(Some(
+            &json!({"show-reasoning": false})
+        )));
+        // A non-boolean keeps the default (the rail rejects it at assembly).
+        assert!(resolve_show_reasoning(Some(
+            &json!({"show-reasoning": "yes"})
+        )));
     }
 }

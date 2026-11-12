@@ -3221,3 +3221,14 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - 深因经验文档落 doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md：五条独立必要底因（wire 化把装配错误从构造期崩溃降级为运行时可选缺失/激活期副作用在 1:1 口径的解释盲区/五门全是合同投影而完备性无门/替身边界+Noop 假阴性路径/fail-closed 决定炸得干净不决定炸得早）+第三例同型命名（22h skills/tui reasoning/本次注册）+五条结构化防再发机制（激活副作用对拍清单/合同模板消费方存在即注册场景/真 setup 钉测判例/host_boot 注册表断言候选/冒烟命令面全覆盖）。
 - 提交（--no-verify 判例）：13 文件含经验判例+规划卷宗（task_plan.md 首次 -f 入库）。
 - 追加（用户指令）：装配完备性纪律四条提炼入项目 CLAUDE.md「架构要点」1:1 口径邻位（勘察义务=激活 effect 全集/合同模板消费方存在即注册场景/真 setup+fake vtable 钉测判例/完备性双源命题），指针回经验判例全文。
+
+## 2026-11-12 — Phase 32（tui_bug.md 片 2 reasoning）开工：四裁落定
+- 用户四裁：Q-A=a 对齐 dsh「Reasoning」暗灰斜体小标题（落定+流式统一，`… ` 前缀退役）；Q-B=a /details 仅 reasoning 臂（可见性三态+无参选择器缺口登记 PRD 19.2，visibility token 按 dsh 未知参数文案逐字报错）；Q-C=b 帮助面板加 hint 行（fr 自有文案，19.2 登记）；Q-D=a 观察项 F（--session-id 回填）另立片。
+- 执行序：PRD 19.2 增条 → TUI 合同增场景（先合同后码）→ fr-schema tui rail → fr-tui 实现（model/ui/keys/plugin_shell/complete）→ TestBackend 测试 → lifecycle/guard/四关 → tmux 冒烟探点 → 七步收口。
+
+## 2026-11-12 — Phase 32（tui_bug.md 片 2 reasoning）实现回执
+- 合同先行：PRD 18.2 增「思考（reasoning）显示」段 + 19.2 条 52（Q-B/Q-C 两偏差+无参降级）；TUI spec 增 4 Decision 行 + Boundaries 扩 crates/fr-schema/** + 9 场景（lint Quality 100%，exit 0）。
+- 实现：fr-schema tui rail（show-reasoning boolean 默认 true，registry 表 + tui_row，sdk_row 判例同形）；fr-tui 五面——model.rs（show_reasoning 字段+AssistantMessage 拆两路+assistant_visible_reasoning）、ui.rs（reasoning_lines dsh 小标题形态+落定/流式渲染期门控+空块跳过+帮助 hint 行）、details.rs 新模块（run_local 解析+notice 逐字+Failed 自带 Error notice）、plugin_shell.rs（命令臂本地拦截+清行入历史、补全 local_command_row 静态合并、setup 消费 _config 的 show-reasoning→ShellState→adopt→run_ui→ui_loop 链）、lib.rs mod 注册。
+- 测试：合同 9 选择器全绑真测（details.rs 3 单测改名逐字对齐+plugin_shell 2 单测+scenarios.rs 4 TestBackend 测+fr-schema rail 钉测）；fr-tui 90/90、fr-schema 83/83 绿。
+- 判例与勘误：dsh 真源=git show 7248b5ec8f（master 687f282e86 已无 TUI）；CompletionItem 无 hint 列勘误（补全 name/description 逐字，hint 面由帮助行承载）；rg -rn/--replace 陷阱复发一次（自查纠正）。
+- 生成退化战役：本轮 Edit/heredoc/bash 参数退化 7 次全部写后即验拦住（PRD 条 52 残缺重写、spec 锚点吞 Questions 标题回补、场景杂散前缀、builder 签名 纯 字符、bash 引号失衡、settled 测试截断残件两轮清剿、show_reasoning 测试 python 锚点拼接）；code-quality hook 的 unreachable! 家族 10 旗=既有测试构建器（本片零新增），透明接受。

@@ -151,6 +151,29 @@ tmux send-keys -t "$SESSION" Enter
 wait_for "Plan mode on. Use /plan off to leave."
 expect_absent "plan-mode requires"
 
+# 5d. The /details probe (2026-11-12 reasoning display): the local
+#     command settles on the UI thread — toggle off, the verbatim
+#     notice, the unknown-argument usage error, then toggle back on.
+wait_for "idle"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/details reasoning off"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Reasoning blocks hidden."
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/details collapsed"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for 'Unknown /details argument "collapsed".'
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "/details reasoning on"
+sleep 0.3
+tmux send-keys -t "$SESSION" Enter
+wait_for "Reasoning blocks shown."
+
 # 6. Idle double Ctrl+C exits with code 0 and restores the terminal; stdout
 #    stays data-only for the whole run. The exit anchor is the exit-code
 #    file: LeaveAlternateScreen restores the main screen (and the launcher

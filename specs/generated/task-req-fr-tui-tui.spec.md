@@ -29,6 +29,10 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/quit`/`/exit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
 - 结构说明：TUI 不提供附件输入（PRD 18.2 无附件面）；commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
 - 审批 ask DTO 的 subject（2026-11-09 用户裁 A）：answerer 的 serve 端点 park 期间持有 fr-tui 实例锁，该实例的入站事件派发（含 tool/call 会话事件）被冻结，命令文本不可能先于 ask 到达。因此 approval.request 与 answerer 端点载荷 MUST 携带 additive `subject`：fr-tools-builtin 以工具调用的求值文本填充（bash/pwsh 取 `command`，edit/write 取 `file_path`，无则缺省），fr-approval 原样透传，TUI 优先以 subject 作为审批卡命令全文与 `a` 的会话 allowlist 键；subject 缺省时回退折叠卡片，再回退工具名。
+- 思考（reasoning）渲染（2026-11-12 用户裁 方案 2+Q-A=a）：落定 `assistant/message` 的 reasoning 块投影为 `Block::Reasoning`（全部 reasoning 块合一段、相邻位于 `Block::Assistant` 之前；纯 reasoning 消息也产块，dsh hasVisibleBody 对位）；流式缓冲与落定块统一暗灰斜体「Reasoning」小标题 + 暗灰斜体正文（dsh transcript.ts:210-213 形态；`… ` 行首前缀退役）；丢弃尝试（`assistant/attempt`）保持 fold 忽略、永不渲染。
+- 思考显隐门控（同裁）：会话态 `show_reasoning` 渲染期过滤（切换即时影响已落定块与流式行，无需重建块）；初值 = TUI 行 config 键 `show-reasoning`（缺省回退 `true`，dsh `resolveTuiConfig ?? true` 对位），fr-schema `fr-tui` rail 声明该键（boolean 默认 true；dump-config-schema 面可见）。
+- /details 本地命令（同裁 Q3a+Q-B=a）：fr-tui 输入路径本地拦截，不经 commands 服务往返；解析逐字对齐 dsh runDetails——`reasoning [on|off]`（裸 `reasoning` = 取反）、notice 逐字 `Reasoning blocks shown.`/`Reasoning blocks hidden.`；未知参数与可见性 token（collapsed/expanded/hidden）同按 `Unknown /details argument "X". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]` 逐字报错（19.2 条 52）；无参降级为当前状态 notice（19.2 条 52）；命中清输入行+入 prompt 历史（对齐 commands 命中路径），错误 notice 保留草稿；补全列表合并静态 details 条目（name/description 逐字 dsh；hint 面由帮助 hint 行承载，fr 补全无 hint 列）。
+- 帮助面板 hint 行（同裁 Q-C=b，19.2 条 52）：帮助面板增 `/details reasoning` 提示行（fr 自有文案）。
 
 ## Boundaries
 
@@ -41,6 +45,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - crates/fr-tools-builtin/**（user-questions 答案器链与 ask 派发、goal 服务面、plan-mode GET/SET 控制器、审批 subject 透传）
 - crates/fr-session/**（interaction 事件词表：command/run、command/done、feedback/record 的读取面）
 - crates/fr-approval/**（审批 ask DTO 的 subject 字段解析与 answerer 端点透传；2026-11-09 用户裁 A）
+- crates/fr-schema/**（fr-tui rail：show-reasoning 键声明；2026-11-12 用户裁 方案 2）
 - scripts/**（tmux capture-pane 实机脚本；M2 验收 4）
 
 ### Forbidden
@@ -447,6 +452,59 @@ Scenario: tmux 实机烟雾脚本
   假设 mock SSE 模型与 tmux 环境
   当 运行 scripts/tui-smoke.sh
   那么 capture-pane 断言审批 y/a/n、问题数字直选、流式 markdown/holdback、退出后终端恢复全部通过
+
+Scenario: 落定思考渲染为 Reasoning 块
+  Test: settled_reasoning_renders_as_a_reasoning_block
+  假设 一条含 reasoning 块与 text 块的 assistant/message 落定
+  当 Model apply 该事件并渲染时
+  那么 reasoning 投影为暗灰斜体 Reasoning 小标题块且位于正文块之前；仅 reasoning 无 text 的消息也产块
+
+Scenario: 丢弃尝试永不渲染
+  Test: discarded_attempts_never_render
+  假设 一次中断或重试产生 assistant/attempt 事件
+  当 Model apply 该事件时
+  那么 不产生任何时间线块（含思考）
+
+Scenario: show-reasoning 关闭隐藏落定与流式思考
+  Test: show_reasoning_false_hides_settled_and_streamed_reasoning
+  假设 行 config show-reasoning=false 或 /details reasoning off 已切会话态
+  当 落定思考与流式思考渲染时
+  那么 两者均不渲染；置回 true 即时恢复
+
+Scenario: /details reasoning 切换与逐字 notice
+  Test: details_reasoning_toggles_with_the_verbatim_notice
+  假设 输入 /details reasoning off、/details reasoning on 或 /details reasoning（裸词）
+  当 逐一提交时
+  那么 off 隐藏且 notice 逐字 Reasoning blocks hidden.、on 恢复且 notice 逐字 Reasoning blocks shown.、裸词取反；命中行清空并入 prompt 历史
+
+Scenario: /details 未知参数逐字报错
+  Test: details_unknown_arguments_report_the_dsh_usage
+  假设 输入 /details collapsed 或 /details bogus
+  当 提交时
+  那么 notice 逐字 Unknown /details argument "collapsed". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]（bogus 同形）且草稿保留
+
+Scenario: /details 无参报当前状态
+  Test: bare_details_reports_the_current_reasoning_state
+  假设 输入裸 /details
+  当 提交时
+  那么 notice 显示当前思考显隐状态（19.2 条 52 降级）
+
+Scenario: details 入补全候选
+  Test: details_ranks_in_the_slash_completion
+  假设 输入 / 触发命令补全
+  当 候选生成时
+  那么 details 以 dsh 逐字 description 与 hint 入候选
+
+Scenario: 帮助面板含 details 提示行
+  Test: help_panel_carries_the_details_hint
+  当 渲染帮助面板时
+  那么 含 /details reasoning 提示行（fr 自有文案）
+
+Scenario: fr-tui rail 声明 show-reasoning
+  Test: tui_rail_declares_show_reasoning_default_true
+  假设 fr-schema registry 查 fr-tui rail
+  当 校验 {}、{"show-reasoning":true|false} 与 {"show-reasoning":"yes"} 时
+  那么 缺省合法且缺省值 true、布尔两值合法、非布尔违规
 
 ## Questions
 

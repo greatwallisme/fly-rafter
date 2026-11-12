@@ -19,8 +19,8 @@ use fr_tui::model::{
 use fr_tui::theme::Palette;
 use fr_tui::ui;
 use fr_wire::event::{
-    AssistantMessageData, SessionEvent, SessionEventData, ToolCallData, ToolResultData,
-    UnknownEventData,
+    AssistantAttemptData, AssistantMessageData, SessionEvent, SessionEventData, ToolCallData,
+    ToolResultData, UnknownEventData,
 };
 use fr_wire::ids::{SessionSeq, ToolCallId};
 use fr_wire::message::Message;
@@ -72,6 +72,22 @@ fn assistant_message(text: &str) -> Message {
         "role": "assistant",
         "id": format!("a-{text}"),
         "content": [{"type": "text", "text": text}],
+        "source": {"kind": "model", "provider": "deepseek-official", "model": "deepseek-flash"},
+    }))
+    .expect("assistant message")
+}
+
+/// An assistant message whose content carries a reasoning block ahead of
+/// the prose (empty `text` builds a pure-reasoning message).
+fn assistant_message_with_reasoning(reasoning: &str, text: &str) -> Message {
+    let mut content = vec![json!({"type": "reasoning", "text": reasoning})];
+    if !text.is_empty() {
+        content.push(json!({"type": "text", "text": text}));
+    }
+    serde_json::from_value(json!({
+        "role": "assistant",
+        "id": "a-reasoned",
+        "content": content,
         "source": {"kind": "model", "provider": "deepseek-official", "model": "deepseek-flash"},
     }))
     .expect("assistant message")
@@ -1307,4 +1323,125 @@ fn ported_modules_keep_their_provenance_headers() {
         !workspace.contains("shadow"),
         "the workspace must not depend on shadow-tui"
     );
+}
+
+// -------------------------------------------------------------------------
+// Reasoning display (PRD 18.2, PRD 19.2 item 52)
+// -------------------------------------------------------------------------
+
+#[test]
+fn settled_reasoning_renders_as_a_reasoning_block() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 1,
+            message: assistant_message_with_reasoning("thinking hard", "the answer"),
+            stream: Vec::new(),
+            usage: None,
+            interrupted: None,
+        }),
+    ));
+    let rendered = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(rendered.contains("Reasoning"));
+    assert!(rendered.contains("thinking hard"));
+    assert!(rendered.contains("the answer"));
+    let header = rendered.find("Reasoning").expect("header");
+    let prose = rendered.find("the answer").expect("prose");
+    assert!(
+        header < prose,
+        "the reasoning header sits ahead of the prose"
+    );
+
+    // A pure-reasoning message still produces its block.
+    let mut pure = Model::new("s1", "/work");
+    pure.apply_event(&event(
+        1,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 1,
+            message: assistant_message_with_reasoning("only thoughts", ""),
+            stream: Vec::new(),
+            usage: None,
+            interrupted: None,
+        }),
+    ));
+    let rendered = screen(&mut pure, 60, 30, ColorMode::None, 0);
+    assert!(rendered.contains("Reasoning"));
+    assert!(rendered.contains("only thoughts"));
+    let has_reasoning = pure
+        .blocks
+        .iter()
+        .any(|block| matches!(block, Block::Reasoning(_)));
+    let has_prose = pure
+        .blocks
+        .iter()
+        .any(|block| matches!(block, Block::Assistant(_)));
+    assert!(has_reasoning && !has_prose);
+}
+
+#[test]
+fn discarded_attempts_never_render() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::AssistantAttempt(AssistantAttemptData {
+            turn: 1,
+            step: 1,
+            stream: Vec::new(),
+        }),
+    ));
+    assert!(
+        model.blocks.is_empty(),
+        "a discarded attempt folds into nothing"
+    );
+    let rendered = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(!rendered.contains("Reasoning"));
+}
+
+#[test]
+fn show_reasoning_false_hides_settled_and_streamed_reasoning() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&event(
+        1,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 1,
+            message: assistant_message_with_reasoning("thinking hard", "the answer"),
+            stream: Vec::new(),
+            usage: None,
+            interrupted: None,
+        }),
+    ));
+    // The gate off hides the settled block without touching the fold.
+    model.show_reasoning = false;
+    let hidden = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(!hidden.contains("Reasoning"));
+    assert!(!hidden.contains("thinking hard"));
+    assert!(hidden.contains("the answer"), "prose stays visible");
+    model.show_reasoning = true;
+    let shown = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(shown.contains("Reasoning"));
+    assert!(shown.contains("thinking hard"));
+    // The live stream obeys the same gate.
+    model.stream = Some(StreamBuffer {
+        attempt_id: "a1".to_owned(),
+        text: String::new(),
+        reasoning: "live thought".to_owned(),
+    });
+    let streamed_on = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(streamed_on.contains("live thought"));
+    model.show_reasoning = false;
+    let streamed_off = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(!streamed_off.contains("live thought"));
+    assert!(streamed_off.contains("the answer"), "prose stays visible");
+}
+
+#[test]
+fn help_panel_carries_the_details_hint() {
+    let mut model = Model::new("s1", "/work");
+    model.help = true;
+    let rendered = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(rendered.contains("/details reasoning"));
 }

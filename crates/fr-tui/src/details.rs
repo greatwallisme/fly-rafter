@@ -1,0 +1,176 @@
+// Rust guideline compliant 2026-11-12
+//! The local `/details` command: parsed and applied in the TUI input
+//! path, never through the commands service.
+//!
+//! The parsing mirrors the dsh `runDetails` body at the pinned tui
+//! commit (`index.ts:1161-1190`) for the adjudicated reasoning arm (PRD
+//! 18.2 reasoning display); the tool-card visibility arm and the bare
+//! selector degrade per PRD 19.2 item 52.
+
+use crate::model::{Level, Model};
+
+/// The dsh usage line, verbatim (`index.ts:1182`).
+const USAGE: &str = "Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]";
+
+/// What the local pass decided about one `/`-command line.
+#[derive(Debug)]
+pub enum DetailsOutcome {
+    /// The reasoning gate was switched (or the bare state notice fired);
+    /// the input line is consumed.
+    Applied,
+    /// The command was local but its arguments are not supported: the
+    /// payload is the dsh verbatim unknown-argument error; the input line
+    /// stays for editing.
+    Failed(String),
+    /// Not a `/details` line: fall through to the commands service.
+    NotLocal,
+}
+
+/// Applies one `/details` line to the model. The command word must be the
+/// whole first token (`/details` exactly, like every other slash command).
+pub fn run_local(model: &mut Model, line: &str) -> DetailsOutcome {
+    let mut tokens = line.split_whitespace();
+    if tokens.next() != Some("/details") {
+        return DetailsOutcome::NotLocal;
+    }
+    let unknown = |model: &mut Model, token: &str| {
+        let text = format!("Unknown /details argument \"{token}\". {USAGE}");
+        model.notice(text.clone(), Level::Error);
+        DetailsOutcome::Failed(text)
+    };
+    // The dsh loop shifts tokens and reads `tokens[0]` for the `reasoning`
+    // value word; a peekable iterator gives the same look-ahead.
+    let mut reasoning: Option<bool> = None;
+    let mut tokens = tokens.peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            // The visibility arm has no fr carrier (PRD 19.2 item 52);
+            // it degrades to the same unknown-argument error.
+            "collapsed" | "expanded" | "hidden" => return unknown(model, token),
+            "reasoning" => match tokens.peek() {
+                Some(&"on") => {
+                    tokens.next();
+                    reasoning = Some(true);
+                }
+                Some(&"off") => {
+                    tokens.next();
+                    reasoning = Some(false);
+                }
+                // The bare word toggles (the dsh `!showReasoning` arm).
+                _ => reasoning = Some(!model.show_reasoning),
+            },
+            other => return unknown(model, other),
+        }
+    }
+    let shown = match reasoning {
+        Some(value) => {
+            model.show_reasoning = value;
+            value
+        }
+        // The bare command degrades to a state notice instead of the dsh
+        // selector overlay (PRD 19.2 item 52).
+        None => model.show_reasoning,
+    };
+    model.notice(
+        if shown {
+            "Reasoning blocks shown."
+        } else {
+            "Reasoning blocks hidden."
+        }
+        .to_owned(),
+        Level::Info,
+    );
+    DetailsOutcome::Applied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Block;
+
+    fn model() -> Model {
+        Model::new("s", "/tmp")
+    }
+
+    /// The latest notice text in the timeline (blocks carry notices).
+    fn last_notice(model: &Model) -> &str {
+        for block in model.blocks.iter().rev() {
+            if let Block::Notice(notice) = block {
+                return notice.text.as_str();
+            }
+        }
+        panic!("no notice block");
+    }
+
+    #[test]
+    fn details_reasoning_toggles_with_the_verbatim_notice() {
+        let mut model = model();
+        assert!(model.show_reasoning);
+        assert!(matches!(
+            run_local(&mut model, "/details reasoning off"),
+            DetailsOutcome::Applied
+        ));
+        assert!(!model.show_reasoning);
+        assert_eq!(last_notice(&model), "Reasoning blocks hidden.");
+        assert!(matches!(
+            run_local(&mut model, "/details reasoning on"),
+            DetailsOutcome::Applied
+        ));
+        assert!(model.show_reasoning);
+        assert_eq!(last_notice(&model), "Reasoning blocks shown.");
+        // The bare word toggles (the dsh `!showReasoning` arm).
+        assert!(matches!(
+            run_local(&mut model, "/details   reasoning"),
+            DetailsOutcome::Applied
+        ));
+        assert!(!model.show_reasoning);
+        assert_eq!(last_notice(&model), "Reasoning blocks hidden.");
+    }
+
+    #[test]
+    fn bare_details_reports_the_current_reasoning_state() {
+        let mut model = model();
+        assert!(matches!(
+            run_local(&mut model, "/details"),
+            DetailsOutcome::Applied
+        ));
+        let notice = last_notice(&model);
+        assert_eq!(notice, "Reasoning blocks shown.");
+    }
+
+    #[test]
+    fn details_unknown_arguments_report_the_dsh_usage() {
+        let mut model = model();
+        for line in [
+            "/details bogus",
+            "/details collapsed",
+            "/details reasoning bogus",
+        ] {
+            let DetailsOutcome::Failed(text) = run_local(&mut model, line) else {
+                panic!("{line} must fail locally");
+            };
+            let token = line.split_whitespace().next_back().unwrap_or("bogus");
+            let expected = format!("Unknown /details argument \"{token}\". {USAGE}");
+            assert_eq!(text, expected);
+            // A failed line stays in the editor for correction.
+            assert!(model.show_reasoning);
+        }
+    }
+
+    #[test]
+    fn other_commands_are_not_local() {
+        let mut model = model();
+        for line in [
+            "/compact",
+            "/plan",
+            "/detailsx",
+            "plain text",
+            "/details-on",
+        ] {
+            assert!(matches!(
+                run_local(&mut model, line),
+                DetailsOutcome::NotLocal
+            ));
+        }
+    }
+}

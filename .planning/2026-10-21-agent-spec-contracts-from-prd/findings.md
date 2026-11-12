@@ -4643,3 +4643,30 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - setReasoning（index.ts:1117-1132）：置态+rebuild+活跃流 setShowReasoning+notice `Reasoning blocks shown/hidden.`（Reasoning 先于 visibility，注释=reasoning 的 rebuild 会吞 visibility notice）。
 - showReasoning 初值来自 config（config.ts:71 默认 true）——fr 对位：fr-config tui 段 show-reasoning 键（boot 读初值，/details 改会话态，渲染读会话态），与已裁方案 2 一致。
 - 帮助行（index.ts:1200）：`Ctrl+R toggle reasoning`——fr 键位表无此行（Ctrl+R 已判给子代理视图），/details 入口下帮助文案需对齐（是否加 hint 行待裁）。
+
+## 2026-11-12 — Phase 32（tui_bug.md 片 2）开工取证：锚点复核 + dsh 真源补勘
+
+**任务承接**：tui_bug.md（调查基线 79e3931）缺陷 B/C/D/E + 观察项 F；reasoning 方案包=方案 2、切换入口=/details（上一会话四裁之二）。片 1（/plan 装配修复，Phase 33）已收官 commit c5701ca。
+
+**锚点复核（工作区现基线 469a311，行号漂移后事实不变）**：
+- `Block::Reasoning` 仍为死变体：model.rs:129 定义、ui.rs:342 渲染分支、全仓零构造点。
+- 丢弃点仍在：model.rs:476 `assistant_visible_text`（:979）只挑 Text 块。
+- 流式通路仍在：model.rs:793 `stream.reasoning.push_str`、ui.rs:373-374 无条件渲染、reasoning_lines ui.rs:446（`… ` 前缀）。
+- 键位：keys.rs:120 Ctrl+O=逐卡展开切换（Block::Tool/Context 每卡 `expanded: bool` 两态）；keys.rs:128 Ctrl+R=子代理面板。**fr 无 dsh 的全局工具卡可见性三态（collapsed/expanded/hidden），无选择器覆盖层设施**。
+- 帮助面板：ui.rs:27-33 静态五行=「PRD 键表摘要」，非 dsh 的命令列表+键位双段形态。
+- 配置：`show-reasoning` 全仓零命中；fr-schema registry.rs:25 lookup(plugin) rail 判例 + :1024 string_default 助手；fr-tui dylib setup 收 `_config` 字节（plugin_shell.rs:554-555）现未消费——tui rail 新建后经 loader 行 config 传入。
+
+**dsh 真源补勘（pinned commit 7248b5ec8f，本地 git 历史可直读 `git show`；当前 master 687f282e86 已无 TUI，勿用工作区文件）**：
+- `showReasoning` 在 TUI 插件 Config **顶层**（config.ts Config 对象 `showReasoning: tuiConfigSchemaFields.showReasoning`），`TuiConfig` 接口只是分组视图；schema/resolve 双默认 true。
+- `/details` 经 `commandCtx.commands.register` 注册（index.ts:1374-1378，name='details'，description='Select tool-card visibility and reasoning display'，input.hint='[collapsed|expanded|hidden] [reasoning [on|off]]'）→ 出现在补全列表与 showHelp 命令列表（:1193-1195 `/${name}${input} — ${description}`）。
+- runDetails 全量行为（:1161-1190）：无参=showDetailsSelector 覆盖层；逐 token 解析，`collapsed|expanded|hidden`→全局工具卡可见性、`reasoning [on|off]`（裸 reasoning=取反）；未知参=`Unknown /details argument "X". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]`；先 setReasoning 后 setToolsVisibility（rebuild 顺序注释）。
+- dsh Ctrl+O=全局三态循环（cycle cards collapse/expand/hide）；fr Ctrl+O=逐卡两态切换（PRD 18.2「展开最新工具卡」）——**可见性三态在 fr 无状态载体**。
+
+**fr 命令流现状**：keys.rs submit → `KeyAction::Command` → plugin_shell.rs:1543 spawn_blocking `execute_command`（commands 服务 METHOD_EXECUTE 往返）→ `apply_command_reply`（:1307 matched=true 清输入行+入历史；否则 Unknown command notice）。本地命令需在此路径前置拦截臂；补全列表来源=commands 服务 METHOD_LIST（:1362-1377），静态条目需在 `command_completion_items` 合并。
+
+**待裁清单（呈用户，集中一次）**：Q-A 视觉口径（dsh Reasoning 小标题 vs `… ` 前缀，tui_bug.md Q4）；Q-B /details 覆盖面（仅 reasoning 臂+19.2 登记缺口 vs 完整对齐含可见性三态+选择器）；Q-C 帮助面板 hint 行（findings.md:4645 待裁项）；Q-D 观察项 F 立项与否（tui_bug.md Q6）。
+
+## 2026-11-12 — Phase 32 收官：冒烟工件新鲜度判例（命令面探点依赖 cdylib 新鲜度）
+- 冒烟 5d /details 探点首轮败="Unknown command"（旧 libfr_tui.so 无拦截臂）——check/test/clippy 全都不产 cdylib 工件，`cargo build --workspace` 后首轮实跑即绿。装配完备性纪律冒烟条款的工件新鲜度推论：命令面真装配链探点（tmux 冒烟）运行前必须 cargo build --workspace；lifecycle 绑定的冒烟场景同样依赖此新鲜度。
+- 生成退化战术升级：长 CJK 内容 Edit/heredoc/bash 参数三路均出现退化（本轮 8 次全部写后即验拦住）；可靠路径=短串 Edit + 独立小文件 Write→验证→python 锚点拼接。
+- workspace 全量并行跑的两族 /tmp 泄漏（fr-18a-signals / fr-compaction-shell）+ acp_delegate/host_boot 负载失败 + 标题 doctest 异常退出，隔离复跑全绿——Phase 33 同型回执形状（全量+分类+隔离绿）。

@@ -274,7 +274,7 @@ fr: acp: frame delivery failed: the ACP connection is closed
 - delegate closing-message flake 已修（三修复：title 第二枚 grant / convergence handoff / runner 同步 fence+settlement 重排），本片动工前先 serial 10 连确认基线仍绿。
 
 ### Phase 32 — TUI reasoning 渲染专项（2026-11-12 用户裁：单独立项）
-**Status:** pending（本节自包含；卷宗=tui_bug.md（本目录）——流式思考已接、落定思考被 assistant_visible_text 丢弃（model.rs:477-484/979-991）、Block::Reasoning 死变体（model.rs:130/ui.rs:342 无构造点）、零测试覆盖、合同零场景=漏项非违约）
+**Status:** complete（2026-11-12 片 2 落地：四裁 Q-A=a dsh 小标题/Q-B=a 仅 reasoning 臂+19.2 条 52/Q-C=b 帮助 hint 行/Q-D=a 观察项 F 另立片。PRD 18.2 思考显示段+19.2 条 52+TUI spec 4 Decision+9 场景 lint 1.0；fr-schema tui rail+fr-tui 五面实现；9 选择器全绑真测；fr-tui 90/90+fr-schema 83/83；四关全绿（workspace 负载族 5 败全隔离绿+两族 /tmp 泄漏已清）；冒烟 5d /details 探点实跑绿（根修=cdylib 工件过时，命令面探点须 cargo build --workspace 后跑）；lifecycle passed quality 1.0）
 
 **待裁决（开工时先呈，编号沿用）**：Q2a 落定思考渲染（a 对齐 dsh / b 不渲染写明）；Q2b show-reasoning 键（a 默认开 / b 默认关 / c 不引入）；Q2c 切换入口（a `/details reasoning` / b Ctrl+E；Ctrl+R 已被 PRD 18.2 占用，动键位=PRD 修订先裁）；Q2d 视觉（a dsh Reasoning 小标题+暗斜体 / b 现状 `…` 前缀）；Q2e 七步序（a 先补合同场景再改码）；观察项 F（`--session-id` 无 transcript 回填）已并入本片核查范围。
 **dsh 真源锚点**：packages/ui/tui@7248b5ec8f——config.ts:34,71,105,148,179,207（showReasoning 默认 true）/ transcript.ts:190-214,330-370 / index.ts:1117-1132（Ctrl+R toggleReasoning）,1169-1190,1200。
@@ -301,4 +301,7 @@ fr: acp: frame delivery failed: the ACP connection is closed
 **契约锚点（已勘察）**：fold wire 请求 {header,inheritedEventCount,events,seed,fromSeq}→应答 {state}（fr-session-projections/plugin_shell.rs:143-176）；REGISTER {key,stateVersion,fold:{service,method}}（projections.rs:190-199）；FoldEndpoint service=registrant 自己的 provide 名；grant 判例 presets plugin_shell.rs:362-366+agent-loop setup 已有 D31 grant 循环（plugin_shell.rs:1826-1836）；SessionEvent serde 往返判例 fr-session/session.rs:1572；fold_inbox 类型件 inbox.rs:167。
 
 ### Phase 32 执行细节（裁决后补记）
-方案 2 落地面：fr-tui model.rs assistant_visible_text 拆两路（reasoning→Block::Reasoning 相邻推入，激活死变体）；纯 reasoning 消息也产块（dsh hasVisibleBody 同态）；ui.rs Reasoning 小标题+暗斜体（对齐 dsh transcript.ts:210-214 视觉）；show-reasoning 配置键（默认 true）落 fr-config tui 段+fr-schema rail；流式渲染同一门控（model.stream_reasoning 消费点）；切换入口 /details reasoning on|off（fr-commands 新命令，dsh /details 面）；合同=TUI spec 补渲染场景+config spec 补键场景+commands spec 补 /details 场景；观察项 F（--session-id 回填）随片核查。
+方案 2 落地面：fr-tui model.rs assistant_visible_text 拆两路（reasoning→Block::Reasoning 相邻推入，激活死变体）；纯 reasoning 消息也产块（dsh hasVisibleBody 同态）；ui.rs Reasoning 小标题+暗斜体（对齐 dsh transcript.ts:210-214 视觉）；show-reasoning 配置键（默认 true）落 fr-config tui 段+fr-schema rail；流式渲染同一门控（model.stream_reasoning 消费点）；切换入口 /details reasoning on|off（fr-tui 输入路径本地命令，dsh runDetails 1:1，非 fr-commands 服务命令）；合同=TUI spec 补渲染/gating/命令/补全/帮助/rail 六面场景（commands/config spec 零改动）；观察项 F（--session-id 回填）另立片（用户裁 Q-D=a）。
+**2026-11-12 收官勘误**：show-reasoning 初值链=setup _config 解析→ShellState→adopt→run_ui→ui_loop 覆盖 Model 缺省（fr-schema rail 仅声明+校验+dump 面）；补全条目 name/description 逐字（hint 面由帮助行承载）。
+**冒烟 5d 探点根修**：首轮败=cdylib 工件过时（check/test/clippy 不产 cdylib，冒烟命令面探点=真装配链探点须 cargo build --workspace 后跑）——装配完备性纪律冒烟条款的工件新鲜度推论，记入 findings。
+

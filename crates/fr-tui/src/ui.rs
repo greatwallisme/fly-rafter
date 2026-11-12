@@ -24,12 +24,14 @@ use crate::theme::{Palette, tool_color};
 /// The maximum input editor rows.
 pub const MAX_INPUT_ROWS: u16 = 5;
 
-/// The five help rows (the PRD key table digest).
-pub const HELP_ROWS: [&str; 5] = [
+/// The six help rows (the PRD key table digest; the trailing command hint
+/// is the adjudicated reasoning-toggle pointer, PRD 19.2 item 52).
+pub const HELP_ROWS: [&str; 6] = [
     "↑/↓  history · PageUp/PageDown  page · wheel  scroll",
     "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
     "Ctrl+C  interrupt · double to exit · Esc  interrupt / close",
     "Shift+Tab  permission mode · Ctrl+O/T/R  card/task/subagent",
+    "/details reasoning  toggle reasoning display",
     "?  close this help",
 ];
 
@@ -339,7 +341,12 @@ fn timeline_lines(
         let block_lines = match block {
             TimelineBlock::User(text) => user_lines(text, palette, mode),
             TimelineBlock::Assistant(text) => markdown_lines(text, width, palette, mode),
-            TimelineBlock::Reasoning(text) => reasoning_lines(text, palette, mode),
+            // The reasoning gate is render-time: toggling `/details
+            // reasoning` re-triages already-settled blocks with no rebuild.
+            TimelineBlock::Reasoning(text) if model.show_reasoning => {
+                reasoning_lines(text, palette, mode)
+            }
+            TimelineBlock::Reasoning(_) => Vec::new(),
             TimelineBlock::Notice(notice) => {
                 let color = match notice.level {
                     Level::Info => palette.accent,
@@ -367,10 +374,17 @@ fn timeline_lines(
                 fg(palette.accent, mode),
             ))],
         };
+        // A gated-out reasoning block renders nothing at all: pushing an
+        // empty body would still draw the separator line.
+        if block_lines.is_empty() {
+            continue;
+        }
         push_block(&mut lines, block_lines);
     }
     // Live streaming tail (reasoning first, then the holdback markdown).
-    if let Some(reasoning) = model.stream_reasoning() {
+    if let Some(reasoning) = model.stream_reasoning()
+        && model.show_reasoning
+    {
         push_block(&mut lines, reasoning_lines(reasoning, palette, mode));
     }
     if let Some(text) = model.stream_text() {
@@ -442,16 +456,21 @@ fn markdown_lines(
     render_markdown_with(text, colors, width).lines
 }
 
-/// Reasoning lines (italic gray).
+/// Reasoning lines: one dim-italic `Reasoning` header followed by the
+/// dim-italic body (the dsh transcript section shape, `transcript.ts:210-213`;
+/// the old `… ` line prefix is retired).
 fn reasoning_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'static>> {
     let style = if mode == ColorMode::None {
         Style::default().add_modifier(Modifier::ITALIC)
     } else {
         fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
     };
-    text.lines()
-        .map(|line| Line::from(Span::styled(format!("… {line}"), style)))
-        .collect()
+    let mut lines = vec![Line::from(Span::styled("Reasoning", style))];
+    lines.extend(
+        text.lines()
+            .map(|line| Line::from(Span::styled(line.to_owned(), style))),
+    );
+    lines
 }
 
 /// One tool card (head plus the expanded/diff body).
