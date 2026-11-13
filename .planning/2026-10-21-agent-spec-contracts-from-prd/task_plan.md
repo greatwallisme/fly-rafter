@@ -93,7 +93,7 @@
 | 36a | 文件处置：bug.md 删（fix 已入 0776da5）；review.md 移 .planning/ 卷宗+.gitignore 回退忽略行；README.md 重写现状版（M1-M4/构建/运行/限制） | complete（四裁执行：bug.md 删、review.md→.planning/review-2026-11-13.md、.gitignore 已 revert、README 重写 44 crate/M1-M4 现状/已知限制含 lsp 空壳声明） |
 | 36b | P0-2 门禁可复现：重建 scripts/check.sh（原版已失；构建前置+四关+知识门禁）；CLAUDE.md 质量门段同步+FR_DSH_SOURCE 固定 commit 获取说明；干净检出端到端验证（全量落盘 /tmp、后台单实例） | complete（check.sh+CLAUDE.md/README 同步；干净 worktree@76c8dba 全门 EXIT=0；一处 headless_run 负载败隔离 11/11 绿=判例形状） |
 | 36c | P0-1 pending 清账：SESSION 陈旧 1 枚核实=2026-11-11 既有裁决（review「只需重绑」与代码证据冲突，不强行重绑）→PRD 19.2 条 53 补登记；PROJECTIONS serial≥6 连绿自动化=streak e2e 已绑真测；CONFIG 10 枚随 36e/f/g 兑现后绑定（time-context 2 枚已裁延后保持 pending） | complete（commits af6ac0f/184d9b3/89a00f0：streak 自动化+绑定；系统性调试逮出 closing-message 竞态双臂全根修——臂一 runner 栅栏正能力锁存、臂二 driver 出队→提交手递窗 in-flight 计数；grantrace 证据否定 grant 竞态（dougong 无改动不发布，临时插桩/patch 已撤）；修复后 30/30 负载战役绿+四关全绿+stamp 6/6 Spec-Passing true） |
-| 36d | P1-1 fr-attachment 测试隔离：ShellState 可注入 home 构造器+TempDir 化+「ambient FR_HOME 不可写也绿」隔离钉测 | pending |
+| 36d | P1-1 fr-attachment 测试隔离：ShellState 可注入 home 构造器+TempDir 化+「ambient FR_HOME 不可写也绿」隔离钉测 | complete（commit a63a2d5：with_config 构造缝+9 调用点注入临时 home+image_host_path 隐式共享真实 home 形态根修+隔离钉测；36 测全绿 clippy 零；套件对用户 home 零接触） |
 | 36e | 28c F1 agents 全量（开机创建/恢复；carrier 勘察后定） | pending |
 | 36f | 28d F2 credentials-local 全量+TUI 仅装配层扩展（bundle 挂行+解析链经 store，无 UI 命令面） | pending |
 | 36g | 28e/P1-2 F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本 | pending |
