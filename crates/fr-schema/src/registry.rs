@@ -1264,18 +1264,103 @@ fn projection_cache_row() -> Schema {
     ])
 }
 
-/// The `fr-agent-loop` row (dsh `dsh-agent-loop` Config, the capacity
-/// keys): the loop scheduler's per-step parallel cap. The `agents`
-/// startup table belongs to the M2+ multi-agent surface and stays
-/// undeclared until that carrier lands.
+/// The `fr-agent-loop` row (dsh `dsh-agent-loop` Config): the loop
+/// scheduler's per-step parallel cap plus the `agents` startup table (dsh
+/// `Config.agents`, index.ts:345-357 1:1 — the 36e carrier) and the
+/// launcher-owned identity map (dsh `CONFIGURED_AGENT_IDENTITIES_KEY`;
+/// the host injects it post-compose, patch files never set it).
 fn agent_loop_row() -> Schema {
-    object(vec![integer_property(
-        "max-parallel-tool-calls",
-        1,
-        Some(MAX_SAFE_INTEGER),
-        10,
-        "Maximum parallel-safe calls in flight per agent step; 1 is serial.",
-    )])
+    let agent_entry = Schema::Object {
+        properties: Properties::try_from(vec![
+            required_string_property(
+                "id",
+                "Stable config label used in logs and as the fresh combined-id prefix.",
+            ),
+            optional_string_property(
+                "session-id",
+                "Optional stable identity; remounts resume its materialized history, while first use creates it fresh.",
+            ),
+            optional_string_property("provider", "Provider route for created agents."),
+            optional_string_property("model", "Model name for created agents."),
+            optional_string_property(
+                "reasoning-effort",
+                "Adapter-owned reasoning effort for the selected provider/model route.",
+            ),
+            Property {
+                name: "max-tokens".to_owned(),
+                required: false,
+                schema: Schema::Integer {
+                    min: Some(1),
+                    max: Some(MAX_SAFE_INTEGER),
+                    default: None,
+                    description: Some(
+                        "Maximum output tokens for each conversation-model request.".to_owned(),
+                    ),
+                },
+            },
+            optional_string_property("cwd", "Optional workspace for a fresh session."),
+            optional_string_property(
+                "resume-session-id",
+                "Persisted session to resume instead of creating a fresh session.",
+            ),
+        ])
+        .expect("the agent entry declaration carries unique keys"),
+        additional_properties: false,
+        description: Some("Agents created or resumed at plugin startup.".to_owned()),
+    };
+    object(vec![
+        integer_property(
+            "max-parallel-tool-calls",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            10,
+            "Maximum parallel-safe calls in flight per agent step; 1 is serial.",
+        ),
+        Property {
+            name: "agents".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(agent_entry),
+                default: Some(serde_json::json!([])),
+                description: Some("Agents created or resumed at plugin startup.".to_owned()),
+            },
+        },
+        Property {
+            name: "configured-agent-identities".to_owned(),
+            required: false,
+            schema: Schema::Dict {
+                values: Box::new(Schema::Object {
+                    properties: Properties::try_from(vec![
+                        required_string_property(
+                            "id",
+                            "Exact session id to create fresh or resume.",
+                        ),
+                        Property {
+                            name: "resume".to_owned(),
+                            required: true,
+                            schema: Schema::Boolean {
+                                default: None,
+                                description: Some(
+                                    "Resume existing persisted history instead of creating the session fresh."
+                                        .to_owned(),
+                                ),
+                            },
+                        },
+                    ])
+                    .expect("the launcher identity declaration carries unique keys"),
+                    additional_properties: false,
+                    description: Some(
+                        "Launcher-selected session identity for the configured agent."
+                            .to_owned(),
+                    ),
+                }),
+                description: Some(
+                    "Launcher-owned exact session identities keyed by the configured agent's `id`; set by the host before assembly, never by patch files."
+                        .to_owned(),
+                ),
+            },
+        },
+    ])
 }
 
 /// The `fr-system-prompt` row: the dsh `dsh-system-prompt` presentation
@@ -3693,7 +3778,14 @@ mod rail_defaults_tests {
     #[test]
     fn agent_loop_config_pins_the_parallel_cap() {
         let schema = lookup("fr-agent-loop").expect("the agent-loop declaration");
-        assert_eq!(names(schema), vec!["max-parallel-tool-calls"]);
+        assert_eq!(
+            names(schema),
+            vec![
+                "max-parallel-tool-calls",
+                "agents",
+                "configured-agent-identities"
+            ]
+        );
         assert_eq!(
             default_of(schema, "max-parallel-tool-calls"),
             serde_json::json!(10)
@@ -3706,6 +3798,86 @@ mod rail_defaults_tests {
         assert!(
             violations(schema, &serde_json::json!({"maxParallelToolCalls": 4})) > 0,
             "the rail spells keys in kebab-case"
+        );
+    }
+
+    #[test]
+    fn agent_loop_config_pins_the_agents_row() {
+        let schema = lookup("fr-agent-loop").expect("the agent-loop declaration");
+        assert_eq!(default_of(schema, "agents"), serde_json::json!([]));
+        let full = serde_json::json!({
+            "agents": [{
+                "id": "worker",
+                "session-id": "exact-1",
+                "provider": "deepseek-official",
+                "model": "deepseek-flash",
+                "reasoning-effort": "high",
+                "max-tokens": 8192,
+                "cwd": "/tmp/w",
+                "resume-session-id": "other"
+            }]
+        });
+        assert_eq!(
+            violations(schema, &full),
+            0,
+            "the full entry shape conforms"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"agents": [{"session-id": "x"}]})
+            ) > 0,
+            "id is the one required entry key"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"agents": [{"id": "w", "sessionId": "x"}]})
+            ) > 0,
+            "entry keys stay kebab-case"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"agents": [{"id": "w", "extra": 1}]})
+            ) > 0,
+            "unknown entry keys are rejected"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"agents": [{"id": "w", "max-tokens": 0}]})
+            ) > 0,
+            "max-tokens keeps the positive-safe-integer floor"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"agents": [{"id": "w", "max-tokens": 1.5}]})
+            ) > 0,
+            "max-tokens is an integer"
+        );
+        assert!(
+            violations(schema, &serde_json::json!({"agents": {}})) > 0,
+            "agents is an array"
+        );
+        let identities = serde_json::json!({
+            "configured-agent-identities": {"worker": {"id": "exact-1", "resume": true}}
+        });
+        assert_eq!(violations(schema, &identities), 0);
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"configured-agent-identities": {"worker": {"id": "e"}}})
+            ) > 0,
+            "resume is required on every launcher identity"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"configured-agent-identities": {"worker": {"resume": false}}})
+            ) > 0,
+            "the exact session id is required"
         );
     }
 

@@ -15,8 +15,8 @@ through this script means accepting all eight rules):
    names and counts must match.
 6. Mappings above two scenarios need a verification entry in the audit book
    first.
-7. A Then half-covered by an unimplemented module never binds (no premature
-   bindings).
+7. A Then half-covered by a module that does not exist yet never binds (no
+   premature bindings).
 8. A Then conflicting with dsh truth goes to contract-errata ruling first;
    never bind the implementation side.
 
@@ -183,6 +183,8 @@ PAIRS = [
     ("config dsh-tool-session-query searchTimeoutMs 约束", "pending_req_fr_config", "builtin_config_pins_session_query_probes"),
     ('config dsh-agent-loop maxParallelToolCalls 默认', 'pending_req_fr_config', 'agent_loop_config_pins_the_parallel_cap'),
     ('config dsh-agent-loop maxParallelToolCalls 约束', 'pending_req_fr_config', 'agent_loop_config_pins_the_parallel_cap'),
+    ('config dsh-agent-loop agents 默认', 'pending_req_fr_config', 'agent_loop_config_pins_the_agents_row'),
+    ('config dsh-agent-loop agents 约束', 'pending_req_fr_config', 'agent_loop_config_pins_the_agents_row'),
     ('config dsh-agent-instructions projectRootMarkers 默认', 'pending_req_fr_config', 'system_prompt_config_pins_the_presentation_and_instruction_bounds'),
     ('config dsh-agent-instructions projectRootMarkers 约束', 'pending_req_fr_config', 'system_prompt_config_pins_the_presentation_and_instruction_bounds'),
     ('config dsh-agent-instructions maxBytes 默认', 'pending_req_fr_config', 'system_prompt_config_pins_the_presentation_and_instruction_bounds'),

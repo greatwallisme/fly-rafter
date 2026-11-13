@@ -4742,3 +4742,29 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - 卡片四角锐角。
 - 家目录合并为一个（名与迁移待裁）。
 - 参考 ~/project/shadow TUI 实现（四零耦合模块已移植 shadow-tui；本轮参照其 stats_segments/footer 与 contract 176 绘制纪律）。
+
+## 2026-11-13 — 36e（F1 agents 全量）开工勘察：dsh 真源 + fr 缝位
+
+**dsh 真源**（checkout=687f282e86 钉点）：`packages/core/agent-loop/src/index.ts` 全 929 行已读。
+- **Config schema**（index.ts:345-357）：`agents: z.array(z.object({id: z.string().required(), sessionId: z.string().min(1), provider: z.string(), model: z.string(), reasoningEffort: z.string().min(1), maxTokens: z.number().step(1).min(1).max(MAX_SAFE_INTEGER), cwd: z.string(), resumeSessionId: z.string()})).default([])`。唯 id 必填；sessionId 空串拒；resumeSessionId 空串=缺省（构造臂 `resumeSessionId === undefined || === ''`）。
+- **启动三臂**（构造器 index.ts:392-421，逐 entry）：
+  1. 无 resumeSessionId（create/restore 臂）：configuredId = sessionId ?? `${id}-session-${randomUUID()}`（brandString）；sessionId===undefined → 直接 create（新 id 不可能已存在）；sessionId 有值 → restoreOrCreateConfigured——先等 draining 同 id 生命周期（waitForDrainingConfiguredIdentity，听 agent/disposed+session/disposed），resumeWith 试恢复，仅 SessionPersistenceNotFoundError 回落 create（腐败/归属冲突/后端失败保持响亮）。
+  2. 有 resumeSessionId（resume 臂）：ctx.effect 延迟 inject sessionPersistence → resumeWith({resumeSessionId, agentOptions})。
+  3. 失败统一 reportConfiguredStartupFailure：logger.warn + `agent-loop/config-start-failed` 事件 {sessionId, error}；factory 非活跃（teardown 后）抑制。
+- **装载期校验**（validateConfiguredAgents index.ts:323-338，构造器同步抛）：`agent "${id}": sessionId and resumeSessionId are mutually exclusive`；`agents "${firstId}" and "${id}" use duplicate exact session identity "${exactIdentity}"`。校验先于一切注册（拒构造不留投影）。
+- **maxTokens 断言**（assertAgentOptions index.ts:202-207）：`agent maxTokens must be a positive safe integer`。
+- **Launcher identities**（CONFIGURED_AGENT_IDENTITIES_KEY index.ts:226-300）：launcher 在任何 Loader entry 挂载前 ctx.provide 按 config id 钉 sessionId/resumeSessionId（覆盖两键，防 overlay 改模型路由丢身份）。**全仓零生产消费者**（rg packages/+apps/ 仅测试与 api-catalog 文档命中）=纯外部 launcher 扩展点。
+- **所有权/teardown**（FactoryOwnership index.ts:104-159）：startupTasks 集合 + liveAgents 集合，dispose 时 allSettled 全等、失败 AggregateError；teardown.abort('agent loop is not active')。
+- **dsh 测试矩阵**（tests/config-session-id.spec.ts 15 例+resume.spec.ts 相关）：launcher 身份按 id 应用/空 exact id 拒/sessionId+resumeSessionId 互斥拒/重复 exact id 拒/重载恢复物化 id/重叠重载等 draining/取消 draining 中的重载/无持久化 create 失败包容/exact-id open 失败包容/观察者 string 强转抛错包容/延迟 resume fiber 嵌套/`${id}-session-<uuid>` 每次新/resumeSessionId 续跑/缺失会话 resume 包容（warn 无 agent 无 crash）/factory 处置后抑制失败报告。
+- AgentOptions（core/agent runtime-types.ts:26-35）={provider?, model?, reasoningEffort?, maxTokens?} 四键，别无其他。
+
+**fr 缝位现状**：
+- fr-schema `agent_loop_row()`（registry.rs:1271-1279）仅 `max-parallel-tool-calls`；注释明记「agents 启动表属 M2+ 多代理面，carrier 落地前不声明」——本片即该 carrier。
+- wire 面已就绪：`CreateRequest`（plugin_shell.rs:926-941）=sessionId+cwd+meta/seed/inheritedEventCount+provider/model/reasoningEffort/maxTokens（Q9A 四路由字段+Phase 19 子代理字段），`ResumeRequest`（943-953）=sessionId+四路由字段——agents 启动三臂所需载荷全为既有形状的子集。
+- CREATE/RESUME 分发臂（plugin_shell.rs:1159-1166）：Parent 臂 parent_lifecycle_arm（1237-1261）→ realm_spawn 会话 realm 路由进子激活；Child 臂本地驱动。角色一次性采纳。
+- setup（1835-1922）：config 仅校验不消费（无留存）；grants/投影注册/词汇声明后即返回 ShellState。无启动线程。
+- fr-headless runner：resolve_agent（runner.rs:395-458，双检+live 拒+resume+re-check）与 create_driver/resume_driver（510-528）经 agent 面 CREATE/RESUME——与配置 agents 并存无冲突（不同 id）。
+- 事件词汇：fr-wire event.rs 无 `agent-loop/*` 事件；Outbound::emit 已存在（fr-wire outbound.rs:193，fr-commands 广播判例）。
+- 需求层缺口：REQ-FR-AGENT-LOOP 现有 11 条款无一覆盖 agents 启动语义；config spec 两 pending 场景（agents 默认/约束）挂 REQ-FR-CONFIG-6 目录行。行为场景需新增 REQ-FR-AGENT-LOOP-12 + intake 全管线。
+
+**设计分叉（待用户裁决，编号 Q1-Q5 见会话）**：launcher identities 去留 / 启动臂载体 / config-start-failed 事件面 / 重叠重载 drain-wait 范围 / 未入账 fr-config README 处置。

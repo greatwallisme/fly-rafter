@@ -103,7 +103,7 @@
 **坑账**：review 记载的原 check.sh 与 README 重写版均不在树=源会话改动被回退的实证——本片所有产出当场提交，不留未入账树态；长任务全量落盘 /tmp+单实例+后台等待。
 
 ## Next Step
-**2026-11-13 会话恢复核实（supersedes 2026-11-12 旧 Next Step）**：Phase 32/33/34/35 均已收口提交（00a5e1d/c5701ca/79fcda0/0776da5），旧三裁（Q1 提交/Q2 reasoning/Q3 bug 文件处置）已全部落定。
+**2026-11-13（36e 勘察完成，待裁决）**：Phase 36 执行序 36a-36d 全收口（HEAD=16531ce）。**36e（28c F1 agents 全量）勘察已落 findings**（dsh agent-loop/index.ts 全读：config schema/启动三臂/装载校验/launcher identities 零消费者/测试矩阵 15 例；fr 缝位：rail 缺 agents 行、wire CreateRequest/ResumeRequest 已超集、setup 不消费 config、事件词汇缺 agent-loop/*）。**待用户裁决 Q1-Q5**（launcher identities 去留/启动臂载体/config-start-failed 事件面/drain-wait 范围/fr-config README 处置），裁决后走七步流：intake 增 REQ-FR-AGENT-LOOP-12 → 全管线 → 实现 → 绑定两 pending config 场景 → 收口。
 
 **工作树未入账改动（源会话未记录于规划文件，git diff --stat 实证）**：
 - `.gitignore` += `review.md`（无换行尾）

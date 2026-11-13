@@ -653,13 +653,13 @@ Scenario: config dsh-agent-loop maxParallelToolCalls 约束
   那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-agent-loop agents 默认
-  Test: pending_req_fr_config_config_dsh_agent_loop_agents
+  Test: agent_loop_config_pins_the_agents_row
   假设 插件 dsh-agent-loop 已注册
   当 读取解析后配置时
   那么 配置行 [agents:启动时创建/恢复的 agents] 的默认值按目录行实现
 
 Scenario: config dsh-agent-loop agents 约束
-  Test: pending_req_fr_config_config_dsh_agent_loop_agents
+  Test: agent_loop_config_pins_the_agents_row
   假设 插件 dsh-agent-loop 已注册
   当 校验与生效时
   那么 配置行 [agents:启动时创建/恢复的 agents] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写

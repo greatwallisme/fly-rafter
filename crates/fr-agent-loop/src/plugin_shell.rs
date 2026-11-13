@@ -37,6 +37,7 @@ use fr_wire::message::Message;
 use serde::Deserialize;
 
 use crate::agent_events::AgentEvents;
+use crate::configured_agents::{ConfiguredCall, FailureReport};
 use crate::driver::{AgentOptions, LoopDriver};
 use crate::driver_factory::{production_deps, spawn_driver, validated_max_tokens};
 use crate::inbox::InboxTarget;
@@ -1156,17 +1157,17 @@ fn dispatch_lifecycle(
     state: &ShellState,
 ) -> Option<Result<Vec<u8>, String>> {
     match method {
-        METHOD_CREATE => Some(match current_role(state) {
+        METHOD_CREATE => Some(match current_role(&state.shared) {
             Role::Child => create_session_driver(state, payload),
             _ => parent_lifecycle_arm(state, payload, LifecycleArm::Create),
         }),
-        METHOD_RESUME => Some(match current_role(state) {
+        METHOD_RESUME => Some(match current_role(&state.shared) {
             Role::Child => resume_session_driver(state, payload),
             _ => parent_lifecycle_arm(state, payload, LifecycleArm::Resume),
         }),
         METHOD_LIVE => Some(live_probe(state, payload)),
         METHOD_REALM_ADOPT => Some(realm_adopt_handshake(state, payload)),
-        METHOD_DISPOSE => Some(match current_role(state) {
+        METHOD_DISPOSE => Some(match current_role(&state.shared) {
             Role::Child => dispose_local_session(state, payload),
             _ => parent_dispose_arm(state, payload),
         }),
@@ -1180,8 +1181,8 @@ fn dispatch_lifecycle(
 /// # Panics
 ///
 /// Panics if the role lock is poisoned (a holder panicked).
-fn current_role(state: &ShellState) -> Role {
-    *state.role.lock().expect("role lock poisoned")
+fn current_role(shared: &Shared) -> Role {
+    *shared.role.lock().expect("role lock poisoned")
 }
 
 /// Stores the adopted role after the arm's validation refused conflicts.
@@ -1190,7 +1191,7 @@ fn current_role(state: &ShellState) -> Role {
 ///
 /// Returns the adoption refusal (a role-defining call on an activation
 /// that already adopted the other role).
-fn adopt_role(state: &ShellState, current: Role, adopted: Role) -> Result<(), String> {
+fn adopt_role(shared: &Shared, current: Role, adopted: Role) -> Result<(), String> {
     let check = match adopted {
         Role::Parent => Role::adopt_for_lifecycle(current),
         Role::Child => Role::adopt_for_realm_handshake(current),
@@ -1198,7 +1199,7 @@ fn adopt_role(state: &ShellState, current: Role, adopted: Role) -> Result<(), St
     };
     match check {
         Ok(next) => {
-            *state.role.lock().expect("role lock poisoned") = next;
+            *shared.role.lock().expect("role lock poisoned") = next;
             Ok(())
         }
         Err(refusal) => Err(refusal),
@@ -1239,9 +1240,44 @@ fn parent_lifecycle_arm(
     payload: &[u8],
     arm: LifecycleArm,
 ) -> Result<Vec<u8>, String> {
-    adopt_role(state, current_role(state), Role::Parent)?;
     let request: SessionRequest = parse(payload, arm.entry())?;
-    guard_realm_registry(state, &request.session_id)?;
+    drive_lifecycle(
+        state.sessions.outbound,
+        &state.shared,
+        payload,
+        arm,
+        &request.session_id,
+    )
+}
+
+/// The shared parent lifecycle drive behind [`parent_lifecycle_arm`] and
+/// the configured-agents startup driver: adopt the [`Role::Parent`] role,
+/// guard the realm registry, resolve the own artifact, then realm-spawn
+/// it into a fresh realm on a plugin-owned thread, adopt the child over
+/// the wire, and route the lifecycle call into the realm. The reply is
+/// the child's reply (the session-handle face is unchanged).
+///
+/// `realm_spawn` must originate on a plugin-owned thread — the host call
+/// thread is a foreign entry. The scope-spawned worker is joined inside
+/// this entry; that is safe because the child's `setup`, handshake, and
+/// local lifecycle arms touch only global services (session-persistence
+/// and friends), never this activation's `agent` face — the exact
+/// condition the realm-partner example documents (the join would
+/// deadlock only against a child that requires its spawner back).
+///
+/// # Errors
+///
+/// Returns the adoption, registry guard, artifact-resolution, spawn,
+/// handshake, or routed-call refusal.
+fn drive_lifecycle(
+    outbound: Outbound,
+    shared: &Shared,
+    payload: &[u8],
+    arm: LifecycleArm,
+    session_id: &str,
+) -> Result<Vec<u8>, String> {
+    adopt_role(shared, current_role(shared), Role::Parent)?;
+    guard_realm_registry(shared, session_id)?;
     // The artifact search is pure filesystem probing; it needs no
     // plugin-owned thread. Resolving it here also keeps the worker
     // body testable with an arbitrary path.
@@ -1251,10 +1287,10 @@ fn parent_lifecycle_arm(
             .to_owned()
     })?;
     let payload = payload.to_vec();
-    let session_id = request.session_id;
+    let session_id = session_id.to_owned();
     std::thread::scope(|scope| {
         scope
-            .spawn(move || spawn_session_realm(state, &payload, arm, &session_id, &path))
+            .spawn(move || spawn_session_realm(outbound, shared, &payload, arm, &session_id, &path))
             .join()
             .unwrap_or_else(|_| Err("session realm spawn panicked".to_owned()))
     })
@@ -1269,13 +1305,13 @@ fn parent_lifecycle_arm(
 ///
 /// Returns the spawn, handshake, or routed-call refusal.
 fn spawn_session_realm(
-    state: &ShellState,
+    outbound: Outbound,
+    shared: &Shared,
     payload: &[u8],
     arm: LifecycleArm,
     session_id: &str,
     path: &str,
 ) -> Result<Vec<u8>, String> {
-    let outbound = state.sessions.outbound;
     let spawned = SpawnedRealm::decode(
         &outbound
             .realm_spawn(0, path)
@@ -1306,7 +1342,7 @@ fn spawn_session_realm(
             return Err(format!("session realm lifecycle failed: {error}"));
         }
     };
-    state
+    shared
         .realms
         .lock()
         .expect("realm registry lock poisoned")
@@ -1324,6 +1360,109 @@ impl LifecycleArm {
     }
 }
 
+/// The production configured-agents startup driver (the dsh constructor
+/// startup arms' fr carrier): the parent CREATE/RESUME drive over the
+/// copied vtable and the shared registries, plus the persistence
+/// presence probe, the registry drain wait, and the contained failure
+/// report (warn plus the `agent-loop/config-start-failed` event).
+struct ParentStartupDriver<'a> {
+    /// The copied vtable (the startup thread's own face).
+    outbound: Outbound,
+    /// The activation's shared registries and startup gate.
+    shared: &'a Shared,
+}
+
+impl crate::configured_agents::LifecycleDriver for ParentStartupDriver<'_> {
+    fn persistence_present(&self) -> bool {
+        self.outbound
+            .require(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_DESCRIBE,
+                b"{}",
+            )
+            .is_ok()
+    }
+
+    fn create(&self, call: &ConfiguredCall) -> Result<(), String> {
+        self.drive(call, LifecycleArm::Create)
+    }
+
+    fn resume(&self, call: &ConfiguredCall) -> Result<(), String> {
+        self.drive(call, LifecycleArm::Resume)
+    }
+
+    fn wait_draining(&self, session_id: &str) -> bool {
+        self.shared.startup.wait_until(|| {
+            !self
+                .shared
+                .realms
+                .lock()
+                .expect("realm registry lock poisoned")
+                .contains_key(session_id)
+        })
+    }
+
+    fn report_failure(&self, report: &FailureReport) {
+        // The dsh ownership.isActive() gate: normal factory teardown
+        // suppresses the report.
+        if self.shared.startup.is_stopped() {
+            return;
+        }
+        eprintln!(
+            "agent \"{}\": config-driven {} of \"{}\" failed: {}",
+            report.config_id, report.action, report.session_id, report.error
+        );
+        let payload = serde_json::json!({
+            "sessionId": report.session_id,
+            "error": report.error,
+        })
+        .to_string();
+        if let Err(error) = self.outbound.emit(
+            fr_wire::services::events::EVENT_AGENT_LOOP_CONFIG_START_FAILED,
+            payload.as_bytes(),
+        ) {
+            eprintln!("fr-agent-loop: config-start-failed emit failed: {error:?}");
+        }
+    }
+}
+
+impl ParentStartupDriver<'_> {
+    /// Drives one configured call through the parent lifecycle path.
+    fn drive(&self, call: &ConfiguredCall, arm: LifecycleArm) -> Result<(), String> {
+        let payload = configured_payload(call, arm)?;
+        drive_lifecycle(self.outbound, self.shared, &payload, arm, &call.session_id)?;
+        Ok(())
+    }
+}
+
+/// Encodes one configured call as the wire payload (the Q9A camelCase
+/// projection; absent fields stay absent).
+///
+/// # Errors
+///
+/// Returns the encoding refusal (a serialization failure only).
+fn configured_payload(call: &ConfiguredCall, arm: LifecycleArm) -> Result<Vec<u8>, String> {
+    let mut body = serde_json::json!({ "sessionId": call.session_id });
+    if arm == LifecycleArm::Create
+        && let Some(cwd) = &call.cwd
+    {
+        body["cwd"] = serde_json::json!(cwd);
+    }
+    if let Some(provider) = &call.provider {
+        body["provider"] = serde_json::json!(provider);
+    }
+    if let Some(model) = &call.model {
+        body["model"] = serde_json::json!(model);
+    }
+    if let Some(effort) = &call.reasoning_effort {
+        body["reasoningEffort"] = serde_json::json!(effort);
+    }
+    if let Some(max_tokens) = call.max_tokens {
+        body["maxTokens"] = serde_json::json!(max_tokens);
+    }
+    serde_json::to_vec(&body).map_err(|error| format!("configured payload encode failed: {error}"))
+}
+
 /// The realm-spawn handshake face: validates the role word and adopts
 /// [`Role::Child`] on a role-less activation. The parent calls this on
 /// its fresh child before any session traffic; a second handshake or a
@@ -1334,7 +1473,7 @@ impl LifecycleArm {
 /// Returns the payload or adoption refusal.
 fn realm_adopt_handshake(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     validate_realm_adopt_payload(payload)?;
-    adopt_role(state, current_role(state), Role::Child)?;
+    adopt_role(&state.shared, current_role(&state.shared), Role::Child)?;
     Ok(serde_json::to_vec(&serde_json::json!({ "adopted": true })).unwrap_or_default())
 }
 
@@ -1387,11 +1526,15 @@ fn route_session_method(
         _ => return Ok(None),
     };
     let request: SessionRequest = parse(payload, entry)?;
-    if current_role(state) == Role::Child {
+    if current_role(&state.shared) == Role::Child {
         return Ok(None);
     }
     let realm = {
-        let realms = state.realms.lock().expect("realm registry lock poisoned");
+        let realms = state
+            .shared
+            .realms
+            .lock()
+            .expect("realm registry lock poisoned");
         realms
             .get(&request.session_id)
             .map(|(realm, _child)| *realm)
@@ -1430,7 +1573,9 @@ fn create_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
     if !meta.is_object() {
         return Err("create meta must be a JSON object".to_owned());
     }
-    meta["cwd"] = serde_json::Value::String(request.cwd.clone());
+    if !request.cwd.is_empty() {
+        meta["cwd"] = serde_json::Value::String(request.cwd.clone());
+    }
     let mut create_body = serde_json::json!({
         "id": request.session_id,
         "meta": meta,
@@ -1582,8 +1727,8 @@ fn guard_local_driver_registry(state: &ShellState, session_id: &str) -> Result<(
 /// # Errors
 ///
 /// Returns the dsh verbatim replacement refusal.
-fn guard_realm_registry(state: &ShellState, session_id: &str) -> Result<(), String> {
-    if state
+fn guard_realm_registry(shared: &Shared, session_id: &str) -> Result<(), String> {
+    if shared
         .realms
         .lock()
         .expect("realm registry lock poisoned")
@@ -1604,13 +1749,14 @@ fn guard_realm_registry(state: &ShellState, session_id: &str) -> Result<(), Stri
 /// Returns the payload decode refusal.
 fn live_probe(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: SessionRequest = parse(payload, "live")?;
-    let live = match current_role(state) {
+    let live = match current_role(&state.shared) {
         Role::Child => state
             .drivers
             .lock()
             .expect("driver registry lock poisoned")
             .contains_key(&request.session_id),
         _ => state
+            .shared
             .realms
             .lock()
             .expect("realm registry lock poisoned")
@@ -1695,6 +1841,20 @@ pub struct ShellState {
     /// activation never spawns loop threads — its children hold their
     /// own registries — so this map stays empty at the parent.
     drivers: Mutex<HashMap<String, std::thread::JoinHandle<()>>>,
+    /// The registry pair shared with the configured-agents startup
+    /// thread: the `Arc` keeps the sharing free of `&mut ShellState`
+    /// aliasing (call entries hold `&mut ShellState`, the startup thread
+    /// holds `Arc` clones of the same mutexes).
+    shared: Arc<Shared>,
+    /// The configured-agents startup thread; `teardown` stops the gate
+    /// and joins it before the state (and with it the vtable) is
+    /// released (the v3 UB discipline).
+    startup_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// The registry pair behind [`ShellState::shared`].
+#[derive(Debug)]
+struct Shared {
     /// The activation role (the 18e `fiber_realm` ruling): `Undefined`
     /// until the first role-defining call adopts `Parent` (CREATE/RESUME)
     /// or `Child` (the realm-spawn handshake).
@@ -1703,6 +1863,8 @@ pub struct ShellState {
     /// the (realm label, child handle) pair. The realm label routes the
     /// session methods; the child handle settles the failure cleanup.
     realms: Mutex<HashMap<String, (u64, u64)>>,
+    /// The configured-startup gate (stop flag + drain-wait condvar).
+    startup: crate::configured_agents::StartupGate,
 }
 
 impl ShellState {
@@ -1711,8 +1873,12 @@ impl ShellState {
         Self {
             sessions: SessionMap::new(outbound),
             drivers: Mutex::new(HashMap::new()),
-            role: Mutex::new(Role::Undefined),
-            realms: Mutex::new(HashMap::new()),
+            shared: Arc::new(Shared {
+                role: Mutex::new(Role::Undefined),
+                realms: Mutex::new(HashMap::new()),
+                startup: crate::configured_agents::StartupGate::default(),
+            }),
+            startup_thread: Mutex::new(None),
         }
     }
 }
@@ -1788,6 +1954,7 @@ fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
 fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: SessionRequest = parse(payload, "dispose")?;
     let entry = state
+        .shared
         .realms
         .lock()
         .expect("realm registry lock poisoned")
@@ -1798,6 +1965,9 @@ fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Str
             request.session_id
         ));
     };
+    // The removal is the drain-wait release edge (the dsh
+    // `agent/disposed`+`session/disposed` pair fires downstream of it).
+    state.shared.startup.notify_release();
     let outbound = state.sessions.outbound;
     let retired =
         std::thread::scope(|scope| scope.spawn(move || outbound.realm_retire(child)).join());
@@ -1837,6 +2007,7 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
+    let mut startup_agents: Vec<crate::configured_agents::ConfiguredAgent> = Vec::new();
     if !host.is_null() {
         let config_bytes: &[u8] = if config.is_null() {
             b"null"
@@ -1849,6 +2020,23 @@ unsafe extern "C" fn setup(
             return std::ptr::null_mut();
         };
         if fr_schema::validate_plugin_config("fr-agent-loop", &config_value).is_err() {
+            return std::ptr::null_mut();
+        }
+        // The configured-agents startup table (dsh agent-loop
+        // index.ts:365-372: launcher identities applied, then the
+        // identity constraints validated — all before any registration
+        // below, so a rejected constructor leaves nothing behind).
+        let Ok(table) = crate::configured_agents::parse(&config_value) else {
+            return std::ptr::null_mut();
+        };
+        startup_agents = match table.launcher_identities {
+            Some(identities) => {
+                crate::configured_agents::apply_launcher_identities(table.agents, &identities)
+            }
+            None => table.agents,
+        };
+        if let Err(error) = crate::configured_agents::validate(&startup_agents) {
+            eprintln!("fr-agent-loop: {error}");
             return std::ptr::null_mut();
         }
     }
@@ -1918,7 +2106,27 @@ unsafe extern "C" fn setup(
     {
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(ShellState::new(outbound))).cast::<std::os::raw::c_void>()
+    let state = Box::new(ShellState::new(outbound));
+    if !startup_agents.is_empty() {
+        // The configured-agents startup thread (the 36e Q2a ruling; dsh
+        // runs the same arms as constructor-tracked startup tasks). The
+        // child activations receive no config (the kernel activates
+        // realm children with `None`), so only the root activation ever
+        // spawns this thread.
+        let shared = Arc::clone(&state.shared);
+        let handle = std::thread::spawn(move || {
+            let driver = ParentStartupDriver {
+                outbound,
+                shared: &shared,
+            };
+            crate::configured_agents::run_startup(&startup_agents, &driver);
+        });
+        *state
+            .startup_thread
+            .lock()
+            .expect("startup thread lock poisoned") = Some(handle);
+    }
+    Box::into_raw(state).cast::<std::os::raw::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -2037,6 +2245,18 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // The startup gate stops first (late failure reports are suppressed,
+    // drain waiters wake), then the startup thread joins before the state
+    // (and with it the vtable) is released (the v3 UB discipline).
+    state.shared.startup.stop();
+    let startup = state
+        .startup_thread
+        .lock()
+        .expect("startup thread lock poisoned")
+        .take();
+    if let Some(handle) = startup {
+        let _joined = handle.join();
+    }
     shutdown_and_join(&state.sessions, &state.drivers);
 }
 
@@ -3200,7 +3420,7 @@ mod tests {
 
         // The parent adopted the Parent role, registered the realm, and
         // answers LIVE from the registry without minting mailboxes.
-        assert_eq!(super::current_role(&state), Role::Parent);
+        assert_eq!(super::current_role(&state.shared), Role::Parent);
         let live = dispatch_lifecycle(METHOD_LIVE, br#"{"sessionId":"s1"}"#, &state)
             .expect("the live arm serves")
             .expect("the live arm succeeds");
@@ -3269,7 +3489,12 @@ mod tests {
         );
         assert_eq!(fake.retires(), vec![3], "the child handle is retired");
         assert!(
-            state.realms.lock().expect("realm registry lock").is_empty(),
+            state
+                .shared
+                .realms
+                .lock()
+                .expect("realm registry lock")
+                .is_empty(),
             "no realm residue is registered"
         );
     }
@@ -3344,13 +3569,25 @@ mod tests {
         let payload = serde_json::json!({ "sessionId": "s1", "cwd": "/repo" });
         parent_lifecycle_arm(&state, payload.to_string().as_bytes(), LifecycleArm::Create)
             .expect("create registers the realm");
-        assert!(!state.realms.lock().expect("realm registry lock").is_empty());
+        assert!(
+            !state
+                .shared
+                .realms
+                .lock()
+                .expect("realm registry lock")
+                .is_empty()
+        );
         dispatch_lifecycle(METHOD_DISPOSE, br#"{"sessionId":"s1"}"#, &state)
             .expect("the dispose arm serves")
             .expect("dispose succeeds");
         assert_eq!(fake.retires(), vec![3], "the child handle is retired");
         assert!(
-            state.realms.lock().expect("realm registry lock").is_empty(),
+            state
+                .shared
+                .realms
+                .lock()
+                .expect("realm registry lock")
+                .is_empty(),
             "the registry entry is dropped"
         );
         let error = dispatch_lifecycle(METHOD_DISPOSE, br#"{"sessionId":"s1"}"#, &state)
@@ -3374,7 +3611,7 @@ mod tests {
         )
         .expect_err("no role, no realm, no service");
         assert_eq!(error, "agent \"s1\" is not registered");
-        assert_eq!(super::current_role(&state), Role::Undefined);
+        assert_eq!(super::current_role(&state.shared), Role::Undefined);
         assert!(
             state
                 .sessions
@@ -3397,7 +3634,7 @@ mod tests {
         .expect_err("the arm refuses without a scripted realm host");
         assert_ne!(error, "");
         assert_eq!(
-            super::current_role(&state),
+            super::current_role(&state.shared),
             Role::Parent,
             "the first create adopts Parent"
         );
@@ -3413,7 +3650,7 @@ mod tests {
         let child = ShellState::new(quiet_outbound());
         realm_adopt_handshake(&child, crate::realm_parent::REALM_ADOPT_PAYLOAD)
             .expect("the handshake adopts");
-        assert_eq!(super::current_role(&child), Role::Child);
+        assert_eq!(super::current_role(&child.shared), Role::Child);
         let error = dispatch_lifecycle(METHOD_REALM_ADOPT, br#"{"role":"child"}"#, &child)
             .expect("the adopt arm serves")
             .expect_err("the second handshake refuses");
@@ -3422,5 +3659,327 @@ mod tests {
             .expect("the adopt arm serves")
             .expect_err("the wrong role word refuses");
         assert!(error.contains("\"parent\" is not supported"));
+    }
+
+    // --- Configured-agents startup wiring (36e): the production driver
+    // over the scripted realm host, plus the setup/teardown thread
+    // discipline.
+
+    /// The startup-wiring host fake: the setup legs answer and record
+    /// quietly; the emit and realm entries record for the assertions.
+    struct StartupHost {
+        grants: Mutex<Vec<(String, String)>>,
+        requires: Mutex<Vec<(String, u32, Vec<u8>)>>,
+        emits: Mutex<Vec<(String, Vec<u8>)>>,
+        realm_requires: Mutex<Vec<RecordedRequire>>,
+        next_realm: std::sync::atomic::AtomicU64,
+    }
+
+    impl StartupHost {
+        fn new() -> Self {
+            Self {
+                grants: Mutex::new(Vec::new()),
+                requires: Mutex::new(Vec::new()),
+                emits: Mutex::new(Vec::new()),
+                realm_requires: Mutex::new(Vec::new()),
+                next_realm: std::sync::atomic::AtomicU64::new(41),
+            }
+        }
+    }
+
+    unsafe extern "C" fn startup_require(
+        host: *mut c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake; the slices are
+        // valid for this call per the vtable contract.
+        let fake = unsafe { &*(host.cast::<StartupHost>()) };
+        // SAFETY: same slice contract as above.
+        let service =
+            unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
+                .expect("utf-8 service")
+                .to_owned();
+        // SAFETY: same slice contract as above.
+        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+        fake.requires
+            .lock()
+            .expect("requires lock")
+            .push((service, method, payload));
+        let body = "{}";
+        // SAFETY: the caller-owned buffer contract.
+        if unsafe { write_out(body.as_bytes(), out_buf, cap, out_len) } {
+            STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn startup_grant(
+        host: *mut c_void,
+        target: *const u8,
+        target_len: usize,
+        granted: *const u8,
+        granted_len: usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake; both name
+        // slices are readable for their lengths per the vtable contract.
+        let fake = unsafe { &*(host.cast::<StartupHost>()) };
+        // SAFETY: same slice contract as above.
+        let target = unsafe { std::str::from_utf8(std::slice::from_raw_parts(target, target_len)) }
+            .unwrap_or_default()
+            .to_owned();
+        // SAFETY: same slice contract as above.
+        let granted =
+            unsafe { std::str::from_utf8(std::slice::from_raw_parts(granted, granted_len)) }
+                .unwrap_or_default()
+                .to_owned();
+        fake.grants
+            .lock()
+            .expect("grants lock")
+            .push((target, granted));
+        STATUS_OK
+    }
+
+    unsafe extern "C" fn startup_emit(
+        host: *mut c_void,
+        event: *const u8,
+        event_len: usize,
+        payload: *const u8,
+        payload_len: usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake; both slices
+        // are valid for this call per the vtable contract.
+        let fake = unsafe { &*(host.cast::<StartupHost>()) };
+        // SAFETY: same slice contract as above.
+        let event = unsafe { std::str::from_utf8(std::slice::from_raw_parts(event, event_len)) }
+            .expect("utf-8 event")
+            .to_owned();
+        // SAFETY: same slice contract as above.
+        let payload = unsafe { std::slice::from_raw_parts(payload, payload_len) }.to_vec();
+        fake.emits
+            .lock()
+            .expect("emits lock")
+            .push((event, payload));
+        STATUS_OK
+    }
+
+    unsafe extern "C" fn startup_realm_spawn(
+        host: *mut c_void,
+        realm: u64,
+        _path: *const u8,
+        _path_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake.
+        let fake = unsafe { &*(host.cast::<StartupHost>()) };
+        let realm = if realm == 0 {
+            fake.next_realm
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        } else {
+            realm
+        };
+        let body = format!(r#"{{"realm":{realm},"child":3,"state":"active"}}"#);
+        // SAFETY: the caller-owned buffer contract.
+        if unsafe { write_out(body.as_bytes(), out_buf, cap, out_len) } {
+            STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn startup_realm_require(
+        host: *mut c_void,
+        realm: u64,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the handle aliases the test-owned fake; the slices are
+        // valid for this call per the vtable contract.
+        let fake = unsafe { &*(host.cast::<StartupHost>()) };
+        // SAFETY: same slice contract as above.
+        let service =
+            unsafe { std::str::from_utf8(std::slice::from_raw_parts(service, service_len)) }
+                .expect("utf-8 service")
+                .to_owned();
+        // SAFETY: same slice contract as above.
+        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) }.to_vec();
+        fake.realm_requires
+            .lock()
+            .expect("realm requires lock")
+            .push((realm, service, method, payload));
+        let body = if method == METHOD_REALM_ADOPT {
+            r#"{"adopted":true}"#
+        } else {
+            r#"{"sessionId":"s1"}"#
+        };
+        // SAFETY: the caller-owned buffer contract.
+        if unsafe { write_out(body.as_bytes(), out_buf, cap, out_len) } {
+            STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn startup_realm_retire(_host: *mut c_void, _child: u64) -> i32 {
+        STATUS_OK
+    }
+
+    /// Builds the host vtable over the startup fake.
+    fn startup_host_exports(fake: &'static StartupHost) -> HostExports {
+        HostExports {
+            host_handle: std::ptr::from_ref(fake).cast_mut().cast::<c_void>(),
+            require: startup_require,
+            emit: startup_emit,
+            grant: startup_grant,
+            dispatch: crate::outbound::noop_dispatch,
+            realm_spawn: startup_realm_spawn,
+            realm_retire: startup_realm_retire,
+            realm_require: startup_realm_require,
+        }
+    }
+
+    /// One minimal configured entry (`configured_agents::ConfiguredAgent`
+    /// literal with every option set for the payload assertions).
+    fn full_entry() -> crate::configured_agents::ConfiguredAgent {
+        crate::configured_agents::ConfiguredAgent {
+            id: "worker".to_owned(),
+            session_id: None,
+            provider: Some("deepseek-official".to_owned()),
+            model: Some("deepseek-flash".to_owned()),
+            reasoning_effort: Some("high".to_owned()),
+            max_tokens: Some(8192),
+            cwd: Some("/repo".to_owned()),
+            resume_session_id: None,
+        }
+    }
+
+    /// The startup driver drives the create arm over the realm with the
+    /// camelCase wire payload and registers the session's realm (spec:
+    /// 配置 agent 无 session-id 直建新会话).
+    #[test]
+    fn configured_startup_drives_the_create_arm_over_the_realm() {
+        let fake = Box::leak(Box::new(StartupHost::new()));
+        let state = ShellState::new(Outbound::new(startup_host_exports(fake)));
+        let driver = super::ParentStartupDriver {
+            outbound: state.sessions.outbound,
+            shared: &state.shared,
+        };
+        crate::configured_agents::run_startup(&[full_entry()], &driver);
+
+        let requires = fake
+            .realm_requires
+            .lock()
+            .expect("realm requires lock")
+            .clone();
+        assert_eq!(
+            requires.len(),
+            2,
+            "handshake then the routed CREATE: {requires:?}"
+        );
+        assert_eq!(requires[0].2, METHOD_REALM_ADOPT);
+        assert_eq!(requires[1].2, METHOD_CREATE);
+        let create: serde_json::Value =
+            serde_json::from_slice(&requires[1].3).expect("create payload json");
+        let session_id = create["sessionId"].as_str().expect("the session id");
+        assert!(
+            session_id.starts_with("worker-session-"),
+            "the fresh combined id shape: {session_id}"
+        );
+        assert_eq!(create["cwd"], "/repo");
+        assert_eq!(create["provider"], "deepseek-official");
+        assert_eq!(create["model"], "deepseek-flash");
+        assert_eq!(create["reasoningEffort"], "high");
+        assert_eq!(create["maxTokens"], 8192);
+        assert!(
+            state
+                .shared
+                .realms
+                .lock()
+                .expect("realm registry lock")
+                .contains_key(session_id),
+            "the session's realm is registered"
+        );
+    }
+
+    /// The failure report warns and emits the dsh event verbatim; once
+    /// the gate stops (teardown began), reports are suppressed (spec:
+    /// 启动失败事件随插件处置抑制).
+    #[test]
+    fn configured_startup_reports_failures_and_suppresses_them_after_stop() {
+        use crate::configured_agents::LifecycleDriver as _;
+        let fake = Box::leak(Box::new(StartupHost::new()));
+        let state = ShellState::new(Outbound::new(startup_host_exports(fake)));
+        let driver = super::ParentStartupDriver {
+            outbound: state.sessions.outbound,
+            shared: &state.shared,
+        };
+        let report = crate::configured_agents::FailureReport {
+            config_id: "worker".to_owned(),
+            action: "restore",
+            session_id: "exact-1".to_owned(),
+            error: "boom".to_owned(),
+        };
+        driver.report_failure(&report);
+        let emits = fake.emits.lock().expect("emits lock").clone();
+        assert_eq!(emits.len(), 1);
+        assert_eq!(
+            emits[0].0,
+            fr_wire::services::events::EVENT_AGENT_LOOP_CONFIG_START_FAILED
+        );
+        let payload: serde_json::Value = serde_json::from_slice(&emits[0].1).expect("payload json");
+        assert_eq!(payload["sessionId"], "exact-1");
+        assert_eq!(payload["error"], "boom");
+
+        state.shared.startup.stop();
+        driver.report_failure(&report);
+        assert_eq!(
+            fake.emits.lock().expect("emits lock").len(),
+            1,
+            "teardown suppresses the late report"
+        );
+    }
+
+    /// setup spawns the configured-startup thread and teardown joins it
+    /// before returning (spec: 启动线程随插件 teardown 汇合).
+    #[test]
+    fn configured_startup_thread_joins_before_teardown_returns() {
+        let fake = Box::leak(Box::new(StartupHost::new()));
+        let host = startup_host_exports(fake);
+        let config = br#"{"agents":[{"id":"worker","cwd":"/repo"}]}"#;
+        // SAFETY: `setup` is the ABI entry the loader calls once per
+        // activation; the vtable and config bytes stay alive for the
+        // call, and the returned handle is torn down below.
+        let handle =
+            unsafe { super::setup(std::ptr::from_ref(&host), config.as_ptr(), config.len()) };
+        assert!(!handle.is_null(), "setup declines: {config:?}");
+        // SAFETY: the handle is the Box pointer `setup` leaked; teardown
+        // consumes it exactly once.
+        unsafe { super::teardown(handle) };
+        let requires = fake
+            .realm_requires
+            .lock()
+            .expect("realm requires lock")
+            .clone();
+        assert!(
+            requires
+                .iter()
+                .any(|(_, _, method, _)| *method == METHOD_CREATE),
+            "the startup thread drove the create arm before the join: {requires:?}"
+        );
     }
 }

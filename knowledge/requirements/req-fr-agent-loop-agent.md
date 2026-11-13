@@ -25,6 +25,7 @@ fly-rafter 是字面全插件系统：agent 主循环不是宿主内置，而是
 - [REQ-FR-AGENT-LOOP-9] 长任务维持 MUST：每 turn 换新 AbortController 使旧信号闩失效；max-tokens 粘滞不得被 completed 降级；turn-stopping 仅 turnEnds 已设且 nextStep 空时派发；NO_ADAPTER 容忍中间件路由；缺 provider/model 配置 MUST 直接报错（dsh agent.ts:154-161,319-397,573-610）。
 - [REQ-FR-AGENT-LOOP-10] attempt 结算 MUST 三分支：流 aborted 且中断内容非空白 → assistant/message 且 interrupted:true；error/aborted → assistant/attempt 并交 agent/request-error waterfall 裁决重试或抛错；正常 → assistant/message；user/message 仅 firstAttempt 落盘，重试 MUST NOT 重复注入（dsh agent.ts:425-441,464-545）。
 - [REQ-FR-AGENT-LOOP-11] turn/step 状态机 MUST：相位 idle/maintenance/running；pre-step reject 置 turnEnds={blocked}；step0 无可领取输入 → turn reason completed 且不发起模型调用；turnEnds 已设后的空步静默收尾（dsh agent.ts:154-161,298-397）。
+- [REQ-FR-AGENT-LOOP-12] agents 配置启动 MUST：fr-agent-loop config 增 `agents` 行（默认 []；entry 唯 `id` 必填，可选 `session-id`/`provider`/`model`/`reasoning-effort`/`max-tokens`/`cwd`/`resume-session-id`，自有键 kebab-case、wire 键原拼写）；启动三臂——无 `resume-session-id` 时按 `session-id` 或生成 `${id}-session-${uuid}` 直建，有 `session-id` 时先恢复、仅持久化 NotFound 回落同 id 直建（其余错误响亮失败），有 `resume-session-id` 时恢复该持久会话；装载期校验逐字拒绝互斥（`agent "${id}": sessionId and resumeSessionId are mutually exclusive`）与重复身份（`agents "${firstId}" and "${id}" use duplicate exact session identity "${exactIdentity}"`），校验先于一切启动；启动失败包容=警告+`agent-loop/config-start-failed` 事件 {sessionId,error}（插件处置后抑制）；exact 身份启动前等待同 id 旧生命周期 drain（agent/disposed+session/disposed）；launcher 身份键（宿主注入）按 config id 覆盖两身份键、未命中条目不动（dsh agent-loop/src/index.ts:226-466）。
 ## Scenarios
 
 Rule: REQ-FR-AGENT-LOOP-1 — 循环插件形态与 agent 服务
@@ -185,6 +186,63 @@ Rule: REQ-FR-AGENT-LOOP-7 — runtime-context 准入一次
   假设 某步因流错误重试
   当 重试请求组装时
   那么 本步已注入的 runtime-context 快照不重复出现
+
+Rule: REQ-FR-AGENT-LOOP-12 — agents 配置启动
+
+场景: 配置 agent 无 session-id 直建新会话
+  假设 fr-agent-loop 已装配且 agents 行含一条无 session-id 的 entry
+  当 插件启动完成
+  那么 以 `${id}-session-${uuid}` 形态的新 id 创建 agent 并发布，entry 的 provider/model/reasoning-effort/max-tokens 作为 AgentOptions 生效
+
+场景: exact session-id 优先恢复已有会话
+  假设 agents 行 entry 带 session-id 且持久层已有该会话
+  当 插件启动完成
+  那么 恢复该会话而非新建
+
+场景: exact session-id NotFound 回落同 id 直建
+  假设 agents 行 entry 带 session-id 且持久层无该会话
+  当 插件启动完成
+  那么 以该 session-id 直建新会话
+
+场景: exact session-id 恢复遇非 NotFound 错误响亮包容
+  假设 agents 行 entry 带 session-id 且持久层打开报非 NotFound 错误
+  当 启动臂结算时
+  那么 不做直建回落，发 `agent-loop/config-start-failed` 事件且进程不崩溃
+
+场景: resume-session-id 臂恢复持久会话
+  假设 agents 行 entry 带 resume-session-id 且持久层有该会话
+  当 插件启动完成
+  那么 恢复该持久会话
+
+场景: resume-session-id 缺失会话包容为失败事件
+  假设 agents 行 entry 带 resume-session-id 且持久层无该会话
+  当 启动臂结算时
+  那么 发 `agent-loop/config-start-failed` 事件，无 agent 且进程不崩溃
+
+场景: 装载期互斥与重复身份逐字拒绝
+  假设 agents 行某 entry 同时带 session-id 与 resume-session-id，或两条 entry 使用相同 exact 身份
+  当 配置校验时
+  那么 分别以 `agent "${id}": sessionId and resumeSessionId are mutually exclusive` 与 `agents "${firstId}" and "${id}" use duplicate exact session identity "${exactIdentity}"` 拒绝，且无任何 agent 启动
+
+场景: 启动失败事件随插件处置抑制
+  假设 配置 agent 启动失败且随后插件 teardown
+  当 teardown 后迟到的启动失败结算时
+  那么 不再发 `agent-loop/config-start-failed` 事件
+
+场景: exact 身份 drain-wait 后启动
+  假设 同 id 旧生命周期仍占用 registry 未释放
+  当 配置启动臂到达该 exact 身份
+  那么 等待 agent/disposed 或 session/disposed 释放后继续恢复或直建
+
+场景: launcher 身份键按 config id 覆盖
+  假设 宿主注入 configured-agent-identities 键
+  当 插件启动应用 launcher 身份时
+  那么 被命名 entry 的 session-id 与 resume-session-id 两键被整体替换，未命中 entry 保持原样
+
+场景: 启动线程随插件 teardown 汇合
+  假设 配置 agent 启动线程仍在运行
+  当 插件 teardown 执行时
+  那么 teardown 返回前 join 启动线程，无孤儿线程存活
 
 ## Dependencies
 

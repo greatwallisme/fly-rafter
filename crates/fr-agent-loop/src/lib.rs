@@ -17,6 +17,7 @@
 pub mod agent_events;
 pub mod agent_service;
 pub mod assistant_stream;
+pub mod configured_agents;
 pub mod driver;
 pub mod driver_factory;
 pub mod fold_endpoint;

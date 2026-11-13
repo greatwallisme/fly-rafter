@@ -1019,6 +1019,14 @@ pub mod events {
     /// The payload carries `{sessionId, turn, step, error, seq}` and the
     /// failure stays live until a later terminal event cures it.
     pub const EVENT_AGENT_ERROR: &str = "agent/error";
+    /// Emit: a declarative agent entry failed before it could publish a
+    /// live agent (the dsh `agent-loop/config-start-failed`).
+    ///
+    /// Consumers that buffer work for the configured identity use this
+    /// transient signal to reject that work instead of waiting forever.
+    /// The payload carries `{sessionId, error}`; normal factory teardown
+    /// suppresses the report.
+    pub const EVENT_AGENT_LOOP_CONFIG_START_FAILED: &str = "agent-loop/config-start-failed";
     /// Emit: one user-source message was admitted into a step batch (the
     /// Q102′A interjection mirror; fr-additive — the dsh face is the
     /// `agent/pre-step` reset predicate, observed in-process).

@@ -3327,3 +3327,35 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - P1-1 根修：ShellState 增 with_config(&AttachmentConfig) 显式配置构造缝（store home 随 config.home，环境不可读）；9 测试调用点全改注入式临时 home（local.rs Scratch 判例同名复制：temp_dir+随机后缀+Drop 自删）；image_host_path 测试原为三次独立 state() 隐式共享真实 home——改单 state 绑定（共享 scratch 后 save/host-path 必须同 home 的真 bug 形态修复）；read/save 往返同理。
 - 隔离钉测一枚：injected_home_keeps_the_store_off_the_deployment_default——IMAGE_HOST_PATH 解析路径 starts_with scratch，证明写落注入 home、部署默认（FR_HOME/~/.fly-rafter）全程不读。
 - fr-attachment 36 测全绿+clippy 零+fmt 过。测试套件从此对用户真实 home 零接触零污染。
+
+## 2026-11-13 — 会话恢复核实（/planning-with-files 继续，36e 开工前）
+- resolve-plan-dir 命中 PLAN_ID=2026-10-21-agent-spec-contracts-from-prd；task_plan 全读+progress 尾 120 行+git 实证。
+- 账面：36a/36b/36c/36d 全收口（HEAD=16531ce）；Phase 36 执行序下一片=**36e（28c F1 agents 全量：开机创建/恢复，carrier 勘察后定）**。
+- 未入账树态一件：`crates/fr-config/README.md`（270 行 fr-config 用户配置手册，untracked，mtime 2026-11-13 19:28=36a-36c 时段产物，progress/findings 零记载=源会话未留记录）。内容完整成形、面向使用者的装配/补丁/环境变量/PTC 配方手册。处置随 36e 勘察裁决点一并呈用户（不擅删不擅入）。
+- 36e 目标面核实：config spec 两 pending 场景=`config dsh-agent-loop agents 默认/约束`（选择器 pending_req_fr_config_config_dsh_agent_loop_agents）；intake:566-574 目录行=`agents:启动时创建/恢复的 agents`；Phase 28 裁决总账 F1=全量（M）。
+
+## 2026-11-13 — 36e 勘察完成（dsh 全读+fr 缝位全核，分叉待裁）
+- dsh `packages/core/agent-loop/src/index.ts` 929 行全读：agents config schema（唯 id 必填，默认 []）、启动三臂（create 新 id 直建 / exact sessionId restore-or-create 仅 NotFound 回落 / resumeSessionId 延迟 inject 恢复）、装载期互斥+重复身份双拒（逐字文案）、失败包容面（warn+`agent-loop/config-start-failed`，factory 处置后抑制）、FactoryOwnership（startupTasks+liveAgents 全等 teardown）、launcher identities 机制**全仓零生产消费者**、测试矩阵 15 例全枚举。
+- fr 缝位：wire CreateRequest/ResumeRequest 已覆盖启动三臂全部字段（Q9A 四路由字段超集）；fr-agent-loop setup 仅校验不消费 config；fr-wire 事件词汇无 `agent-loop/*`（Outbound::emit 已有）；REQ-FR-AGENT-LOOP 缺 agents 启动条款（需新增 -12 走 intake 全管线）。
+- 分叉 Q1-Q5 集中呈用户（launcher identities 去留/启动臂载体/失败事件面/drain-wait 范围/fr-config README 处置）；findings.md 已落全量锚点。
+
+## 2026-11-13 — 36e 裁决落定（用户五裁）
+- Q1=b：launcher identities（CONFIGURED_AGENT_IDENTITIES_KEY）实现 fr 等价物（dsh 零生产消费者亦建）；Q2=a：fr-agent-loop setup 插件自有启动线程驱动三臂；Q3=a：`agent-loop/config-start-failed` 逐字声明+emit（无消费者同 dsh）；Q4=a：drain-wait 全量 1:1（听 agent/disposed+session/disposed）；Q5=a：fr-config README 核实内容后随 36e 入库。
+- 执行序：Q5 先行（独立清树）→ 合同管线（intake 增 REQ-FR-AGENT-LOOP-12 → import/accepted/regen/refine/depends 清理/绑定回放）→ 实现（fr-schema rail+fr-wire 事件词汇+fr-agent-loop 启动臂）→ 测试绑定 → 四关+lifecycle/guard/explain/stamp → 提交。
+
+## 2026-11-13 — 36e 实现与合同绑定回执（F1 agents 全量）
+- **Q5 先行**：fr-config README 全量核实（五层装配 load_stack:694-747/FR_HOME→~/.fly-rafter env.rs:31/compose 规则 patch.rs:440/49 bootstrap 名+4 前缀/ptc+llm 配方全对）——逮出唯一错点：代理名（HTTP_PROXY 等四件）家目录层豁免（env.rs:93-99 HOME_LAYER_PROXY_NAMES+280-303 执法）README 漏记，修正后 commit 6a96dc2。教训：rg -rn 陷阱当日再踩两次（--replace 非 recursive），自查纠正。
+- **合同管线**：intake 增 REQ-FR-AGENT-LOOP-12（agents 启动条款）+11 场景；import→20 需求全 re-accepted→draft-specs 增量再生（仅变更需求落盘，非全量——specs/generated 19 件删除后 HEAD 恢复，agent spec 手工回植 clause-12 块+refine 曾剥 14 spec 的 Allowed 行一并 HEAD 恢复）；knowledge 三门 0 errors；agent/config spec lint 100%。**坑账：refine-drafts.py 对 HEAD 树非幂等（剥手工 Allowed 行）——正确序=regen 后先 refine 再回植，本次已恢复零漂移。**
+- **实现**：fr-schema agent_loop_row 增 agents 数组（默认 []，entry 唯 id 必填+七可选键 kebab，additionalProperties false）+ configured-agent-identities Dict（宿主注入键，{id,resume} 值形）；rail 钉测 agent_loop_config_pins_the_agents_row 14 断言（含 camelCase 键拒/未知键拒/非数组拒/identity 缺 resume 拒）。fr-wire services events 模块增 EVENT_AGENT_LOOP_CONFIG_START_FAILED（agent-loop/config-start-failed 逐字）。
+- **fr-agent-loop**：新模块 configured_agents.rs（parse/apply_launcher_identities/validate 互斥+重复身份逐字+空 session-id 拒/run_startup 三臂+StartupGate stop+condvar wait_until/is_not_found 逐字文本匹配）；ShellState role+realms 收 Arc<Shared>（消 &mut 别名），setup 在校验后注册前 parse+apply+validate（dsh 构造器同序），非空 agents 起插件自有启动线程（子激活 config=None 天然豁免）；teardown stop→join→shutdown_and_join；parent_dispose_arm 摘除即 notify_release（drain-wait 释放沿）；drive_lifecycle 抽取共用（parent_lifecycle_arm 与启动驱动同一驱）；create 臂空 cwd 跳过（dsh cwd 缺省语义）。
+- **测试**：configured_agents 9 单测（scripted driver 钉三臂序/回落仅 NotFound/抑制/wait 占用不放行）+plugin_shell 3 接线测（生产驱动 camelCase 载荷全字段+注册表登记/报告 emit+stop 抑制/setup→teardown join 全程）；fr-agent-loop 163/fr-schema 84/fr-wire 46 全绿；clippy -D warnings 零（doc 首段长/implicit_hasher/significant-Drop/type_complexity/redundant clone 五族 lint 全根修）；fmt 过。
+- **绑定**：agent spec 11 场景全绑真测（4/6 两场景共享测试判例）；bind-config-tests.py 增 agents 两行（+docstring 触发词改写）；config lifecycle 312/0/8（+2 兑现=agents 默认/约束 pass；8 skip=credentials-local 4+lsp-stdio 2+time-context 2=36f/g/F4 队列）；agent lifecycle 53/53 quality 1.0。
+- **实现期勘误**：事件常量落 fr-wire/src/services.rs events 模块（已在 Allowed），Decision 行 event.rs 引证已修正。
+
+## 2026-11-14 — 36e 四关回执
+- 全量门 GATES_EXIT=0（check.sh：build 前置+fmt+clippy+108 测试二进制全 ok+doc+知识三门，FR_DSH_SOURCE+TMPDIR 判例形状；"a task is required"=e2e 预期拒收非失败）。
+- guard 与 explain 后台跑动中；随后 stamp 干跑+提交。
+
+## 2026-11-14 — 36e explain 回执
+- agent-spec explain 全量 verdicts：11 新场景全 ✅ pass（首次 head -40 SIGPIPE 截断致输出不全，重跑全量落盘 /tmp/36e-explain-agent.md——管道截断判例：长输出命令禁接 head）。
+- guard（bors63csz）跑动中；随后 stamp 干跑（agent+config 两 spec）+提交。

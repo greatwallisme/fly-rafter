@@ -35,6 +35,7 @@ fly-rafter 是字面全插件系统：agent 主循环不是宿主内置，而是
 - header 判定对齐 MUST（2026-11-06 18f Q1A 归属核对）：`log_request_header` 的 change 判定与 `tools_changed` 两处比较切换为 dsh `headerEquals` 语义（fr-session `header_equals`：tool schema JSON.stringify 键序敏感、config 四控制字段、absent≡empty）；请求 header 判定三态（initial/resume/change/series）与工具 schema 仅顺序不同=change 由 driver 测试钉住。Allowed += crates/fr-session/**（header_equals 消费面）。
 - skills 预步生产接线 MUST（2026-11-09 22h 用户裁选项1）：fr-agent-loop descriptor inject 增 `skills`（子 realm 驱动直接消费，避免 grant 只授权父激活的缺陷）；反向消费者 fr-tools-builtin / fr-working-directory / fr-approval 的 `agent` 声明 inject 移除，fr-shell 的无用 `agent` inject 移除；fr-agent-loop setup 以 D31 grant 把 `agent` 授予 builtin-tools / working-directory / approval。`production_deps.skills` 改为 `Some(SkillsClient)`，走 `require("skills", METHOD_PRE_STEP=1500)`；预步时点（waterfall 后、instructions 前，仅 Enter）与失败语义（step 边界失败，不静默）不变。Allowed += crates/fr-tools-builtin/src/plugin_shell.rs、crates/fr-working-directory/src/plugin_shell.rs、crates/fr-approval/src/plugin_shell.rs、crates/fr-shell/src/plugin_shell.rs、crates/fr/tests/skills_wiring.rs。
 - 投影注册接线 MUST（2026-11-12 用户裁载体 A+inbox 同片；dsh agent-loop/index.ts:378-380 同位注册 1:1）：fr-agent-loop descriptor inject 增 `session-projections`；`agent` 服务增 METHOD_FOLD=16 与 METHOD_FOLD_INBOX=17（各自投影一个纯折叠端点，无出站 require；relay fold 请求不携 key、冷读无 seed，同端点无法分流两投影——实现期勘误，方法号 fr 自有判例同形）；setup 注册 `turnBoundary`（stateVersion 2，fold 端点 {service:"agent",method:16}，折叠语义=turn_boundary.rs 既有纯函数）与 `inbox`（stateVersion 1，fold 端点 {service:"agent",method:17}，重建 next-turn/next-step 待领输入，无效 splice 历史报 dsh 逐字 'invalid persisted inbox splice at session seq N'）两投影，并以 grant 把 `agent` 授予 session-projections（fold-call 授权，presets 判例同形）；fold wire 契约=请求 {header,inheritedEventCount,events,seed,fromSeq}→应答 {state}（relay 判例面）；seed+fromSeq 尾折语义=全量折叠同态；driver 构造期本地 fold 保留（免 agent↔relay 互读环，两路折叠同一纯函数无分歧面）。真装配链验证=tui 冒烟 /plan 探点（plan-mode SET 经 STATE_OF→冷读→FOLD 全链）。Allowed += scripts/tui-smoke.sh、crates/fr/tests/tui_smoke.rs。
+- agents 配置启动 MUST（2026-11-13 36e 用户五裁 Q1b/Q2a/Q3a/Q4a；dsh agent-loop/src/index.ts:226-466 1:1）：fr-agent-loop rail 增 `agents` 行（默认 []；entry 唯 `id` 必填，可选 `session-id`/`provider`/`model`/`reasoning-effort`/`max-tokens`/`cwd`/`resume-session-id`；自有键 kebab-case、wire 键原拼写）与 `configured-agent-identities` 宿主注入键（Q1b launcher 身份机制 fr 等价物：宿主组合层注入、patch 文件不设，applyLauncherIdentities 语义=按 config id 整体替换两身份键、未命中不动）；setup 消费 config 并起插件自有启动线程（Q2a，fr-headless runner 线程判例同形）驱动三臂——无 resume-session-id 按 session-id 或生成 `${id}-session-${uuid}` 直建；有 session-id 先恢复、仅持久化 NotFound 回落同 id 直建（dsh SessionPersistenceNotFoundError 同型判定），其余错误响亮包容；有 resume-session-id 恢复该持久会话。装载期互斥+重复身份逐字拒绝先于一切启动（dsh 构造器同序）。失败包容=stderr 警告+`agent-loop/config-start-failed` 事件 {sessionId,error}（Q3a：fr-wire 事件词汇增名逐字、Outbound::emit 面，无消费者同 dsh；teardown 后抑制）。exact 身份 drain-wait 全量 1:1（Q4a：听 agent/disposed+session/disposed 释放后继续）。启动线程随 teardown join（v3 UB 纪律）。dsh FactoryOwnership 的 startupTasks/liveAgents 全等语义由启动线程 join+会话 realm 级联处置承载。Allowed += crates/fr-schema/**（事件常量落 fr-wire/src/services.rs events 模块=已 Allowed，实现期勘误）。
 
 ## Boundaries
 
@@ -50,6 +51,7 @@ fly-rafter 是字面全插件系统：agent 主循环不是宿主内置，而是
 - crates/fr/tests/skills_wiring.rs（真实装配预步 e2e）
 - scripts/tui-smoke.sh（2026-11-12 投影注册真装配链 /plan 探点）
 - crates/fr/tests/tui_smoke.rs（同上适配）
+- crates/fr-schema/**（2026-11-13 36e：agents rail 行与 configured-agent-identities 宿主注入键）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -314,6 +316,73 @@ Scenario: 真装配链 /plan 开启成功
   假设 tui bundle 真装配且脚本端点在案
   当 提交 /plan 时
   那么 plan-mode SET 经 STATE_OF→冷读→FOLD 全链回 "Plan mode on. Use /plan off to leave." 且输入行清空
+
+Scenario: 配置 agent 无 session-id 直建新会话
+  Test: configured_startup_drives_the_create_arm_over_the_realm
+  假设 fr-agent-loop 已装配且 agents 行含一条无 session-id 的 entry
+  当 插件启动完成
+  那么 以 `${id}-session-${uuid}` 形态的新 id 创建 agent 并发布，entry 的 provider/model/reasoning-effort/max-tokens 作为 AgentOptions 生效
+
+Scenario: exact session-id 优先恢复已有会话
+  Test: startup_restores_an_exact_id_first
+  假设 agents 行 entry 带 session-id 且持久层已有该会话
+  当 插件启动完成
+  那么 恢复该会话而非新建
+
+Scenario: exact session-id NotFound 回落同 id 直建
+  Test: startup_falls_back_to_create_only_on_not_found
+  假设 agents 行 entry 带 session-id 且持久层无该会话
+  当 插件启动完成
+  那么 以该 session-id 直建新会话
+
+Scenario: exact session-id 恢复遇非 NotFound 错误响亮包容
+  Test: startup_falls_back_to_create_only_on_not_found
+  假设 agents 行 entry 带 session-id 且持久层打开报非 NotFound 错误
+  当 启动臂结算时
+  那么 不做直建回落，发 `agent-loop/config-start-failed` 事件且进程不崩溃
+
+Scenario: resume-session-id 臂恢复持久会话
+  Test: startup_resumes_the_persisted_target_and_contains_a_missing_one
+  假设 agents 行 entry 带 resume-session-id 且持久层有该会话
+  当 插件启动完成
+  那么 恢复该持久会话
+
+Scenario: resume-session-id 缺失会话包容为失败事件
+  Test: startup_resumes_the_persisted_target_and_contains_a_missing_one
+  假设 agents 行 entry 带 resume-session-id 且持久层无该会话
+  当 启动臂结算时
+  那么 发 `agent-loop/config-start-failed` 事件，无 agent 且进程不崩溃
+
+Scenario: 装载期互斥与重复身份逐字拒绝
+  Test: validate_rejects_conflicting_and_duplicate_identities
+  假设 agents 行某 entry 同时带 session-id 与 resume-session-id，或两条 entry 使用相同 exact 身份
+  当 配置校验时
+  那么 分别以 `agent "${id}": sessionId and resumeSessionId are mutually exclusive` 与 `agents "${firstId}" and "${id}" use duplicate exact session identity "${exactIdentity}"` 拒绝，且无任何 agent 启动
+
+Scenario: 启动失败事件随插件处置抑制
+  Test: configured_startup_reports_failures_and_suppresses_them_after_stop
+  假设 配置 agent 启动失败且随后插件 teardown
+  当 teardown 后迟到的启动失败结算时
+  那么 不再发 `agent-loop/config-start-failed` 事件
+
+Scenario: exact 身份 drain-wait 后启动
+  Test: startup_waits_for_a_draining_exact_identity
+  假设 同 id 旧生命周期仍占用 registry 未释放
+  当 配置启动臂到达该 exact 身份
+  那么 等待 agent/disposed 或 session/disposed 释放后继续恢复或直建
+
+Scenario: launcher 身份键按 config id 覆盖
+  Test: launcher_identities_replace_named_entries_only
+  假设 宿主注入 configured-agent-identities 键
+  当 插件启动应用 launcher 身份时
+  那么 被命名 entry 的 session-id 与 resume-session-id 两键被整体替换，未命中 entry 保持原样
+
+Scenario: 启动线程随插件 teardown 汇合
+  Test: configured_startup_thread_joins_before_teardown_returns
+  假设 配置 agent 启动线程仍在运行
+  当 插件 teardown 执行时
+  那么 teardown 返回前 join 启动线程，无孤儿线程存活
+
 
 ## Questions
 
