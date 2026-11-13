@@ -3278,3 +3278,27 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - 36a 文件处置四裁落地：bug.md 删（fix 已入 0776da5）；review.md→.planning/review-2026-11-13.md；.gitignore revert；README 重写现状版（44 crate、M1-M4 入口、FR_DSH_SOURCE 硬依赖、负载 flake 判例、lsp 空壳限制声明）。
 - 36b P0-2：scripts/check.sh 重建（原版已失；=build 前置+fmt+clippy+test+doc+知识三门；guard 按判例不入脚本）；CLAUDE.md 质量门段同步（check.sh 首位+固定参考检出 commit 687f282e 锚点+负载 flake 判例+guard 判例）；README 质量门段同引 check.sh。
 - 待办：干净检出端到端验证（worktree@提交后跑 check.sh，全量落盘 /tmp）。
+
+## 2026-11-13 — Phase 36b/36c 执行回执（续）
+- 36b 干净检出验证：/tmp/fr-clean-check worktree@76c8dba 跑 check.sh，EXIT=0 全门绿（一处 headless_run 2 败=全仓并行下与主树调试并发互载的形态族：sigint_mid_run/projection_cache，隔离复跑 11/11 EXIT=0 实证）；P0-2 可复现性判据达成=干净检出+FR_DSH_SOURCE+check.sh 全绿。
+- 36c-① SESSION provider 单槽注册：核实 bind-session-tests.py:123 记载 2026-11-11 裁决（dsh closing window 在 fr 载体零宽，「disposal 开始后允许新注册」无可观察态）——review「只需重绑」与该裁决冲突，按合同纪律不强行重绑（全 Then 覆盖=假绿）；处置=PRD 19.2 条 53 补登记（条 52 后追加，backfill 2026-11-11 裁决入册），场景保持 pending 直至 mid-run provider 替换机制。
+- 36c-② PROJECTIONS serial≥6 连绿自动化：新 e2e crates/fr/tests/projections_serial_streak.rs（定位同目录 acp_delegate 二进制，--test-threads=1 连跑 6 轮，逐轮断言全绿+零 fr-pump-lane/reentrancy_cycle 签名）。solo 8.03s 6/6 绿；首轮并行调试态跑遇 acp_delegate closing-message 族失败（与干净 worktree 全门并发互载）= 真实 flake 面证据，记 36h 账。
+- 待办：streak 场景 spec 选择器重绑（projections spec）；streak 在全量并行门内的稳定性策略待裁决（加重最重载体×6 vs 其它方案）。
+
+## 2026-11-13 — 36c 撞出真并发缺陷：closing-message teardown 根修（systematic-debugging 全程）
+- **肇事者**：新 streak 测试（36c 自动化）在负载下 2/2 复现 acp_delegate closing-message 失败——solo 6/6 绿、并发必败，streak 立大功。
+- **证据链**（/tmp/36c-fail-ctx.txt + /tmp/36c-lifecycle.log）：
+  1. 失败运行父日志 seq 23 结算通知 splice 入 next-turn → 24 turn/start → 25 声索消耗通知 → 26 **turn/end reason=aborted/disposed**（无 step 事件）。
+  2. 时间戳：turn 1 结束 +294ms → 通知 +533ms（子代理迟到）→ 75ms 后 turn 2 被处置。
+  3. 父 stderr：trace 17 两条 require 失败——agent#6（=METHOD_STATUS，runner 探针）「inactive context」+ llm#6 RESOLVE 「undeclared llm-deepseek」；trace 20 session-persistence#4「session 0fd2b920 not live」。
+  4. **根因**（crates/fr-headless/src/runner.rs 旧 agent_settled/children_progressing）：完成栅栏四腿全部「读向完成」的 fail-soft——服务缺席与瞬时错误同向处理。结算通知 turn 启动窗（turn/start→pre_step 完成，负载下 ~75ms）内 STATUS 探针瞬时错误（驱动 lane 争用）→ fail-soft true + 镜像滞后 → 栅栏放行 → runner 拆 agent → 通知 turn 被 disposed → 通知永久丢失。Phase 31 commit_handoff 只堵了 wake-handoff 路，启动窗这条路残留。
+- **修复**：两探针改为「正能力锁存」——首次错误即经 METHOD_DESCRIBE 探测能力（两服务 describe 臂均不读 payload，b"{}" 安全）；能力已锁后瞬时错误读向「继续等」（agent→未结算/children→仍在跑）；缺席判定永不锁存（一次 describe 倒霉不永久失能）；无插件组合行为不变（require+describe 双错→旧 fail-soft）。负例：bus 关闭时 wait_turn_cycle 返回 false→Shutdown，等待有界。
+- **测试**：runner.rs 三新单测（fence_probes_hold_the_wait_on_transient_query_errors / fail_soft_only_for_absent_services / trust_successful_answers），ScriptedHost 钉死三态。fr-headless 69 测全绿+clippy 零。
+- **顺手发现 Defect X（另立 36h 账）**：llm#6 RESOLVE_MODEL_INFO 在负载下报 undeclared llm-deepseek→step compaction failed 警告→压力 compaction 容量腿静默失效。solo 0 次/负载 2/2——非静态，与 Y 同触发器（负载拉伸窗口）不同病灶，需独立 systematic 排查。
+
+## 2026-11-13 — Y2 发现：D31 grant 生命周期负载竞态（升级候选，未修）
+- Y1 修复后负载复验：streak×6 并发 host_boot，1/6 败——失败签名**改变**：turn 2 不再被 disposed，而是 stepping 时 system-prompt#2 ASSEMBLE 回调 subagents.909（STRUCTURED_TOOLS）撞 undeclared「cannot get property subagents without inject」→ turn/error。Y1 修复让通知 turn 真正开跑，**暴露了背后的 Y2**（原被 Y1 提前杀死掩盖）。
+- Y2 机制类（systematic Phase 1 完成）：fr-subagent setup 的 D31 grant（outbound.rs:460-469 grant tools/system-prompt/session-projections）按「目标激活 instance_id + granter instance_id」绑入 dougong GRANTS 表（dougong-dylib lib.rs:1459 grant_impl；require 执法点 lib.rs:1154-1177：inject 未声明则查 grant，granters 须含当前 provider 激活 id）。turn 2 时刻 lookup 走 Missing=调用方实例无活条目——某侧激活被替换（teardown 清 grant：clear_grants lib.rs:868 经 ActivationPtr::reclaim lib.rs:928）或从未匹配。
+- 已排除：fr 宿主未配 listener-failure 重启策略（dougong 默认 LogOnly，policy.rs:127）；required 槽 boot 不重启（assembly.rs:663-670 判例注释正是 2026-11-11 同类事故——「sweep restarted system-prompt and the subagent's section grants died with the old activation」）。
+- 未捕获实证：插桩复跑（FR_KERNEL_DEBUG=1 继承父进程）负载下转绿（坑账预言：热路径日志重排竞态时序）；kdebug 残留显示双 agent 激活（realm 结构）。父侧 grant 消失的精确触发器待 dougong 级追踪。
+- **处置**：Y2 升级裁决——dougong 需求文档惯例修法（grant 表键/生命周期 vs realm/lazy 激活 interplay）vs fr 侧绕行（require 失败重grant/inject 改声明）。36c 的 streak 绑定维持真实（负载下红=Y2 活证据），不降级。

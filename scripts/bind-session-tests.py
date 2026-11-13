@@ -206,9 +206,11 @@ PROJECTIONS_PAIRS = [
     ("sp 投影方法带退役", "projections_relay_resolves_over_real_dylibs"),
     ("relay 冷读走 persistence 读面", "state_of_relay_routes_the_cold_read_through_the_persistence_face"),
     ("bundle 行解析到投影工件", "headless_assembly_boots_real_dylibs"),
-    # serial 反环连绿 stays pending: the six-fold serial receipt is a
-    # manual acceptance run (acp_delegate >= 6 green), not a single
-    # asserting test.
+    # Phase 36c: the six-fold serial receipt is automated by the
+    # projections_serial_streak e2e, which drives the already-built
+    # acp_delegate binary serially and fails on any non-green run or
+    # pump-lane/reentrancy failure signature.
+    ("serial 反环连绿", "serial_streak_runs_acp_delegate_six_times_green"),
 ]
 
 

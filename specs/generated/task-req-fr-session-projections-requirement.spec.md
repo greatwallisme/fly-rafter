@@ -66,7 +66,7 @@ Scenario: bundle 行解析到投影工件
   那么 session-projections 行解析到 fr-session-projections 工件并 committed，host_boot 清单含该工件
 
 Scenario: serial 反环连绿
-  Test: pending_req_fr_session_projections_serial
+  Test: serial_streak_runs_acp_delegate_six_times_green
   假设 拆分后的完整装配
   当 serial 连续运行 acp_delegate e2e
   那么 ≥6 连绿且零挂死零 reentrancy_cycle 快败

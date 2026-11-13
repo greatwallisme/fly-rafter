@@ -307,33 +307,14 @@ fn read_total(deps: &RunnerDeps, session_id: &str) -> Result<u64, String> {
 /// Whether any descendant of the session is still progressing (the dsh
 /// `subagents?.waitForChildren` projection over the wire join probe).
 ///
-/// The probe is advisory and fail-soft: an absent or refusing service
-/// reads as "no children" (the dsh optional-chaining face — a headless
-/// composition without the subagent plugin must not hang the run).
-/// The synchronous whenIdle fence (decision 46's query face): the
-/// event-observed status lags the queue — a settlement notice enqueued
-/// between the turns publishes no new event until the queued turn's
-/// driver wakes — so the completion check must probe the agent's query
-/// face, which folds undrained inbound commands into Running. Fail-soft:
-/// an absent or refusing service reads as idle (the headless composition
-/// without the agent plugin must not hang the run).
-fn agent_settled(deps: &RunnerDeps, session_id: &str) -> bool {
-    let Ok(payload) = encode(
-        &serde_json::json!({ "sessionId": session_id }),
-        "agent status probe",
-    ) else {
-        return true;
-    };
-    let Ok(reply) = require(deps, agent::SERVICE_NAME, agent::METHOD_STATUS, &payload) else {
-        return true;
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&reply) else {
-        return true;
-    };
-    value.get("status").and_then(serde_json::Value::as_str) != Some("running")
-}
-
-fn children_progressing(deps: &RunnerDeps, session_id: &str) -> bool {
+/// The probe is advisory and fail-soft: an absent service reads as "no
+/// children" (the dsh optional-chaining face — a headless composition
+/// without the subagent plugin must not hang the run). `present` caches
+/// the positive capability: once the subagents service answered
+/// anything, a query error reads as "still progressing" so the loop
+/// retries instead of completing under a late settlement (the
+/// closing-message teardown race).
+fn children_progressing(deps: &RunnerDeps, session_id: &str, present: &mut bool) -> bool {
     let Ok(payload) = encode(
         &serde_json::json!({ "sessionId": session_id }),
         "children probe",
@@ -346,8 +327,13 @@ fn children_progressing(deps: &RunnerDeps, session_id: &str) -> bool {
         subagents::METHOD_WAIT_FOR_CHILDREN,
         &payload,
     ) else {
-        return false;
+        if *present {
+            return true;
+        }
+        *present = service_present(deps, subagents::SERVICE_NAME, subagents::METHOD_DESCRIBE);
+        return *present;
     };
+    *present = true;
     let Ok(reply): Result<serde_json::Value, _> = serde_json::from_slice(&reply) else {
         return false;
     };
@@ -355,6 +341,51 @@ fn children_progressing(deps: &RunnerDeps, session_id: &str) -> bool {
         .get("progressing")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+/// The synchronous whenIdle fence (decision 46's query face): the
+/// event-observed status lags the queue — a settlement notice enqueued
+/// between the turns publishes no new event until the queued turn's
+/// driver wakes — so the completion check must probe the agent's query
+/// face, which folds undrained inbound commands into Running.
+///
+/// Fail-soft ONLY while the service is absent (a headless composition
+/// without the agent plugin must not hang the run). `present` caches the
+/// positive capability: once the agent service answered anything, a
+/// query error is a transient contention (the settlement-notice turn's
+/// startup window) and reads as NOT settled so the loop retries; the
+/// negative is never cached, so one unlucky describe error cannot
+/// permanently disable the fence for this run.
+fn agent_settled(deps: &RunnerDeps, session_id: &str, present: &mut bool) -> bool {
+    let Ok(payload) = encode(
+        &serde_json::json!({ "sessionId": session_id }),
+        "agent status probe",
+    ) else {
+        return true;
+    };
+    let Ok(reply) = require(deps, agent::SERVICE_NAME, agent::METHOD_STATUS, &payload) else {
+        if *present {
+            return false;
+        }
+        *present = service_present(deps, agent::SERVICE_NAME, agent::METHOD_DESCRIBE);
+        return !*present;
+    };
+    *present = true;
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+        return true;
+    };
+    value.get("status").and_then(serde_json::Value::as_str) != Some("running")
+}
+
+/// Whether the named service answers its describe face (the capability
+/// probe behind the fence's fail-soft legs: only an ABSENT service reads
+/// as "nothing to wait for"; a present service whose query errors
+/// transiently must hold the wait, or the runner tears the agent down
+/// under a queued turn — the `acp_delegate` closing-message flake).
+fn service_present(deps: &RunnerDeps, service: &str, describe_method: u32) -> bool {
+    deps.outbound
+        .require(service, describe_method, b"{}")
+        .is_ok()
 }
 
 /// Resolves the Agent for one run by adopting the persisted Session with
@@ -883,6 +914,11 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
         let payload = encode(&message, "followup")?;
         require(deps, agent::SERVICE_NAME, agent::METHOD_FOLLOWUP, &payload)?;
         let mut first = true;
+        // The fence probes' positive-capability latches: once a probe
+        // service answered anything, its transient errors hold the wait
+        // instead of reading as "settled" (the closing-message race).
+        let mut agent_query_present = false;
+        let mut children_probe_present = false;
         loop {
             if !observer.wait_turn_cycle(deps, &session_id, first, &mut sinks, err) {
                 return Ok(Some(DriveEnd::Shutdown));
@@ -893,9 +929,9 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
             // leaves only when no descendant is progressing and the
             // parent stayed idle with an unchanged seq.
             let idle_seq = read_total(deps, &session_id)?;
-            if !children_progressing(deps, &session_id)
+            if !children_progressing(deps, &session_id, &mut children_probe_present)
                 && observer.status == Some(AgentStatus::Idle)
-                && agent_settled(deps, &session_id)
+                && agent_settled(deps, &session_id, &mut agent_query_present)
                 && read_total(deps, &session_id)? == idle_seq
             {
                 break;
@@ -1184,14 +1220,15 @@ pub fn decode_session_event(payload: &[u8]) -> Result<BusEvent, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BusEvent, DriveEnd, Faces, ModelSelection, RunnerBus, RunnerDeps, decode_failure,
-        decode_frames, decode_session_event, decode_status, run, run_values, summarize,
+        BusEvent, DriveEnd, Faces, ModelSelection, RunnerBus, RunnerDeps, agent_settled,
+        children_progressing, decode_failure, decode_frames, decode_session_event, decode_status,
+        run, run_values, summarize,
     };
     use crate::json_stream::JsonSink;
     use crate::startup::StartupValues;
     use fr_agent_loop::outbound::Outbound;
     use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReasonKind};
-    use fr_wire::services::{agent, session_persistence as persistence, session_query};
+    use fr_wire::services::{agent, session_persistence as persistence, session_query, subagents};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -2600,5 +2637,67 @@ mod tests {
         };
         assert_eq!(session_id, "s");
         assert_eq!(event.seq.get(), 0);
+    }
+
+    #[test]
+    fn fence_probes_hold_the_wait_on_transient_query_errors() {
+        let host = Arc::new(ScriptedHost::new());
+        host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+            Err("transient contention".to_owned())
+        });
+        host.on(agent::SERVICE_NAME, agent::METHOD_DESCRIBE, |_| {
+            Ok(br#"{"service":"agent"}"#.to_vec())
+        });
+        host.on(
+            subagents::SERVICE_NAME,
+            subagents::METHOD_WAIT_FOR_CHILDREN,
+            |_| Err("transient contention".to_owned()),
+        );
+        host.on(subagents::SERVICE_NAME, subagents::METHOD_DESCRIBE, |_| {
+            Ok(br#"{"service":"subagents"}"#.to_vec())
+        });
+        let (deps, _bus) = rig(&host);
+        // The describe face latches the positive capability on the first
+        // error already, so even the first transient error holds the
+        // wait instead of reading as settled.
+        let mut agent_present = false;
+        assert!(!agent_settled(&deps, "s", &mut agent_present));
+        assert!(agent_present, "the describe answer latches the capability");
+        assert!(!agent_settled(&deps, "s", &mut agent_present));
+
+        let mut children_present = false;
+        assert!(children_progressing(&deps, "s", &mut children_present));
+        assert!(children_present);
+        assert!(children_progressing(&deps, "s", &mut children_present));
+    }
+
+    #[test]
+    fn fence_probes_fail_soft_only_for_absent_services() {
+        let host = Arc::new(ScriptedHost::new());
+        // No handlers at all: every require errors, including describe,
+        // so the composition reads as without the plugins.
+        let (deps, _bus) = rig(&host);
+        assert!(agent_settled(&deps, "s", &mut false));
+        assert!(!children_progressing(&deps, "s", &mut false));
+    }
+
+    #[test]
+    fn fence_probes_trust_successful_answers() {
+        let host = Arc::new(ScriptedHost::new());
+        host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+            Ok(br#"{"status":"idle"}"#.to_vec())
+        });
+        host.on(
+            subagents::SERVICE_NAME,
+            subagents::METHOD_WAIT_FOR_CHILDREN,
+            |_| Ok(br#"{"progressing":false}"#.to_vec()),
+        );
+        let (deps, _bus) = rig(&host);
+        let mut agent_present = false;
+        assert!(agent_settled(&deps, "s", &mut agent_present));
+        assert!(agent_present);
+        let mut children_present = false;
+        assert!(!children_progressing(&deps, "s", &mut children_present));
+        assert!(children_present);
     }
 }
