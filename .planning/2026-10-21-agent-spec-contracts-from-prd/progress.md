@@ -3322,3 +3322,8 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - lifecycle：projections spec PROJ_EXIT=0 + agent spec AGENT_EXIT=0；stamp 干跑 投影激活拆分 Spec-Passing true 6/6。
 - **36c 关账**：P0-1 三处置全落地（SESSION 枚=19.2 条 53 登记保持 pending 有据；PROJECTIONS 枚=streak 自动化真绑；CONFIG 10 枚=36e/f/g 随片兑现）。 closing-message 家族（历史 flake 面）双臂根修收官：30/30 负载战役绿。
 - 下一片：36d fr-attachment 测试隔离。
+
+## 2026-11-13 — 36d 执行回执（fr-attachment 测试隔离）
+- P1-1 根修：ShellState 增 with_config(&AttachmentConfig) 显式配置构造缝（store home 随 config.home，环境不可读）；9 测试调用点全改注入式临时 home（local.rs Scratch 判例同名复制：temp_dir+随机后缀+Drop 自删）；image_host_path 测试原为三次独立 state() 隐式共享真实 home——改单 state 绑定（共享 scratch 后 save/host-path 必须同 home 的真 bug 形态修复）；read/save 往返同理。
+- 隔离钉测一枚：injected_home_keeps_the_store_off_the_deployment_default——IMAGE_HOST_PATH 解析路径 starts_with scratch，证明写落注入 home、部署默认（FR_HOME/~/.fly-rafter）全程不读。
+- fr-attachment 36 测全绿+clippy 零+fmt 过。测试套件从此对用户真实 home 零接触零污染。

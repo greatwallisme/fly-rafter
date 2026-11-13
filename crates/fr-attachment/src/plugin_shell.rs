@@ -239,8 +239,20 @@ impl ShellState {
     /// The store configuration validation failure.
     pub fn new() -> Result<Self, String> {
         let config = AttachmentConfig::with_defaults();
+        Self::with_config(&config)
+    }
+
+    /// Assembles the state over an explicit config (the test seam): the
+    /// store home rides `config.home`, so an injected temporary home keeps
+    /// tests off the deployment default (`FR_HOME` / `~/.fly-rafter`) —
+    /// the ambient environment stays unread.
+    ///
+    /// # Errors
+    ///
+    /// The store configuration validation failure.
+    pub fn with_config(config: &AttachmentConfig) -> Result<Self, String> {
         Ok(Self {
-            store: LocalAttachmentStore::new(&config)?,
+            store: LocalAttachmentStore::new(config)?,
         })
     }
 
@@ -388,13 +400,78 @@ mod tests {
     use super::{PLUGIN_NAME, ShellState, dispatch};
     use fr_wire::services::attachments as face;
 
-    fn state() -> ShellState {
-        ShellState::new().expect("builds")
+    /// One self-deleting temporary home (the local.rs `Scratch` twin):
+    /// every test store roots under here, never under the deployment
+    /// default — ambient `FR_HOME` stays unread.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "fr-attachment-shell-{tag}-{}-{}",
+                std::process::id(),
+                crate::request_image_pipeline::random_hex_suffix()
+            ));
+            std::fs::create_dir_all(&dir).expect("scratch dir creates");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The isolated test state: an explicit config roots the store under
+    /// the scratch home regardless of the process environment.
+    fn state() -> (ShellState, Scratch) {
+        let scratch = Scratch::new("state");
+        let config = super::AttachmentConfig {
+            home: Some(scratch.0.to_string_lossy().into_owned()),
+            ..super::AttachmentConfig::with_defaults()
+        };
+        (ShellState::with_config(&config).expect("builds"), scratch)
+    }
+
+    /// The isolation pin: the injected home owns every write — the
+    /// resolved object path sits under the scratch home, so the ambient
+    /// `FR_HOME` / `~/.fly-rafter` deployment default stays untouched no
+    /// matter what the process environment holds.
+    #[test]
+    fn injected_home_keeps_the_store_off_the_deployment_default() {
+        let (service, home) = state();
+        let payload = serde_json::json!({
+            "data": fr_wire::base64::encode_base64(&tiny_png(4, 3, 31)),
+            "mediaType": "image/png",
+            "name": "isolation.png",
+        });
+        let saved = dispatch(
+            &service,
+            face::METHOD_SAVE_IMAGE,
+            serde_json::to_vec(&payload).expect("encodes").as_slice(),
+        )
+        .expect("saves");
+        let saved: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+        let reply = dispatch(
+            &service,
+            face::METHOD_IMAGE_HOST_PATH,
+            serde_json::to_vec(&serde_json::json!({ "ref": saved }))
+                .expect("encodes")
+                .as_slice(),
+        )
+        .expect("resolves");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        let path = std::path::Path::new(reply["path"].as_str().expect("path"));
+        assert!(
+            path.starts_with(&home.0),
+            "the object lives under the injected home: {path:?}"
+        );
     }
 
     #[test]
     fn describe_reports_the_shell_metadata() {
-        let reply = dispatch(&state(), face::METHOD_DESCRIBE, b"{}").expect("describe");
+        let reply = dispatch(&state().0, face::METHOD_DESCRIBE, b"{}").expect("describe");
         let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(reply["name"], PLUGIN_NAME);
         assert_eq!(reply["provides"], "attachments");
@@ -404,7 +481,7 @@ mod tests {
     #[test]
     fn unknown_methods_fail_with_text() {
         assert!(
-            dispatch(&state(), 9, b"{}")
+            dispatch(&state().0, 9, b"{}")
                 .expect_err("unknown method")
                 .contains("unknown fr-attachment method 9")
         );
@@ -412,7 +489,7 @@ mod tests {
 
     #[test]
     fn image_limits_replies_the_deployment_snapshot() {
-        let reply = dispatch(&state(), face::METHOD_IMAGE_LIMITS, b"{}").expect("limits");
+        let reply = dispatch(&state().0, face::METHOD_IMAGE_LIMITS, b"{}").expect("limits");
         let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(reply["maxImageBytes"], 20 * 1024 * 1024);
         assert_eq!(reply["maxImagesPerMessage"], 20);
@@ -445,7 +522,7 @@ mod tests {
             "name": "shot.png",
         });
         let reply = dispatch(
-            &state(),
+            &state().0,
             face::METHOD_SAVE_IMAGE,
             serde_json::to_vec(&payload).expect("encodes").as_slice(),
         )
@@ -491,7 +568,7 @@ mod tests {
     /// valid batch answers the ordered references.
     #[test]
     fn save_images_is_all_or_nothing() {
-        let service = state();
+        let (service, _home) = state();
         let valid = fr_wire::base64::encode_base64(&tiny_png(4, 3, 11));
         let invalid = fr_wire::base64::encode_base64(b"not an image");
         let bad = serde_json::json!({
@@ -532,7 +609,7 @@ mod tests {
     /// reference (the dsh `readImage`; the ACP assistant-image path).
     #[test]
     fn read_image_round_trips_the_stored_bytes() {
-        let service = state();
+        let (service, _home) = state();
         let payload = serde_json::json!({
             "data": fr_wire::base64::encode_base64(&tiny_png(4, 3, 21)),
             "mediaType": "image/png",
@@ -567,7 +644,7 @@ mod tests {
             "mediaType": "image/png",
         });
         let body = dispatch(
-            &state(),
+            &state().0,
             face::METHOD_SAVE_IMAGE,
             serde_json::to_vec(&payload).expect("encodes").as_slice(),
         )
@@ -595,8 +672,9 @@ mod tests {
                 image::ImageFormat::Png,
             )
             .expect("encodes");
+        let (service, _home) = state();
         let saved = dispatch(
-            &state(),
+            &service,
             face::METHOD_SAVE_IMAGE,
             serde_json::to_vec(&serde_json::json!({
                 "data": fr_wire::base64::encode_base64(&bytes),
@@ -609,7 +687,7 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&saved).expect("json");
 
         let reply = dispatch(
-            &state(),
+            &service,
             face::METHOD_IMAGE_HOST_PATH,
             serde_json::to_vec(&serde_json::json!({ "ref": saved }))
                 .expect("encodes")
@@ -626,7 +704,7 @@ mod tests {
         );
 
         let body = dispatch(
-            &state(),
+            &service,
             face::METHOD_IMAGE_HOST_PATH,
             serde_json::to_vec(&serde_json::json!({
                 "ref": {"attachmentId": "sha256:nope", "mediaType": "image/png", "width": 1, "height": 1},
