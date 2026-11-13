@@ -3266,3 +3266,15 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - **2026-11-13 Phase 35 收口回执**：lifecycle TUI 96/96 quality 1.0 + subagent 29/29；stamp 干跑双 Spec-Passing true；guard 4 线=Phase 28a/30 既有队列+ptc 负载族（零新增）；知识三门 0；fmt/clippy/doc 全绿；workspace test 全量 5 败全分类（acp_delegate×2=cdylib 工件新鲜度前置已补 debug build、headless_run×2+host_boot×1=负载形态族隔离全绿、residue×1=/tmp 旧残留清理后绿）；tui_smoke 直跑绿（8.6s）。
 - **根修三（本片真 bug）**：delegation 卡片带插入后 ui.rs 两条输入分隔线仍用字面 sections[6]/[8]（未随带序迁移更新）→ 第一分隔线覆盖活动行 → `· idle` 不渲染 → tmux 冒烟 `wait_for idle` 全挂。修复 sections[7]/[9] + 回归钉测 `the_activity_row_renders_the_idle_marker` + spec 场景一枚。
 - **教训两条**：①改插件 crate 后 `cargo test -p <crate>` 只刷 rlib，冒烟驱动的 cdylib 工件必须 `cargo build` 刷新（装配完备性纪律工件新鲜度推论，Phase 32 后第二次踩）；②stamp 干跑强制新鲜验证，lifecycle 可能消费缓存回执——合同级收口以 stamp 为准。
+
+## 2026-11-13 — 会话恢复核实（/planning-with-files 继续）
+- resolve-plan-dir 命中 PLAN_ID=2026-10-21-agent-spec-contracts-from-prd；task_plan/progress/findings 三卷全读 + git diff --stat 实证。
+- 账面更正落 task_plan：①补 Phase 34 档（原缺，commit 79fcda0 在树）；②Next Step 刷新（旧 2026-11-12 三裁已全部落定，supersede）。
+- 工作树三件未入账改动（源会话未留规划记录）：.gitignore += review.md；README.md 已删（review.md 记载的重写版与 scripts/check.sh 均已不在树）；bug.md 未跟踪（其缺陷已由 Phase 35a 修复）。
+- review.md（根，gitignore）= 2026-11-13 评估清单@79fcda0：P0×2（12 pending 清账/门禁干净检出不可复现）+P1×3（fr-attachment ambient FR_HOME 隔离缺陷/lsp 空壳未入 19.2/负载 flake）+P2×6（文档漂移/基准/目录文档/知识告警 1,144/首启噪音/无 CI 已裁暂缓）。
+- 待用户裁决：Q1 继续方向；Q2 bug.md 处置；Q3 README.md 处置；Q4 review.md 处置。
+
+## 2026-11-13 — Phase 36a/36b 执行回执（review 清单批启动）
+- 36a 文件处置四裁落地：bug.md 删（fix 已入 0776da5）；review.md→.planning/review-2026-11-13.md；.gitignore revert；README 重写现状版（44 crate、M1-M4 入口、FR_DSH_SOURCE 硬依赖、负载 flake 判例、lsp 空壳限制声明）。
+- 36b P0-2：scripts/check.sh 重建（原版已失；=build 前置+fmt+clippy+test+doc+知识三门；guard 按判例不入脚本）；CLAUDE.md 质量门段同步（check.sh 首位+固定参考检出 commit 687f282e 锚点+负载 flake 判例+guard 判例）；README 质量门段同引 check.sh。
+- 待办：干净检出端到端验证（worktree@提交后跑 check.sh，全量落盘 /tmp）。

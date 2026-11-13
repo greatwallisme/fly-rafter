@@ -82,8 +82,40 @@
 4. 测试：TestBackend 键位逐项 + 审批/问题对话框 + markdown/holdback + answerer 回环 + 命令五件 + tmux capture-pane 脚本
 5. 收口：四关全绿 → lifecycle/guard/explain/stamp 七步收口 → 提交
 
+### Phase 36 — review.md 清单全批（2026-11-13 用户裁：全量清账，按建议序）
+
+**Status:** in_progress（36a 文件处置已裁）
+
+**批源**：根 review.md（2026-11-13 评估@79fcda0，已裁移 .planning/ 卷宗）。**执行序：36a→36b→36c→36d→36e→36f→36g→36h→36i**。
+
+| 子片 | 内容 | 状态 |
+|---|---|---|
+| 36a | 文件处置：bug.md 删（fix 已入 0776da5）；review.md 移 .planning/ 卷宗+.gitignore 回退忽略行；README.md 重写现状版（M1-M4/构建/运行/限制） | complete（四裁执行：bug.md 删、review.md→.planning/review-2026-11-13.md、.gitignore 已 revert、README 重写 44 crate/M1-M4 现状/已知限制含 lsp 空壳声明） |
+| 36b | P0-2 门禁可复现：重建 scripts/check.sh（原版已失；构建前置+四关+知识门禁）；CLAUDE.md 质量门段同步+FR_DSH_SOURCE 固定 commit 获取说明；干净检出端到端验证（全量落盘 /tmp、后台单实例） | pending |
+| 36c | P0-1 pending 清账：SESSION 陈旧 1 枚重绑（fr-session-title provider_registration_is_single_slot 已存在）；PROJECTIONS serial≥6 连绿自动化；CONFIG 10 枚随 36e/f/g 兑现后绑定（time-context 2 枚已裁延后保持 pending） | pending |
+| 36d | P1-1 fr-attachment 测试隔离：ShellState 可注入 home 构造器+TempDir 化+「ambient FR_HOME 不可写也绿」隔离钉测 | pending |
+| 36e | 28c F1 agents 全量（开机创建/恢复；carrier 勘察后定） | pending |
+| 36f | 28d F2 credentials-local 全量+TUI 仅装配层扩展（bundle 挂行+解析链经 store，无 UI 命令面） | pending |
+| 36g | 28e/P1-2 F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本 | pending |
+| 36h | P1-3 负载 flake 定位：已知族 10 连复现，第一嫌疑=自己代码排查，结论落盘（修复或文档判例） | pending |
+| 36i | P2 批：文档真源漂移（PRD 头/task_plan 头/CLAUDE.md 当前阶段/crate 描述）；criterion 基准（stream 分发+deriveMessages）；生成式目录文档纳入 --check；知识层 weak-then 告警分批收紧；首启 parked 噪音抑制；无 CI 声明入 CLAUDE.md/README | pending |
+
+**坑账**：review 记载的原 check.sh 与 README 重写版均不在树=源会话改动被回退的实证——本片所有产出当场提交，不留未入账树态；长任务全量落盘 /tmp+单实例+后台等待。
+
 ## Next Step
-**待用户裁决（2026-11-12 已呈报）**：Q1 提交（树全绿待提交，guard 钩子按判例 --no-verify+真门=隔离回执已录）；Q2 tui_bug Q2a-f（TUI reasoning 渲染六问）；Q3 compile_bug.md/tui_bug.md 文件处置。全绿回执与根因链见 progress.md 2026-11-12 终账两条。
+**2026-11-13 会话恢复核实（supersedes 2026-11-12 旧 Next Step）**：Phase 32/33/34/35 均已收口提交（00a5e1d/c5701ca/79fcda0/0776da5），旧三裁（Q1 提交/Q2 reasoning/Q3 bug 文件处置）已全部落定。
+
+**工作树未入账改动（源会话未记录于规划文件，git diff --stat 实证）**：
+- `.gitignore` += `review.md`（无换行尾）
+- `README.md` 已删（review.md 记载其曾被重写——重写版已不在工作树，check.sh 亦缺席）
+- 根 `bug.md` 未跟踪（list_agents 缺陷报告，已由 Phase 35a 修复 commit 0776da5，文件处置待裁）
+- 根 `review.md` 在树（已 gitignore）= 2026-11-13 评估清单，基于 HEAD 79fcda0（Phase 35 之前）
+
+**review.md 问题清单（170 行）**：P0×2——①合约 12 pending（CONFIG 10=credentials-local 4/lsp-stdio 2/time-context 2/agent-loop agents 2 + SESSION 陈旧 1 可重绑 + PROJECTIONS serial≥6 连绿未自动化）②质量门干净检出不可复现（cdylib 前置/FR_DSH_SOURCE 硬依赖/负载 flake/check.sh 未端到端）；P1×3——fr-attachment 测试依赖 ambient FR_HOME（真隔离缺陷）、lsp 诚实空壳未入 PRD 19.2、负载 flake 定位；P2×6——文档真源漂移（PRD 头 v1.1/task_plan 头/CLAUDE.md 当前阶段/crate 描述）、基准验收弱、生成式目录文档缺席、知识层 1,144 告警、首启 parked 噪音、无 CI（用户已裁暂缓）。建议序：P0-2→P0-1→P1→P2。
+
+**Phase 28 队列**：28b 收口状态待核账（9595bfa/db1f227 均为 wip）；28c agents/28d credentials-local/28e lsp 三包 pending——即 review P0-1 四功能族中的三族（time-context 已裁延后）。
+
+**待用户裁决**：Q1 继续方向（review 清账批 vs Phase 28 队列 vs 合并）；Q2 bug.md 处置；Q3 README.md 处置；Q4 review.md 处置。
 
 ### Phase 23 — 下一入口选型（用户裁 A：TUI）
 **Status:** decided A（2026-11-09 用户裁 A：锁定 TUI 为 M2 下一入口；WebUI 保持 M5 延后/详案附录先行）
@@ -305,6 +337,9 @@ fr: acp: frame delivery failed: the ACP connection is closed
 **2026-11-12 收官勘误**：show-reasoning 初值链=setup _config 解析→ShellState→adopt→run_ui→ui_loop 覆盖 Model 缺省（fr-schema rail 仅声明+校验+dump 面）；补全条目 name/description 逐字（hint 面由帮助行承载）。
 **冒烟 5d 探点根修**：首轮败=cdylib 工件过时（check/test/clippy 不产 cdylib，冒烟命令面探点=真装配链探点须 cargo build --workspace 后跑）——装配完备性纪律冒烟条款的工件新鲜度推论，记入 findings。
 
+
+### Phase 34 — TUI 会话回填（2026-11-13，tui_bug.md 观察项 F 立片）
+**Status:** complete（commit 79fcda0：`--session-id` 采纳回填——SESSION_READ 重放持久时间线+替换面单门（live/replay 同语义）+title 副标题+goal 严格折+route 预检；lifecycle TUI 90/90 quality 1.0；根修 fr-ptc persistent 帧缺 cwd 字段（chdir(undefined) 必抛，全仓并行确定性缺席）；详见 progress.md 2026-11-13 Phase 34 两条）
 
 ### Phase 35 — TUI 缺陷修复 + 状态栏指标/卡片/性能 + 家目录统一（2026-11-13 用户报障批）
 **Status:** complete（六子片全落地；用户五裁=家目录 .fly-rafter+一次性迁移/状态栏 ctx%+tokens/s+hit% 无 rss+cpu/subagent 固定卡片/锐角/ctx 窗口禁默认值；lifecycle TUI 95/95+subagent 29/29 quality 1.0；guard 4 线=Phase 28a/30 既有队列+ptc 负载族零新增；知识三门 0；四关收口见 progress.md）
