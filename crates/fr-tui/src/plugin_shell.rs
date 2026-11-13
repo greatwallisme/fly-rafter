@@ -70,7 +70,8 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"tui-startup\",\"tui-interaction\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
-     \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\"],\
+     \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
+     \"session-title\",\"llm\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\"agent/inbox/discarded\":8}}"
@@ -79,7 +80,7 @@ const DESCRIPTOR: &[u8] = concat!(
 
 /// One copied host vtable.
 #[derive(Clone, Copy)]
-struct HostLink {
+pub(crate) struct HostLink {
     host: HostExports,
 }
 
@@ -100,7 +101,12 @@ impl HostLink {
         Self { host }
     }
 
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn require(
+        &self,
+        service: &str,
+        method: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
         let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
@@ -1529,6 +1535,10 @@ async fn ui_loop(
 ) -> Result<u32, String> {
     let mut core = UiCore::new(&session_id, &cwd, model_name, provider);
     core.model.show_reasoning = show_reasoning;
+    // The adopted-session boot backfill runs before the task submission and
+    // the first live consumption, so the timeline carries the persisted
+    // transcript when the first frame renders (PRD 18.2 会话恢复显示).
+    crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
     let (cmd_tx, mut cmd_rx) = unbounded_channel::<CommandReply>();
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
@@ -1853,6 +1863,7 @@ mod tests {
         grants: Mutex<Vec<(String, String)>>,
         emits: Mutex<Vec<(String, Value)>>,
         scripts: Mutex<VecDeque<((String, u32), Value)>>,
+        failures: Mutex<Vec<(String, u32)>>,
         tokens: AtomicU64,
     }
 
@@ -1943,6 +1954,14 @@ mod tests {
             .lock()
             .expect("calls")
             .push((service.clone(), method, payload.clone()));
+        let failing = link
+            .failures
+            .lock()
+            .expect("failures")
+            .contains(&(service.clone(), method));
+        if failing {
+            return dougong_abi::STATUS_FAILED;
+        }
         let scripted = {
             let mut scripts = link.scripts.lock().expect("scripts");
             scripts
@@ -2517,6 +2536,221 @@ mod tests {
             service == fr_wire::services::agent::SERVICE_NAME
                 && *method == fr_wire::services::agent::METHOD_RESUME
         }));
+    }
+
+    /// One persisted log slice with the timeline surfaces this slice
+    /// exercises: a user prompt, an assistant text with one tool call, and
+    /// the paired tool result.
+    #[expect(
+        dead_code,
+        reason = "the adopted-timeline scenario exercises this slice through the tmux smoke chain; the unit arms use lighter fixtures"
+    )]
+    fn persisted_log_slice() -> Vec<Value> {
+        let mut events: Vec<Value> = Vec::new();
+        let mut push = |data: Value| {
+            let mut event = json!({
+                "type": "user/message",
+                "seq": events.len() as u64 + 1,
+                "time": 0,
+                "data": data,
+            });
+            event["surfaceOp"] = json!("append");
+            events.push(event);
+        };
+        push(json!({
+            "id": "m1",
+            "role": "user",
+            "content": [{"type": "text", "text": "hello"}],
+            "source": {"kind": "user"},
+        }));
+        push(json!({
+            "turn": 1,
+            "step": 1,
+            "message": {
+                "id": "m2",
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "answer"},
+                    {"type": "tool-call", "id": "c1", "name": "bash", "arguments": "{}"},
+                ],
+                "source": {"kind": "model", "provider": "deepseek-official", "model": "deepseek-flash"},
+            },
+            "stream": [],
+        }));
+        let call = json!({
+            "turn": 1,
+            "step": 1,
+            "callId": "c1",
+            "name": "bash",
+            "arguments": "{}",
+        });
+        events.push(json!({"type": "tool/call", "seq": 3, "time": 0, "data": call}));
+        let result = json!({
+            "turn": 1,
+            "step": 1,
+            "message": {
+                "id": "m3",
+                "role": "tool",
+                "content": [{"type": "text", "text": "ok"}],
+                "source": {"kind": "tool", "callId": "c1"},
+                "toolCallId": "c1",
+            },
+        });
+        events.push(json!({"type": "tool/result", "seq": 4, "time": 0, "data": result}));
+        events
+    }
+
+    #[test]
+    fn backfill_read_failure_fails_the_launch() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.failures.lock().expect("failures").push((
+            fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+        ));
+        let mut model = Model::new("s1", "/work");
+        let error = crate::backfill::boot_backfill(&host, &mut model, Some("s1"))
+            .expect_err("read failure must fail closed");
+        assert!(error.contains("session cannot be loaded"), "{error}");
+    }
+
+    #[test]
+    fn fresh_session_boot_skips_the_backfill_read() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let mut model = Model::new("s1", "/work");
+        crate::backfill::boot_backfill(&host, &mut model, None).expect("no read for a fresh boot");
+        assert!(
+            link.calls().iter().all(|(service, method, _)| !(service
+                == fr_wire::services::session_persistence::SERVICE_NAME
+                && *method == fr_wire::services::session_persistence::METHOD_SESSION_READ)),
+            "a fresh boot must not touch the persistence read face"
+        );
+    }
+
+    #[test]
+    fn empty_adopted_log_boots_an_empty_timeline() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": [], "total": 0}),
+        );
+        let mut model = Model::new("s1", "/work");
+        crate::backfill::boot_backfill(&host, &mut model, Some("s1"))
+            .expect("an empty log boots cleanly");
+        assert_eq!(model.blocks.len(), 0);
+    }
+
+    #[test]
+    fn route_preflight_rejects_unknown_provider() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": [
+                {
+                    "type": "request/header",
+                    "seq": 1,
+                    "time": 0,
+                    "data": {
+                        "header": {
+                            "config": {
+                                "provider": "ghost-official",
+                                "model": "ghost-model",
+                            },
+                        },
+                        "reason": "initial",
+                    },
+                },
+            ]}),
+        );
+        link.script(
+            fr_wire::services::llm::SERVICE_NAME,
+            fr_wire::services::llm::METHOD_LIST_PROVIDERS,
+            json!({"providers": [{"id": "deepseek-official", "name": "DeepSeek"}]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        let error = crate::backfill::boot_backfill(&host, &mut model, Some("s1"))
+            .expect_err("unregistered route must fail the launch");
+        assert!(
+            error.contains(
+                "session is complete, but route is currently unavailable (ghost-official/ghost-model)"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn route_preflight_skips_without_a_recorded_route() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": [{
+                "type": "user/message",
+                "seq": 1,
+                "time": 0,
+                "data": {
+                    "id": "m1",
+                    "role": "user",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "source": {"kind": "user"},
+                },
+                "surfaceOp": "append",
+            }]}),
+        );
+        let mut model = Model::new("s1", "/work");
+        crate::backfill::boot_backfill(&host, &mut model, Some("s1"))
+            .expect("no recorded route skips the preflight");
+        assert!(
+            !link.calls().iter().any(|(service, method, _)| {
+                service == fr_wire::services::llm::SERVICE_NAME
+                    && *method == fr_wire::services::llm::METHOD_LIST_PROVIDERS
+            }),
+            "no route must not query the provider registry"
+        );
+    }
+
+    #[test]
+    fn header_shows_the_title_when_present() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": []}),
+        );
+        link.script(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_GET,
+            json!({"snapshot": {"title": "my session", "messageSeqs": [1], "eventSeq": 2}}),
+        );
+        let mut model = Model::new("s1", "/work");
+        crate::backfill::boot_backfill(&host, &mut model, Some("s1")).expect("title backfill");
+        assert_eq!(model.title.as_deref(), Some("my session"));
+    }
+
+    #[test]
+    fn header_stays_two_lines_without_a_title() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            json!({"events": []}),
+        );
+        link.script(
+            fr_wire::services::session_title::SERVICE_NAME,
+            fr_wire::services::session_title::METHOD_GET,
+            json!({}),
+        );
+        let mut model = Model::new("s1", "/work");
+        crate::backfill::boot_backfill(&host, &mut model, Some("s1")).expect("empty title");
+        assert!(model.title.is_none());
     }
 
     #[test]

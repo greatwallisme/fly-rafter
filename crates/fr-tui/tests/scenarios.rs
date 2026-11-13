@@ -122,6 +122,31 @@ fn screen(model: &mut Model, width: u16, height: u16, mode: ColorMode, now_ms: i
     out
 }
 
+#[test]
+fn header_shows_the_title_when_present() {
+    let mut model = Model::new("session-s1", "/work");
+    model.title = Some("my session".to_owned());
+    let out = screen(&mut model, 60, 20, ColorMode::None, 0);
+    let first_line = out.lines().next().expect("header line");
+    assert!(first_line.contains("fly-rafter"), "{first_line}");
+    assert!(first_line.contains("my session"), "{first_line}");
+    assert!(first_line.contains("session-s1"), "{first_line}");
+    assert!(
+        first_line.find("my session") < first_line.find("session-s1"),
+        "the title renders between the brand and the session id: {first_line}"
+    );
+}
+
+#[test]
+fn header_stays_two_lines_without_a_title() {
+    let mut model = Model::new("session-s1", "/work");
+    let out = screen(&mut model, 60, 20, ColorMode::None, 0);
+    let first_line = out.lines().next().expect("header line");
+    assert!(first_line.contains("fly-rafter"), "{first_line}");
+    assert!(first_line.contains("session-s1"), "{first_line}");
+    assert!(!first_line.contains("my session"), "{first_line}");
+}
+
 const fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }

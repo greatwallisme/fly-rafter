@@ -174,6 +174,71 @@ sleep 0.3
 tmux send-keys -t "$SESSION" Enter
 wait_for "Reasoning blocks shown."
 
+# 5e. The adopted-session backfill probe (2026-11-13 session restore): two
+#     headless runs persist a session log; a third TUI run adopts it via
+#     --session-id and must render the persisted transcript on the first
+#     frame, before any new prompt.
+wait_for "idle"
+tmux send-keys -t "$SESSION" C-c
+sleep 0.2
+tmux send-keys -t "$SESSION" C-c
+for _ in $(seq 1 100); do
+    [[ -s "$WORK/exit.code" ]] && break
+    sleep 0.1
+done
+[[ -s "$WORK/exit.code" ]] || { echo "the pre-backfill TUI never exited" >&2; snapshot >&2; exit 1; }
+wait_for "TTY_RESTORED"
+: >"$WORK/exit.code"
+# The seed runs and the adopt run share the smoke FR_HOME; the baked
+# chain (FR_HOME plus `sessions`) resolves both sides to the same root.
+( cd "$WORK/ws" && \
+  FR_HOME="$WORK/home" \
+  DEEPSEEK_API_KEY=smoke DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
+  "$FR_BIN" headless --json "say one" >"$WORK/adopt1.out" 2>"$WORK/adopt1.log" ) || true
+# A failed scripted turn still leaves a durable log; the seed only needs
+# the persisted transcript the adopt run replays.
+FIRST_OUT=$(cat "$WORK/adopt1.out")
+ADOPT_ID=$(printf '%s' "$FIRST_OUT" | rg -o 'session-[0-9a-f-]+' | head -1 || true)
+[[ -n "$ADOPT_ID" ]] || {
+    echo "could not capture the seeded session id from: $FIRST_OUT" >&2
+    cat "$WORK/adopt1.log" >&2 || true
+    exit 1
+}
+( cd "$WORK/ws" && \
+  FR_HOME="$WORK/home" \
+  DEEPSEEK_API_KEY=smoke DEEPSEEK_BASE_URL="http://127.0.0.1:$PORT" \
+  "$FR_BIN" headless --json "say two" --session-id "$ADOPT_ID" >"$WORK/adopt2.out" 2>"$WORK/adopt2.log" ) || true
+tmux send-keys -t "$SESSION" \
+    "( $FR_BIN tui --session-id $ADOPT_ID >$WORK/adopt-stdout.bin; echo \$? >$WORK/adopt-exit.code ); printf 'ADOPT_RESTORED\n'" C-m
+wait_for "say one"
+expect_visible "say two"
+if [[ -s "$WORK/adopt-exit.code" ]]; then
+    echo "the adopted TUI exited before the probe finished: $(cat "$WORK/adopt-exit.code")" >&2
+    snapshot >&2
+    exit 1
+fi
+tmux send-keys -t "$SESSION" C-c
+sleep 0.2
+tmux send-keys -t "$SESSION" C-c
+for _ in $(seq 1 100); do
+    [[ -s "$WORK/adopt-exit.code" ]] && break
+    sleep 0.1
+done
+[[ "$(cat "$WORK/adopt-exit.code" 2>/dev/null || echo missing)" == "0" ]] || {
+    echo "the adopted TUI exited non-zero" >&2
+    snapshot >&2
+    exit 1
+}
+wait_for "ADOPT_RESTORED"
+if [[ -s "$WORK/adopt-stdout.bin" ]]; then
+    echo "the adopted TUI wrote to stdout: $(wc -c < "$WORK/adopt-stdout.bin") bytes" >&2
+    exit 1
+fi
+# Re-enter the fresh-session loop for the exit-anchor step below.
+tmux send-keys -t "$SESSION" \
+    "( $FR_BIN tui >$WORK/stdout.bin; echo \$? >$WORK/exit.code ); printf 'TTY_RESTORED\n'" C-m
+wait_for "idle"
+
 # 6. Idle double Ctrl+C exits with code 0 and restores the terminal; stdout
 #    stays data-only for the whole run. The exit anchor is the exit-code
 #    file: LeaveAlternateScreen restores the main screen (and the launcher

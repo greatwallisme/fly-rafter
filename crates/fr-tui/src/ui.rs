@@ -138,14 +138,21 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let help_area = sections[11];
     let footer_area = sections[12];
 
-    // Header.
-    let header = Line::from(vec![
-        Span::styled(
-            " fly-rafter",
-            fg(palette.accent, mode).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("  {}", model.session_id), fg(palette.dim, mode)),
-    ]);
+    // Header. The folded session title renders as the dim subtitle segment
+    // between the brand and the session id (the dsh HeaderComponent
+    // subtitle slot, realized inside the fr one-row header band).
+    let mut header_spans = vec![Span::styled(
+        " fly-rafter",
+        fg(palette.accent, mode).add_modifier(Modifier::BOLD),
+    )];
+    if let Some(title) = &model.title {
+        header_spans.push(Span::styled(format!("  {title}"), fg(palette.dim, mode)));
+    }
+    header_spans.push(Span::styled(
+        format!("  {}", model.session_id),
+        fg(palette.dim, mode),
+    ));
+    let header = Line::from(header_spans);
     frame.render_widget(
         Paragraph::new(header),
         Rect {

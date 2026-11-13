@@ -55,6 +55,16 @@ cargo fmt --check && cargo clippy -- -D warnings && cargo test && cargo doc
 cargo test -p <crate> <test_name>   # 运行单个测试
 ```
 
+## 长时间测试任务纪律（2026-11-13 用户裁定，违反=执行错误）
+
+适用于 `agent-spec guard` / `cargo test --workspace` / `cargo doc --workspace` / tmux 冒烟等单次耗时数分钟以上的任务。**核心：单实例、全量留盘、只跑一次、解析脚本与测试运行解耦。**
+
+1. **全量输出落盘 /tmp**：任何长测试命令必须用 `> /tmp/<任务>.log 2>&1` 把**完整 stdout+stderr** 写进 /tmp 日志文件（禁止只留 `| tail` 截断、禁止只看退出码）。写解析脚本读该日志即可，**解析写错只需重写解析脚本，绝不再重跑测试**。
+2. **单实例**：同一长任务同时只允许一个在跑。发起新实例前必须 `ps` 确认旧实例已退出；已完成/被杀掉的不再重跑，直接读它的 /tmp 日志。
+3. **不许无脑重跑**：一条命令按 1 落盘跑完后，后续需求一律通过新写/改解析脚本消费已有日志；测试本身只跑那一次。
+4. **前台等待不轮询**：用 `run_in_background` + 完成通知等待结果，不用前台 sleep 轮询。
+5. flake 复现：先同日志路径重跑 3 次（每次一个新日志文件，不覆盖），按并发 flake 第一嫌疑=自己代码排查；不得用 `--test-threads=1` 掩盖，不得放宽断言。
+
 ## 开发工作流（agent-spec 七步合约流，2026-10-22 起强制）
 
 需求层三开关（`lint-knowledge` / `requirements graph` / `requirements plan`，见上文）之外，每个实现任务必须按七步合约流闭环：

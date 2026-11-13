@@ -33,6 +33,11 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 思考显隐门控（同裁）：会话态 `show_reasoning` 渲染期过滤（切换即时影响已落定块与流式行，无需重建块）；初值 = TUI 行 config 键 `show-reasoning`（缺省回退 `true`，dsh `resolveTuiConfig ?? true` 对位），fr-schema `fr-tui` rail 声明该键（boolean 默认 true；dump-config-schema 面可见）。
 - /details 本地命令（同裁 Q3a+Q-B=a）：fr-tui 输入路径本地拦截，不经 commands 服务往返；解析逐字对齐 dsh runDetails——`reasoning [on|off]`（裸 `reasoning` = 取反）、notice 逐字 `Reasoning blocks shown.`/`Reasoning blocks hidden.`；未知参数与可见性 token（collapsed/expanded/hidden）同按 `Unknown /details argument "X". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]` 逐字报错（19.2 条 52）；无参降级为当前状态 notice（19.2 条 52）；命中清输入行+入 prompt 历史（对齐 commands 命中路径），错误 notice 保留草稿；补全列表合并静态 details 条目（name/description 逐字 dsh；hint 面由帮助 hint 行承载，fr 补全无 hint 列）。
 - 帮助面板 hint 行（同裁 Q-C=b，19.2 条 52）：帮助面板增 `/details reasoning` 提示行（fr 自有文案）。
+- 会话恢复 boot 回填（2026-11-13 用户裁 Q1=a/Q2=a/Q3=c，PRD 18.2 会话恢复段）：`--session-id` 采纳后、TASK 提交与 live 消费前，经 `session-persistence` SESSION_READ（method 9，`{id, from:0}`）读全量日志并重放折入 Model；append-origin 全保留（被 compaction 遮蔽的消息仍可见）；替换面事件（surfaceOp=Replace）不渲染块——`Model::apply_event` 单一折叠门，live 与重放同语义（checkpoint 摘要卡退役，marker 仍由 `compaction/summary` 渲染）；重放专用边界纪律=孤儿 `tool/call`/`tool/result` 按 append-origin assistant 消息 tool-call 块 id 配对过滤（dsh `transcriptToolCallIds` 同构）；瞬时类维持忽略（settled-only）。
+- 回填失败 fail-closed（同裁 Q2=a）：SESSION_READ require 失败（传输错误或 16MiB 容量帽超限）→ ui_loop 以 Err 返回，stderr 错误行 + `tui/exit {code:1}`，不进入事件循环；新会话（无 `--session-id`）不执行回填读；空日志（0 事件）合法，渲染空时间线。
+- route 预检（同裁 Q3=c）：回填事件上 findLast `request/header` 取 `{provider, model}`，缺则回退最后 `assistant/message` source；路由存在且 llm `METHOD_LIST_PROVIDERS`(10) 注册表不含该 provider → 启动失败，文案逐字 `session is complete, but route is currently unavailable (provider/model)`（dsh resume.ts 同文）；无路由记录跳过检查。
+- header 标题副标题（同裁 Q3=c）：boot 经 `session-title` METHOD_GET(1702) `{id}` 读快照；快照含 title → header 品牌行与 session id 行之间插 dim 副标题行（dsh HeaderComponent subtitle 形态）；空快照（`{}`）→ 维持现两行形态。descriptor inject 增 `session-title`、`llm`（提供方=tui bundle session-title 行 + 宿主 manifest llm 设施行，均已在装配）。
+- goal 恢复 dormant 缝（同裁 Q3=c）：回填事件上严格折 goal-source `user/message` 源内嵌的 `goal/change` 变更记录（dsh `decodeGoalEvent` 语义：round 0 的 goal-source 消息在 `source.change` 携完整变更；版本/操作六种/相位四种/块原因/转换链严格解码，非法形状按 dsh 诊断拒绝=启动失败）；折出目标存在且 phase≠complete → notice 逐字 `Goal restored (phase) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.`；fr 无 goal 提供方 → 日志无 goal-source 消息，notice 不可达（dormant；goal 功能面属 19.2 条 45 M2+ backlog，同日志同行为即 1:1）。
 
 ## Boundaries
 
@@ -386,7 +391,13 @@ Scenario: fr tui --session-id 采纳持久会话
   Test: adopt_session_preflight_rejections
   假设 已持久化一个可采纳的根会话
   当 运行 fr tui --session-id <id>
-  那么 通过 TUI 预检（preset/subagent-or-fork/missing-cwd/cwd-mismatch/live/not-found 六拒）后采纳并渲染历史；被拒时不进 raw mode 且 stderr 输出对应文案
+  那么 通过 TUI 预检（preset/subagent-or-fork/missing-cwd/cwd-mismatch/live/not-found 六拒）后采纳；被拒时不进 raw mode 且 stderr 输出对应文案
+
+Scenario: 采纳后 boot 回填渲染持久时间线
+  Test: tmux_smoke_covers_approvals_questions_holdback_and_exit
+  假设 已持久化含用户消息、assistant 思考与正文、tool call 与 result 的会话，且 workspace 构建新鲜（cdylib 判例）
+  当 fr tui --session-id 采纳并进入首帧
+  那么 历史用户行、Reasoning 块、正文块、工具卡（settle 态）按日志序渲染；tmux 冒烟以真装配链断言同一函数
 
 Scenario: fr tui --help 不启动 UI
   Test: tui_help_prints_usage_and_exits_zero
@@ -505,6 +516,104 @@ Scenario: fr-tui rail 声明 show-reasoning
   假设 fr-schema registry 查 fr-tui rail
   当 校验 {}、{"show-reasoning":true|false} 与 {"show-reasoning":"yes"} 时
   那么 缺省合法且缺省值 true、布尔两值合法、非布尔违规
+
+Scenario: 替换面事件不渲染块且 live 重放同门
+  Test:
+    Package: fr-tui
+    Filter: shadowed_messages_stay_in_the_timeline
+  假设 surfaceOp=Replace 的 checkpoint user/message 与 system 重写分别经 apply_event 到达（live）或随回填重放
+  当 两条路径折叠时
+  那么 均不产生时间线块；Compacted marker 仍由 compaction/summary 渲染
+
+Scenario: 被 compaction 遮蔽的消息仍可见
+  Test: shadowed_messages_stay_in_the_timeline
+  假设 回填日志含被 checkpoint Replace 遮蔽区间的 append-origin 消息
+  当 重放折入时间线时
+  那么 被遮蔽消息照常渲染（dsh session.events 快照语义）
+
+Scenario: 孤儿工具流量重放过滤
+  Test:
+    Package: fr-tui
+    Filter: orphan_tool_traffic_is_filtered_on_replay
+  假设 回填日志含 call id 不被任何 append-origin assistant 消息 tool-call 块引用的 tool/call 与对应 tool/result
+  当 重放折入时
+  那么 两者均不产生块（无孤儿卡、无 Tool result for unknown call 警示）；live 路径无此过滤
+
+Scenario: 回填读失败启动失败
+  Test:
+    Package: fr-tui
+    Filter: backfill_read_failure_fails_the_launch
+  假设 SESSION_READ require 失败（传输错误或回复超 16MiB 容量帽）
+  当 fr tui --session-id 启动时
+  那么 ui_loop 以 Err 返回：stderr 输出错误行、tui/exit code 1，不进入事件循环
+
+Scenario: 新会话不执行回填读
+  Test:
+    Package: fr-tui
+    Filter: fresh_session_boot_skips_the_backfill_read
+  假设 无 --session-id 启动
+  当 boot 序执行时
+  那么 对 session-persistence 无 SESSION_READ require，时间线从空开始
+
+Scenario: route 预检拒绝未注册 provider
+  Test:
+    Package: fr-tui
+    Filter: route_preflight_rejects_unknown_provider
+  假设 回填事件含 request/header 记录 provider=ghost-official，且 llm 注册表不含该 provider
+  当 启动时
+  那么 启动失败且文案逐字 session is complete, but route is currently unavailable (ghost-official/<model>)
+
+Scenario: 无路由记录跳过 route 预检
+  Test:
+    Package: fr-tui
+    Filter: route_preflight_skips_without_a_recorded_route
+  假设 回填日志无 request/header 且 assistant 消息无 source 路由
+  当 启动时
+  那么 不执行 provider 在册检查，正常进入 UI
+
+Scenario: header 有 title 插副标题行
+  Test:
+    Package: fr-tui
+    Filter: header_shows_the_title_when_present
+  假设 session-title GET 返回含 title 的快照
+  当 渲染 header 时
+  那么 品牌行与 session id 行之间出现 dim 副标题行，文本为该 title
+
+Scenario: header 无 title 维持两行
+  Test:
+    Package: fr-tui
+    Filter: header_stays_two_lines_without_a_title
+  假设 session-title GET 返回空对象
+  当 渲染 header 时
+  那么 header 仅品牌行与 session id 行（现两行形态）
+
+Scenario: goal 恢复活跃目标出 notice
+  Test: goal_restore_notice_for_an_active_goal
+  假设 回填日志含 round 0 的 goal-source user/message，其 source.change 为合法 create（phase=active）
+  当 重放折入时
+  那么 notice 逐字 Goal restored (active) with automatic continuation disarmed. Human confirmation is required; send “继续” or run /goal resume.
+
+Scenario: goal complete 相位静默
+  Test: goal_complete_phase_stays_silent
+  假设 回填日志含 goal-source 消息变更链且折出 phase=complete
+  当 重放折入时
+  那么 不产生 notice
+
+Scenario: goal 变更非法形状拒绝
+  Test:
+    Package: fr-tui
+    Filter: malformed_goal_change_fails_loudly
+  假设 回填日志含 goal-source 消息但 source.change 形状非法（缺字段、相位越界或转换链断裂）
+  当 重放折入时
+  那么 按 dsh 诊断语义启动失败（不静默吞）
+
+Scenario: 空日志采纳渲染空时间线
+  Test:
+    Package: fr-tui
+    Filter: empty_adopted_log_boots_an_empty_timeline
+  假设 --session-id 采纳的会话日志为 0 事件
+  当 boot 回填执行时
+  那么 无错误且时间线为空，后续 live 事件正常折入
 
 ## Questions
 

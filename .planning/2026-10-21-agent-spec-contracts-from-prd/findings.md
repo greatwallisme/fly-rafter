@@ -4670,3 +4670,27 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - 冒烟 5d /details 探点首轮败="Unknown command"（旧 libfr_tui.so 无拦截臂）——check/test/clippy 全都不产 cdylib 工件，`cargo build --workspace` 后首轮实跑即绿。装配完备性纪律冒烟条款的工件新鲜度推论：命令面真装配链探点（tmux 冒烟）运行前必须 cargo build --workspace；lifecycle 绑定的冒烟场景同样依赖此新鲜度。
 - 生成退化战术升级：长 CJK 内容 Edit/heredoc/bash 参数三路均出现退化（本轮 8 次全部写后即验拦住）；可靠路径=短串 Edit + 独立小文件 Write→验证→python 锚点拼接。
 - workspace 全量并行跑的两族 /tmp 泄漏（fr-18a-signals / fr-compaction-shell）+ acp_delegate/host_boot 负载失败 + 标题 doctest 异常退出，隔离复跑全绿——Phase 33 同型回执形状（全量+分类+隔离绿）。
+
+## 2026-11-13 — Phase 34（sessions 回填 = tui_bug.md 观察项 F）勘察定案
+
+**dsh 真源（pinned 7248b5ec8f，`git show` 直读；master 无 TUI）**：
+- resume = 进程 handoff（resume.ts handoffResume → runtime.handoffResume re-exec）；preflightResume 全量读 log+replay-validate+route 可用性检查（`session is complete, but route is currently unavailable (p/m)`）；四拒与 fr adopt 四拒同构。
+- 新进程 boot 期 `rebuildTranscript(true)`（index.ts:1846；:975-994 定义）：chat.clear+清卡片态 → `transcriptToolCallIds`（helpers.ts:92 = append-origin assistant/message 的 tool-call 块 id 集）→ 逐事件：`isReplacementSurfaceEvent` 跳过（compact checkpoint 另 `renderCompactionMarker`）→ 孤儿 tool/call 跳过 → `renderEvent(addHistory:true, renderChunks:false)`。
+- live listener（index.ts:1749-1754）同构：替换面跳过+checkpoint marker，其余 `renderEvent(addHistory:false, renderChunks:true)`。**dsh live 与 replay 单一渲染语义，checkpoint 本体在 dsh 从不渲染为卡。**
+- `session.events` = append-only log 冻结快照（core/session/src/index.ts:488-490，含被遮蔽事件）；模型可见面（messages，surfaceOp 标记维护）才删替换区间 → **被 compaction 遮蔽的消息在 TUI transcript 仍可见（append-origin 全保留）**。
+- compact checkpoint 识别 = `user/message` + compact source + 替换面（helpers.ts:117-120 isCompactCheckpointSource，backend 无关 seam）；dsh 其他替换面类型（pruned tool/result、regenerated assistant/message）rewrite 无 marker。
+- reasoning 切换（setReasoning :1117）走 `rebuildTranscript(false)` + 保留活流式组件——fr Phase 32 已裁 per-block 门控，不同构已裁决，不回改。
+- 伴生面（fr 均无对应功能）：sessionTitle fold（:416）、goal restore notice（:1847）、route preflight（resume.ts）。
+
+**fr 侧现状（证据锚）**：
+- 采纳链：`adopt_session`（plugin_shell.rs:1067-1119，live 拒+observe 存在性+四拒）→ agent RESUME（fr-session service_resume service.rs:675-724：写租约→全量读→crash closer 追加→`store.create_with` live+handle 留存）→ 终端进入 → ui_loop（plugin_shell.rs:1514）→ `UiCore::new`（:1166 Model::new 空时间线）→ select loop。**无任何回填；`session-projections` 在 inject 清单但零调用（tui_bug.md §6 判定属实）。**
+- `SESSION_READ`（method 9，service.rs:782-824）：`{id, from?, to?}` → `{events(SessionEvent 全序列化含 seq/time/surfaceOp), total, header, inheritedEventCount, surface}`；要求 live（`store.get`）——RESUME 后成立；Q107-A read face，注释自证「consumer-side tail-scan folds」用途。
+- `Model::apply_event`（model.rs:451-541）已能折全部 settled 面：UserMessage（split_user_message Prompt/Context 卡）、AssistantMessage（reasoning+text，Phase 32 修复）、ToolCall（call_id 去重建卡）、ToolResult（settle_tool 配对 settle；**未知 call push Warn Notice「Tool result for unknown call X ignored」:779**）、Unknown→apply_unknown（command/run、compaction/summary marker :609、todos、catalog）；AssistantAttempt/Step/Header/Context/SystemMessage 忽略 = 天然 renderChunks:false 等价。
+- fr `SurfaceOp::Replace` 构造点全集（全仓核对）：compaction checkpoint user/message（fr-compaction region.rs:961-970，source=`MessageSource::Other(compact_checkpoint_source)`）+ system/message 单节点重写（fr-agent-loop runtime_context.rs:236）。fr checkpoint 元数据事件=`compaction/summary`（Append，无替换面）。
+- **fr 现存 live 视觉分歧**：checkpoint user/message 经 split_user_message（source=Other→foreign label）渲染为 Context 卡 + compaction/summary marker 双显示；dsh 只 marker（live 同样跳过替换面）。
+- 配对可行：assistant 消息 tool-call 块含 `id: ToolCallId`（fr-wire content.rs:140-144），`ToolCallData.call_id` 同型（event.rs:357-368）。
+- HostLink.require 容量倍增帽 16MiB（plugin_shell.rs:60 MAX_REPLY_CAPACITY）。
+- 时序安全性：RESUME 不启动 turn；crash closers 由 persistence 直写不经事件 lane → boot 回填（读 log）先于 task 提交与 live 消费即天然有序，无竞窗。
+- ACP/SDK resume 「历史不补发」（PRD 604/630）= wire 面明确不回填，与本片（TUI 显示面）不冲突；headless 无 transcript 面不涉及。
+
+**待裁清单（集中呈用户）**：Q1 回填语义口径（a 对齐 dsh：live+replay 跳过替换面 checkpoint 仅 marker+孤儿 call/result 过滤；b 最小回填全 fold 保持现状视觉；c 仅重放过滤 live 不动=视觉不一致，最差档）；Q2 读失败路径（a 启动失败 stderr+exit 1 同构 adopt 四拒/dsh preflight；b notice 继续）；Q3 dsh 伴生面（title/goal/route preflight）纳入与否。

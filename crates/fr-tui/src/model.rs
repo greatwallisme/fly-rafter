@@ -8,7 +8,7 @@
 
 use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_wire::content::{ContentBlock, KnownContentBlock};
-use fr_wire::event::{SessionEvent, SessionEventData};
+use fr_wire::event::{SessionEvent, SessionEventData, SurfaceOp};
 use fr_wire::ids::ToolCallId;
 use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
 use fr_wire::stream::{KnownStreamChunk, StreamChunk};
@@ -336,6 +336,9 @@ pub struct Model {
     pub model: Option<String>,
     /// The provider id.
     pub provider: Option<String>,
+    /// The folded session title (the `session-title` boot read; rendered as
+    /// the dim subtitle segment between the brand and the session id).
+    pub title: Option<String>,
     /// The active permission preset.
     pub preset: String,
     /// The timeline blocks.
@@ -412,6 +415,7 @@ impl Model {
             cwd: cwd.to_owned(),
             model: None,
             provider: None,
+            title: None,
             preset: "workspace-write".to_owned(),
             blocks: Vec::new(),
             stream: None,
@@ -449,6 +453,14 @@ impl Model {
 
     /// Folds one session event.
     pub fn apply_event(&mut self, event: &SessionEvent) {
+        // Replacement-surface events mutate only the model-visible surface,
+        // never the human transcript (the dsh isReplacementSurfaceEvent
+        // skip); the live listener and the boot replay share this single
+        // gate. The compaction marker renders from the `compaction/summary`
+        // metadata event, which carries no surface op.
+        if matches!(event.surface_op, Some(SurfaceOp::Replace(_))) {
+            return;
+        }
         match &event.data {
             SessionEventData::TurnStart(data) => {
                 self.turn = data.turn;

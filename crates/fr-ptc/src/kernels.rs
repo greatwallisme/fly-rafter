@@ -232,6 +232,10 @@ struct Evaluation {
     /// The validated bindings with their host functions.
     bindings: std::collections::BTreeMap<String, BindingNamespace>,
     /// The run payload reused for every dispatch of this evaluation.
+    /// The evaluation's absolute working directory (the persistent
+    /// process's `process.chdir` on every run frame; the dsh `cwd`
+    /// dispatch payload).
+    cwd: std::path::PathBuf,
     boot: Value,
     /// The outstanding binding calls (the pending double cap).
     pending_calls: u64,
@@ -283,6 +287,7 @@ impl Evaluation {
             .map(|binding| binding.decl.clone())
             .collect();
         let boot = boot_payload(&spec.program, &decls, config_u64(config.max_output_bytes));
+        let cwd = spec.cwd.clone();
         Self {
             id,
             deadline_ms: spec.timeout_ms,
@@ -303,6 +308,7 @@ impl Evaluation {
             boot,
             pending_calls: 0,
             pending_bytes: 0,
+            cwd,
             ends: StreamEnds::default(),
         }
     }
@@ -1404,6 +1410,7 @@ fn dispatch(session: &mut Evaluation, faces: &mut ProcessFaces) {
     let frame = json!({
         "type": "run",
         "id": session.id,
+        "cwd": session.cwd,
         "data": session.boot,
     });
     if let Err(error) = send_frame(faces.control_write.as_mut(), &frame, &faces.write_queue) {
