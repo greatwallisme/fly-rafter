@@ -986,37 +986,48 @@ impl LoopDriver {
         result
     }
 
-    /// Applies every queued inbound command in enqueue order. A failed
-    /// durable application reports through the loop's failure face: dsh
-    /// surfaces these throws to the synchronous caller, which the
-    /// queued-application architecture structurally cannot (the entry
-    /// already returned "queued").
+    /// Applies every queued inbound command in enqueue order, one at a
+    /// time: the popped command stays visible to the status query face
+    /// until its durable effect commits (the mailbox's in-flight
+    /// counter), so the whenIdle fence never sees scheduled work as
+    /// drained mid-handoff (the settlement-notice teardown race). A
+    /// failed durable application reports through the loop's failure
+    /// face: dsh surfaces these throws to the synchronous caller, which
+    /// the queued-application architecture structurally cannot (the
+    /// entry already returned "queued").
     fn apply_commands(&mut self) {
-        for command in self.mailbox.drain_commands() {
-            match command {
-                InboundCommand::Input {
-                    target,
-                    message,
-                    wakeup,
-                } => {
-                    let result = self.send(target, message, wakeup);
-                    if let Err(error) = result {
-                        drop(self.throw_error(error));
-                    }
+        while let Some(command) = self.mailbox.pop_command() {
+            self.apply_one_command(command);
+            self.mailbox.command_applied();
+        }
+    }
+
+    /// Applies one popped inbound command (the per-command body of
+    /// [`Self::apply_commands`]).
+    fn apply_one_command(&mut self, command: InboundCommand) {
+        match command {
+            InboundCommand::Input {
+                target,
+                message,
+                wakeup,
+            } => {
+                let result = self.send(target, message, wakeup);
+                if let Err(error) = result {
+                    drop(self.throw_error(error));
                 }
-                InboundCommand::Cancel { cause, keep_inbox } => {
-                    let result = self.cancel(cause, keep_inbox);
-                    if let Err(error) = result {
-                        drop(self.throw_error(error));
-                    }
-                }
-                // The remote window's convergence rider: the window is
-                // already closed shell-side; commit the idle phase and
-                // replay a latched wake (the dsh `runMaintenance`
-                // `finally`). A no-op when the phase never mirrored the
-                // window (it closed before the driver parked again).
-                InboundCommand::MaintenanceEnd => self.converge_maintenance(),
             }
+            InboundCommand::Cancel { cause, keep_inbox } => {
+                let result = self.cancel(cause, keep_inbox);
+                if let Err(error) = result {
+                    drop(self.throw_error(error));
+                }
+            }
+            // The remote window's convergence rider: the window is
+            // already closed shell-side; commit the idle phase and
+            // replay a latched wake (the dsh `runMaintenance`
+            // `finally`). A no-op when the phase never mirrored the
+            // window (it closed before the driver parked again).
+            InboundCommand::MaintenanceEnd => self.converge_maintenance(),
         }
     }
 

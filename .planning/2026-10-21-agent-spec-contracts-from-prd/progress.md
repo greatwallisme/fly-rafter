@@ -3302,3 +3302,17 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - 已排除：fr 宿主未配 listener-failure 重启策略（dougong 默认 LogOnly，policy.rs:127）；required 槽 boot 不重启（assembly.rs:663-670 判例注释正是 2026-11-11 同类事故——「sweep restarted system-prompt and the subagent's section grants died with the old activation」）。
 - 未捕获实证：插桩复跑（FR_KERNEL_DEBUG=1 继承父进程）负载下转绿（坑账预言：热路径日志重排竞态时序）；kdebug 残留显示双 agent 激活（realm 结构）。父侧 grant 消失的精确触发器待 dougong 级追踪。
 - **处置**：Y2 升级裁决——dougong 需求文档惯例修法（grant 表键/生命周期 vs realm/lazy 激活 interplay）vs fr 侧绕行（require 失败重grant/inject 改声明）。36c 的 streak 绑定维持真实（负载下红=Y2 活证据），不降级。
+
+## 2026-11-13 — Y2 dougong 专项根修战役（用户裁 dougong 路径 + 发布指令）
+- 用户两裁：Y2 走 dougong 专项根修；dougong 升级后 push GitHub + tag + crates.io 发布（与 0.7.4/0.9.0 发布判例同形）。
+- 技能面：dougong-plugin-dev 激活；pitfall 索引坐实授权模型——「grants die with the granter activation（teardown/reactivation 即撤，新激活空 grant 集）」+「2026-10-28 amendment：授权绑定解析 provider，跨 realm 同名 provider 恒 UNDECLARED」。Y2 失败签名与 amendment 的「stale entry from a replaced provider」臂精确同形。
+- 插桩（临时，交付前撤）：dougong-dylib lib.rs env 门控 FR_GRANT_TRACE 冷路径追踪——deny-missing/deny-unauthorized（带 caller/provider instance+root）+grant-add/grant-purge；热 require 路径零改动。
+- fr 临时 [patch.crates-io] 四件指向本机 dougong checkout（Y2 诊断载体，发布裁决后撤）。
+- 复现战役：streak 车辆 FR_GRANT_TRACE=1 继承 + host_boot 负载，循环至 grantrace 捕获 denial。
+
+## 2026-11-13 — Y1b 根修：driver drain→splice 手递窗（grantrace 捕获定案）
+- **grantrace 战役定案**（round-3 捕获）：grant 表全程健康（31 grant-add + 退出时 32 purge，零 deny、零运行期 purge）——失败轮签名是 Y1 形（turn 2 aborted/disposed），与 grant 无关。**此前判为 Y2 的 undeclared 家族实为 teardown 窗内 require 的下游症状；Y2（grant 生命周期竞态）在该证据下不成立，dougong 专项降级撤销**（用户已获 grantrace 证据链，发布指令随撤销不执行）。
+- **Y1 真根因第二臂**（Y1b）：driver.rs apply_commands 旧实现 `for command in self.mailbox.drain_commands()`——drain_commands 一次性取空 VecDeque 再逐条应用。结算 FOLLOWUP 的命令出队→splice 提交之间存在窗：has_commands=false（已取空）、pending_inbox=0（未提交）、published=idle、镜像 Idle、children 已移除、seq 不变——栅栏四腿全真 → runner 拆解 agent → 通知 turn 被 disposed（26=aborted/disposed 无 step 事件）。负载拉伸该窗（驱动 lane 忙），solo 窗过窄不可命中。Y1 第一臂（探针 fail-soft）已修但仍可在此窗真值通过——两臂同族不同时。
+- **修复**：SessionMailbox 增 in-flight 计数（pop_command/applying/command_applied），has_commands 折叠 applying>0；driver 改单条 pop→apply→applied 循环。查询面 STATUS 折 Running 覆盖「出队→效果提交」全程。测试两枚（计数可见性+查询面 Running）。
+- dougong 侧：临时插桩（FR_GRANT_TRACE 冷路径 grantrace）待撤；fr 临时 [patch.crates-io] 待撤（dougong 无改动需发布）。
+- 待验证：30 轮负载战役（重建后）；绿则四关+lifecycle 收口 36c。

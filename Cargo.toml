@@ -169,3 +169,4 @@ literal_string_with_formatting_args = "allow"
 # pages across the 38-artifact assembly.
 [profile.release]
 strip = "symbols"
+

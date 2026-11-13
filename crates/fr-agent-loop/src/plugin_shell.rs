@@ -224,6 +224,13 @@ struct WindowState {
 #[derive(Debug)]
 struct MailboxInner {
     commands: VecDeque<InboundCommand>,
+    /// Commands popped but whose durable application has not finished
+    /// (the driver's one-at-a-time application). The status query face
+    /// folds this into Running: wholesale draining before applying left
+    /// a window where scheduled work was invisible to the whenIdle
+    /// fence — the runner then tore the agent down under a queued
+    /// settlement-notice turn (the `acp_delegate` closing-message race).
+    applying: usize,
     /// The one-bit pending wake (Q84-B2): a signal that "a data source
     /// the driver polls has new facts", never a fact cache. Producers
     /// set it; `wait_step` consumes it one-shot, so a stale wake costs
@@ -247,6 +254,7 @@ impl SessionMailbox {
             transition: Mutex::new(()),
             inner: Mutex::new(MailboxInner {
                 commands: VecDeque::new(),
+                applying: 0,
                 pending_wake: false,
                 shutdown: false,
             }),
@@ -299,12 +307,38 @@ impl SessionMailbox {
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     #[must_use]
     pub fn has_commands(&self) -> bool {
-        !self
-            .inner
-            .lock()
-            .expect("mailbox lock poisoned")
-            .commands
-            .is_empty()
+        let inner = self.inner.lock().expect("mailbox lock poisoned");
+        !inner.commands.is_empty() || inner.applying > 0
+    }
+
+    /// Pops one queued command, marking it in-flight until the matching
+    /// [`Self::command_applied`]: the status query face keeps folding
+    /// Running while the popped command's durable effect (a followup
+    /// splice, a cancel) has not committed, so the whenIdle fence never
+    /// observes scheduled work as drained mid-handoff.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the mailbox lock is poisoned (a holder panicked).
+    pub fn pop_command(&self) -> Option<InboundCommand> {
+        let command = {
+            let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+            let command = inner.commands.pop_front()?;
+            inner.applying += 1;
+            command
+        };
+        Some(command)
+    }
+
+    /// Clears one in-flight command slot after its durable application
+    /// finished (success or failure).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the mailbox lock is poisoned (a holder panicked).
+    pub fn command_applied(&self) {
+        let mut inner = self.inner.lock().expect("mailbox lock poisoned");
+        inner.applying = inner.applying.saturating_sub(1);
     }
 
     /// Publishes the declared agent route (dsh `AgentOptions`, fixed at
@@ -2510,6 +2544,38 @@ mod tests {
     /// claim each answer Running (the settlement-notice closing-message
     /// race — the runner's fence must not settle between the driver
     /// draining the command and the claim).
+    #[test]
+    fn popped_commands_stay_visible_until_their_effect_commits() {
+        let map = empty_map();
+        let mailbox = session_mailbox(&map, "s1");
+        mailbox.enqueue(InboundCommand::MaintenanceEnd);
+        assert!(mailbox.has_commands());
+        let popped = mailbox.pop_command().expect("one queued command");
+        assert!(
+            matches!(popped, InboundCommand::MaintenanceEnd),
+            "pop returns the queued command"
+        );
+        assert!(
+            mailbox.has_commands(),
+            "the popped command stays visible while its effect is in flight"
+        );
+        mailbox.command_applied();
+        assert!(
+            !mailbox.has_commands(),
+            "applying clears the in-flight slot"
+        );
+
+        // The query face folds the in-flight command into Running: the
+        // whenIdle fence must never see scheduled work as drained
+        // mid-handoff (the settlement-notice teardown race).
+        mailbox.enqueue(InboundCommand::MaintenanceEnd);
+        let _popped = mailbox.pop_command().expect("one queued command");
+        let reply = dispatch(METHOD_STATUS, br#"{"sessionId":"s1"}"#, &map).expect("status");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["status"], "running");
+        mailbox.command_applied();
+    }
+
     #[test]
     fn status_query_folds_commands_and_inbox_pending_into_running() {
         use fr_wire::content::RawObject;
