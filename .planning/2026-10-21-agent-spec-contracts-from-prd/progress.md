@@ -3316,3 +3316,9 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - **修复**：SessionMailbox 增 in-flight 计数（pop_command/applying/command_applied），has_commands 折叠 applying>0；driver 改单条 pop→apply→applied 循环。查询面 STATUS 折 Running 覆盖「出队→效果提交」全程。测试两枚（计数可见性+查询面 Running）。
 - dougong 侧：临时插桩（FR_GRANT_TRACE 冷路径 grantrace）待撤；fr 临时 [patch.crates-io] 待撤（dougong 无改动需发布）。
 - 待验证：30 轮负载战役（重建后）；绿则四关+lifecycle 收口 36c。
+
+## 2026-11-13 — 36c 收口回执
+- 四关全绿（GATES_EXIT=0，108 测试二进制零败，FR_DSH_SOURCE+TMPDIR 判例形状）；streak doc lint 修正提交 89a00f0（amend 修 bash 反引号吞词）。
+- lifecycle：projections spec PROJ_EXIT=0 + agent spec AGENT_EXIT=0；stamp 干跑 投影激活拆分 Spec-Passing true 6/6。
+- **36c 关账**：P0-1 三处置全落地（SESSION 枚=19.2 条 53 登记保持 pending 有据；PROJECTIONS 枚=streak 自动化真绑；CONFIG 10 枚=36e/f/g 随片兑现）。 closing-message 家族（历史 flake 面）双臂根修收官：30/30 负载战役绿。
+- 下一片：36d fr-attachment 测试隔离。
