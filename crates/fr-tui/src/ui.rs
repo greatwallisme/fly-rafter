@@ -77,7 +77,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let rule_height = u16::from(input_height > 0);
     let queue_height = u16::from(queue_allowed && !model.queue.is_empty());
     let activity_height = u16::from(activity_allowed);
-    let footer_lines = footer_lines(model, area.width, palette, mode);
+    let footer_lines = footer_lines(model, area.width, palette, mode, now_ms);
     let footer_height = u16::try_from(footer_lines.len()).unwrap_or(1);
     let dock_height = if short || !model.task_panel || model.todos.is_empty() {
         0
@@ -88,6 +88,14 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         0
     } else {
         u16::try_from(model.subagents.len().min(6) + 2).unwrap_or(0)
+    };
+    // The fixed subagent card rides above the input while delegations
+    // are in flight; it hides itself the moment none run.
+    let delegations = model.running_delegations();
+    let delegation_height = if short || delegations.is_empty() {
+        0
+    } else {
+        u16::try_from(delegations.len().min(6) + 2).unwrap_or(0)
     };
     let completion_height = if short {
         0
@@ -103,6 +111,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let chrome = 2
         + dock_height
         + subagent_height
+        + delegation_height
         + activity_height
         + rule_height
         + input_height
@@ -118,6 +127,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         Constraint::Length(content_height),
         Constraint::Length(dock_height),
         Constraint::Length(subagent_height),
+        Constraint::Length(delegation_height),
         Constraint::Length(activity_height),
         Constraint::Length(rule_height),
         Constraint::Length(input_height),
@@ -131,12 +141,13 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let content_area = sections[2];
     let dock_area = sections[3];
     let subagent_area = sections[4];
-    let activity_area = sections[5];
-    let input_area = sections[7];
-    let queue_area = sections[9];
-    let completion_area = sections[10];
-    let help_area = sections[11];
-    let footer_area = sections[12];
+    let delegation_area = sections[5];
+    let activity_area = sections[6];
+    let input_area = sections[8];
+    let queue_area = sections[10];
+    let completion_area = sections[11];
+    let help_area = sections[12];
+    let footer_area = sections[13];
 
     // Header. The folded session title renders as the dim subtitle segment
     // between the brand and the session id (the dsh HeaderComponent
@@ -212,11 +223,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
                 rule.clone(),
                 fg(palette.dim, mode),
             ))),
-            sections[6],
+            sections[7],
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(rule, fg(palette.dim, mode)))),
-            sections[8],
+            sections[9],
         );
     }
     if input_height > 0 {
@@ -253,6 +264,11 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), completion_area);
+    }
+
+    // The fixed subagent card (above the input, while delegations run).
+    if delegation_height > 0 {
+        render_delegation_card(frame, delegation_area, &delegations, now_ms, palette, mode);
     }
 
     // Queued preview.
@@ -640,6 +656,7 @@ fn footer_lines(
     width: u16,
     palette: &Palette,
     mode: ColorMode,
+    now_ms: i64,
 ) -> Vec<Line<'static>> {
     let mut segments = vec![model.cwd.clone()];
     if let Some(model_name) = &model.model {
@@ -648,8 +665,14 @@ fn footer_lines(
     }
     segments.push(format!("mode {}", model.preset));
     segments.push(format!("↑{} ↓{}", model.usage_in, model.usage_out));
-    if let Some(percent) = model.context_percent {
+    if let Some(rate) = model.tok_per_sec(now_ms) {
+        segments.push(format_rate_segment(rate));
+    }
+    if let Some(percent) = model.context_percent() {
         segments.push(format!("ctx {percent:.0}%"));
+    }
+    if let Some(hit) = model.cache_hit_percent() {
+        segments.push(format!("hit {hit:.1}%"));
     }
     let separator = "  ·  ";
     let mut rows: Vec<Line<'static>> = Vec::new();
@@ -671,6 +694,57 @@ fn footer_lines(
         rows.push(Line::from(Span::styled(current, fg(palette.dim, mode))));
     }
     rows
+}
+
+/// The token-rate segment: one decimal keeps low rates readable, whole
+/// tokens suffice once the stream is moving.
+fn format_rate_segment(rate: f64) -> String {
+    if rate >= 10.0 {
+        format!("{rate:.0} tokens/s")
+    } else {
+        format!("{rate:.1} tokens/s")
+    }
+}
+
+/// The fixed subagent card (the in-flight delegations, one row each):
+/// the model-written name, the delegated task, and the running duration.
+fn render_delegation_card(
+    frame: &mut Frame,
+    area: Rect,
+    delegations: &[crate::model::DelegationRow],
+    now_ms: i64,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let lines: Vec<Line> = delegations
+        .iter()
+        .take(6)
+        .map(|row| {
+            let elapsed =
+                u64::try_from(now_ms.saturating_sub(row.started_ms).max(0)).unwrap_or(u64::MAX);
+            let name = if row.label.is_empty() {
+                "subagent"
+            } else {
+                row.label.as_str()
+            };
+            let task = row.task.replace('\n', " ");
+            let task = if task.chars().count() > 60 {
+                let clipped: String = task.chars().take(60).collect();
+                format!("{clipped}…")
+            } else {
+                task
+            };
+            Line::from(Span::styled(
+                format!("{} · {} · {}", name, task, format_elapsed(elapsed)),
+                fg(palette.dim, mode),
+            ))
+        })
+        .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .title(Span::styled(" subagents ", fg(palette.accent, mode)));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 /// The docked task panel.
@@ -699,7 +773,7 @@ fn render_task_panel(
         .collect();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .title(Span::styled(" tasks ", fg(palette.accent, mode)));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -726,7 +800,7 @@ fn render_subagent_panel(
         .collect();
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .title(Span::styled(" subagents ", fg(palette.accent, mode)));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -752,7 +826,7 @@ fn draw_approval(
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .title(Span::styled(title, fg(palette.accent, mode)));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
@@ -829,7 +903,7 @@ fn draw_question(
     frame.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .title(Span::styled(" AskUserQuestion ", fg(palette.accent, mode)));
     let inner = block.inner(area);
     frame.render_widget(block, area);

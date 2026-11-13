@@ -1539,9 +1539,16 @@ async fn ui_loop(
     // the first live consumption, so the timeline carries the persisted
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
     crate::backfill::boot_backfill(&link, &mut core.model, args.session_id.as_deref())?;
+    crate::backfill::resolve_context_window(&link, &mut core.model);
     let (cmd_tx, mut cmd_rx) = unbounded_channel::<CommandReply>();
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
+    // The dirty flag: frames paint only when something visible changed
+    // (a bus event, a key, an ask, a command reply, or a tick that
+    // advances a running clock or keeps the completion menu alive). An
+    // idle TUI parks on the select instead of repainting at the ticker
+    // rate (the shadow contract-176 discipline).
+    let mut dirty = true;
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
@@ -1577,13 +1584,16 @@ async fn ui_loop(
             Some(event) = bus_rx.recv() => {
                 core.apply_bus(event);
                 retry_deferred(&mut core, &mut deferred);
+                dirty = true;
             }
             Some(ask) = ask_rx.recv() => {
                 if let Some(pending) = core.try_apply_ask(ask) {
                     deferred.push(pending);
                 }
+                dirty = true;
             }
             Some(event) = key_rx.recv() => {
+                dirty = true;
                 match event {
                     UiEvent::Paste(text) => handle_paste(&mut core.model, &text),
                     UiEvent::Scroll(delta) => core.model.scroll_by(delta),
@@ -1639,7 +1649,10 @@ async fn ui_loop(
                     }
                 }
             }
-            Some(reply) = cmd_rx.recv() => core.apply_command_reply(reply),
+            Some(reply) = cmd_rx.recv() => {
+                core.apply_command_reply(reply);
+                dirty = true;
+            }
             _ = ticker.tick() => {
                 let now = now_ms();
                 core.tick(now);
@@ -1648,9 +1661,19 @@ async fn ui_loop(
                     let items = completion_items(&link, &session_id, &cwd, &query);
                     core.model.set_completion(items);
                 }
+                // Running turns advance visible clocks; an open completion
+                // menu stays repaintable. Otherwise the tick only quantizes
+                // and leaves the frame untouched.
+                if core.model.running || core.model.completion.is_some() {
+                    dirty = true;
+                }
             }
             else => break,
         }
+        if !dirty {
+            continue;
+        }
+        dirty = false;
         terminal
             .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
             .map_err(|error| format!("draw failed: {error}"))?;

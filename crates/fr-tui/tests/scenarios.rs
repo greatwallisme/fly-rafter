@@ -20,7 +20,7 @@ use fr_tui::theme::Palette;
 use fr_tui::ui;
 use fr_wire::event::{
     AssistantAttemptData, AssistantMessageData, SessionEvent, SessionEventData, ToolCallData,
-    ToolResultData, UnknownEventData,
+    ToolResultData, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData, UnknownEventData,
 };
 use fr_wire::ids::{SessionSeq, ToolCallId};
 use fr_wire::message::Message;
@@ -280,7 +280,10 @@ fn footer_packs_segments_greedily_into_rows() {
     model.provider = Some("deepseek-official".to_owned());
     model.usage_in = 1234;
     model.usage_out = 567;
-    model.context_percent = Some(42.0);
+    // The percentage renders only against a declared route window — a
+    // fabricated default must never back the segment.
+    model.ctx_used = 42_000;
+    model.ctx_window = 100_000;
     let frame = screen(&mut model, 28, 30, ColorMode::None, 0);
     assert!(frame.contains("/very/long"));
     assert!(frame.contains("ctx 42%"));
@@ -292,6 +295,84 @@ fn footer_packs_segments_greedily_into_rows() {
         !cwd_row.contains("ctx 42%"),
         "the footer wrapped to another row"
     );
+}
+
+#[test]
+fn footer_hides_context_percent_without_a_declared_window() {
+    let mut model = Model::new("s1", "/work");
+    model.model = Some("deepseek-flash".to_owned());
+    model.provider = Some("deepseek-official".to_owned());
+    model.ctx_used = 42_000;
+    let frame = screen(&mut model, 28, 30, ColorMode::None, 0);
+    assert!(!frame.contains("ctx "), "no declared window, no percentage");
+}
+
+#[test]
+fn footer_shows_the_settled_token_rate_and_cache_hit() {
+    let mut model = Model::new("s1", "/work");
+    // A ten-second turn producing 100 output tokens settles at 10 tok/s;
+    // 900 cached reads over 100 uncached input settle the hit at 90%.
+    model.apply_event(&event_at(
+        1,
+        0,
+        SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+    ));
+    model.apply_event(&event_at(
+        2,
+        500,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 0,
+            message: assistant_message("done"),
+            stream: Vec::new(),
+            usage: Some(fr_wire::call_config::TokenUsage {
+                input_tokens: 100,
+                output_tokens: 100,
+                cache_read_tokens: Some(900),
+                ..fr_wire::call_config::TokenUsage::default()
+            }),
+            interrupted: None,
+        }),
+    ));
+    model.apply_event(&event_at(
+        3,
+        10_000,
+        SessionEventData::TurnEnd(TurnEndData {
+            turn: 1,
+            reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+        }),
+    ));
+    let frame = screen(&mut model, 40, 30, ColorMode::None, 10_000);
+    assert!(frame.contains("10 tokens/s"));
+    assert!(frame.contains("hit 90.0%"));
+}
+
+#[test]
+fn footer_shows_the_live_token_rate_while_running() {
+    let mut model = Model::new("s1", "/work");
+    model.apply_event(&event_at(
+        1,
+        0,
+        SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+    ));
+    model.apply_event(&event_at(
+        2,
+        500,
+        SessionEventData::AssistantMessage(AssistantMessageData {
+            turn: 1,
+            step: 0,
+            message: assistant_message("streaming"),
+            stream: Vec::new(),
+            usage: Some(fr_wire::call_config::TokenUsage {
+                output_tokens: 100,
+                ..fr_wire::call_config::TokenUsage::default()
+            }),
+            interrupted: None,
+        }),
+    ));
+    // 100 output tokens over the turn's 2.5 elapsed seconds while it runs.
+    let frame = screen(&mut model, 40, 30, ColorMode::None, 2_500);
+    assert!(frame.contains("40 tokens/s"));
 }
 
 #[test]
@@ -370,6 +451,7 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
             id: "child-1".to_owned(),
             label: Some("research".to_owned()),
             mode: "continuable".to_owned(),
+            created_at: 5,
         }
     );
     assert_eq!(handle_key(&mut model, ctrl('r')), KeyAction::None);
@@ -378,6 +460,52 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
     assert!(frame.contains("subagents"));
     assert!(frame.contains("child-1"));
     assert!(frame.contains("continuable"));
+}
+
+#[test]
+fn the_fixed_subagent_card_shows_running_delegations() {
+    let mut model = Model::new("s1", "/work");
+    // A delegation tool call opens a card row; the matching result
+    // settles it and the band hides.
+    model.apply_event(&event_at(
+        1,
+        1_000,
+        SessionEventData::ToolCall(ToolCallData {
+            turn: 1,
+            step: 0,
+            call_id: ToolCallId("call-1".to_owned()),
+            name: "subagent".to_owned(),
+            arguments: r#"{"description":"research","prompt":"survey the crate layout"}"#
+                .to_owned(),
+        }),
+    ));
+    let rows = model.running_delegations();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "research");
+    assert_eq!(rows[0].task, "survey the crate layout");
+    assert_eq!(rows[0].started_ms, 1_000);
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 61_000);
+    assert!(frame.contains("subagents"));
+    assert!(frame.contains("research"));
+    assert!(frame.contains("survey the crate layout"));
+    assert!(frame.contains("60.0s"));
+
+    model.apply_event(&event_at(
+        2,
+        62_000,
+        SessionEventData::ToolResult(ToolResultData {
+            turn: 1,
+            step: 0,
+            message: tool_result("call-1", "activation id", false),
+            error: None,
+            meta: None,
+        }),
+    ));
+    assert_eq!(model.running_delegations(), Vec::new());
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 62_000);
+    // The card band retires with the delegation (the timeline tool card
+    // itself stays, so the assertion reads the band title).
+    assert!(!frame.contains(" subagents "));
 }
 
 // ---------------------------------------------------------------------------
@@ -862,6 +990,43 @@ fn approval_card_renders_meta_and_the_three_options() {
     assert!(frame.contains("Yes, and don't ask again this session (a)"));
     assert!(frame.contains("No, don't run it (n)"));
     assert!(frame.contains("esc deny"));
+}
+
+#[test]
+fn the_activity_row_renders_the_idle_marker() {
+    // Regression pin: a new chrome band must not clobber the activity
+    // row (the 2026-11-13 delegation band left a stale literal section
+    // index that overwrote `· idle`, hanging every tmux smoke wait).
+    let mut model = Model::new("s1", "/work");
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("· idle"), "the idle marker renders");
+    model.apply_event(&event_at(
+        1,
+        0,
+        SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+    ));
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("● running"), "the running marker renders");
+}
+
+#[test]
+fn cards_render_sharp_corners_not_rounded() {
+    // The 2026-11-13 visual ruling: every card's four corners are plain
+    // (┌ ┐ └ ┘), never rounded (╭ ╮ ╰ ╯).
+    let mut model = Model::new("s1", "/work");
+    model.approval = Some(approval("cargo test", 0));
+    model.todos = vec![fr_tui::model::TodoRow {
+        content: "task".to_owned(),
+        status: "pending".to_owned(),
+    }];
+    model.task_panel = true;
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    for rounded in ['╭', '╮', '╰', '╯'] {
+        assert!(!frame.contains(rounded), "rounded corner {rounded} renders");
+    }
+    for sharp in ['┌', '┐', '└', '┘'] {
+        assert!(frame.contains(sharp), "sharp corner {sharp} renders");
+    }
 }
 
 #[test]

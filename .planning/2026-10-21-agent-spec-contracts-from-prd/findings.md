@@ -4694,3 +4694,51 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - ACP/SDK resume 「历史不补发」（PRD 604/630）= wire 面明确不回填，与本片（TUI 显示面）不冲突；headless 无 transcript 面不涉及。
 
 **待裁清单（集中呈用户）**：Q1 回填语义口径（a 对齐 dsh：live+replay 跳过替换面 checkpoint 仅 marker+孤儿 call/result 过滤；b 最小回填全 fold 保持现状视觉；c 仅重放过滤 live 不动=视觉不一致，最差档）；Q2 读失败路径（a 启动失败 stderr+exit 1 同构 adopt 四拒/dsh preflight；b notice 继续）；Q3 dsh 伴生面（title/goal/route preflight）纳入与否。
+
+## 2026-11-13 — Phase 35 勘察：list_agents 根修 + TUI 状态栏/卡片/性能 + 家目录统一
+
+### 1. list_agents 恒失败（bug.md）——根因代码核实
+- `fr-subagent/src/plugin_shell.rs:204-207`：`METHOD_LIST_AGENTS_TOOL_EXECUTE` 臂把整个 `{call:{agent,arguments}}` 帧直接交 `runtime.list_agents_execute(request)`。
+- `fr-subagent/src/runtime.rs:178-180`：该函数读**顶层** `agent`/`args`（`string_field` 缺字段报 `BAD_REQUEST: payload requires agent`，runtime.rs:220-225）。
+- 同壳其余工具臂走 `tool_execute()`（plugin_shell.rs:261-271 先解 `call.agent`/`call.arguments`），唯独 list_agents 绕过 → 100% 失败。bug.md 根因属实。
+- 测试缺口：manager_tests 直接构造 `{agent,args}`（不过壳帧）；tools.rs:479 只钉注册行。属装配完备性纪律判例 3（真 setup+fake vtable 钉测）同族。
+- 修法：壳臂解 `call` 帧重组 `{agent, args: call.arguments}` 后交 runtime；先写失败钉测（serve 方法 18 走 `{call:{agent,arguments:{}}}`）。
+
+### 2. TUI 状态栏：ctx%/tokens/s/hit% 数据面核实
+- 渲染面已有：`ui.rs footer_lines`（ui.rs:638-674）已渲染 `ctx {percent:.0}%`，但 `model.context_percent` **从未被真实事件写入**（全仓仅 scenarios.rs:283 测试赋值）→ 用户看不到。
+- usage 携带缓存字段：`fr-wire call_config.rs TokenUsage`（call_config.rs:36-53）已有 `cache_read_tokens`/`cache_write_tokens`（wire 键 camelCase `cacheReadTokens`），hit% 数据源在。
+- fr 无任何 llm 服务面暴露上下文窗口：`WireModelSummary`（fr-llm generation.rs:216-224）只有 id/name/description。fr-agent-loop/fr-compaction 有 meter 但无对外查询缝。
+- 参照 shadow：`shadow-tui render/mod.rs:9057-9124 stats_segments` 固定序 model·provider / ctx%（>90% 红 >70% 黄，超阈加 `· compaction due`）/ turn / `hit {}.{}%`（十分位命中率，shadow 语义=hit/(hit+miss)）/ ↑↓token 流。ctx 数据由 shadow-cli turn_feed.rs:1434-1437 每 tick 拉 `ctx_snapshot.get() -> (used, window)` 注入。
+- shadow 无 tok/s（dsh ui-trajectory locales 有 `{value} tok/s`，是 web 表格按 turn 的统计）。fr TUI 自行实现：turn 内 output tokens / turn 耗时，每 usage 事件与 tick 刷新。
+- 用户裁决：状态栏**不要** rss/cpu（shadow 的 show_resource_footer 不移植）。
+
+### 3. TUI subagent 固定卡片：数据面核实
+- 现有 `subagent/catalog` 事件（model.rs:612 → apply_catalog_row:669-686）载荷含 `childId/childCreatedAt/mode/label`（fr-subagent catalog.rs 行字段 version/childId/childCreatedAt/mode/label），TUI 只读了 childId/label/mode。
+- label 来源 = subagent 工具 `description` 参数（fr-subagent tools.rs:527，`"label": args.get("description")`）→ 即模型给子代理写的简述，可作"名字"。
+- "任务"= 工具 `prompt` 参数（tools.rs:521-524）；catalog 不含 prompt → 卡片任务文本取父会话 ToolCall(subagent/subagent_fork) 参数的 prompt。
+- "时长" = now - childCreatedAt（catalog 载荷已带，TUI 补读即可）。
+- 运行态判定：catalog 是追加式耐久记录、无完成标记；用父会话 ToolCall→ToolResult 配对生命周期推断 in-flight 最稳（无新 wire 词汇）。
+- 布局：输入栏上方固定带（无运行子代理时隐藏）；卡片锐角（见 §6）。
+
+### 4. 性能：CPU >50% 单核 根因
+- `fr-tui plugin_shell.rs:1571-1657` 主循环：**每个 select 分支后都无条件 `terminal.draw`**；ticker 100ms（plugin_shell.rs:62-63 TICK）→ 空闲也 10fps 全量重绘。
+- 每帧成本：`ui.rs draw` 开头全屏 Clear（ui.rs:54-58）+ 所有 timeline 块每帧重渲染（markdown 渲染在帧路径上，无缓存）。
+- 参照 shadow 判例（contract 176，turn_feed.rs:1414-1428）：tick 只量化呈现——有事件脏帧/统计变化/闪烁相位翻转才绘制；静默工具跑 2fps 而非 10fps。
+- 修法：脏标记绘制（事件/键/应答置脏；tick 仅在转动时钟/活动指示器相位推进时置脏），空闲零绘制。
+- 内存 >120MB 基线：37 个 dylib 共 105MB（未 strip，file 证实 `not stripped`）+ fr 22MB + tokio/装配。主因是**插件装配基线本身**，非泄漏。动作：release profile 加 strip 后实测；CPU 修完复测 RSS，如实回报基线。
+
+### 5. 家目录分裂：`.fr` vs `.fly-rafter`
+- PRD 主体（行 24/194/196/289 + 决策 25）：家目录 = `~/.fly-rafter`（dsh `~/.dsh` 品牌映射），fr-config env.rs:31 `FR_HOME_DIR_NAME=".fly-rafter"`、fr-storage plugin_shell.rs:88 一致。
+- 偏离方：`fr-attachment/src/local.rs:41`（FR_HOME 未设时 fallback `~/.fr`）与 `fr-system-prompt/src/instructions/config.rs:13`（`FR_HOME_DIR_NAME=".fr"`，skills/instructions 根）。PRD 19.2 **条 33**（行 709）把 `~/.dsh`→`~/.fr` 的品牌映射备案成偏离——与 PRD 主体自相矛盾，即用户指出的设计缺陷。
+- 用户既有数据：`~/.fly-rafter/`（logs/profiles/sessions/storage/storages）+ `~/.fr/attachments`。
+- 修法方向：统一字面量到一名（待裁）、修正 PRD 19.2 条 33、迁移存量、同步 extract 脚本钉测（FR_DSH_SOURCE 面，提示词文本引用 `~/.fr/AGENTS.md` 处全部受影响：fr-system-prompt render.rs 817/821/865-867、files.rs 559/568/676-677）。
+
+### 6. 卡片锐角
+- `ui.rs` 4 处 `BorderType::Rounded`（ui.rs:702/729/755/832：tasks 面板、subagent 面板、审批卡、问题卡）→ 改平角。用户裁决：圆角看着不舒服。新 subagent 固定卡片同样锐角。
+
+### 7. 用户已裁决汇总（本轮）
+- 状态栏加 ctx%/tokens/s/hit%；不加 rss/cpu。
+- subagent 运行时输入栏上方固定卡片（名字/任务/时长）。
+- 卡片四角锐角。
+- 家目录合并为一个（名与迁移待裁）。
+- 参考 ~/project/shadow TUI 实现（四零耦合模块已移植 shadow-tui；本轮参照其 stats_segments/footer 与 contract 176 绘制纪律）。

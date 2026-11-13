@@ -25,8 +25,8 @@ use fr_llm::adapter::{AbortSignal, ImageRequestTarget};
 use fr_wire::ImageAttachmentRef;
 
 /// Resolves the harness home (the dsh `resolveDshHome` fr mapping):
-/// the explicit value, then `FR_HOME`, then `~/.fr` (the
-/// fr-tools-builtin shell-env judgment).
+/// the explicit value, then `FR_HOME`, then `~/.fly-rafter` (the
+/// fr-config `resolve_home` judgment; the home directory has one name).
 #[must_use]
 pub fn resolve_home(configured: Option<&str>) -> PathBuf {
     if let Some(home) = configured {
@@ -38,7 +38,7 @@ pub fn resolve_home(configured: Option<&str>) -> PathBuf {
         return PathBuf::from(home);
     }
     let mut home = std::env::var("HOME").map_or_else(|_| PathBuf::new(), PathBuf::from);
-    home.push(".fr");
+    home.push(".fly-rafter");
     home
 }
 

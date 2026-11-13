@@ -615,6 +615,55 @@ Scenario: 空日志采纳渲染空时间线
   当 boot 回填执行时
   那么 无错误且时间线为空，后续 live 事件正常折入
 
+Scenario: footer 展示已落定 token 速率与缓存命中率
+  Test:
+    Package: fr-tui
+    Filter: footer_shows_the_settled_token_rate_and_cache_hit
+  假设 一轮 10 秒 turn 产出 100 output tokens 且 usage 含 900 cached-read 与 100 uncached input
+  当 turn/end 落定后渲染 footer
+  那么 显示 `10 tokens/s` 且显示 `hit 90.0%`
+
+Scenario: footer 运行中展示实时 token 速率
+  Test:
+    Package: fr-tui
+    Filter: footer_shows_the_live_token_rate_while_running
+  假设 一轮 turn 已开始且流内 usage 累计 100 output tokens
+  当 turn 运行至 2.5 秒时渲染 footer
+  那么 显示按 turn 耗时实时计算的 `40 tokens/s`
+
+Scenario: ctx 百分比只对照路由声明窗口
+  Test:
+    Package: fr-tui
+    Filter: footer_hides_context_percent_without_a_declared_window
+  假设 会话已产生 usage（ctx_used>0）但路由未声明 context window
+  当 渲染 footer 时
+  那么 ctx 段隐藏（禁用任何编造的默认窗口值）
+
+Scenario: 固定 subagent 卡片随运行代理出现与退役
+  Test:
+    Package: fr-tui
+    Filter: the_fixed_subagent_card_shows_running_delegations
+  假设 输入栏上方固定卡片区存在
+  当 subagent 工具调用在途时
+  那么 卡片逐行显示名字（description）· 任务（prompt）· 运行时长（call 起算）；匹配 ToolResult 落定后卡片行退役
+  并且 无在途代理时卡片整体隐藏
+
+Scenario: 卡片四角锐角渲染
+  Test:
+    Package: fr-tui
+    Filter: cards_render_sharp_corners_not_rounded
+  假设 审批卡与 docked 卡渲染中
+  当 检查四角字符时
+  那么 渲染 ┌ ┐ └ ┘ 平角且不出现 ╭ ╮ ╰ ╯ 圆角（2026-11-13 视觉裁决）
+
+Scenario: 活动行空闲与运行标记不被边框带遮蔽
+  Test:
+    Package: fr-tui
+    Filter: the_activity_row_renders_the_idle_marker
+  假设 空闲会话与运行中会话各渲染一帧
+  当 检查活动行时
+  那么 空闲帧显示 `· idle` 且运行帧显示 `● running`（新增卡片区不得挤占/覆盖活动行——2026-11-13 tmux 冒烟超时根修的回归钉）
+
 ## Questions
 
 - Source trace: doc/prd.md#18.2: TUI 字段级规格（技术栈、布局、键位表、审批卡、问题对话框、渲染、终端生命周期、搬运清单、补全）, confidence: high（PRD 18.2 字段级）

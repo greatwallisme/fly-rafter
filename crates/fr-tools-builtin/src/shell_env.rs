@@ -296,7 +296,7 @@ impl FrozenEnv {
 }
 
 /// Resolves the harness home (dsh `resolveDshHome`): the explicit
-/// override, then `FR_HOME`, then `~/.fr` under the user home.
+/// override, then `FR_HOME`, then `~/.fly-rafter` under the user home.
 ///
 /// # Errors
 ///

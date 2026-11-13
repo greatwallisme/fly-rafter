@@ -107,6 +107,43 @@ fn fetch_title(link: &HostLink, session_id: &str) -> Result<Option<String>, Stri
         .map(str::to_owned))
 }
 
+/// The route's declared context window (`{provider, model}` →
+/// `{context: {contextWindow}}`; `None` when the route declares none).
+fn fetch_context_window(
+    link: &HostLink,
+    provider: &str,
+    model_id: &str,
+) -> Result<Option<u64>, String> {
+    let reply = link.require(
+        llm::SERVICE_NAME,
+        llm::METHOD_RESOLVE_MODEL_INFO,
+        &json!({ "provider": provider, "model": model_id })
+            .to_string()
+            .into_bytes(),
+    )?;
+    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
+    Ok(value
+        .get("context")
+        .and_then(|context| context.get("contextWindow"))
+        .and_then(Value::as_u64))
+}
+
+/// Resolves the model's declared context window into the model (the
+/// footer `ctx %` denominator). Degrades silently: a route that declares
+/// no window leaves the segment hidden rather than failing the boot or
+/// rendering against a fabricated default.
+pub(crate) fn resolve_context_window(link: &HostLink, model: &mut Model) {
+    if model.ctx_window != 0 {
+        return;
+    }
+    let (Some(provider), Some(model_id)) = (model.provider.clone(), model.model.clone()) else {
+        return;
+    };
+    if let Ok(Some(window)) = fetch_context_window(link, &provider, &model_id) {
+        model.ctx_window = window;
+    }
+}
+
 /// The latest logged model route: the last `request/header` config, else the
 /// last committed assistant message's source route (the dsh `resumeRoute`).
 #[must_use]
@@ -231,6 +268,9 @@ pub(crate) fn boot_backfill(
             return Err(format!(
                 "session is complete, but route is currently unavailable ({provider}/{model_id})"
             ));
+        }
+        if let Ok(Some(window)) = fetch_context_window(link, &provider, &model_id) {
+            model.ctx_window = window;
         }
     }
     replay(model, &events)?;

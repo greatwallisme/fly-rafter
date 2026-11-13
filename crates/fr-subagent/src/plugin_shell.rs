@@ -201,10 +201,26 @@ impl ShellState {
             | wire::METHOD_SUBAGENT_FORK_TOOL_EXECUTE
             | wire::METHOD_SEND_MESSAGE_TOOL_EXECUTE
             | wire::METHOD_INTERRUPT_TOOL_EXECUTE => self.tool_execute(method, request),
-            wire::METHOD_LIST_AGENTS_TOOL_EXECUTE => self
-                .runtime
-                .list_agents_execute(request)
-                .map_err(|error| error_text(&error)),
+            wire::METHOD_LIST_AGENTS_TOOL_EXECUTE => {
+                // The tools pipeline's execute frame is `{call:
+                // WireExecution}` — the same shape `tool_execute` unwraps;
+                // the listing body reads the top-level `{agent, args}`
+                // face (bug.md: passing the raw frame made the tool fail
+                // closed on every call).
+                let call = request
+                    .get("call")
+                    .ok_or_else(|| "subagent tool execute frame requires call".to_owned())?;
+                let caller = call
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
+                self.runtime
+                    .list_agents_execute(&json!({
+                        "agent": caller,
+                        "args": call.get("arguments").cloned().unwrap_or(Value::Null),
+                    }))
+                    .map_err(|error| error_text(&error))
+            }
             wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => {
                 if !self.runtime.model_selection_enabled() {
                     return Ok(json!({
@@ -1103,5 +1119,175 @@ mod tests {
             "fork",
             "the fork twin keeps its fixed provider"
         );
+    }
+
+    #[test]
+    fn list_agents_tool_execute_unwraps_the_pipeline_frame() {
+        // The tools pipeline's execute frame is `{call:{agent,arguments}}`
+        // (the shape tool_execute documents); the listing arm must unwrap
+        // the same frame instead of reading top-level fields (bug.md).
+        let state = test_shell();
+        let reply = state
+            .serve(
+                wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
+                br#"{"call":{"agent":"parent-1","arguments":{}}}"#,
+            )
+            .expect("the listing answers over the real pipeline frame");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
+        assert_eq!(parsed["text"], serde_json::json!("(no subagents)"));
+
+        // The descendants scope rides the same frame.
+        let reply = state
+            .serve(
+                wire::METHOD_LIST_AGENTS_TOOL_EXECUTE,
+                br#"{"call":{"agent":"parent-1","arguments":{"scope":"descendants"}}}"#,
+            )
+            .expect("the descendants scope answers");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
+        assert_eq!(parsed["text"], serde_json::json!("(no subagents)"));
+
+        // A frame without the call wrapper refuses with the same shape
+        // the other tool arms use.
+        let error = state
+            .serve(wire::METHOD_LIST_AGENTS_TOOL_EXECUTE, br#"{"agent":"x"}"#)
+            .expect_err("a frame without call refuses");
+        assert!(
+            error.contains("requires call"),
+            "the refusal names the missing frame: {error}"
+        );
+    }
+
+    /// One shell over a fake host vtable: every service require answers
+    /// an empty session observation (the listing's only seam call).
+    fn test_shell() -> super::ShellState {
+        let outbound = super::Outbound::new(fake_host());
+        let seams: std::sync::Arc<dyn crate::manager::Seams> =
+            std::sync::Arc::new(super::WireSeams::new(outbound));
+        let manager = crate::manager::Manager::new(
+            seams,
+            crate::manager::Config {
+                max_depth: 1,
+                max_active: 8,
+            },
+        );
+        let runtime = crate::runtime::Runtime::new(
+            manager,
+            crate::manager::ConfiguredDepth::HostDefault,
+            false,
+        );
+        super::ShellState {
+            runtime,
+            default_provider: "spawn".to_owned(),
+            tool_depth: crate::manager::ConfiguredDepth::HostDefault,
+            outbound,
+        }
+    }
+
+    /// A fake host whose every require answers an empty session
+    /// observation and whose other entries are inert no-ops.
+    fn fake_host() -> dougong_abi::HostExports {
+        /// The empty observation every require answers (the fake host).
+        const OBSERVATION: &[u8] = br#"{"source":"live","inheritedEventCount":0,"events":[]}"#;
+
+        unsafe extern "C" fn fake_require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let written = OBSERVATION.len().min(cap);
+            // SAFETY: the caller-owned buffer contract guarantees `cap`
+            // writable bytes at `out_buf` and a valid `out_len` slot, and
+            // `written <= cap` bounds both writes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(OBSERVATION.as_ptr(), out_buf, written);
+                *out_len = written;
+            }
+            dougong_abi::STATUS_OK
+        }
+
+        dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require: fake_require,
+            emit: fake_noop_emit,
+            grant: fake_noop_grant,
+            dispatch: fake_noop_dispatch,
+            realm_spawn: fake_noop_realm_spawn,
+            realm_retire: fake_noop_realm_retire,
+            realm_require: fake_noop_realm_require,
+        }
+    }
+
+    unsafe extern "C" fn fake_noop_emit(
+        _host: *mut std::os::raw::c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _payload: *const u8,
+        _payload_len: usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn fake_noop_grant(
+        _host: *mut std::os::raw::c_void,
+        _target_service: *const u8,
+        _target_service_len: usize,
+        _granted_service: *const u8,
+        _granted_service_len: usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn fake_noop_dispatch(
+        _host: *mut std::os::raw::c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _mode: u32,
+        _payload: *const u8,
+        _payload_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn fake_noop_realm_spawn(
+        _host: *mut std::os::raw::c_void,
+        _realm: u64,
+        _path: *const u8,
+        _path_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn fake_noop_realm_retire(
+        _host: *mut std::os::raw::c_void,
+        _child: u64,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn fake_noop_realm_require(
+        _host: *mut std::os::raw::c_void,
+        _realm: u64,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
     }
 }

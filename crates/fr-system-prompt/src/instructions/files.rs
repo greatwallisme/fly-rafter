@@ -556,7 +556,7 @@ mod tests {
     fn discovery_orders_globals_then_chain_base_then_local() {
         let mut seam = MemoryFs::new();
         let resolved = discovery("/home/u");
-        seam.write("/home/u/.fr/AGENTS.md", "fr global");
+        seam.write("/home/u/.fly-rafter/AGENTS.md", "fr global");
         seam.write("/w/proj/AGENTS.md", "root");
         seam.write("/w/proj/pkg/AGENTS.md", "pkg");
         seam.write("/w/proj/pkg/AGENTS.local.md", "local");
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(
             displays,
             [
-                "~/.fr/AGENTS.md",
+                "~/.fly-rafter/AGENTS.md",
                 "AGENTS.md",
                 "pkg/AGENTS.md",
                 "pkg/AGENTS.local.md"
@@ -673,8 +673,8 @@ mod tests {
             "/w/proj",
             &resolved,
         );
-        assert_eq!(global.absolute_path, "/home/u/.fr/AGENTS.md");
-        assert_eq!(global.display_path, "~/.fr/AGENTS.md");
+        assert_eq!(global.absolute_path, "/home/u/.fly-rafter/AGENTS.md");
+        assert_eq!(global.display_path, "~/.fly-rafter/AGENTS.md");
         let project = scope_instruction_file(
             &crate::instructions::render::candidate_scope_key("pkg", "AGENTS.md"),
             "/w/proj",

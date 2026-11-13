@@ -2,7 +2,7 @@
 //! local store configuration (the dsh `attachment-local` `Config`).
 //!
 //! The fr home mapping follows the established brand map: `DSH_HOME` to
-//! `FR_HOME`, `~/.dsh` to `~/.fr` (the fr-tools-builtin shell-env
+//! `FR_HOME`, `~/.dsh` to `~/.fly-rafter` (the fr-tools-builtin shell-env
 //! judgment).
 
 use fr_wire::ImageMediaType;
@@ -87,7 +87,7 @@ impl ImageAttachmentLimits {
 /// The local store configuration (the dsh `attachment-local` `Config`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentConfig {
-    /// Explicit harness home; omitted follows `FR_HOME`, then `~/.fr`.
+    /// Explicit harness home; omitted follows `FR_HOME`, then `~/.fly-rafter`.
     pub home: Option<String>,
     /// Maximum encoded bytes accepted for one submitted image.
     pub max_image_bytes: u64,

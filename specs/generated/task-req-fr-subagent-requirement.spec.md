@@ -140,6 +140,15 @@ Scenario: 诊断行与状态
   当 列举时
   那么 产出 diagnostic 行（corrupt/unsupported/unavailable）且活跃行 status 为 running
 
+Scenario: list_agents 工具 execute 帧过真实管线
+  Test:
+    Package: fr-subagent
+    Filter: list_agents_tool_execute_unwraps_the_pipeline_frame
+  假设 工具管线以 `{call:{agent,arguments}}` execute 帧调用 list_agents（含 scope 参数与空参两形）
+  当 壳臂分发时
+  那么 解 call 帧取调用者与参数后应答列表文本（空态 `(no subagents)`），不因顶层缺 agent 字段拒绝
+  并且 缺 call 包装帧按同族形状拒绝（requires call）
+
 Scenario: 激活池超限
   Test: the_activation_pool_enforces_the_active_child_limit
   假设 活跃子代达 maxActiveSubagents 上限后再次 spawn

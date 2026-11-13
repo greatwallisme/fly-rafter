@@ -305,3 +305,20 @@ fr: acp: frame delivery failed: the ACP connection is closed
 **2026-11-12 收官勘误**：show-reasoning 初值链=setup _config 解析→ShellState→adopt→run_ui→ui_loop 覆盖 Model 缺省（fr-schema rail 仅声明+校验+dump 面）；补全条目 name/description 逐字（hint 面由帮助行承载）。
 **冒烟 5d 探点根修**：首轮败=cdylib 工件过时（check/test/clippy 不产 cdylib，冒烟命令面探点=真装配链探点须 cargo build --workspace 后跑）——装配完备性纪律冒烟条款的工件新鲜度推论，记入 findings。
 
+
+### Phase 35 — TUI 缺陷修复 + 状态栏指标/卡片/性能 + 家目录统一（2026-11-13 用户报障批）
+**Status:** complete（六子片全落地；用户五裁=家目录 .fly-rafter+一次性迁移/状态栏 ctx%+tokens/s+hit% 无 rss+cpu/subagent 固定卡片/锐角/ctx 窗口禁默认值；lifecycle TUI 95/95+subagent 29/29 quality 1.0；guard 4 线=Phase 28a/30 既有队列+ptc 负载族零新增；知识三门 0；四关收口见 progress.md）
+
+**批源**：bug.md（list_agents 恒失败，根因已核实）；用户增项=状态栏 ctx%/tokens/s/hit%（不要 rss/cpu）+ subagent 运行时输入栏上方固定卡片（名字/任务/时长）+ 性能（CPU>50% 单核、内存>120MB）+ 家目录 .fr/.fly-rafter 合一（用户定性设计缺陷）+ 卡片锐角（圆角不舒服）；参照面=~/project/shadow TUI。
+
+**子片**：
+- **35a list_agents 根修**：壳臂（fr-subagent plugin_shell.rs:204-207）解 call 帧重组 `{agent, args: call.arguments}` 交 runtime（对齐 tool_execute 判例 plugin_shell.rs:261-271）；先失败钉测（serve 18 走 `{call:{agent,arguments:{}}}` 空态文本=dsh list-agents 同款）后修；TUI spec/subagent spec 补装配帧场景；lifecycle/guard 收口。
+- **35b 状态栏指标**：model 累加 cache_read/input/output + per-turn 计时（TurnStart/TurnEnd）；ctx_used=最近 usage 提示侧总量；ctx_window=fr-llm listModels 应答加 contextWindow 声明字段（additive）；footer 增 `ctx {p}%`（接通真实数据）/`{rate} tokens/s`/`hit {h}%`（hit=cache_read/(cache_read+input)，shadow stats_segments 语义）；不移植 rss/cpu。
+- **35c subagent 固定卡片**：输入栏上方固定带，无运行子代理隐藏；行=`description（名字）· prompt 截断（任务）· 运行时长`；时长锚=catalog childCreatedAt（载荷已有，TUI 补读）；运行态=父会话 subagent/subagent_fork ToolCall→ToolResult 生命周期；锐角。
+- **35d 性能**：脏标记绘制（shadow contract 176 判例：事件/键/应答置脏；tick 仅活动时钟/指示器相位推进置脏；空闲零绘制）；release profile strip；修后实测 RSS/CPU 如实回报（基线=105MB 未 strip dylibs+22MB 宿主）。
+- **35e 家目录统一**：字面量全归一名（待裁 .fly-rafter 推荐 / .fr）+PRD 19.2 条 33 修正+extract 钉测面同步（fr-system-prompt 文本引用 `~/.fr` 处）；存量迁移（待裁）。
+- **35f 锐角**：ui.rs 4 处 BorderType::Rounded→平角（702/729/755/832）。
+
+**合同面**：TUI spec 补场景（指标段/卡片/角形）+ fr-subagent spec 补装配帧场景；lint 0.7→lifecycle→guard→stamp 七步收口。
+
+**用户两裁（2026-11-13）**：家目录=`~/.fly-rafter`（19.2 条 33 修正为偏离更正）；存量=`~/.fr/attachments` 一次性迁移入 `~/.fly-rafter/attachments`（代码不含迁移逻辑）。

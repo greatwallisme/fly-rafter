@@ -3,17 +3,17 @@
 //! plus the home-path resolution it leans on, verbatim semantics).
 //!
 //! Brand mapping for the harness home (a runtime directory fact, not
-//! extracted prose): `FR_HOME` / `~/.fr` stand in for `DSH_HOME` /
+//! extracted prose): `FR_HOME` / `~/.fly-rafter` stand in for `DSH_HOME` /
 //! `~/.dsh`; the shared agents root keeps `.agents` under
 //! `FR_AGENTS_HOME`.
 
 use serde::{Deserialize, Serialize};
 
 /// Directory name for the default Fly Rafter home under the OS home.
-pub const FR_HOME_DIR_NAME: &str = ".fr";
+pub const FR_HOME_DIR_NAME: &str = ".fly-rafter";
 
 /// Stable user-facing display form for the default Fly Rafter home.
-pub const DEFAULT_FR_HOME_DISPLAY: &str = "~/.fr";
+pub const DEFAULT_FR_HOME_DISPLAY: &str = "~/.fly-rafter";
 
 /// Environment variable that overrides the default Fly Rafter home.
 pub const FR_HOME_ENV: &str = "FR_HOME";
@@ -102,7 +102,7 @@ pub fn resolve_root(
     resolve_path(cwd, &expand_home_path(&selected, home))
 }
 
-/// The default Fly Rafter home (`~/.fr`).
+/// The default Fly Rafter home (`~/.fly-rafter`).
 #[must_use]
 pub fn default_fr_home(home: &str) -> String {
     format!("{home}/{FR_HOME_DIR_NAME}")
@@ -374,15 +374,29 @@ mod tests {
             FR_HOME_ENV,
             "/home/u",
             "/w",
-            "/home/u/.fr",
+            "/home/u/.fly-rafter",
         );
         assert_eq!(resolved, "/cfg");
-        let resolved = resolve_root(None, &lookup, FR_HOME_ENV, "/home/u", "/w", "/home/u/.fr");
+        let resolved = resolve_root(
+            None,
+            &lookup,
+            FR_HOME_ENV,
+            "/home/u",
+            "/w",
+            "/home/u/.fly-rafter",
+        );
         assert_eq!(resolved, "/env/home");
         let blank = HashMap::from([(FR_HOME_ENV.to_string(), "   ".to_string())]);
         let lookup = |name: &str| blank.get(name).cloned();
-        let resolved = resolve_root(None, &lookup, FR_HOME_ENV, "/home/u", "/w", "/home/u/.fr");
-        assert_eq!(resolved, "/home/u/.fr");
+        let resolved = resolve_root(
+            None,
+            &lookup,
+            FR_HOME_ENV,
+            "/home/u",
+            "/w",
+            "/home/u/.fly-rafter",
+        );
+        assert_eq!(resolved, "/home/u/.fly-rafter");
     }
 
     #[test]
@@ -402,17 +416,17 @@ mod tests {
     fn root_display_labels_the_default_and_the_override() {
         assert_eq!(
             root_display(
-                "/home/u/.fr",
-                "/home/u/.fr",
+                "/home/u/.fly-rafter",
+                "/home/u/.fly-rafter",
                 DEFAULT_FR_HOME_DISPLAY,
                 FR_HOME_ENV
             ),
-            "~/.fr"
+            "~/.fly-rafter"
         );
         assert_eq!(
             root_display(
                 "/opt/fr",
-                "/home/u/.fr",
+                "/home/u/.fly-rafter",
                 DEFAULT_FR_HOME_DISPLAY,
                 FR_HOME_ENV
             ),

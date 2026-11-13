@@ -814,7 +814,7 @@ mod tests {
     #[test]
     fn scope_detection_covers_both_global_spellings() {
         assert_eq!(
-            scope_for_display_path("~/.fr/AGENTS.md"),
+            scope_for_display_path("~/.fly-rafter/AGENTS.md"),
             USER_GLOBAL_DIRECTORY
         );
         assert_eq!(
@@ -862,9 +862,9 @@ mod tests {
 
     #[test]
     fn additional_sections_state_their_applicability() {
-        let global = loaded("~/.fr/AGENTS.md", "content");
+        let global = loaded("~/.fly-rafter/AGENTS.md", "content");
         let text = additional_section_text(&global);
-        assert!(text.contains("Additional instructions from: ~/.fr/AGENTS.md"));
+        assert!(text.contains("Additional instructions from: ~/.fly-rafter/AGENTS.md"));
         assert!(text.contains(USER_GLOBAL_APPLICABILITY));
         let scoped = loaded("pkg/CLAUDE.md", "content");
         let text = additional_section_text(&scoped);

@@ -319,6 +319,20 @@ pub struct SubagentRow {
     pub label: Option<String>,
     /// The discovery mode (`one-shot`/`continuable`/`external`/`unknown`).
     pub mode: String,
+    /// The child's creation time (epoch ms) from `childCreatedAt`.
+    pub created_at: u64,
+}
+
+/// One in-flight delegation row (the fixed subagent card's projection
+/// over the open `subagent`/`subagent_fork` tool cards).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationRow {
+    /// The model-written description (the agent's display name).
+    pub label: String,
+    /// The delegated prompt (the running task).
+    pub task: String,
+    /// When the delegation call arrived (epoch ms); the duration anchor.
+    pub started_ms: i64,
 }
 
 /// The TUI model.
@@ -392,8 +406,23 @@ pub struct Model {
     pub usage_in: u64,
     /// The output token total.
     pub usage_out: u64,
-    /// The context-window percentage, when known.
-    pub context_percent: Option<f64>,
+    /// The session-cumulative cached-read token total.
+    pub usage_cache_read: u64,
+    /// The session-cumulative cache-write token total.
+    pub usage_cache_write: u64,
+    /// The prompt-side token count of the latest model call (uncached
+    /// input plus the cache read and write legs).
+    pub ctx_used: u64,
+    /// The route's declared context window in tokens; zero means the
+    /// route declared none (the percentage stays hidden rather than
+    /// rendering against a fabricated default).
+    pub ctx_window: u64,
+    /// The latest turn's start time (epoch ms), while one runs.
+    turn_started_ms: Option<i64>,
+    /// The output tokens produced by the running turn.
+    turn_out: u64,
+    /// The settled output-token rate of the most recent turn.
+    last_tok_per_sec: Option<f64>,
     /// The last `agent/error` message, cleared by a later turn end.
     pub failure: Option<String>,
     /// The armed idle-exit state (double Ctrl+C within three seconds).
@@ -442,7 +471,13 @@ impl Model {
             turn: 0,
             usage_in: 0,
             usage_out: 0,
-            context_percent: None,
+            usage_cache_read: 0,
+            usage_cache_write: 0,
+            ctx_used: 0,
+            ctx_window: 0,
+            turn_started_ms: None,
+            turn_out: 0,
+            last_tok_per_sec: None,
             failure: None,
             exit_armed: false,
             allow_session: Vec::new(),
@@ -465,11 +500,14 @@ impl Model {
             SessionEventData::TurnStart(data) => {
                 self.turn = data.turn;
                 self.running = true;
+                self.turn_started_ms = Some(event.time);
+                self.turn_out = 0;
             }
             SessionEventData::TurnEnd(_) => {
                 self.running = false;
                 self.failure = None;
                 self.finish_stream();
+                self.end_turn(event.time);
             }
             SessionEventData::UserMessage(message) => match split_user_message(message) {
                 UserSplit::Prompt(text) => {
@@ -500,8 +538,7 @@ impl Model {
                     self.blocks.push(Block::Assistant(text));
                 }
                 if let Some(usage) = &data.usage {
-                    self.usage_in = self.usage_in.saturating_add(usage.input_tokens);
-                    self.usage_out = self.usage_out.saturating_add(usage.output_tokens);
+                    self.apply_usage(usage);
                 }
             }
             SessionEventData::ToolCall(data) => {
@@ -678,6 +715,10 @@ impl Model {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .to_owned(),
+            created_at: data
+                .get("childCreatedAt")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
         };
         match self.subagents.iter_mut().find(|entry| entry.id == id) {
             Some(entry) => *entry = row,
@@ -902,6 +943,123 @@ impl Model {
                 card.started_ms = Some(now_ms);
             }
         }
+    }
+
+    /// Accumulates one call's usage into the session totals, the running
+    /// turn's output count, and the prompt-side context footprint (the
+    /// closest observable context usage).
+    fn apply_usage(&mut self, usage: &fr_wire::call_config::TokenUsage) {
+        self.usage_in = self.usage_in.saturating_add(usage.input_tokens);
+        self.usage_out = self.usage_out.saturating_add(usage.output_tokens);
+        self.turn_out = self.turn_out.saturating_add(usage.output_tokens);
+        let cache_read = usage.cache_read_tokens.unwrap_or(0);
+        let cache_write = usage.cache_write_tokens.unwrap_or(0);
+        self.usage_cache_read = self.usage_cache_read.saturating_add(cache_read);
+        self.usage_cache_write = self.usage_cache_write.saturating_add(cache_write);
+        self.ctx_used = usage
+            .input_tokens
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
+    }
+
+    /// Settles the running turn's output-token rate at its end.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token counts and millisecond spans observable here are far below \
+                  2^52; the f64 division mirrors the display arithmetic"
+    )]
+    fn end_turn(&mut self, ended_ms: i64) {
+        if let Some(started) = self.turn_started_ms {
+            let elapsed_ms = ended_ms.saturating_sub(started).max(1);
+            self.last_tok_per_sec = Some(self.turn_out as f64 / (elapsed_ms as f64 / 1000.0));
+        }
+        self.turn_started_ms = None;
+        self.turn_out = 0;
+    }
+
+    /// The context-window percentage, when both the usage and the
+    /// route's declared window are known; a route without a declared
+    /// window hides the segment rather than rendering a fabricated
+    /// default.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "context windows are far below 2^52 tokens; the f64 ratio \
+                  only feeds the display formatter"
+    )]
+    #[must_use]
+    pub fn context_percent(&self) -> Option<f64> {
+        if self.ctx_window == 0 || self.ctx_used == 0 {
+            return None;
+        }
+        Some(100.0 * self.ctx_used as f64 / self.ctx_window as f64)
+    }
+
+    /// The steady-state prompt-cache hit percentage (cached reads over
+    /// cached plus uncached input); `None` before any usage lands.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token counts are far below 2^52; the f64 ratio only feeds \
+                  the display formatter"
+    )]
+    #[must_use]
+    pub fn cache_hit_percent(&self) -> Option<f64> {
+        let denominator = self.usage_cache_read.saturating_add(self.usage_in);
+        if denominator == 0 {
+            return None;
+        }
+        Some(100.0 * self.usage_cache_read as f64 / denominator as f64)
+    }
+
+    /// The output-token rate: live while a turn runs (the running turn's
+    /// tokens over its elapsed time), the settled figure afterwards.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token counts and millisecond spans observable here are far \
+                  below 2^52; the f64 division mirrors the display arithmetic"
+    )]
+    #[must_use]
+    pub fn tok_per_sec(&self, now_ms: i64) -> Option<f64> {
+        if self.running {
+            let started = self.turn_started_ms?;
+            let elapsed_ms = now_ms.saturating_sub(started).max(1);
+            return Some(self.turn_out as f64 / (elapsed_ms as f64 / 1000.0));
+        }
+        self.last_tok_per_sec
+    }
+
+    /// The in-flight delegation tool calls, newest first — the fixed
+    /// subagent card's row set. A delegation is in flight from its
+    /// `subagent`/`subagent_fork` tool call until the matching result
+    /// settles the card.
+    #[must_use]
+    pub fn running_delegations(&self) -> Vec<DelegationRow> {
+        self.blocks
+            .iter()
+            .rev()
+            .filter_map(|block| match block {
+                Block::Tool(card)
+                    if matches!(card.name.as_str(), "subagent" | "subagent_fork")
+                        && card.finished_ms.is_none() =>
+                {
+                    let arguments: Value =
+                        serde_json::from_str(&card.arguments).unwrap_or(Value::Null);
+                    Some(DelegationRow {
+                        label: arguments
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        task: arguments
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        started_ms: card.created_ms,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The current tool-card state for rendering.

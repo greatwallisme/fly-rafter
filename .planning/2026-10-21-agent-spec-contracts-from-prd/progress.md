@@ -3251,3 +3251,18 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - 七步流：lifecycle TUI spec 90/90 全 pass quality 1.0；guard 4 check 失败全分类=config 10 skip（Phase 28a 队列）+session-v4/projections 各 1 skip（Phase 30 队列）+ptc spec 1 fail（同负载形态，直跑全绿）；spec 91 场景 quality 100%。
 - 测试纪律条款入项目 CLAUDE.md（2026-11-13 用户裁定）：长任务全量落盘 /tmp、单实例、不许无脑重跑（解析脚本与运行解耦）、前台等待不轮询、flake 复现 3 次同路径。
 - 教训：guard 我连发 4 次全打断/杀（3-strike 纪律违反+把前台超时误当任务死）——已落条款防再发。
+
+## 2026-11-13 — Phase 35 实现中回执（TUI 缺陷修复批）
+- 用户五裁：家目录=`~/.fly-rafter`+一次性迁移；状态栏加 ctx%/tokens/s/hit% 不要 rss/cpu；subagent 输入栏上方固定卡片（名字/任务/时长）；卡片锐角；ctx% 窗口必须来自路由声明值（禁默认值）。参照 shadow TUI。
+- 35a list_agents 根修：壳臂解 `{call:{agent,arguments}}` 帧重组 `{agent,args}` 交 runtime（plugin_shell.rs dispatch 臂）；fake-vtable 钉测 `list_agents_tool_execute_unwraps_the_pipeline_frame`（RED=原 BAD_REQUEST 复现→GREEN）；fr-subagent 70 测+clippy 零。
+- 35b 状态栏：model 增 usage_cache_read/write、ctx_used（最近调用提示侧=input+cache_read+cache_write）、ctx_window（0=未知隐藏，禁编造默认）；turn 计时（TurnStart/TurnEnd）；footer 增 `{rate} tokens/s`（运行实时/落定显示，≥10 取整）与 `hit {h:.1}%`（cache_read/(cache_read+input)）；窗口经 llm RESOLVE_MODEL_INFO（method 6，既有面零 wire 改动）在 boot 解析（backfill resolve_context_window，静默降级）。
+- 35c 固定卡片：`running_delegations()` 投影未落定 subagent/subagent_fork Tool 卡（description=名字、prompt=任务、created_ms=时长锚）；输入栏上方新带（subagent 面板与活动行之间），无在途隐藏；行=名字·任务(60字截断)·format_elapsed。
+- 35d 性能：select 循环脏标记绘制（事件/键/应答置脏；tick 仅 running 或补全菜单打开置脏；空闲零绘制——shadow contract-176 判例）；release profile strip（105M→80M dylibs、22.2M→15.5M 宿主）。
+- 35e 家目录：fr-attachment local.rs 与 fr-system-prompt instructions/config.rs 字面量统一 `.fly-rafter`；全仓清扫（schema 描述/shell_env 注释/upload_index 测试路径）；PRD 19.2 条 33 更正备案（2026-11-13 裁决）；一次性迁移 `~/.fr/attachments`→`~/.fly-rafter/attachments`（5 内容寻址对象本就重复，合并后 `~/.fr` 已删）。
+- 35f 锐角：ui.rs 4 处 BorderType::Rounded→Plain；钉测 `cards_render_sharp_corners_not_rounded`（┌┐└┘ 在、╭╮╰╯ 无）。
+- 合同：TUI spec +5 场景（速率/实时/ctx 窗口门/卡片/锐角）、subagent spec +1 装配帧场景；lint 双双过（exit 0，仅既有 advisory）。
+- 教训：Cargo.toml `[profile.release]` 误插在 workspace 表中途把 members 吞进 profile → cargo 报 workspace no members；fmt 修复。**写后即验判例+1**。
+- 新测：fr-tui 64 全绿+clippy 零；fr-attachment 35、fr-system-prompt 116（FR_DSH_SOURCE）、fr-schema 1、fr-tools-builtin 412（FR_DSH_SOURCE）、fr-llm-deepseek 88 全绿。
+- **2026-11-13 Phase 35 收口回执**：lifecycle TUI 96/96 quality 1.0 + subagent 29/29；stamp 干跑双 Spec-Passing true；guard 4 线=Phase 28a/30 既有队列+ptc 负载族（零新增）；知识三门 0；fmt/clippy/doc 全绿；workspace test 全量 5 败全分类（acp_delegate×2=cdylib 工件新鲜度前置已补 debug build、headless_run×2+host_boot×1=负载形态族隔离全绿、residue×1=/tmp 旧残留清理后绿）；tui_smoke 直跑绿（8.6s）。
+- **根修三（本片真 bug）**：delegation 卡片带插入后 ui.rs 两条输入分隔线仍用字面 sections[6]/[8]（未随带序迁移更新）→ 第一分隔线覆盖活动行 → `· idle` 不渲染 → tmux 冒烟 `wait_for idle` 全挂。修复 sections[7]/[9] + 回归钉测 `the_activity_row_renders_the_idle_marker` + spec 场景一枚。
+- **教训两条**：①改插件 crate 后 `cargo test -p <crate>` 只刷 rlib，冒烟驱动的 cdylib 工件必须 `cargo build` 刷新（装配完备性纪律工件新鲜度推论，Phase 32 后第二次踩）；②stamp 干跑强制新鲜验证，lifecycle 可能消费缓存回执——合同级收口以 stamp 为准。

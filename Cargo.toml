@@ -163,3 +163,9 @@ unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 multiple_crate_versions = "allow"
 literal_string_with_formatting_args = "allow"
+
+# The release artifacts ship as dylib plugins plus the host binary; the
+# symbol tables buy no runtime capability but cost file size and mapped
+# pages across the 38-artifact assembly.
+[profile.release]
+strip = "symbols"

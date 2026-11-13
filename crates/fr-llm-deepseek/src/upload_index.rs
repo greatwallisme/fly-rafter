@@ -492,8 +492,8 @@ mod tests {
         let text = serde_json::to_string(&index).expect("serialize");
         assert_eq!(parse_index(&text).expect("round trip"), index);
         assert_eq!(
-            index_path(std::path::Path::new("/home/u/.fr")),
-            std::path::Path::new("/home/u/.fr/llm-deepseek/files-v3.json")
+            index_path(std::path::Path::new("/home/u/.fly-rafter")),
+            std::path::Path::new("/home/u/.fly-rafter/llm-deepseek/files-v3.json")
         );
         assert_eq!(OWNED_FILE_PREFIX, "dsh-");
 

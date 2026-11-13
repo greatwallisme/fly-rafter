@@ -8,7 +8,7 @@
 //! The shell provides the `attachments` service (2026-10-27 Q78-A; the
 //! Q16b-1A durable-store face): the limits snapshot and the image
 //! save the `read_image` tool consumes over the wire, over a store assembled
-//! from the deployment defaults (`FR_HOME`, then `~/.fr`). The binary
+//! from the deployment defaults (`FR_HOME`, then `~/.fly-rafter`). The binary
 //! payload rides the shared base64 codec.
 
 use crate::limits::AttachmentConfig;

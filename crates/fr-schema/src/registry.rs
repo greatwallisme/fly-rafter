@@ -662,7 +662,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                         ),
                         optional_string_property(
                             "fr-home",
-                            "Harness config root; defaults to `$FR_HOME` or `~/.fr`.",
+                            "Harness config root; defaults to `$FR_HOME` or `~/.fly-rafter`.",
                         ),
                         optional_string_property(
                             "agents-home",
@@ -1338,7 +1338,7 @@ fn attachment_row() -> Schema {
     object(vec![
         optional_string_property(
             "home",
-            "Explicit harness home; omitted follows FR_HOME, then ~/.fr.",
+            "Explicit harness home; omitted follows FR_HOME, then ~/.fly-rafter.",
         ),
         integer_property(
             "max-image-bytes",
