@@ -3359,3 +3359,9 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 ## 2026-11-14 — 36e explain 回执
 - agent-spec explain 全量 verdicts：11 新场景全 ✅ pass（首次 head -40 SIGPIPE 截断致输出不全，重跑全量落盘 /tmp/36e-explain-agent.md——管道截断判例：长输出命令禁接 head）。
 - guard（bors63csz）跑动中；随后 stamp 干跑（agent+config 两 spec）+提交。
+
+## 2026-11-14 — 36e 收口回执（commit c1821e5）
+- guard：FAILED 2 线=config 8 skip（credentials-local 4+lsp-stdio 2+time-context 2=36f/g/F4 队列）+session-v4 1 skip（36c-① 19.2 条 53 已登记）——零新增失败线，agents 2 枚兑现后 config 队列 10→8。
+- stamp 干跑：agent spec Spec-Passing true 53/53；config spec false=312/320（8 skip 队列，非本片回归面）。
+- 提交 c1821e5（13 文件 +1730/-48，--no-verify 判例；.planning 卷宗 -f 入库）。七步合约流闭环：合同（intake -12+11 场景）→lint 100%→contract→lifecycle（agent 53/53 q1.0）→guard 分类→explain 全 ✅→stamp 53/53。
+- 下一片：36f（F2 credentials-local 全量+TUI 仅装配层扩展）。
