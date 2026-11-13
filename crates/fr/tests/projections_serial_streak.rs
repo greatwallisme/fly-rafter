@@ -1,8 +1,8 @@
 //! The projections spec's serial-streak acceptance, automated (Phase 30
-//! 验收铁律): the acp_delegate e2e is the ring-regression vehicle, and the
+//! 验收铁律): the `acp_delegate` e2e is the ring-regression vehicle, and the
 //! contract requires six consecutive serial green runs with zero hangs and
 //! zero reentrancy quick-fails. The test locates the already-built
-//! acp_delegate test binary next to itself and drives it serially, failing
+//! `acp_delegate` test binary next to itself and drives it serially, failing
 //! loud on any non-green iteration or pump-lane panic signature.
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ const STREAK_LEN: usize = 6;
 /// The delegate e2e whose serial green run is the ring-regression vehicle.
 const VEHICLE_PREFIX: &str = "acp_delegate-";
 
-/// Locates the newest built acp_delegate test binary next to this test
+/// Locates the newest built `acp_delegate` test binary next to this test
 /// binary. Fails loud with the build instruction when absent (the same
 /// cdylib-artifact freshness doctrine as the other process-level suites).
 fn vehicle_binary() -> Option<PathBuf> {
