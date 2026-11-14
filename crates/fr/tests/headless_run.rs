@@ -297,7 +297,7 @@ fn json_run_completes_with_the_first_and_last_frames_pinned() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<serde_json::Value> = stdout
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{line}: {error}")))
+        .map(|line| serde_json::from_str(line).expect(line))
         .collect();
     assert!(
         lines.len() >= 3,
@@ -327,9 +327,9 @@ fn json_run_completes_with_the_first_and_last_frames_pinned() {
     // (the Q5A artifact).
     for line in stdout.lines() {
         let frame: serde_json::Value = serde_json::from_str(line).expect("json line");
-        if let Err(violations) = fr_schema::validate_line(&frame) {
-            panic!("{line}: {violations:?}");
-        }
+        // The expect message names the offending line; the payload carries
+        // the violation list.
+        fr_schema::validate_line(&frame).expect(line);
     }
     // A v4 session persisted under the isolated home.
     let sessions = std::fs::read_dir(home.path().join("sessions")).expect("sessions root");
@@ -376,13 +376,13 @@ fn the_projection_cache_writes_a_checkpoint() {
         .join("session_projcache")
         .join("sessions")
         .join(format!("{id}.json"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!(
-            "the checkpoint document {} must exist: {error}\nstderr:\n{}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    });
+    assert!(
+        path.exists(),
+        "the checkpoint document {} must exist (stderr: {})",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&path).expect("the checkpoint document reads");
     let document: serde_json::Value = serde_json::from_str(&text).expect("the document decodes");
     let record = &document["record"];
     assert_eq!(record["identity"]["formatVersion"], 4);
@@ -445,10 +445,11 @@ fn provider_error_fails_with_the_fr_prefixed_line_and_exit_one() {
 /// default policy's retryable code).
 const FAILURE_BODY: &str = "";
 
-/// Finds the session log of an isolated home and returns the decoded
-/// event text (exactly one log per e2e home; the layout nests under the
-/// project key; the v4 generation compresses with zstd).
-fn find_session_log(home: &TempHome) -> String {
+/// The final session logs under an isolated home (the layout nests under
+/// the project key; the v4 generation compresses with zstd; atomic-write
+/// temp siblings are excluded so a live poll never reads a half-written
+/// copy).
+fn session_logs(home: &TempHome) -> Vec<std::path::PathBuf> {
     fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -457,25 +458,75 @@ fn find_session_log(home: &TempHome) -> String {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, found);
-            } else if path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("session.v4.jsonl"))
-            {
+            } else if path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.starts_with("session.v4.jsonl")
+                    && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zstd"))
+            }) {
                 found.push(path);
             }
         }
     }
     let mut found = Vec::new();
     walk(home.path(), &mut found);
-    assert_eq!(found.len(), 1, "one session log per e2e home");
-    let log = found.remove(0);
-    let bytes = std::fs::read(&log).expect("the log reads");
+    found
+}
+
+/// Decodes one session log to its event text.
+fn read_session_log(log: &std::path::Path) -> String {
+    let bytes = std::fs::read(log).expect("the log reads");
     let text = if log.to_string_lossy().ends_with(".zstd") {
         zstd::stream::decode_all(bytes.as_slice()).expect("the log decodes")
     } else {
         bytes
     };
     String::from_utf8(text).expect("the log is utf-8")
+}
+
+/// Finds the session log of an isolated home and returns the decoded
+/// event text (exactly one log per e2e home).
+fn find_session_log(home: &TempHome) -> String {
+    let mut found = session_logs(home);
+    assert_eq!(found.len(), 1, "one session log per e2e home");
+    read_session_log(&found.remove(0))
+}
+
+/// Waits until the open turn is durable (`turn/start` landed in the session
+/// log): the signal then interrupts a live turn instead of landing in a boot
+/// still converging — the fixed 1500ms sleep assumed a load-independent boot
+/// (the 2026-11-14 36h sigint family). A live poll tolerates an in-flight
+/// zstd frame (the append is not atomic against readers).
+fn wait_for_open_turn(home: &TempHome) {
+    let started = std::time::Instant::now();
+    loop {
+        let mut found = session_logs(home);
+        if found.len() == 1 {
+            if let Some(text) = session_log_text_if_readable(&found.remove(0))
+                && count_type(&text, "turn/start") > 0
+            {
+                return;
+            }
+        } else {
+            assert!(found.is_empty(), "one session log per e2e home");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the serve window must open within the boot bound"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The decoded log text, or `None` while a live writer's trailing frame is
+/// still incomplete.
+fn session_log_text_if_readable(log: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(log).ok()?;
+    let text = if log.to_string_lossy().ends_with(".zstd") {
+        zstd::stream::decode_all(bytes.as_slice()).ok()?
+    } else {
+        bytes
+    };
+    String::from_utf8(text).ok()
 }
 
 /// Counts one event type across the durable log.
@@ -639,8 +690,9 @@ fn sigint_mid_run_repairs_the_orphan_on_resume() {
         .spawn()
         .expect("the fr binary spawns");
     // The serve window: boot settles and the generation holds on the
-    // dripping stream; the kill lands inside the open turn.
-    std::thread::sleep(Duration::from_millis(1500));
+    // dripping stream; the kill lands inside the open turn (a condition
+    // wait, not a load-dependent fixed sleep).
+    wait_for_open_turn(&home);
     let delivery = Command::new("kill")
         .arg("-s")
         .arg("SIGKILL")

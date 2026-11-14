@@ -86,17 +86,34 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-credentials-local",
 ];
 
-/// A throwaway `FR_HOME` (removed on drop).
+/// Serializes the tests that publish a process-global `FR_HOME` for the
+/// whole test body: the plugin activations read the ambient environment (the
+/// 2026-11-04 baked root channel), so concurrently booting tests would
+/// otherwise observe each other's home — and a dropping test's deleted
+/// directory. Scoped per test, not per home, because one test may hold two
+/// homes (the missing-inject pair).
+static FR_HOME_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Acquires the process-global home window (held for the test's lifetime).
+fn home_gate() -> std::sync::MutexGuard<'static, ()> {
+    // A panicked test poisons the gate; the next test must still run.
+    FR_HOME_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A throwaway `FR_HOME` (removed on drop) published to the process
+/// environment. Callers hold [`home_gate`] for the test's lifetime.
 struct TempHome(PathBuf);
 
 impl TempHome {
     fn new(label: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("fr-18a-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp home created");
-        // SAFETY: the harness serializes tests (the runner holds one test
-        // at a time in this file's usage); FR_HOME is the deployment
-        // channel the plugin activations read their baked roots from —
-        // without it they resolve the real home (2026-11-04 finding).
+        // SAFETY: every publisher of this variable holds [`FR_HOME_GATE`]
+        // for its test's lifetime; FR_HOME is the deployment channel the
+        // plugin activations read their baked roots from — without it they
+        // resolve the real home (2026-11-04 finding).
         unsafe { std::env::set_var("FR_HOME", &dir) };
         Self(dir)
     }
@@ -195,6 +212,7 @@ fn invocation(app: &[&str]) -> BootInvocation {
 /// the host-owned retire shuts the tree down with the SIGTERM-mapped code.
 #[test]
 fn headless_assembly_boots_real_dylibs() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("boot");
     // The multi-thread runtime is the dougong fail-closed contract's
@@ -230,6 +248,7 @@ fn headless_assembly_boots_real_dylibs() {
 /// the future crates with their own slices.
 #[test]
 fn assembly_manifest_has_no_builtin_sources() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("manifest");
     let ctx = EvalContext::process(true);
@@ -276,6 +295,7 @@ fn assembly_manifest_has_no_builtin_sources() {
 /// reading rail).
 #[test]
 fn entry_facts_injected_through_document_rows() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("facts");
     let app = ["--json", "run the tests"];
@@ -359,6 +379,7 @@ fn entry_facts_injected_through_document_rows() {
 /// header, and exits 1.
 #[test]
 fn startup_failure_writes_diagnostic_log() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("diag");
     let output = Command::new(env!("CARGO_BIN_EXE_fr"))
@@ -396,6 +417,7 @@ fn startup_failure_writes_diagnostic_log() {
 /// host broadcasts (retires the whole tree) before the mapped exit.
 #[test]
 fn signals_map_to_dsh_exit_codes() {
+    let _gate = home_gate();
     assert_signal_exit("SIGTERM", 0);
     assert_signal_exit("SIGINT", 130);
 }
@@ -472,7 +494,17 @@ fn assert_signal_exit(signal: &str, expected: i32) {
 /// the session's log (the pump-relay wait shared by the event and relay
 /// scenarios).
 async fn wait_for_preset_seed(persistence: &Invoker, session: &str) {
-    let seeded = tokio::time::timeout(Duration::from_secs(5), async {
+    wait_for_events(persistence, session, &["permission/preset"]).await;
+}
+
+/// Waits until the durable session log carries every wanted event type. The
+/// pump relay and the per-listener seeding settle asynchronously, so a
+/// single-type wait can resolve before the other listeners have appended
+/// (the 2026-11-14 36h `event_pump` load finding): the wait condition must be
+/// the full asserted set.
+async fn wait_for_events(persistence: &Invoker, session: &str, wanted: &[&str]) {
+    let mut seen = String::new();
+    let wait = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let request = serde_json::json!({ "id": session })
                 .to_string()
@@ -485,7 +517,8 @@ async fn wait_for_preset_seed(persistence: &Invoker, session: &str) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 continue;
             };
-            if log.to_string().contains("permission/preset") {
+            seen = log.to_string();
+            if wanted.iter().all(|event| seen.contains(event)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -493,8 +526,8 @@ async fn wait_for_preset_seed(persistence: &Invoker, session: &str) {
     })
     .await;
     assert!(
-        seeded.is_ok(),
-        "the pump relay must reach the presets listener (permission/preset seeded)"
+        wait.is_ok(),
+        "the pump relay must reach every listener within the bound: {wanted:?} (log: {seen})"
     );
 }
 
@@ -507,6 +540,7 @@ async fn wait_for_preset_seed(persistence: &Invoker, session: &str) {
 /// session read face.
 #[test]
 fn event_pump_delivers_listened_events() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("pump");
     // The multi-thread runtime is the dougong fail-closed contract's
@@ -543,7 +577,12 @@ fn event_pump_delivers_listened_events() {
             .ctx
             .require::<Invoker>("session-persistence")
             .expect("the session service resolves");
-        wait_for_preset_seed(&persistence, &session).await;
+        wait_for_events(
+            &persistence,
+            &session,
+            &["permission/preset", "sandbox/mode", "approval/policy"],
+        )
+        .await;
         let reply = persistence
             .call(
                 9,
@@ -586,6 +625,7 @@ fn event_pump_delivers_listened_events() {
 /// 1000+ band (the registry no longer rides fr-session's export table).
 #[test]
 fn projections_relay_resolves_over_real_dylibs() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("projections");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -692,6 +732,7 @@ fn projections_relay_resolves_over_real_dylibs() {
 /// warns and the boot continues far enough to report (PRD 6.3).
 #[test]
 fn required_slot_failure_fails_startup_while_non_required_warns() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("required-id");
     let patch = home.path().join("overlay.yml");
@@ -727,6 +768,7 @@ fn required_slot_failure_fails_startup_while_non_required_warns() {
 /// is fatal (PRD 6.3).
 #[test]
 fn missing_inject_pends_non_required_and_fails_required() {
+    let _gate = home_gate();
     require_artifacts();
     let tolerated_home = TempHome::new("pending-inject");
     // The multi-thread runtime is the dougong fail-closed contract's
@@ -794,6 +836,7 @@ fn missing_inject_pends_non_required_and_fails_required() {
 /// document reports only unchanged slots (PRD 6.2 / REQ-FR-CONFIG-10).
 #[test]
 fn repeated_convergence_reports_only_unchanged() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("unchanged");
     let ctx = EvalContext::process(true);
@@ -858,6 +901,7 @@ fn artifact_path(name: &str) -> PathBuf {
 /// the resident v1 image (fr-net), not the overwritten bytes (fr-attachment).
 #[test]
 fn dylib_images_are_never_unloaded() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("image-residency");
     let net = artifact_path("fr-net");
@@ -958,6 +1002,7 @@ fn dylib_images_are_never_unloaded() {
 /// other row reports unchanged.
 #[test]
 fn isolate_change_retires_and_reinserts() {
+    let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("isolate-swap");
     let ctx = EvalContext::process(true);
