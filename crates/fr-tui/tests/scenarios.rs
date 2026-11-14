@@ -465,8 +465,8 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
 #[test]
 fn the_fixed_subagent_card_shows_running_delegations() {
     let mut model = Model::new("s1", "/work");
-    // A delegation tool call opens a card row; the matching result
-    // settles it and the band hides.
+    // The delegation call's own lifetime is not the card's: the tool
+    // settles at activation while the child keeps running.
     model.apply_event(&event_at(
         1,
         1_000,
@@ -479,20 +479,9 @@ fn the_fixed_subagent_card_shows_running_delegations() {
                 .to_owned(),
         }),
     ));
-    let rows = model.running_delegations();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].label, "research");
-    assert_eq!(rows[0].task, "survey the crate layout");
-    assert_eq!(rows[0].started_ms, 1_000);
-    let frame = screen(&mut model, 80, 30, ColorMode::None, 61_000);
-    assert!(frame.contains("subagents"));
-    assert!(frame.contains("research"));
-    assert!(frame.contains("survey the crate layout"));
-    assert!(frame.contains("60.0s"));
-
     model.apply_event(&event_at(
         2,
-        62_000,
+        1_100,
         SessionEventData::ToolResult(ToolResultData {
             turn: 1,
             step: 0,
@@ -502,9 +491,57 @@ fn the_fixed_subagent_card_shows_running_delegations() {
         }),
     ));
     assert_eq!(model.running_delegations(), Vec::new());
-    let frame = screen(&mut model, 80, 30, ColorMode::None, 62_000);
-    // The card band retires with the delegation (the timeline tool card
-    // itself stays, so the assertion reads the band title).
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 2_000);
+    assert!(!frame.contains(" subagents "));
+
+    // The catalog row names the child; the start edge opens the row and
+    // anchors its duration at the child creation time.
+    model.apply_event(&unknown(
+        3,
+        "subagent/catalog",
+        json!({
+            "version": 0,
+            "childId": "child-1",
+            "childCreatedAt": 5_000,
+            "mode": "continuable",
+            "label": "research",
+        }),
+    ));
+    model.apply_subagent_start(&json!({
+        "runId": "run-1",
+        "provider": "spawn",
+        "id": "child-1",
+        "local": true,
+        "parent": "s1",
+    }));
+    let rows = model.running_delegations();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "child-1");
+    assert_eq!(rows[0].label, "research");
+    assert_eq!(rows[0].task, "survey the crate layout");
+    assert_eq!(rows[0].started_ms, 5_000);
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 65_000);
+    assert!(frame.contains("subagents"));
+    assert!(frame.contains("research"));
+    assert!(frame.contains("survey the crate layout"));
+    assert!(frame.contains("60.0s"));
+
+    // A grandchild edge never mounts on the parent's card.
+    model.apply_subagent_start(&json!({
+        "id": "grand-1",
+        "parent": "child-1",
+        "local": true,
+    }));
+    assert_eq!(model.running_delegations().len(), 1);
+
+    // The end edge retires the row; the band hides.
+    model.apply_subagent_end(&json!({
+        "id": "child-1",
+        "parent": "s1",
+        "local": true,
+    }));
+    assert_eq!(model.running_delegations(), Vec::new());
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 66_000);
     assert!(!frame.contains(" subagents "));
 }
 

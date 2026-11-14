@@ -108,7 +108,7 @@ fn shared_for(fake: &'static FakeHost) -> Shared {
         require: fake_require,
         caller_activation: fake_caller_activation,
         activation_alive: fake_activation_alive,
-        ..fr_wire::vtable::stub_host_exports()
+        ..fr_wire::vtable::inert_host_exports()
     };
     Shared {
         host: HostSeam { host },

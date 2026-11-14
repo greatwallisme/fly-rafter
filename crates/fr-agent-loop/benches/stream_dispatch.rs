@@ -14,7 +14,7 @@ use fr_agent_loop::outbound::Outbound;
 use fr_wire::StreamChunk;
 use fr_wire::ids::LlmAttemptId;
 use fr_wire::stream::KnownStreamChunk;
-use fr_wire::vtable::stub_host_exports;
+use fr_wire::vtable::inert_host_exports;
 
 /// Frames dispatched per measured iteration (matches the floor test).
 const CHUNKS: u64 = 100_000;
@@ -22,7 +22,7 @@ const CHUNKS: u64 = 100_000;
 /// Builds the production dispatch face over the host vtable fixture.
 fn events() -> AgentEvents {
     let mut events = AgentEvents::new(
-        Outbound::new(stub_host_exports()),
+        Outbound::new(inert_host_exports()),
         Arc::new(|_warning: &str| {}),
     );
     events.on_assistant_stream(Box::new(|_payload| Ok(())));

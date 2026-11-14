@@ -644,9 +644,9 @@ Scenario: 固定 subagent 卡片随运行代理出现与退役
     Package: fr-tui
     Filter: the_fixed_subagent_card_shows_running_delegations
   假设 输入栏上方固定卡片区存在
-  当 subagent 工具调用在途时
-  那么 卡片逐行显示名字（description）· 任务（prompt）· 运行时长（call 起算）；匹配 ToolResult 落定后卡片行退役
-  并且 无在途代理时卡片整体隐藏
+  当 父会话发起的子代理收到 subagent/start 生命周期边时
+  那么 卡片逐行显示名字（catalog label）· 任务（同 label 的工具调用 prompt）· 运行时长（childCreatedAt 起算）；subagent/end 到达后该行退役
+  并且 无运行子代理时卡片整体隐藏（工具调用在途不产生卡片；孙代生命周期边不上海报）
 
 Scenario: 卡片四角锐角渲染
   Test:

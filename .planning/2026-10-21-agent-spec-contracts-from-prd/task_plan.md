@@ -359,3 +359,22 @@ fr: acp: frame delivery failed: the ACP connection is closed
 **合同面**：TUI spec 补场景（指标段/卡片/角形）+ fr-subagent spec 补装配帧场景；lint 0.7→lifecycle→guard→stamp 七步收口。
 
 **用户两裁（2026-11-13）**：家目录=`~/.fly-rafter`（19.2 条 33 修正为偏离更正）；存量=`~/.fr/attachments` 一次性迁移入 `~/.fly-rafter/attachments`（代码不含迁移逻辑）。
+
+### Phase 37 — Phase 35 缺陷回潮根修（2026-11-14 用户报障批，调查完成待裁）
+**Status:** complete（随本批单提交入库；用户 2026-11-14 三裁=批准 37b 合同修正 / 37c 完整修复 / 37d 纳入本切片；37a-d 已落；`check.sh` all gates passed EXIT=0；lifecycle TUI 96/96 + subagent 29/29 quality 1.0；stamp 双 Spec-Passing true；guard 三线=两既定 skip + lsp-stdio 隔离复跑 EXIT=0 负载族；新发现 TUI 恢复会话 followup 不启动 turn 已详录 findings.md，待新会话处理）
+
+**批源（用户 2026-11-14 原文要点）**：运行最新 TUI——list_agents 仍恒失败（主 agent 抱怨）；subagent 运行时无固定卡片；工作期间单核 50%、内存 >100MB；35 次"优化"只剥离符号表；质问当时如何验证。
+
+**根因（file:line 证据）**：
+- **37a list_agents 恒失败**：0776da56 只修了请求帧解包；回复仍是 `{"text":…}`（crates/fr-subagent/src/runtime.rs:202），而 fr-tools 的 `WireBodyReply` 只认 `{value}`/`{error}`（crates/fr-tools/src/service.rs:1955-1960,2027-2031）→ 真实会话实录 `Error: listener reply decode: data did not match any variant of untagged enum WireBodyReply`（session-7be62d16 turn4 step3/4）。更深一层：dsh 的 body 返回**条目数组**（dsh list-agents.ts execute/render），tool_render 的 LIST_AGENTS 臂缺渲染实现（crates/fr-subagent/src/plugin_shell.rs:668-701 落入 `_` 臂把数组当 JSON 文本）。35a 钉测只断言壳自身 `parsed["text"]`（plugin_shell.rs:1125-1157），未过 fr-tools 回复解码=半管线假绿。
+- **37b 固定卡片不出现**：投影源=未落定的 `subagent`/`subagent_fork` Tool 卡（crates/fr-tui/src/model.rs:1049-1078）；实测工具卡 69ms 即落定（session-7be62d16: call time 1794662394815 → result 1794662394884），子 agent 实际运行约 2 分钟 → 卡片不可见。总线上已有 `subagent/start`/`subagent/end`（crates/fr-subagent/src/manager.rs:916-925,1246-1257），但 TUI 监听表未订阅（crates/fr-tui/src/plugin_shell.rs:75-77）。**合同本身写错**：TUI spec 场景"固定 subagent 卡片随运行代理出现与退役"以工具调用在途→ToolResult 退役为生命周期（specs/generated/task-req-fr-tui-tui.spec.md:642-649）；修卡片=改合同，须用户裁决。
+- **37c 性能**：实测（release 二进制 + 本地 mock SSE，200x50 tmux）空闲 0.4% avg；600 chunk/6s 流式 peak **40% 单核**（小终端 20x10 peak 25%），RSS 62→85MB（回答仅 8KB）。机制=每个 assistant-stream 事件触发一次整帧重绘（plugin_shell.rs:1584-1608），每帧重建全量时间线（ui.rs:349-417）+ 全屏 Clear（ui.rs:58）；tick 在 running 时也置脏。35d 的 dirty 标记只在空闲生效，"strip"只是文件体积，与运行时无关——用户判断正确。
+- **37d 内存**：会话采纳 RSS 随日志近线性放大：6 行小会话 62MB（基线）→ 47KB 日志 70.7MB → 432KB 日志 **167MB**（TUI）/ **240MB 峰值**（headless 同会话）；空闲 20s 稳定不增长（非泄漏）。pmap：匿名脏页 120MB 分散在多个 7-14MB arena=多份完整事件树驻留/临时峰值被分配器保留。机制指向 resume/backfill/projection 多次持整份 `serde_json::Value` 事件树（跨 fr-session/fr-session-projections/fr-agent-loop 的驻留结构）。
+
+**子片**：
+- **37a**：runtime 返回 dsh 条目数组（复用 control::output_row）→ 壳臂 `{"value": [entries]}`；tool_render 补 LIST_AGENTS 臂用 `control::render_entries` 出 dsh 逐字文本；钉测改为断言管线回包契约（信封+数组+schema），并新增 crates/fr/tests 进程级 e2e（mock SSE 调 list_agents，断言工具结果文本 `(no subagents)`）。
+- **37b ✓ 已落**：TUI 监听表 += `subagent/start`(9)/`subagent/end`(10)；model 由生命周期边维护运行子女集（start 入、end 出，仅 parent=本会话；孙代边不上卡）；卡片行=label（catalog）· prompt（同 label 工具卡关联，无则省略）· 时长（childCreatedAt 起算，无锚点省略）；catalog 事件晚到回填 label/锚点（双车道顺序无关）。合同场景已按用户批准改写为 start→end 生命周期（task-req-fr-tui-tui.spec.md:642-649）。
+- **37c ✓ 已落**：帧合并（select 后 try_recv drain bus/ask/cmd + 33ms 帧预算 + sleep_until 唤醒）；时间线渲染缓存（键=blocks_rev/宽度/色彩/show-reasoning/500ms 闪烁桶；流式期间 blocks_rev 恒定=零重建；可见窗口按块高切片，只克隆视口内的块行）。实测前后对比待 release 复跑。
+- **37d ✓ 代码已落**：resume 回复 additive 携带 cwd（消除每次恢复的二次全量 SESSION_READ，fr-agent-loop 保留缺字段回退）；TUI backfill 与 agent read_log 改为 `Value::take` 就地去克隆（不再叠加整份事件树）；宿主入口 `mallopt(M_ARENA_MAX,1)`（MALLOC_ARENA_MAX 未设时；实测同会话 167→84.8MB）。复测待 release 构建。
+
+**Next Step**：37a-d 证据全绿、变更未提交；新发现（TUI 恢复会话 followup 不启动 turn）已详录 findings.md，按用户指示另起新会话处理。

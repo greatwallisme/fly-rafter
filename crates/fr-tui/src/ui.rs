@@ -181,16 +181,7 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     );
 
     // Timeline.
-    let lines = timeline_lines(model, content_area.width, palette, mode, now_ms);
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let total = u16::try_from(paragraph.line_count(content_area.width)).unwrap_or(u16::MAX);
-    model.max_scroll = total.saturating_sub(content_area.height);
-    if model.follow {
-        model.scroll = model.max_scroll;
-    } else {
-        model.scroll = model.scroll.min(model.max_scroll);
-    }
-    frame.render_widget(paragraph.scroll((model.scroll, 0)), content_area);
+    render_timeline(frame, model, content_area, palette, mode, now_ms);
 
     // Docked task panel.
     if dock_height > 0 {
@@ -346,74 +337,217 @@ pub fn caret_position(input: &str, caret: usize, width: u16) -> (u16, u16) {
 }
 
 /// Builds the timeline lines for one frame.
-fn timeline_lines(
+/// Renders the timeline band: the cached settled blocks plus the live
+/// stream tail. Only blocks intersecting the viewport are cloned into a
+/// Paragraph, so a frame costs one tail rebuild instead of a full
+/// transcript re-render (the token-stream hot path).
+fn render_timeline(
+    frame: &mut Frame,
+    model: &mut Model,
+    area: Rect,
+    palette: &Palette,
+    mode: ColorMode,
+    now_ms: i64,
+) {
+    // A running tool card renders a live duration and the 500ms blink
+    // phase: the cache refresh quantizes to that phase so the clock
+    // cannot rebuild every frame.
+    let live_clock = model
+        .blocks
+        .iter()
+        .any(|block| matches!(block, TimelineBlock::Tool(card) if card.finished_ms.is_none()));
+    let key = crate::model::TimelineKey {
+        blocks_rev: model.blocks_rev,
+        blocks_len: model.blocks.len(),
+        width: area.width,
+        mode,
+        show_reasoning: model.show_reasoning,
+        clock_bucket: if live_clock {
+            now_ms.div_euclid(500)
+        } else {
+            0
+        },
+    };
+    if model.timeline_cache.key.as_ref() != Some(&key) {
+        let mut entries = Vec::new();
+        let mut total: u16 = 0;
+        let mut first = true;
+        for block in &model.blocks {
+            let mut lines = block_lines(block, model, area.width, palette, mode, now_ms);
+            if lines.is_empty() {
+                continue;
+            }
+            if !first {
+                lines.insert(0, Line::default());
+            }
+            first = false;
+            let height = wrapped_height(&lines, area.width);
+            total = total.saturating_add(height);
+            entries.push(crate::model::TimelineCacheEntry { lines, height });
+        }
+        model.timeline_cache = crate::model::TimelineCache {
+            key: Some(key),
+            blocks: entries,
+            total_height: total,
+        };
+    }
+    let stream = stream_lines(
+        model,
+        area.width,
+        palette,
+        mode,
+        !model.timeline_cache.blocks.is_empty(),
+    );
+    let stream_height = wrapped_height(&stream, area.width);
+    let total = model
+        .timeline_cache
+        .total_height
+        .saturating_add(stream_height);
+    model.max_scroll = total.saturating_sub(area.height);
+    if model.follow {
+        model.scroll = model.max_scroll;
+    } else {
+        model.scroll = model.scroll.min(model.max_scroll);
+    }
+    let mut skip = usize::from(model.scroll);
+    let mut y = area.y;
+    let mut remaining = area.height;
+    let settled = model
+        .timeline_cache
+        .blocks
+        .iter()
+        .map(|entry| (entry.lines.as_slice(), entry.height))
+        .chain(std::iter::once((stream.as_slice(), stream_height)));
+    for (lines, height) in settled {
+        if remaining == 0 {
+            break;
+        }
+        let height = usize::from(height);
+        if skip >= height {
+            skip -= height;
+            continue;
+        }
+        let draw = (height - skip).min(usize::from(remaining));
+        if draw == 0 {
+            break;
+        }
+        let draw = u16::try_from(draw).unwrap_or(remaining);
+        let paragraph = Paragraph::new(lines.to_vec())
+            .wrap(Wrap { trim: false })
+            .scroll((u16::try_from(skip).unwrap_or(u16::MAX), 0));
+        frame.render_widget(
+            paragraph,
+            Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height: draw,
+            },
+        );
+        y = y.saturating_add(draw);
+        remaining = remaining.saturating_sub(draw);
+        skip = 0;
+    }
+}
+
+/// The styled lines of one settled block.
+fn block_lines(
+    block: &TimelineBlock,
     model: &Model,
     width: u16,
     palette: &Palette,
     mode: ColorMode,
     now_ms: i64,
 ) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let push_block = |lines: &mut Vec<Line<'static>>, block_lines: Vec<Line<'static>>| {
-        if !lines.is_empty() {
-            lines.push(Line::default());
+    match block {
+        TimelineBlock::User(text) => user_lines(text, palette, mode),
+        TimelineBlock::Assistant(text) => markdown_lines(text, width, palette, mode),
+        // The reasoning gate is render-time: toggling `/details
+        // reasoning` re-triages already-settled blocks with no rebuild.
+        TimelineBlock::Reasoning(text) if model.show_reasoning => {
+            reasoning_lines(text, palette, mode)
         }
-        lines.extend(block_lines);
-    };
-    for block in &model.blocks {
-        let block_lines = match block {
-            TimelineBlock::User(text) => user_lines(text, palette, mode),
-            TimelineBlock::Assistant(text) => markdown_lines(text, width, palette, mode),
-            // The reasoning gate is render-time: toggling `/details
-            // reasoning` re-triages already-settled blocks with no rebuild.
-            TimelineBlock::Reasoning(text) if model.show_reasoning => {
-                reasoning_lines(text, palette, mode)
-            }
-            TimelineBlock::Reasoning(_) => Vec::new(),
-            TimelineBlock::Notice(notice) => {
-                let color = match notice.level {
-                    Level::Info => palette.accent,
-                    Level::Warn => palette.warn,
-                    Level::Error => palette.error,
-                };
-                vec![Line::from(Span::styled(
-                    notice.text.clone(),
-                    fg(color, mode),
-                ))]
-            }
-            TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
-            TimelineBlock::Context(card) => context_lines(card, palette, mode),
-            TimelineBlock::Command { name, done, .. } => {
-                command_lines(name, done.as_ref(), palette, mode)
-            }
-            TimelineBlock::Compaction(text) => {
-                vec![Line::from(Span::styled(
-                    text.clone(),
-                    fg(palette.dim, mode),
-                ))]
-            }
-            TimelineBlock::Steer(text) => vec![Line::from(Span::styled(
-                format!("Steer: {text}"),
-                fg(palette.accent, mode),
-            ))],
-        };
-        // A gated-out reasoning block renders nothing at all: pushing an
-        // empty body would still draw the separator line.
-        if block_lines.is_empty() {
-            continue;
+        TimelineBlock::Reasoning(_) => Vec::new(),
+        TimelineBlock::Notice(notice) => {
+            let color = match notice.level {
+                Level::Info => palette.accent,
+                Level::Warn => palette.warn,
+                Level::Error => palette.error,
+            };
+            vec![Line::from(Span::styled(
+                notice.text.clone(),
+                fg(color, mode),
+            ))]
         }
-        push_block(&mut lines, block_lines);
+        TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
+        TimelineBlock::Context(card) => context_lines(card, palette, mode),
+        TimelineBlock::Command { name, done, .. } => {
+            command_lines(name, done.as_ref(), palette, mode)
+        }
+        TimelineBlock::Compaction(text) => {
+            vec![Line::from(Span::styled(
+                text.clone(),
+                fg(palette.dim, mode),
+            ))]
+        }
+        TimelineBlock::Steer(text) => vec![Line::from(Span::styled(
+            format!("Steer: {text}"),
+            fg(palette.accent, mode),
+        ))],
     }
-    // Live streaming tail (reasoning first, then the holdback markdown).
+}
+
+/// The live streaming tail (reasoning first, then the holdback
+/// markdown); the inter-block separator is prepended when settled blocks
+/// precede it.
+fn stream_lines(
+    model: &Model,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+    separator: bool,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(reasoning) = model.stream_reasoning()
         && model.show_reasoning
     {
-        push_block(&mut lines, reasoning_lines(reasoning, palette, mode));
+        push_stream_block(
+            &mut lines,
+            reasoning_lines(reasoning, palette, mode),
+            separator,
+        );
     }
     if let Some(text) = model.stream_text() {
-        push_block(&mut lines, markdown_lines(text, width, palette, mode));
+        push_stream_block(
+            &mut lines,
+            markdown_lines(text, width, palette, mode),
+            separator,
+        );
     }
     lines
+}
+
+/// Appends one stream part with the inter-block separator.
+fn push_stream_block(lines: &mut Vec<Line<'static>>, part: Vec<Line<'static>>, separator: bool) {
+    if part.is_empty() {
+        return;
+    }
+    if !lines.is_empty() || separator {
+        lines.push(Line::default());
+    }
+    lines.extend(part);
+}
+
+/// The wrapped height of one line set at `width` (the renderer's own
+/// wrap measure, so heights and rendering cannot drift).
+fn wrapped_height(lines: &[Line<'static>], width: u16) -> u16 {
+    if lines.is_empty() {
+        return 0;
+    }
+    let count = Paragraph::new(lines.to_vec())
+        .wrap(Wrap { trim: false })
+        .line_count(width);
+    u16::try_from(count).unwrap_or(u16::MAX)
 }
 
 /// A user block (the user background).
@@ -720,8 +854,6 @@ fn render_delegation_card(
         .iter()
         .take(6)
         .map(|row| {
-            let elapsed =
-                u64::try_from(now_ms.saturating_sub(row.started_ms).max(0)).unwrap_or(u64::MAX);
             let name = if row.label.is_empty() {
                 "subagent"
             } else {
@@ -734,10 +866,18 @@ fn render_delegation_card(
             } else {
                 task
             };
-            Line::from(Span::styled(
-                format!("{} · {} · {}", name, task, format_elapsed(elapsed)),
-                fg(palette.dim, mode),
-            ))
+            // The duration segment needs an observable anchor; a row
+            // without one renders name and task only.
+            let text = if row.started_ms > 0 {
+                let elapsed =
+                    u64::try_from(now_ms.saturating_sub(row.started_ms).max(0)).unwrap_or(u64::MAX);
+                format!("{name} · {task} · {}", format_elapsed(elapsed))
+            } else if task.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} · {task}")
+            };
+            Line::from(Span::styled(text, fg(palette.dim, mode)))
         })
         .collect();
     let block = Block::default()

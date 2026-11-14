@@ -18,6 +18,8 @@ dougong-dylib.workspace = true
 dougong-loader.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+# The boot arena cap (mallopt) is a process-wide allocator tunable.
+libc.workspace = true
 
 [dev-dependencies]
 # The e2e reads the durable session log; the v4 generation compresses

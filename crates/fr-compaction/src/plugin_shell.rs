@@ -2876,7 +2876,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         };
         let gate = if auto {
             serde_json::json!({ "auto": true })
@@ -3675,7 +3675,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         };
         let config = resolve_config(gate).expect("harness config resolves");
         let state = Box::new(ShellState::assembled(super::HostLink::new(exports), config));

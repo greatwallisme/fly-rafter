@@ -323,16 +323,67 @@ pub struct SubagentRow {
     pub created_at: u64,
 }
 
-/// One in-flight delegation row (the fixed subagent card's projection
-/// over the open `subagent`/`subagent_fork` tool cards).
+/// One running delegation row for the fixed subagent card.
+///
+/// The row follows the `subagent/start` → `subagent/end` lifecycle
+/// edges: a settled tool call never retires it, because the child keeps
+/// running after the activation reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegationRow {
+    /// The child session identity the start/end edges name.
+    pub id: String,
     /// The model-written description (the agent's display name).
     pub label: String,
     /// The delegated prompt (the running task).
     pub task: String,
-    /// When the delegation call arrived (epoch ms); the duration anchor.
+    /// The delegation's start anchor (epoch ms); zero when no anchor is
+    /// observable, in which case the duration segment is omitted.
     pub started_ms: i64,
+}
+
+/// The rendered-timeline cache: one entry per non-empty block (its
+/// styled lines including the inter-block separator, and its wrapped
+/// height at the cached width). A rebuild happens only when the block
+/// revision, width, color mode, reasoning gate, or a live-second clock
+/// changes; during a token stream only the tail is rebuilt, so the
+/// settled transcript costs no markdown work per frame.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TimelineCache {
+    /// The validity key of the cached entries.
+    pub(crate) key: Option<TimelineKey>,
+    /// The cached block entries, in model order.
+    pub(crate) blocks: Vec<TimelineCacheEntry>,
+    /// The wrapped height of every cached entry.
+    pub(crate) total_height: u16,
+}
+
+/// The cache validity key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TimelineKey {
+    /// The block revision the entries were rendered from.
+    pub(crate) blocks_rev: u64,
+    /// The block count (a direct vector push outside the model's own
+    /// mutation paths still invalidates the cache).
+    pub(crate) blocks_len: usize,
+    /// The content width the heights were wrapped at.
+    pub(crate) width: u16,
+    /// The color mode the spans were styled for.
+    pub(crate) mode: crate::env::ColorMode,
+    /// The reasoning-display gate.
+    pub(crate) show_reasoning: bool,
+    /// The live-clock bucket at the 500ms blink phase (zero when no
+    /// block renders a running duration, so settled transcripts never
+    /// rebuild on the clock).
+    pub(crate) clock_bucket: i64,
+}
+
+/// One cached block: styled lines and their wrapped height.
+#[derive(Debug, Clone)]
+pub(crate) struct TimelineCacheEntry {
+    /// The block's styled lines.
+    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
+    /// The block's wrapped height at the cached width.
+    pub(crate) height: u16,
 }
 
 /// The TUI model.
@@ -357,6 +408,11 @@ pub struct Model {
     pub preset: String,
     /// The timeline blocks.
     pub blocks: Vec<Block>,
+    /// The rendered-timeline cache (see [`TimelineCache`]).
+    pub(crate) timeline_cache: TimelineCache,
+    /// Monotonic revision of `blocks`; every mutation path bumps it so
+    /// the renderer rebuilds exactly the frames that changed.
+    pub(crate) blocks_rev: u64,
     /// The live stream (cleared on settlement).
     pub stream: Option<StreamBuffer>,
     /// Whether reasoning lines render (the `show-reasoning` session gate;
@@ -390,6 +446,9 @@ pub struct Model {
     pub task_panel: bool,
     /// The durable direct-child catalog (Ctrl+R subagent panel).
     pub subagents: Vec<SubagentRow>,
+    /// The running delegations (the fixed card; `subagent/start` adds,
+    /// `subagent/end` retires).
+    delegations: Vec<DelegationRow>,
     /// Whether the subagent panel is open.
     pub subagent_panel: bool,
     /// The open completion menu, when candidates are offered.
@@ -447,6 +506,8 @@ impl Model {
             title: None,
             preset: "workspace-write".to_owned(),
             blocks: Vec::new(),
+            timeline_cache: TimelineCache::default(),
+            blocks_rev: 0,
             stream: None,
             running: false,
             queue: Vec::new(),
@@ -463,6 +524,7 @@ impl Model {
             todos: Vec::new(),
             task_panel: false,
             subagents: Vec::new(),
+            delegations: Vec::new(),
             subagent_panel: false,
             completion: None,
             completion_query: None,
@@ -586,6 +648,14 @@ impl Model {
             }
         }
         self.scroll_to_bottom_if_following();
+        self.mark_blocks_dirty();
+    }
+
+    /// Marks the rendered timeline stale; the renderer rebuilds its
+    /// cached block lines on the next frame. Every block mutation path
+    /// calls this (an event that changes nothing only costs one rebuild).
+    pub(crate) const fn mark_blocks_dirty(&mut self) {
+        self.blocks_rev = self.blocks_rev.wrapping_add(1);
     }
 
     /// Folds the plugin-recorded event types the timeline cares about.
@@ -720,9 +790,24 @@ impl Model {
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
         };
+        // A start edge can beat this session event (separate bus lanes):
+        // fill the blank row once the catalog label and creation time
+        // land, so the card never depends on arrival order.
+        let label = row.label.clone().unwrap_or_default();
+        let task = self.delegation_task(&label);
+        let created_at = row.created_at;
         match self.subagents.iter_mut().find(|entry| entry.id == id) {
             Some(entry) => *entry = row,
             None => self.subagents.push(row),
+        }
+        if let Some(delegation) = self.delegations.iter_mut().find(|entry| entry.id == id) {
+            if delegation.label.is_empty() {
+                delegation.label = label;
+                delegation.task = task.unwrap_or_default();
+            }
+            if delegation.started_ms == 0 && created_at > 0 {
+                delegation.started_ms = i64::try_from(created_at).unwrap_or(0);
+            }
         }
     }
 
@@ -889,12 +974,14 @@ impl Model {
             level,
         }));
         self.scroll_to_bottom_if_following();
+        self.mark_blocks_dirty();
     }
 
     /// Adds one steer notice (the dsh `Steer: {instruction}` row).
     pub fn steer(&mut self, text: impl Into<String>) {
         self.blocks.push(Block::Steer(text.into()));
         self.scroll_to_bottom_if_following();
+        self.mark_blocks_dirty();
     }
 
     /// Records one `agent/error` message.
@@ -935,13 +1022,18 @@ impl Model {
         if !self.running {
             return;
         }
+        let mut changed = false;
         for block in &mut self.blocks {
             if let Block::Tool(card) = block
                 && card.finished_ms.is_none()
                 && card.started_ms.is_none()
             {
                 card.started_ms = Some(now_ms);
+                changed = true;
             }
+        }
+        if changed {
+            self.mark_blocks_dirty();
         }
     }
 
@@ -1027,39 +1119,79 @@ impl Model {
         self.last_tok_per_sec
     }
 
-    /// The in-flight delegation tool calls, newest first — the fixed
-    /// subagent card's row set. A delegation is in flight from its
-    /// `subagent`/`subagent_fork` tool call until the matching result
-    /// settles the card.
+    /// Records one `subagent/start` edge for a child this session owns:
+    /// the fixed card row appears (dsh lifecycle edges; the tool call's
+    /// lifetime ends at activation, so it can never anchor the row).
+    pub fn apply_subagent_start(&mut self, payload: &Value) {
+        let Some(id) = payload
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        // Only this session's direct children belong on its card; the
+        // bus also carries grandchildren's edges.
+        if payload.get("parent").and_then(Value::as_str) != Some(self.session_id.as_str()) {
+            return;
+        }
+        let catalog = self.subagents.iter().find(|row| row.id == id);
+        let label = catalog
+            .and_then(|row| row.label.clone())
+            .unwrap_or_default();
+        let task = self.delegation_task(&label).unwrap_or_default();
+        let started_ms = catalog
+            .map(|row| row.created_at)
+            .filter(|created| *created > 0)
+            .map_or(0, |created| i64::try_from(created).unwrap_or(0));
+        let row = DelegationRow {
+            id: id.to_owned(),
+            label,
+            task,
+            started_ms,
+        };
+        match self.delegations.iter_mut().find(|entry| entry.id == id) {
+            Some(existing) => *existing = row,
+            None => self.delegations.push(row),
+        }
+    }
+
+    /// Retires one `subagent/end` edge's row.
+    pub fn apply_subagent_end(&mut self, payload: &Value) {
+        let Some(id) = payload.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        self.delegations.retain(|row| row.id != id);
+    }
+
+    /// The `subagent/start` payload's prompt join: the delegation tool
+    /// call whose model-written description names this child (catalog
+    /// labels and tool descriptions are the same model output). The
+    /// prompt is optional — a resumed catalog may have no tool card.
+    fn delegation_task(&self, label: &str) -> Option<String> {
+        self.blocks.iter().rev().find_map(|block| {
+            let Block::Tool(card) = block else {
+                return None;
+            };
+            if !matches!(card.name.as_str(), "subagent" | "subagent_fork") {
+                return None;
+            }
+            let arguments: Value = serde_json::from_str(&card.arguments).ok()?;
+            if arguments.get("description").and_then(Value::as_str)? != label {
+                return None;
+            }
+            arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+    }
+
+    /// The running delegation rows, newest first — the fixed subagent
+    /// card's row set.
     #[must_use]
     pub fn running_delegations(&self) -> Vec<DelegationRow> {
-        self.blocks
-            .iter()
-            .rev()
-            .filter_map(|block| match block {
-                Block::Tool(card)
-                    if matches!(card.name.as_str(), "subagent" | "subagent_fork")
-                        && card.finished_ms.is_none() =>
-                {
-                    let arguments: Value =
-                        serde_json::from_str(&card.arguments).unwrap_or(Value::Null);
-                    Some(DelegationRow {
-                        label: arguments
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned(),
-                        task: arguments
-                            .get("prompt")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned(),
-                        started_ms: card.created_ms,
-                    })
-                }
-                _ => None,
-            })
-            .collect()
+        self.delegations.iter().rev().cloned().collect()
     }
 
     /// The current tool-card state for rendering.

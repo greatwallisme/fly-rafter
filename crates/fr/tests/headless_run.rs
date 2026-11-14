@@ -818,6 +818,31 @@ data: {\"type\":\"message_stop\"}
 
 ";
 
+/// The parent's first exchange: one `list_agents` tool call with no
+/// children (the empty-state arm; the input rides the SSE `tool_use`
+/// shape verbatim).
+const LIST_AGENTS_CALL_BODY: &str = ": ping
+
+event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_list_1\",\"name\":\"list_agents\",\"input\":{}}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":0}
+
+event: message_delta
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}
+
+event: message_stop
+data: {\"type\":\"message_stop\"}
+
+";
+
 /// The parent's post-tool continuation and the settlement-turn answer.
 const PARENT_FINAL_BODY: &str = ": ping
 
@@ -926,5 +951,51 @@ fn headless_spawn_places_the_child_session_in_its_own_realm() {
     assert!(
         count_type(&parent.1, "subagent/catalog") >= 1,
         "the parent log carries the catalog row"
+    );
+}
+
+/// The `list_agents` e2e: the execute frame crosses the real tools
+/// pipeline (`WireBodyReply` decode included) and the render endpoint
+/// projects the dsh empty-state text into the durable tool result.
+#[test]
+fn headless_list_agents_crosses_the_real_tools_pipeline() {
+    require_artifacts();
+    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let mock = MockMessages::spawn_scripted(vec![LIST_AGENTS_CALL_BODY, SSE_BODY]);
+    let home = TempHome::new("list-agents");
+    let output = boot_command(&home, &mock.base_url())
+        .arg("list the agents")
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the run exits zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let sessions = home.path().join("sessions");
+    let mut logs = Vec::new();
+    walk_session_logs(&sessions, &mut logs);
+    assert_eq!(logs.len(), 1, "one parent session log");
+    let bytes = std::fs::read(&logs[0]).expect("the log reads");
+    let text = if logs[0].to_string_lossy().ends_with(".zstd") {
+        zstd::stream::decode_all(bytes.as_slice()).expect("the log decodes")
+    } else {
+        bytes
+    };
+    let text = String::from_utf8(text).expect("the log is utf-8");
+    let result = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["type"] == "tool/result")
+        .expect("the tool result event is logged");
+    let body = result
+        .pointer("/data/message/content/0/text")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        body, "(no subagents)",
+        "the render endpoint's dsh empty state reaches the model"
     );
 }

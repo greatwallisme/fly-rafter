@@ -206,7 +206,10 @@ impl ShellState {
                 // WireExecution}` — the same shape `tool_execute` unwraps;
                 // the listing body reads the top-level `{agent, args}`
                 // face (bug.md: passing the raw frame made the tool fail
-                // closed on every call).
+                // closed on every call). The reply carries the pipeline's
+                // `WireBodyReply` value arm around the entry array: a bare
+                // `{"text": …}` matches neither arm and every call fails
+                // at reply decode.
                 let call = request
                     .get("call")
                     .ok_or_else(|| "subagent tool execute frame requires call".to_owned())?;
@@ -214,12 +217,14 @@ impl ShellState {
                     .get("agent")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "subagent tool requires a calling agent".to_owned())?;
-                self.runtime
+                let entries = self
+                    .runtime
                     .list_agents_execute(&json!({
                         "agent": caller,
                         "args": call.get("arguments").cloned().unwrap_or(Value::Null),
                     }))
-                    .map_err(|error| error_text(&error))
+                    .map_err(|error| error_text(&error))?;
+                Ok(json!({ "value": entries }))
             }
             wire::METHOD_LIST_SUBAGENT_MODELS_TOOL_EXECUTE => {
                 if !self.runtime.model_selection_enabled() {
@@ -691,6 +696,21 @@ fn tool_render(method: u32, request: &Value) -> Value {
                 .unwrap_or_default();
             json!(crate::tools::render_interrupt(agent_id))
         }
+        wire::METHOD_LIST_AGENTS_TOOL_RENDER => {
+            // The render arm consumes the execute arm's entry array (dsh
+            // `render(args, entries)`); the scope rides the request args.
+            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+            let scope = crate::control::Scope::resolve(&args);
+            let entries = request
+                .get("value")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            json!([{
+                "type": "text",
+                "text": crate::control::render_entries(&entries, scope),
+            }])
+        }
         _ => {
             let value = request.get("value").cloned().unwrap_or_else(|| json!([]));
             let text = value
@@ -1126,6 +1146,9 @@ mod tests {
         // The tools pipeline's execute frame is `{call:{agent,arguments}}`
         // (the shape tool_execute documents); the listing arm must unwrap
         // the same frame instead of reading top-level fields (bug.md).
+        // The reply is the pipeline's `WireBodyReply` value arm around the
+        // declared output schema (the entry array), never a bare text
+        // object: the body decode rejects any other shape.
         let state = test_shell();
         let reply = state
             .serve(
@@ -1134,7 +1157,11 @@ mod tests {
             )
             .expect("the listing answers over the real pipeline frame");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(parsed["text"], serde_json::json!("(no subagents)"));
+        assert_eq!(parsed["value"], serde_json::json!([]));
+        assert!(
+            parsed.get("text").is_none(),
+            "the body value is the entry array, not a rendered text object"
+        );
 
         // The descendants scope rides the same frame.
         let reply = state
@@ -1144,7 +1171,7 @@ mod tests {
             )
             .expect("the descendants scope answers");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
-        assert_eq!(parsed["text"], serde_json::json!("(no subagents)"));
+        assert_eq!(parsed["value"], serde_json::json!([]));
 
         // A frame without the call wrapper refuses with the same shape
         // the other tool arms use.
@@ -1154,6 +1181,49 @@ mod tests {
         assert!(
             error.contains("requires call"),
             "the refusal names the missing frame: {error}"
+        );
+    }
+
+    #[test]
+    fn list_agents_render_projects_the_entries_into_dsh_lines() {
+        // The render endpoint consumes the execute arm's entry array and
+        // answers one text block (the dsh `render(args, entries)` arm).
+        let state = test_shell();
+        let reply = state
+            .serve(
+                wire::METHOD_LIST_AGENTS_TOOL_RENDER,
+                br#"{"args":{},"value":[]}"#,
+            )
+            .expect("the empty listing renders");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
+        assert_eq!(
+            parsed,
+            serde_json::json!([{ "type": "text", "text": "(no subagents)" }])
+        );
+
+        let entries = serde_json::json!([
+            { "kind": "child", "id": "child-1", "label": "research", "status": "running",
+              "parent": "root-1", "depth": 1 },
+            { "kind": "child", "id": "child-2", "label": "review", "status": "inactive",
+              "parent": "child-1", "depth": 2 },
+            { "kind": "diagnostic", "id": "child-3", "reason": "corrupt",
+              "parent": "child-1", "depth": 2 },
+        ]);
+        let frame = serde_json::json!({ "args": { "scope": "descendants" }, "value": entries });
+        let reply = state
+            .serve(
+                wire::METHOD_LIST_AGENTS_TOOL_RENDER,
+                &serde_json::to_vec(&frame).expect("the frame encodes"),
+            )
+            .expect("the descendants listing renders");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("the reply is JSON");
+        assert_eq!(
+            parsed[0]["text"],
+            serde_json::json!(
+                "child-1 [running] parent=root-1 depth=1 — research\n\
+                 child-2 [inactive] parent=child-1 depth=2 — review\n\
+                 child-3 [diagnostic: corrupt] parent=child-1 depth=2"
+            )
         );
     }
 
@@ -1220,7 +1290,7 @@ mod tests {
             realm_spawn: fake_noop_realm_spawn,
             realm_retire: fake_noop_realm_retire,
             realm_require: fake_noop_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         }
     }
 

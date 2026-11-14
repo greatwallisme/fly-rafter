@@ -4861,3 +4861,58 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - `README.md:35-36` 已有「无 CI：四关与合约门禁为本地执行回执」；`CLAUDE.md` 质量门段列了 check.sh 与固定 commit 获取，但无显式「无 CI，提交前必须本地跑 check.sh，回执入提交说明」句。
 
 **六项性质**：1/5/6 为文档与记录；2 为新增 dev 工具与验收记录；3 为生成器+门禁扩展；4 为需求真源文本收紧（治理管线最重）。设计分叉见呈报。
+
+### Phase 37 根因事实（2026-11-14）
+- **list_agents 回包契约**：dsh list-agents.ts body 返回条目数组（child `{kind,id,label,status,parent?,depth?}` / diagnostic `{kind,id,reason,parent?,depth?}`），render 再出 `(no subagents)` 或 `<id> [<status>]…— <label>` 行；fr 的 control.rs 已有 output_row/render 两件，但 runtime 把两者揉成 `{"text":…}` 且 tool_render 未接 LIST_AGENTS 臂。管线信封=`{value}|{error}`（fr-tools service.rs:1955）。
+- **卡片数据面**：fr-subagent 在父会话发 `subagent/start`（{runId,provider,id,local,parent}）与 `subagent/end`（+stopReason,lastAssistantMessage）；无 label/prompt；label 在 `subagent/catalog` 会话事件，prompt 在同 label 的 subagent ToolCall arguments。TUI 现监听 8 个事件不含这两个。
+- **绘制路径**：ui_loop 每事件后立即 draw（plugin_shell.rs:1584-1608）；timeline_lines 每帧遍历全部 blocks 重建（ui.rs:349-417）；draw 首行 Clear 全屏（ui.rs:58）；tick 100ms 且 running 即置脏。600 事件 6s → 100 帧/s。
+- **会话驻留**：采纳耗时路径把同一事件树以 typed/Value 多份形态穿过 session-persistence、session-projections hydrate（请求携带全量 events）、agent resume、TUI backfill；TUI 常驻 47KB 会话 +8.6MB、432KB 会话 +105MB；分配器 arenas 留存峰值。
+- **验证判例**：35a 钉测只驱动壳 `serve` 并断言 `parsed["text"]`，未构造 fr-tools `WireBodyReply` 解码；35c 钉测直接以 ToolCall/ToolResult 建模，恰好复刻错误生命周期。两者共同形态=测试只验证设计意图的自证，未跨真实接缝。
+
+### Phase 37 性能归因修正与实测（2026-11-14，修复后）
+- **早前判断修正**：把 40% peak 归因于"每事件整帧重绘"只在**长转录**下成立为持续成本；小转录实测的 40% 是**一次性尖峰**。证据：同一 600 chunk/6s 流，headless（无 TUI）peak 40%/avg 2.6%；TUI 修复后 avg 1.2-1.4%。TUI 50ms 粒度 trace：转轮开始 ~100ms 的 40-80% 单次 burst，随后每 ~1.5s 一次 ~10ms 小尖（投影缓存检查点写盘），其余为 0。
+- **修复后实测（release，200x50 tmux，本地 mock SSE）**：空闲 avg 0.4-0.7%；600 chunk/6s avg 1.4%、peak 35%；300KB 尾（150×2KB/100ms）avg 1.3%、RSS 88MB；1.2MB 尾（150×8KB/100ms）avg 1.9%、peak 94.8%（单次）、RSS 149MB——持续 CPU 均满足"短时尖峰才正常"的判据；1.2MB 极端尾的 RSS 来自逐帧重渲染长尾的分配抖动（已记录为边界）。
+- **落盘脚本**：`/tmp/fr-perf/mock.py`（可配 chunk 数/间隔/字节数）、`/tmp/fr-perf/sample.py`（CPU/RSS 均值峰值）、`/tmp/fr-perf/trace.py`（50ms 时间线）。
+- **采纳 RSS**：432KB 会话 TUI 167MB → **91.8MB**（arena 上限 + 去克隆）；`MALLOC_ARENA_MAX=1` 对照 84.8MB；headless 同会话峰值 240MB（含 title 500 重试的 17s 失败路径）。
+- **新发现（待裁）**：`fr tui --session-id <已结束会话>` 后提交 followup 只入队不启动 turn（footer 显示 `1 queued`、0 tokens/s；headless 同会话恢复能起请求）。与本次四缺陷无关，未改。
+
+### 待新会话解决：TUI 恢复会话后 followup 不启动 turn（2026-11-14 取证，未修复）
+**状态**：已复现、根因链已定位；Phase 37 范围外，另起会话修复。
+
+**症状**
+- `fr tui --session-id <已结束会话>` 正常回填并可显示历史，但输入消息回车后：footer 停在一行 `1 queued · <text>`、`0.0 tokens/s`，界面无任何错误；真实 LLM 请求一个都没发出（mock 请求日志为空）。
+- 同一会话用 `fr headless --session-id <id> "<text>"` 能发起请求（headless 的 resume 请求携带 provider/model），说明会话与存储本身可用。
+
+**复现（沙箱，避免污染真实 home）**
+```bash
+# 会话副本 + profiles + projcache → /tmp/fr-perf/home5
+FR_HOME=/tmp/fr-perf/home5 DEEPSEEK_API_KEY=test-key \
+DEEPSEEK_BASE_URL=http://127.0.0.1:7814 ./target/release/fr tui \
+  --session-id session-ebe4ab14-33b0-4b05-8778-b8969c46dc5b
+# 回车 "hello" 后观察：footer "1 queued · hello"；mock 未收到任何请求
+```
+
+**证据（两份会话一致：无 request/header 的 47KB 会话 与 有 request/header 的 432KB 会话都复现）**
+- 会话日志尾部（`session.v4.jsonl.zstd` 解压后）：
+  - `{"type":"turn/start","data":{"turn":N}}`
+  - `{"type":"agent/inbox/spliced","data":{"target":"next-turn","start":0,"removedCount":1,"inserted":[]}}` —— 排队消息被**移除且未插入**
+  - `{"type":"step/start"} → {"type":"step/end"}`
+  - `{"type":"turn/end","data":{"turn":N,"reason":{"kind":"error","error":{"message":"agent \"<id>\" has no provider/model: set AgentOptions.provider and AgentOptions.model or supply both via the agent/request waterfall","code":"UNKNOWN"}}}}`
+- mock 请求日志 `/tmp/fr-perf/requests.log`：**0 行**（turn 在请求前就失败）。
+- TUI 侧无 `agent/error`，模型层收不到可显示的失败，队列预览永不清除（即使失败已在 `turn/end` 里）。
+
+**根因链（file:line）**
+1. `crates/fr-tui/src/plugin_shell.rs:1073-1134` `adopt_session` 的 resume 载荷只有 `{"sessionId": id}`（:1125-1133），**未携带 provider/model/reasoningEffort/maxTokens**。TUI 本身已持有这些 facts（`run_ui` :910-916 的 `selection`，footer 显示的 `deepseek-flash·deepseek-official` 就来自它）。
+2. `crates/fr-agent-loop/src/plugin_shell.rs` `resume_session_driver` 接受这些字段并组装 `AgentOptions`；缺省即 `None`，driver 的 `route = options.provider/model` 为空串。
+3. `crates/fr-agent-loop/src/driver.rs:2010-2032`：seed = `request_header_logged ? request_proposal(persisted) : route`。恢复的 driver 实例 `request_header_logged` 初始为 false（:865；只在实例自己首次记 header 时置 true :2066），所以即使会话日志里**有**持久 header，第一请求仍用空的 `route` → :2028 抛 `has no provider/model`。
+4. **dsh 参考语义**：`packages/core/agent-loop/src/agent.ts:571-603` 是同一段 seed 逻辑（没有 persisted 回退）；`packages/sdk/server/src/server.ts:409` 的 resume 把 initialize 确立的 route 作为 AgentOptions 传入。即：**恢复方负责提供 route，不是 driver 回退**。fr 的 headless 正是这么做的（`crates/fr-headless/src/runner.rs:496-505` 的 resume payload 带 provider/model）；TUI 漏了。
+
+**修复方向（待新会话裁决，按 dsh 语义优先）**
+- 首选：让 TUI 的 `adopt_session` 接收并使用 run_ui 已解析的 route（provider/model/reasoning-effort/max-tokens）组接 resume 载荷，与 headless 对齐；会话的持久 header 可作为"facts 缺失时"的兜底候选，但不要改变 dsh 的 seed 语义。
+- 次选（若产品要求"仅凭会话记录即可恢复"）：在 agent-loop 的 resume 入口把持久 `request/header` 的 route 补进 `AgentOptions`（这属于 fr 的偏差，需先记录 PRD 19.2 并裁决）。
+- 附带缺陷（可同片修）：turn 在 `step/start` 前失败时，消息被 `agent/inbox/spliced removedCount:1 inserted:[]` 丢弃，且 `turn/end` 的 error 未投影成 TUI 可见错误/队列回滚；至少应显示失败并把队列预览清掉（对照 dsh 失败 turn 的 inbox 语义确认后再改）。
+
+**验收建议（新会话）**
+- 进程级 e2e：TUI 采纳一个已结束会话（无 request/header 与有 request/header 各一）→ 提交 followup → mock 收到 provider 请求、会话日志出现 `user/message`（spliced inserted）与正常 turn/end、TUI footer 不再停在 `queued`。
+- 回归：headless/SDK/ACP 的 resume 语义不回归（route 仍由调用方提供）。
+- 反例钉测：resume 载荷缺 route 且无持久 header 时，失败必须以可见错误呈现（不得静默丢消息）。

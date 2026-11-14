@@ -1635,18 +1635,33 @@ fn resume_session_driver(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
     let outbound = state.sessions.outbound;
     let resume_body = serde_json::to_vec(&serde_json::json!({ "id": request.session_id }))
         .map_err(|error| format!("resume payload encode failed: {error}"))?;
-    outbound
+    let resume_reply = outbound
         .require(
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_SESSION_RESUME,
             &resume_body,
         )
         .map_err(|error| format!("session resume failed: {error}"))?;
-    let cwd = SessionReadsClient::new(outbound, &request.session_id)
-        .session_header()
-        .map_err(|error| format!("session header read failed: {error}"))?
-        .cwd
-        .unwrap_or_default();
+    // The reply carries the recorded cwd (additive): the alternative, a
+    // SESSION_READ for one field, re-serializes the whole log on every
+    // resume. An absent field falls back to the header read.
+    let cwd = serde_json::from_slice::<serde_json::Value>(&resume_reply)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("cwd")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .map_or_else(
+            || {
+                SessionReadsClient::new(outbound, &request.session_id)
+                    .session_header()
+                    .map_err(|error| format!("session header read failed: {error}"))
+                    .map(|header| header.cwd.unwrap_or_default())
+            },
+            Ok,
+        )?;
     attach_session_driver(
         state,
         &request.session_id,
@@ -2320,7 +2335,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         })
     }
 
@@ -2446,7 +2461,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         };
         let config = b"{}";
         // SAFETY: `setup` is the ABI entry the loader calls once per
@@ -2926,7 +2941,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         });
         let events = crate::agent_events::AgentEvents::new(
             outbound,
@@ -3025,7 +3040,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         });
         // The lifecycle integration tests exercise the realm-local arms:
         // adopt the child role up front so CREATE/RESUME serve locally
@@ -3375,7 +3390,7 @@ mod tests {
             realm_spawn: fake_realm_spawn,
             realm_retire: fake_realm_retire,
             realm_require: fake_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         });
         ShellState::new(outbound)
     }
@@ -3855,7 +3870,7 @@ mod tests {
             realm_spawn: startup_realm_spawn,
             realm_retire: startup_realm_retire,
             realm_require: startup_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         }
     }
 

@@ -62,6 +62,11 @@ const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 /// The terminal redraw ticker (PRD 18.2: 100ms).
 const TICK: Duration = Duration::from_millis(100);
 
+/// The frame budget: a burst of bus events (a token stream arrives as
+/// one event per chunk) coalesces into at most one draw per budget, so
+/// the terminal work tracks wall time instead of chunk count.
+const FRAME: Duration = Duration::from_millis(33);
+
 /// The idle double-Ctrl+C window (PRD 18.2: three seconds).
 const EXIT_WINDOW_MS: i64 = 3000;
 
@@ -74,7 +79,8 @@ const DESCRIPTOR: &[u8] = concat!(
      \"session-title\",\"llm\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
-     \"command/executed\":7,\"agent/inbox/discarded\":8}}"
+     \"command/executed\":7,\"agent/inbox/discarded\":8,\
+     \"subagent/start\":9,\"subagent/end\":10}}"
 )
 .as_bytes();
 
@@ -217,6 +223,10 @@ pub enum BusEvent {
     },
     /// One discarded inbox message (the queued preview shrinks).
     InboxDiscarded(Value),
+    /// One child run started (the `subagent/start` lifecycle edge).
+    SubagentStart(Value),
+    /// One child run finished (the `subagent/end` lifecycle edge).
+    SubagentEnd(Value),
 }
 
 /// One ask delivered to the UI thread.
@@ -376,6 +386,8 @@ fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
             result: value.get("result")?.clone(),
         }),
         8 => Some(BusEvent::InboxDiscarded(value)),
+        9 => Some(BusEvent::SubagentStart(value)),
+        10 => Some(BusEvent::SubagentEnd(value)),
         _ => None,
     }
 }
@@ -1207,6 +1219,8 @@ impl UiCore {
             // session event (decision 28).
             BusEvent::CommandsChanged | BusEvent::CommandExecuted { .. } => {}
             BusEvent::InboxDiscarded(payload) => self.model.apply_inbox_discarded(&payload),
+            BusEvent::SubagentStart(payload) => self.model.apply_subagent_start(&payload),
+            BusEvent::SubagentEnd(payload) => self.model.apply_subagent_end(&payload),
         }
     }
 
@@ -1543,6 +1557,7 @@ async fn ui_loop(
     let (cmd_tx, mut cmd_rx) = unbounded_channel::<CommandReply>();
     let mut exit_code = 0_u32;
     let mut ticker = tokio::time::interval(TICK);
+    let mut next_frame = tokio::time::Instant::now();
     // The dirty flag: frames paint only when something visible changed
     // (a bus event, a key, an ask, a command reply, or a tick that
     // advances a running clock or keeps the completion menu alive). An
@@ -1668,15 +1683,39 @@ async fn ui_loop(
                     dirty = true;
                 }
             }
+            () = tokio::time::sleep_until(next_frame), if dirty => {}
             else => break,
         }
+        // Coalesce the burst a select wake-up may have left queued: a
+        // token stream costs one frame per budget, not one per chunk.
+        while let Ok(event) = bus_rx.try_recv() {
+            core.apply_bus(event);
+            retry_deferred(&mut core, &mut deferred);
+            dirty = true;
+        }
+        while let Ok(ask) = ask_rx.try_recv() {
+            if let Some(pending) = core.try_apply_ask(ask) {
+                deferred.push(pending);
+            }
+            dirty = true;
+        }
+        while let Ok(reply) = cmd_rx.try_recv() {
+            core.apply_command_reply(reply);
+            dirty = true;
+        }
         if !dirty {
+            continue;
+        }
+        // The frame budget: the sleep arm above wakes the loop when the
+        // deadline passes; until then the events keep folding.
+        if tokio::time::Instant::now() < next_frame {
             continue;
         }
         dirty = false;
         terminal
             .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
             .map_err(|error| format!("draw failed: {error}"))?;
+        next_frame = tokio::time::Instant::now() + FRAME;
     }
     core.settle();
     Ok(exit_code)
@@ -1832,8 +1871,8 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, ShellState, UiCore,
-        adopt_session, collect_project_paths, cycle_preset, local_command_row, parse_args,
-        resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
+        adopt_session, collect_project_paths, cycle_preset, decode_event, local_command_row,
+        parse_args, resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::keys::{ApprovalChoice, KeyAction};
     use crate::model::{Block, Model};
@@ -1857,6 +1896,22 @@ mod tests {
         );
         assert_eq!(parsed["listen"]["agent/status"], serde_json::json!(1));
         assert_eq!(parsed["listen"]["command/executed"], serde_json::json!(7));
+        assert_eq!(parsed["listen"]["subagent/start"], serde_json::json!(9));
+        assert_eq!(parsed["listen"]["subagent/end"], serde_json::json!(10));
+    }
+
+    #[test]
+    fn decodes_the_subagent_lifecycle_edges() {
+        let start = decode_event(9, br#"{"id":"c1","parent":"p1","local":true}"#)
+            .expect("the start edge decodes");
+        assert!(
+            matches!(start, BusEvent::SubagentStart(payload) if payload["id"] == serde_json::json!("c1"))
+        );
+        let end = decode_event(10, br#"{"id":"c1","stopReason":"completed"}"#)
+            .expect("the end edge decodes");
+        assert!(
+            matches!(end, BusEvent::SubagentEnd(payload) if payload["stopReason"] == serde_json::json!("completed"))
+        );
     }
 
     #[test]
@@ -2095,7 +2150,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
-            ..fr_wire::vtable::stub_host_exports()
+            ..fr_wire::vtable::inert_host_exports()
         }
     }
 

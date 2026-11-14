@@ -87,7 +87,7 @@ fn shared_for(fake: &'static FakeHost) -> Shared {
         host_handle: std::ptr::from_ref(fake).cast_mut().cast(),
         require: fake_require,
         grant: fake_grant,
-        ..fr_wire::vtable::stub_host_exports()
+        ..fr_wire::vtable::inert_host_exports()
     };
     Shared {
         host: HostSeam { host },

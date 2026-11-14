@@ -2,11 +2,11 @@
 //!
 //! The kernel fills every [`dougong_abi::HostExports`] entry on a real
 //! activation. Test fixtures only pin the entries the code under test calls
-//! and inherit the rest from [`stub_host_exports`] through struct-update
+//! and inherit the rest from [`inert_host_exports`] through struct-update
 //! syntax:
 //!
 //! ```ignore
-//! let host = HostExports { host_handle, require, ..fr_wire::vtable::stub_host_exports() };
+//! let host = HostExports { host_handle, require, ..fr_wire::vtable::inert_host_exports() };
 //! ```
 //!
 //! Every stub answers `STATUS_FAILED` without touching its buffers, so a
@@ -131,7 +131,7 @@ const extern "C" fn unused_activation_alive(_host: *mut c_void, _activation: u64
 /// nothing. Combine it with struct-update syntax to fill only the entries a
 /// test actually drives.
 #[must_use]
-pub fn stub_host_exports() -> HostExports {
+pub fn inert_host_exports() -> HostExports {
     HostExports {
         host_handle: std::ptr::null_mut(),
         require: unused_require,

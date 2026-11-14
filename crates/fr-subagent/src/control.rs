@@ -100,21 +100,43 @@ pub fn project_child(
 /// descendants position suffix.
 #[must_use]
 pub fn render(rows: &[Row], scope: Scope) -> String {
-    if rows.is_empty() {
+    let entries: Vec<Value> = rows.iter().map(output_row).collect();
+    render_entries(&entries, scope)
+}
+
+/// Renders the model-facing text from the tool's canonical entry array
+/// (the dsh render arm consumes exactly the entries the execute arm
+/// returned; the wire shape is the shared vocabulary).
+#[must_use]
+pub fn render_entries(entries: &[Value], scope: Scope) -> String {
+    if entries.is_empty() {
         return "(no subagents)".to_owned();
     }
-    rows.iter()
-        .map(|row| match row {
-            Row::Diagnostic(diagnostic) => {
-                let at = position_suffix(scope, diagnostic.parent.as_deref(), diagnostic.depth);
-                format!(
-                    "{} [diagnostic: {}]{}",
-                    diagnostic.id, diagnostic.reason, at
-                )
-            }
-            Row::Child(child) => {
-                let at = position_suffix(scope, child.parent.as_deref(), child.depth);
-                format!("{} [{}]{} — {}", child.id, child.status, at, child.label)
+    entries
+        .iter()
+        .map(|entry| {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+            let at = position_suffix(
+                scope,
+                entry.get("parent").and_then(Value::as_str),
+                entry.get("depth").and_then(Value::as_u64),
+            );
+            if entry.get("kind").and_then(Value::as_str) == Some("diagnostic") {
+                let reason = entry
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                format!("{id} [diagnostic: {reason}]{at}")
+            } else {
+                let status = entry
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let label = entry
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                format!("{id} [{status}]{at} — {label}")
             }
         })
         .collect::<Vec<_>>()

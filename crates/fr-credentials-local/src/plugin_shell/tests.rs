@@ -128,7 +128,7 @@ fn host_exports(log: &'static EmitLog) -> HostExports {
         realm_spawn: quiet_realm_spawn,
         realm_retire: quiet_realm_retire,
         realm_require: quiet_realm_require,
-        ..fr_wire::vtable::stub_host_exports()
+        ..fr_wire::vtable::inert_host_exports()
     }
 }
 

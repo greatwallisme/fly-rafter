@@ -337,6 +337,7 @@ fn toggle_latest_tool(model: &mut Model) {
             _ => continue,
         };
         *expanded = !*expanded;
+        model.mark_blocks_dirty();
         return;
     }
 }

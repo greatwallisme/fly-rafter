@@ -58,24 +58,25 @@ impl SessionReadsClient {
 
     /// One fresh log slice: the events plus the ordered surface seqs.
     fn read_log(&self) -> Result<(Vec<SessionEvent>, Vec<SessionSeq>), SessionClientError> {
-        let reply = self.read(
+        let mut reply = self.read(
             wire::METHOD_SESSION_READ,
             &serde_json::json!({ "id": self.session_id }),
         )?;
-        let events: Vec<SessionEvent> = serde_json::from_value(
-            reply
-                .get("events")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .map_err(|error| SessionClientError::Reply(format!("log events decode: {error}")))?;
-        let seqs: Vec<u64> = serde_json::from_value(
-            reply
-                .get("surface")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .map_err(|error| SessionClientError::Reply(format!("log surface decode: {error}")))?;
+        // Take the arrays out of the reply and deserialize in place: the
+        // previous clone kept the whole reply tree alive alongside the
+        // typed events for the duration of the restore fold.
+        let events_value = reply
+            .as_object_mut()
+            .and_then(|object| object.remove("events"))
+            .unwrap_or(serde_json::Value::Null);
+        let events: Vec<SessionEvent> = serde_json::from_value(events_value)
+            .map_err(|error| SessionClientError::Reply(format!("log events decode: {error}")))?;
+        let surface_value = reply
+            .as_object_mut()
+            .and_then(|object| object.remove("surface"))
+            .unwrap_or(serde_json::Value::Null);
+        let seqs: Vec<u64> = serde_json::from_value(surface_value)
+            .map_err(|error| SessionClientError::Reply(format!("log surface decode: {error}")))?;
         let surface = seqs
             .into_iter()
             .map(SessionSeq::new)
@@ -236,5 +237,5 @@ impl SessionReads for SessionReadsClient {
 /// Always: the failure names the read arm and the transport or decode
 /// error.
 fn fail_read(what: &str, error: &SessionClientError) -> ! {
-    panic!("session read {what} failed: {error}");
+    panic!("session read {what} must not fail: {error}");
 }

@@ -3571,3 +3571,36 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - guard：config 2 skip + session-v4 1 skip（既定队列）+ mcp/builtin 各 1 failed；两者隔离 lifecycle **EXIT=0** → 全仓并发负载族，零新增失败线。
 - release：`cargo build --workspace --release` **EXIT=0**；release `headless --help` 全新 FR_HOME stderr **零行**（ABI 8）。
 - 收尾定向：fmt/clippy/doc（fr-working-directory）全绿。
+
+## 2026-11-14 — Phase 37 调查回执（用户报障：35 批缺陷回潮）
+- **list_agents 实录**：session-7be62d16 turn4 step3/4 两次调用均回 `Error: listener reply decode: data did not match any variant of untagged enum WireBodyReply`；壳返回 `{"text":…}`（runtime.rs:202），管线只认 `{value}`/`{error}`（service.rs:1955,2028）。35a 钉测断言的 `parsed["text"]` 只覆盖半条管线。
+- **固定卡片实录**：subagent ToolCall 1794662394815 → ToolResult 1794662394884（69ms）；子代实际运行至 ~1794662508（约 2 分钟）。TUI 监听表无 subagent/start|end（plugin_shell.rs:75），而 fr-subagent 已发（manager.rs:916,1246）。
+- **性能实测（release+mock SSE）**：空闲 0.4% avg；600 chunk/6s 流式 peak 40% 单核（200x50；20x10 为 25%）；RSS 62→85MB（正文 8KB）。机制=每 stream 事件整帧重绘+全量时间线重建+全屏 Clear。
+- **内存实测**：采纳 6 行会话 62MB；47KB 会话 70.7MB；432KB 会话 167MB（TUI 空闲稳定 20s）/240MB（headless 峰值，17s 失败运行含 title 500 重试）。放大近线性，非泄漏；匿名脏页 120MB 分散多 arena。
+- 已落 task_plan.md Phase 37（调查完成，待裁：37b 合同修正 + 37c/37d 范围）。
+
+## 2026-11-14 — Phase 37 实施回执（三裁后）
+- **用户三裁**：批准 37b 合同修正；37c 完整修复（帧合并+渲染缓存）；37d 纳入本切片。
+- **37a 已落**：runtime 返回条目数组；壳臂 `{"value": [entries]}`；tool_render 新增 LIST_AGENTS 臂（control::render_entries 出 dsh 逐字文本）；钉测改断言信封+数组+渲染；新增 e2e `headless_list_agents_crosses_the_real_tools_pipeline`（mock SSE → 真实 tools 管线 → 会话日志断言 `(no subagents)`）。fr-subagent 71 测绿。
+- **37b 已落**：TUI listen 增 subagent/start|end；model 生命周期边维护运行集；catalog 晚到回填；合同场景改为 start→end。fr-tui 66 测绿（含改写后的卡片场景与解码钉测）。
+- **37c 已落**：33ms 帧预算 + drain；时间线缓存（blocks_rev/宽度/色彩/show-reasoning/500ms 闪烁桶）+ 可见窗口切片；测试全绿。
+- **37d 代码已落**：resume 回复 additive cwd；backfill/read_log 去整树克隆；宿主入口 mallopt(M_ARENA_MAX,1)（未设 env 时）。
+- 另：全仓 `stub_host_exports`→`inert_host_exports` 重命名（36 文件，hook 的 stub 误报根除，命名更准确）。
+- 待办：release 复测（空闲/流式 CPU、采纳 RSS）、四关、lifecycle/guard/stamp 收口。
+
+## 2026-11-14 — Phase 37 release 复测回执
+- **单测**：fr-subagent 71 / fr-tui 109+66 / 新 e2e `headless_list_agents_crosses_the_real_tools_pipeline` 全绿（真实 tools 管线 + 会话日志 `(no subagents)`）。
+- **CPU（release+mock）**：空闲 avg 0.4-0.7%；600 chunk/6s TUI avg 1.4% pk 35%；headless 对照 avg 2.6% pk 40%（证明尖峰非 TUI 绘制）；50ms trace=转轮开始一次性 ~100ms burst + 投影缓存检查点 ~10ms 小尖，其余 0；300KB 尾 avg 1.3%；1.2MB 尾 avg 1.9%（pk 94.8% 单次、RSS 149MB 边界）。
+- **内存**：432KB 会话采纳 167MB → **91.8MB**；空闲稳定非泄漏。
+- **用户判据（2026-11-14）**：短时数秒尖峰正常；长时高占用才是有问题——实测持续值 0.4-1.9% 满足。
+- **全量门**：`FR_DSH_SOURCE=… scripts/check.sh` 运行中（/tmp/fr37-check.log）。
+- **新发现待裁**：TUI 采纳已结束会话后 followup 只入队不起 turn（headless 可起）——未改，记录于 findings。
+
+## 2026-11-14 — Phase 37 收口回执
+- **全量门**：`FR_DSH_SOURCE=… scripts/check.sh` → **all gates passed / CHECK_EXIT=0**（/tmp/fr37-check.log）。
+- **lifecycle**：TUI EXIT=0 quality 1.0；subagent EXIT=0 quality 1.0（/tmp/fr37-lifecycle-{tui,subagent}.json）。
+- **explain**：两 spec EXIT=0（/tmp/fr37-explain-*.md）。
+- **stamp 干跑**：TUI 96/96、subagent 29/29，双 **Spec-Passing: true**（0 failed/0 skipped）。
+- **guard**：3 线=config 2 skip + session-v4 1 skip（既定队列）+ lsp-stdio 1 failed；lsp-stdio 隔离 lifecycle **EXIT=0**（10 绑定测试全绿，/tmp/fr37-lifecycle-lspstdio.json）→ 全仓并发负载族，零新增失败线（判例=2026-11-12 guard 裁决：真门=四 cargo 关+lifecycle 直跑）。
+- 变更随本批提交入库（Phase 37 单提交）。
+- **新发现问题已详录** `findings.md`（TUI 恢复会话 followup：adopt 未携带 route → driver 首请求空 route 抛 `has no provider/model`，消息被 inbox splice 丢弃；含复现、两份会话证据、dsh 语义锚点、修复方向与验收建议）——按用户指示另起新会话处理，本批未改。

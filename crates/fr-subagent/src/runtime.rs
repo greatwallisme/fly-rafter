@@ -178,28 +178,32 @@ impl Runtime {
     pub fn list_agents_execute(&self, request: &Value) -> Result<Value, SubagentError> {
         let parent = string_field(request, "agent")?.to_owned();
         let scope = Scope::resolve(request.get("args").unwrap_or(&Value::Null));
-        let text = match scope {
-            Scope::Children => {
-                let entries = self.manager.list_children(&parent)?;
-                let rows: Vec<control::Row> = entries
-                    .iter()
-                    .filter_map(|entry| {
-                        let status = if self.manager.is_running(&entry.id) {
-                            "running"
-                        } else {
-                            "inactive"
-                        };
-                        control::project_child(entry, status, None)
-                    })
-                    .collect();
-                control::render(&rows, Scope::Children)
-            }
-            Scope::Descendants => {
-                let rows = self.manager.list_descendants(&parent)?;
-                control::render(&rows, Scope::Descendants)
-            }
+        // The body value is the tool's declared output schema: the
+        // model-facing entry array (dsh list-agents `execute`). The text
+        // projection belongs to the render endpoint, never the body.
+        let entries: Vec<Value> = match scope {
+            Scope::Children => self
+                .manager
+                .list_children(&parent)?
+                .iter()
+                .filter_map(|entry| {
+                    let status = if self.manager.is_running(&entry.id) {
+                        "running"
+                    } else {
+                        "inactive"
+                    };
+                    control::project_child(entry, status, None)
+                })
+                .map(|row| control::output_row(&row))
+                .collect(),
+            Scope::Descendants => self
+                .manager
+                .list_descendants(&parent)?
+                .iter()
+                .map(control::output_row)
+                .collect(),
         };
-        Ok(json!({ "text": text }))
+        Ok(Value::Array(entries))
     }
 }
 

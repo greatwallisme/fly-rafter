@@ -56,14 +56,19 @@ fn read_session_log(link: &HostLink, session_id: &str) -> Result<Vec<SessionEven
             &json!({ "id": session_id }).to_string().into_bytes(),
         )
         .map_err(fail)?;
-    let value: Value = serde_json::from_slice(&reply).map_err(|error| fail(error.to_string()))?;
-    let Some(events) = value.get("events").and_then(Value::as_array) else {
+    let mut value: Value =
+        serde_json::from_slice(&reply).map_err(|error| fail(error.to_string()))?;
+    // Take the array out of the reply and deserialize it in place: a
+    // clone per event would double the largest transient tree on the
+    // boot path (the reply and the typed events both live until the
+    // replay ends).
+    let Some(events) = value
+        .as_object_mut()
+        .and_then(|object| object.remove("events"))
+    else {
         return Err(fail("the read reply carries no events".to_owned()));
     };
-    events
-        .iter()
-        .map(|event| serde_json::from_value(event.clone()).map_err(|error| fail(error.to_string())))
-        .collect()
+    serde_json::from_value(events).map_err(|error| fail(error.to_string()))
 }
 
 /// The registered provider route ids (the dsh `llm.listProviders` reply).

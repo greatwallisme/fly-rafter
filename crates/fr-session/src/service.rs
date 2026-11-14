@@ -682,7 +682,7 @@ fn service_resume(
         .backend
         .open(&id, SessionAccess::Write)
         .map_err(|error| persistence_text(&error))?;
-    let outcome = (|| -> Result<SessionId, String> {
+    let outcome = (|| -> Result<(SessionId, Option<String>), String> {
         let read = handle
             .read(0, fr_wire::ids::SAFE_INTEGER_MAX)
             .map_err(|error| persistence_text(&error))?;
@@ -700,6 +700,10 @@ fn service_resume(
         seed.extend(closers);
         let inherited = handle.inherited_event_count();
         let header = handle.header();
+        // The resume reply carries the cwd additively: the agent loop's
+        // resume assembly needs it, and a second SESSION_READ for one
+        // field re-serializes the whole log (a measured resume cost).
+        let cwd = header.cwd.clone();
         let meta = SessionMeta {
             created_at: Some(header.created_at),
             cwd: header.cwd.clone(),
@@ -712,6 +716,7 @@ fn service_resume(
         service
             .store
             .create_with(Some(id.clone()), &meta, seed, inherited, |_, _| Ok(()))
+            .map(|session_id| (session_id, cwd))
             .map_err(|error| error.to_string())
     })();
     // Rollback swallows the close failure: the setup failure is primary
@@ -723,8 +728,11 @@ fn service_resume(
     } else {
         lock(&service.handles).insert(id, handle);
     }
-    let session_id = outcome?;
-    Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
+    let (session_id, cwd) = outcome?;
+    Ok(serde_json::json!({
+        "sessionId": session_id.as_str(),
+        "cwd": cwd,
+    }))
 }
 
 fn service_restore(
