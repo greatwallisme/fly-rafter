@@ -22,10 +22,12 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 四搬运模块 MUST 保留出处头注释：自 ~/project/shadow/crates/shadow-tui 拷入 src/render/markdown.rs（1440 行）、src/render/diff.rs（289 行）、src/complete.rs（725 行：fuzzy 补全与 @ mention 语法）、src/env/（1639 行：TermContext/TerminalGuard/kitty/信号）；其余按规格重写，禁止依赖 shadow-tui crate 本体。
 - 斜杠与补全 MUST：`/` 命令补全与 `@` 文件补全，fuzzy 评分 + 120ms debounce；键位表逐项有 TestBackend 测试；tmux capture-pane 实机验证脚本入库。
 - 入口与 CLI（2026-11-09 用户裁 Q1A/Q2A）：`fr tui` 等价 `--profile tui`；`EntryKind` 增 `Tui`（bundle `tui`，entry row `tui-entry`，entry service `tui-startup`，required rows `agent-loop`+`tui-entry`）；boot 与 dump 均由 profile 名选入口（`headless`→Headless、`tui`→Tui、其余→Headless）。CLI MUST 为 `fr tui [TASK] [--session-id <id>] [--help]`；TASK 原样作为首条 followup（trim 后空报错；不读 stdin、不解析命令）；`--help` 打印用法到 stdout 并 exit 0（不建会话、不进 raw mode）；`--session-id` 采纳持久会话（TUI 预检四拒 preset/subagent-or-fork/missing-cwd/cwd-mismatch + live 拒 + 复查；不存在回 `session "<id>" does not exist; omit --session-id to start a new Session`；文案以 `the TUI runner` 指代）。
+- 采纳路由（2026-11-14 用户裁 Q1=a）：`--session-id` 的 agent `METHOD_RESUME`(11) 载荷 MUST 携带当前模型 facts 的 `provider`/`model`/`reasoning-effort`（与 headless runner 的 resume 载荷同形；dsh 语义=恢复方提供 route，driver 的 seed 只取 AgentOptions、不回退持久 header）。facts 缺键时省略该键：driver 按 dsh 失败文案 `agent "<id>" has no provider/model: …` 在首个请求发出前失败，且该失败经 agent/error 原样呈现——不得静默吞掉消息。
 - 运行形态（同上）：fr-tui 为 cdylib 入口插件；provide `tui-startup` 与 `tui-interaction`；inject `agent,session-persistence,session-query,session-projections,subagents,approval,user-questions,permission-presets,commands,attachments`；listen `agent/status,agent/error,agent/assistant-stream,session/event,session/created,commands/change,command/executed`。setup MUST：复制 HostExports；`grant("approval","tui-interaction")` 与 `grant("user-questions","tui-interaction")`；require 两个 register-answerer（endpoint `{service:"tui-interaction",method:1|2}`）；teardown 反向 unregister 并 join UI 线程。
 - answerer 契面（同上）：approval-ask 回 `{answer:"allowed-once"|"rejected"|"delegate"}`；question-ask 回 `{answers:[{id,selected,custom?}]}` 或 `{delegate:true}`，匿名问题 Esc 回 `{cancelled:true}`（映射 ASK_CANCELLED）。UI 线程为 current_thread tokio runtime；crossterm 轮询线程经 tokio mpsc；主循环 `tokio::select!`（键/事件/审批 ask/问题 ask/补全 debounce/重绘 ticker/shutdown watch）；answerer serve 端点 park 到 UI 线程取答案，不在 serve 内 require 自身。渲染目标 stderr，stdout 运行期零字节。
 - 审批卡（2026-11-09 用户裁 Q3A）：浮动 modal 独占键盘；标题 `"{tool} ({kind})"`；`tool:`/`kind:` 元信息 + 命令全文手动 wrap、尾部必须可见、超长 `… +N more lines`；选项逐字 `Yes, proceed (y)` / `Yes, and don't ask again this session (a)` / `No, don't run it (n)`；选中 `> ` 前缀 + user_bg；Up/Down 循环 + Enter 确认；Esc=deny；Ctrl+C=cancel request（不中断 turn）。`a` MUST 把该 ask 对应工具调用的命令/操作文本（bash/pwsh 取 `command`，edit/write 取 `file_path`，缺失回退工具名）trim 后加入会话 allowlist；后续 ask 精确或「前缀+空格」命中即直接回 allowed-once 不弹卡；allowlist 仅内存，TUI 退出清除。
 - 命令与提交（会话语义对齐 dsh）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，未命中局部渲染 `Unknown command: <line>` 且保留草稿；结果由 `command/done.text` 渲染（不重复渲染 execute 回包），`command/executed` 仅作提交方 ack。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
+- 队列预览消减（2026-11-14 用户裁 Q2=b）：预览行携提交的 message id；Model 折叠有序的 `agent/inbox/spliced` session 事件并维护按 target 的 id 镜像（splice 的 removal 只给位置与计数，镜像把位置还原为 id）——`outcome:canceled`（丢弃）即时移除对应预览行，缺省 outcome（claim）把行标记 claimed；`user/message` 按 message id 消减（外来消息无对应行，不得按文本/位置猜测消减）；`turn/end` 移除仍 claimed 的行（claim 必在本 turn 内被 admission 消费或随 turn 终结）。bus `agent/inbox/discarded` 监听退役：无序 best-effort 事件由上述有序日志路径取代。
 - 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/quit`/`/exit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
 - 结构说明：TUI 不提供附件输入（PRD 18.2 无附件面）；commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
 - 审批 ask DTO 的 subject（2026-11-09 用户裁 A）：answerer 的 serve 端点 park 期间持有 fr-tui 实例锁，该实例的入站事件派发（含 tool/call 会话事件）被冻结，命令文本不可能先于 ask 到达。因此 approval.request 与 answerer 端点载荷 MUST 携带 additive `subject`：fr-tools-builtin 以工具调用的求值文本填充（bash/pwsh 取 `command`，edit/write 取 `file_path`，无则缺省），fr-approval 原样透传，TUI 优先以 subject 作为审批卡命令全文与 `a` 的会话 allowlist 键；subject 缺省时回退折叠卡片，再回退工具名。
@@ -398,6 +400,18 @@ Scenario: 采纳后 boot 回填渲染持久时间线
   假设 已持久化含用户消息、assistant 思考与正文、tool call 与 result 的会话，且 workspace 构建新鲜（cdylib 判例）
   当 fr tui --session-id 采纳并进入首帧
   那么 历史用户行、Reasoning 块、正文块、工具卡（settle 态）按日志序渲染；tmux 冒烟以真装配链断言同一函数
+
+Scenario: 采纳会话的 resume 载荷携带当前配置路由
+  Test: adopt_session_resumes_with_the_configured_route
+  假设 模型 facts 含 provider/model/reasoning-effort 且 --session-id 指向一个可采纳的已结束会话
+  当 TUI 经 agent METHOD_RESUME(11) 恢复该会话时
+  那么 resume 载荷携带该三项，driver 的首个请求以该 route seed 并正常发起；facts 缺键时该键省略（driver 按 dsh 文案在请求前失败并经 agent/error 呈现）
+
+Scenario: 已认领预览行随 turn 终结消减
+  Test: claimed_preview_rows_clear_when_the_turn_ends_without_admission
+  假设 提交的 followup 已被 claim（有序 spliced 的 removedCount 大于插入数）且该 turn 未落 user/message 即结束
+  当 Model 折叠 turn/end 时
+  那么 该预览行移除且未认领行保留；canceled splice 即时移除对应行；外来 inbox 消息不按文本或位置误消减预览
 
 Scenario: fr tui --help 不启动 UI
   Test: tui_help_prints_usage_and_exits_zero

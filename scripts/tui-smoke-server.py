@@ -133,6 +133,11 @@ SCRIPT = [
 
 FALLBACK = text_chunks(["smoke complete"])
 
+# The adopted-session followup probe (scripts/tui-smoke.sh step 5f): the
+# prompt marker and its content-matched reply.
+ADOPT_PROMPT = "adopt followup after resume"
+ADOPT_REPLY = text_chunks(["adopt followup answered"])
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
@@ -154,6 +159,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(500)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if ADOPT_PROMPT in body:
+            # The adopted-session followup probe (scripts/tui-smoke.sh step
+            # 5f): content-matched so the reply is independent of how many
+            # script entries earlier steps consumed.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(ADOPT_REPLY.encode())
+            self.wfile.flush()
             return
         index = self.server.served
         self.server.served += 1

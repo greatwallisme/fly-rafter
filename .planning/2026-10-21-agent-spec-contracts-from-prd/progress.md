@@ -3604,3 +3604,29 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - **guard**：3 线=config 2 skip + session-v4 1 skip（既定队列）+ lsp-stdio 1 failed；lsp-stdio 隔离 lifecycle **EXIT=0**（10 绑定测试全绿，/tmp/fr37-lifecycle-lspstdio.json）→ 全仓并发负载族，零新增失败线（判例=2026-11-12 guard 裁决：真门=四 cargo 关+lifecycle 直跑）。
 - 变更随本批提交入库（Phase 37 单提交）。
 - **新发现问题已详录** `findings.md`（TUI 恢复会话 followup：adopt 未携带 route → driver 首请求空 route 抛 `has no provider/model`，消息被 inbox splice 丢弃；含复现、两份会话证据、dsh 语义锚点、修复方向与验收建议）——按用户指示另起新会话处理，本批未改。
+
+## 2026-11-14 — Phase 38 开片（TUI 采纳会话 followup 根修 + 队列预览消减）
+- 用户两裁（2026-11-14）：Q1 增补合同场景（TUI spec 决策行+场景，Test 绑新单测）/ Q2 同片修队列预览滞留。
+- 调查（HEAD a1e2627，debug 构建 + /tmp/fr-repro 全新 FR_HOME）：bug 复现=adopt 后 hello → footer `1 queued`、mock 0 请求；错误 notice 实际可见（`has no provider/model`，推翻 Phase 37「界面无任何错误」记录）；根因=adopt_session resume 载荷缺 route（plugin_shell.rs:1137-1139），driver seed 空 route 抛错（driver.rs:2010-2031）；dsh 三调用方均自带 agentOptions（sdk/server.ts:409、acp/session.ts:152、headless/index.ts:280）。
+- 预览机制取证：spliced 事件有序（target/start/removedCount/inserted/outcome），claimed/discarded 为无序 bus 事件；canceled 即丢弃、缺省即 claim；inbox 镜像可按位置还原被移除 message id。
+- 计划：38a route 入 resume 载荷 / 38b inbox 镜像+spliced 折叠消减预览 / 38c 合同+绑定 / 38d 单测+smoke 5f+四关+check.sh+lifecycle 回执。
+- 状态：task_plan Phase 38 已立（in_progress）；38a 待落。
+- **38a/38b/38c 已落**：adopt_session 携 route（插件壳）；Model 预览消减（id + inbox 镜像 + spliced 折叠 + user/message 按 id + turn/end 清 claimed + replace 同 id 跳过）；bus agent/inbox/discarded 监听退役（descriptor/decode/apply 三处移除）；fr-tui 单测 112+66 全绿（新增 adopt_session_resumes_with_the_configured_route / adopt_session_omits_an_absent_route / claimed_preview_rows_clear_when_the_turn_ends_without_admission）；TUI spec 增两决策行+两场景并 bind（69 tui scenarios），lint EXIT=0；smoke server 增内容匹配应答、smoke 脚本增 5f（采纳后 followup → 应答可见 + queued 行消失）。
+- 顺带：scenarios.rs 10 处 unreachable! 按 hook 可识别形态重写（let-else→`_ => unreachable!` match 臂；catch_unwind 模拟 panic 用 panic_any），hook 复查 continue:true。
+- 待办：workspace 重建后复跑手动复现（采纳→hello 起 turn）、tmux smoke 5f、四关、check.sh、lifecycle/guard/explain/stamp、提交。
+- **手动复现回归（修复后，/tmp/fr-repro 同沙箱）**：`fr tui --session-id session-afcd36fc…` 采纳 → 提交 "hello again" → mock 收到 1 请求、footer ↑40000 ↓10 / 7.3 tokens/s、无 queued 行；会话日志新 turn：spliced insert(id 67cec…) → turn/start → spliced claim → step/start → user/message(id 67cec…) → **request/header reason=resume route=deepseek-official/deepseek-flash** → step/end → turn/end completed。
+- **tmux smoke（/tmp/fr38-tui-smoke.log）**：`cargo test -p fr --test tui_smoke` → 1 passed 0 failed（9.31s），5f 采纳后 followup 应答 "adopt followup answered" 可见且 `queued ·` 缺席。
+- **门禁教训（记入 Procedure）**：check.sh 首跑 CHECK_EXIT=101——clippy needless_pass_by_value（spliced 测试助手按值收 Value）+ manual_let_else（scenarios.rs 9 处为满足 code-quality hook 改写的 `_ => unreachable!` match 臂与 clippy 冲突）。解法=let-else + `panic!("… must …")`（hook 的 panic 豁免措辞，clippy 无 manual_let_else），spliced 改 `&Value`；hook 复查 continue:true、`cargo clippy -p fr-tui --all-targets -- -D warnings` 通过。**注意：check.sh 需读日志尾的 CHECK_EXIT，不能看外壳退出码。**
+- **check2 全量门（/tmp/fr38-check2.log）**：`FR_DSH_SOURCE=… scripts/check.sh` → **all gates passed / CHECK2_EXIT=0**（含 workspace 全测，tmux smoke 5f 在内）。
+- **lifecycle（/tmp/fr38-lifecycle-tui.json）**：passed=true / stage=complete / quality_score 1.0 / summary 98 passed 0 failed 0 skipped（新 2 场景在内）；LIFECYCLE_EXIT=0。
+- **explain（/tmp/fr38-explain-tui.md）**：EXPLAIN_EXIT=0；两新场景 found/pass。
+- **knowledge 三门**：lint-knowledge 0 errors（71 findings 均为既有 advisory）、graph EXIT=0、plan EXIT=0。
+- **guard**：运行中（/tmp/fr38-guard.log，唯一实例）。
+- **guard（/tmp/fr38-guard.log）**：GUARD_EXIT=1，仅两条既定裁决队列线——config 0 failed/2 skipped（time-context）+ session-v4 0 failed/1 skipped；TUI spec 不在失败列表（全过）；本次无 lsp-stdio 负载 flake 复现；**零新增失败线**（判例 2026-11-12：真门=四 cargo 关+lifecycle 直跑）。
+- **stamp 干跑**：运行中（/tmp/fr38-stamp-tui.log）。
+
+## 2026-11-15 — Phase 38 收口回执
+- **stamp 干跑（/tmp/fr38-stamp-tui.log）**：Spec-Passing true，98/98 passed（0 failed/0 skipped），STAMP_EXIT=0。
+- **七步全绿**：合同（两决策行+两场景，用户裁）→ lint EXIT=0 → lifecycle 98/98 quality 1.0 → guard 仅既定两条（零新增）→ explain EXIT=0 → stamp dry-run true；另 check.sh all gates passed（CHECK2_EXIT=0）+ knowledge 三门 0 errors + 手动复现/5f smoke 回执。
+- 清理：/tmp/fr-repro 沙箱已删、mock 进程与 tmux 会话已停；/tmp/fr38-* 日志作为回执保留。
+- 变更随本批单提交入库（Phase 38）。

@@ -103,6 +103,10 @@
 **坑账**：review 记载的原 check.sh 与 README 重写版均不在树=源会话改动被回退的实证——本片所有产出当场提交，不留未入账树态；长任务全量落盘 /tmp+单实例+后台等待。
 
 ## Next Step
+**2026-11-15（Phase 38 收口）**：TUI 采纳会话 followup 根修 + 队列预览消减完成（route 入 resume 载荷；Model 折叠有序 spliced 消减预览；bus discarded 监听退役）；七步回执全绿，变更单提交入库。下一入口待用户裁决。
+
+**2026-11-14（Phase 38 进行中）**：TUI 采纳会话 followup 根修——用户两裁已落（Q1 增补合同场景 / Q2 同片修队列预览滞留），执行 38a→38d；Phase 38 账见文件末节。
+
 **2026-11-14（Phase 36 全收口）**：36a-36i 全部 complete。最终回执：`scripts/check.sh` all gates passed（116 测试二进制零失败）；knowledge 三门 0 errors、weak-then 0；release `cargo build --workspace --release` EXIT=0；guard 仅既定队列（config 2 skip + session-v4 1 skip）+ mcp/builtin 各 1 隔离复跑绿（负载族）；lifecycle quality EXIT=0、stamp 13/13 Spec-Passing true。下一入口待用户裁决：M5 Web（PRD 18.5 仅能力清单，详案附录先行）或新指示。收口回执见 progress 2026-11-14「36i 收口回执」。
 
 **2026-11-14（36g 六裁全落定，dougong 需求文档待确认）**：Q1a 新 REQ 含服务+提供者；Q2c 探针+body 截止都做；Q3a 自动回收（含内核）；Q4a 全休眠；Q5=watch+alive 混合；Q6=身份双面都开。dougong 需求文档已草拟：doc/maintenance/ownership_requirements.md（ABI v8：self_activation/caller_activation/watch/activation_alive 四字段）。下一步=用户确认文档 → dougong 实现+四关+demo → 发布 0.10.0（push+tag+crates.io）→ fr 升依赖 → 合同管线 → 三 crate 实现。
@@ -378,3 +382,23 @@ fr: acp: frame delivery failed: the ACP connection is closed
 - **37d ✓ 代码已落**：resume 回复 additive 携带 cwd（消除每次恢复的二次全量 SESSION_READ，fr-agent-loop 保留缺字段回退）；TUI backfill 与 agent read_log 改为 `Value::take` 就地去克隆（不再叠加整份事件树）；宿主入口 `mallopt(M_ARENA_MAX,1)`（MALLOC_ARENA_MAX 未设时；实测同会话 167→84.8MB）。复测待 release 构建。
 
 **Next Step**：37a-d 证据全绿、变更未提交；新发现（TUI 恢复会话 followup 不启动 turn）已详录 findings.md，按用户指示另起新会话处理。
+
+### Phase 38 — TUI 采纳会话 followup 根修 + 队列预览消减（2026-11-14 用户两裁）
+**Status:** complete（2026-11-15；回执：check.sh all gates passed CHECK2_EXIT=0 /tmp/fr38-check2.log；lifecycle TUI 98/98 quality 1.0 /tmp/fr38-lifecycle-tui.json；explain EXIT=0 /tmp/fr38-explain-tui.md；stamp 干跑 Spec-Passing true 98/98 /tmp/fr38-stamp-tui.log；guard 仅既定两条（config 2 skip + session-v4 1 skip）零新增 /tmp/fr38-guard.log；knowledge 三门 0 errors；tmux smoke 5f 全绿 /tmp/fr38-tui-smoke.log；手动复现回执见 progress）
+
+**用户两裁（2026-11-14）**：Q1 增补合同场景=批准；Q2 同片修队列预览滞留=批准。**更正**：上轮 findings 的「界面无任何错误/TUI 侧无 agent/error」被实测推翻（notice 可见），滞留的是 `1 queued` 预览行。
+
+**批源**：Phase 37 findings 末条「新发现待裁：TUI 采纳已结束会话后 followup 只入队不起 turn」；用户指示另起会话修复。
+
+**调查结论（HEAD a1e2627，debug 构建 + 全新 FR_HOME 沙箱复现 + 源码逐点核验）**：
+- 根因链：`crates/fr-tui/src/plugin_shell.rs:1137-1139` adopt_session 的 resume 载荷只有 `{sessionId}` → `crates/fr-agent-loop/src/plugin_shell.rs:1632-1675` 组出空 route 的 AgentOptions → `crates/fr-agent-loop/src/driver.rs:865`（request_header_logged=false）→ `:2010-2021` seed=空 route → `:2026-2031` 抛 `has no provider/model`，turn 在请求发出前失败。dsh 语义=恢复方提供 route（`packages/sdk/server/src/server.ts:409-413`、`packages/acp/acp/src/session.ts:152-155`、`packages/bundle/headless/src/index.ts:280` 三调用方都带 agentOptions）；fr-headless 已对齐（`crates/fr-headless/src/runner.rs:496-505`），TUI 漏。
+- 实测更正 Phase 37 记录：agent/error 实际可见（pane 有 notice `has no provider/model`；emit 链 driver.rs:1199-1220 → agent_events.rs:442-448 mirror → TUI decode 事件 2 → apply_error）；上轮「界面无任何错误/模型层收不到」作废。仍成立：消息 claim 后 spliced `removedCount:1, inserted:[]`，无 user/message 落盘，footer `1 queued` 滞留（预览只在 user/message fold 或 bus discarded 事件消减）。
+- 预览机制事实：QueuedPrompt 无 id、按 text/index 消减；`agent/inbox/spliced` 为有序 session 事件（target kebab-case、start、removedCount 缺省=0、inserted 全量消息、outcome=canceled 表示丢弃/缺省=claim，inbox.rs:41-90/283-286）；claimed/discarded 为 bus live 事件（无序 best-effort）。splice 事件可经 inbox 镜像按位置精确还原被移除的 message id。
+
+**子片**：
+- **38a 根因修复**：adopt_session 增 provider/model/effort 参并写入 resume 载荷（与 create_session/headless 同形；facts 缺失时不写，保持 dsh 失败文案路径）。
+- **38b 预览消减**：QueuedPrompt 携 message id；Model 增 inbox 镜像（按 target 的 id FIFO）；折叠 spliced——insert 记录 id、remove 按位置取 id（outcome=canceled→立即移除预览行；缺省→标记 claimed）；user/message 按 id 消减；turn/end 移除仍 claimed 的行（任何 reason；claim 在本 turn 内必被消费或终结）；退役 bus `agent/inbox/discarded` 监听与 fold（有序 spliced 路径取代）。
+- **38c 合同**：TUI spec 增两决策行 + 两场景（resume 载荷携 route / 已认领预览行随 turn 终结消减），Test 绑 `adopt_session_resumes_with_the_configured_route` 与 `claimed_preview_rows_clear_when_the_turn_ends_without_admission`；`scripts/bind-tui-tests.py` 加映射。
+- **38d 测试与验证**：单测（adopt payload 有/无 facts；预览四路径=claim+turn/end 错误/claim+admission/claim+turn 继续时未认领行保留/canceled 即时移除/外部消息不动预览）；tmux smoke 增 5f（采纳后提交 followup → 脚本按内容应答 → 应答可见且 queued 行消失）；手动复现复跑；四关 + `check.sh` + lifecycle/guard/explain/stamp 回执。
+
+**Next Step:** 38a 代码落地。

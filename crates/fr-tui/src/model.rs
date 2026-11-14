@@ -6,6 +6,8 @@
 //! The fold is total by construction: malformed or out-of-order payloads
 //! degrade into a notice instead of panicking.
 
+use std::collections::HashMap;
+
 use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_wire::content::{ContentBlock, KnownContentBlock};
 use fr_wire::event::{SessionEvent, SessionEventData, SurfaceOp};
@@ -150,8 +152,14 @@ pub enum Block {
 /// One queued prompt (the preview line).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedPrompt {
+    /// The submitted message id (the join key against the durable inbox
+    /// splices and the admission `user/message` events).
+    pub id: String,
     /// The first line shown by the preview.
     pub text: String,
+    /// Whether a splice claimed the message (the running turn consumed
+    /// it; a claim with no admission by the turn's end is dead).
+    pub claimed: bool,
 }
 
 /// The live stream buffer.
@@ -422,6 +430,11 @@ pub struct Model {
     pub running: bool,
     /// The queued prompts (FIFO preview).
     pub queue: Vec<QueuedPrompt>,
+    /// The pending-inbox mirror: per splice target, the message ids the
+    /// durable `agent/inbox/spliced` fold leaves pending. A removal
+    /// splice reports only counts and positions, so the mirror is what
+    /// maps a claim back to the preview rows it consumed.
+    inbox_mirror: HashMap<String, Vec<String>>,
     /// The scroll offset (rows).
     pub scroll: u16,
     /// Whether auto-follow is armed.
@@ -511,6 +524,7 @@ impl Model {
             stream: None,
             running: false,
             queue: Vec::new(),
+            inbox_mirror: HashMap::new(),
             show_reasoning: true,
             scroll: 0,
             follow: true,
@@ -568,13 +582,25 @@ impl Model {
             SessionEventData::TurnEnd(_) => {
                 self.running = false;
                 self.failure = None;
+                // A claim not followed by an admission by the time the
+                // turn ends was terminated with it (the dsh claimed-
+                // message discipline): its preview row is dead. Claims
+                // are consumed within one turn, so no claimed row may
+                // outlive a turn end.
+                self.queue.retain(|queued| !queued.claimed);
                 self.finish_stream();
                 self.end_turn(event.time);
             }
             SessionEventData::UserMessage(message) => match split_user_message(message) {
                 UserSplit::Prompt(text) => {
                     if !text.is_empty() {
-                        self.queue.pop();
+                        // The admission consumes the one preview row its
+                        // message id names (a foreign prompt carries no
+                        // row and must not shrink the preview).
+                        if let Message::Known(known) = message {
+                            let id = known.id().as_str();
+                            self.queue.retain(|queued| queued.id != id);
+                        }
                         self.blocks.push(Block::User(text));
                     }
                 }
@@ -717,9 +743,7 @@ impl Model {
             }
             "todo/write" => self.apply_todos(data),
             "subagent/catalog" => self.apply_catalog_row(data),
-            "agent/inbox/discarded" => {
-                self.apply_inbox_discarded(&Value::Object(data.clone()));
-            }
+            "agent/inbox/spliced" => self.apply_inbox_splice(data),
             "permission/preset" => {
                 if let Some(preset) = data.get("preset").and_then(Value::as_str) {
                     preset.clone_into(&mut self.preset);
@@ -811,26 +835,56 @@ impl Model {
         }
     }
 
-    /// Removes one discarded inbox message from the queued preview.
+    /// Folds one durable `agent/inbox/spliced` mutation into the pending
+    /// mirror and the queued preview.
     ///
-    /// The payload carries the whole wire message; a text match removes
-    /// the exact preview line, and any other shape removes the newest
-    /// queued row (the discard always consumed one submission).
-    pub fn apply_inbox_discarded(&mut self, payload: &Value) {
-        if self.queue.is_empty() {
+    /// The payload names the target list, the splice position, the
+    /// removed count (absent means zero), the inserted messages, and the
+    /// outcome (`canceled` = the removed messages were dropped). The
+    /// mirror maps the removal range back to message ids, which is the
+    /// only way a preview row can learn that its submission left the
+    /// inbox: a canceled removal kills the row immediately, while a
+    /// claim marks it — the turn admits it (`user/message`) or the turn
+    /// end drops it.
+    fn apply_inbox_splice(&mut self, data: &serde_json::Map<String, Value>) {
+        let Some(target) = data.get("target").and_then(Value::as_str) else {
             return;
-        }
-        let text = payload
-            .get("message")
-            .cloned()
-            .and_then(|message| serde_json::from_value::<Message>(message).ok())
-            .map(|message| message_text(&message))
+        };
+        let start = data.get("start").and_then(Value::as_u64).unwrap_or(0);
+        let removed = data
+            .get("removedCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let inserted: Vec<String> = data
+            .get("inserted")
+            .and_then(Value::as_array)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter_map(|message| {
+                        message.get("id").and_then(Value::as_str).map(str::to_owned)
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        let first = text.lines().next().unwrap_or("");
-        if let Some(index) = self.queue.iter().rposition(|queued| queued.text == first) {
-            self.queue.remove(index);
-        } else {
-            self.queue.pop();
+        let canceled = data.get("outcome").and_then(Value::as_str) == Some("canceled");
+        let list = self.inbox_mirror.entry(target.to_owned()).or_default();
+        let start = usize::try_from(start).unwrap_or(usize::MAX).min(list.len());
+        let end = start
+            .saturating_add(usize::try_from(removed).unwrap_or(usize::MAX))
+            .min(list.len());
+        let removed_ids: Vec<String> = list.splice(start..end, inserted).collect();
+        for id in removed_ids {
+            // A replace-in-place splice reinserts the same id: the row
+            // is still pending and must stay queued.
+            if list.contains(&id) {
+                continue;
+            }
+            if canceled {
+                self.queue.retain(|queued| queued.id != id);
+            } else if let Some(row) = self.queue.iter_mut().find(|queued| queued.id == id) {
+                row.claimed = true;
+            }
         }
     }
 
@@ -992,9 +1046,11 @@ impl Model {
     }
 
     /// Queues one locally submitted prompt (the preview line).
-    pub fn enqueue(&mut self, text: &str) {
+    pub fn enqueue(&mut self, id: &str, text: &str) {
         self.queue.push(QueuedPrompt {
+            id: id.to_owned(),
             text: text.lines().next().unwrap_or("").to_owned(),
+            claimed: false,
         });
     }
 
@@ -1454,6 +1510,43 @@ mod tests {
         }
     }
 
+    /// One durable `agent/inbox/spliced` event over its wire payload.
+    fn spliced(seq: u64, data: &serde_json::Value) -> SessionEvent {
+        event(
+            seq,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "agent/inbox/spliced".to_owned(),
+                data: data.as_object().expect("splice payload").clone(),
+            }),
+        )
+    }
+
+    /// One direct-user message envelope with the given id and text.
+    fn user_message(id: &str, text: &str) -> fr_wire::message::Message {
+        fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::User {
+            id: fr_wire::ids::MessageId::new(id),
+            content: vec![fr_wire::content::ContentBlock::Known(
+                fr_wire::content::KnownContentBlock::Text {
+                    text: text.to_owned(),
+                },
+            )],
+            source: fr_wire::message::MessageSource::Known(
+                fr_wire::message::KnownMessageSource::User {
+                    extra: fr_wire::content::RawObject::new(),
+                },
+            ),
+            extra: fr_wire::content::RawObject::new(),
+        }))
+    }
+
+    /// One turn/end event with the given reason.
+    fn turn_end(seq: u64, reason: fr_wire::event::TurnEndReason) -> SessionEvent {
+        event(
+            seq,
+            SessionEventData::TurnEnd(fr_wire::event::TurnEndData { turn: 1, reason }),
+        )
+    }
+
     #[test]
     fn tool_calls_fold_into_cards_and_results_settle_them() {
         let mut model = Model::new("s", "/w");
@@ -1512,7 +1605,7 @@ mod tests {
     #[test]
     fn injected_context_folds_into_a_collapsed_context_card() {
         let mut model = Model::new("s", "/w");
-        model.enqueue("queued one");
+        model.enqueue("m-1", "queued one");
         let message =
             fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::User {
                 id: fr_wire::ids::MessageId::new("m-1"),
@@ -1550,7 +1643,7 @@ mod tests {
     #[test]
     fn a_direct_prompt_folds_into_a_user_block_and_pops_the_queue() {
         let mut model = Model::new("s", "/w");
-        model.enqueue("queued one");
+        model.enqueue("m-2", "queued one");
         let message =
             fr_wire::message::Message::Known(Box::new(fr_wire::message::KnownMessage::User {
                 id: fr_wire::ids::MessageId::new("m-2"),
@@ -1569,6 +1662,97 @@ mod tests {
         model.apply_event(&event(1, SessionEventData::UserMessage(message)));
         assert_eq!(model.blocks, vec![Block::User("hello".to_owned())]);
         assert!(model.queue.is_empty(), "the queued preview is consumed");
+    }
+
+    /// The preview retires through the durable inbox splices: a claim
+    /// marks the row, an admission retires it, a turn end retires a
+    /// claim it never admitted (the failing pre-request turn), and a
+    /// canceled splice retires its row at once. Foreign inbox messages
+    /// ride the same mirror without touching the preview (the mirror
+    /// maps positions back to ids, so a removal never guesses by text).
+    #[test]
+    fn claimed_preview_rows_clear_when_the_turn_ends_without_admission() {
+        let mut model = Model::new("s", "/w");
+        model.enqueue("m-1", "hello");
+        model.enqueue("m-2", "later");
+        model.apply_event(&spliced(
+            1,
+            &json!({"target": "next-turn", "start": 0, "inserted": [{"id": "m-1"}]}),
+        ));
+        model.apply_event(&spliced(
+            2,
+            &json!({"target": "next-turn", "start": 1, "inserted": [{"id": "m-2"}]}),
+        ));
+        model.apply_event(&spliced(
+            3,
+            &json!({"target": "next-turn", "start": 0, "removedCount": 1, "inserted": []}),
+        ));
+        assert!(model.queue[0].claimed, "the claim marks the row");
+        assert!(!model.queue[1].claimed, "an unclaimed row stays queued");
+
+        let reason: fr_wire::event::TurnEndReason = serde_json::from_value(json!({
+            "kind": "error",
+            "error": {"message": "boom", "code": "UNKNOWN"},
+        }))
+        .expect("turn end reason");
+        model.apply_event(&turn_end(4, reason));
+        assert_eq!(model.queue.len(), 1, "the dead claim leaves the preview");
+        assert_eq!(model.queue[0].id, "m-2");
+
+        // A claim followed by admission retires the row at the admission.
+        model.apply_event(&spliced(
+            5,
+            &json!({"target": "next-turn", "start": 0, "removedCount": 1, "inserted": []}),
+        ));
+        assert!(model.queue[0].claimed);
+        model.apply_event(&event(
+            6,
+            SessionEventData::UserMessage(user_message("m-2", "later")),
+        ));
+        assert!(model.queue.is_empty(), "the admission consumes the preview");
+
+        // A canceled removal retires its row immediately.
+        model.enqueue("m-3", "gone");
+        model.apply_event(&spliced(
+            7,
+            &json!({"target": "next-turn", "start": 0, "inserted": [{"id": "m-3"}]}),
+        ));
+        model.apply_event(&spliced(
+            8,
+            &json!({"target": "next-turn", "start": 0, "removedCount": 1,
+                   "inserted": [], "outcome": "canceled"}),
+        ));
+        assert!(
+            model.queue.is_empty(),
+            "a canceled splice drops the preview row"
+        );
+
+        // A foreign message (no preview row) never shrinks the preview.
+        model.enqueue("m-4", "mine");
+        model.apply_event(&spliced(
+            9,
+            &json!({"target": "next-turn", "start": 0, "inserted": [{"id": "notice-1"}]}),
+        ));
+        model.apply_event(&spliced(
+            10,
+            &json!({"target": "next-turn", "start": 0, "removedCount": 1, "inserted": []}),
+        ));
+        assert_eq!(model.queue.len(), 1, "a claimed notice never pops a row");
+        assert!(!model.queue[0].claimed);
+
+        // A replace-in-place splice reinserts the same id: the row stays
+        // queued (the replacement updates a pending submission in place).
+        model.enqueue("m-5", "pending");
+        model.apply_event(&spliced(
+            11,
+            &json!({"target": "next-turn", "start": 0, "inserted": [{"id": "m-5"}]}),
+        ));
+        model.apply_event(&spliced(
+            12,
+            &json!({"target": "next-turn", "start": 0, "removedCount": 1,
+                   "inserted": [{"id": "m-5"}]}),
+        ));
+        assert!(!model.queue[1].claimed, "a replace keeps the row queued");
     }
 
     #[test]

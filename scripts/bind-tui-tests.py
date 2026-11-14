@@ -73,6 +73,14 @@ TUI_PAIRS = [
         "tmux_smoke_covers_approvals_questions_holdback_and_exit",
     ),
     ("fr tui --session-id 采纳持久会话", "adopt_session_preflight_rejections"),
+    (
+        "采纳会话的 resume 载荷携带当前配置路由",
+        "adopt_session_resumes_with_the_configured_route",
+    ),
+    (
+        "已认领预览行随 turn 终结消减",
+        "claimed_preview_rows_clear_when_the_turn_ends_without_admission",
+    ),
     ("fr tui --help 不启动 UI", "tui_help_prints_usage_and_exits_zero"),
     (
         "答案器端点注册与反注册",

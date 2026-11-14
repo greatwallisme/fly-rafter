@@ -2,7 +2,8 @@
 # M2 TUI acceptance 4 (PRD 18.2 / 20): tmux capture-pane smoke over the real
 # `fr tui` binary and a scripted Messages SSE endpoint. Covers the
 # ask_user_question digits, the approval card y/a/n with the session
-# allowlist prefix skip, the streaming markdown table holdback, a clean
+# allowlist prefix skip, the streaming markdown table holdback, the adopted
+# session's backfill plus followup turn (the resume-route root fix), a clean
 # double-Ctrl+C exit, the empty stdout stream, and terminal restoration.
 #
 # Requires: target/debug/fr (cargo build --workspace), tmux, python3.
@@ -217,6 +218,16 @@ if [[ -s "$WORK/adopt-exit.code" ]]; then
     snapshot >&2
     exit 1
 fi
+# 5f. The adopted session accepts a new prompt (Phase 38 root fix): the
+#     resume carried the configured route, so the followup starts a real
+#     turn. Before the fix the footer stayed on `1 queued` and the
+#     scripted endpoint received no request.
+wait_for "idle"
+tmux send-keys -t "$SESSION" C-u
+sleep 0.2
+tmux send-keys -t "$SESSION" "adopt followup after resume" C-m
+wait_for "adopt followup answered"
+expect_absent "queued ·"
 tmux send-keys -t "$SESSION" C-c
 sleep 0.2
 tmux send-keys -t "$SESSION" C-c

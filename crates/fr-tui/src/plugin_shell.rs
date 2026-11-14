@@ -79,7 +79,7 @@ const DESCRIPTOR: &[u8] = concat!(
      \"session-title\",\"llm\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
-     \"command/executed\":7,\"agent/inbox/discarded\":8,\
+     \"command/executed\":7,\
      \"subagent/start\":9,\"subagent/end\":10}}"
 )
 .as_bytes();
@@ -221,8 +221,6 @@ pub enum BusEvent {
         /// The settled result.
         result: Value,
     },
-    /// One discarded inbox message (the queued preview shrinks).
-    InboxDiscarded(Value),
     /// One child run started (the `subagent/start` lifecycle edge).
     SubagentStart(Value),
     /// One child run finished (the `subagent/end` lifecycle edge).
@@ -385,7 +383,6 @@ fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
             name: value.get("name")?.as_str()?.to_owned(),
             result: value.get("result")?.clone(),
         }),
-        8 => Some(BusEvent::InboxDiscarded(value)),
         9 => Some(BusEvent::SubagentStart(value)),
         10 => Some(BusEvent::SubagentEnd(value)),
         _ => None,
@@ -930,7 +927,7 @@ fn run_ui(
         .map(|path| path.display().to_string())
         .unwrap_or_default();
     let session_id = if let Some(id) = &args.session_id {
-        match adopt_session(&link, id, &cwd) {
+        match adopt_session(&link, id, &cwd, provider, model_name, effort.as_deref()) {
             Ok(()) => id.clone(),
             Err(message) => {
                 let _ = writeln_stderr(&format!("fr: {message}"));
@@ -1082,7 +1079,21 @@ fn create_session(
 }
 
 /// Adopts one persisted session with the TUI preflight.
-fn adopt_session(link: &HostLink, session_id: &str, cwd: &str) -> Result<(), String> {
+///
+/// The resume payload carries the configured route (provider/model/
+/// reasoning-effort), the dsh resumer obligation: the driver seeds its
+/// first request from `AgentOptions`, never from the persisted header, so
+/// an adopted session without a route fails its first turn before any
+/// request (`agent ... has no provider/model`). The headless runner's
+/// resume carries the same three fields.
+fn adopt_session(
+    link: &HostLink,
+    session_id: &str,
+    cwd: &str,
+    provider: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), String> {
     let live = json!({ "sessionId": session_id });
     let live_bytes = serde_json::to_vec(&live).map_err(|error| error.to_string())?;
     let reply = link.require(
@@ -1134,9 +1145,16 @@ fn adopt_session(link: &HostLink, session_id: &str, cwd: &str) -> Result<(), Str
             "session \"{session_id}\" was recorded in \"{recorded}\", not \"{cwd}\""
         ));
     }
-    let resume = json!({
-        "sessionId": session_id,
-    });
+    let mut resume = json!({ "sessionId": session_id });
+    if let Some(provider) = provider {
+        resume["provider"] = json!(provider);
+    }
+    if let Some(model) = model {
+        resume["model"] = json!(model);
+    }
+    if let Some(effort) = effort {
+        resume["reasoningEffort"] = json!(effort);
+    }
     let resume_bytes = serde_json::to_vec(&resume).map_err(|error| error.to_string())?;
     link.require(
         fr_wire::services::agent::SERVICE_NAME,
@@ -1218,7 +1236,6 @@ impl UiCore {
             // result text renders once, from the durable `command/done`
             // session event (decision 28).
             BusEvent::CommandsChanged | BusEvent::CommandExecuted { .. } => {}
-            BusEvent::InboxDiscarded(payload) => self.model.apply_inbox_discarded(&payload),
             BusEvent::SubagentStart(payload) => self.model.apply_subagent_start(&payload),
             BusEvent::SubagentEnd(payload) => self.model.apply_subagent_end(&payload),
         }
@@ -1765,19 +1782,22 @@ fn submit_prompt(
     } else {
         fr_wire::services::agent::METHOD_FOLLOWUP
     };
+    // The inbox splice validation requires a stable message id; the
+    // preview row carries the same id so the durable splices and the
+    // admission event can retire it.
+    let id = uuid::Uuid::new_v4().to_string();
     let payload = json!({
         "sessionId": model.session_id,
         "message": {
             "role": "user",
-            // The inbox splice validation requires a stable message id.
-            "id": uuid::Uuid::new_v4().to_string(),
+            "id": &id,
             "content": [{ "type": "text", "text": text }],
             "source": { "kind": "user" },
         },
     });
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     link.require(fr_wire::services::agent::SERVICE_NAME, method, &bytes)?;
-    model.enqueue(text);
+    model.enqueue(&id, text);
     model.history.push(text.to_owned());
     model.history_cursor = None;
     if clear {
@@ -2470,41 +2490,15 @@ mod tests {
         assert_eq!(calls[0].1, fr_wire::services::agent::METHOD_FOLLOWUP);
         assert_eq!(model.queue.len(), 1);
         assert_eq!(model.input, "");
+        // The submitted message id is the preview row's join key.
+        let sent: Value = calls[0].2.clone();
+        assert_eq!(model.queue[0].id, sent["message"]["id"]);
 
         model.running = true;
         submit_prompt(&host, &mut model, "second", true).expect("steer");
         let calls = link.calls();
         assert_eq!(calls[1].1, fr_wire::services::agent::METHOD_STEER);
         assert_eq!(model.queue.len(), 2);
-
-        let discarded = json!({
-            "message": {
-                "role": "user",
-                "id": "m2",
-                "content": [{"type": "text", "text": "second"}],
-                "source": {"kind": "user"}
-            }
-        });
-        model.apply_inbox_discarded(&discarded);
-        assert_eq!(model.queue.len(), 1);
-        assert_eq!(model.queue[0].text, "first");
-
-        let message: fr_wire::message::Message = serde_json::from_value(json!({
-            "role": "user",
-            "id": "m1",
-            "content": [{"type": "text", "text": "first"}],
-            "source": {"kind": "user"}
-        }))
-        .expect("wire message");
-        model.apply_event(&SessionEvent {
-            seq: SessionSeq::new(3).expect("seq"),
-            time: 3,
-            data: SessionEventData::UserMessage(message),
-            ignorable: None,
-            surface_op: None,
-            source_event_seqs: None,
-        });
-        assert_eq!(model.queue.len(), 0, "admission consumes the preview");
     }
 
     #[test]
@@ -2555,10 +2549,10 @@ mod tests {
             fr_wire::services::agent::METHOD_LIVE,
             json!({"live": true}),
         );
-        let error = adopt_session(&host, "s1", "/work").expect_err("live");
+        let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("live");
         assert!(error.contains("live in this process"), "{error}");
 
-        let error = adopt_session(&host, "s1", "/work").expect_err("missing");
+        let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("missing");
         assert!(error.contains("does not exist"), "{error}");
 
         let header = |extra: Value| {
@@ -2584,7 +2578,7 @@ mod tests {
             observe.1,
             json!({"header": header(json!({"agentPreset": "custom"}))}),
         );
-        let error = adopt_session(&host, "s1", "/work").expect_err("preset");
+        let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("preset");
         assert!(error.contains("agent preset"), "{error}");
 
         link.script(
@@ -2592,13 +2586,13 @@ mod tests {
             observe.1,
             json!({"header": header(json!({"origin": "subagent"}))}),
         );
-        let error = adopt_session(&host, "s1", "/work").expect_err("subagent");
+        let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("subagent");
         assert!(error.contains("subagent or forked"), "{error}");
 
         let mut no_cwd = header(json!({}));
         no_cwd.as_object_mut().expect("object").remove("cwd");
         link.script(observe.0, observe.1, json!({"header": no_cwd}));
-        let error = adopt_session(&host, "s1", "/work").expect_err("cwd missing");
+        let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("cwd missing");
         assert!(error.contains("recorded no working directory"), "{error}");
 
         link.script(
@@ -2606,15 +2600,91 @@ mod tests {
             observe.1,
             json!({"header": header(json!({"cwd": "/other"}))}),
         );
-        let error = adopt_session(&host, "s1", "/work").expect_err("cwd mismatch");
+        let error =
+            adopt_session(&host, "s1", "/work", None, None, None).expect_err("cwd mismatch");
         assert!(error.contains(r#"was recorded in "/other""#), "{error}");
 
         link.script(observe.0, observe.1, json!({"header": header(json!({}))}));
-        adopt_session(&host, "s1", "/work").expect("adopted");
+        adopt_session(&host, "s1", "/work", None, None, None).expect("adopted");
         assert!(link.calls().iter().any(|(service, method, _)| {
             service == fr_wire::services::agent::SERVICE_NAME
                 && *method == fr_wire::services::agent::METHOD_RESUME
         }));
+    }
+
+    /// The adopted-session resume carries the configured route — the dsh
+    /// resumer obligation: the driver seeds its first request from
+    /// `AgentOptions` only, so a route-less resume fails the first turn
+    /// with `has no provider/model` before any request is made (the TUI
+    /// followup that never started a turn). Pins the resume payload
+    /// fields against the headless runner's shape.
+    #[test]
+    fn adopt_session_resumes_with_the_configured_route() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({"header": {
+                "version": 4,
+                "id": "s1",
+                "createdAt": 0,
+                "cwd": "/work",
+                "isSeeded": false,
+            }}),
+        );
+        adopt_session(
+            &host,
+            "s1",
+            "/work",
+            Some("deepseek-official"),
+            Some("deepseek-flash"),
+            Some("high"),
+        )
+        .expect("adopted");
+        let resume = link
+            .calls()
+            .into_iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_RESUME
+            })
+            .expect("the resume call");
+        assert_eq!(resume.2["provider"], "deepseek-official");
+        assert_eq!(resume.2["model"], "deepseek-flash");
+        assert_eq!(resume.2["reasoningEffort"], "high");
+    }
+
+    /// Absent route facts stay absent in the resume payload: the driver
+    /// then fails the first request with the dsh error text instead of a
+    /// fabricated route.
+    #[test]
+    fn adopt_session_omits_an_absent_route() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::session_query::SERVICE_NAME,
+            fr_wire::services::session_query::METHOD_OBSERVE,
+            json!({"header": {
+                "version": 4,
+                "id": "s1",
+                "createdAt": 0,
+                "cwd": "/work",
+                "isSeeded": false,
+            }}),
+        );
+        adopt_session(&host, "s1", "/work", None, None, None).expect("adopted");
+        let resume = link
+            .calls()
+            .into_iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_RESUME
+            })
+            .expect("the resume call");
+        assert!(resume.2.get("provider").is_none());
+        assert!(resume.2.get("model").is_none());
+        assert!(resume.2.get("reasoningEffort").is_none());
     }
 
     /// One persisted log slice with the timeline surfaces this slice

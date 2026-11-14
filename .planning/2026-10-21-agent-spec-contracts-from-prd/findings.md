@@ -4916,3 +4916,11 @@ DEEPSEEK_BASE_URL=http://127.0.0.1:7814 ./target/release/fr tui \
 - 进程级 e2e：TUI 采纳一个已结束会话（无 request/header 与有 request/header 各一）→ 提交 followup → mock 收到 provider 请求、会话日志出现 `user/message`（spliced inserted）与正常 turn/end、TUI footer 不再停在 `queued`。
 - 回归：headless/SDK/ACP 的 resume 语义不回归（route 仍由调用方提供）。
 - 反例钉测：resume 载荷缺 route 且无持久 header 时，失败必须以可见错误呈现（不得静默丢消息）。
+
+### Phase 38 复核更正：TUI 恢复会话 followup 不启动 turn（2026-11-14，复现+源码核验）
+**对上一节（"待新会话解决…"，本文件 4879 行起）的两处更正**：
+1. **「界面无任何错误 / TUI 侧无 agent/error」不成立**：debug 构建 + 全新 FR_HOME 实测，采纳后提交 hello 的失败 turn 在时间线显示 notice `agent "<id>" has no provider/model: …`。链路=driver turn() Err 臂 emit_error（crates/fr-agent-loop/src/driver.rs:1197-1221,1336）→ AgentEvents::mirror（agent_events.rs:583-599）→ TUI decode_event 事件 2（crates/fr-tui/src/plugin_shell.rs:363-370）→ apply_error → Notice（model.rs:987-992）。上轮记录可能来自错误排查口径（在会话日志找 agent/error，而它从不落会话日志）。
+2. **仍成立**：消息 claim 后 spliced `removedCount:1, inserted:[]` 丢弃，无 user/message 落盘；footer `1 queued` 滞留（预览行只在 user/message fold 或 bus `agent/inbox/discarded` 消减）。
+**复现回执（2026-11-14，a1e2627 HEAD）**：headless 播种会话（mock SSE 端点）→ `fr tui --session-id` 采纳 → 提交 hello → pane：notice（has no provider/model）+ `1 queued · hello` + `0.0 tokens/s`；mock 请求数 0 增。会话日志 2 号 turn 事件序：spliced insert（id f1e9…）→ turn/start → spliced claim（removedCount 1, inserted []）→ step/start → step/end → turn/end error。
+**spliced 事件语义（源码事实）**：InboxSplice {target(kebab-case next-turn/next-step), start, removedCount(缺省=0), inserted(全量消息含 id), outcome(canceled=丢弃, 缺省=claim)}（crates/fr-agent-loop/src/inbox.rs:41-90,283-286）；claim=mutate(discard_removed=false)（loop_inbox.rs:205-219,292-344）；claimed/discarded 为 bus live 事件（无序 best-effort），spliced 为有序 session 日志事件。
+**修法定案（用户两裁）**：38a adopt_session resume 载荷携 facts route；38b Model 增 inbox 镜像（按 target 的 message id FIFO），折叠 spliced：insert 记 id / remove 按位置取 id（canceled→立即移除预览行，缺省 claim→标记）；user/message 按 id 消减；turn/end 移除仍 claimed 的行；退役 bus discarded 监听（有序 spliced 路径取代）。外部插入消息（jobs 通知等）经镜像对位，不会误消预览行。

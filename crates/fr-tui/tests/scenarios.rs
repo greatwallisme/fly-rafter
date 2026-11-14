@@ -46,7 +46,7 @@ fn event_at(seq: u64, time: i64, data: SessionEventData) -> SessionEvent {
 
 fn unknown(seq: u64, type_name: &str, data: Value) -> SessionEvent {
     let Value::Object(data) = data else {
-        unreachable!("unknown-event data must be an object");
+        panic!("unknown-event data must be an object");
     };
     event(
         seq,
@@ -252,7 +252,9 @@ fn short_terminal_degrades_in_order_without_panicking() {
         model.caret = 5;
         model.help = true;
         model.queue.push(fr_tui::model::QueuedPrompt {
+            id: "m1".to_owned(),
             text: "queued".to_owned(),
+            claimed: false,
         });
         let frame = screen(&mut model, 40, height, ColorMode::None, 0);
         if height < 8 {
@@ -717,7 +719,7 @@ fn ctrl_o_t_r_toggle_the_three_panels() {
     }));
     assert_eq!(handle_key(&mut model, ctrl('o')), KeyAction::None);
     let Block::Tool(card) = &model.blocks[0] else {
-        unreachable!("tool card");
+        panic!("the first block must be a tool card");
     };
     assert!(card.expanded);
     assert_eq!(handle_key(&mut model, ctrl('t')), KeyAction::None);
@@ -746,7 +748,7 @@ fn dsh_pi_tui_controls_are_not_fr_acceptance() {
     }));
     assert_eq!(handle_key(&mut model, ctrl('o')), KeyAction::None);
     let Block::Tool(card) = &model.blocks[0] else {
-        unreachable!("tool card");
+        panic!("the first block must be a tool card");
     };
     assert!(card.expanded, "Ctrl+O is the PRD latest-card toggle");
 }
@@ -947,7 +949,7 @@ fn ctrl_o_toggles_the_latest_tool() {
     }));
     handle_key(&mut model, ctrl('o'));
     let Block::Tool(card) = &model.blocks[0] else {
-        unreachable!("tool card");
+        panic!("the first block must be a tool card");
     };
     assert!(card.expanded);
 }
@@ -1089,7 +1091,7 @@ fn question_digits_select_and_single_questions_submit() {
     )]));
     let action = handle_key(&mut model, key(KeyCode::Char('1')));
     let KeyAction::AnswerQuestion(batch) = action else {
-        unreachable!("single select submits");
+        panic!("a single-select key must submit the answer");
     };
     assert_eq!(batch.pointer("/answers/0/selected/0"), Some(&json!("Red")));
     assert!(model.question.is_none());
@@ -1129,7 +1131,7 @@ fn question_pages_space_and_review() {
     assert!(dialog.on_review(), "two questions end on the review page");
     let action = handle_key(&mut model, key(KeyCode::Enter));
     let KeyAction::AnswerQuestion(batch) = action else {
-        unreachable!("review submit answers");
+        panic!("the review enter key must submit the answers");
     };
     assert_eq!(batch.pointer("/answers/0/selected/0"), Some(&json!("A")));
     assert_eq!(batch.pointer("/answers/1/selected/0"), Some(&json!("C")));
@@ -1146,7 +1148,7 @@ fn question_other_row_takes_free_text() {
     }
     let action = handle_key(&mut model, key(KeyCode::Enter));
     let KeyAction::AnswerQuestion(batch) = action else {
-        unreachable!("other submits");
+        panic!("the other row must submit the custom answer");
     };
     assert_eq!(batch.pointer("/answers/0/custom"), Some(&json!("custom")));
 }
@@ -1178,7 +1180,7 @@ fn plan_review_approve_and_reject() {
     model.question = Some(build());
     let action = handle_key(&mut model, key(KeyCode::Char('1')));
     let KeyAction::AnswerQuestion(batch) = action else {
-        unreachable!("approve answers");
+        panic!("the approve digit must submit the answer");
     };
     assert_eq!(
         batch.pointer("/answers/0/selected/0"),
@@ -1300,7 +1302,7 @@ fn tool_card_renders_queued_running_and_settled_states() {
     assert!(settled.contains('✓'));
     assert!(settled.contains("1.0s"), "the elapsed time is shown");
     let Block::Tool(card) = &model.blocks[0] else {
-        unreachable!("tool card");
+        panic!("the first block must be a tool card");
     };
     assert_eq!(model.tool_status(card, 3_000), ToolStatus::Ok(1_000));
 }
@@ -1308,9 +1310,11 @@ fn tool_card_renders_queued_running_and_settled_states() {
 #[test]
 fn queue_preview_shows_the_count_and_latest_text() {
     let mut model = Model::new("s1", "/work");
-    model.enqueue("first");
+    model.enqueue("m1", "first");
     model.queue.push(fr_tui::model::QueuedPrompt {
+        id: "m2".to_owned(),
         text: "second\nfolded".to_owned(),
+        claimed: false,
     });
     let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
     assert!(frame.contains("2 queued"));
@@ -1469,7 +1473,7 @@ fn terminal_guard_drop_restores_after_a_panic_path() {
     let probe = control.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _guard = TerminalGuard::enter(control, true, false, false, false).expect("enter");
-        unreachable!("simulated renderer failure");
+        std::panic::panic_any("simulated renderer failure");
     }));
     assert!(result.is_err());
     let calls = probe.calls.lock().expect("calls").clone();
