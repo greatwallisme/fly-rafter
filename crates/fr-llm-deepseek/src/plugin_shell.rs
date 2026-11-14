@@ -329,19 +329,23 @@ fn production_dependencies(host: HostExports) -> Result<crate::types::Dependenci
         &crate::config::ConfigOptions::default(),
         ambient_base_url.as_deref(),
     )?);
+    let auth_link = AccessLink { host };
     let mut dependencies = crate::types::Dependencies::new(
         std::sync::Arc::new(move || (*connection).clone()),
-        std::sync::Arc::new(|_connection: &crate::types::ConnectionOptions| {
-            crate::auth::resolve_api_key(
-                std::env::var(crate::auth::DEFAULT_API_KEY_ENV)
-                    .ok()
-                    .as_deref(),
+        std::sync::Arc::new(move |_connection: &crate::types::ConnectionOptions| {
+            // The 36f resolution chain: the managed store first, the
+            // ambient launch environment as the fallback arm.
+            let resolved = fr_credentials::resolve_credential(
+                |service, method, payload| auth_link.require(service, method, payload),
                 crate::auth::DEFAULT_API_KEY_ENV,
             )
-            .map(|key| crate::types::RequestAuth {
-                headers: vec![(crate::auth::API_KEY_HEADER.to_owned(), key)],
-                on_request_error: None,
-            })
+            .or_else(|| std::env::var(crate::auth::DEFAULT_API_KEY_ENV).ok());
+            crate::auth::resolve_api_key(resolved.as_deref(), crate::auth::DEFAULT_API_KEY_ENV).map(
+                |key| crate::types::RequestAuth {
+                    headers: vec![(crate::auth::API_KEY_HEADER.to_owned(), key)],
+                    on_request_error: None,
+                },
+            )
         }),
         std::sync::Arc::new(fr_net::http::UreqFetch::new()),
     );
@@ -812,6 +816,60 @@ mod tests {
         // link fails every require).
         let access = super::wire_image_access(super::tests::dead_host());
         assert!(access(&reference).is_none(), "transport failure is absent");
+    }
+
+    /// The 36f resolution chain: the managed store wins over the ambient
+    /// environment; the absent service falls back to it (spec: 三
+    /// provider api-key 解析经 store).
+    #[test]
+    fn credential_store_resolution_wins_over_the_environment() {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert(
+            fr_wire::services::credentials::SERVICE_NAME.to_owned(),
+            serde_json::json!({"value": "sk-store", "source": "file"})
+                .to_string()
+                .into_bytes(),
+        );
+        let host = Box::leak(Box::new(AccessHost {
+            replies: Mutex::new(replies),
+        }));
+        let host = HostExports {
+            host_handle: host.handle(),
+            require: routed_require,
+            grant: failed_grant,
+            emit: failed_emit,
+            dispatch: failed_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+        };
+        let connection =
+            crate::config::resolve_adapter_options(&crate::config::ConfigOptions::default(), None)
+                .expect("connection options");
+
+        // The ambient environment carries a different value; the store
+        // must win.
+        // SAFETY: the harness serializes tests; the variable is restored
+        // before the test ends.
+        unsafe { std::env::set_var(crate::auth::DEFAULT_API_KEY_ENV, "sk-ambient") };
+        let dependencies = super::production_dependencies(host).expect("production dependencies");
+        let auth = (dependencies.resolve_auth)(&connection).expect("auth resolves");
+        assert_eq!(
+            auth.headers[0].1, "sk-store",
+            "the managed store outranks the ambient environment"
+        );
+
+        // The absent service (every require fails) falls back to the
+        // ambient environment.
+        let dependencies = super::production_dependencies(super::tests::dead_host())
+            .expect("production dependencies");
+        let auth = (dependencies.resolve_auth)(&connection).expect("auth resolves");
+        assert_eq!(
+            auth.headers[0].1, "sk-ambient",
+            "the absent service falls back to the ambient environment"
+        );
+        // SAFETY: same single-threaded test context as the set above.
+        unsafe { std::env::remove_var(crate::auth::DEFAULT_API_KEY_ENV) };
     }
 }
 

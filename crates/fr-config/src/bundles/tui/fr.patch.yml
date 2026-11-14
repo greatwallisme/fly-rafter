@@ -106,5 +106,7 @@
         provider: spawn
     - id: commands
       name: fr-commands
+    - id: credentials-local
+      name: fr-credentials-local
     - id: tui-entry
       name: fr-tui

@@ -411,6 +411,41 @@ impl EnvSnapshot {
         self.get_from(name, &SOURCE_ORDER)
     }
 
+    /// An empty frozen environment (the test and dump-path carrier: no
+    /// `.env` layers, an empty inherited layer).
+    #[must_use]
+    pub fn neutral() -> Self {
+        Self::from_layers(BTreeMap::new(), None, None)
+    }
+
+    /// The three layers projected as plain maps (the launch-environment
+    /// injection face): the inherited process layer always present, the
+    /// `.env` layers as loaded (absent when the file was missing).
+    #[must_use]
+    pub fn layers(&self) -> LaunchLayers {
+        LaunchLayers {
+            process: self
+                .process
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            project: self.project.as_ref().map(|layer| {
+                layer
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            }),
+            user: self.user.as_ref().map(|layer| {
+                layer
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            }),
+        }
+    }
+
     /// Layer contents in canonical order, with the file path behind
     /// non-process layers.
     fn layer_of(&self, source: EnvSource) -> Option<(&IndexMap<String, String>, Option<&Path>)> {
@@ -448,6 +483,17 @@ impl EnvSnapshot {
         }
         None
     }
+}
+
+/// The projected launch layers (the host-injection face).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchLayers {
+    /// The inherited process environment.
+    pub process: BTreeMap<String, String>,
+    /// The invoking directory's `.env` (absent when missing).
+    pub project: Option<BTreeMap<String, String>>,
+    /// The harness home's `.env` (absent when missing).
+    pub user: Option<BTreeMap<String, String>>,
 }
 
 /// Materialization target for accepted `.env` values.

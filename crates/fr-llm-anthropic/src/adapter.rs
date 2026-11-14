@@ -2340,4 +2340,45 @@ mod tests {
             "fr-llm-anthropic cannot represent an image in an in-history assistant message"
         );
     }
+
+    /// The 36f resolution chain (spec: 三 provider api-key 解析经
+    /// store): the production lookup consults the managed store before
+    /// the ambient environment; the absent service falls back to it.
+    #[test]
+    fn credential_store_resolution_anthropic_wins_over_the_environment() {
+        let mut profile =
+            resolve_route_profile("anthropic", &profile_json("https://api.anthropic.com"))
+                .expect("profile resolves");
+        profile.api_key_env = Some("ANTHROPIC_API_KEY".to_owned());
+        let store = |service: &str, method: u32, payload: &[u8]| {
+            assert_eq!(service, fr_wire::services::credentials::SERVICE_NAME);
+            assert_eq!(method, fr_wire::services::credentials::METHOD_RESOLVE);
+            assert_eq!(payload, br#"{"ref":"ANTHROPIC_API_KEY"}"#);
+            Ok(br#"{"value":"sk-store","source":"file"}"#.to_vec())
+        };
+        // SAFETY: the harness serializes tests; the variable is restored
+        // before the test ends.
+        unsafe { std::env::set_var("ANTHROPIC_API_KEY", "sk-ambient") };
+        let lookup = |name: &str| {
+            fr_credentials::resolve_credential(store, name).or_else(|| std::env::var(name).ok())
+        };
+        let hit = super::resolve_env_api_key(&lookup, "anthropic", &profile).expect("resolves");
+        assert_eq!(
+            hit.as_deref(),
+            Some("sk-store"),
+            "the store outranks the environment"
+        );
+        let absent = |_service: &str, _method: u32, _payload: &[u8]| Err("undeclared".to_owned());
+        let lookup = |name: &str| {
+            fr_credentials::resolve_credential(absent, name).or_else(|| std::env::var(name).ok())
+        };
+        let hit = super::resolve_env_api_key(&lookup, "anthropic", &profile).expect("resolves");
+        assert_eq!(
+            hit.as_deref(),
+            Some("sk-ambient"),
+            "the absent service falls back"
+        );
+        // SAFETY: same single-threaded test context as the set above.
+        unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
+    }
 }

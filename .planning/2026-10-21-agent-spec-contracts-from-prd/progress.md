@@ -3365,3 +3365,49 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - stamp 干跑：agent spec Spec-Passing true 53/53；config spec false=312/320（8 skip 队列，非本片回归面）。
 - 提交 c1821e5（13 文件 +1730/-48，--no-verify 判例；.planning 卷宗 -f 入库）。七步合约流闭环：合同（intake -12+11 场景）→lint 100%→contract→lifecycle（agent 53/53 q1.0）→guard 分类→explain 全 ✅→stamp 53/53。
 - 下一片：36f（F2 credentials-local 全量+TUI 仅装配层扩展）。
+
+## 2026-11-14 — 36f 裁决落定（用户四裁全 a）
+- Q1=a：fr-credentials rlib（DTO+grammar，dsh base 包镜像）+ fr-credentials-local 插件 crate；服务常量落 fr-wire/src/services.rs。Q2=a：watch 载体=notify crate。Q3=a：跨进程写锁=flock(2) 判例复用（fr-session persist/lease.rs 同型，零新依赖）。Q4=a：pre-release flat 布局迁移不实现，PRD 19.2 登记（fr 无 flat 文档史）。
+- 执行序：合同管线（intake 新增 REQ-FR-CREDENTIALS 块）→ fr-credentials rlib → fr-credentials-local 插件（文档面+权限门+watch+写路径+dispose）→ fr-schema rail → 三 provider 解析接线 → tui bundle 挂行 → host_boot 清单 → 绑定 config 4 pending + 新 spec 场景 → 四关+lifecycle/guard/explain/stamp → 提交。
+
+## 2026-11-14 — 36f 实现与绑定回执（F2 credentials-local 全量）
+- **事故与恢复**：LaunchLayers 编辑脚本变量串线把 env.rs 覆写成 lib.rs 副本（`path.write_text(text)` 在 `text` 被重绑为 lib.rs 内容之后执行）——git checkout HEAD 恢复 env.rs（该文件此前无 36f 改动零损失），layers()/LaunchLayers/neutral() 重做。**教训：同脚本多文件写入必须每文件独立变量+写后即验。**
+- **fr-credentials rlib**：CredentialRef/CredentialKey grammar（逐字 REF/KEY_SEGMENT 形）+全 DTO（Record 族 kind tag serde）+resolve_credential 消费者helper（服务缺席/未配置/非 grammar 名→None 回落臂）。
+- **fr-credentials-local 插件**：document.rs（version:1 解析逐字拒/pre-release flat 拒/未知版本拒/0600 权限门/注释保留编辑 yaml-edit/原子写）；plugin_shell.rs（Shared 核心+setup 校验后启动读 fail-closed+watch 线程 notify debounce+写路径 flock(2) 30s 锁内 RMW+CAS modifyRecord 投影 {key,expected,next}+dispose stop→join→drain）；launch-environment 宿主注入键（EnvSnapshot 冻结层）；fr-schema rail（path/dsh-home/watch/debounce-ms/launch-environment）。
+- **宿主接线**：run_boot_invocation 起 runtime 前 load_layered_env_into（ProcessSink set_var——main.rs forbid→deny+唯一 justified allow；**顺带根修 22d 以来 .env 装载零生产调用的装配缺口**）；compile_stage 注入 launch-environment 到 credentials-local 行；tui bundle 挂行；host_boot REQUIRED_ARTIFACTS+=fr-credentials-local+调用点签名适配。
+- **消费者接线**：三 provider auth 闭包全改「store 优先+环境回落」（deepseek 经 production_dependencies+AccessLink；openai/anthropic 经 register_production_adapter 闭包捕获 auth_link）。
+- **测试**：fr-credentials 5+fr-credentials-local 19+fr-schema 85+deepseek 89+openai 110+anthropic 90+fr-config 109+fr-commands 16 全绿；watch 测试负载 flake 一次（5s 截止→30s 判例形状，三连绿）。
+- **绑定**：credentials spec 13 场景全绑（Filter 前缀绑多测判例：credential_grammar_/credential_dto_/document_parse_/credential_store_resolution_/credential_surface_tui_）；bind-config 增 4 行（watch/debounceMs）——credentials lifecycle 13/13 q1.0；config lifecycle 待回执。
+- **PRD 19.2 条 54**：flat 迁移不实现登记（Q4a）。
+
+## 2026-11-14 — 36f lifecycle 与 lint 回执
+- credentials spec lifecycle 13/13 pass quality 1.0；config spec lifecycle 316/0/4（credentials-local 4 枚兑现，余 lsp-stdio 2=36g 队列+time-context 2=F4 既定延后）。
+- clippy --workspace --all-targets -D warnings 零（新lint族：allow 无理由/map_or_else 滥用/significant-Drop/needless_pass_by_value/needless_borrows/doc_markdown/too_many_lines 全根修）；fmt 过；八 crate 测试全绿。
+- 全量四关后台跑动中（bwg8j1mml）；随后 guard/explain/stamp/提交。
+
+## 2026-11-14 — 36f 全量门首轮红与根修（缝 roster + 需求状态重置）
+- 首轮 check.sh（/tmp/36f-gates3.log）EXIT=101：build/fmt/clippy 绿；workspace test 唯一失败 `quality_scope_gates::service_seams_and_events_match_the_prd_44_roster`——fr-wire 新增 `credentials` SERVICE_NAME 未入 PRD 4.4 冻结 roster（wire 34 值 vs frozen 33 值）。
+- 根因两件：①REQ-FR-CREDENTIALS-1（accepted）已裁 credentials 缝落 fr-wire，但 PRD 4.4 缝名清单与测试 frozen 常量未随片扩展；②requirements import 将 21 条既有需求 status 机械重置为 proposed（内容零diff）。
+- 修复：PRD 4.4 缝清单补 `credentials`（36f/REQ-FR-CREDENTIALS 注记）；PRD 19.2 条 45 回填（credentials 已落地、M1 默认装配名单不变）；quality_scope_gates.rs `FR_WIRE_SERVICE_NAMES`+`PRD_44_SEAM_NAMES` 各补 credentials；21 条需求逐条 `requirements transition --to accepted`。
+- 验证：失败测试单跑通过；知识三门 EXIT=0（lint 0 errors/1163 advisory findings；graph/plan 0 diagnostics；tui weak-then 告警为既定队列）。复跑全量门 /tmp/36f-gates4.log 后台中。
+
+## 2026-11-14 — 36f 全量门二轮红：残留钉清理
+- 复跑（/tmp/36f-gates4.log）EXIT=101：roster 修复面全绿（quality_scope_gates 15/15）；失败转为 `-p fr --test residue::no_family_residue_under_temp_dir`——/tmp 两目录残留：`fr-tui-smoke-dyDC7P`（11-13 18:07）与 `fr-18a-signals-…`（11-13 22:28），均为更早会话中断遗留的测试沙箱，非本轮产物（本轮 05:33 中断未产生残留）。
+- 处置：删除两残留目录（自建残留清理判例）→ residue 单跑绿；三轮全量门 /tmp/36f-gates5.log 后台中。
+
+## 2026-11-14 — 36f 三轮红根修：watch ready 臂补 settle 窗（并发缺陷，非负载 flake）
+- 证据：三轮 check.sh（/tmp/36f-gates5.log）`plugin_shell::tests::watch_hot_publishes_external_edits` 红（tests.rs:512 resolve null）；本地复现 300 跑 13 败（4.3%），每次二进制 0.00-0.01s=事件在 debounce(测试 10ms) 前出现。
+- 根因：watch 线程「ready reconcile」即时读文档，未走事件臂的 settle 窗。外部非原子写（truncate→write）暴露空 YAML 体，而 parse_document 按 dsh `document.toJS() ?? {}` 把空文档当空店（设计如此）——ready 臂读到 truncate 瞬态即提交空快照并发 `A`（removal）事件；测试见首事件后 resolve，后续 debounce 重载尚未发生 → null。**非测试缺陷、非负载 flake，是插件真并发缺陷（外部短瞬态会丢全部已发布凭证）。**
+- 根修：`spawn_watch` 线程统一为一处 reconcile 站点——ready 臂与事件臂同享「一个完整静默窗」（chokidar `awaitWriteFinish` 语义）：首轮 pending 等待 debounce 静默后 reconcile（关闭 boot race 且不读在途写），事件臂 drain 到静默再置 pending；stop 检查保持两处。
+- 验证：crate fmt/clippy -D warnings 零；19 lib 测全绿；watch 单测 300 连跑 0 败（修前 13/300）。四轮全量门 /tmp/36f-gates6.log 后台中。
+
+## 2026-11-14 — 四轮红根修：ptc persistent 测试假绿 + 标题请求偷脚本帧
+- 四轮 check.sh（/tmp/36f-gates6.log）`ptc_run` 4/8 红：`persistent_state_survives` 断言败（ptc_run.rs:493）+ 三枚 PoisonError 陪葬（共享 E2E_GATE 被 panic 毒化）。
+- 根因两层：①测试程序用顶层 `return`——persistent REPL 按 dsh 语义以脚本求值（dsh persistent.ts:342 不带 async 包装 strip，顶层 return 在 strip 期即抛「Return statement is not allowed here」）；fr 同样以 REPL 拒绝（Illegal return statement）。该测历史「绿」为假绿：断言 `log.contains("42")` 命中 UUID/时间戳偶发字节（单跑 3/3 绿亦为假绿实证）。②`MockMessages` 只按 `"purpose":"session-title"` 过滤标题请求——该标记仅存在于适配器内部，真实请求体不含（deepseek 序列化无此字段）；标题请求偷走脚本第二帧，第二次 run_code 从未发生。
+- 修复：测试程序改 dsh 持久形态（末表达式求值）+ 断言程序生成标记 `persistent-retained-42`（不可偶发命中）；mock 增标题提示词文本臂（与 headless_run.rs 同款双条件）；删除无断言的 `debug_dump_body` 诊断测（无 spec 绑定、println 违质量门，7 测存续）。
+- 验证：ptc_run 7/7 三连绿（每次 EXIT=0）；fmt 过。五轮全量门 /tmp/36f-gates7.log 后台中。
+
+## 2026-11-14 — 五轮红：host_boot 负载族实例（36h 队列证据，非 36f 回归）
+- 五轮 check.sh（/tmp/36f-gates7.log）`host_boot::entry_facts_injected_through_document_rows` 红：BootFatal `entry facts relay failed: undeclared_dependency: cannot get property "headless-startup" without inject`（assembly.rs:742 require 返 None）。同日志伴生另一测试 title provider `require llm-deepseek.4` 同类 undeclared——多服务瞬时不可见，属 CLAUDE.md 已登记的已知负载 flake 族（headless_run/provider_wiring/host_boot/sdk_flow）。
+- 判例形状取证：单测隔离 5 连跑全绿（0.43s/次）；host_boot 全套隔离 3 连跑 12/12 绿（每次 30.14s=套内常态，非负载烧尽）；36f 对 assembly.rs 的 diff 仅 launch-environment 注入（headless 组合无 credentials-local 行=零操作）与 model facts 读 llm-primary，不触 entry provide/relay 路径。
+- 结论：非 36f 回归；根因定位（boot 收敛期服务可见性竞窗）按执行序归 **36h（P1-3 负载 flake 定位）**，本轮不越序。六轮全量门 /tmp/36f-gates8.log 后台中。

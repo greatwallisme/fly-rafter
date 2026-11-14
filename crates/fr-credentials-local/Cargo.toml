@@ -1,0 +1,36 @@
+[package]
+name = "fr-credentials-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
+dougong-abi = { workspace = true }
+# The seam vocabulary (grammars and wire DTOs) stays single-sourced in the
+# seam-owner crate (the llm_client judgment).
+fr-credentials = { workspace = true }
+fr-wire = { workspace = true }
+# The read path's structural parse (diagnostics are sanitized to
+# code+position; the edit path is yaml-edit).
+serde_yaml_ng = { workspace = true }
+# Comment-preserving YAML document edit (the dsh `yaml` npm Document model;
+# the 36f dependency ruling).
+yaml-edit = { workspace = true }
+# Filesystem watch for hot-publish (chokidar's Rust counterpart; 36f Q2a).
+notify = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

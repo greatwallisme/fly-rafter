@@ -83,6 +83,7 @@ const REQUIRED_ARTIFACTS: &[&str] = &[
     "fr-headless",
     "fr-subagent",
     "fr-ptc",
+    "fr-credentials-local",
 ];
 
 /// A throwaway `FR_HOME` (removed on drop).
@@ -205,9 +206,13 @@ fn headless_assembly_boots_real_dylibs() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let mut live = boot(&invocation(&[]), home.path())
-            .await
-            .expect("the headless composition boots over real dylibs");
+        let mut live = boot(
+            &invocation(&[]),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the headless composition boots over real dylibs");
         for service in EXPECTED_SERVICES {
             let resolved = live.ctx.require::<Invoker>(service);
             assert!(
@@ -228,8 +233,13 @@ fn assembly_manifest_has_no_builtin_sources() {
     require_artifacts();
     let home = TempHome::new("manifest");
     let ctx = EvalContext::process(true);
-    let stage = compile_stage(&invocation(&[]), home.path(), &ctx)
-        .expect("the headless composition compiles");
+    let stage = compile_stage(
+        &invocation(&[]),
+        home.path(),
+        &ctx,
+        &fr_config::EnvSnapshot::neutral(),
+    )
+    .expect("the headless composition compiles");
     assert_eq!(
         stage.config.plugins.len(),
         stage.slot_count,
@@ -270,8 +280,13 @@ fn entry_facts_injected_through_document_rows() {
     let home = TempHome::new("facts");
     let app = ["--json", "run the tests"];
     let ctx = EvalContext::process(true);
-    let stage =
-        compile_stage(&invocation(&app), home.path(), &ctx).expect("the composition compiles");
+    let stage = compile_stage(
+        &invocation(&app),
+        home.path(),
+        &ctx,
+        &fr_config::EnvSnapshot::neutral(),
+    )
+    .expect("the composition compiles");
     let entry = stage
         .config
         .plugins
@@ -292,9 +307,13 @@ fn entry_facts_injected_through_document_rows() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let mut live = boot(&invocation(&app), home.path())
-            .await
-            .expect("the composition boots");
+        let mut live = boot(
+            &invocation(&app),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the composition boots");
         let invoker = live
             .ctx
             .require::<Invoker>("headless-startup")
@@ -499,9 +518,13 @@ fn event_pump_delivers_listened_events() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let mut live = boot(&invocation(&[]), home.path())
-            .await
-            .expect("the composition boots (pump included)");
+        let mut live = boot(
+            &invocation(&[]),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the composition boots (pump included)");
         let persistence = live
             .ctx
             .require::<Invoker>("session-persistence")
@@ -570,9 +593,13 @@ fn projections_relay_resolves_over_real_dylibs() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let mut live = boot(&invocation(&[]), home.path())
-            .await
-            .expect("the composition boots");
+        let mut live = boot(
+            &invocation(&[]),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the composition boots");
         let persistence = live
             .ctx
             .require::<Invoker>("session-persistence")
@@ -724,9 +751,13 @@ fn missing_inject_pends_non_required_and_fails_required() {
     .expect("overlay written");
     runtime.block_on(async {
         let invocation = BootInvocation::new("headless", None, vec![tolerated.clone()]);
-        let mut live = boot(&invocation, tolerated_home.path())
-            .await
-            .expect("a non-required parked slot is tolerated");
+        let mut live = boot(
+            &invocation,
+            tolerated_home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("a non-required parked slot is tolerated");
         assert_eq!(
             live.reconciler.live()["compaction"].handle.state(),
             dougong::FiberState::Pending,
@@ -744,9 +775,13 @@ fn missing_inject_pends_non_required_and_fails_required() {
     std::fs::write(&fatal, "- id: tools\n  disabled: true\n").expect("overlay written");
     runtime.block_on(async {
         let invocation = BootInvocation::new("headless", None, vec![fatal.clone()]);
-        let error = boot(&invocation, fatal_home.path())
-            .await
-            .expect_err("a required parked slot is fatal");
+        let error = boot(
+            &invocation,
+            fatal_home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect_err("a required parked slot is fatal");
         assert!(
             error.summary.contains("agent-loop"),
             "the failure names agent-loop: {}",
@@ -762,8 +797,13 @@ fn repeated_convergence_reports_only_unchanged() {
     require_artifacts();
     let home = TempHome::new("unchanged");
     let ctx = EvalContext::process(true);
-    let stage =
-        compile_stage(&invocation(&[]), home.path(), &ctx).expect("the composition compiles");
+    let stage = compile_stage(
+        &invocation(&[]),
+        home.path(),
+        &ctx,
+        &fr_config::EnvSnapshot::neutral(),
+    )
+    .expect("the composition compiles");
     // The multi-thread runtime is the dougong fail-closed contract's
     // sanctioned host shape: kernel fibers must not run on a
     // current-thread runtime's only thread (the runtime_starvation
@@ -839,8 +879,13 @@ fn dylib_images_are_never_unloaded() {
     let ctx = EvalContext::process(true);
     let mut probe_invocation = BootInvocation::new("headless", None, vec![overlay]);
     probe_invocation.set_app_argv(Vec::new());
-    let stage =
-        compile_stage(&probe_invocation, home.path(), &ctx).expect("the composition compiles");
+    let stage = compile_stage(
+        &probe_invocation,
+        home.path(),
+        &ctx,
+        &fr_config::EnvSnapshot::neutral(),
+    )
+    .expect("the composition compiles");
     // The multi-thread runtime is the dougong fail-closed contract's
     // sanctioned host shape: kernel fibers must not run on a
     // current-thread runtime's only thread (the runtime_starvation
@@ -916,8 +961,13 @@ fn isolate_change_retires_and_reinserts() {
     require_artifacts();
     let home = TempHome::new("isolate-swap");
     let ctx = EvalContext::process(true);
-    let stage =
-        compile_stage(&invocation(&[]), home.path(), &ctx).expect("the composition compiles");
+    let stage = compile_stage(
+        &invocation(&[]),
+        home.path(),
+        &ctx,
+        &fr_config::EnvSnapshot::neutral(),
+    )
+    .expect("the composition compiles");
     let total = stage.config.plugins.len();
     let mut changed = stage.config.clone();
     for spec in &mut changed.plugins {

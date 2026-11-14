@@ -39,6 +39,7 @@ const PRD_44_SEAM_NAMES: &[&str] = &[
     "spill-store",
     "mcp-resources",
     "agent",
+    "credentials",
     "system-prompt",
     "approval",
     "permission-presets",
@@ -63,6 +64,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "attachments",
     "commands",
     "compaction",
+    "credentials",
     "fs",
     "goals",
     "jobs",
@@ -928,6 +930,7 @@ fn assembly_excludes_the_prd_191_items() {
         &BootInvocation::new("headless", None, Vec::new()),
         home.path(),
         &ctx,
+        &fr_config::EnvSnapshot::neutral(),
     )
     .expect("the headless composition compiles");
     let mut hits = Vec::new();

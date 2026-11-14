@@ -134,7 +134,10 @@ impl MockMessages {
                     // body is consumed (the default assembly carries the
                     // title face on every session).
                     let request = String::from_utf8_lossy(&buf).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"") {
+                    if request.contains("\"purpose\":\"session-title\"")
+                        || request
+                            .contains("Create a concise title for an AI coding-assistant session")
+                    {
                         let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(response.as_bytes());
                         let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -464,16 +467,20 @@ fn subdispatch_reruns_pipeline() {
 fn persistent_state_survives() {
     require_artifacts();
     let _gate = E2E_GATE.lock().expect("the e2e gate");
+    // The retained REPL evaluates a program as a script, so the result is
+    // the final expression (dsh persistent.ts strips the raw program with no
+    // async wrapper: a top-level `return` is refused at strip time there and
+    // as `Illegal return statement` in the REPL here).
     let set_body = Box::leak(
         run_code_call_body(
-            "retained_value = 41; console.log('set'); return 'one'",
+            "retained_value = 41; console.log('set'); 'one'",
             "Set the variable",
         )
         .into_boxed_str(),
     );
     let read_body = Box::leak(
         run_code_call_body(
-            "return typeof retained_value === 'number' ? retained_value + 1 : 'lost'",
+            "typeof retained_value === 'number' ? 'persistent-retained-' + (retained_value + 1) : 'lost'",
             "Read the variable",
         )
         .into_boxed_str(),
@@ -490,8 +497,10 @@ fn persistent_state_survives() {
         String::from_utf8_lossy(&output.stderr)
     );
     let log = session_log(&home);
+    // A program-generated marker (never incidental bytes): the second
+    // evaluation read the value the first one retained.
     assert!(
-        log.contains("42"),
+        log.contains("persistent-retained-42"),
         "the second evaluation reads the retained 41: {log}"
     );
 }
@@ -570,21 +579,4 @@ fn wrapped_body_runs_strict() {
         log.contains("code run failed (exception)"),
         "the strict violation classifies exception: {log}"
     );
-}
-
-#[test]
-fn debug_dump_body() {
-    let body = run_code_call_body(
-        "await tools.bash({description: 'x', command: 'echo one'}); return 'done'",
-        "Echo twice",
-    );
-    println!("LEN={}", body.len());
-    for line in body.lines() {
-        if let Some(payload) = line.strip_prefix("data: ") {
-            match serde_json::from_str::<serde_json::Value>(payload) {
-                Ok(_) => println!("OK  {payload:.80}"),
-                Err(e) => println!("BAD {payload:.120}  [{e}]"),
-            }
-        }
-    }
 }

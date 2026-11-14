@@ -18,6 +18,21 @@ SPECS = ROOT / "specs" / "generated"
 
 BOUNDARIES: dict[str, list[str]] = {
     "REQ-FR-CONFIG": ["crates/fr-config/**", "crates/fr-schema/**", "crates/fr/**"],
+    # 2026-11-14 36f F2 credentials-local 全量：fr-credentials rlib + 插件 +
+    # wire 常量 + rail + 三 provider 解析接线 + tui bundle 行 + 宿主注入。
+    "REQ-FR-CREDENTIALS": [
+        "crates/fr-credentials/**",
+        "crates/fr-credentials-local/**",
+        "crates/fr-wire/src/services.rs",
+        "crates/fr-schema/**",
+        "crates/fr-llm-deepseek/**",
+        "crates/fr-llm-openai/**",
+        "crates/fr-llm-anthropic/**",
+        "crates/fr-config/src/bundles/tui/**",
+        "crates/fr/**",
+        "Cargo.toml",
+        "Cargo.lock",
+    ],
     # 2026-11-12 决策 51 拆激活：REQ-FR-SESSION-23 行为面测试随投影注册表迁
     # fr-session-projections（选择器保名），行为合约边界随之含两 crate。
     "REQ-FR-SESSION": ["crates/fr-session/**", "crates/fr-session-projections/**"],

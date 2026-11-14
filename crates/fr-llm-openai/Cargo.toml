@@ -23,6 +23,9 @@ dougong-abi = { workspace = true }
 fr-llm.workspace = true
 # Safe-integer gate shared with the retry ceiling (fr-wire ids).
 fr-wire.workspace = true
+# The credential resolution chain consults the managed store before the
+# ambient environment (the 36f wiring).
+fr-credentials.workspace = true
 # Transport seam (Q77-A): the Fetch contract the execution shell posts
 # through; the production ureq backend stays inside fr-net.
 fr-net.workspace = true

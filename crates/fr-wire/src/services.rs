@@ -987,6 +987,36 @@ pub mod compaction {
     pub const METHOD_SPILL_DISPATCH_LOG: u32 = 3;
 }
 
+/// The `credentials` service (dsh `CredentialProvider`, the `ctx.credentials`
+/// seam).
+///
+/// The reference half resolves environment-variable-shaped secret names
+/// through the managed store over the ambient layers; the record half
+/// stores per-plugin credential records. DTOs live in `fr-credentials`.
+pub mod credentials {
+    /// The service name (the dsh ctx key).
+    pub const SERVICE_NAME: &str = "credentials";
+    /// Resolve one reference (dsh `resolve`).
+    pub const METHOD_RESOLVE: u32 = 0;
+    /// Describe one reference without exposing the value (dsh `describe`).
+    pub const METHOD_DESCRIBE: u32 = 1;
+    /// Store one reference value (dsh `set`).
+    pub const METHOD_SET: u32 = 2;
+    /// Remove one reference (dsh `unset`).
+    pub const METHOD_UNSET: u32 = 3;
+    /// Read one record (dsh `readRecord`).
+    pub const METHOD_READ_RECORD: u32 = 4;
+    /// Describe one record (dsh `describeRecord`).
+    pub const METHOD_DESCRIBE_RECORD: u32 = 5;
+    /// Enumerate every stored record (dsh `listRecords`).
+    pub const METHOD_LIST_RECORDS: u32 = 6;
+    /// Compare-and-swap one record (the dsh `modifyRecord` wire projection:
+    /// the in-process mutate callback is unrepresentable on the wire).
+    pub const METHOD_MODIFY_RECORD: u32 = 7;
+    /// Delete one record (dsh `deleteRecord`).
+    pub const METHOD_DELETE_RECORD: u32 = 8;
+}
+
 /// The shared kernel-event name table.
 ///
 /// Event names are protocol vocabulary every listener-side artifact
@@ -1027,6 +1057,13 @@ pub mod events {
     /// The payload carries `{sessionId, error}`; normal factory teardown
     /// suppresses the report.
     pub const EVENT_AGENT_LOOP_CONFIG_START_FAILED: &str = "agent-loop/config-start-failed";
+    /// Emit: one credential reference's stored value changed (the dsh
+    /// `credentials/reference-updated`; the payload is the ref string).
+    pub const EVENT_CREDENTIALS_REFERENCE_UPDATED: &str = "credentials/reference-updated";
+    /// Emit: one credential record changed (the dsh
+    /// `credentials/record-updated`; the payload is the `<scope>/<id>` key
+    /// string).
+    pub const EVENT_CREDENTIALS_RECORD_UPDATED: &str = "credentials/record-updated";
     /// Emit: one user-source message was admitted into a step batch (the
     /// Q102′A interjection mirror; fr-additive — the dsh face is the
     /// `agent/pre-step` reset predicate, observed in-process).

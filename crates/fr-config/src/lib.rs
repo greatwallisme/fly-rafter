@@ -19,8 +19,9 @@ pub use cond::{EvalContext, eval, host_platform};
 pub use dump::{DumpLayer, collect_dump_layers, render_dump};
 pub use env::{
     BOOTSTRAP_NAMES, BOOTSTRAP_PREFIXES, ENV_FILENAME, EnvEntry, EnvLayer, EnvSink, EnvSnapshot,
-    EnvSource, FR_HOME_DIR_NAME, FR_HOME_ENV, HOME_LAYER_PROXY_NAMES, is_bootstrap_only,
-    load_layered_env_into, parse_env, read_env_layer, resolve_home, resolve_home_from,
+    EnvSource, FR_HOME_DIR_NAME, FR_HOME_ENV, HOME_LAYER_PROXY_NAMES, LaunchLayers,
+    is_bootstrap_only, load_layered_env_into, parse_env, read_env_layer, resolve_home,
+    resolve_home_from,
 };
 pub use error::Error;
 pub use fr_schema::dump::schema_diagnostic_line;

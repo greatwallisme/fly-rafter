@@ -33,6 +33,9 @@ fr-timeout.workspace = true
 futures-core = "0.3"
 # Safe-integer gate and failure/finish vocabulary (fr-wire ids).
 fr-wire.workspace = true
+# The credential resolution chain consults the managed store before the
+# ambient environment (the 36f wiring).
+fr-credentials.workspace = true
 # Overflow pattern family (pi-ai utils/overflow.ts; regex is already in
 # the workspace lock graph via fr-llm).
 regex.workspace = true

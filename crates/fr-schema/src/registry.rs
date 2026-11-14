@@ -751,6 +751,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-session", session_row()),
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
+        ("fr-credentials-local", credentials_local_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
@@ -1577,6 +1578,71 @@ fn storage_row() -> Schema {
         "json",
         "Default backend name for every domain without an explicit route.",
     )])
+}
+
+/// The `fr-credentials-local` row (dsh `dsh-credentials-local` Config):
+/// the document location and hot-reload behavior, plus the host-injected
+/// launch snapshot (never set by patch files).
+fn credentials_local_row() -> Schema {
+    let layer = || Schema::Dict {
+        values: Box::new(Schema::String {
+            candidates: Vec::new(),
+            default: None,
+            description: None,
+        }),
+        description: None,
+    };
+    object(vec![
+        optional_string_property(
+            "path",
+            "Credentials document path; defaults to `.credentials.yaml` under the harness home.",
+        ),
+        optional_string_property(
+            "dsh-home",
+            "Harness home used when `path` is omitted; defaults to `$FR_HOME` or `~/.fly-rafter`.",
+        ),
+        boolean_default_property(
+            "watch",
+            true,
+            "Watch the document and hot-publish external edits.",
+        ),
+        integer_property(
+            "debounce-ms",
+            0,
+            None,
+            100,
+            "Watcher write-settle window in milliseconds.",
+        ),
+        Property {
+            name: "launch-environment".to_owned(),
+            required: false,
+            schema: Schema::Object {
+                properties: Properties::try_from(vec![
+                    Property {
+                        name: "process".to_owned(),
+                        required: false,
+                        schema: layer(),
+                    },
+                    Property {
+                        name: "project".to_owned(),
+                        required: false,
+                        schema: layer(),
+                    },
+                    Property {
+                        name: "user".to_owned(),
+                        required: false,
+                        schema: layer(),
+                    },
+                ])
+                .expect("the launch-environment declaration carries unique keys"),
+                additional_properties: false,
+                description: Some(
+                    "The host-injected frozen launch-environment layers; set by the host before assembly, never by patch files."
+                        .to_owned(),
+                ),
+            },
+        },
+    ])
 }
 
 fn compaction_row() -> Schema {
@@ -3878,6 +3944,58 @@ mod rail_defaults_tests {
                 &serde_json::json!({"configured-agent-identities": {"worker": {"resume": false}}})
             ) > 0,
             "the exact session id is required"
+        );
+    }
+
+    #[test]
+    fn credentials_local_config_pins_the_document_and_watch_rows() {
+        let schema = lookup("fr-credentials-local").expect("the credentials-local declaration");
+        assert_eq!(
+            names(schema),
+            vec![
+                "path",
+                "dsh-home",
+                "watch",
+                "debounce-ms",
+                "launch-environment"
+            ]
+        );
+        assert_eq!(default_of(schema, "watch"), serde_json::json!(true));
+        assert_eq!(default_of(schema, "debounce-ms"), serde_json::json!(100));
+        assert_eq!(violations(schema, &serde_json::json!({})), 0);
+        let full = serde_json::json!({
+            "path": "/home/u/.fly-rafter/.credentials.yaml",
+            "dsh-home": "/home/u/.fly-rafter",
+            "watch": false,
+            "debounce-ms": 250,
+            "launch-environment": {
+                "process": {"A": "x"},
+                "project": {"B": "y"},
+                "user": {"C": "z"}
+            }
+        });
+        assert_eq!(violations(schema, &full), 0, "the full row shape conforms");
+        assert!(
+            violations(schema, &serde_json::json!({"debounce-ms": -1})) > 0,
+            "the settle window keeps the zero floor"
+        );
+        assert!(
+            violations(schema, &serde_json::json!({"debounceMs": 100})) > 0,
+            "the rail spells keys in kebab-case"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"launch-environment": {"process": {"A": 1}}})
+            ) > 0,
+            "layer values are strings"
+        );
+        assert!(
+            violations(
+                schema,
+                &serde_json::json!({"launch-environment": {"foreign": {}}})
+            ) > 0,
+            "the launch snapshot has exactly three layers"
         );
     }
 

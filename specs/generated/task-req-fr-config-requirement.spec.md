@@ -953,25 +953,25 @@ Scenario: config dsh-compaction-tool-result-pruner tailChars 约束
   那么 配置行 [tailChars:1024] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-credentials-local watch 默认
-  Test: pending_req_fr_config_config_dsh_credentials_local_watch
+  Test: credentials_local_config_pins_the_document_and_watch_rows
   假设 插件 dsh-credentials-local 已注册
   当 读取解析后配置时
   那么 配置行 [watch:true] 的默认值按目录行实现
 
 Scenario: config dsh-credentials-local watch 约束
-  Test: pending_req_fr_config_config_dsh_credentials_local_watch
+  Test: credentials_local_config_pins_the_document_and_watch_rows
   假设 插件 dsh-credentials-local 已注册
   当 校验与生效时
   那么 配置行 [watch:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
 
 Scenario: config dsh-credentials-local debounceMs 默认
-  Test: pending_req_fr_config_config_dsh_credentials_local_debouncems
+  Test: credentials_local_config_pins_the_document_and_watch_rows
   假设 插件 dsh-credentials-local 已注册
   当 读取解析后配置时
   那么 配置行 [debounceMs:100] 的默认值按目录行实现
 
 Scenario: config dsh-credentials-local debounceMs 约束
-  Test: pending_req_fr_config_config_dsh_credentials_local_debouncems
+  Test: credentials_local_config_pins_the_document_and_watch_rows
   假设 插件 dsh-credentials-local 已注册
   当 校验与生效时
   那么 配置行 [debounceMs:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写

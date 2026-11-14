@@ -4768,3 +4768,20 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 - 需求层缺口：REQ-FR-AGENT-LOOP 现有 11 条款无一覆盖 agents 启动语义；config spec 两 pending 场景（agents 默认/约束）挂 REQ-FR-CONFIG-6 目录行。行为场景需新增 REQ-FR-AGENT-LOOP-12 + intake 全管线。
 
 **设计分叉（待用户裁决，编号 Q1-Q5 见会话）**：launcher identities 去留 / 启动臂载体 / config-start-failed 事件面 / 重叠重载 drain-wait 范围 / 未入账 fr-config README 处置。
+
+## 2026-11-14 — 36f（F2 credentials-local 全量）开工勘察：dsh 真源 + fr 缝位
+
+**dsh 真源**（checkout=687f282e86）：
+- `packages/credentials/credentials/src/index.ts`（307 行全读）：`CredentialProvider` 抽象（ctx key `credentials`）——refs 半面 resolve/describe/set/unset（resolve 序=托管文件 > 继承进程环境 > 项目 .env > home .env；空值恒缺席）；records 半面 readRecord/describeRecord/listRecords/modifyRecord（唯一写路径=锁内 read-decide-replace）/deleteRecord；事件 `credentials/reference-updated`+`credentials/record-updated`（payload=ref/key 字符串，listener 失败包容 warn）。CredentialRef=POSIX 标识符；CredentialKey=`<scope>/<id>` 两段。
+- `packages/credentials/credentials-local/src/index.ts`（916 行全读）：Config{path?,dshHome?,watch 默认 true,debounceMs 默认 100}；`.credentials.yaml`（home 下，fr 位=`$FR_HOME`/`~/.fly-rafter`）；version:1 布局 refs+records（api-key|grant 两 tag）；未知顶层键保留但警告不解；权限门 0600（启动+每次写/重载前都查，违例拒启动给 chmod 建议）；启动读=缺席即空店/无效即拒激活/ pre-release flat 布局锁内就地迁移；watch=chokidar awaitWriteFinish(debounceMs)+ready  reconcile+内容不变 no-op（自写抑制）+重载失败 warn 保末次快照；写=跨进程文件锁（30s 等待）+读-改-写+注释保留 YAML 编辑+原子写 0600/目录 0700+提交后 notify；操作单链串行；dispose=closed 旗+排干+关 watcher。
+- 消费者接线点：dsh 各 llm provider 经 credentials 服务解析 api-key（resolve(ref=api-key-env 名)）。
+
+**fr 缝位现状**：
+- fr-wire services.rs 无 `credentials` 服务模块（REQ-QUALITY-7 缝名清单亦无）=全新 wire 面；事件词汇无 `credentials/*`。
+- fr-llm-deepseek/src/auth.rs:38 `resolve_api_key(env_value, api_key_env)` 现仅环境臂（注释明记「fr M1 has no interactive credentials service」）=消费者接线缝；openai/anthropic 同型。
+- 文件锁：fr-session/src/persist/lease.rs 有 flock(2) 判例（非阻塞+重试预算）；原子写 precedents 待核（fr-storage/fr-session store）。
+- root Cargo.toml 无 notify 依赖；chokidar 对位=notify crate 或自研。
+- config spec 4 pending=credentials-local watch 默认/约束+debounceMs 默认/约束；intake 无 REQ-FR-CREDENTIALS 块（需新增走全管线）。
+- TUI 装配扩展（F2 裁决面）：tui bundle 挂 fr-credentials-local 行；无 UI 命令面；refs 手工编辑 YAML。
+
+**待裁决分叉（Q1 crate 形态/Q3 watch 载体/Q4 写锁载体/Q6 flat 迁移去留）**：见会话。

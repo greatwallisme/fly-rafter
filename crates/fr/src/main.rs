@@ -6,7 +6,7 @@
 //! a dsh counterpart exists; the assembler, event pump, and entry dispatch
 //! arrive with the full M1 host slice (PRD 20 Phase 18).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -136,6 +136,27 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
         eprintln!("fr: cannot resolve the fr home");
         return ExitCode::from(1);
     };
+    // The layered environment (dsh `loadLayeredEnv`): both `.env` layers
+    // validate before either materializes; the frozen snapshot feeds the
+    // credentials-local injection. This runs at the single-threaded boot
+    // point, before the runtime and every plugin thread exist.
+    let Ok(cwd) = std::env::current_dir() else {
+        eprintln!("fr: cannot resolve the current directory");
+        return ExitCode::from(1);
+    };
+    let environment = match fr_config::load_layered_env_into(
+        "fr",
+        &cwd,
+        &home,
+        &|message| eprintln!("{message}"),
+        &mut ProcessSink,
+    ) {
+        Ok(environment) => environment,
+        Err(error) => {
+            eprintln!("fr: {error}");
+            return ExitCode::from(1);
+        }
+    };
     // The multi-thread runtime is the dougong fail-closed contract's
     // sanctioned host shape: kernel fibers run as runtime tasks, and a
     // blocking drive on one worker is serviced by the others (a
@@ -149,7 +170,7 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
         return ExitCode::from(1);
     };
     runtime.block_on(async {
-        match fr::assembly::boot_and_serve(invocation, &home).await {
+        match fr::assembly::boot_and_serve(invocation, &home, &environment).await {
             Ok(running) => ExitCode::from(u8::try_from(running.exit_code()).unwrap_or(1)),
             Err(fatal) => {
                 if let Ok(home) = fr_config::resolve_home(None) {
@@ -161,6 +182,35 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
             }
         }
     })
+}
+
+/// The production environment sink: materializes accepted `.env` values
+/// into the process environment (dsh's `process.env` write).
+struct ProcessSink;
+
+impl fr_config::EnvSink for ProcessSink {
+    fn inherited(&self) -> std::collections::BTreeMap<String, String> {
+        std::env::vars().collect()
+    }
+
+    fn is_set(&self, name: &str) -> bool {
+        std::env::var_os(name).is_some()
+    }
+
+    // The one justified exception to the crate's unsafe ban (deny, not
+    // forbid, for this): `set_var` is unsafe only because concurrent
+    // environment reads could observe a torn state, and the sink runs at
+    // the single-threaded boot point before any thread exists.
+    #[allow(
+        unsafe_code,
+        reason = "set_var is unsafe only against concurrent environment readers; the sink runs at the single-threaded boot point"
+    )]
+    fn set(&mut self, name: &str, value: &str) {
+        // SAFETY: the sink runs at the single-threaded boot point in
+        // `run_boot_invocation`, before the runtime and every plugin
+        // thread exist.
+        unsafe { std::env::set_var(name, value) }
+    }
 }
 
 fn usage_error() -> ExitCode {

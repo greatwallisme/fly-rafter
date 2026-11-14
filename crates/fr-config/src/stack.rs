@@ -1055,6 +1055,30 @@ mod tests {
     }
 
     #[test]
+    fn credential_surface_tui_bundle_mounts_the_row() {
+        let outcome = load_stack(
+            "fr",
+            Path::new("/nonexistent-fr-home"),
+            StackRequest {
+                entry: EntryKind::Tui,
+                profile: None,
+                overlays: &[],
+                from_default_profile: None,
+            },
+            &|_| {},
+            &EvalContext::neutral(),
+        )
+        .unwrap_or_else(|e| panic!("entry-only stack failed: {e}"));
+        let composed = compose(&outcome.layers);
+        let row = composed
+            .rows
+            .iter()
+            .find(|row| row.id == "credentials-local")
+            .unwrap_or_else(|| panic!("the tui bundle mounts the credentials-local row"));
+        assert_eq!(row.name, "fr-credentials-local");
+    }
+
+    #[test]
     fn entry_bundle_compiles_to_valid_loader_doc() {
         let outcome = load_stack(
             "fr",

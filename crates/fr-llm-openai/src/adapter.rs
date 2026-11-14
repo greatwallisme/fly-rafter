@@ -3011,4 +3011,45 @@ mod tests {
     }
 
     // Rust guideline compliant 2026-10-27
+
+    /// The 36f resolution chain (spec: 三 provider api-key 解析经
+    /// store): the production lookup consults the managed store before
+    /// the ambient environment; the absent service falls back to it.
+    #[test]
+    fn credential_store_resolution_openai_wins_over_the_environment() {
+        let profile = with_key(
+            route_profile("openai-completions", "https://api.openai.com/v1"),
+            "OPENAI_API_KEY",
+        );
+        let store = |service: &str, method: u32, payload: &[u8]| {
+            assert_eq!(service, fr_wire::services::credentials::SERVICE_NAME);
+            assert_eq!(method, fr_wire::services::credentials::METHOD_RESOLVE);
+            assert_eq!(payload, br#"{"ref":"OPENAI_API_KEY"}"#);
+            Ok(br#"{"value":"sk-store","source":"file"}"#.to_vec())
+        };
+        // SAFETY: the harness serializes tests; the variable is restored
+        // before the test ends.
+        unsafe { std::env::set_var("OPENAI_API_KEY", "sk-ambient") };
+        let lookup = |name: &str| {
+            fr_credentials::resolve_credential(store, name).or_else(|| std::env::var(name).ok())
+        };
+        let hit = super::resolve_env_api_key(&lookup, "openai", &profile).expect("resolves");
+        assert_eq!(
+            hit.as_deref(),
+            Some("sk-store"),
+            "the store outranks the environment"
+        );
+        let absent = |_service: &str, _method: u32, _payload: &[u8]| Err("undeclared".to_owned());
+        let lookup = |name: &str| {
+            fr_credentials::resolve_credential(absent, name).or_else(|| std::env::var(name).ok())
+        };
+        let hit = super::resolve_env_api_key(&lookup, "openai", &profile).expect("resolves");
+        assert_eq!(
+            hit.as_deref(),
+            Some("sk-ambient"),
+            "the absent service falls back"
+        );
+        // SAFETY: same single-threaded test context as the set above.
+        unsafe { std::env::remove_var("OPENAI_API_KEY") };
+    }
 }

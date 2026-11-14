@@ -179,6 +179,29 @@ fn warn_startup(message: &str) {
     let _ = writeln!(std::io::stderr(), "{message}");
 }
 
+/// The launch-environment injection (the 36f ruling; the dsh
+/// `launchEnvironmentOf` carrier): the frozen boot snapshot lands in the
+/// credentials-local row's config, so the credential fallback chain reads
+/// the layered environment without a service round trip.
+fn inject_launch_environment(rows: &mut [FlatRow], environment: &fr_config::EnvSnapshot) {
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.name == "fr-credentials-local" && !row.disabled)
+    {
+        let layers = environment.layers();
+        let mut config = row.config.as_object().cloned().unwrap_or_default();
+        config.insert(
+            "launch-environment".to_owned(),
+            json!({
+                "process": layers.process,
+                "project": layers.project.unwrap_or_default(),
+                "user": layers.user.unwrap_or_default(),
+            }),
+        );
+        row.config = serde_json::Value::Object(config);
+    }
+}
+
 /// Compiles the composition into the loader document: fr-config layer
 /// stack → compose → manifest merge → entry-facts injection →
 /// `compile_to_loader_doc` → typed loader config.
@@ -198,6 +221,7 @@ pub fn compile_stage(
     invocation: &BootInvocation,
     home: &std::path::Path,
     ctx: &EvalContext,
+    environment: &fr_config::EnvSnapshot,
 ) -> Result<CompileStage, BootFatal> {
     let fatal = |summary: String| BootFatal {
         detail: summary.clone(),
@@ -250,6 +274,7 @@ pub fn compile_stage(
             disabled: false,
         });
     }
+    inject_launch_environment(&mut rows, environment);
     // The model selection rail (the Q1A ruling): the composed llm row's
     // config joined with the fr-schema declared defaults — the facts the
     // runner reads beside the app argv (decision 47's host-value face).
@@ -465,8 +490,9 @@ const METHOD_ADOPT_FACTS: u32 = 2;
 pub async fn boot_and_serve(
     invocation: &BootInvocation,
     home: &std::path::Path,
+    environment: &fr_config::EnvSnapshot,
 ) -> Result<RunningBoot, BootFatal> {
-    let mut live = boot(invocation, home).await?;
+    let mut live = boot(invocation, home, environment).await?;
     let code = serve_until_shutdown(&mut live).await;
     Ok(code)
 }
@@ -495,13 +521,14 @@ pub struct LiveTree {
 pub async fn boot(
     invocation: &BootInvocation,
     home: &std::path::Path,
+    environment: &fr_config::EnvSnapshot,
 ) -> Result<LiveTree, BootFatal> {
     let fatal = |summary: String| BootFatal {
         detail: summary.clone(),
         summary,
     };
     let ctx = EvalContext::process(true);
-    let stage = compile_stage(invocation, home, &ctx)?;
+    let stage = compile_stage(invocation, home, &ctx, environment)?;
     let entry = stage.entry;
     let _ = stage.slot_count;
     // The required-id audit over the compile stage: a required row that

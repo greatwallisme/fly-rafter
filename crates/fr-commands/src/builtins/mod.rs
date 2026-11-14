@@ -148,3 +148,21 @@ pub fn register_builtins_with(
 pub fn register_builtins(registry: &mut Registry) -> Result<(), String> {
     register_builtins_with(registry, || ())
 }
+
+#[cfg(test)]
+mod tests {
+    /// The built-in surface is exactly the five dsh commands — no
+    /// credential/login command exists (spec: TUI bundle 挂行与无命令面).
+    #[test]
+    fn credential_surface_tui_has_no_command() {
+        let names: Vec<String> = super::definitions()
+            .iter()
+            .map(|definition| definition.name.clone())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["goal", "compact", "feedback", "permission", "plan"],
+            "no credential command joins the built-in surface"
+        );
+    }
+}

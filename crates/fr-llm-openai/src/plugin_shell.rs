@@ -145,12 +145,25 @@ impl ShellState {
         let profiles_view = Arc::clone(&profiles);
         let options = crate::adapter::OpenAiAdapterOptions {
             profiles: Arc::new(move || (*profiles_view).clone()),
-            resolve_api_key: Arc::new(|provider, profile| {
-                crate::adapter::resolve_env_api_key(
-                    &|name| std::env::var(name).ok(),
-                    provider,
-                    profile,
-                )
+            resolve_api_key: Arc::new({
+                // The 36f resolution chain: the managed store first, the
+                // ambient launch environment as the fallback arm.
+                let auth_link = AccessLink { host };
+                move |provider, profile| {
+                    crate::adapter::resolve_env_api_key(
+                        &|name| {
+                            fr_credentials::resolve_credential(
+                                |service, method, payload| {
+                                    auth_link.require(service, method, payload)
+                                },
+                                name,
+                            )
+                            .or_else(|| std::env::var(name).ok())
+                        },
+                        provider,
+                        profile,
+                    )
+                }
             }),
             fetch: Arc::new(fr_net::http::UreqFetch::new()),
             attachments: None,

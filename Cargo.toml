@@ -46,6 +46,8 @@ members = [
     "crates/fr-commands",
     "crates/fr-tui",
     "crates/fr-sdk",
+    "crates/fr-credentials",
+    "crates/fr-credentials-local",
 ]
 
 [workspace.package]
@@ -71,6 +73,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "signal"] }
 serde_yaml_ng = "0.10"
+# The credentials document is edited comment-preserving (dsh `yaml` npm
+# Document model; the 36f Q-recorded dependency ruling).
+yaml-edit = "0.3"
+# Filesystem watch for credentials-local hot-publish (chokidar's Rust
+# counterpart; the 36f Q2a ruling).
+notify = "8"
 regex = "1.13"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10.9"
@@ -100,6 +108,8 @@ fr-config = { path = "crates/fr-config" }
 fr-llm = { path = "crates/fr-llm" }
 fr-schema = { path = "crates/fr-schema" }
 fr-wire = { path = "crates/fr-wire" }
+fr-credentials = { path = "crates/fr-credentials" }
+fr-credentials-local = { path = "crates/fr-credentials-local" }
 fr-mcp-core = { path = "crates/fr-mcp-core" }
 fr-mcp-mount = { path = "crates/fr-mcp-mount" }
 fr-llm-retry = { path = "crates/fr-llm-retry" }
