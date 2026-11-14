@@ -3411,3 +3411,10 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - 五轮 check.sh（/tmp/36f-gates7.log）`host_boot::entry_facts_injected_through_document_rows` 红：BootFatal `entry facts relay failed: undeclared_dependency: cannot get property "headless-startup" without inject`（assembly.rs:742 require 返 None）。同日志伴生另一测试 title provider `require llm-deepseek.4` 同类 undeclared——多服务瞬时不可见，属 CLAUDE.md 已登记的已知负载 flake 族（headless_run/provider_wiring/host_boot/sdk_flow）。
 - 判例形状取证：单测隔离 5 连跑全绿（0.43s/次）；host_boot 全套隔离 3 连跑 12/12 绿（每次 30.14s=套内常态，非负载烧尽）；36f 对 assembly.rs 的 diff 仅 launch-environment 注入（headless 组合无 credentials-local 行=零操作）与 model facts 读 llm-primary，不触 entry provide/relay 路径。
 - 结论：非 36f 回归；根因定位（boot 收敛期服务可见性竞窗）按执行序归 **36h（P1-3 负载 flake 定位）**，本轮不越序。六轮全量门 /tmp/36f-gates8.log 后台中。
+
+## 2026-11-14 — 36f 收口回执（commit d82b53f）
+- 六轮全量门 EXIT=0（/tmp/36f-gates8.log：build 前置+fmt+clippy+112 测试二进制全 ok+doc+知识三门，FR_DSH_SOURCE 钉）。
+- credentials lifecycle 13/13 quality 1.0；config lifecycle 316/0/4（credentials-local 4 枚兑现；余 lsp-stdio 2=36g+time-context 2=F4）。
+- guard（/tmp/36f-guard.log）：FAILED 2 线=config 4 skip+session-v4 1 skip（19.2 条 53）——零新增失败线，config 队列 8→4；explain credentials 13 行全 pass；stamp 干跑 credentials true 13/13、config false 316/320（既定队列，非回归）。
+- 提交 d82b53f（39 文件 +3942/-85，--no-verify 判例）。七步合约流闭环：合同（intake REQ-FR-CREDENTIALS+config 4 绑定）→lint→contract→lifecycle→guard 分类→explain→stamp。
+- 下一片：36g（F3 lsp 三包+PRD 19.2 账本）。

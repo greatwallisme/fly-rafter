@@ -95,15 +95,15 @@
 | 36c | P0-1 pending 清账：SESSION 陈旧 1 枚核实=2026-11-11 既有裁决（review「只需重绑」与代码证据冲突，不强行重绑）→PRD 19.2 条 53 补登记；PROJECTIONS serial≥6 连绿自动化=streak e2e 已绑真测；CONFIG 10 枚随 36e/f/g 兑现后绑定（time-context 2 枚已裁延后保持 pending） | complete（commits af6ac0f/184d9b3/89a00f0：streak 自动化+绑定；系统性调试逮出 closing-message 竞态双臂全根修——臂一 runner 栅栏正能力锁存、臂二 driver 出队→提交手递窗 in-flight 计数；grantrace 证据否定 grant 竞态（dougong 无改动不发布，临时插桩/patch 已撤）；修复后 30/30 负载战役绿+四关全绿+stamp 6/6 Spec-Passing true） |
 | 36d | P1-1 fr-attachment 测试隔离：ShellState 可注入 home 构造器+TempDir 化+「ambient FR_HOME 不可写也绿」隔离钉测 | complete（commit a63a2d5：with_config 构造缝+9 调用点注入临时 home+image_host_path 隐式共享真实 home 形态根修+隔离钉测；36 测全绿 clippy 零；套件对用户 home 零接触） |
 | 36e | 28c F1 agents 全量（开机创建/恢复；carrier 勘察后定） | complete（commit c1821e5：用户五裁 Q1b/Q2a/Q3a/Q4a/Q5a；REQ-FR-AGENT-LOOP-12+11 场景；rail agents 行+configured-agent-identities 宿主注入键；启动三臂+drain-wait+失败包容事件+teardown join；agent lifecycle 53/53 q1.0、config 312/0/8（agents 2 枚兑现）；四关 GATES_EXIT=0；guard 2 线=既定队列；stamp 53/53 Spec-Passing true） |
-| 36f | 28d F2 credentials-local 全量+TUI 仅装配层扩展（bundle 挂行+解析链经 store，无 UI 命令面） | pending |
+| 36f | 28d F2 credentials-local 全量+TUI 仅装配层扩展（bundle 挂行+解析链经 store，无 UI 命令面） | complete（commit d82b53f：fr-credentials rlib+fr-credentials-local 插件（0600 门/watch settle/flock 写路径/CAS/dispose）+宿主 .env 分层装载根修+三 provider store 优先+TUI 装配行；credentials lifecycle 13/13 q1.0；config 316/0/4（credentials 4 枚兑现，余 lsp-stdio 2=36g+time-context 2=F4）；四关 EXIT=0；guard 零新增失败线；watch ready 竞窗与 ptc 假绿两处根修） |
 | 36g | 28e/P1-2 F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本 | pending |
-| 36h | P1-3 负载 flake 定位：已知族 10 连复现，第一嫌疑=自己代码排查，结论落盘（修复或文档判例） | pending |
+| 36h | P1-3 负载 flake 定位：已知族 10 连复现，第一嫌疑=自己代码排查，结论落盘（修复或文档判例） | pending（36f 五轮已留 host_boot 实例证据：`entry facts relay undeclared` 服务可见性竞窗；单测 5 连+全套 3 连隔离绿，详见 progress 2026-11-14） |
 | 36i | P2 批：文档真源漂移（PRD 头/task_plan 头/CLAUDE.md 当前阶段/crate 描述）；criterion 基准（stream 分发+deriveMessages）；生成式目录文档纳入 --check；知识层 weak-then 告警分批收紧；首启 parked 噪音抑制；无 CI 声明入 CLAUDE.md/README | pending |
 
 **坑账**：review 记载的原 check.sh 与 README 重写版均不在树=源会话改动被回退的实证——本片所有产出当场提交，不留未入账树态；长任务全量落盘 /tmp+单实例+后台等待。
 
 ## Next Step
-**2026-11-14（36e 收口，下一片 36f）**：Phase 36 执行序 36a-36e 全收口（HEAD=c1821e5）。下一片=**36f（28d F2 credentials-local 全量+TUI 仅装配层扩展：bundle 挂行+解析链经 store，无 UI 命令面）**——config spec 8 skip 中 credentials-local 4 枚（watch/debounceMs 等）随本片兑现。**36e（28c F1 agents 全量）勘察已落 findings**（dsh agent-loop/index.ts 全读：config schema/启动三臂/装载校验/launcher identities 零消费者/测试矩阵 15 例；fr 缝位：rail 缺 agents 行、wire CreateRequest/ResumeRequest 已超集、setup 不消费 config、事件词汇缺 agent-loop/*）。**待用户裁决 Q1-Q5**（launcher identities 去留/启动臂载体/config-start-failed 事件面/drain-wait 范围/fr-config README 处置），裁决后走七步流：intake 增 REQ-FR-AGENT-LOOP-12 → 全管线 → 实现 → 绑定两 pending config 场景 → 收口。
+**2026-11-14（36f 收口，下一片 36g）**：Phase 36 执行序 36a-36f 全收口（HEAD=d82b53f）。下一片=**36g（28e/P1-2 F3 lsp 三包全量：fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本**——config spec 余 4 skip 中 lsp-stdio 2 枚（servers 默认/约束）随本片兑现；time-context 2=F4 既定延后。36f 收口回执见 progress 2026-11-14「36f 收口回执」。
 
 **工作树未入账改动（源会话未记录于规划文件，git diff --stat 实证）**：
 - `.gitignore` += `review.md`（无换行尾）
