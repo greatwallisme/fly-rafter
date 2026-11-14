@@ -48,6 +48,9 @@ members = [
     "crates/fr-sdk",
     "crates/fr-credentials",
     "crates/fr-credentials-local",
+    "crates/fr-lsp",
+    "crates/fr-tool-lsp",
+    "crates/fr-lsp-stdio",
 ]
 
 [workspace.package]
@@ -61,10 +64,10 @@ keywords = ["agent", "ai", "plugin-system", "cli"]
 categories = ["development-tools"]
 
 [workspace.dependencies]
-dougong = "0.9.0"
-dougong-abi = "0.9.0"
-dougong-dylib = "0.9.0"
-dougong-loader = "0.9.0"
+dougong = "0.10.0"
+dougong-abi = "0.10.0"
+dougong-dylib = "0.10.0"
+dougong-loader = "0.10.0"
 libc = "0.2"
 zstd = "0.14"
 zstd-safe = "8"

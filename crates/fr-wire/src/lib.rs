@@ -20,6 +20,7 @@ pub mod message;
 pub mod outbound;
 pub mod services;
 pub mod stream;
+pub mod vtable;
 
 pub use call_config::{
     AdapterDefaults, CallConfig, CallControls, Failure, FinishReason, ReplayEnvelope, ToolHistory,

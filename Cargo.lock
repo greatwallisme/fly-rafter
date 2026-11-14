@@ -792,9 +792,9 @@ dependencies = [
 
 [[package]]
 name = "dougong"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fafd8edde49915a59215e9259eb01f7e90be665d39e76cdb93729dd9222881b"
+checksum = "cf1ac06e3675d2ee8f0f3760f39e4298e9f528f2f4329a2b8f1a6923312096af"
 dependencies = [
  "parking_lot",
  "serde",
@@ -805,15 +805,15 @@ dependencies = [
 
 [[package]]
 name = "dougong-abi"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cbf2fb4d07a84e35b96e2be1a167da63d08a948644904b35218671147f8163f"
+checksum = "66b239712461acf5aa7969665362021b64a5bd26338afea054c29d0b5325ce82"
 
 [[package]]
 name = "dougong-dylib"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1cb87797b6a6a860ec77b1c5300f6a0f3804049c8eb7d0ee699a9eef2a15432"
+checksum = "d6b468c382cdb28c0759a5cc86ef3f99b1297002f7a7bdedce9ae471ba34a7f8"
 dependencies = [
  "dougong",
  "dougong-abi",
@@ -825,9 +825,9 @@ dependencies = [
 
 [[package]]
 name = "dougong-loader"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce429cbe65bc3eed41a2ee1b10574faeba451581823d91270241c609def90434"
+checksum = "707937c903095ee049c917bfefcfda2860f3660ea3058edd73925db7882f5697"
 dependencies = [
  "dougong",
  "dougong-dylib",
@@ -839,9 +839,9 @@ dependencies = [
 
 [[package]]
 name = "dougong-wasm"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd212ff1b58a09f41857b8ce2ecea958a79efaef02128208f55353f0e4b73044"
+checksum = "d7802d29e899c866009ee11ba6cd026a78106fb094dd23504cf94ce3acdee2a8"
 dependencies = [
  "dougong",
  "parking_lot",
@@ -1278,6 +1278,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-lsp"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-lsp-stdio"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-timeout",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-mcp"
 version = "0.1.0"
 dependencies = [
@@ -1374,6 +1396,7 @@ dependencies = [
 name = "fr-schema"
 version = "0.1.0"
 dependencies = [
+ "fr-timeout",
  "serde_json",
  "serde_yaml_ng",
 ]
@@ -1556,6 +1579,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-tool-lsp"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "fr-working-directory",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "fr-tools"
 version = "0.1.0"
 dependencies = [
@@ -1620,6 +1657,7 @@ dependencies = [
 name = "fr-wire"
 version = "0.1.0"
 dependencies = [
+ "dougong-abi",
  "serde",
  "serde_json",
 ]

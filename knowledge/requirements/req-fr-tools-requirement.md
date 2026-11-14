@@ -19,6 +19,7 @@ tags: [tools, pipeline]
 - [REQ-FR-TOOLS-4] schema 类型推断与呈现元模型 MUST 对齐 dsh schema.ts / presentation.ts。
 
 - [REQ-FR-TOOLS-5] schema 子集白名单 MUST（type/oneOf/properties/required/additionalProperties/items/enum/const 加注释词，其余键拒绝）；object 类的 additionalProperties MUST 显式 boolean（缺省或非布尔拒绝）；推断规则（dsh TS 类型层，2026-10-29 Q-B 勘误：const 优先于 enum 优先于宽类型、integer 归 number、oneOf 并集、深度 16 上限回退 JsonValue 均为 dsh 编译期类型推断 InferValueAt 非运行时行为；fr 运行时等值=author 子集校验+迭代编译，无递归且不设运行时深度上限）；isConcurrencySafe 仅严格 true 才 parallel（否则 fail-closed exclusive）（dsh schema.ts:97-166,153-170,367-369、json-schema.ts:6-10）。
+- [REQ-FR-TOOLS-6] 执行态只读探针 MUST（fr 增设面，2026-11-14 36g Q2c）：`tools` 面暴露只读 `abort-state` 方法（`{token}` → `{aborted, timeoutCode?}`），供跨插件 wire-body 工具在等待切片间轮询调用方中止与超时状态（ABI v8 harness 的 fr 载体；dsh 侧为进程内 `exec.signal`）；方法号 20（0-19 已占用）；未知 token 答 aborted=false；不得改变执行/取消既有语义。
 ## Scenarios
 
 Rule: REQ-FR-TOOLS-1 — 注册与 schema
@@ -133,6 +134,13 @@ Rule: REQ-FR-TOOLS-3 — 池上限与惰性重分类
   假设 concludeTurn 类调用产出错误结果
   当 其 tool/result 提交后
   那么 turn 不终结且继续下一 step；仅成功结果终结 turn
+
+Rule: REQ-FR-TOOLS-6 — 执行态探针
+
+场景: 执行态只读探针
+  假设 一次执行携带调用方信号
+  当 以 token 查询 abort-state 时
+  那么 未中止答 aborted=false；中止后答 aborted=true 且超时来源携 timeoutCode；未知 token 答 aborted=false（与取消方法的无操作语义一致）
 
 ## Dependencies
 

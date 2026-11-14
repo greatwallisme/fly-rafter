@@ -837,6 +837,26 @@ impl ToolRegistry {
         })
     }
 
+    /// Reads one in-flight call's cancellation state (the read-only probe a
+    /// wire-body tool polls; dsh inspects the in-process `exec.signal`).
+    ///
+    /// An unknown or settled token answers `(false, None)` — the no-op arm
+    /// of [`Self::abort_caller`].
+    #[must_use]
+    pub fn abort_state(&self, token: ToolExecutionToken) -> (bool, Option<String>) {
+        let signal = recover(&self.state)
+            .executions
+            .get(&token)
+            .map(|call| Arc::clone(&call.caller_signal));
+        let Some(kind) = signal.and_then(|signal| signal.abort_kind()) else {
+            return (false, None);
+        };
+        match kind {
+            fr_timeout::AbortKind::Timeout(reason) => (true, Some(reason.code.to_owned())),
+            fr_timeout::AbortKind::Upstream => (true, None),
+        }
+    }
+
     /// Stage 1: materialize the execution and run the ordered pre-execute
     /// and guard gate (dsh `prepareScheduledExecution`).
     pub fn prepare_scheduled(&self, input: &ToolExecutionInput) -> ScheduledPreparation {

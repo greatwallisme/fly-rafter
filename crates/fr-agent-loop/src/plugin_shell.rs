@@ -2320,6 +2320,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         })
     }
 
@@ -2445,6 +2446,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         };
         let config = b"{}";
         // SAFETY: `setup` is the ABI entry the loader calls once per
@@ -2924,6 +2926,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let events = crate::agent_events::AgentEvents::new(
             outbound,
@@ -3022,6 +3025,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         // The lifecycle integration tests exercise the realm-local arms:
         // adopt the child role up front so CREATE/RESUME serve locally
@@ -3371,6 +3375,7 @@ mod tests {
             realm_spawn: fake_realm_spawn,
             realm_retire: fake_realm_retire,
             realm_require: fake_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         ShellState::new(outbound)
     }
@@ -3850,6 +3855,7 @@ mod tests {
             realm_spawn: startup_realm_spawn,
             realm_retire: startup_realm_retire,
             realm_require: startup_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         }
     }
 

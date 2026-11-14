@@ -14,6 +14,7 @@ satisfies: [REQ-FR-TOOLS]
 - ToolRegistry MUST 支持 register（名称、JSON Schema、executionMode（exclusive/parallel）、presentation 元数据、说明 section order 1000-3000）；MCP 工具以 raw JSON Schema 动态注册。
 - 执行管线 MUST 按序：createExecution（参数 JSON 快照/冻结）→ tools/pre-execute waterfall（allow / deny / {kind:'ask'} 交 ApprovalService）→ guards（单调串，防重复调用风暴）→ tools/execute waterfall → 工具体 → tools/post-execute → append tool/call（模型序）+ tool/result（模型序提交）；guards 仅 pre-execute allow 时求值、跨 waterfall 单调不放宽（无 allow 回退）；guard 拒绝的调用仍 MUST 过 tools/post-execute；post-execute block → isError 结果附 feedback 文本、value/content 双替换抛 TypeError；finalize 冻结执行记录后才提交 tool/result（dsh tools/src/index.ts:1153-1162,724-732,1501-1547,1789-1828,1677-1722）。
 - 调度 MUST：exclusive 调用为单调用屏障（组=该调用本身）；parallel 有界滚动池上限=agentLoop.config.maxParallelToolCalls 默认 10；批次启动前 lazy 重分类（注册表变更可产生新屏障，并行组在首个非 parallel 调用处断开）；concludeTurn 仅成功结果终结 turn、错误结果 turn 继续；abort 为未开始调用补合成错误结果（dsh agent-loop/src/tool-calls.ts:85-105,200-213、tools/src/index.ts:593）。
+- 执行态只读探针 MUST（fr 增设面，36g Q2c）：`tools` 面暴露只读 `abort-state` 方法（`{token}` → `{aborted, timeoutCode?}`），供跨插件 wire-body 工具在等待切片间轮询调用方中止与超时状态（ABI v8 harness 的 fr 载体；dsh 侧为进程内 `exec.signal`）；方法号 `METHOD_ABORT_STATE = 20`（0-19 已占用）；未知 token 答 aborted=false；不改变执行/取消既有语义。
 - settle 拉取作用域 MUST（2026-11-04 Q8A 裁决）：`'tools'` 服务 SETTLED 臂接受可选 `{agent}` 过滤器，按 in_flight 执行的 agent 分区 drain（drain 匹配、保留其余，settle 序不变）；`null`/`{}`/空载荷仍全量 drain（既有调用方兼容）。dsh 调度器为 ToolRuntime 实例私有（core/tools/src/index.ts:817），全局单队列无过滤会让先 drain 会话吞掉他会 settle（对方驱动悬挂）；loop 侧客户端每调用携带 agent=会话发起者身份（dsh requireInitiator 1:1，agent-loop/src/tool-calls.ts:68）并按其拉取。
 - schema 类型推断与呈现元模型 MUST 对齐 dsh schema.ts / presentation.ts。
 - schema 子集白名单 MUST（type/oneOf/properties/required/additionalProperties/items/enum/const 加注释词，其余键拒绝）；object 类的 additionalProperties MUST 显式 boolean（缺省或非布尔拒绝）；推断规则（dsh TS 类型层，2026-10-29 Q-B 勘误：const 优先于 enum 优先于宽类型、integer 归 number、oneOf 并集、深度 16 上限回退 JsonValue 均为 dsh 编译期类型推断 InferValueAt 非运行时行为；fr 运行时等值=author 子集校验+迭代编译，无递归且不设运行时深度上限）；isConcurrencySafe 仅严格 true 才 parallel（否则 fail-closed exclusive）（dsh schema.ts:97-166,153-170,367-369、json-schema.ts:6-10）。
@@ -37,6 +38,12 @@ satisfies: [REQ-FR-TOOLS]
 - 不得引入 PRD 19.1 排除清单条目
 
 ## Completion Criteria
+
+Scenario: 执行态只读探针
+  Test: abort_state_probe_reports_the_execution
+  假设 一次执行携带调用方信号
+  当 以 token 查询 abort-state 时
+  那么 未中止答 aborted=false；中止后答 aborted=true 且超时来源携 timeoutCode；未知 token 答 aborted=false（与取消方法的无操作语义一致）
 
 Scenario: 工具注册元数据齐备
   Test: registered_metadata_is_complete

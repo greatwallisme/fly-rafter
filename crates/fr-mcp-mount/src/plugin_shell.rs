@@ -436,6 +436,7 @@ mod tests {
             realm_spawn: frob_realm_spawn,
             realm_retire: frob_realm_retire,
             realm_require: frob_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         };
         ShellState {
             seams: WireSeams::new(host),

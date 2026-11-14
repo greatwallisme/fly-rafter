@@ -1,0 +1,29 @@
+[package]
+name = "fr-tool-lsp"
+description = "Fly Rafter lsp tool plugin: the dsh tool-lsp parity (the one read-only lsp tool plus its prompt section)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema = { workspace = true }
+# The working-directory face constants (the single-sourced wire vocabulary).
+fr-working-directory = { workspace = true }
+dougong-abi = { workspace = true }
+fr-wire = { workspace = true }
+percent-encoding = "2.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = "2"
+
+[lints]
+workspace = true

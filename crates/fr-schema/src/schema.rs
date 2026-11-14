@@ -191,6 +191,12 @@ pub enum Schema {
         /// Projected to the `description` annotation.
         description: Option<String>,
     },
+    /// Any JSON value (the dsh `z.any()` rows). Validation accepts every
+    /// value; the projection renders the empty permissive schema.
+    Any {
+        /// Projected to the `description` annotation.
+        description: Option<String>,
+    },
 }
 
 /// One declared object key.
@@ -337,6 +343,7 @@ fn validate_value(
                 validate_value(values, dict_value, false, &join(path, key), out);
             }
         }
+        Schema::Any { .. } => {}
         Schema::Union { alternatives, .. } => {
             // A union reports the first alternative's violations so a
             // failed range keeps its actionable text (`below minimum`)
@@ -546,6 +553,11 @@ fn project_core(schema: &Schema, required: bool) -> Value {
             object.insert("additionalProperties".into(), project_core(values, false));
             insert_annotations(&mut object, None, description.as_deref());
             (object, Some("object"))
+        }
+        Schema::Any { description } => {
+            let mut object = Map::new();
+            insert_annotations(&mut object, None, description.as_deref());
+            (object, None)
         }
     };
     nullable(&mut object, type_name, !required);

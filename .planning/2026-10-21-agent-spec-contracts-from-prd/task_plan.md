@@ -96,14 +96,16 @@
 | 36d | P1-1 fr-attachment 测试隔离：ShellState 可注入 home 构造器+TempDir 化+「ambient FR_HOME 不可写也绿」隔离钉测 | complete（commit a63a2d5：with_config 构造缝+9 调用点注入临时 home+image_host_path 隐式共享真实 home 形态根修+隔离钉测；36 测全绿 clippy 零；套件对用户 home 零接触） |
 | 36e | 28c F1 agents 全量（开机创建/恢复；carrier 勘察后定） | complete（commit c1821e5：用户五裁 Q1b/Q2a/Q3a/Q4a/Q5a；REQ-FR-AGENT-LOOP-12+11 场景；rail agents 行+configured-agent-identities 宿主注入键；启动三臂+drain-wait+失败包容事件+teardown join；agent lifecycle 53/53 q1.0、config 312/0/8（agents 2 枚兑现）；四关 GATES_EXIT=0；guard 2 线=既定队列；stamp 53/53 Spec-Passing true） |
 | 36f | 28d F2 credentials-local 全量+TUI 仅装配层扩展（bundle 挂行+解析链经 store，无 UI 命令面） | complete（commit d82b53f：fr-credentials rlib+fr-credentials-local 插件（0600 门/watch settle/flock 写路径/CAS/dispose）+宿主 .env 分层装载根修+三 provider store 优先+TUI 装配行；credentials lifecycle 13/13 q1.0；config 316/0/4（credentials 4 枚兑现，余 lsp-stdio 2=36g+time-context 2=F4）；四关 EXIT=0；guard 零新增失败线；watch ready 竞窗与 ptc 假绿两处根修） |
-| 36g | 28e/P1-2 F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本 | pending |
+| 36g | 28e/P1-2 F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本 | complete（dougong 0.10.0 发布；三 crate+abort 探针+rail+生成器分流+e2e 全落；lifecycle lsp 20/20 q1.0、tools 21/21、builtin 411/411、config 318/0/2=F4 队列；guard 零新增失败线；stamp lsp/tools/builtin Spec-Passing true） |
 | 36h | P1-3 负载 flake 定位：已知族 10 连复现，第一嫌疑=自己代码排查，结论落盘（修复或文档判例） | pending（36f 五轮已留 host_boot 实例证据：`entry facts relay undeclared` 服务可见性竞窗；单测 5 连+全套 3 连隔离绿，详见 progress 2026-11-14） |
 | 36i | P2 批：文档真源漂移（PRD 头/task_plan 头/CLAUDE.md 当前阶段/crate 描述）；criterion 基准（stream 分发+deriveMessages）；生成式目录文档纳入 --check；知识层 weak-then 告警分批收紧；首启 parked 噪音抑制；无 CI 声明入 CLAUDE.md/README | pending |
 
 **坑账**：review 记载的原 check.sh 与 README 重写版均不在树=源会话改动被回退的实证——本片所有产出当场提交，不留未入账树态；长任务全量落盘 /tmp+单实例+后台等待。
 
 ## Next Step
-**2026-11-14（36f 收口，下一片 36g）**：Phase 36 执行序 36a-36f 全收口（HEAD=d82b53f）。下一片=**36g（28e/P1-2 F3 lsp 三包全量：fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本**——config spec 余 4 skip 中 lsp-stdio 2 枚（servers 默认/约束）随本片兑现；time-context 2=F4 既定延后。36f 收口回执见 progress 2026-11-14「36f 收口回执」。
+**2026-11-14（36g 收口）**：F3 lsp 三包全量完成（dougong 0.10.0 ABI v8 已发布；fr-lsp/fr-lsp-stdio/fr-tool-lsp+abort 探针+e2e）。余下 Phase 36 队列：36h（负载 flake 定位；36f/36g 已留 sigint/host_boot 实例证据）→36i（P2 批）。收口回执见 progress 2026-11-14「36g 收口回执」。
+
+**2026-11-14（36g 六裁全落定，dougong 需求文档待确认）**：Q1a 新 REQ 含服务+提供者；Q2c 探针+body 截止都做；Q3a 自动回收（含内核）；Q4a 全休眠；Q5=watch+alive 混合；Q6=身份双面都开。dougong 需求文档已草拟：doc/maintenance/ownership_requirements.md（ABI v8：self_activation/caller_activation/watch/activation_alive 四字段）。下一步=用户确认文档 → dougong 实现+四关+demo → 发布 0.10.0（push+tag+crates.io）→ fr 升依赖 → 合同管线 → 三 crate 实现。
 
 **工作树未入账改动（源会话未记录于规划文件，git diff --stat 实证）**：
 - `.gitignore` += `review.md`（无换行尾）

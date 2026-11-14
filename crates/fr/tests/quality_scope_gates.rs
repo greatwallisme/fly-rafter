@@ -49,7 +49,7 @@ const PRD_44_SEAM_NAMES: &[&str] = &[
 
 /// The 4.4 roster names whose fr carrier is a baked tool row inside
 /// `fr-tools-builtin`, not a standalone service seam.
-const PRD_44_TOOL_CARRIED_SEAMS: &[&str] = &["web", "lsp", "goals"];
+const PRD_44_TOOL_CARRIED_SEAMS: &[&str] = &["web", "goals"];
 
 /// The 4.4 roster names excluded from implementation. The session-title
 /// generation face joined the implementation at REQ-FR-SESSION-24
@@ -70,6 +70,8 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "jobs",
     "llm",
     "llm-anthropic",
+    "lsp",
+    "lsp-stdio",
     "llm-deepseek",
     "llm-openai",
     "mcp",
@@ -836,7 +838,6 @@ fn service_seams_and_events_match_the_prd_44_roster() {
     let builtin = std::fs::read_to_string(root.join("crates/fr-tools-builtin/src/plugin_shell.rs"))
         .expect("builtin shell readable");
     for carrier in [
-        "pub fn lsp_registration",
         "\"web_search\"",
         "\"web_fetch\"",
         "\"create_goal\"",

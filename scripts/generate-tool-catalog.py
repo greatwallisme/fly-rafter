@@ -37,6 +37,9 @@ import tempfile
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(REPO_ROOT, "crates", "fr-tools-builtin", "src", "catalog_gen.rs")
 OUT_SUBAGENT = os.path.join(REPO_ROOT, "crates", "fr-subagent", "src", "catalog_gen.rs")
+# The lsp tool now ships in its own plugin (fr-tool-lsp): the frozen row
+# lives beside the tool (the per-plugin catalog judgment).
+OUT_LSP = os.path.join(REPO_ROOT, "crates", "fr-tool-lsp", "src", "catalog_gen.rs")
 
 CATALOG = os.path.join("docs", "tool-catalog.md")
 
@@ -752,18 +755,26 @@ def emit():
         return 1
     catalog = read_catalog(source_root)
     blocks = [HEADER]
+    lsp_blocks = [
+        HEADER,
+        "\n// The lsp tool's frozen catalog rows (dsh tool-lsp; the plugin owns\n"
+        "// its extraction face).\n",
+    ]
     extracted = {}
     for tool, (stem, keys, section_kind) in TOOLS.items():
+        # The lsp row moved to its own plugin crate: its constants ride the
+        # separate output file instead of the builtin catalog.
+        out = lsp_blocks if tool == "lsp" else blocks
         description, _, parsed = extract_tool(catalog, tool)
         description = brand_map(description)
         parameters = brand_map(json.dumps(parsed, indent=2, ensure_ascii=False))
         extracted[tool] = (description, parameters, parsed)
-        blocks.append(f"\n/// The `{tool}` tool description (catalog-verbatim).\n")
-        blocks.append(f"pub const {stem}_DESCRIPTION: &str = {raw_literal(description)};\n")
-        blocks.append(
+        out.append(f"\n/// The `{tool}` tool description (catalog-verbatim).\n")
+        out.append(f"pub const {stem}_DESCRIPTION: &str = {raw_literal(description)};\n")
+        out.append(
             f"\n/// The `{tool}` parameter table (the json block, verbatim).\n"
         )
-        blocks.append(
+        out.append(
             f"pub const {stem}_PARAMETERS_JSON: &str = {raw_literal(parameters)};\n"
         )
         if section_kind != "none":
@@ -772,40 +783,40 @@ def emit():
                 source = handle.read()
             if section_kind == "lsp":
                 section_text = brand_map(extract_lsp_section_text(source))
-                blocks.append(
+                out.append(
                     f"\n/// The `tool:{tool}` prompt-section text (the dsh"
                     f" `LSP_PROMPT_TEXT` constant, source-verbatim).\n"
                 )
-                blocks.append(
+                out.append(
                     f"pub const {stem}_SECTION_TEXT: &str = {raw_literal(section_text)};\n"
                 )
             elif section_kind == "plain":
                 section_text = brand_map(extract_section_text(source, tool))
-                blocks.append(
+                out.append(
                     f"\n/// The `tool:{tool}` prompt-section text (the dsh"
                     f" `ctx.systemPrompt.section` call, source-verbatim).\n"
                 )
-                blocks.append(
+                out.append(
                     f"pub const {stem}_SECTION_TEXT: &str = {raw_literal(section_text)};\n"
                 )
             else:
                 segments = [brand_map(s) for s in extract_section_text_segments(source, tool)]
                 if len(segments) == 1:
-                    blocks.append(
+                    out.append(
                         f"\n/// The `tool:{tool}` prompt-section text (the dsh"
                         f" `ctx.systemPrompt.section` call, source-verbatim).\n"
                     )
-                    blocks.append(
+                    out.append(
                         f"pub const {stem}_SECTION_TEXT: &str = {raw_literal(segments[0])};\n"
                     )
                 else:
                     rendered = ", ".join(raw_literal(segment) for segment in segments)
-                    blocks.append(
+                    out.append(
                         f"\n/// The `tool:{tool}` prompt-section text segments (the dsh"
                         f" `ctx.systemPrompt.section` call, source-verbatim; the consumer"
                         f" composes them with the source's conditional rule).\n"
                     )
-                    blocks.append(
+                    out.append(
                         f"pub const {stem}_SECTION_TEXTS: [&str; {len(segments)}] = [{rendered}];\n"
                     )
         if tool == "glob":
@@ -931,10 +942,10 @@ def emit():
             )
         for key, suffix in keys:
             text = brand_map(parameter_text(parsed, key))
-            blocks.append(
+            out.append(
                 f"\n/// The `{tool}` `{key}` parameter description (catalog-verbatim).\n"
             )
-            blocks.append(
+            out.append(
                 f"pub const {stem}_{suffix}: &str = {raw_literal(text)};\n"
             )
     for (package, tool), stem in SCOPED_TOOLS.items():
@@ -1000,6 +1011,10 @@ def emit():
         f"pub const SUBAGENT_SECTION_TEXT_TAIL: &str = {raw_literal(brand_map(tail))};\n"
     )
     subagent_generated = "".join(subagent_blocks)
+    lsp_generated = "".join(lsp_blocks)
+    status = write_or_check(rustfmt(lsp_generated, ".rs"), OUT_LSP)
+    if status != 0:
+        return status
     return write_or_check(rustfmt(subagent_generated, ".rs"), OUT_SUBAGENT)
 
 

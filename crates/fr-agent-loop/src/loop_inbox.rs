@@ -498,6 +498,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let mut events = AgentEvents::new(outbound, Arc::new(|_warning: &str| {}));
         let inserted = Arc::new(Mutex::new(Vec::new()));

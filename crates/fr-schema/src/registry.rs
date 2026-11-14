@@ -608,33 +608,6 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     ],
                 ),
                 group_property(
-                    "tool-lsp",
-                    "The lsp tool's result caps and its tool-call timeout budget.",
-                    vec![
-                        number_property(
-                            "max-locations",
-                            None,
-                            None,
-                            100.0,
-                            "Largest number of rendered locations before an omission marker.",
-                        ),
-                        number_property(
-                            "max-result-chars",
-                            None,
-                            None,
-                            16_000.0,
-                            "Largest complete rendered result in characters.",
-                        ),
-                        number_property(
-                            "timeout-ms",
-                            None,
-                            Some(2_147_483_647.0),
-                            60_000.0,
-                            "Tool-call timeout budget in ms.",
-                        ),
-                    ],
-                ),
-                group_property(
                     "skill",
                     "The skill registry's completed-catalog cache capacity.",
                     vec![integer_property(
@@ -752,6 +725,8 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-guard-repeat-reminder", repeat_reminder_row()),
         ("fr-storage", storage_row()),
         ("fr-credentials-local", credentials_local_row()),
+        ("fr-lsp-stdio", lsp_stdio_row()),
+        ("fr-tool-lsp", tool_lsp_row()),
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
@@ -1643,6 +1618,146 @@ fn credentials_local_row() -> Schema {
             },
         },
     ])
+}
+
+/// The timer bound as an integer (the fr-timeout constant is the single
+/// source; the value is exactly representable).
+const MAX_TIMER_DELAY_MS_I64: i64 = 2_147_483_647;
+
+/// The `fr-tool-lsp` row (dsh `dsh-tool-lsp` Config): the result caps and
+/// the tool-call timeout budget (the lsp tool moved to its own plugin, so
+/// its config leaves the `fr-tools-builtin` namespace).
+fn tool_lsp_row() -> Schema {
+    object(vec![
+        number_property(
+            "max-locations",
+            None,
+            None,
+            100.0,
+            "Largest number of rendered locations before an omission marker.",
+        ),
+        number_property(
+            "max-result-chars",
+            None,
+            None,
+            16_000.0,
+            "Largest complete rendered result in characters.",
+        ),
+        number_property(
+            "timeout-ms",
+            None,
+            Some(2_147_483_647.0),
+            60_000.0,
+            "Tool-call timeout budget in ms.",
+        ),
+    ])
+}
+
+/// The `fr-lsp-stdio` row (dsh `dsh-lsp-stdio` Config): the provider table,
+/// each entry one local language server plus its host bounds. Kebab-case
+/// keys are the dsh camelCase config keys under the naming rule; the
+/// plugin re-validates at setup (dual-side check) and rejects an empty
+/// table at load (the schema cannot express non-emptiness).
+fn lsp_stdio_row() -> Schema {
+    let string_map = |description: &str| Schema::Dict {
+        values: Box::new(Schema::String {
+            candidates: Vec::new(),
+            default: None,
+            description: None,
+        }),
+        description: Some(description.to_owned()),
+    };
+    let server = object(vec![
+        required_string_property(
+            "command",
+            "Executable to spawn (absolute, or resolved on PATH at load).",
+        ),
+        Property {
+            name: "extension-to-language".to_owned(),
+            required: true,
+            schema: string_map("Lowercase leading-dot extension to LSP language id."),
+        },
+        Property {
+            name: "args".to_owned(),
+            required: false,
+            schema: Schema::Array {
+                items: Box::new(Schema::String {
+                    candidates: Vec::new(),
+                    default: None,
+                    description: None,
+                }),
+                default: Some(serde_json::Value::Array(Vec::new())),
+                description: Some("Arguments passed to the executable (no shell).".to_owned()),
+            },
+        },
+        Property {
+            name: "env".to_owned(),
+            required: false,
+            schema: string_map("Extra env vars merged on top of the scrubbed ambient env."),
+        },
+        Property {
+            name: "initialization-options".to_owned(),
+            required: false,
+            schema: Schema::Any {
+                description: Some("Static initialize options forwarded to the server.".to_owned()),
+            },
+        },
+        Property {
+            name: "configuration".to_owned(),
+            required: false,
+            schema: Schema::Any {
+                description: Some(
+                    "Static answer to every workspace/configuration item.".to_owned(),
+                ),
+            },
+        },
+        integer_property(
+            "max-message-bytes",
+            1,
+            None,
+            16_000_000,
+            "Largest single framed message accepted from the server (bytes).",
+        ),
+        integer_property(
+            "max-stderr-bytes",
+            1,
+            None,
+            1_000_000,
+            "Largest stderr tail retained for diagnostics (bytes).",
+        ),
+        integer_property(
+            "max-document-bytes",
+            1,
+            None,
+            4_000_000,
+            "Largest source file this host will open (bytes).",
+        ),
+        integer_property(
+            "shutdown-timeout-ms",
+            1,
+            Some(MAX_TIMER_DELAY_MS_I64),
+            5_000,
+            "Graceful shutdown/exit budget before escalation (ms).",
+        ),
+        integer_property(
+            "kill-grace-ms",
+            1,
+            Some(MAX_TIMER_DELAY_MS_I64),
+            2_000,
+            "Request-cancel and SIGTERM to SIGKILL grace (ms).",
+        ),
+    ]);
+    object(vec![Property {
+        name: "servers".to_owned(),
+        required: true,
+        schema: Schema::Dict {
+            values: Box::new(server),
+            description: Some(
+                "Non-empty provider-id to local server table (an empty table fails at load)."
+                    .to_owned(),
+            ),
+        },
+    }])
 }
 
 fn compaction_row() -> Schema {
@@ -2736,30 +2851,17 @@ mod tests {
     /// their declared key sets (the nested-groups ruling; the enum
     /// candidates verbatim).
     #[test]
-    fn builtin_config_pins_tool_lsp_group() {
-        let schema = lookup("fr-tools-builtin").expect("the builtin-tools declaration");
+    fn tool_lsp_config_pins_the_caps() {
+        let schema = lookup("fr-tool-lsp").expect("the tool-lsp declaration");
         let Schema::Object { properties, .. } = schema else {
-            panic!("the builtin-tools declaration is an object");
+            panic!("the tool-lsp declaration is an object");
         };
-        let property = properties
-            .iter()
-            .find(|property| property.name == "tool-lsp")
-            .expect("the tool-lsp group declaration");
-        let Schema::Object {
-            properties: rows,
-            additional_properties,
-            ..
-        } = &property.schema
-        else {
-            panic!("the tool-lsp group is an object");
-        };
-        assert!(!additional_properties, "tool-lsp refuses unknown keys");
-        let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+        let names: Vec<_> = properties.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(
             names,
             vec!["max-locations", "max-result-chars", "timeout-ms"]
         );
-        for row in rows.iter() {
+        for row in properties.iter() {
             assert!(
                 matches!(
                     &row.schema,
@@ -2773,37 +2875,22 @@ mod tests {
             );
         }
         let projected = to_json_schema(schema);
-        let group_rows = projected
-            .pointer("/anyOf/0/properties/tool-lsp/anyOf/0/properties")
-            .expect("nested tool-lsp projection");
+        let rows = projected
+            .pointer("/anyOf/0/properties")
+            .expect("the plugin projection");
         assert_eq!(
-            group_rows
-                .get("max-locations")
-                .and_then(|row| row.get("default")),
+            rows.get("max-locations").and_then(|row| row.get("default")),
             Some(&serde_json::json!(100.0))
         );
         assert_eq!(
-            group_rows
-                .get("timeout-ms")
-                .and_then(|row| row.get("default")),
+            rows.get("timeout-ms").and_then(|row| row.get("default")),
             Some(&serde_json::json!(60000.0))
         );
         assert_eq!(
-            group_rows
-                .get("max-result-chars")
+            rows.get("max-result-chars")
                 .and_then(|row| row.get("default")),
             Some(&serde_json::json!(16000.0))
         );
-        // The timeout budget rides the timer bound (the dsh
-        // `MAX_TIMER_DELAY_MS` cap).
-        let row = rows
-            .iter()
-            .find(|row| row.name == "timeout-ms")
-            .expect("timeout row");
-        let Schema::Number { max, .. } = &row.schema else {
-            panic!("timeout-ms is a number row");
-        };
-        assert_eq!(*max, Some(2_147_483_647.0));
     }
 
     #[test]
@@ -4390,6 +4477,107 @@ mod shell_group_tests {
         assert!(
             !validate(schema, &foreign).is_empty(),
             "the nested group stays closed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod lsp_stdio_rail_tests {
+    use super::*;
+    use crate::schema::validate;
+
+    /// The `fr-lsp-stdio` rail pins the servers table: required keys,
+    /// defaults, timer bound, and unknown-key rejection (the config spec's
+    /// `lsp_stdio_rail_pins_the_servers`).
+    #[test]
+    fn lsp_stdio_rail_pins_the_servers() {
+        let schema = lookup("fr-lsp-stdio").expect("the lsp-stdio declaration");
+        let Schema::Object { properties, .. } = schema else {
+            panic!("the lsp-stdio row is an object");
+        };
+        let servers = properties
+            .iter()
+            .find(|property| property.name == "servers")
+            .expect("the servers row");
+        assert!(servers.required, "servers is required");
+        let Schema::Dict { values, .. } = &servers.schema else {
+            panic!("servers is a provider-id map");
+        };
+        let Schema::Object {
+            properties: fields,
+            additional_properties,
+            ..
+        } = values.as_ref()
+        else {
+            panic!("each server entry is an object");
+        };
+        assert!(!additional_properties, "server entries refuse unknown keys");
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|property| property.name == name)
+                .unwrap_or_else(|| panic!("the {name} field"))
+        };
+        assert!(field("command").required);
+        assert!(field("extension-to-language").required);
+        assert!(matches!(
+            field("max-message-bytes").schema,
+            Schema::Integer {
+                default: Some(16_000_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            field("max-stderr-bytes").schema,
+            Schema::Integer {
+                default: Some(1_000_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            field("max-document-bytes").schema,
+            Schema::Integer {
+                default: Some(4_000_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            field("shutdown-timeout-ms").schema,
+            Schema::Integer {
+                default: Some(5_000),
+                max: Some(2_147_483_647),
+                ..
+            }
+        ));
+        assert!(matches!(
+            field("kill-grace-ms").schema,
+            Schema::Integer {
+                default: Some(2_000),
+                max: Some(2_147_483_647),
+                ..
+            }
+        ));
+        assert!(matches!(
+            field("initialization-options").schema,
+            Schema::Any { .. }
+        ));
+        // A valid dsh-shaped entry passes; an unknown server key fails.
+        let good = serde_json::json!({"servers": {"ts": {
+            "command": "typescript-language-server",
+            "extension-to-language": {".ts": "typescript"}
+        }}});
+        assert!(validate(schema, &good).is_empty(), "a valid entry passes");
+        let bad = serde_json::json!({"servers": {"ts": {
+            "command": "x",
+            "extension-to-language": {".ts": "typescript"},
+            "bogus": 1
+        }}});
+        assert!(!validate(schema, &bad).is_empty(), "an unknown key fails");
+        // An empty table is refused by the plugin, not the rail.
+        let empty = serde_json::json!({"servers": {}});
+        assert!(
+            validate(schema, &empty).is_empty(),
+            "the rail accepts the empty table"
         );
     }
 }

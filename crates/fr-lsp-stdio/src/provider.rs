@@ -1,0 +1,1449 @@
+// Rust guideline compliant 2026-11-14
+//! The provider core (dsh `lsp-stdio/instance.ts` + `connection.ts` +
+//! `index.ts`'s pool).
+//!
+//! One JSON-RPC connection over the subprocess face, one initialized
+//! instance per canonical workspace, the transient `didOpen` → request →
+//! `didClose` cycle, the cancel/teardown ladder, and the single
+//! transport-failure retry.
+//!
+//! Every face is a trait so the whole ladder runs against a scripted fake
+//! in tests; the plugin shell adapts the real vtable.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::config::ServerConfig;
+use crate::framing::{MessageDecoder, encode_message};
+use crate::translate::{
+    negotiate_position_encoding, normalize_hover, normalize_locations, request_method,
+    supports_operation, supports_transient_open,
+};
+
+/// One canonical workspace in the execution world (the fs face identity).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    /// Stable identity used for provider pooling.
+    pub target_key: String,
+    /// The canonical absolute path accepted as a subprocess cwd.
+    pub canonical_path: String,
+    /// The canonical `file:` URI sent at initialization.
+    pub file_url: String,
+}
+
+/// One validated source and the exact URI sent to the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// Canonical file URI in the execution world's platform syntax.
+    pub file_url: String,
+    /// The complete UTF-8 text.
+    pub text: String,
+}
+
+/// The filesystem seam (the plugin adapts the `fs` service face).
+pub trait FsFace: Send + Sync {
+    /// Resolve, validate, and canonicalize one workspace root.
+    ///
+    /// # Errors
+    ///
+    /// The resolution, stat, or directory-refusal text.
+    fn canonicalize_workspace(&self, root: &str) -> Result<Workspace, String>;
+    /// Resolve, contain, and read one byte-bounded source.
+    ///
+    /// # Errors
+    ///
+    /// The resolution, containment, read, or size-cap text.
+    fn read_source(
+        &self,
+        path: &str,
+        workspace: &Workspace,
+        max_document_bytes: u64,
+    ) -> Result<Source, String>;
+}
+
+/// One bounded read slice from a collected stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSlice {
+    /// The stream text from the requested offset.
+    pub text: String,
+    /// The whole-stream offset to resume from.
+    pub next_offset: u64,
+    /// Whether the stream has sealed (the process exited).
+    pub sealed: bool,
+}
+
+/// The subprocess seam (the plugin adapts the `subprocess` service face).
+pub trait SubprocessFace: Send + Sync {
+    /// Spawn one fully-specified child; returns the handle id.
+    ///
+    /// # Errors
+    ///
+    /// The spawn refusal text.
+    fn spawn(
+        &self,
+        argv: &[String],
+        cwd: &str,
+        env: &BTreeMap<String, String>,
+        max_stderr_bytes: u64,
+        grace_ms: u64,
+    ) -> Result<String, String>;
+    /// Write one chunk to the streamed stdin pipe.
+    ///
+    /// # Errors
+    ///
+    /// The write refusal text.
+    fn write_stdin(&self, handle: &str, data: &[u8]) -> Result<(), String>;
+    /// Read one bounded stdout slice at an absolute offset.
+    ///
+    /// # Errors
+    ///
+    /// The read refusal text.
+    fn read_output(&self, handle: &str, from: u64, timeout_ms: u64) -> Result<OutputSlice, String>;
+    /// Wait for the child to settle within the budget.
+    ///
+    /// # Errors
+    ///
+    /// The wait refusal text.
+    fn wait(&self, handle: &str, timeout_ms: u64) -> Result<bool, String>;
+    /// Begin the managed-range termination.
+    fn terminate(&self, handle: &str);
+    /// Resolve a bare PATH name or absolute path to an executable.
+    ///
+    /// # Errors
+    ///
+    /// The resolution refusal text.
+    fn resolve_executable(&self, command: &str) -> Result<String, String>;
+}
+
+/// The cancellation probe (the tools `abort-state` read) for one call.
+pub trait AbortProbe: Send + Sync {
+    /// `(aborted, timeout_code)`.
+    fn state(&self, token: u64) -> (bool, Option<String>);
+}
+
+/// One query as the provider receives it.
+#[derive(Debug, Clone)]
+pub struct QueryRequest {
+    /// Which semantic query to run.
+    pub operation: String,
+    /// The source file to query.
+    pub file_path: String,
+    /// The zero-based line.
+    pub line: i64,
+    /// The zero-based UTF-16 character.
+    pub character: i64,
+    /// The caller-supplied workspace root.
+    pub workspace_root: String,
+    /// The derived language id.
+    pub language_id: String,
+    /// The budget for the whole lifecycle (ms).
+    pub timeout_ms: u64,
+    /// The execution token the abort probe reads.
+    pub abort_token: u64,
+}
+
+/// One provider failure (the dsh `LspError` codes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderError {
+    /// The stable routing code.
+    pub code: &'static str,
+    /// The message text.
+    pub message: String,
+    /// Whether the selected transport failed (the retry gate).
+    pub transport: bool,
+}
+
+impl ProviderError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            transport: false,
+        }
+    }
+
+    fn transport(message: impl Into<String>) -> Self {
+        Self {
+            code: "LSP_TRANSPORT",
+            message: message.into(),
+            transport: true,
+        }
+    }
+}
+
+/// One in-flight JSON-RPC call.
+#[derive(Debug, Default)]
+struct Pending {
+    result: Mutex<Option<Result<Value, String>>>,
+    ready: Condvar,
+}
+
+impl Pending {
+    fn complete(&self, outcome: Result<Value, String>) {
+        {
+            let mut slot = self.result.lock().expect("pending lock");
+            if slot.is_none() {
+                *slot = Some(outcome);
+            }
+        }
+        self.ready.notify_all();
+    }
+
+    fn wait(&self, timeout: Duration) -> Option<Result<Value, String>> {
+        let deadline = Instant::now() + timeout;
+        let mut slot = self.result.lock().expect("pending lock");
+        loop {
+            if let Some(outcome) = slot.take() {
+                return Some(outcome);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (guard, _timeout) = self
+                .ready
+                .wait_timeout(slot, deadline - now)
+                .expect("pending wait");
+            slot = guard;
+        }
+    }
+}
+
+/// The shared JSON-RPC endpoint state one connection and its reader thread
+/// both hold.
+struct ConnectionState {
+    handle: String,
+    decoder: Mutex<MessageDecoder>,
+    pending: Mutex<HashMap<i64, Arc<Pending>>>,
+    next_id: AtomicI64,
+    close_reason: Mutex<Option<String>>,
+    stop: Arc<AtomicBool>,
+    subprocess: Arc<dyn SubprocessFace>,
+    configuration: Value,
+    kill_grace_ms: u64,
+}
+
+impl ConnectionState {
+    fn close_reason(&self) -> Option<String> {
+        self.close_reason.lock().expect("close lock").clone()
+    }
+
+    fn mark_closed(&self, reason: String) {
+        {
+            let mut slot = self.close_reason.lock().expect("close lock");
+            if slot.is_none() {
+                *slot = Some(reason);
+            }
+        }
+        let pending: Vec<Arc<Pending>> = self
+            .pending
+            .lock()
+            .expect("pending lock")
+            .drain()
+            .map(|(_, pending)| pending)
+            .collect();
+        for pending in pending {
+            pending.complete(Err("language server exited".to_owned()));
+        }
+    }
+
+    fn write(&self, message: &Value) -> Result<(), String> {
+        if let Some(reason) = self.close_reason() {
+            return Err(reason);
+        }
+        let bytes = encode_message(message)?;
+        self.subprocess.write_stdin(&self.handle, &bytes)
+    }
+
+    /// Applies one frame (used by the reader thread).
+    fn dispatch(&self, frame: &Value) {
+        let id = frame.get("id");
+        let method = frame.get("method").and_then(Value::as_str);
+        match (method, id) {
+            (Some(method), Some(id)) => self.answer_server_request(method, id, frame.get("params")),
+            (None, Some(Value::Number(id))) => {
+                let Some(id) = id.as_i64() else {
+                    return;
+                };
+                let pending = self.pending.lock().expect("pending lock").remove(&id);
+                let Some(pending) = pending else {
+                    return;
+                };
+                if let Some(error) = frame.get("error") {
+                    let message = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("LSP error response")
+                        .to_owned();
+                    pending.complete(Err(message));
+                } else {
+                    pending.complete(Ok(frame.get("result").cloned().unwrap_or(Value::Null)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Answers one server request (dsh `answerServerRequest`).
+    fn answer_server_request(&self, method: &str, id: &Value, params: Option<&Value>) {
+        let (result, error) = match method {
+            "workspace/configuration" => {
+                let items = params
+                    .and_then(|params| params.get("items"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let answers: Vec<Value> = (0..items).map(|_| self.configuration.clone()).collect();
+                (Some(Value::Array(answers)), None)
+            }
+            "window/workDoneProgress/create"
+            | "client/registerCapability"
+            | "client/unregisterCapability" => (Some(Value::Null), None),
+            "workspace/applyEdit" => (
+                None,
+                Some("workspace/applyEdit is not permitted by this host".to_owned()),
+            ),
+            other => (None, Some(format!("unsupported server request: {other}"))),
+        };
+        let response = error.map_or_else(
+            || json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            |message| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": message },
+                })
+            },
+        );
+        let _ = self.write(&response);
+    }
+}
+
+/// One JSON-RPC endpoint over a spawned child (dsh `LspConnection`).
+struct Connection {
+    state: Arc<ConnectionState>,
+    reader: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Connection {
+    fn spawn(
+        executable: &str,
+        config: &ServerConfig,
+        workspace: &Workspace,
+        subprocess: Arc<dyn SubprocessFace>,
+    ) -> Result<Self, String> {
+        let mut argv = vec![executable.to_owned()];
+        argv.extend(config.args.iter().cloned());
+        let handle = subprocess.spawn(
+            &argv,
+            &workspace.canonical_path,
+            &config.env,
+            config.max_stderr_bytes,
+            config.kill_grace_ms,
+        )?;
+        let state = Arc::new(ConnectionState {
+            handle,
+            decoder: Mutex::new(MessageDecoder::new(config.max_message_bytes)),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(1),
+            close_reason: Mutex::new(None),
+            stop: Arc::new(AtomicBool::new(false)),
+            subprocess,
+            configuration: config.configuration.clone(),
+            kill_grace_ms: config.kill_grace_ms,
+        });
+        let reader_state = Arc::clone(&state);
+        let stop = Arc::clone(&state.stop);
+        let reader = std::thread::Builder::new()
+            .name("fr-lsp-stdio-reader".to_owned())
+            .spawn(move || read_loop(&reader_state, &stop))
+            .map_err(|error| format!("reader spawn failed: {error}"))?;
+        Ok(Self {
+            state,
+            reader: Mutex::new(Some(reader)),
+        })
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+        abort: Option<(&dyn AbortProbe, u64)>,
+    ) -> Result<Value, ProviderError> {
+        let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
+        let pending = Arc::new(Pending::default());
+        self.state
+            .pending
+            .lock()
+            .expect("pending lock")
+            .insert(id, Arc::clone(&pending));
+        self.state
+            .write(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }))
+            .map_err(ProviderError::transport)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // The budget expired: cancel, give the server the bounded
+                // grace, and tear the instance down when it does not
+                // settle (the dsh cancel ladder). The error is not a
+                // transport failure, so the caller's retry never doubles
+                // a spent budget.
+                let _ = self.state.write(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/cancelRequest",
+                    "params": { "id": id },
+                }));
+                let grace = Duration::from_millis(self.state.kill_grace_ms);
+                if pending.wait(grace).is_none() {
+                    self.state.subprocess.terminate(&self.state.handle);
+                    self.state
+                        .mark_closed("request cancelled past the grace".to_owned());
+                }
+                return Err(ProviderError::new(
+                    "LSP_CANCEL_GRACE",
+                    format!("{method} did not settle within the budget"),
+                ));
+            }
+            let slice = remaining.min(Duration::from_millis(50));
+            if let Some(outcome) = pending.wait(slice) {
+                return outcome.map_err(ProviderError::transport);
+            }
+            if let Some((probe, token)) = abort {
+                let (aborted, timeout_code) = probe.state(token);
+                if aborted {
+                    let _ = self.state.write(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "$/cancelRequest",
+                        "params": { "id": id },
+                    }));
+                    // A bounded grace for the server to honor the cancel;
+                    // an unacknowledged request tears the instance down.
+                    let grace = Duration::from_millis(self.state.kill_grace_ms);
+                    if pending.wait(grace).is_none() {
+                        self.state.subprocess.terminate(&self.state.handle);
+                        self.state
+                            .mark_closed("request cancelled past the grace".to_owned());
+                    }
+                    return Err(timeout_code.map_or_else(
+                        || ProviderError::new("LSP_ABORTED", format!("{method} aborted")),
+                        |code| {
+                            ProviderError::new(
+                                "LSP_CANCEL_GRACE",
+                                format!("{method} aborted by timeout {code}"),
+                            )
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    fn notify(&self, method: &str, params: &Value) -> Result<(), ProviderError> {
+        self.state
+            .write(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+            .map_err(ProviderError::transport)
+    }
+
+    fn dispose(&self) {
+        // A best-effort bounded graceful shutdown, then termination. The
+        // reader keeps running through the handshake (it delivers the
+        // shutdown response) and stops right before the kill.
+        let timeout = Duration::from_millis(self.state.kill_grace_ms);
+        let _ = self.request("shutdown", &Value::Null, timeout, None);
+        let _ = self.notify("exit", &Value::Null);
+        self.state.stop.store(true, Ordering::Release);
+        let _ = self
+            .state
+            .subprocess
+            .wait(&self.state.handle, self.state.kill_grace_ms);
+        self.state.subprocess.terminate(&self.state.handle);
+        let _ = self
+            .state
+            .subprocess
+            .wait(&self.state.handle, self.state.kill_grace_ms);
+        let reader = self.reader.lock().expect("reader lock").take();
+        if let Some(reader) = reader {
+            let _ = reader.join();
+        }
+    }
+}
+
+/// The reader thread: bounded stdout slices into the decoder, frames into
+/// the dispatcher; a sealed stream (or a read failure) closes the
+/// connection and fails every pending request.
+fn read_loop(state: &Arc<ConnectionState>, stop: &AtomicBool) {
+    let mut offset = 0_u64;
+    while !stop.load(Ordering::Acquire) {
+        match state.subprocess.read_output(&state.handle, offset, 100) {
+            Ok(slice) => {
+                offset = slice.next_offset;
+                if !slice.text.is_empty() {
+                    let frames = state
+                        .decoder
+                        .lock()
+                        .expect("decoder lock")
+                        .push(slice.text.as_bytes());
+                    match frames {
+                        Ok(frames) => {
+                            for frame in frames {
+                                state.dispatch(&frame);
+                            }
+                        }
+                        Err(error) => {
+                            state.mark_closed(error);
+                            state.subprocess.terminate(&state.handle);
+                            return;
+                        }
+                    }
+                }
+                if slice.sealed {
+                    state.mark_closed("language server exited".to_owned());
+                    return;
+                }
+            }
+            Err(error) => {
+                state.mark_closed(error);
+                return;
+            }
+        }
+    }
+}
+
+/// One initialized server process (dsh `LspInstance`).
+struct Instance {
+    connection: Connection,
+    capabilities: Value,
+    workspace_uri: String,
+    disposed: AtomicBool,
+}
+
+impl Instance {
+    fn start(
+        executable: &str,
+        config: &ServerConfig,
+        workspace: &Workspace,
+        subprocess: Arc<dyn SubprocessFace>,
+        timeout: Duration,
+    ) -> Result<Self, ProviderError> {
+        let connection = Connection::spawn(executable, config, workspace, subprocess)
+            .map_err(ProviderError::transport)?;
+        let result = connection
+            .request(
+                "initialize",
+                &json!({
+                    "processId": Value::Null,
+                    "rootUri": workspace.file_url,
+                    "workspaceFolders": [{ "uri": workspace.file_url, "name": "workspace" }],
+                    "capabilities": client_capabilities(),
+                    "initializationOptions": config.initialization_options,
+                }),
+                timeout,
+                None,
+            )
+            .and_then(|result| {
+                let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
+                negotiate_position_encoding(
+                    capabilities.get("positionEncoding").and_then(Value::as_str),
+                )
+                .map_err(ProviderError::transport)?;
+                Ok(capabilities)
+            });
+        let capabilities = match result {
+            Ok(capabilities) => capabilities,
+            Err(error) => {
+                connection.dispose();
+                return Err(error);
+            }
+        };
+        if let Err(error) = connection.notify("initialized", &json!({})) {
+            connection.dispose();
+            return Err(error);
+        }
+        Ok(Self {
+            connection,
+            capabilities,
+            workspace_uri: workspace.file_url.clone(),
+            disposed: AtomicBool::new(false),
+        })
+    }
+
+    fn query(
+        &self,
+        request: &QueryRequest,
+        source: &Source,
+        timeout: Duration,
+        abort: (&dyn AbortProbe, u64),
+    ) -> Result<Value, ProviderError> {
+        if self.disposed.load(Ordering::Acquire) {
+            return Err(ProviderError::new(
+                "LSP_DISPOSED",
+                "LSP instance was disposed",
+            ));
+        }
+        if !supports_operation(&self.capabilities, &request.operation) {
+            return Err(ProviderError::new(
+                "LSP_UNSUPPORTED_OPERATION",
+                format!("server does not support {}", request.operation),
+            ));
+        }
+        if !supports_transient_open(self.capabilities.get("textDocumentSync")) {
+            return Err(ProviderError::new(
+                "LSP_UNSUPPORTED_OPERATION",
+                "server does not support the transient textDocument/didOpen this host requires",
+            ));
+        }
+        self.connection
+            .notify(
+                "textDocument/didOpen",
+                &json!({
+                    "textDocument": {
+                        "uri": source.file_url,
+                        "languageId": request.language_id,
+                        "version": 1,
+                        "text": source.text,
+                    },
+                }),
+            )
+            .inspect_err(|_| {
+                self.disposed.store(true, Ordering::Release);
+            })?;
+        let mut params = json!({
+            "textDocument": { "uri": source.file_url },
+            "position": { "line": request.line, "character": request.character },
+        });
+        if request.operation == "findReferences" {
+            params["context"] = json!({ "includeDeclaration": true });
+        }
+        let outcome = self.connection.request(
+            request_method(&request.operation),
+            &params,
+            timeout,
+            Some(abort),
+        );
+        // The close notification does not replace the settled outcome.
+        let _ = self.connection.notify(
+            "textDocument/didClose",
+            &json!({ "textDocument": { "uri": source.file_url } }),
+        );
+        let payload = outcome?;
+        if request.operation == "hover" {
+            let hover = normalize_hover(&payload)
+                .map_err(|error| ProviderError::new("LSP_MALFORMED_RESPONSE", error))?;
+            Ok(json!({ "kind": "hover", "hover": hover }))
+        } else {
+            let locations = normalize_locations(&payload)
+                .map_err(|error| ProviderError::new("LSP_MALFORMED_RESPONSE", error))?;
+            Ok(json!({
+                "kind": "locations",
+                "locations": locations,
+                "resolvedWorkspaceUri": self.workspace_uri,
+            }))
+        }
+    }
+
+    fn dispose(&self) {
+        if self.disposed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.connection.dispose();
+    }
+}
+
+/// The per-provider pool and query path (dsh `LocalLspProvider`).
+pub struct Provider {
+    config: ServerConfig,
+    executable: String,
+    fs: Arc<dyn FsFace>,
+    subprocess: Arc<dyn SubprocessFace>,
+    instances: Mutex<HashMap<String, Arc<Instance>>>,
+    queues: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    disposed: AtomicBool,
+}
+
+impl Provider {
+    /// Builds one provider over resolved faces.
+    #[must_use]
+    pub fn new(
+        config: ServerConfig,
+        executable: String,
+        fs: Arc<dyn FsFace>,
+        subprocess: Arc<dyn SubprocessFace>,
+    ) -> Self {
+        Self {
+            config,
+            executable,
+            fs,
+            subprocess,
+            instances: Mutex::new(HashMap::new()),
+            queues: Mutex::new(HashMap::new()),
+            disposed: AtomicBool::new(false),
+        }
+    }
+
+    /// The configured extension to language map.
+    #[must_use]
+    pub const fn extension_to_language(&self) -> &BTreeMap<String, String> {
+        &self.config.extension_to_language
+    }
+
+    /// Runs one query: canonicalize, read, then one serialized instance
+    /// lifecycle with the single transport-failure retry.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] for a workspace/source refusal, a capability
+    /// refusal, a cancellation, or a transport failure that persisted
+    /// through the retry.
+    ///
+    /// # Panics
+    ///
+    /// A poisoned pool or queue lock (a panicked holder is a bug).
+    pub fn query(
+        &self,
+        request: &QueryRequest,
+        abort: &dyn AbortProbe,
+    ) -> Result<Value, ProviderError> {
+        if self.disposed.load(Ordering::Acquire) {
+            return Err(ProviderError::new(
+                "LSP_DISPOSED",
+                "lsp-stdio provider is disposed",
+            ));
+        }
+        if abort.state(request.abort_token).0 {
+            return Err(ProviderError::new(
+                "LSP_ABORTED",
+                "query aborted before I/O",
+            ));
+        }
+        let workspace = self
+            .fs
+            .canonicalize_workspace(&request.workspace_root)
+            .map_err(|error| ProviderError::new("LSP_WORKSPACE_REQUIRED", error))?;
+        let queue = {
+            let mut queues = self.queues.lock().expect("queues lock");
+            Arc::clone(
+                queues
+                    .entry(workspace.target_key.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        // The workspace queue serializes one full lifecycle by design.
+        let _serialized = queue.lock().expect("queue lock");
+        if self.disposed.load(Ordering::Acquire) {
+            return Err(ProviderError::new(
+                "LSP_DISPOSED",
+                "lsp-stdio provider is disposed",
+            ));
+        }
+        if abort.state(request.abort_token).0 {
+            return Err(ProviderError::new(
+                "LSP_ABORTED",
+                "query aborted before I/O",
+            ));
+        }
+        let source = self
+            .fs
+            .read_source(
+                &request.file_path,
+                &workspace,
+                self.config.max_document_bytes,
+            )
+            .map_err(|error| ProviderError::new("LSP_SOURCE", error))?;
+        let timeout = Duration::from_millis(request.timeout_ms);
+        let mut can_retry = true;
+        loop {
+            // A transport that fails before the query (the handshake) takes
+            // the same single retry as one that fails during it.
+            let instance = match self.instance_for(&workspace, timeout) {
+                Ok(instance) => instance,
+                Err(error) if error.transport && can_retry => {
+                    can_retry = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let outcome = instance.query(request, &source, timeout, (abort, request.abort_token));
+            if instance.disposed.load(Ordering::Acquire) {
+                instance.dispose();
+                self.evict_if_current(&workspace.target_key, &instance);
+            }
+            match outcome {
+                Ok(result) => return Ok(result),
+                Err(error) if error.transport && can_retry => {
+                    can_retry = false;
+                    self.evict_if_current(&workspace.target_key, &instance);
+                    instance.dispose();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn instance_for(
+        &self,
+        workspace: &Workspace,
+        timeout: Duration,
+    ) -> Result<Arc<Instance>, ProviderError> {
+        let existing = {
+            let mut instances = self.instances.lock().expect("instances lock");
+            match instances.get(&workspace.target_key) {
+                Some(instance) if !instance.disposed.load(Ordering::Acquire) => {
+                    Some(Arc::clone(instance))
+                }
+                Some(_) => {
+                    instances.remove(&workspace.target_key);
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(instance) = existing {
+            return Ok(instance);
+        }
+        let instance = Arc::new(Instance::start(
+            &self.executable,
+            &self.config,
+            workspace,
+            Arc::clone(&self.subprocess),
+            timeout,
+        )?);
+        self.instances
+            .lock()
+            .expect("instances lock")
+            .insert(workspace.target_key.clone(), Arc::clone(&instance));
+        Ok(instance)
+    }
+
+    fn evict_if_current(&self, target_key: &str, instance: &Arc<Instance>) {
+        let mut instances = self.instances.lock().expect("instances lock");
+        if instances
+            .get(target_key)
+            .is_some_and(|current| Arc::ptr_eq(current, instance))
+        {
+            instances.remove(target_key);
+        }
+    }
+
+    /// Disposes every live instance and refuses further queries.
+    ///
+    /// # Panics
+    ///
+    /// A poisoned instance lock (a panicked holder is a bug).
+    pub fn dispose_all(&self) {
+        self.disposed.store(true, Ordering::Release);
+        let instances: Vec<Arc<Instance>> = self
+            .instances
+            .lock()
+            .expect("instances lock")
+            .drain()
+            .map(|(_, instance)| instance)
+            .collect();
+        for instance in instances {
+            instance.dispose();
+        }
+    }
+}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("command", &self.config.command)
+            .field(
+                "extensions",
+                &self.config.extension_to_language.keys().collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// The client capabilities advertised at `initialize` (dsh verbatim):
+/// UTF-16 positions, workspace folders and configuration, markdown/plaintext
+/// hover, and link support for definition/implementation.
+fn client_capabilities() -> Value {
+    json!({
+        "general": { "positionEncodings": ["utf-16"] },
+        "workspace": { "workspaceFolders": true, "configuration": true },
+        "textDocument": {
+            "synchronization": { "dynamicRegistration": false },
+            "hover": { "contentFormat": ["markdown", "plaintext"] },
+            "definition": { "linkSupport": true },
+            "implementation": { "linkSupport": true },
+            "references": {},
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::json;
+
+    /// The scripted server state behind one fake handle.
+    #[derive(Debug, Default)]
+    struct FakeHandle {
+        written: Vec<Value>,
+        outbound: Vec<u8>,
+        sealed: bool,
+        terminated: bool,
+    }
+
+    /// The scripted server responder behind one fake faces bundle.
+    type Script = Box<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
+
+    /// The scripted faces: one server script answers each written frame.
+    struct FakeFaces {
+        handles: Mutex<Vec<FakeHandle>>,
+        decoder: Mutex<MessageDecoder>,
+        script: Script,
+        pub aborted: Arc<Mutex<Vec<(u64, bool)>>>,
+        pub spawns: Arc<Mutex<usize>>,
+        pub fail_reads: Arc<Mutex<usize>>,
+    }
+
+    impl FakeFaces {
+        fn new(script: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static) -> Arc<Self> {
+            Arc::new(Self {
+                handles: Mutex::new(Vec::new()),
+                decoder: Mutex::new(MessageDecoder::new(4_000_000)),
+                script: Box::new(script),
+                aborted: Arc::new(Mutex::new(Vec::new())),
+                spawns: Arc::new(Mutex::new(0)),
+                fail_reads: Arc::new(Mutex::new(0)),
+            })
+        }
+
+        fn handle_index(&self, handle: &str) -> usize {
+            self.handles
+                .lock()
+                .expect("handles lock")
+                .iter()
+                .enumerate()
+                .position(|(index, _)| format!("fake-{index}") == handle)
+                .expect("known handle")
+        }
+    }
+
+    impl SubprocessFace for FakeFaces {
+        fn spawn(
+            &self,
+            _argv: &[String],
+            cwd: &str,
+            _env: &BTreeMap<String, String>,
+            _max_stderr_bytes: u64,
+            _grace_ms: u64,
+        ) -> Result<String, String> {
+            *self.spawns.lock().expect("spawns lock") += 1;
+            let _ = cwd;
+            let id = {
+                let mut handles = self.handles.lock().expect("handles lock");
+                let id = format!("fake-{}", handles.len());
+                handles.push(FakeHandle::default());
+                id
+            };
+            Ok(id)
+        }
+
+        fn write_stdin(&self, handle: &str, data: &[u8]) -> Result<(), String> {
+            let index = self.handle_index(handle);
+            let frames = self
+                .decoder
+                .lock()
+                .expect("decoder lock")
+                .push(data)
+                .map_err(|error| format!("fake decode: {error}"))?;
+            let mut handles = self.handles.lock().expect("handles lock");
+            {
+                let entry = &mut handles[index];
+                for frame in frames {
+                    entry.written.push(frame.clone());
+                    if let Some(response) = (self.script)(&frame) {
+                        entry
+                            .outbound
+                            .extend_from_slice(&encode_message(&response).expect("encode"));
+                    }
+                }
+            }
+            drop(handles);
+            Ok(())
+        }
+
+        fn read_output(
+            &self,
+            handle: &str,
+            from: u64,
+            timeout_ms: u64,
+        ) -> Result<OutputSlice, String> {
+            let _ = timeout_ms;
+            let fail = {
+                let mut remaining = self.fail_reads.lock().expect("fail lock");
+                if *remaining > 0 {
+                    *remaining -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            if fail {
+                return Err("scripted read failure".to_owned());
+            }
+            let index = self.handle_index(handle);
+            let handles = self.handles.lock().expect("handles lock");
+            let entry = &handles[index];
+            let start = usize::try_from(from)
+                .unwrap_or(usize::MAX)
+                .min(entry.outbound.len());
+            let text = String::from_utf8_lossy(&entry.outbound[start..]).into_owned();
+            let slice = OutputSlice {
+                text,
+                next_offset: entry.outbound.len() as u64,
+                sealed: entry.sealed,
+            };
+            drop(handles);
+            Ok(slice)
+        }
+
+        fn wait(&self, _handle: &str, timeout_ms: u64) -> Result<bool, String> {
+            let _ = timeout_ms;
+            Ok(true)
+        }
+
+        fn terminate(&self, handle: &str) {
+            let index = self.handle_index(handle);
+            self.handles.lock().expect("handles lock")[index].terminated = true;
+        }
+
+        fn resolve_executable(&self, command: &str) -> Result<String, String> {
+            Ok(command.to_owned())
+        }
+    }
+
+    impl FsFace for FakeFaces {
+        fn canonicalize_workspace(&self, root: &str) -> Result<Workspace, String> {
+            Ok(Workspace {
+                target_key: root.to_owned(),
+                canonical_path: root.to_owned(),
+                file_url: format!("file://{root}"),
+            })
+        }
+
+        fn read_source(
+            &self,
+            path: &str,
+            _workspace: &Workspace,
+            _max_document_bytes: u64,
+        ) -> Result<Source, String> {
+            Ok(Source {
+                file_url: format!("file://{}", path.trim_start_matches('/')),
+                text: "source".to_owned(),
+            })
+        }
+    }
+
+    impl AbortProbe for FakeFaces {
+        fn state(&self, token: u64) -> (bool, Option<String>) {
+            let entries = self.aborted.lock().expect("abort lock");
+            entries
+                .iter()
+                .find(|(id, _)| *id == token)
+                .map_or((false, None), |(_, aborted)| (*aborted, None))
+        }
+    }
+
+    fn server_config() -> ServerConfig {
+        ServerConfig {
+            command: "fake-ls".to_owned(),
+            extension_to_language: BTreeMap::from([(".rs".to_owned(), "rust".to_owned())]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            initialization_options: Value::Null,
+            configuration: json!({"answer": 1}),
+            max_message_bytes: 4_000_000,
+            max_stderr_bytes: 1_000,
+            max_document_bytes: 4_000_000,
+            shutdown_timeout_ms: 200,
+            kill_grace_ms: 100,
+        }
+    }
+
+    fn request() -> QueryRequest {
+        QueryRequest {
+            operation: "goToDefinition".to_owned(),
+            file_path: "src/main.rs".to_owned(),
+            line: 2,
+            character: 4,
+            workspace_root: "/ws".to_owned(),
+            language_id: "rust".to_owned(),
+            timeout_ms: 2_000,
+            abort_token: 7,
+        }
+    }
+
+    /// The default script: a capable server answering initialize and the
+    /// four document requests.
+    fn capable(operation_result: Value) -> impl Fn(&Value) -> Option<Value> + Send + Sync {
+        move |frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            let result = match method {
+                "initialize" => json!({
+                    "capabilities": {
+                        "definitionProvider": true,
+                        "referencesProvider": true,
+                        "implementationProvider": true,
+                        "hoverProvider": true,
+                        "textDocumentSync": 1,
+                    },
+                }),
+                "shutdown" => Value::Null,
+                "textDocument/definition"
+                | "textDocument/references"
+                | "textDocument/implementation" => operation_result.clone(),
+                "textDocument/hover" => json!({"contents": {"kind": "markdown", "value": "doc"}}),
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        }
+    }
+
+    fn build_provider(faces: &Arc<FakeFaces>) -> Provider {
+        Provider::new(
+            server_config(),
+            "fake-ls".to_owned(),
+            Arc::clone(faces) as Arc<dyn FsFace>,
+            Arc::clone(faces) as Arc<dyn SubprocessFace>,
+        )
+    }
+
+    fn writes(faces: &Arc<FakeFaces>) -> Vec<Value> {
+        faces.handles.lock().expect("handles lock")[0]
+            .written
+            .clone()
+    }
+
+    /// initialize advertises the client capabilities, negotiates utf-16,
+    /// and sends the initialized notification.
+    #[test]
+    fn lsp_stdio_initialize_negotiates_utf16() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let source = Source {
+            file_url: "file:///ws/src/main.rs".to_owned(),
+            text: "source".to_owned(),
+        };
+        let instance = Instance::start(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+            Duration::from_millis(500),
+        )
+        .expect("initialize");
+        let written = writes(&faces);
+        let initialize = written
+            .iter()
+            .find(|frame| frame.get("method") == Some(&json!("initialize")))
+            .expect("initialize frame");
+        assert_eq!(initialize["params"]["processId"], Value::Null);
+        assert_eq!(initialize["params"]["rootUri"], json!("file:///ws"));
+        assert_eq!(
+            initialize["params"]["capabilities"]["general"]["positionEncodings"],
+            json!(["utf-16"])
+        );
+        assert!(
+            written
+                .iter()
+                .any(|frame| frame.get("method") == Some(&json!("initialized")))
+        );
+        let _ = source;
+        instance.dispose();
+    }
+
+    /// The transient cycle: didOpen, the request (references carries the
+    /// declaration flag), didClose, and the normalized result.
+    #[test]
+    fn lsp_stdio_transient_open_and_request_shape() {
+        let faces = FakeFaces::new(capable(json!([
+            {"uri": "file:///ws/src/main.rs", "range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 3}}}
+        ])));
+        let provider = build_provider(&faces);
+        let mut request = request();
+        request.operation = "findReferences".to_owned();
+        let result = provider.query(&request, faces.as_ref()).expect("query");
+        assert_eq!(result["kind"], json!("locations"));
+        assert_eq!(result["resolvedWorkspaceUri"], json!("file:///ws"));
+        assert_eq!(result["locations"][0]["range"]["start"]["line"], json!(1));
+        let written = writes(&faces);
+        let open = written
+            .iter()
+            .find(|frame| frame.get("method") == Some(&json!("textDocument/didOpen")))
+            .expect("didOpen");
+        assert_eq!(open["params"]["textDocument"]["languageId"], json!("rust"));
+        assert_eq!(open["params"]["textDocument"]["version"], json!(1));
+        let references = written
+            .iter()
+            .find(|frame| frame.get("method") == Some(&json!("textDocument/references")))
+            .expect("references request");
+        assert_eq!(
+            references["params"]["context"]["includeDeclaration"],
+            json!(true)
+        );
+        assert!(
+            written
+                .iter()
+                .any(|frame| frame.get("method") == Some(&json!("textDocument/didClose")))
+        );
+        provider.dispose_all();
+    }
+
+    /// A server without the operation capability refuses with
+    /// `LSP_UNSUPPORTED_OPERATION` before opening a document.
+    #[test]
+    fn lsp_stdio_unsupported_operation_refused() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            let result = match method {
+                "initialize" => json!({
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }),
+                "shutdown" => Value::Null,
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        });
+        let provider = build_provider(&faces);
+        let mut request = request();
+        request.operation = "hover".to_owned();
+        let error = provider
+            .query(&request, faces.as_ref())
+            .expect_err("unsupported");
+        assert_eq!(error.code, "LSP_UNSUPPORTED_OPERATION");
+        assert!(
+            !writes(&faces)
+                .iter()
+                .any(|frame| frame.get("method") == Some(&json!("textDocument/didOpen")))
+        );
+        provider.dispose_all();
+    }
+
+    /// A transport failure retries once with a fresh process; the second
+    /// failure is reported.
+    #[test]
+    fn lsp_stdio_retries_transport_failure_once() {
+        let faces = FakeFaces::new(capable(json!([
+            {"uri": "file:///ws/a.rs", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
+        ])));
+        let provider = build_provider(&faces);
+        *faces.fail_reads.lock().expect("fail lock") = 1;
+        let result = provider.query(&request(), faces.as_ref()).expect("retried");
+        assert_eq!(result["kind"], json!("locations"));
+        assert_eq!(*faces.spawns.lock().expect("spawns"), 2, "one retry");
+        // The second failure is reported: a permanent read failure now.
+        let faces = FakeFaces::new(|frame| {
+            if frame.get("method") == Some(&json!("initialize")) {
+                return Some(
+                    json!({"jsonrpc": "2.0", "id": frame.get("id")?.clone(), "result": {"capabilities": {}}}),
+                );
+            }
+            None
+        });
+        let provider2 = build_provider(&faces);
+        *faces.fail_reads.lock().expect("fail lock") = usize::MAX;
+        let error = provider2
+            .query(&request(), faces.as_ref())
+            .expect_err("fails");
+        assert!(error.transport);
+        assert_eq!(*faces.spawns.lock().expect("spawns"), 2);
+    }
+
+    /// The abort ladder: a pre-aborted call produces no I/O; an abort while
+    /// the request is in flight cancels and settles.
+    #[test]
+    fn lsp_stdio_abort_ladder() {
+        // Pre-aborted: no spawn at all.
+        let faces = FakeFaces::new(capable(json!(null)));
+        *faces.aborted.lock().expect("abort lock") = vec![(7, true)];
+        let provider = build_provider(&faces);
+        let error = provider
+            .query(&request(), faces.as_ref())
+            .expect_err("pre-aborted");
+        assert_eq!(error.code, "LSP_ABORTED");
+        assert_eq!(*faces.spawns.lock().expect("spawns"), 0);
+        provider.dispose_all();
+        // Aborted while waiting: the request is cancelled and the error is
+        // the abort code.
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            match method {
+                "initialize" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }})),
+                // The definition request never answers (the server ignores
+                // it); the abort probe must end the wait.
+                _ => None,
+            }
+        });
+        let provider = build_provider(&faces);
+        let abort = Arc::clone(&faces);
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            *abort.aborted.lock().expect("abort lock") = vec![(7, true)];
+        });
+        let mut request = request();
+        request.timeout_ms = 5_000;
+        let error = provider
+            .query(&request, faces.as_ref())
+            .expect_err("aborted");
+        assert_eq!(error.code, "LSP_ABORTED");
+        worker.join().expect("worker");
+        provider.dispose_all();
+    }
+
+    /// The body deadline: an unanswered request is cancelled, the grace
+    /// expires, and the error is the non-transport cancel code (no retry
+    /// doubling a spent budget).
+    #[test]
+    fn lsp_query_abort_body_deadline() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            match method {
+                "initialize" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }})),
+                // Every document request goes unanswered.
+                _ => None,
+            }
+        });
+        let provider = build_provider(&faces);
+        let mut request = request();
+        request.timeout_ms = 150;
+        let error = provider
+            .query(&request, faces.as_ref())
+            .expect_err("deadline");
+        assert_eq!(error.code, "LSP_CANCEL_GRACE");
+        assert!(!error.transport, "a spent budget is not retried");
+        assert_eq!(*faces.spawns.lock().expect("spawns"), 1, "no retry");
+        let written = writes(&faces);
+        assert!(
+            written
+                .iter()
+                .any(|frame| frame.get("method") == Some(&json!("$/cancelRequest"))),
+            "the deadline sends the cancel"
+        );
+        provider.dispose_all();
+    }
+
+    /// dispose runs the bounded shutdown/exit ladder and flags the pool.
+    #[test]
+    fn lsp_stdio_dispose_drains_and_escalates() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let provider = build_provider(&faces);
+        provider.query(&request(), faces.as_ref()).expect("query");
+        provider.dispose_all();
+        let written = writes(&faces);
+        assert!(
+            written
+                .iter()
+                .any(|frame| frame.get("method") == Some(&json!("shutdown")))
+        );
+        assert!(
+            written
+                .iter()
+                .any(|frame| frame.get("method") == Some(&json!("exit")))
+        );
+        assert!(faces.handles.lock().expect("handles lock")[0].terminated);
+        let error = provider
+            .query(&request(), faces.as_ref())
+            .expect_err("disposed");
+        assert_eq!(error.code, "LSP_DISPOSED");
+    }
+
+    /// The server-request arms answer without terminating the server.
+    #[test]
+    fn lsp_stdio_answers_server_requests() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            // The script also answers the server-initiated requests by
+            // observing the client's response frames.
+            if frame.get("id").is_some() && frame.get("jsonrpc").is_some() && method.is_empty() {
+                return None;
+            }
+            let id = frame.get("id")?.clone();
+            match method {
+                "initialize" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }})),
+                "textDocument/definition" => {
+                    // Emit the four server-request shapes and the response
+                    // messages are recorded by the client's write path.
+                    Some(json!({"jsonrpc": "2.0", "id": id, "result": []}))
+                }
+                "shutdown" => Some(json!({"jsonrpc": "2.0", "id": id, "result": null})),
+                _ => None,
+            }
+        });
+        let provider = build_provider(&faces);
+        provider.query(&request(), faces.as_ref()).expect("query");
+        // Drive one server request through the connection state directly:
+        // the answer is written back through the fake's stdin path.
+        let connection = Connection::spawn(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        )
+        .expect("connection");
+        connection.state.answer_server_request(
+            "workspace/configuration",
+            &json!(9),
+            Some(&json!({"items": [{}, {}]})),
+        );
+        connection
+            .state
+            .answer_server_request("window/workDoneProgress/create", &json!(10), None);
+        connection.state.answer_server_request(
+            "workspace/applyEdit",
+            &json!(11),
+            Some(&json!({"edit": {}})),
+        );
+        connection
+            .state
+            .answer_server_request("unknown/method", &json!(12), None);
+        connection.dispose();
+        let written = faces.handles.lock().expect("handles lock")[1]
+            .written
+            .clone();
+        let response = |id: i64| {
+            written
+                .iter()
+                .find(|frame| frame.get("id") == Some(&json!(id)))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(response(9)["result"], json!([{"answer": 1}, {"answer": 1}]));
+        assert_eq!(response(10)["result"], Value::Null);
+        assert_eq!(response(11)["error"]["code"], json!(-32601));
+        assert_eq!(response(12)["error"]["code"], json!(-32601));
+        provider.dispose_all();
+    }
+}

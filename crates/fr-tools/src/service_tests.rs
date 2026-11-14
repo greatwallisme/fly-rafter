@@ -104,6 +104,7 @@ impl TestHost {
                 realm_spawn: quiet_realm_spawn,
                 realm_retire: quiet_realm_retire,
                 realm_require: quiet_realm_require,
+                ..fr_wire::vtable::stub_host_exports()
             },
         }
     }
@@ -344,7 +345,7 @@ fn describe_reports_metadata() {
     let parsed: Value = serde_json::from_slice(&reply).expect("json");
     assert_eq!(parsed["name"], PLUGIN_NAME);
     assert_eq!(parsed["service"], "tools");
-    assert_eq!(parsed["abiVersion"], 7);
+    assert_eq!(parsed["abiVersion"], 8);
 }
 
 #[test]
@@ -1086,6 +1087,7 @@ fn service_face_constants_match_the_wire_table() {
         wire::METHOD_WIRE_SCHEMAS
     );
     assert_eq!(super::service::METHOD_CANCEL, wire::METHOD_CANCEL);
+    assert_eq!(super::service::METHOD_ABORT_STATE, wire::METHOD_ABORT_STATE);
     assert_eq!(
         super::service::METHOD_SET_APPROVAL,
         wire::METHOD_SET_APPROVAL
@@ -1566,4 +1568,68 @@ fn dispatch_log_unregistration_drops_the_listener() {
         matches!(&logged[0], fr_wire::content::ContentBlock::Known(block) if matches!(block, fr_wire::KnownContentBlock::Text { text } if text == "original")),
         "the unregistered listener no longer reshapes: {logged:?}"
     );
+}
+
+/// The read-only abort-state probe mirrors the execution's caller signal:
+/// not aborted initially, aborted after the cancel entry, and a never-minted
+/// token answers not-aborted (the cancel entry's no-op arm).
+#[test]
+fn abort_state_probe_reports_the_execution() {
+    let (_vtable, mut service) = service_with_host(Box::new(|_, _| Err("unused".to_owned())));
+    register(&service, echo_tool("echo"));
+    let reply = service
+        .serve(METHOD_PREPARE, &prepare_body("echo"))
+        .expect("prepare");
+    let parsed: Value = serde_json::from_slice(&reply).expect("json");
+    let token = parsed["exec"]["token"].as_u64().expect("token");
+    let probe = |service: &mut ToolsService, token: u64| -> Value {
+        let reply = service
+            .serve(
+                super::service::METHOD_ABORT_STATE,
+                json!({ "token": token }).to_string().as_bytes(),
+            )
+            .expect("abort-state");
+        serde_json::from_slice(&reply).expect("json")
+    };
+    assert_eq!(probe(&mut service, token), json!({ "aborted": false }));
+    service
+        .serve(
+            METHOD_CANCEL,
+            json!({ "token": token }).to_string().as_bytes(),
+        )
+        .expect("cancel");
+    let doc = probe(&mut service, token);
+    assert_eq!(doc["aborted"], json!(true));
+    assert!(
+        doc.get("timeout_code").is_none(),
+        "an upstream cancel carries no code"
+    );
+    assert_eq!(probe(&mut service, 999_999), json!({ "aborted": false }));
+    // A fired deadline signal reports its capability-owned code.
+    let deadline = fr_timeout::deadline(None, 1.0, "TOOL_TIMEOUT").expect("deadline");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(
+        deadline.check(),
+        "the passive deadline expired on this check"
+    );
+    let input = crate::types::ToolExecutionInput {
+        call_id: "call-timeout".into(),
+        root_call_id: None,
+        name: "echo".to_owned(),
+        schema: None,
+        arguments: json!({ "value": "x" }),
+        agent: None,
+        route: None,
+        parent: None,
+        signal: crate::signal::ToolSignal::plain(deadline.signal().clone()),
+    };
+    let prepared = service.registry().prepare_scheduled(&input);
+    let exec = match prepared {
+        crate::registry::ScheduledPreparation::Dispatch(exec)
+        | crate::registry::ScheduledPreparation::PostResult(exec, _)
+        | crate::registry::ScheduledPreparation::FinalResult(exec, _) => exec,
+    };
+    let (aborted, code) = service.registry().abort_state(exec.token);
+    assert!(aborted);
+    assert_eq!(code.as_deref(), Some("TOOL_TIMEOUT"));
 }

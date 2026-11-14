@@ -378,6 +378,54 @@ pub mod tools {
     pub const METHOD_REGISTER: u32 = 13;
     /// Detach one wire-registered tool by id.
     pub const METHOD_UNREGISTER: u32 = 14;
+    /// Read-only cancellation probe (`{token}` → `{aborted, timeout_code?}`).
+    ///
+    /// The fr carrier for a wire-body tool's view of the caller signal (dsh
+    /// inspects the in-process `exec.signal` directly); `METHOD_CANCEL`
+    /// remains the write path. An unknown or settled token answers
+    /// `aborted: false` (the no-op arm of the cancel entry).
+    pub const METHOD_ABORT_STATE: u32 = 20;
+}
+
+/// The `'lsp'` service face (owner crate `fr-lsp`; dsh `ctx.lsp`).
+///
+/// The registry holds provider reservations (id + normalized extension set)
+/// keyed by the registering activation (`caller_activation`); queries select
+/// a provider by the path's final extension and forward to the provider
+/// plugin's own face. `RELEASE_BY_OWNER` is the watcher delivery target
+/// (ABI v8 `watch`): the kernel posts `{"owner": <activation id>}` at the
+/// registering activation's teardown.
+pub mod lsp {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "lsp";
+    /// Face metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{id, extension_to_language, service}` → `{}` — reserve one provider.
+    ///
+    /// `service` names the provider plugin's own provided face, which the
+    /// registry calls for every routed query. Validation is all-or-nothing
+    /// (nothing publishes when any extension conflicts).
+    pub const METHOD_REGISTER_PROVIDER: u32 = 1;
+    /// `{operation, file_path, position, workspace_root, timeout_ms?, abort_token?}`
+    /// → the normalized result document, or `{"error": {"code", "message"}}`.
+    pub const METHOD_QUERY: u32 = 2;
+    /// `{owner}` → `{}` — release every reservation of one owner activation.
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 3;
+}
+
+/// The `'lsp-stdio'` provider face (owner crate `fr-lsp-stdio`).
+///
+/// The registry forwards one routed query here; the plugin owns the process
+/// pool and the transient document lifecycle.
+pub mod lsp_stdio {
+    /// The provided service name the registry routes to.
+    pub const SERVICE_NAME: &str = "lsp-stdio";
+    /// Face metadata echo.
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{provider, operation, file_path, position, workspace_root,
+    /// language_id, timeout_ms?, abort_token?}` → the normalized result
+    /// document, or `{"error": {"code", "message"}}`.
+    pub const METHOD_QUERY: u32 = 1;
 }
 
 /// The `'approval'` service face (owner crate `fr-approval`).

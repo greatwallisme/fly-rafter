@@ -727,6 +727,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         })
     }
 
@@ -746,6 +747,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         outbound
             .grant("builtin-tools", "agent")
@@ -764,6 +766,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let error = refusing
             .grant("builtin-tools", "agent")

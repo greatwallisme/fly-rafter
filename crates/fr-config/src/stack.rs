@@ -1480,3 +1480,30 @@ mod tests {
         assert_eq!(err.to_string(), "fr: profile \"ghost\" does not exist");
     }
 }
+
+#[cfg(test)]
+mod lsp_bundle_tests {
+    use super::*;
+
+    /// The lsp rows stay out of every shipped bundle (REQ-FR-LSP-5): the
+    /// `servers` table is required, so a default bundle cannot mount the
+    /// provider, and the dsh shipped face carries no lsp row either.
+    #[test]
+    fn bundles_skip_the_lsp_rows() {
+        for bundle in [
+            EntryKind::Headless,
+            EntryKind::Tui,
+            EntryKind::Acp,
+            EntryKind::Sdk,
+        ] {
+            let yaml = builtin_bundle_yaml(bundle.bundle_name()).expect("the bundle ships");
+            for row in ["fr-lsp", "fr-lsp-stdio", "fr-tool-lsp"] {
+                assert!(
+                    !yaml.contains(row),
+                    "{} must not mount {row}",
+                    bundle.bundle_name()
+                );
+            }
+        }
+    }
+}

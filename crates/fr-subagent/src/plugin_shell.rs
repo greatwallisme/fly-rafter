@@ -1220,6 +1220,7 @@ mod tests {
             realm_spawn: fake_noop_realm_spawn,
             realm_retire: fake_noop_realm_retire,
             realm_require: fake_noop_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         }
     }
 

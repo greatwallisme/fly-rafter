@@ -240,6 +240,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         (SessionClient::new(outbound, "s1"), fake)
     }
@@ -332,6 +333,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let client = SessionClient::new(outbound, "s1");
         let error = client
@@ -349,6 +351,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let client = SessionClient::new(outbound, "s1");
         let error = client
@@ -444,6 +447,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let client = SessionClient::new(outbound, "s1");
 

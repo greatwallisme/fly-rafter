@@ -1,0 +1,28 @@
+[package]
+name = "fr-lsp"
+description = "Fly Rafter LSP service: the provider registry and per-query extension routing (dsh packages/lsp/lsp parity)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the `cdylib, rlib` dependency's unhashed rlib path
+# (E0463 with 0 tests to run). Skipping the empty stage loses nothing.
+doctest = false
+
+[dependencies]
+# Kernel family edge for the C-ABI dylib artifact (PRD 4.5).
+dougong-abi = { workspace = true }
+# The wire vocabulary stays single-sourced in fr-wire.
+fr-wire = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

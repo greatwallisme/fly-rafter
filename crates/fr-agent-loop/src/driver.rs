@@ -3834,6 +3834,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let events = AgentEvents::new(outbound, Arc::new(|_warning: &str| {}));
         let events = Arc::new(events);
@@ -3967,6 +3968,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let events = Arc::new(AgentEvents::new(outbound, Arc::new(|_warning: &str| {})));
         let map = SessionMap::new(outbound);
@@ -4081,6 +4083,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let mut events = AgentEvents::new(outbound, Arc::new(|_warning: &str| {}));
         setup(&mut events);
@@ -6059,6 +6062,7 @@ mod tests {
             realm_spawn: crate::outbound::quiet_realm_spawn,
             realm_retire: crate::outbound::quiet_realm_retire,
             realm_require: crate::outbound::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         let events = Arc::new(AgentEvents::new(outbound, Arc::new(|_warning: &str| {})));
         let map = SessionMap::new(outbound);

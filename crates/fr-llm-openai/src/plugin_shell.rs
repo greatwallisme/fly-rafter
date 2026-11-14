@@ -782,6 +782,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         };
         let state = ShellState::new(None);
         let config = br#"{"providers":{"openai":{"api":"openai-completions","base-url":"http://127.0.0.1:1/v1","models":[{"id":"mock-model"}]}}}"#;

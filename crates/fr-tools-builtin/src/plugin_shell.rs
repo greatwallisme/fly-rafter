@@ -1020,7 +1020,6 @@ pub(crate) fn prompt_sections() -> Vec<(String, f64, String)> {
     prompt_sections_with(SectionGates {
         terminals: crate::terminal_tools::terminal_tools_registered(),
         web,
-        lsp: crate::lsp_tools::BAKED_LSP,
     })
 }
 
@@ -1038,27 +1037,20 @@ pub(crate) enum WebSection {
 }
 
 /// The baked section gates (the parameterized table's mounts: the
-/// pty/web/lsp rows gate while the base ten always ride).
+/// pty/web rows gate while the base ten always ride).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SectionGates {
     /// The terminal-family mount (the pty row).
     pub terminals: bool,
     /// The web pair's mount.
     pub web: WebSection,
-    /// The lsp mount.
-    pub lsp: bool,
 }
 
 /// The parameterized section table (the gates drive the `tool:pty`
-/// and `tool:lsp` rows: the dsh section calls live inside the
-/// tool-terminal and tool-lsp applies, so the unmounted compositions
-/// register nothing).
+/// row: the dsh section call lives inside the tool-terminal apply, so
+/// the unmounted compositions register nothing).
 pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, String)> {
-    let SectionGates {
-        terminals,
-        web,
-        lsp,
-    } = gates;
+    let SectionGates { terminals, web } = gates;
     let web_search = web != WebSection::None;
     let web_fetch = web == WebSection::Both;
     let mut sections = vec![
@@ -1132,13 +1124,6 @@ pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, Str
             "tool:pty".to_owned(),
             1700.0,
             crate::catalog_gen::PTY_SECTION_TEXT.to_owned(),
-        ));
-    }
-    if lsp {
-        sections.push((
-            "tool:lsp".to_owned(),
-            2200.0,
-            crate::catalog_gen::LSP_SECTION_TEXT.to_owned(),
         ));
     }
     sections
@@ -1643,17 +1628,6 @@ fn register_tools(
             )?;
         }
     }
-    // The lsp tool (dsh `tool-lsp`; the dsh base bundle mounts no row
-    // — web-app/desktop compositions only — so the baked gate stays
-    // off; the Q16f-F mirror).
-    if crate::lsp_tools::BAKED_LSP {
-        step(
-            link,
-            fr_wire::services::tools::SERVICE_NAME,
-            fr_wire::services::tools::METHOD_REGISTER,
-            serde_json::to_vec(&lsp_registration()).ok()?.as_slice(),
-        )?;
-    }
     // The workspace-dependencies tool (dsh `tool-workspace-
     // dependencies`; the Q16f-E ruling — the baked composition mounts
     // no row and ships no payload; the tool mounts only over a
@@ -1910,34 +1884,6 @@ pub fn cordis_inspect_query_registration() -> Value {
             "service": crate::service::SERVICE_NAME,
             "method": crate::service::METHOD_INSPECT_QUERY_PRESENT_CALL,
         },
-    })
-}
-
-/// The `lsp` registration row (dsh `ctx.tools.register`; the baked
-/// gate stays off per the base-bundle mirror — the row serves the
-/// web-app/desktop composed faces).
-#[must_use]
-pub fn lsp_registration() -> Value {
-    json!({
-        "name": "lsp",
-        "description": crate::catalog_gen::LSP_DESCRIPTION,
-        "parameters": crate::schema::lsp_parameters(),
-        "output": {
-            "schema": crate::schema::lsp_output_schema(),
-            "render": {
-                "service": crate::service::SERVICE_NAME,
-                "method": crate::service::METHOD_LSP_RENDER,
-            },
-        },
-        "execute": {
-            "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_LSP_EXECUTE,
-        },
-        "presentCall": {
-            "service": crate::service::SERVICE_NAME,
-            "method": crate::service::METHOD_LSP_PRESENT_CALL,
-        },
-        "timeoutMs": crate::lsp_tools::BAKED_LSP_TIMEOUT_MS,
     })
 }
 
@@ -3006,7 +2952,6 @@ impl BuiltinState {
             std::sync::Arc::new(crate::terminal_tools::FinalizeParks::default()),
             std::sync::Arc::new(crate::persistent::PersistentShells::default()),
             std::sync::Arc::new(crate::inspect_tools::InspectRegistry::new()),
-            std::sync::Arc::new(crate::lsp_tools::LspRegistry::new()),
             None,
             std::sync::Arc::new(web),
             Some(crate::web_tools::BAKED_SEARCH_PROVIDER.to_owned()),
@@ -4719,6 +4664,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         };
         super::HostLink::new(exports)
     }
@@ -5082,54 +5028,6 @@ mod tests {
             }))["title"],
             serde_json::json!("Query Cordis host tools.schema")
         );
-    }
-
-    /// The lsp row keeps its registration reachable with the baked
-    /// gate off (the base-bundle mirror): the row carries the catalog
-    /// identity, the four-row table, the timeout budget, and the
-    /// generic search call card; the section rides the same gate.
-    #[test]
-    fn lsp_registration_pins_the_row_with_the_gate_off() {
-        const _: () = assert!(!crate::lsp_tools::BAKED_LSP);
-        let row = super::lsp_registration();
-        assert_eq!(row["name"], serde_json::json!("lsp"));
-        assert_eq!(
-            row["description"],
-            serde_json::json!(crate::catalog_gen::LSP_DESCRIPTION)
-        );
-        assert_eq!(row["parameters"], crate::schema::lsp_parameters());
-        assert_eq!(row["output"]["schema"], crate::schema::lsp_output_schema());
-        assert_eq!(
-            row["presentCall"]["method"],
-            serde_json::json!(crate::service::METHOD_LSP_PRESENT_CALL)
-        );
-        assert_eq!(
-            row["timeoutMs"],
-            serde_json::json!(crate::lsp_tools::BAKED_LSP_TIMEOUT_MS)
-        );
-        for absent in ["isConcurrencySafe", "presentResult", "presentationMeta"] {
-            assert!(row.get(absent).is_none(), "{absent} stays absent");
-        }
-        // The gated section arm: on with the gate, off in the baked
-        // composition (twelve sections hold).
-        let with_lsp = super::prompt_sections_with(super::SectionGates {
-            terminals: false,
-            web: super::WebSection::None,
-            lsp: true,
-        });
-        let lsp_rows: Vec<_> = with_lsp
-            .iter()
-            .filter(|(name, _, _)| name == "tool:lsp")
-            .collect();
-        assert_eq!(lsp_rows.len(), 1);
-        assert_eq!(lsp_rows[0].1, 2200.0);
-        assert_eq!(lsp_rows[0].2, crate::catalog_gen::LSP_SECTION_TEXT);
-        let without = super::prompt_sections_with(super::SectionGates {
-            terminals: false,
-            web: super::WebSection::None,
-            lsp: false,
-        });
-        assert!(without.iter().all(|(name, _, _)| name != "tool:lsp"));
     }
 
     /// The plugin-management row keeps its registration reachable
@@ -5521,7 +5419,6 @@ mod tests {
         let both = super::prompt_sections_with(super::SectionGates {
             terminals: true,
             web: super::WebSection::Both,
-            lsp: false,
         });
         let search = both
             .iter()
@@ -5538,7 +5435,6 @@ mod tests {
         let search_only = super::prompt_sections_with(super::SectionGates {
             terminals: true,
             web: super::WebSection::SearchOnly,
-            lsp: false,
         });
         let fallback = search_only
             .iter()
@@ -5568,7 +5464,6 @@ mod tests {
         let enabled = super::prompt_sections_with(super::SectionGates {
             terminals: true,
             web: super::WebSection::Both,
-            lsp: false,
         });
         assert_eq!(enabled.len(), 13);
         let pty = enabled
@@ -5866,6 +5761,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         };
         let link = super::HostLink::new(exports);
         let cells = std::sync::Mutex::new(super::ProjectionState::default());

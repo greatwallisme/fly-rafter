@@ -3418,3 +3418,50 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - guard（/tmp/36f-guard.log）：FAILED 2 线=config 4 skip+session-v4 1 skip（19.2 条 53）——零新增失败线，config 队列 8→4；explain credentials 13 行全 pass；stamp 干跑 credentials true 13/13、config false 316/320（既定队列，非回归）。
 - 提交 d82b53f（39 文件 +3942/-85，--no-verify 判例）。七步合约流闭环：合同（intake REQ-FR-CREDENTIALS+config 4 绑定）→lint→contract→lifecycle→guard 分类→explain→stamp。
 - 下一片：36g（F3 lsp 三包+PRD 19.2 账本）。
+
+## 2026-11-14 — 36g 开工勘察（F3 lsp 三包全量）
+- resolve-plan-dir 命中 PLAN_ID=2026-10-21-agent-spec-contracts-from-prd；HEAD=d82b53f 工作树干净；36a-36f 全收口核对一致。
+- 勘察完成并落 findings「2026-11-14 — 36g 开工勘察」：dsh 三包源码全读（~2900 行）+测试矩阵枚举+fr 缝位全核（fs/subprocess 面齐备、tools body 协议、abort 平台缺口 findings:2148）。
+- 关键事实：dsh shipped 面零 bundle 挂 lsp；lsp-stdio servers 必填非空（默认 bundle 不可装）；fr-tools-builtin 已持 baked-off 工具诚实空壳；fr-schema 已有 tool-lsp rail；config 两枚 pending 待兑现。
+- 待用户裁决：Q1 合同载体 / Q2 中止载体 / Q3 provider 注销语义 / Q4 挂载。裁决后按七步合约流执行。
+
+## 2026-11-14 — 36g 四裁落定（用户裁决）
+- Q1=a 新 REQ 含服务+提供者：intake 新增 REQ-FR-LSP（fr-lsp/fr-lsp-stdio 服务面场景）；工具面五枚 lsp 场景留守 builtin-tools spec，其中「门控关闭」改为插件携带语义（测试随迁保名重绑）。
+- Q2=c 两者都做：tools 面增只读 abort 探针（{token}→{aborted,kind}）+ lsp-stdio 等待切片轮询（主路）；fr-tool-lsp 下传 timeoutMs 预算，lsp-stdio body 内截止兜底（探针缺席退化）。
+- Q3=a 自动回收（含内核）：provider 注册绑定调用方激活身份自动回收——dougong 内核改造与发布（按 dougong 需求文档惯例）。
+- Q4=a 全休眠：四 shipped bundle 均不挂三行（servers 必填非空 + dsh shipped 面同态）；e2e 经测试 patch 真装三工件。
+- 执行序：dougong 内核勘察与需求文档（Q3 前置）→ 合同管线（REQ-FR-LSP + builtin-tools 场景改写）→ 三 crate 实现 → 绑定 → 四关+七步收口。
+
+## 2026-11-14 — 36g 内核方案落定 + dougong 需求文档起草
+- 用户追加两裁：Q5=watch+alive（混合：eager 投递主路 + alive 惰性兜底）；Q6=双面都开（caller_activation 内核执法 + self_activation 自报）。
+- dougong 内核勘察完成（0.9.0 工作树）：HostExports v7 八字段（dougong-abi lib.rs:382-499）；激活 instance_id 单调不复用（dougong-dylib:104-107）；处置序=提供撤回/drain→dylib.gate 翻门（:2664-2673）→dylib.teardown 再置门（:2496）+实例锁+export→realm 收尾→reclaim（:924-931）；dylib.teardown 为 Orphanable（context.rs:754-767，fiber.rs run_one_disposer）；D31/D31-amended F1/F3/F8/F9 先例全读；入站 call 帧 lane 闭包（:2148-2162）可载线程本地调用方身份。
+- 需求文档已落：~/project/dougong/doc/maintenance/ownership_requirements.md（ABI v8；§1 九事实+需求方缺口/路径裁定；§2 G1-G9；§3 FR-V8-A..E（四字段契约/身份面/watch 登记与 LIFO 投递/activation_alive/零回归）；§4 不做；§5 验证锚 E2.*；§6 风险）。
+- 待用户确认需求文档后：dougong 实现→四关+两 demo→发布（push GitHub+tag+crates.io 判例）→ fr 升依赖。
+
+## 2026-11-14 — dougong 0.10.0 内核交付（ABI v8，36g Q3 前置）
+- 需求文档：doc/maintenance/ownership_requirements.md（定稿，六裁全采纳：watch+alive 混合、身份双面）；设计决定 D35 入 dougong-design.md；CHANGELOG 0.10.0；skill 文档 ABI v8 锚点同步（fr 侧 `.claude/skills` 为符号链接，自动同步）。
+- 实现：HostExports 尾追 self_activation/caller_activation/watch/activation_alive；Invoke::call_from 默认转发（in-process/wasm 零改动）；DylibInvoke lane 段线程本地守卫；watch 表+WATCHES_LIVE 空表短路+reclaim 清理；LIVE_ACTIVATIONS 存活集；投递在活性门翻转后、teardown export 前（LIFO、fail-soft、cleanup 预算内）。
+- 验证：fmt --all --check / clippy --workspace --all-targets -D warnings / test --workspace / doc -D warnings 四关全绿；四 demo（dylib/outbound/loader/wasm）exit 0；outbound_demo 增 watch 臂（登记→目标收 {owner}→处置→断言）；outbound_tests E2 族五测。
+- 发布：commit b04c3ea push GitHub master + tag v0.10.0 push；五件 crates.io 0.10.0 全发（abi→dougong→wasm→dylib→loader）。
+- fr 侧下一步：依赖升 0.10.0 + 全 cdylib 重编 → 合同管线（REQ-FR-LSP + builtin-tools 场景改写）→ fr-wire lsp/lsp-stdio 缝 + tools abort 探针 → 三 crate 实现 → 绑定/四关/七步收口。
+
+## 2026-11-14 — 36g 实现与绑定回执（F3 lsp 三包全量 + abort 探针，全量门跑动中）
+- **合同管线**：intake 新增 REQ-FR-LSP（6 条款+20 场景）+ REQ-FR-TOOLS-6（abort 探针）；import→23 需求全 re-accepted→draft-specs 全量再生→refine→HEAD 恢复 22 spec→新 LSP spec 手写（Decisions/Boundaries/20 场景真测选择器）；builtin-tools spec 两个 lsp 选择器改 `lsp_registration_pins_the_row`；tools spec 增探针场景；config spec 六枚 tool-lsp 选择器改 `tool_lsp_config_pins_the_caps` + 两枚 lsp-stdio 绑定 `lsp_stdio_rail_pins_the_servers`（bind-config-tests.py 同步）；三 spec lint 100%；knowledge 三门 0 errors。
+- **fr-wire**：`services::lsp`（DESCRIBE=0/REGISTER_PROVIDER=1/QUERY=2/RELEASE_BY_OWNER=3）+ `services::lsp_stdio`（DESCRIBE=0/QUERY=1）+ `tools::METHOD_ABORT_STATE=20`；`vtable::stub_host_exports` 测试骨架（61 处 HostExports 字面量改 struct update，fr-wire 新增 dougong-abi 依赖）。
+- **fr-tools**：abort-state 探针（registry.abort_state + dispatch 臂 + 等值钉测 + `abort_state_probe_reports_the_execution` 四臂测试）；serve 增 too_many_lines expect（含因）。
+- **fr-schema**：Schema::Any 变体（z.any 行）+ `lsp-stdio` rail（servers 逐键默认/约束）+ `fr-tool-lsp` 独立行（tool-lsp 组迁出 builtin namespace）；`tool_lsp_config_pins_the_caps`/`lsp_stdio_rail_pins_the_servers` 测试。
+- **fr-lsp**（新 crate）：registry（五拒原子回滚/选路/owner 释放/alive 修剪）+ shell（caller_activation 取 owner、provider 转发、RELEASE_BY_OWNER）；10 测。
+- **fr-tool-lsp**（新 crate）：catalog 常量迁入（生成脚本 OUT_LSP 分流，--check 绿）+ schema/render（catalog 方言 → tools 方言 standardize_required）+ 插件壳（section 注册、行注册、grant 到 tools、执行端点 解析→wd ensure→lsp QUERY（timeout_ms+abort_token）→value/error、render/present 端点、teardown 注销）；10 测。
+- **fr-lsp-stdio**（新 crate）：config/framing/translate 全量 + provider 核心（Connection 读线程+JSON-RPC 分发+服务器请求四臂；Instance initialize/utf16 协商/瞬态 didOpen→请求→didClose/归一化；每 workspace 队列+单飞池；传输失败单次重试（含握手）；deadline=非传输 cancel 阶梯（不重试）；abort 探针轮询阶梯；dispose 关闭阶梯（读线程贯穿握手）；fake faces 13 测）。
+- **fr-tools-builtin**：lsp 面全删（lsp_tools.rs/schema fns/registration/section gate/METHOD_LSP_*）；catalog_gen.rs 移除 LSP 常量。
+- **quality_scope_gates**：lsp 移出 PRD_44_TOOL_CARRIED_SEAMS、FR_WIRE_SERVICE_NAMES += lsp/lsp-stdio、载体断言删除（15/15 绿）。
+- **e2e**：`scripts/lsp-fixture-server.py` + `crates/fr/tests/lsp_e2e.rs`（两轮 mock SSE：模型调 lsp→真实 dylib 装配链→fixture stdio 服务器→渲染结果含 `/fixture/answer.rs:11:3`）；绿。
+- **bundle 测试**：`bundles_skip_the_lsp_rows`（四 bundle 零 lsp 行）；**PRD**：4.4 lsp 缝注记 + 19.2 条 55（工具载体/abort 探针/inject 偏差/所有权/全休眠）。
+- 当前：fmt 绿、clippy 全仓 -D warnings 绿；build+workspace test 全量门后台（/tmp/fr-36g-final-test1.log）跑动中；随后 doc、lifecycle（lsp/tools/builtin/config）、guard、explain、stamp、提交。
+
+## 2026-11-14 — 36g 收口回执（commit 待入）
+- 四关：fmt 绿；clippy --workspace --all-targets -D warnings 绿；build --workspace 绿；doc -D warnings EXIT=0；workspace test 31 套件全绿，全量并行两轮各出现一枚 headless_run::sigint 负载族失败（隔离 3/3 绿，CLAUDE.md 既定判例形状）；顺带根修 abiVersion 钉测 7→8（四 crate）与 tool-lsp timeout 断言 60000.0→60000。
+- lifecycle：lsp 20/20 q1.0；tools 21/21 q1.0；builtin-tools 411/411 q1.0（FR_DSH_SOURCE 必需）；config 318/0/2（余 2 skip=time-context F4 既定队列；36f 基线 316/0/4）。
+- guard：FAILED 2 线=config 2 skip+session-v4 1 skip（19.2 条 53 既有登记）——零新增失败线。
+- explain lsp 全 pass/computational；stamp 干跑：lsp true 20/20、tools true 21/21、builtin-tools true 411/411、config false 318/320（既定额）。
+- 七步闭环：合同（REQ-FR-LSP 6 条款+20 场景/REQ-FR-TOOLS-6）→lint 100%→contract→lifecycle→guard 分类→explain→stamp；提交与 19.2 账本同帖。

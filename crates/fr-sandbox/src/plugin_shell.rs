@@ -590,6 +590,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         }
     }
 
@@ -806,6 +807,7 @@ mod tests {
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
             realm_require: quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         };
         assert!(
             ShellState::try_new(

@@ -1391,6 +1391,7 @@ mod tests {
             realm_spawn: crate::plugin_shell::quiet_realm_spawn,
             realm_retire: crate::plugin_shell::quiet_realm_retire,
             realm_require: crate::plugin_shell::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         });
         (
             RunnerDeps {

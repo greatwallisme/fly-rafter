@@ -539,6 +539,7 @@ mod tests {
             realm_spawn: crate::generation::quiet_realm_spawn,
             realm_retire: crate::generation::quiet_realm_retire,
             realm_require: crate::generation::quiet_realm_require,
+            ..fr_wire::vtable::stub_host_exports()
         }
     }
 

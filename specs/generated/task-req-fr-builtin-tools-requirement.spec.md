@@ -1979,7 +1979,7 @@ Scenario: load_workspace_dependencies 行为 1
   那么 返回捆绑 Python+库路径与版本（numpy/pandas 等）；Node/pnpm 在 payload 提供时附上
 
 Scenario: lsp 调度与呈现
-  Test: lsp_registration_pins_the_row_with_the_gate_off
+  Test: lsp_registration_pins_the_row
   假设 合约要求的行为已实现
   当 读取工具 lsp 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
@@ -1991,7 +1991,7 @@ Scenario: lsp 参数越界拒绝
   那么 校验失败返回结构化错误且不执行
 
 Scenario: lsp 说明 section 注册
-  Test: lsp_registration_pins_the_row_with_the_gate_off
+  Test: lsp_registration_pins_the_row
   假设 组装系统提示词时
   当 扫描 section 注册表
   那么 工具 lsp 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取

@@ -10,6 +10,9 @@ categories.workspace = true
 description.workspace = true
 
 [dependencies]
+# The kernel ABI: the vtable scaffolding module mirrors HostExports (the
+# boundary form's shape; not a wire protocol).
+dougong-abi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

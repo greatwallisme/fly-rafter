@@ -107,6 +107,10 @@ pub const METHOD_SHAPE_DISPATCH_LOG: u32 = 18;
 /// publish there — no second consumer ever forms.
 pub const METHOD_DISPATCH_WAIT: u32 = 19;
 
+/// Reads one in-flight call's cancellation state (`{token}` →
+/// `{aborted, timeout_code?}`; the read-only probe for wire-body tools).
+pub const METHOD_ABORT_STATE: u32 = 20;
+
 /// Mirror of `tools/change` (the tool set changed).
 pub const EVENT_TOOLS_CHANGE: &str = "tools/change";
 /// Mirror of `tools/result` (one frozen final result).
@@ -535,6 +539,16 @@ pub struct FinishRequest {
 pub struct CancelRequest {
     /// The minted execution identity.
     pub token: ToolExecutionToken,
+}
+
+/// The abort-state reply: the caller signal's visible state.
+#[derive(Debug, Serialize)]
+pub struct AbortStateReply {
+    /// Whether the caller signal has aborted at all.
+    pub aborted: bool,
+    /// The timeout classification code when a deadline fired first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_code: Option<String>,
 }
 
 /// The set-approval request (Q109-A): one wire approval endpoint, or
@@ -1495,6 +1509,10 @@ impl ToolsService {
     /// Panics when an internal state lock (in-flight, settle, interner)
     /// is poisoned by a concurrent panic; every lock guard is short-lived
     /// and panic-free on its own path.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one dispatch arm per service method keeps the face comparable"
+    )]
     pub fn serve(&mut self, method: u32, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
         match method {
             METHOD_DESCRIBE => encode(&serde_json::json!({
@@ -1566,6 +1584,14 @@ impl ToolsService {
                 let request: CancelRequest = decode(payload, "cancel")?;
                 let aborted = self.registry.abort_caller(request.token);
                 encode(&CancelReply { aborted })
+            }
+            METHOD_ABORT_STATE => {
+                let request: CancelRequest = decode(payload, "abort-state")?;
+                let (aborted, timeout_code) = self.registry.abort_state(request.token);
+                encode(&AbortStateReply {
+                    aborted,
+                    timeout_code,
+                })
             }
             METHOD_SET_APPROVAL => {
                 let request: SetApprovalRequest = decode(payload, "set-approval")?;
