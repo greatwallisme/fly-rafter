@@ -4797,3 +4797,22 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 **fr 缝位事实**：fs 面 RESOLVE/PROCESS_PATH/FILE_URL/CONTAINS/STAT/STREAM_TEXT 齐备（stream_text 回全量 chunks）；subprocess 面 SPAWN（argv/cwd/env/stdio{stdin stream|ignore,stdout{max_bytes},stderr{max_bytes}}/grace_ms）/READ/WAIT/TERMINATE/RESOLVE_EXECUTABLE/WRITE/CLOSE_STDIN/WAIT_OUTPUT 齐备（M3 ACP 判例）。工具 wire body 协议=`{call}`→`{value}|{error{code,name,message}}`；execute 监听面走 ExecEnter/ExecReply（arm-deadline 在 execute 监听适配器，fused 信号对 wire body 不可见）。**已知平台缺口（findings:2148 既录）**：wire body 的 caller-abort 传播=滞后/未消费（fr-tools 实例锁被 dispatch 持有），AbortWatcher 只经 jobs kill-by-tool-call 对 shell 类生效；lsp 无 jobs 面 → 工具超时只能由 body 内部截止兑现。既有先例：MCP/子代理同为 wire body。
 
 **待裁决（问题单随本轮呈用户）**：Q1 合同载体；Q2 中止载体（body 截止兑现 vs 拉入 tools abort 探针）；Q3 provider 注销语义；Q4 挂载（三行全休眠 vs tui 挂——servers 必填非空使默认 bundle 不可装，dsh 同态）。
+
+## 2026-11-14 — 36h 负载 flake 根因：dougong 内核发布次序窗（active set vs state mirror）
+
+**结论**：负载族（host_boot/signals/headless_run resume 的 boot 失败）根因是 dougong `Fiber::cache_state` 的两段发布次序——状态 mirror+唤醒先于 strict 解析用的 active set 成员发布。wait_active 唤醒后立即做 strict `get` 的宿主（fr boot 的 relay_facts 即标准用法）会观察到「fiber Active 但服务不可见」，窗口 ~0.2-0.5ms，并发抢占下被拉宽到毫秒级；fr 的 fail-closed 把它升级成 boot 致命错误（exit 1），测试层表现为负载 flake。
+
+**代码链**（dougong 0.10.0 b04c3ea）：
+- `Context::require` context.rs:665-673：declared 判定依赖 `ctx.fiber()`；root 上下文无 fiber ⇒ 任何 get miss 报 `undeclared_dependency`（文本失真，不代表声明缺失）。
+- strict 解析 service.rs:165-185：slot 命中后 `root.fiber_is_active(provided.provider_uid)` 为假即 None。
+- 提供注册 service.rs:80-87：apply 体内 `ctx.provide` 立即入 reflect slot（早于 Active）。
+- `Fiber::cache_state` fiber.rs:505-527（修前）：compute_state → **mirror swap** → notify_waiters（唤醒 wait_active）→ mark_active/mark_inactive。mirror=Active 与 active set 之间无 happens-before。
+- `Fiber::wait_active` fiber.rs:1650-1671：只观察 mirror（且注册-复检防丢唤醒），不查 active set。
+- load_once fiber.rs:1230-1244：body 完成 → loaded=target → cache_state（mirror+mark）→ service::notify（消费者候选更新）→ bump_settle → publish_transition（状态迁移**日志**）。日志晚于 mark_active，故失败日志序列里 entry 的 `loading->active` 出现在 relay 失败之后，属正常发布次序而非矛盾。
+- 设计注释 shard.rs:136-144 已承认存在「mark_active 晚于 store insert」的 transient stale read，并以「post-load notify 后 check_impl 重解析」自愈假设接受——该自愈只覆盖声明式消费者，不覆盖 wait_active+一次性 strict 读的宿主。
+
+**fr 侧触发链**：assembly.rs:596-600（join_tree→rearm→spawn_watcher→relay_facts）；join_tree 对必需行（agent-loop/headless-entry）用 wait_active；唤醒后 rearm 读 mirror 得 parked=[]，relay 在 root ctx 上 `require::<Invoker>("headless-startup")` ⇒ 命中窗口即 boot fatal。
+
+**实证**：/tmp/fr-36h/ 战役（16 并发真进程 boot）修前 ~12%/boot relay 失败；heal 探针 168.871µs/467.976µs；修后 160/160 绿；sigint 单测载具修前 1/16 败（resume 子进程 exit 1）、修后 24/24 绿。
+
+**修复候选**（dougong 工作树，未提交）：cache_state 改为 Active 时 mark_active 先于 swap+notify；非 Active 时 mark_inactive 后于 swap+notify。不变量=「mirror=Active ⇒ 服务 strict 可解析」，且 active set 在撤回方向保持保守超集（槽位清除仍是唯一可见性门）。
