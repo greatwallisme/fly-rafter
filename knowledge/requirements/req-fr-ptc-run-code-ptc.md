@@ -39,81 +39,81 @@ Rule: REQ-FR-PTC-1 — node 子进程 strip-only 执行
 场景: 不可擦除语法 fail-closed 拒绝
   假设 程序含 strip-only 模式不可擦除的语法
   当 子进程装载程序时
-  那么 fail-closed 报错且不执行程序
+  那么 fail-closed 返回错误且不执行程序
 
 Rule: REQ-FR-PTC-2 — wire 帧协议
 
 场景: 超帧上限归类 protocol
   假设 一帧超过协议帧上限
   当 帧解析时
-  那么 该调用以 protocol 失败分类结算
+  那么 该调用返回 protocol 失败分类结算结果
 
 场景: 大输出触发有界写队列背压
   假设 子进程 stdout 大量输出
   当 写队列达到上限时
-  那么 应用背压，不无界缓冲
+  那么 应用背压并返回容量状态，不无界缓冲
 
 Rule: REQ-FR-PTC-3 — 失败分类全集
 
 场景: 程序超时归类 timeout
   假设 程序超过 timeout-ms 预算
   当 预算耗尽时
-  那么 失败分类为 timeout
+  那么 返回的失败分类为 timeout
 
 场景: 子进程异常退出归类 worker-exit
   假设 子进程非正常退出
   当 结算时
-  那么 失败分类为 worker-exit
+  那么 返回的失败分类为 worker-exit
 
 Rule: REQ-FR-PTC-4 — 能力面与预算
 
 场景: console 输出超预算归类 output-limit
   假设 程序 console 输出超过共享字节预算
   当 结算时
-  那么 失败分类为 output-limit
+  那么 返回的失败分类为 output-limit
 
 场景: 非 lossless JSON 值被拒
   假设 工具参数或返回值不可 lossless JSON 化
   当 程序调用该工具时
-  那么 该子调用报错
+  那么 该子调用返回错误
 
 Rule: REQ-FR-PTC-5 — 绑定名校验
 
 场景: 保留名绑定被拒
   假设 程序声明绑定名 console、__proto__、dunder 或保留字
   当 绑定名校验时
-  那么 拒绝该程序
+  那么 返回错误拒绝该程序
 
 Rule: REQ-FR-PTC-6 — 声明生成
 
 场景: TOOLS_SDK 声明覆盖全部工具
   假设 registry 已注册全部内置工具
   当 生成 TS 绑定声明文本时
-  那么 声明覆盖全部注册工具 schema 且经 order 5000 的 TOOLS_SDK section 下发
+  那么 声明输出覆盖全部注册工具 schema 且经 order 5000 的 TOOLS_SDK section 下发
 
 Rule: REQ-FR-PTC-7 — 子调度
 
 场景: 子调度回流完整管线并触发审批
   假设 程序内子调用命中需审批操作
   当 子调度回流管线时
-  那么 走同一审批 seam，未应答则 fail-closed
+  那么 走同一审批 seam，未应答则 fail-closed 返回错误
 
 场景: 子调用并发上限 submission-ordered
   假设 程序发起 11 个子调用且上限为 10
   当 并发提交时
-  那么 第 11 个排队，完成一个放行一个
+  那么 第 11 个排队，前一个结算后返回放行状态
 
 场景: 沙箱策略切换中止在跑程序
   假设 程序运行中权限模式切换
   当 切换结算时
-  那么 在跑程序被中止
+  那么 在跑程序被中止并输出中止状态
 
 Rule: REQ-FR-PTC-8 — 持久 REPL
 
 场景: persistent-in-memory 状态跨调用保留
   假设 execution-mode 为 persistent-in-memory 且同 state owner 连续两次调用
   当 第二次调用访问第一次的变量时
-  那么 状态保留可见
+  那么 状态保留可见并输出查询结果
 
 Rule: REQ-FR-PTC-9 — node 缺失 fail-closed
 
@@ -127,7 +127,7 @@ Rule: REQ-FR-PTC-6 — run_code 保留传输
 场景: run_code 不参与可过滤能力层
   假设 配置了工具过滤能力
   当 应用过滤时
-  那么 run_code 仍注册（mode 为 ptc 的保留传输），不可被过滤移除
+  那么 注册表输出中 run_code 仍注册（mode 为 ptc 的保留传输），不可被过滤移除
 
 Rule: REQ-FR-PTC-2 — 流式 stdout
 
@@ -141,14 +141,14 @@ Rule: REQ-FR-PTC-10 — 子调用协议
 场景: 子调用 id 与 pending 上限
   假设 程序并发提交超过 pending 双上限
   当 host 结算时
-  那么 超限以 protocol 失败，id 非严格递增亦然
+  那么 超限返回 protocol 失败，id 非严格递增亦然
 
 Rule: REQ-FR-PTC-11 — 审批升级
 
 场景: 升级路径判定
   假设 程序分别请求同模式、更宽模式与非目标模式升级
   当 approveEscalation 结算时
-  那么 同模式免审、合法宽模式走审批、非法目标直接抛错
+  那么 同模式免审、合法宽模式走审批、非法目标直接返回错误
 
 Rule: REQ-FR-PTC-3 — 失败分类精确触发（枚举生成）
 
@@ -197,7 +197,7 @@ Rule: REQ-FR-PTC-5 — 绑定名与注入细则
 场景: __proto__ 绑定按 own key 注入
   假设 程序声明名为 __proto__ 的绑定
   当 宿主构建绑定对象时
-  那么 不拒绝，经 null-prototype 对象 defineProperty 以普通 own key 注入
+  那么 不拒绝并输出注入结果，经 null-prototype 对象 defineProperty 以普通 own key 注入
 
 场景: error 成员位 dunder 拒绝
   假设 程序在 error 成员位声明 dunder 名绑定
@@ -209,33 +209,33 @@ Rule: REQ-FR-PTC-1 — 执行形态
 场景: 程序包装与严格求值
   假设 模型提交合法 TS 程序
   当 装载执行时
-  那么 程序包成 async function __dsh_program__ 经 stripTypeScriptTypes 后以 AsyncFunction('use strict') 求值
+  那么 程序输出包成 async function __dsh_program__ 经 stripTypeScriptTypes 后以 AsyncFunction('use strict') 求值
 
 场景: 程序 fs 访问按沙箱策略
   假设 程序内子调用触发文件系统访问
   当 沙箱策略结算该访问时
-  那么 按策略允许或拒绝，不因 PTC 路径一律禁止
+  那么 按策略允许或返回错误拒绝，不因 PTC 路径一律禁止
 
 Rule: REQ-FR-PTC-13 — 运行时默认值
 
 场景: PTC 默认值全表
   假设 部署未覆盖 ptc-runtime-node 配置
   当 读取生效配置时
-  那么 execution-mode 'per-call'、timeoutMs 120000、maxTimeoutMs 600000、maxOutputBytes 67108864、maxOldGenerationSizeMb 512、maxMessageBytes 134217728、maxPendingCalls 128、graceMs 3000
+  那么 配置输出 execution-mode 'per-call'、timeoutMs 120000、maxTimeoutMs 600000、maxOutputBytes 67108864、maxOldGenerationSizeMb 512、maxMessageBytes 134217728、maxPendingCalls 128、graceMs 3000
 
 Rule: REQ-FR-PTC-6 — 声明生成细则
 
 场景: 声明文本规范化
   假设 registry 含名称字典序交错、键含非裸标识符、JSDoc 含闭合序列的工具
   当 生成 TS 声明时
-  那么 工具按 name 字典序、非裸键 JSON 引号、JSDoc 转义闭合序列、additionalProperties!==false 追加 Record 重载、敌意 schema 降级 unknown
+  那么 声明输出工具按 name 字典序、非裸键 JSON 引号、JSDoc 转义闭合序列、additionalProperties!==false 追加 Record 重载、敌意 schema 降级 unknown
 
 Rule: REQ-FR-PTC-8 — 释放与单并发
 
 场景: 换策略须先 release
   假设 persistent-in-memory 进程存活且请求切换沙箱策略
   当 策略切换结算时
-  那么 先 release 旧进程再新建；进程存活期间同 owner 第二并发请求被拒
+  那么 先 release 旧进程再新建；进程存活期间同 owner 第二并发请求返回错误被拒
 
 Rule: REQ-FR-PTC-10 — dispatch-log 与背压
 
@@ -249,7 +249,7 @@ Rule: REQ-FR-PTC-12 — 坍缩调用
 场景: model-direct 调用在管线前坍缩
   假设 mode:ptc 下模型直接提交 run_code 以外的工具调用
   当 结算时
-  那么 在策略管线前以 UNKNOWN_TOOL 加路由文本终结，绕过 pre-execute 与 guards
+  那么 在策略管线前以 UNKNOWN_TOOL 加路由文本返回错误终结，绕过 pre-execute 与 guards
 
 ## Dependencies
 

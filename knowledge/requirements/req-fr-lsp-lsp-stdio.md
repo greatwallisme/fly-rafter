@@ -27,22 +27,22 @@ Rule: REQ-FR-LSP-1 — 注册表与选路
 场景: 末扩展名归一化
   假设 路径分别为 `src/Foo.TS`、`a/b/foo.d.ts`、`C:\proj\Main.CS`、`Makefile`、`.bashrc`、`dir.d/file`
   当 取末扩展名时
-  那么 前三者分别为 `.ts`/`.ts`/`.cs`，后三者不匹配任何路由
+  那么 输出前三者分别为 `.ts`/`.ts`/`.cs`，后三者不匹配任何路由
 
 场景: 注册五拒与冲突回滚
   假设 注册分别携带空 id、空扩展表、`.tar.gz` 非法扩展、空语言 id、同 provider 两形重复扩展
   当 注册时
-  那么 全部 `LSP_INVALID_PROVIDER`；重复 id 与跨 provider 扩展冲突 `LSP_CONFLICT`；后验冲突的注册整体回滚（先验合法的扩展不得被预留）
+  那么 全部返回 `LSP_INVALID_PROVIDER`；重复 id 与跨 provider 扩展冲突返回 `LSP_CONFLICT`；后验冲突的注册整体回滚（先验合法的扩展不得被预留）
 
 场景: 选路 order-independent 与释放
   假设 两个 provider 覆盖不同扩展
   当 以任意注册序查询两扩展时
-  那么 各自路由到正确 provider（languageId 注入）；owner 释放后同一扩展 `LSP_UNAVAILABLE`
+  那么 输出各自路由到正确 provider（languageId 注入）；owner 释放后同一扩展返回 `LSP_UNAVAILABLE`
 
 场景: 无路由拒绝
   假设 无 provider 覆盖该扩展
   当 查询时
-  那么 `LSP_UNAVAILABLE` 且消息逐字（`no LSP provider handles "<path>"`）
+  那么 返回 `LSP_UNAVAILABLE` 且消息逐字（`no LSP provider handles "<path>"`）
 
 Rule: REQ-FR-LSP-2 — stdio 提供者
 
@@ -54,22 +54,22 @@ Rule: REQ-FR-LSP-2 — stdio 提供者
 场景: initialize 与能力协商
   假设 服务器应答 capabilities（位置编码缺省或 utf-16）
   当 初始化完成时
-  那么 请求体含 processId=null/rootUri/workspaceFolders/capabilities；非 utf-16 协商拒；`initialized` 通告发出
+  那么 请求体包含 processId=null/rootUri/工作区目录列表/capabilities；非 utf-16 协商返回错误拒绝；`initialized` 通告发出
 
 场景: 瞬态文档生命周期与请求形状
   假设 一次 goToDefinition/findReferences/goToImplementation/hover 查询
   当 执行时
-  那么 先 didOpen（languageId/text/version 1）后请求后 didClose；findReferences 请求含 `context.includeDeclaration=true`；结果按 Location/LocationLink/Hover 归一化
+  那么 输出先 didOpen（languageId/text/version 1）后请求后 didClose；findReferences 请求包含 `context.includeDeclaration=true`；结果按 Location/LocationLink/Hover 归一化
 
 场景: 能力缺失拒绝
   假设 服务器未宣告对应 provider 能力或 textDocumentSync 不支持 open/close
   当 查询时
-  那么 `LSP_UNSUPPORTED_OPERATION`
+  那么 返回 `LSP_UNSUPPORTED_OPERATION`
 
 场景: 传输失败单次重试
   假设 已选进程在空闲或写路径死亡
   当 查询失败且原因属于传输面
-  那么 干净处置后替换进程重试一次；第二次失败原样上报
+  那么 干净处置后替换进程重试一次并输出结果；第二次失败原样上报
 
 场景: 关闭阶梯与在途收敛
   假设 插件 dispose 时存在在途查询/排队查询/空闲进程
@@ -84,29 +84,29 @@ Rule: REQ-FR-LSP-2 — stdio 提供者
 场景: 服务器请求应答四臂
   假设 服务器发起 workspace/configuration、三条 lifecycle 请求、workspace/applyEdit、未知方法
   当 应答时
-  那么 configuration 每项回静态值、lifecycle 回空、applyEdit 拒、未知拒（均不终止服务）
+  那么 configuration 每项返回静态值、lifecycle 返回空、applyEdit 返回错误拒绝、未知返回错误拒绝（均不终止服务）
 
 场景: abort 阶梯
   假设 查询在队列等待或请求在途时收到中止
   当 中止到达时
-  那么 队列等待立即放弃且不启动服务器；在途请求发 `$/cancelRequest` 并在 killGrace 内等结算，未结算即 teardown；预中止不产生 I/O
+  那么 队列等待立即放弃且不启动服务器；在途请求输出 `$/cancelRequest` 并在 killGrace 内等结算，未结算即 teardown；预中止不产生 I/O
 
 Rule: REQ-FR-LSP-3 — 所有权与取消载体
 
 场景: owner 取自身份
   假设 fr-lsp-stdio 在 setup 登记 provider
   当 注册分发运行在另一个插件的服务面内
-  那么 owner 取自内核 `caller_activation`（非请求体字段）
+  那么 返回的 owner 取自内核 `caller_activation`（非请求体字段）
 
 场景: watch 释放
   假设 fr-lsp-stdio 已登记 watch("lsp", release-by-owner)
   当 其激活处置时
-  那么 内核在活性门翻转后、teardown export 前投递 `{"owner": id}`，fr-lsp 按 owner 批量摘除路由与 id 预留
+  那么 内核在活性门翻转后、teardown export 前投递 `{"owner": id}`，fr-lsp 输出按 owner 批量摘除路由与 id 预留
 
 场景: alive 修剪残留
   假设 某 owner 的 teardown 被 cleanup 预算孤儿化且释放投递未达
   当 fr-lsp 下一次注册或查询时
-  那么 以 `activation_alive` 摘除已死 owner 的条目（查询撞死 owner 先摘后按 `LSP_UNAVAILABLE` 返回）
+  那么 输出以 `activation_alive` 摘除已死 owner 的条目（查询撞死 owner 先摘后按 `LSP_UNAVAILABLE` 返回）
 
 场景: 取消探针与 body 截止
   假设 工具调用超预算或调用方中止
@@ -118,14 +118,14 @@ Rule: REQ-FR-LSP-4 — 配置面
 场景: lsp-stdio rail 默认与约束
   假设 插件 fr-lsp-stdio 已注册
   当 读取解析后配置并校验时
-  那么 servers 逐键默认值按目录行生效、未知键拒、timer 上限与正整数约束生效
+  那么 servers 逐键默认值按目录行生效、未知键返回错误拒绝、timer 上限与正整数约束生效并输出
 
 Rule: REQ-FR-LSP-5 — 装配面
 
 场景: 四 bundle 零挂载
   假设 headless/tui/acp/sdk 四 bundle 装配
   当 检查装配清单时
-  那么 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行均缺席
+  那么 装配输出中 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行均缺席
 
 场景: e2e 真装三工件
   假设 测试 patch 挂三行 + mock stdio 服务器

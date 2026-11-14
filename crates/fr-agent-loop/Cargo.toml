@@ -7,7 +7,7 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Fly Rafter agent loop plugin: the per-session turn engine (inbox, seven-step driver, request projection, and stream settlement)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -40,6 +40,14 @@ fr-wire = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# The M1 stream-dispatch benchmark (REQ-FR-AGENT-LOOP-5).
+criterion.workspace = true
+
+[[bench]]
+name = "stream_dispatch"
+harness = false
 
 [lints]
 workspace = true

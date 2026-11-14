@@ -32,29 +32,29 @@ Rule: REQ-FR-COMPACTION-1 — 契约与 summarizer 提示词
 
 场景: summarizer 提示词逐字一致
   当 以脚本抽取 summarizer 提示词常量时
-  那么 与 dsh summarizer.ts:32-147 逐字一致，含 9 个固定 ## 节名与合并非复制规则
+  那么 输出与 dsh summarizer.ts:32-147 逐字一致，含 9 个固定 ## 节名与合并非复制规则
 
 场景: 摘要请求消息组成
   假设 压缩启动且表面节点 0 为 system/message
   当 构造摘要请求时
-  那么 消息含 system head、影子区消息按表面序、会话工具与恰一条全文为指令的 user 消息
+  那么 消息包含 system head、影子区消息按表面序、会话工具与恰一条全文为指令的 user 消息
 
 Rule: REQ-FR-COMPACTION-2 — 触发数学
 
 场景: 阈值计算与触发
   假设 上下文窗 200000、routed maxTokens 8192
   当 计算 thresholdTokens 时
-  那么 取 floor(min(200000×0.8, (200000−8192)−65536)) 且 measured totalTokens 达阈值即在 pre-step 触发
+  那么 返回取 floor(min(200000×0.8, (200000−8192)−65536)) 且 measured totalTokens 达阈值即在 pre-step 触发
 
 场景: 缺上下文窗跳过
   假设 adapter 未声明上下文窗
   当 解析目标压力时
-  那么 警告一次后跳过该 provider/model，不报错中断
+  那么 输出警告一次后跳过该 provider/model，不报错中断
 
 场景: 剪枝后复查
   假设 触发时先执行工具结果剪枝
   当 剪枝结算后
-  那么 复查 totalTokens，已低于阈值则不再压缩
+  那么 复查输出 totalTokens，已低于阈值则不再压缩
 
 Rule: REQ-FR-COMPACTION-3 — 摘要目标与参数
 
@@ -73,31 +73,31 @@ Rule: REQ-FR-COMPACTION-4 — fail-closed
 场景: 空文本拒绝
   假设 摘要流成功但零文本
   当 结算时
-  那么 报 summarization produced no text summary content
+  那么 返回错误 summarization produced no text summary content
 
 Rule: REQ-FR-COMPACTION-5 — 替换与收缩门
 
 场景: 替换消息形状
   假设 摘要文本就绪
   当 构造替换 user 消息时
-  那么 为 CHECKPOINT_PREAMBLE 加 <compacted-summary> 包裹与收尾标记
+  那么 输出为 CHECKPOINT_PREAMBLE 加 <compacted-summary> 包裹与收尾标记
 
 场景: 收缩门拒绝
   假设 框架后估算不小于影子区 tokens
   当 结算替换时
-  那么 拒绝并报 summary is not smaller than the shadowed content (N estimated framed tokens >= M)
+  那么 返回错误拒绝（summary is not smaller than the shadowed content (N estimated framed tokens >= M)）
 
 场景: summary-error waterfall 默认不恢复
   假设 摘要调用失败
   当 compaction/summary-error waterfall 裁决时
-  那么 recover 默认 false；重试时重备输入
+  那么 返回 recover 默认 false；重试时重备输入
 
 Rule: REQ-FR-COMPACTION-6 — 保留与选区
 
 场景: 保留边界与配平回退
   假设 尾部累积越过 retainTokens 且下一节点是半个 tool 对
   当 选区结算时
-  那么 边界回退到配平位置使 assistant tool-call/result 对不拆分，且永不含 node-0
+  那么 边界输出回退到配平位置使 assistant tool-call/result 对不拆分，且永不含 node-0
 
 场景: 非法保留配置拒绝装载
   假设 retainRatio ≥ thresholdRatio 或 resolved retainTokens ≥ thresholdTokens
@@ -121,31 +121,31 @@ Rule: REQ-FR-COMPACTION-8 — 持久括弧
 场景: 括弧事件序列
   假设 一次压缩成功
   当 检查日志时
-  那么 含 compaction/start 与 compaction/summary、replace-surface 与 compaction/end 的完整序列，失败 close 留可检测未配对 start
+  那么 日志输出包含 compaction/start 与 compaction/summary、replace-surface 与 compaction/end 的完整序列，失败 close 留可检测未配对 start
 
 场景: 全表面稳定性复查
   假设 摘要结算时表面已被并发修改
   当 复查时
-  那么 检出变化并按稳定性规则处理（放弃或重试）
+  那么 输出检出变化并按稳定性规则处理（放弃或重试）
 
 Rule: REQ-FR-COMPACTION-9 — 剪枝细则
 
 场景: 剪枝度量与标记
   假设 某工具结果含 10000 码点文本与非文本块
   当 剪枝结算时
-  那么 仅按文本码点计总量，超 8192 才剪，移除 [4096, total−1024) 段，标记一次逐字 \n\n[... tool result middle pruned ...]\n\n，非文本块保序
+  那么 输出仅按文本码点计总量，超 8192 才剪，移除 [4096, total−1024) 段，标记一次逐字 \n\n[... tool result middle pruned ...]\n\n，非文本块保序
 
 场景: 剪枝落盘形态
   假设 一次剪枝生效
   当 检查日志时
-  那么 append compaction/prune 影子事件与 surfaceOp replace 的 tool/result 且 sourceEventSeqs 恰含原 seq
+  那么 日志中出现 append compaction/prune 影子事件与 surfaceOp replace 的 tool/result 且 sourceEventSeqs 恰含原 seq
 
 Rule: REQ-FR-COMPACTION-10 — spill
 
 场景: spill 替换形状与 footer
   假设 某工具结果估算超 12500 tokens
   当 spill 结算时
-  那么 全文落盘、内联替换为头加 [...] 加尾加逐字 footer (Omitted N bytes.[ Omitted M images.] Full formatted result stored at: <locator>. <retrievalHint>)，read 工具与纯文本 PTC 子调用豁免
+  那么 全文落盘为文件、内联替换为头加 [...] 加尾加逐字 footer (Omitted N bytes.[ Omitted M images.] Full formatted result stored at: <locator>. <retrievalHint>)，read 工具与纯文本 PTC 子调用豁免
 
 场景: spill 存储与清扫
   假设 多会话产生 spill 文件且存在超 30 天旧文件
@@ -155,7 +155,7 @@ Rule: REQ-FR-COMPACTION-10 — spill
 场景: spill 失败保留内联
   假设 spill 落盘或替换任一步失败
   当 结算时
-  那么 警告 spill-policy: ...; keeping the inline content 并保留内联原文
+  那么 输出警告 spill-policy: ...; keeping the inline content 并保留内联原文
 
 Rule: REQ-FR-COMPACTION-12 — 图片卸载恢复
 
@@ -172,14 +172,14 @@ Rule: REQ-FR-COMPACTION-12 — 图片卸载恢复
 场景: 卸载投影 fail-closed
   假设 image/offload 事件 targets 含重复 seq 或越界索引或重复卸载
   当 投影重放时
-  那么 报错拒绝；合法 targets 将选中图置 offloaded:true 且消息身份与节点不变
+  那么 返回错误拒绝；合法 targets 将选中图置 offloaded:true 且消息身份与节点不变
 
 Rule: REQ-FR-COMPACTION-11 — 手动压缩
 
 场景: /compact 空闲限定与文案
   假设 agent 忙碌时执行 /compact
   当 结算时
-  那么 报 manual compaction requires an idle agent with no waking queued work；空闲成功时回 Compacted N history items (~M tokens).，无历史回 No compactable history yet.
+  那么 返回错误 manual compaction requires an idle agent with no waking queued work；空闲成功时回 Compacted N history items (~M tokens).，无历史回 No compactable history yet.
 
 ## Dependencies
 

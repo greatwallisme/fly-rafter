@@ -39,7 +39,7 @@ Rule: REQ-FR-SDK-1 — 传输与错误码
 
 场景: malformed 行忽略
   当 输入流中出现无法解析的行时
-  那么 忽略该行并继续服务
+  那么 忽略该行并继续服务（输出错误事件）
 
 Rule: REQ-FR-SDK-2 — 请求方法
 
@@ -56,7 +56,7 @@ Rule: REQ-FR-SDK-2 — 请求方法
 场景: resume 拒绝不存在与占用
   假设 目标会话不存在或正被占用
   当 session/resume 时
-  那么 拒绝该请求
+  那么 返回错误拒绝该请求
 
 场景: working-directory 相对解析
   假设 session/working-directory/set 携带相对路径
@@ -75,7 +75,7 @@ Rule: REQ-FR-SDK-2 — 请求方法
 
 场景: shutdown 进程级
   当 调用 shutdown 时
-  那么 进程级关停且协议内无 session/close
+  那么 进程级关停并输出退出结果，协议内无 session/close
 
 Rule: REQ-FR-SDK-3 — 下行通知
 
@@ -87,7 +87,7 @@ Rule: REQ-FR-SDK-3 — 下行通知
 场景: resume 历史不补发
   假设 目标会话已有历史事件
   当 session/resume 完成后产生新事件
-  那么 仅新提交的事件经 session.event 下发，历史事件不再补发
+  那么 仅新提交的事件经 session.event 下发，历史事件不再补发（输出无历史）
 
 场景: 通知先于 wait 响应
   假设 会话事件与 session/wait 同时在途
@@ -97,42 +97,42 @@ Rule: REQ-FR-SDK-3 — 下行通知
 场景: 未知事件类型透传
   假设 运行时产生未知 type 的事件
   当 转发 session.event 时
-  那么 按信封字段原样透传，不拒绝也不解释
+  那么 按信封字段原样透传输出，不拒绝也不解释
 
 场景: subagent 生命周期通知
   假设 主会话 spawn 子代理并结束
   当 子代理开始与结束时
-  那么 下行 subagent.started 与 subagent.finished 通知
+  那么 下行输出 subagent.started 与 subagent.finished 通知
 
 场景: status 转发不归属结果
   假设 某 turn 以错误结算
   当 session.status 转发时
-  那么 状态通知只反映 idle|running，不携带也不归属该 turn 的结果
+  那么 状态通知输出只反映 idle|running，不携带也不归属该 turn 的结果
 
 Rule: REQ-FR-SDK-5 — 无官方客户端
 
 场景: 仓库不提供客户端 SDK 产物
   当 检查交付物清单时
-  那么 不存在官方客户端 SDK 与 Python SDK 产物
+  那么 输出产物中不存在官方客户端 SDK 与 Python SDK
 
 Rule: REQ-FR-SDK-2 — 图片块准入
 
 场景: 图片块经 attachment store
   假设 session/prompt 的 contentBlocks 含 png/jpeg/webp/gif 图片块
   当 处理该请求时
-  那么 图片经 durable attachment store 准入并进入消息
+  那么 图片经 durable attachment store 准入并进入消息（日志中出现图片块）
 
 场景: 无 attachment store 时图片拒绝
   假设 装配中不存在 attachment store
   当 session/prompt 的 contentBlocks 含图片块
-  那么 该请求被拒绝，图片不进入消息
+  那么 该请求返回错误被拒绝，图片不进入消息
 
 Rule: REQ-FR-SDK-4 — serverInfo wire 稳定
 
 场景: serverInfo 名称冻结
   假设 SDK 服务器多次版本迭代
   当 检查 serverInfo.name 常量时
-  那么 恒为 fly-rafter-sdk-runtime 且 wire 层一经发布不改动
+  那么 返回恒为 fly-rafter-sdk-runtime 且 wire 层一经发布不改动
 
 Rule: REQ-FR-SDK-6 — 语义细则
 
@@ -146,69 +146,69 @@ Rule: REQ-FR-SDK-2 — 方法与通知枚举（枚举生成）
 场景: SDK initialize 契约
   假设 JSON-RPC 客户端连接
   当 调用 initialize 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/prompt 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/prompt 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/resume 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/resume 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/wait 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/wait 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/working-directory/get 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/working-directory/get 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/working-directory/set 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/working-directory/set 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK shutdown 契约
   假设 JSON-RPC 客户端连接
   当 调用 shutdown 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK 通知 session.event
   假设 运行时内会话活动
   当 触发 session.event 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 场景: SDK 通知 session.status
   假设 运行时内会话活动
   当 触发 session.status 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 场景: SDK 通知 subagent.started
   假设 运行时内会话活动
   当 触发 subagent.started 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 场景: SDK 通知 subagent.finished
   假设 运行时内会话活动
   当 触发 subagent.finished 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 Rule: REQ-FR-SDK-6 — 校验与关停序
 
 场景: initialize 参数校验
   假设 initialize 分别携带空串 reasoningEffort、非正或非整数 maxTokens
   当 处理时
-  那么 两种情形均报错；合法值正常受理；无适配器时仅 provider 为 deepseek-official 允许惰性挂载并做路由预检
+  那么 两种情形均返回错误；合法值照常受理；无适配器时仅 provider 为 deepseek-official 允许惰性挂载并做路由预检
 
 场景: wait 未知 id 报错
   假设 session/wait 携带从未存在的 sessionId
   当 处理时
-  那么 报错且不创建任何会话；等待循环在 whenIdle 且子孙完成且事件序未变时才退出
+  那么 返回错误且不创建任何会话；等待循环在 whenIdle 且子孙结算且事件序未变时才退出
 
 场景: loader 就绪与 shutdown 退出序
   假设 初始化请求先于插件装载完成到达、随后调用 shutdown
@@ -218,17 +218,17 @@ Rule: REQ-FR-SDK-6 — 校验与关停序
 场景: initialize 就绪边界三拒
   假设 initialize 尚未完成
   当 分别发送 session/prompt、session/resume 与工作目录请求
-  那么 三族请求一律拒绝；initialize 在装配 settle 后才应答
+  那么 三族请求一律返回错误拒绝；initialize 在装配 settle 后才应答
 
 场景: adapter 已注册不重挂
   假设 所选 provider 的适配器已注册
   当 处理 initialize 时
-  那么 不重复挂载，直接以既有适配器做路由预检；非 deepseek provider 无适配器时拒绝
+  那么 不重复挂载，直接以既有适配器做路由预检；非 deepseek provider 无适配器时返回错误拒绝
 
 场景: shutdown 竞速只退一次
   假设 shutdown 与 SIGINT 几乎同时到达
   当 结算时
-  那么 进程只执行一次关停序列：应答先行→flush 持久化→逆序 dispose→失败聚合后 exit 0；在途 resume 先完成再释放
+  那么 输出进程只执行一次关停序列：应答先行→flush 持久化→逆序 dispose→失败聚合后 exit 0；在途 resume 先结算再释放
 
 ## Dependencies
 

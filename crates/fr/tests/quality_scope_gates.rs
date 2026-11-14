@@ -12,11 +12,13 @@
 //! lints local definitions, never foreign field accesses).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use fr::assembly::{BootInvocation, compile_stage};
-use fr_config::EvalContext;
+use fr::assembly::{BootInvocation, boot, compile_stage, shutdown_tree};
+use fr_config::{EnvSnapshot, EvalContext};
 use serde_json::Value;
 
 /// The PRD 4.4 service-seam roster (23 names, dsh verbatim).
@@ -95,6 +97,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "token-meter",
     "tools",
     "user-questions",
+    "working-directory",
 ];
 
 /// The PRD 4.4 event roster (the eight dsh events plus the fr-added
@@ -137,18 +140,31 @@ const PRD_191_EXCLUDED_NAMES: &[&str] = &[
 /// The entry crates no domain crate may depend on (PRD 4.5 direction).
 const ENTRY_CRATES: &[&str] = &["fr-headless", "fr-tui", "fr-acp", "fr-sdk"];
 
-/// A throwaway `FR_HOME` (removed on drop; the `host_boot` precedent).
-struct TempHome(PathBuf);
+/// Serializes the tests that touch the process-global `FR_HOME` (the
+/// `host_boot` per-test gate precedent): the catalog boot's plugins read
+/// it during activation, so a staged home must never overlap another
+/// test's storage writes.
+static FR_HOME_GATE: Mutex<()> = Mutex::new(());
+
+fn home_gate() -> MutexGuard<'static, ()> {
+    FR_HOME_GATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A throwaway `FR_HOME` (removed and restored on drop; the `host_boot`
+/// precedent). Every user holds [`FR_HOME_GATE`] for its whole body.
+struct TempHome(PathBuf, Option<std::ffi::OsString>);
 
 impl TempHome {
     fn new(label: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("fr-22c-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp home created");
-        // SAFETY: this file holds a single FR_HOME-reading test, so no
-        // sibling test observes a torn value; the variable is the
-        // deployment channel the composition home resolution reads.
+        let previous = std::env::var_os("FR_HOME");
+        // SAFETY: every FR_HOME-reading test in this binary holds
+        // `FR_HOME_GATE` for its whole body, so no sibling observes a
+        // torn value; the variable is the deployment channel the
+        // composition home resolution reads.
         unsafe { std::env::set_var("FR_HOME", &dir) };
-        Self(dir)
+        Self(dir, previous)
     }
 
     fn path(&self) -> &Path {
@@ -159,6 +175,15 @@ impl TempHome {
 impl Drop for TempHome {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        // SAFETY: the gate is still held while locals drop in reverse
+        // order (this guard outlives the test body), and the variable is
+        // restored to exactly the pre-test value.
+        unsafe {
+            match &self.1 {
+                Some(value) => std::env::set_var("FR_HOME", value),
+                None => std::env::remove_var("FR_HOME"),
+            }
+        }
     }
 }
 
@@ -520,6 +545,7 @@ const CHECK_SCRIPTS: &[&str] = &[
     "extract-compaction-prompts",
     "generate-tool-catalog.py",
     "gen-golden-session.py",
+    "gen-config-catalog.py",
 ];
 
 /// 22c binding: the quality-gate wiring runs the fmt leg for real and
@@ -696,6 +722,188 @@ fn sources_contain_no_camel_case_identifiers() {
     assert!(hits.is_empty(), "camelCase identifiers: {hits:?}");
 }
 
+/// The composed tool-catalog method number (`crates/fr-tools/src/service.rs`
+/// `METHOD_LIST_ALL`); the host test reaches the tools service directly.
+const TOOLS_LIST_ALL: u32 = 16;
+
+/// Renders the tool catalog from the live headless composition.
+fn render_tool_catalog(home: &Path) -> String {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("catalog runtime");
+    runtime.block_on(async {
+        let mut invocation = BootInvocation::new("headless", None, Vec::new());
+        invocation.set_app_argv(vec!["--help".to_owned()]);
+        let mut live = boot(&invocation, home, &EnvSnapshot::neutral())
+            .await
+            .expect("the headless assembly boots for the catalog");
+        let invoker = live
+            .ctx
+            .require::<dougong::Invoker>("tools")
+            .expect("the tools service resolves");
+        let reply = invoker
+            .call(TOOLS_LIST_ALL, b"{}".to_vec())
+            .await
+            .expect("the tools listing replies");
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "the catalog boot shuts down cleanly");
+        let listing: Value = serde_json::from_slice(&reply).expect("the listing is JSON");
+        render_tool_markdown(&listing)
+    })
+}
+
+/// Renders every listed tool's input surface as a Markdown catalog.
+fn render_tool_markdown(listing: &Value) -> String {
+    let mut out = String::from(
+        "# Fly Rafter Tool Catalog\n\n\
+         > Generated from the live headless composition (`tools` service \
+         `METHOD_LIST_ALL`) by `generated_docs_replay_without_drift`. DO NOT EDIT.\n\
+         >\n\
+         > Regenerate with `FR_CATALOG_WRITE=1 cargo test -p fr --test \
+         quality_scope_gates generated_docs_replay_without_drift`.\n\
+         >\n\
+         > Dormant plugin rows (`lsp`) are not listed; a deployment patch enables \
+         them (PRD 19.2 条 55).\n\n",
+    );
+    let schemas = listing["schemas"]
+        .as_array()
+        .expect("the listing carries tool schemas");
+    write!(out, "Tools: {}.\n\n", schemas.len()).expect("catalog string");
+    for schema in schemas {
+        let name = schema["name"].as_str().expect("tool name");
+        let description = schema["description"].as_str().unwrap_or("");
+        write!(out, "## `{name}`\n\n{}\n\n", description.trim()).expect("catalog string");
+        let mut rows: Vec<[String; 6]> = Vec::new();
+        parameter_rows(&schema["parameters"], "", 2, &mut rows);
+        if rows.is_empty() {
+            out.push_str("该工具没有输入参数。\n\n");
+        } else {
+            out.push_str(
+                "| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |\n|---|---|---|---|---|---|\n",
+            );
+            for row in rows {
+                writeln!(out, "| {} |", row.join(" | ")).expect("catalog string");
+            }
+            out.push('\n');
+        }
+        if let Some(output) = schema["output"].as_object() {
+            let keys: Vec<&str> = output
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|properties| properties.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            if keys.is_empty() {
+                out.push_str("输出 schema：有。\n\n");
+            } else {
+                write!(out, "输出 schema 顶层键：{}。\n\n", keys.join(", "))
+                    .expect("catalog string");
+            }
+        }
+    }
+    out.trim_end().to_owned() + "\n"
+}
+
+/// One flattened parameter row (dotted nested paths, two levels deep).
+fn parameter_rows(schema: &Value, prefix: &str, depth: u32, rows: &mut Vec<[String; 6]>) {
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    for (name, property) in properties {
+        let path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        let default = property
+            .get("default")
+            .map_or_else(|| "—".to_owned(), json_cell);
+        let enum_text = property.get("enum").and_then(Value::as_array).map_or_else(
+            || "—".to_owned(),
+            |items| items.iter().map(json_cell).collect::<Vec<_>>().join(", "),
+        );
+        rows.push([
+            format!("`{path}`"),
+            schema_type(property),
+            if required.contains(&name.as_str()) {
+                "是"
+            } else {
+                "否"
+            }
+            .to_owned(),
+            default,
+            cell_text(&enum_text),
+            cell_text(
+                property
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            ),
+        ]);
+        if depth > 1 {
+            parameter_rows(property, &path, depth - 1, rows);
+        }
+    }
+}
+
+/// A short type label for one schema node.
+fn schema_type(schema: &Value) -> String {
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        return reference.rsplit('/').next().unwrap_or("ref").to_owned();
+    }
+    if let Some(kind) = schema.get("type") {
+        if let Some(text) = kind.as_str() {
+            return text.to_owned();
+        }
+        if let Some(items) = kind.as_array() {
+            return items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" 或 ");
+        }
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+            let mut variants: Vec<String> = branches.iter().map(schema_type).collect();
+            variants.sort();
+            variants.dedup();
+            return variants.join(" 或 ");
+        }
+    }
+    if schema.get("enum").is_some() {
+        return "enum".to_owned();
+    }
+    if schema.get("additionalProperties").is_some() {
+        return "object".to_owned();
+    }
+    "any".to_owned()
+}
+
+/// Renders one JSON scalar for a table cell.
+fn json_cell(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => cell_text(text),
+        other => cell_text(&other.to_string()),
+    }
+}
+
+/// Escapes one Markdown table cell.
+fn cell_text(text: &str) -> String {
+    text.replace('|', "\\|")
+        .replace('\n', " ")
+        .trim()
+        .to_owned()
+}
+
 /// 22c binding: every generated document replays without drift. The
 /// four native `--check` scripts compare in place; `extract-session-texts`
 /// has no check face (it always rewrites), so the test snapshots the
@@ -705,6 +913,15 @@ fn sources_contain_no_camel_case_identifiers() {
 fn generated_docs_replay_without_drift() {
     let root = workspace_root();
     let dsh = dsh_source();
+    let write_catalog = std::env::var("FR_CATALOG_WRITE").ok().as_deref() == Some("1");
+    if write_catalog {
+        let status = Command::new("python3")
+            .arg(root.join("scripts/gen-config-catalog.py"))
+            .current_dir(&root)
+            .status()
+            .expect("python3 is available to run the config catalog generator");
+        assert!(status.success(), "gen-config-catalog.py failed");
+    }
     for script in CHECK_SCRIPTS {
         let status = Command::new("python3")
             .arg(root.join("scripts").join(script))
@@ -736,6 +953,19 @@ fn generated_docs_replay_without_drift() {
         original, regenerated,
         "closer_text.rs drifted from repair.ts; rerun scripts/extract-session-texts.py"
     );
+    let _gate = home_gate();
+    let home = TempHome::new("catalog");
+    let rendered = render_tool_catalog(home.path());
+    let catalog = root.join("doc/catalog/tool-catalog.md");
+    if write_catalog {
+        std::fs::write(&catalog, &rendered).expect("tool catalog written");
+    } else {
+        let current = std::fs::read_to_string(&catalog).expect("tool catalog readable");
+        assert_eq!(
+            current, rendered,
+            "tool catalog drifted from the live composition; rerun with FR_CATALOG_WRITE=1"
+        );
+    }
 }
 
 /// 22c binding: `ctx.get(` never appears in live code (the unified
@@ -925,6 +1155,7 @@ fn collect_rs_inclusive(dir: &Path, out: &mut Vec<PathBuf>) {
 /// `presentCall` endpoint key).
 #[test]
 fn assembly_excludes_the_prd_191_items() {
+    let _gate = home_gate();
     let home = TempHome::new("scope");
     let ctx = EvalContext::process(true);
     let stage = compile_stage(

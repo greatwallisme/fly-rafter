@@ -36,22 +36,22 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: 覆盖行仅翻转 disabled
   假设 覆盖行仅携带 id 与 disabled:true 且未携 config 或 name
   当 合并到已存在的同名 id 行时
-  那么 仅该行 disabled 变为 true，name 与 config 保持不变
+  那么 输出中仅该行 disabled 变为 true，name 与 config 保持不变
 
 场景: 覆盖行整键替换 config
   假设 覆盖行携带新 config 对象
   当 合并到已存在 id 行时
-  那么 该行 config 整体替换为新对象（不深合并，旧键不保留）
+  那么 输出该行 config 整体替换为新对象（不深合并，旧键不保留）
 
 场景: 覆盖行未命中 id 警告跳过
   假设 覆盖行的 id 在装配中不存在
   当 合并时
-  那么 发出单条警告并跳过该行，不进 failures、不致命
+  那么 输出单条警告并跳过该行，不进 failures、不致命
 
 场景: 覆盖行 name 不匹配警告跳过
   假设 覆盖行 id 命中但 name 与既有行不同
   当 合并时
-  那么 发出单条警告并跳过该行，不致命
+  那么 输出单条警告并跳过该行，不致命
 
 场景: 装配层次自底向上展开
   假设 入口默认、profile、家目录 patch 与 --patch 各定义了同一 id
@@ -61,7 +61,7 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: insert 行向根插入并保持首插序
   假设 某 bundle 层以 insert 行插入两个新 id
   当 合并完成后
-  那么 新行按插入序追加于行列表尾，后续层可按 id 覆盖这些插入行
+  那么 输出中新行按插入序追加于行列表尾，后续层可按 id 覆盖这些插入行
 
 场景: profile 清单 bundle 栈按清单序叠加
   假设 profile.yml 的 bundles 列表为 [a, b] 且两者均为内置命名 bundle
@@ -71,7 +71,7 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: profile 清单未知名 skipped 警告非致命
   假设 profile.yml bundles 引用了不存在的 bundle 名
   当 装载该 profile 时
-  那么 该名进入 skipped 列表并附原因，其余 bundle 正常装载，不致命
+  那么 输出中该名进入 skipped 列表并附原因，其余 bundle 照常装载，不致命
 
 场景: profile 名校验拒绝非法名
   假设 profile 名为空、含 / 或 \、等于 . 或 ..、或为 node_modules
@@ -96,17 +96,17 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: 可选 patch 缺文件为空层
   假设 profile patch 与家目录 patch 文件均不存在
   当 装载时
-  那么 两处均按空层处理，不报错
+  那么 两处均按空层处理并返回空结果，不报错
 
 场景: --patch 缺文件报错
   假设 --patch 给出的路径不存在
   当 装载 overlays 时
-  那么 报错并终止启动
+  那么 返回错误并终止启动
 
 场景: patch 解析错误 fail-closed
   假设 任一层 patch 文件存在解析错误（行 schema 违例或子集外表达式）
   当 装载时
-  那么 报错并终止启动，不产生部分装配产物
+  那么 返回错误并终止启动，不产生部分装配产物
 
 场景: 可选 patch 读失败文案逐字对齐
   假设 profile patch 或家目录 patch 路径存在但不可读（如为目录）
@@ -133,7 +133,7 @@ Rule: REQ-FR-CONFIG-2 — 编译为 loader 文档
 场景: 编译产物为合法 loader 文档
   假设 一次完整装配展开完成
   当 编译并执行 Reconciler::replace 加 apply 时
-  那么 编译产物通过 dougong Config::parse，每行含 source/config/isolate
+  那么 编译产物输出通过 dougong Config::parse，每行含 source/config/isolate
 
 场景: insert 行相对路径锚定到补丁文件目录
   假设 某补丁文件以 insert 行插入 name 为 ./ext/libfoo.so 与 ../sib/bar.wasm 的插件
@@ -143,56 +143,56 @@ Rule: REQ-FR-CONFIG-2 — 编译为 loader 文档
 场景: 覆盖行 name 与无前缀相对 name 不锚定
   假设 覆盖行 name 为 ./matcher 或 insert 行 name 为 plugins/foo.so（无 ./ ../ 前缀）
   当 装载该补丁层时
-  那么 两处 name 保持原样（匹配器不锚定；无前缀含分隔符 name 保持字面路径）
+  那么 输出两处 name 保持原样（匹配器不锚定；无前缀含分隔符 name 保持字面路径）
 
 Rule: REQ-FR-CONFIG-3 — schema 校验不阻塞
 
 场景: 单行 config 校验失败不阻塞其余槽位
   假设 某插件行的 config 违反其 ConfigSchema
   当 执行装配收敛时
-  那么 该行进入 failures，其余插件正常装载
+  那么 输出中该行进入 failures，其余插件照常装载
 
 场景: 查无 schema 的行跳过校验
   假设 某行插件名在 fr-schema 注册表中无声明（如第三方字面路径工件）
   当 执行装配收敛时
-  那么 该行 config 不校验、照常装载，不进 failures（dsh absent 语义）
+  那么 输出中该行 config 不校验、照常装载，不进 failures（dsh absent 语义）
 
 场景: 同一声明派生校验与 JSON Schema 投影
   假设 fr-schema 描述符声明了候选枚举 string 字段与嵌套对象结构
   当 分别执行 validate 与 to_json_schema 时
-  那么 两者出自同一声明：validate 拒绝枚举外与结构违例值，投影产出 2020-12 关键词面 JSON Schema
+  那么 两者出自同一声明：validate 返回错误拒绝枚举外与结构违例值，投影输出 2020-12 关键词面 JSON Schema
 
 场景: 激活期链接副本再校验 fail-closed
   假设 插件工件激活体收到违反其 schema 的 config
   当 激活体顶部以 fr-schema 链接副本再校验时
-  那么 校验失败按插件装载失败 fail-closed，服务不激活
+  那么 校验失败返回错误并按插件装载失败 fail-closed，服务不激活
 
 Rule: REQ-FR-CONFIG-4 — 受限条件子集
 
 场景: 超出受限子集的条件表达式 fail-closed
   假设 patch 行使用任意 JS 表达式（如 getBuiltinModule 路径解析类）
   当 解析 fr.patch.yml 求值该表达式时
-  那么 求值失败进 failures 并按启动失败策略处理
+  那么 求值失败返回错误进 failures 并按启动失败策略处理
 
 场景: env 默认链与相等比较逐值求值
   假设 patch 行含 env.FR_PERMISSION_MODE ?? workspace-write 与 danger-full-access 相等比较
   当 分别在 FR_PERMISSION_MODE 设为 danger-full-access、其他值与未设置下求值时
-  那么 求值结果与 dsh process.env.DSH_PERMISSION_MODE ?? 'workspace-write' 逐值一致
+  那么 求值结果输出与 dsh 同名 env 表达式（含缺省回退）逐值一致
 
 场景: 裸 env 值读取作为配置值
   假设 patch 行 config 值为裸 env.FR_TOOLS_MODE 表达式
   当 求值时
-  那么 env 存在时取其字符串值，不存在时取 null
+  那么 返回值为 env 存在时的字符串值，不存在时为 null
 
 场景: profile-context 布尔门控
   假设 patch 行 disabled 为 profile-context 取反布尔（dsh !ctx.get('profileContext') 的 fr 等价物）
   当 分别在有与无入口 profile 上下文时求值
-  那么 有上下文时 disabled=false，无上下文时 disabled=true
+  那么 输出中有上下文时 disabled=false，无上下文时 disabled=true
 
 场景: 平台三元按字面语义求值
   假设 patch 行含 linux 平台三元
   当 在不同平台断言下求值时
-  那么 按平台真值选择分支，无 JS 求值器介入
+  那么 按平台真值选择分支，返回选中的分支值，无 JS 求值器介入
 
 Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 
@@ -213,7 +213,7 @@ Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 场景: default-only 不接受 --patch
   假设 --default-only 与 --patch 同时给出
   当 解析调用时
-  那么 报错终止
+  那么 返回错误终止
 
 场景: x-fr 扩展键与 entry 五态
   假设 运行 fr dump-config-schema
@@ -223,7 +223,7 @@ Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 场景: complete 为假退出码 1
   假设 装配存在 error 态 entry
   当 运行 fr dump-config-schema 时
-  那么 diagnostics 含该条且进程退出码为 1
+  那么 diagnostics 输出含该条且进程退出码为 1
 
 场景: 注册表命中投影 configN
   假设 装配行 name 命中 fr-schema 注册表
@@ -233,7 +233,7 @@ Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 场景: 同名异 schema 投影分裂告警
   假设 同一插件名的两行经 schema_of 命中不同声明
   当 运行 fr dump-config-schema 时
-  那么 config0/config1 按发现序分裂，ambiguity 警告入 diagnostics，complete 为假
+  那么 输出 config0/config1 按发现序分裂，ambiguity 警告入 diagnostics，complete 为假
 
 场景: 查无 schema 标注 absent
   假设 装配行 name 未命中 fr-schema 注册表
@@ -275,12 +275,12 @@ Rule: REQ-FR-CONFIG-6 — 关键默认值
 场景: 未配置时关键默认值生效
   假设 全默认配置启动
   当 读取解析后的配置时
-  那么 provider 为 deepseek-official、model 为 deepseek-flash、权限模式为 workspace-write、bash timeout-ms 为 60000
+  那么 返回 provider 为 deepseek-official、model 为 deepseek-flash、权限模式为工作区写模式、bash timeout-ms 为 60000
 
 场景: FR_PERMISSION_MODE 覆盖默认权限模式
   假设 FR_PERMISSION_MODE 为 read-only
   当 解析权限模式时
-  那么 生效 read-only 而非默认 workspace-write
+  那么 生效并返回 read-only 而非默认工作区写模式
 
 Rule: REQ-FR-CONFIG-7 — 宿主三件事
 
@@ -292,40 +292,40 @@ Rule: REQ-FR-CONFIG-7 — 宿主三件事
 场景: 事件泵转发入口信号
   假设 headless 任务、TUI 按键或 ACP/SDK 协议帧到达
   当 事件泵运转时
-  那么 信号被转发到对应入口插件的监听器
+  那么 信号被转发并出现在对应入口插件的监听器
 
 Rule: REQ-FR-CONFIG-8 — 两形态与信任校验
 
 场景: 第一方名解析为 wasm 被拒
   假设 patch 行 name 为 fr-session 且解析命中 <slug>.wasm 产物
   当 fr-config 信任边界校验时
-  那么 该行进入 failures 且不装载
+  那么 输出中该行进入 failures 且不装载
 
 场景: dylib 镜像永不卸载
   假设 已加载一个第三方 dylib 插件
   当 变更其补丁行并 reconcile 时
-  那么 代码镜像保持驻留不卸载，换版本要求重启进程
+  那么 代码镜像保持驻留不卸载（文件句柄保持），换版本要求重启进程
 
 场景: 第一方 dylib 工件缺失启动失败
   假设 patch 行 name 为 fr-session 且解析路径不存在对应 .so
   当 装配收敛时
-  那么 该行进入 failures 并按启动失败策略处理，其余槽不受影响
+  那么 输出中该行进入 failures 并按启动失败策略处理，其余槽不受影响
 
 场景: 装配产物不含 builtin source
   假设 默认 headless 装配展开完成
   当 检查编译产物全部 source.kind 时
-  那么 全部为 dylib，无任何 builtin 条目
+  那么 编译产物输出全部为 dylib，无任何 builtin 条目
 
 Rule: REQ-FR-CONFIG-9 — Invoker 接入与 realm
 
 场景: 会话 realm 域内解析不外泄
   假设 会话 realm 内放置了同名插件
   当 会话内 require 该服务时
-  那么 先命中域内实现，域内 provide 不外泄到全局默认
+  那么 选路返回域内实现，域内 provide 不外泄到全局默认
 
 场景: 插件经 Invoker 通道接入
   当 插件（第一方 dylib 或第三方 wasm）跨边界提供服务时
-  那么 经事件名加 JSON 载荷 schema 加方法号常量表的 Invoker 契约接入，且 descriptor 声明与能力自检通过
+  那么 经事件名加 JSON 载荷 schema 加方法号常量表的 Invoker 契约接入，调用返回约定应答，且 descriptor 声明与能力自检通过
 
 Rule: REQ-FR-CONFIG-1 — profile 机制
 
@@ -339,1209 +339,1209 @@ Rule: REQ-FR-CONFIG-6 — 默认值全表
 场景: 全表默认值逐项生效
   假设 全默认配置启动
   当 逐项读取会话存储路径、重复工具提醒阈值、glob 与 todo 配置时
-  那么 全部与 PRD 6.4 表一致
+  那么 输出全部与 PRD 6.4 表一致
 
 场景: dump-config 插件树与 dsh base patch 同型
   假设 默认装配导出 fr dump-config
   当 与 dsh packages/bundle/base/cordis.patch.yml 展开的插件树同型比对时
-  那么 插件名集合与默认配置逐行同型（品牌键除外）
+  那么 输出插件名集合与默认配置逐行同型（品牌键除外）
 
 Rule: REQ-FR-CONFIG-1 — disabled 行语义
 
 场景: disabled 行使插件不装载
   假设 后行将某 id 行置 disabled 为 true
   当 收敛时
-  那么 该插件不装载且编译产物不含该行实例
+  那么 该插件不装载且编译产物输出不含该行实例
 
 Rule: REQ-FR-CONFIG-2 — dylib 与 wasm source 装载
 
 场景: dylib 与 wasm source 行装载
   假设 装配分别包含第一方 dylib 行与第三方 wasm 行
   当 收敛时
-  那么 两种 source 按各自形态装载且能力边界生效
+  那么 两种 source 按各自形态装载，输出能力边界检查结果
 
 Rule: REQ-FR-CONFIG-2 — isolate 变更与幂等
 
 场景: isolate 变更触发 retire 加重插
   假设 某行的 isolate 列发生变化
   当 reconcile 时
-  那么 该插件先 retire 再重插，其余行不受影响
+  那么 输出中该插件先 retire 再重插，其余行不受影响
 
 场景: 重复收敛产出 unchanged
   假设 同一文档连续两次收敛
   当 第二次收敛时
-  那么 Report 仅含 unchanged，无 insert/update/retire
+  那么 Report 输出仅含 unchanged，无 insert/update/retire
 
 Rule: REQ-FR-CONFIG-10 — 默认装配树同型
 
 场景: 装配树名单 diff
   假设 以默认装配导出 dump-config
   当 与冻结的 M1 默认装配名单比对时
-  那么 id 集合一致且未记载默认值逐项命中；与 dsh base 全量集合的差集按 PRD 19.2 条 45 逐条登记
+  那么 id 集合输出一致且未记载默认值逐项命中；与 dsh base 全量集合的差集按 PRD 19.2 条 45 逐条登记
 
 Rule: REQ-FR-CONFIG-6 — 默认值全表枚举（枚举生成）
 
 场景: 默认值 provider
   假设 全默认配置启动
   当 读取 provider 时
-  那么 值为 deepseek-official
+那么 解析返回值 deepseek-official
 
 场景: 默认值 model
   假设 全默认配置启动
   当 读取 model 时
-  那么 值为 deepseek-flash
+那么 解析返回值 deepseek-flash
 
 场景: 默认值 permission-mode
   假设 全默认配置启动
   当 读取 permission-mode 时
-  那么 值为 workspace-write
+那么 解析返回默认权限模式值（PRD 6.4）
 
 场景: 默认值 approval-policy
   假设 全默认配置启动
   当 读取 approval-policy 时
-  那么 值为 ask
+那么 解析返回值 ask
 
 场景: 默认值 bash timeout-ms
   假设 全默认配置启动
   当 读取 bash timeout-ms 时
-  那么 值为 60000
+那么 解析返回值 60000
 
 场景: 默认值 repeat-thresholds
   假设 全默认配置启动
   当 读取 repeat-thresholds 时
-  那么 值为 [3,5,8]
+那么 解析返回值 [3,5,8]
 
 场景: 默认值 argumentsPreviewChars
   假设 全默认配置启动
   当 读取 argumentsPreviewChars 时
-  那么 值为 500
+那么 解析返回值 500
 
 场景: 默认值 sample-over-cap-glob-results
   假设 全默认配置启动
   当 读取 sample-over-cap-glob-results 时
-  那么 值为 false
+那么 解析返回值 false
 
 场景: 默认值 allow-parallel-in-progress
   假设 全默认配置启动
   当 读取 allow-parallel-in-progress 时
-  那么 值为 true
+那么 解析返回值 true
 
 场景: 默认值 pruner threshold
   假设 全默认配置启动
   当 读取 pruner threshold 时
-  那么 值为 8192
+那么 解析返回值 8192
 
 场景: 默认值 pruner head
   假设 全默认配置启动
   当 读取 pruner head 时
-  那么 值为 4096
+那么 解析返回值 4096
 
 场景: 默认值 pruner tail
   假设 全默认配置启动
   当 读取 pruner tail 时
-  那么 值为 1024
+那么 解析返回值 1024
 
 场景: 默认值 spill max-inline-tokens
   假设 全默认配置启动
   当 读取 spill max-inline-tokens 时
-  那么 值为 12500
+那么 解析返回值 12500
 
 场景: 默认值 agent-instructions maxBytes
   假设 全默认配置启动
   当 读取 agent-instructions maxBytes 时
-  那么 值为 65536
+那么 解析返回值 65536
 
 场景: 默认值 projection-cache
   假设 全默认配置启动
   当 读取 projection-cache 时
-  那么 值为 200 事件 5000ms
+那么 解析返回值 200 事件 5000ms
 
 场景: 默认值 web searchProvider
   假设 全默认配置启动
   当 读取 web searchProvider 时
-  那么 值为 deepseek-official
+那么 解析返回值 deepseek-official
 
 场景: 默认值 web fetchProvider
   假设 全默认配置启动
   当 读取 web fetchProvider 时
-  那么 值为 http
+那么 解析返回值 http
 
 场景: 默认值 tool-web searchTimeoutMs
   假设 全默认配置启动
   当 读取 tool-web searchTimeoutMs 时
-  那么 值为 60000
+那么 解析返回值 60000
 
 场景: 默认值 tools 默认 mode
   假设 全默认配置启动
   当 读取 tools 默认 mode 时
-  那么 值为 native
+那么 解析返回值 native
 
 场景: 默认值 storage-domain backend
   假设 全默认配置启动
   当 读取 storage-domain backend 时
-  那么 值为 json
+那么 解析返回值 json
 
 场景: 默认值 PTC execution-mode
   假设 全默认配置启动
   当 读取 PTC execution-mode 时
-  那么 值为 per-call
+那么 解析返回值 per-call
 
 场景: 默认值 PTC timeoutMs
   假设 全默认配置启动
   当 读取 PTC timeoutMs 时
-  那么 值为 120000
+那么 解析返回值 120000
 
 场景: 默认值 PTC maxTimeoutMs
   假设 全默认配置启动
   当 读取 PTC maxTimeoutMs 时
-  那么 值为 600000
+那么 解析返回值 600000
 
 场景: 默认值 PTC maxOutputBytes
   假设 全默认配置启动
   当 读取 PTC maxOutputBytes 时
-  那么 值为 64MiB
+那么 解析返回值 64MiB
 
 场景: 默认值 PTC maxOldGenerationSizeMb
   假设 全默认配置启动
   当 读取 PTC maxOldGenerationSizeMb 时
-  那么 值为 512
+那么 解析返回值 512
 
 场景: 默认值 PTC maxMessageBytes
   假设 全默认配置启动
   当 读取 PTC maxMessageBytes 时
-  那么 值为 128MiB
+那么 解析返回值 128MiB
 
 场景: 默认值 PTC maxPendingCalls
   假设 全默认配置启动
   当 读取 PTC maxPendingCalls 时
-  那么 值为 128
+那么 解析返回值 128
 
 场景: 默认值 PTC graceMs
   假设 全默认配置启动
   当 读取 PTC graceMs 时
-  那么 值为 3000
+那么 解析返回值 3000
 
 场景: 默认值 max-parallel-sub-calls
   假设 全默认配置启动
   当 读取 max-parallel-sub-calls 时
-  那么 值为 10
+那么 解析返回值 10
 
 场景: 默认值 maxParallelToolCalls
   假设 全默认配置启动
   当 读取 maxParallelToolCalls 时
-  那么 值为 10
+那么 解析返回值 10
 
 场景: 默认值 ACP session-list-page-size
   假设 全默认配置启动
   当 读取 ACP session-list-page-size 时
-  那么 值为 100
+那么 解析返回值 100
 
 场景: 默认值 retry maxRetries
   假设 全默认配置启动
   当 读取 retry maxRetries 时
-  那么 值为 5
+那么 解析返回值 5
 
 场景: 默认值 retry backoff initial
   假设 全默认配置启动
   当 读取 retry backoff initial 时
-  那么 值为 500ms
+那么 解析返回值 500ms
 
 场景: 默认值 retry backoff max
   假设 全默认配置启动
   当 读取 retry backoff max 时
-  那么 值为 10000ms
+那么 解析返回值 10000ms
 
 Rule: REQ-FR-CONFIG-6 — 插件 config 目录枚举（catalog 生成）
 
 场景: config dsh-agent-loop maxParallelToolCalls 默认
   假设 插件 dsh-agent-loop 已注册
   当 读取解析后配置时
-  那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的默认值按目录行实现
 
 场景: config dsh-agent-loop maxParallelToolCalls 约束
   假设 插件 dsh-agent-loop 已注册
   当 校验与生效时
-  那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-loop agents 默认
   假设 插件 dsh-agent-loop 已注册
   当 读取解析后配置时
-  那么 配置行 [agents:启动时创建/恢复的 agents] 的默认值按目录行实现
+那么 解析返回的配置行 [agents:启动时创建/恢复的 agents] 的默认值按目录行实现
 
 场景: config dsh-agent-loop agents 约束
   假设 插件 dsh-agent-loop 已注册
   当 校验与生效时
-  那么 配置行 [agents:启动时创建/恢复的 agents] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [agents:启动时创建/恢复的 agents] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-instructions projectRootMarkers 默认
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
-  那么 配置行 [projectRootMarkers:string[]（.git 等）] 的默认值按目录行实现
+那么 解析返回的配置行 [projectRootMarkers:string[]（.git 等）] 的默认值按目录行实现
 
 场景: config dsh-agent-instructions projectRootMarkers 约束
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
-  那么 配置行 [projectRootMarkers:string[]（.git 等）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [projectRootMarkers:string[]（.git 等）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-instructions maxBytes 默认
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
-  那么 配置行 [maxBytes:number（非正/非有限禁用加载）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxBytes:number（非正/非有限禁用加载）] 的默认值按目录行实现
 
 场景: config dsh-agent-instructions maxBytes 约束
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
-  那么 配置行 [maxBytes:number（非正/非有限禁用加载）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxBytes:number（非正/非有限禁用加载）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-instructions maxSourceBytes 默认
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
-  那么 配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的默认值按目录行实现
 
 场景: config dsh-agent-instructions maxSourceBytes 约束
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
-  那么 配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-tool-presentation / dsh-tools mode 默认
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 读取解析后配置时
-  那么 配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的默认值按目录行实现
+那么 解析返回的配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的默认值按目录行实现
 
 场景: config dsh-agent-tool-presentation / dsh-tools mode 约束
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 校验与生效时
-  那么 配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-tool-presentation / dsh-tools maxParallelSubCalls 默认
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 读取解析后配置时
-  那么 配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的默认值按目录行实现
 
 场景: config dsh-agent-tool-presentation / dsh-tools maxParallelSubCalls 约束
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 校验与生效时
-  那么 配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local dshHome 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的默认值按目录行实现
+那么 解析返回的配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的默认值按目录行实现
 
 场景: config dsh-attachment-local dshHome 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImageBytes 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImageBytes:20MiB] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImageBytes:20MiB] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImageBytes 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImageBytes:20MiB] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImageBytes:20MiB] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImagesPerMessage 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImagesPerMessage:20] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImagesPerMessage:20] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImagesPerMessage 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImagesPerMessage:20] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImagesPerMessage:20] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxMessageImageBytes 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxMessageImageBytes:200MiB] 的默认值按目录行实现
+那么 解析返回的配置行 [maxMessageImageBytes:200MiB] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxMessageImageBytes 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxMessageImageBytes:200MiB] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxMessageImageBytes:200MiB] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImagePixels 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImagePixels:64000000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImagePixels:64000000] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImagePixels 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImagePixels:64000000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImagePixels:64000000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImageDimension 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImageDimension:8192px] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImageDimension:8192px] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImageDimension 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImageDimension:8192px] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImageDimension:8192px] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） cwd 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [cwd:Volatile:process.cwd()] 的默认值按目录行实现
+那么 解析返回的配置行 [cwd:Volatile:process.cwd()] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） cwd 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [cwd:Volatile:process.cwd()] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [cwd:Volatile:process.cwd()] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） timeoutMs 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [timeoutMs:Volatile:120000] 的默认值按目录行实现
+那么 解析返回的配置行 [timeoutMs:Volatile:120000] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） timeoutMs 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [timeoutMs:Volatile:120000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeoutMs:Volatile:120000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） maxTimeoutMs 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [maxTimeoutMs:Volatile:600000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxTimeoutMs:Volatile:600000] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） maxTimeoutMs 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [maxTimeoutMs:Volatile:600000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxTimeoutMs:Volatile:600000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） maxOutputBytes 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） maxOutputBytes 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic auto 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [auto:true] 的默认值按目录行实现
+那么 解析返回的配置行 [auto:true] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic auto 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [auto:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [auto:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic thresholdRatio 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [thresholdRatio:0.8] 的默认值按目录行实现
+那么 解析返回的配置行 [thresholdRatio:0.8] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic thresholdRatio 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [thresholdRatio:0.8] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [thresholdRatio:0.8] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic headroomTokens 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [headroomTokens:65536] 的默认值按目录行实现
+那么 解析返回的配置行 [headroomTokens:65536] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic headroomTokens 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [headroomTokens:65536] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [headroomTokens:65536] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic retainRatio 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的默认值按目录行实现
+那么 解析返回的配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic retainRatio 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic compactionRetries 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [compactionRetries:1] 的默认值按目录行实现
+那么 解析返回的配置行 [compactionRetries:1] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic compactionRetries 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [compactionRetries:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [compactionRetries:1] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic maxOverflowRetries 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOverflowRetries:1（0 禁恢复）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOverflowRetries:1（0 禁恢复）] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic maxOverflowRetries 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [maxOverflowRetries:1（0 禁恢复）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOverflowRetries:1（0 禁恢复）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-tool-result-pruner thresholdChars 默认
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
-  那么 配置行 [thresholdChars:8192（Unicode 码点）] 的默认值按目录行实现
+那么 解析返回的配置行 [thresholdChars:8192（Unicode 码点）] 的默认值按目录行实现
 
 场景: config dsh-compaction-tool-result-pruner thresholdChars 约束
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
-  那么 配置行 [thresholdChars:8192（Unicode 码点）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [thresholdChars:8192（Unicode 码点）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-tool-result-pruner headChars 默认
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
-  那么 配置行 [headChars:4096] 的默认值按目录行实现
+那么 解析返回的配置行 [headChars:4096] 的默认值按目录行实现
 
 场景: config dsh-compaction-tool-result-pruner headChars 约束
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
-  那么 配置行 [headChars:4096] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [headChars:4096] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-tool-result-pruner tailChars 默认
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
-  那么 配置行 [tailChars:1024] 的默认值按目录行实现
+那么 解析返回的配置行 [tailChars:1024] 的默认值按目录行实现
 
 场景: config dsh-compaction-tool-result-pruner tailChars 约束
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
-  那么 配置行 [tailChars:1024] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [tailChars:1024] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-credentials-local watch 默认
   假设 插件 dsh-credentials-local 已注册
   当 读取解析后配置时
-  那么 配置行 [watch:true] 的默认值按目录行实现
+那么 解析返回的配置行 [watch:true] 的默认值按目录行实现
 
 场景: config dsh-credentials-local watch 约束
   假设 插件 dsh-credentials-local 已注册
   当 校验与生效时
-  那么 配置行 [watch:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [watch:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-credentials-local debounceMs 默认
   假设 插件 dsh-credentials-local 已注册
   当 读取解析后配置时
-  那么 配置行 [debounceMs:100] 的默认值按目录行实现
+那么 解析返回的配置行 [debounceMs:100] 的默认值按目录行实现
 
 场景: config dsh-credentials-local debounceMs 约束
   假设 插件 dsh-credentials-local 已注册
   当 校验与生效时
-  那么 配置行 [debounceMs:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [debounceMs:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-headless task 默认
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
-  那么 配置行 [task:-（省略来自 stdin）] 的默认值按目录行实现
+那么 解析返回的配置行 [task:-（省略来自 stdin）] 的默认值按目录行实现
 
 场景: config dsh-headless task 约束
   假设 插件 dsh-headless 已注册
   当 校验与生效时
-  那么 配置行 [task:-（省略来自 stdin）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [task:-（省略来自 stdin）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-headless sessionId 默认
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
-  那么 配置行 [sessionId:-（无存储会话则失败）] 的默认值按目录行实现
+那么 解析返回的配置行 [sessionId:-（无存储会话则失败）] 的默认值按目录行实现
 
 场景: config dsh-headless sessionId 约束
   假设 插件 dsh-headless 已注册
   当 校验与生效时
-  那么 配置行 [sessionId:-（无存储会话则失败）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [sessionId:-（无存储会话则失败）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-headless json 默认
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
-  那么 配置行 [json:false] 的默认值按目录行实现
+那么 解析返回的配置行 [json:false] 的默认值按目录行实现
 
 场景: config dsh-headless json 约束
   假设 插件 dsh-headless 已注册
   当 校验与生效时
-  那么 配置行 [json:false] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [json:false] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local maxConcurrentJobsPerOwner 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxConcurrentJobsPerOwner:10] 的默认值按目录行实现
+那么 解析返回的配置行 [maxConcurrentJobsPerOwner:10] 的默认值按目录行实现
 
 场景: config dsh-jobs-local maxConcurrentJobsPerOwner 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [maxConcurrentJobsPerOwner:10] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxConcurrentJobsPerOwner:10] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local retainBytes 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [retainBytes:262144] 的默认值按目录行实现
+那么 解析返回的配置行 [retainBytes:262144] 的默认值按目录行实现
 
 场景: config dsh-jobs-local retainBytes 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [retainBytes:262144] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [retainBytes:262144] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local settledRetainBytes 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [settledRetainBytes:16384] 的默认值按目录行实现
+那么 解析返回的配置行 [settledRetainBytes:16384] 的默认值按目录行实现
 
 场景: config dsh-jobs-local settledRetainBytes 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [settledRetainBytes:16384] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [settledRetainBytes:16384] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local pumpPollMs 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [pumpPollMs:150] 的默认值按目录行实现
+那么 解析返回的配置行 [pumpPollMs:150] 的默认值按目录行实现
 
 场景: config dsh-jobs-local pumpPollMs 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [pumpPollMs:150] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [pumpPollMs:150] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-llm-deepseek-api-key apiKeyEnv 默认
   假设 插件 dsh-llm-deepseek-api-key 已注册
   当 读取解析后配置时
-  那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的默认值按目录行实现
+那么 解析返回的配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的默认值按目录行实现
 
 场景: config dsh-llm-deepseek-api-key apiKeyEnv 约束
   假设 插件 dsh-llm-deepseek-api-key 已注册
   当 校验与生效时
-  那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-llm-pi-ai providers 默认
   假设 插件 dsh-llm-pi-ai 已注册
   当 读取解析后配置时
-  那么 配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的默认值按目录行实现
+那么 解析返回的配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的默认值按目录行实现
 
 场景: config dsh-llm-pi-ai providers 约束
   假设 插件 dsh-llm-pi-ai 已注册
   当 校验与生效时
-  那么 配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-lsp-stdio servers 默认
   假设 插件 dsh-lsp-stdio 已注册
   当 读取解析后配置时
-  那么 配置行 [servers:Record 非空] 的默认值按目录行实现
+那么 解析返回的配置行 [servers:Record 非空] 的默认值按目录行实现
 
 场景: config dsh-lsp-stdio servers 约束
   假设 插件 dsh-lsp-stdio 已注册
   当 校验与生效时
-  那么 配置行 [servers:Record 非空] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [servers:Record 非空] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） serverName 默认
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 读取解析后配置时
-  那么 配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的默认值按目录行实现
+那么 解析返回的配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的默认值按目录行实现
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） serverName 约束
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 校验与生效时
-  那么 配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） maxInstructionBytes 默认
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 读取解析后配置时
-  那么 配置行 [maxInstructionBytes:32768] 的默认值按目录行实现
+那么 解析返回的配置行 [maxInstructionBytes:32768] 的默认值按目录行实现
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） maxInstructionBytes 约束
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 校验与生效时
-  那么 配置行 [maxInstructionBytes:32768] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxInstructionBytes:32768] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-permission-presets presets 默认
   假设 插件 dsh-permission-presets 已注册
   当 读取解析后配置时
-  那么 配置行 [presets:Record（默认 workspace-write=workspace-write+ask、danger-full-access=danger+never；custom/auto 保留）] 的默认值按目录行实现
+那么 解析返回的配置行 [presets] 的默认值按目录行实现
 
 场景: config dsh-permission-presets presets 约束
   假设 插件 dsh-permission-presets 已注册
   当 校验与生效时
-  那么 配置行 [presets:Record（默认 workspace-write=workspace-write+ask、danger-full-access=danger+never；custom/auto 保留）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [presets] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-permission-presets defaultPreset 默认
   假设 插件 dsh-permission-presets 已注册
   当 读取解析后配置时
-  那么 配置行 [defaultPreset:Volatile] 的默认值按目录行实现
+那么 解析返回的配置行 [defaultPreset:Volatile] 的默认值按目录行实现
 
 场景: config dsh-permission-presets defaultPreset 约束
   假设 插件 dsh-permission-presets 已注册
   当 校验与生效时
-  那么 配置行 [defaultPreset:Volatile] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [defaultPreset:Volatile] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-plan-mode section 默认
   假设 插件 dsh-plan-mode 已注册
   当 读取解析后配置时
-  那么 配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的默认值按目录行实现
+那么 解析返回的配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的默认值按目录行实现
 
 场景: config dsh-plan-mode section 约束
   假设 插件 dsh-plan-mode 已注册
   当 校验与生效时
-  那么 配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-ptc-runtime-node launch 默认
   假设 插件 dsh-ptc-runtime-node 已注册
   当 读取解析后配置时
-  那么 配置行 [launch:node-script|embedded] 的默认值按目录行实现
+那么 解析返回的配置行 [launch:node-script|embedded] 的默认值按目录行实现
 
 场景: config dsh-ptc-runtime-node launch 约束
   假设 插件 dsh-ptc-runtime-node 已注册
   当 校验与生效时
-  那么 配置行 [launch:node-script|embedded] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [launch:node-script|embedded] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-ptc-runtime-node executionMode 默认
   假设 插件 dsh-ptc-runtime-node 已注册
   当 读取解析后配置时
-  那么 配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的默认值按目录行实现
+那么 解析返回的配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的默认值按目录行实现
 
 场景: config dsh-ptc-runtime-node executionMode 约束
   假设 插件 dsh-ptc-runtime-node 已注册
   当 校验与生效时
-  那么 配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-repeat-tool-reminder thresholds 默认
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 读取解析后配置时
-  那么 配置行 [thresholds:[3,5,8]] 的默认值按目录行实现
+那么 解析返回的配置行 [thresholds:[3,5,8]] 的默认值按目录行实现
 
 场景: config dsh-repeat-tool-reminder thresholds 约束
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 校验与生效时
-  那么 配置行 [thresholds:[3,5,8]] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [thresholds:[3,5,8]] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-repeat-tool-reminder argumentsPreviewChars 默认
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 读取解析后配置时
-  那么 配置行 [argumentsPreviewChars:500] 的默认值按目录行实现
+那么 解析返回的配置行 [argumentsPreviewChars:500] 的默认值按目录行实现
 
 场景: config dsh-repeat-tool-reminder argumentsPreviewChars 约束
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 校验与生效时
-  那么 配置行 [argumentsPreviewChars:500] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [argumentsPreviewChars:500] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-sandbox-policy mode 默认
   假设 插件 dsh-sandbox-policy 已注册
   当 读取解析后配置时
-  那么 配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的默认值按目录行实现
+那么 解析返回的配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的默认值按目录行实现
 
 场景: config dsh-sandbox-policy mode 约束
   假设 插件 dsh-sandbox-policy 已注册
   当 校验与生效时
-  那么 配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-sandbox-policy workspaceRoot 默认
   假设 插件 dsh-sandbox-policy 已注册
   当 读取解析后配置时
-  那么 配置行 [workspaceRoot:process.cwd()] 的默认值按目录行实现
+那么 解析返回的工作目录配置行默认值按目录行实现（根取进程 cwd）
 
 场景: config dsh-sandbox-policy workspaceRoot 约束
   假设 插件 dsh-sandbox-policy 已注册
   当 校验与生效时
-  那么 配置行 [workspaceRoot:process.cwd()] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，工作目录配置行的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-schedule deliveryHistoryDays 默认
   假设 插件 dsh-schedule 已注册
   当 读取解析后配置时
-  那么 配置行 [deliveryHistoryDays:30] 的默认值按目录行实现
+那么 解析返回的配置行 [deliveryHistoryDays:30] 的默认值按目录行实现
 
 场景: config dsh-schedule deliveryHistoryDays 约束
   假设 插件 dsh-schedule 已注册
   当 校验与生效时
-  那么 配置行 [deliveryHistoryDays:30] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [deliveryHistoryDays:30] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-schedule deliveryHistoryRecords 默认
   假设 插件 dsh-schedule 已注册
   当 读取解析后配置时
-  那么 配置行 [deliveryHistoryRecords:200] 的默认值按目录行实现
+那么 解析返回的配置行 [deliveryHistoryRecords:200] 的默认值按目录行实现
 
 场景: config dsh-schedule deliveryHistoryRecords 约束
   假设 插件 dsh-schedule 已注册
   当 校验与生效时
-  那么 配置行 [deliveryHistoryRecords:200] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [deliveryHistoryRecords:200] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 默认
   假设 插件 dsh-sdk-jsonrpc-server 已注册
   当 读取解析后配置时
-  那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxTokensAsSuccess:-（默认 false）] 的默认值按目录行实现
 
 场景: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 约束
   假设 插件 dsh-sdk-jsonrpc-server 已注册
   当 校验与生效时
-  那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxTokensAsSuccess:-（默认 false）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-persistence-jsonl root 默认
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
-  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的默认值按目录行实现
+  那么 解析返回的配置行 [root] 的默认值按目录行实现
 
 场景: config dsh-session-persistence-jsonl root 约束
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
-  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+  那么 校验失败时返回错误，配置行 [root] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-persistence-jsonl listConcurrency 默认
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
-  那么 配置行 [listConcurrency:3] 的默认值按目录行实现
+那么 解析返回的配置行 [listConcurrency:3] 的默认值按目录行实现
 
 场景: config dsh-session-persistence-jsonl listConcurrency 约束
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
-  那么 配置行 [listConcurrency:3] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [listConcurrency:3] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite journalMode 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [journalMode:'wal'] 的默认值按目录行实现
+那么 解析返回的配置行 [journalMode:'wal'] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite journalMode 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [journalMode:'wal'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [journalMode:'wal'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite defaultLimit 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [defaultLimit:20] 的默认值按目录行实现
+那么 解析返回的配置行 [defaultLimit:20] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite defaultLimit 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [defaultLimit:20] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [defaultLimit:20] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite maxLimit 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [maxLimit:100] 的默认值按目录行实现
+那么 解析返回的配置行 [maxLimit:100] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite maxLimit 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [maxLimit:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxLimit:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite snippetChars 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [snippetChars:240] 的默认值按目录行实现
+那么 解析返回的配置行 [snippetChars:240] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite snippetChars 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [snippetChars:240] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [snippetChars:240] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite persistedReadConcurrency 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [persistedReadConcurrency:4] 的默认值按目录行实现
+那么 解析返回的配置行 [persistedReadConcurrency:4] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite persistedReadConcurrency 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [persistedReadConcurrency:4] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [persistedReadConcurrency:4] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite preparedSessionCacheSize 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [preparedSessionCacheSize:5] 的默认值按目录行实现
+那么 解析返回的配置行 [preparedSessionCacheSize:5] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite preparedSessionCacheSize 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [preparedSessionCacheSize:5] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [preparedSessionCacheSize:5] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-skill-filesystem providerName 默认
   假设 插件 dsh-skill-filesystem 已注册
   当 读取解析后配置时
-  那么 配置行 [providerName:'filesystem'] 的默认值按目录行实现
+那么 解析返回的配置行 [providerName:'filesystem'] 的默认值按目录行实现
 
 场景: config dsh-skill-filesystem providerName 约束
   假设 插件 dsh-skill-filesystem 已注册
   当 校验与生效时
-  那么 配置行 [providerName:'filesystem'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [providerName:'filesystem'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-spill-local cleanupPeriodDays 默认
   假设 插件 dsh-spill-local 已注册
   当 读取解析后配置时
-  那么 配置行 [cleanupPeriodDays:30（0 禁清理）] 的默认值按目录行实现
+那么 解析返回的配置行 [cleanupPeriodDays:30（0 禁清理）] 的默认值按目录行实现
 
 场景: config dsh-spill-local cleanupPeriodDays 约束
   假设 插件 dsh-spill-local 已注册
   当 校验与生效时
-  那么 配置行 [cleanupPeriodDays:30（0 禁清理）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [cleanupPeriodDays:30（0 禁清理）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-spill-policy maxInlineTokens 默认
   假设 插件 dsh-spill-policy 已注册
   当 读取解析后配置时
-  那么 配置行 [maxInlineTokens:-（省略禁保留）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxInlineTokens:-（省略禁保留）] 的默认值按目录行实现
 
 场景: config dsh-spill-policy maxInlineTokens 约束
   假设 插件 dsh-spill-policy 已注册
   当 校验与生效时
-  那么 配置行 [maxInlineTokens:-（省略禁保留）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxInlineTokens:-（省略禁保留）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-subagent maxActiveSubagents 默认
   假设 插件 dsh-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [maxActiveSubagents:Volatile:8] 的默认值按目录行实现
+那么 解析返回的配置行 [maxActiveSubagents:Volatile:8] 的默认值按目录行实现
 
 场景: config dsh-subagent maxActiveSubagents 约束
   假设 插件 dsh-subagent 已注册
   当 校验与生效时
-  那么 配置行 [maxActiveSubagents:Volatile:8] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxActiveSubagents:Volatile:8] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-subagent maxDepth 默认
   假设 插件 dsh-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [maxDepth:Volatile:1] 的默认值按目录行实现
+那么 解析返回的配置行 [maxDepth:Volatile:1] 的默认值按目录行实现
 
 场景: config dsh-subagent maxDepth 约束
   假设 插件 dsh-subagent 已注册
   当 校验与生效时
-  那么 配置行 [maxDepth:Volatile:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxDepth:Volatile:1] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-subagent-acp providerName 默认
   假设 插件 dsh-subagent-acp 已注册
   当 读取解析后配置时
-  那么 配置行 [providerName:'acp'] 的默认值按目录行实现
+那么 解析返回的配置行 [providerName:'acp'] 的默认值按目录行实现
 
 场景: config dsh-subagent-acp providerName 约束
   假设 插件 dsh-subagent-acp 已注册
   当 校验与生效时
-  那么 配置行 [providerName:'acp'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [providerName:'acp'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-system-prompt includeHarnessIdentity 默认
   假设 插件 dsh-system-prompt 已注册
   当 读取解析后配置时
-  那么 配置行 [includeHarnessIdentity:true] 的默认值按目录行实现
+那么 解析返回的配置行 [includeHarnessIdentity:true] 的默认值按目录行实现
 
 场景: config dsh-system-prompt includeHarnessIdentity 约束
   假设 插件 dsh-system-prompt 已注册
   当 校验与生效时
-  那么 配置行 [includeHarnessIdentity:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [includeHarnessIdentity:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-system-prompt includeRuntimeContext 默认
   假设 插件 dsh-system-prompt 已注册
   当 读取解析后配置时
-  那么 配置行 [includeRuntimeContext:true] 的默认值按目录行实现
+那么 解析返回的配置行 [includeRuntimeContext:true] 的默认值按目录行实现
 
 场景: config dsh-system-prompt includeRuntimeContext 约束
   假设 插件 dsh-system-prompt 已注册
   当 校验与生效时
-  那么 配置行 [includeRuntimeContext:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [includeRuntimeContext:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-terminal-bash backendType 默认
   假设 插件 dsh-terminal-bash 已注册
   当 读取解析后配置时
-  那么 配置行 [backendType:'shell'] 的默认值按目录行实现
+那么 解析返回的配置行 [backendType:'shell'] 的默认值按目录行实现
 
 场景: config dsh-terminal-bash backendType 约束
   假设 插件 dsh-terminal-bash 已注册
   当 校验与生效时
-  那么 配置行 [backendType:'shell'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [backendType:'shell'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-terminal-bash shellDialect 默认
   假设 插件 dsh-terminal-bash 已注册
   当 读取解析后配置时
-  那么 配置行 [shellDialect:'bash'] 的默认值按目录行实现
+那么 解析返回的配置行 [shellDialect:'bash'] 的默认值按目录行实现
 
 场景: config dsh-terminal-bash shellDialect 约束
   假设 插件 dsh-terminal-bash 已注册
   当 校验与生效时
-  那么 配置行 [shellDialect:'bash'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [shellDialect:'bash'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-time-context refreshIntervalMs 默认
   假设 插件 dsh-time-context 已注册
   当 读取解析后配置时
-  那么 配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的默认值按目录行实现
+那么 解析返回的配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的默认值按目录行实现
 
 场景: config dsh-time-context refreshIntervalMs 约束
   假设 插件 dsh-time-context 已注册
   当 校验与生效时
-  那么 配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-ask-user mode 默认
   假设 插件 dsh-tool-ask-user 已注册
   当 读取解析后配置时
-  那么 配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的默认值按目录行实现
+那么 解析返回的配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的默认值按目录行实现
 
 场景: config dsh-tool-ask-user mode 约束
   假设 插件 dsh-tool-ask-user 已注册
   当 校验与生效时
-  那么 配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-ask-user timeout 默认
   假设 插件 dsh-tool-ask-user 已注册
   当 读取解析后配置时
-  那么 配置行 [timeout:120s] 的默认值按目录行实现
+那么 解析返回的配置行 [timeout:120s] 的默认值按目录行实现
 
 场景: config dsh-tool-ask-user timeout 约束
   假设 插件 dsh-tool-ask-user 已注册
   当 校验与生效时
-  那么 配置行 [timeout:120s] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeout:120s] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash / dsh-tool-pwsh enableRunInBackground 默认
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 读取解析后配置时
-  那么 配置行 [enableRunInBackground:true] 的默认值按目录行实现
+那么 解析返回的配置行 [enableRunInBackground:true] 的默认值按目录行实现
 
 场景: config dsh-tool-bash / dsh-tool-pwsh enableRunInBackground 约束
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 校验与生效时
-  那么 配置行 [enableRunInBackground:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [enableRunInBackground:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash / dsh-tool-pwsh promoteOnTimeout 默认
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 读取解析后配置时
-  那么 配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的默认值按目录行实现
+那么 解析返回的配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的默认值按目录行实现
 
 场景: config dsh-tool-bash / dsh-tool-pwsh promoteOnTimeout 约束
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 校验与生效时
-  那么 配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent backendType 默认
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 读取解析后配置时
-  那么 配置行 [backendType:'shell'] 的默认值按目录行实现
+那么 解析返回的配置行 [backendType:'shell'] 的默认值按目录行实现
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent backendType 约束
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 校验与生效时
-  那么 配置行 [backendType:'shell'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [backendType:'shell'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent timeoutMs 默认
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 读取解析后配置时
-  那么 配置行 [timeoutMs:300000] 的默认值按目录行实现
+那么 解析返回的配置行 [timeoutMs:300000] 的默认值按目录行实现
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent timeoutMs 约束
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 校验与生效时
-  那么 配置行 [timeoutMs:300000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeoutMs:300000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent maxOutputChars 默认
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOutputChars:16000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOutputChars:16000] 的默认值按目录行实现
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent maxOutputChars 约束
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 校验与生效时
-  那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOutputChars:16000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-fs-search sampleOverCapGlobResults 默认
   假设 插件 dsh-tool-fs-search 已注册
   当 读取解析后配置时
-  那么 配置行 [sampleOverCapGlobResults:必填] 的默认值按目录行实现
+那么 解析返回的配置行 [sampleOverCapGlobResults:必填] 的默认值按目录行实现
 
 场景: config dsh-tool-fs-search sampleOverCapGlobResults 约束
   假设 插件 dsh-tool-fs-search 已注册
   当 校验与生效时
-  那么 配置行 [sampleOverCapGlobResults:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [sampleOverCapGlobResults:必填] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-jobs waitTimeoutMs 默认
   假设 插件 dsh-tool-jobs 已注册
   当 读取解析后配置时
-  那么 配置行 [waitTimeoutMs:30s] 的默认值按目录行实现
+那么 解析返回的配置行 [waitTimeoutMs:30s] 的默认值按目录行实现
 
 场景: config dsh-tool-jobs waitTimeoutMs 约束
   假设 插件 dsh-tool-jobs 已注册
   当 校验与生效时
-  那么 配置行 [waitTimeoutMs:30s] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [waitTimeoutMs:30s] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-jobs maxWaitTimeoutMs 默认
   假设 插件 dsh-tool-jobs 已注册
   当 读取解析后配置时
-  那么 配置行 [maxWaitTimeoutMs:10min] 的默认值按目录行实现
+那么 解析返回的配置行 [maxWaitTimeoutMs:10min] 的默认值按目录行实现
 
 场景: config dsh-tool-jobs maxWaitTimeoutMs 约束
   假设 插件 dsh-tool-jobs 已注册
   当 校验与生效时
-  那么 配置行 [maxWaitTimeoutMs:10min] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxWaitTimeoutMs:10min] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-jobs completionDelivery 默认
   假设 插件 dsh-tool-jobs 已注册
   当 读取解析后配置时
-  那么 配置行 [completionDelivery:'wakeup'] 的默认值按目录行实现
+那么 解析返回的配置行 [completionDelivery:'wakeup'] 的默认值按目录行实现
 
 场景: config dsh-tool-jobs completionDelivery 约束
   假设 插件 dsh-tool-jobs 已注册
   当 校验与生效时
-  那么 配置行 [completionDelivery:'wakeup'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [completionDelivery:'wakeup'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-lsp maxLocations 默认
   假设 插件 dsh-tool-lsp 已注册
   当 读取解析后配置时
-  那么 配置行 [maxLocations:100] 的默认值按目录行实现
+那么 解析返回的配置行 [maxLocations:100] 的默认值按目录行实现
 
 场景: config dsh-tool-lsp maxLocations 约束
   假设 插件 dsh-tool-lsp 已注册
   当 校验与生效时
-  那么 配置行 [maxLocations:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxLocations:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-lsp maxResultChars 默认
   假设 插件 dsh-tool-lsp 已注册
   当 读取解析后配置时
-  那么 配置行 [maxResultChars:16000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxResultChars:16000] 的默认值按目录行实现
 
 场景: config dsh-tool-lsp maxResultChars 约束
   假设 插件 dsh-tool-lsp 已注册
   当 校验与生效时
-  那么 配置行 [maxResultChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxResultChars:16000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-lsp timeoutMs 默认
   假设 插件 dsh-tool-lsp 已注册
   当 读取解析后配置时
-  那么 配置行 [timeoutMs:60000] 的默认值按目录行实现
+那么 解析返回的配置行 [timeoutMs:60000] 的默认值按目录行实现
 
 场景: config dsh-tool-lsp timeoutMs 约束
   假设 插件 dsh-tool-lsp 已注册
   当 校验与生效时
-  那么 配置行 [timeoutMs:60000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeoutMs:60000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-session-query maxSearchResults 默认
   假设 插件 dsh-tool-session-query 已注册
   当 读取解析后配置时
-  那么 配置行 [maxSearchResults:100] 的默认值按目录行实现
+那么 解析返回的配置行 [maxSearchResults:100] 的默认值按目录行实现
 
 场景: config dsh-tool-session-query maxSearchResults 约束
   假设 插件 dsh-tool-session-query 已注册
   当 校验与生效时
-  那么 配置行 [maxSearchResults:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxSearchResults:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-session-query searchTimeoutMs 默认
   假设 插件 dsh-tool-session-query 已注册
   当 读取解析后配置时
-  那么 配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
+那么 解析返回的配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
 
 场景: config dsh-tool-session-query searchTimeoutMs 约束
   假设 插件 dsh-tool-session-query 已注册
   当 校验与生效时
-  那么 配置行 [searchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [searchTimeoutMs:30000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-str-replace-editor maxOutputChars 默认
   假设 插件 dsh-tool-str-replace-editor 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOutputChars:16000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOutputChars:16000] 的默认值按目录行实现
 
 场景: config dsh-tool-str-replace-editor maxOutputChars 约束
   假设 插件 dsh-tool-str-replace-editor 已注册
   当 校验与生效时
-  那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOutputChars:16000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-subagent provider 默认
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [provider:必填] 的默认值按目录行实现
+那么 解析返回的配置行 [provider:必填] 的默认值按目录行实现
 
 场景: config dsh-tool-subagent provider 约束
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
-  那么 配置行 [provider:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [provider:必填] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-subagent toolName 默认
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [toolName:'subagent'（实例名互异）] 的默认值按目录行实现
+那么 解析返回的配置行 [toolName:'subagent'（实例名互异）] 的默认值按目录行实现
 
 场景: config dsh-tool-subagent toolName 约束
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
-  那么 配置行 [toolName:'subagent'（实例名互异）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [toolName:'subagent'（实例名互异）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-terminal enableRunInBackground 默认
   假设 插件 dsh-tool-terminal 已注册
   当 读取解析后配置时
-  那么 配置行 [enableRunInBackground:true] 的默认值按目录行实现
+那么 解析返回的配置行 [enableRunInBackground:true] 的默认值按目录行实现
 
 场景: config dsh-tool-terminal enableRunInBackground 约束
   假设 插件 dsh-tool-terminal 已注册
   当 校验与生效时
-  那么 配置行 [enableRunInBackground:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [enableRunInBackground:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-todo allowParallelInProgress 默认
   假设 插件 dsh-tool-todo 已注册
   当 读取解析后配置时
-  那么 配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的默认值按目录行实现
+那么 解析返回的配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的默认值按目录行实现
 
 场景: config dsh-tool-todo allowParallelInProgress 约束
   假设 插件 dsh-tool-todo 已注册
   当 校验与生效时
-  那么 配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web search 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [search:true] 的默认值按目录行实现
+那么 解析返回的配置行 [search:true] 的默认值按目录行实现
 
 场景: config dsh-tool-web search 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [search:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [search:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web fetch 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [fetch:true] 的默认值按目录行实现
+那么 解析返回的配置行 [fetch:true] 的默认值按目录行实现
 
 场景: config dsh-tool-web fetch 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [fetch:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [fetch:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web fetchTimeoutMs 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [fetchTimeoutMs:30000] 的默认值按目录行实现
+那么 解析返回的配置行 [fetchTimeoutMs:30000] 的默认值按目录行实现
 
 场景: config dsh-tool-web fetchTimeoutMs 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [fetchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [fetchTimeoutMs:30000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web searchTimeoutMs 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
+那么 解析返回的配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
 
 场景: config dsh-tool-web searchTimeoutMs 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [searchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [searchTimeoutMs:30000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web fetchMaxOutputChars 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [fetchMaxOutputChars:200000] 的默认值按目录行实现
+那么 解析返回的配置行 [fetchMaxOutputChars:200000] 的默认值按目录行实现
 
 场景: config dsh-tool-web fetchMaxOutputChars 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [fetchMaxOutputChars:200000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [fetchMaxOutputChars:200000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http count 默认
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 读取解析后配置时
-  那么 配置行 [count:10（1..50）] 的默认值按目录行实现
+那么 解析返回的配置行 [count:10（1..50）] 的默认值按目录行实现
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http count 约束
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 校验与生效时
-  那么 配置行 [count:10（1..50）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [count:10（1..50）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http sendOriginalQuestion 默认
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 读取解析后配置时
-  那么 配置行 [sendOriginalQuestion:true] 的默认值按目录行实现
+那么 解析返回的配置行 [sendOriginalQuestion:true] 的默认值按目录行实现
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http sendOriginalQuestion 约束
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 校验与生效时
-  那么 配置行 [sendOriginalQuestion:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [sendOriginalQuestion:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 Rule: REQ-FR-CONFIG-11 — 启动失败策略
 
@@ -1553,38 +1553,38 @@ Rule: REQ-FR-CONFIG-11 — 启动失败策略
 场景: 缺注入服务 pending
   假设 某可选插件声明的注入服务未由任何插件提供
   当 装载时
-  那么 该插件 fiber 置 pending 容忍不中止装配；同情形发生在必需 id 上则致命
+  那么 输出中该插件 fiber 置 pending 容忍不中止装配；同情形发生在必需 id 上则致命
 
 场景: 整行替换非键级合并
   假设 后层补丁行与前层同 id 但仅给出部分 config 键
   当 展开装配时
-  那么 该行整体以后层版本生效，前层同 id 行的其余 config 键不参与合并
+  那么 输出中该行整体以后层版本生效，前层同 id 行的其余 config 键不参与合并
 
 场景: env 缺省表达式映射
   假设 FR_PERMISSION_MODE 分别设置与未设置
   当 求值受限子集的 env 缺省表达式时
-  那么 结果与 dsh !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write' 逐值一致
+  那么 结果输出与 dsh 同名 env 表达式（含缺省回退）逐值一致
 
 Rule: REQ-FR-CONFIG-13 — .env 分层
 
 场景: 三层优先序
   假设 同名变量同时出现在进程环境、项目 .env 与家目录 .env
   当 fr-config 启动解析时
-  那么 进程 env 值胜出，其次项目 .env，最后家目录 .env
+  那么 解析输出进程 env 值胜出，其次项目 .env，最后家目录 .env
 
 场景: 已设名不被覆盖
   假设 某变量已由进程环境设定且项目 .env 试图赋不同值
   当 解析 .env 时
-  那么 项目 .env 的值被忽略、不替换既有值
+  那么 项目 .env 的值被忽略、不替换既有值（输出保持进程值）
 
 场景: bootstrap 专名拒绝与代理例外
   假设 项目 .env 试图设 FR_SESSIONS_ROOT 与 PATH，家目录 .env 试图设 HTTPS_PROXY
   当 解析各层时
-  那么 前两者在任何 .env 层均拒绝（FR_ 前缀与 bootstrap 专名）；家目录层的 HTTPS_PROXY 依例外接受，项目层设代理四键仍拒绝
+  那么 前两者在任何 .env 层均返回错误拒绝（FR_ 前缀与 bootstrap 专名）；家目录层的 HTTPS_PROXY 依例外接受，项目层设代理四键仍返回错误拒绝
 场景: 任一层违例两文件均不应用
   假设 项目 .env 含合法变量，家目录 .env 含 FR_ 前缀违例名
   当 启动解析分层环境时
-  那么 启动终止报错，且项目 .env 的合法值也不应用
+  那么 启动终止并返回错误，且项目 .env 的合法值也不应用
 
 场景: 读错误非 ENOENT 警告跳层
   假设 某 .env 路径存在但不可读（如为目录）
@@ -1594,12 +1594,12 @@ Rule: REQ-FR-CONFIG-13 — .env 分层
 场景: 专名检查大小写不敏感
   假设 项目 .env 以小写 path= 设置变量
   当 bootstrap 校验时
-  那么 该行拒绝，启动终止
+  那么 该行返回错误拒绝，启动终止
 
 场景: cwd 即家目录时家层不读
   假设 进程 cwd 与 FR_HOME 解析为同一路径
   当 启动解析分层环境时
-  那么 家目录层不读取，仅项目层生效一次
+  那么 家目录层不读取，仅项目层生效一次并输出结果
 
 场景: materialize 与环境快照双轨
   假设 项目 .env 设未被进程环境定义的变量 X
@@ -1609,7 +1609,7 @@ Rule: REQ-FR-CONFIG-13 — .env 分层
 场景: env 解析方言对齐 Node util.parseEnv
   假设 .env 含 # 注释行、单引号与双引号值、双引号内转义与跨行多行值
   当 解析该文件时
-  那么 各形态结果与 Node util.parseEnv 方言逐值一致（键值去包裹、转义展开、多行保留）
+  那么 各形态结果输出与 Node util.parseEnv 方言逐值一致（键值去包裹、转义展开、多行保留）
 
 Rule: REQ-FR-CONFIG-14 — `!!js` 结构感知保真
 
@@ -1617,13 +1617,13 @@ Rule: REQ-FR-CONFIG-14 — `!!js` 结构感知保真
   测试: block_scalar_tag_shaped_text_mounts_verbatim
   假设 patch 行 config 含块标量字符串，其内容行形如 key: !!js v
   当 解析该 patch 文档时
-  那么 字符串值逐字为该文本内容，不翻转不求值
+  那么 读取返回的字符串值逐字为该文本内容，不翻转不求值
 
 场景: 引号多行标量含 tag 形文本逐字装载
   测试: quoted_multiline_tag_shaped_text_mounts_verbatim
   假设 patch 行 config 含引号多行标量，其内容行形如 key: !!js v
   当 解析该 patch 文档时
-  那么 字符串值逐字为该文本内容，不翻转不求值
+  那么 读取返回的字符串值逐字为该文本内容，不翻转不求值
 
 场景: 识别位外结构值位 fail-closed（flow 式）
   测试: flow_style_js_tag_is_rejected_fail_closed
@@ -1684,7 +1684,7 @@ Rule: REQ-FR-CREDENTIALS-1 — 缝类型与 grammar
 场景: CredentialRef 与 CredentialKey grammar 逐字
   假设 fr-credentials 类型面已装载
   当 校验 CredentialRef 或解析 CredentialKey 时
-  那么 非 POSIX 标识符的 ref 被拒、非 `<scope>/<id>` 两段的 key 被拒，合法值通过
+  那么 非 POSIX 标识符的 ref 返回错误被拒、非 `<scope>/<id>` 两段的 key 返回错误被拒，合法值通过
 
 场景: wire DTO 序列化逐字
   假设 credentials 服务应答一次 resolve
@@ -1701,17 +1701,17 @@ Rule: REQ-FR-CREDENTIALS-2 — 文档面与启动臂
 场景: 0600 权限门
   假设 文档带组或其它读权限位
   当 启动读或写前检查时
-  那么 拒绝并给 `chmod 600` 建议文案
+  那么 返回错误拒绝并给 `chmod 600` 建议文案
 
 场景: 启动读三分支
   假设 文档分别缺席、合法、无效
   当 插件启动时
-  那么 缺席即空店、合法即装载、无效即拒激活
+  那么 缺席即空店、合法即装载、无效即返回错误拒激活
 
 场景: watch 热发布
   假设 watch 开启且外部编辑落盘超过 debounce 窗口
   当 重载完成时
-  那么 变更 ref 发 `credentials/reference-updated`、变更 record 发 `credentials/record-updated`、内容不变 no-op、无效文档 warn 保末次快照
+  那么 变更 ref 输出 `credentials/reference-updated`、变更 record 输出 `credentials/record-updated`、内容不变 no-op、无效文档 warn 保末次快照
 
 场景: 写路径锁内读改写与事件
  假设 对某 ref 执行 set/unset
@@ -1726,7 +1726,7 @@ Rule: REQ-FR-CREDENTIALS-2 — 文档面与启动臂
 场景: dispose 排干
   假设 写操作在途
   当 插件 dispose 时
-  那么 新写被拒、在途操作排干完成后 dispose 返回、watcher 关闭
+  那么 新写返回错误被拒、在途操作排干结算后 dispose 返回、watcher 关闭
 
 Rule: REQ-FR-CREDENTIALS-3 — 解析序
 
@@ -1750,7 +1750,7 @@ Rule: REQ-FR-CREDENTIALS-4 — 消费者接线
 场景: TUI bundle 挂行与无命令面
   假设 TUI bundle 装配
   当 检查 bundle 与命令面时
-  那么 fr-credentials-local 行在装配中且 TUI 无凭证相关命令
+  那么 装配输出中 fr-credentials-local 行在册且 TUI 无凭证相关命令
 
 ## Dependencies
 
@@ -1807,27 +1807,27 @@ Rule: REQ-FR-SESSION-1 — v4 事件全集与 EpochHeader
 场景: v4 会话写入与读取回环
   假设 一个含 turn/step/消息/工具事件的会话被持久化为 session.v4.jsonl
   当 读取该文件重建会话时
-  那么 全部事件逐条还原，无丢失与变形
+  那么 重放输出全部事件逐条还原，无丢失与变形
 
 场景: request/header reason 枚举
   假设 同一会话经历新建、续用、配置变化与请求序列中段
   当 各情形生成 request/header 时
-  那么 reason 分别为 initial、resume、change、series
+  那么 返回的 reason 分别为 initial、resume、change、series
 
 场景: crash 孤儿 turn 的 interrupted 关闭
   假设 一份持久化日志的尾 turn 只有 turn/start 而无 turn/end（进程崩溃）
   当 resume 重建该会话时
-  那么 追加合成 step/end（若 step 开）与 turn/end{kind: interrupted}，seq 连续、time 复用最后真实事件，且 loop 永不 live 发出 interrupted
+  那么 日志中出现追加的合成 step/end（若 step 开）与 turn/end{kind: interrupted}，seq 连续、time 复用最后真实事件，且 loop 永不 live 发出 interrupted
 
 场景: fork seed 的 forked 关闭
   假设 fork 边界落在源会话的开放 turn 内
   当 构造 fork seed 时
-  那么 子会话在切点携带 tagged session/end-seed，开放 turn 以 turn/end{kind: forked} 关闭，合成 tool/result 文案取 forked CLOSER_TEXT
+  那么 子会话日志中出现切点的 tagged session/end-seed，开放 turn 以 turn/end{kind: forked} 关闭，合成 tool/result 文案取 forked CLOSER_TEXT
 
 场景: user/message 直载形态
   假设 一条 user/message 与一条 developer/message 事件落盘
   当 读取两事件的 data 字段时
-  那么 user/message 的 data 即 UserMessage 本体（无 {turn,step,message} 包裹），developer/message 的 data 为 {turn,step,message,headerSeq?}
+  那么 日志输出中 user/message 的 data 即 UserMessage 本体（无 {turn,step,message} 包裹），developer/message 的 data 为 {turn,step,message,headerSeq?}
 
 Rule: REQ-FR-SESSION-2 — v4 文件与写路径
 
@@ -1839,7 +1839,7 @@ Rule: REQ-FR-SESSION-2 — v4 文件与写路径
 场景: zstd 压缩回环
   假设 启用 zstd 压缩
   当 写出并重新加载 session.v4.jsonl.zstd 时
-  那么 事件序列逐条一致
+  那么 输出事件序列逐条一致
 
 场景: 写路径校验失败不发布后继文件
   假设 写路径中编码或校验失败
@@ -1851,19 +1851,19 @@ Rule: REQ-FR-SESSION-3 — surface 与 replace-op
 场景: replace-op 后源事件永久留存
   假设 压缩以 op 为 replace、startSeq 与 endSeq 界定的区间结算
   当 重放读取该区间时
-  那么 区间内原事件全部留存，表面显示引用 sourceEventSeqs 的新内容
+  那么 输出区间内原事件全部留存，表面显示引用 sourceEventSeqs 的新内容
 
 Rule: REQ-FR-SESSION-4 — deriveMessages 确定性
 
 场景: deriveMessages 两次重建逐字节一致
   假设 同一份会话日志
   当 两次执行 deriveMessages 时
-  那么 冻结请求逐字节一致
+  那么 冻结请求输出逐字节一致
 
 场景: ptc-dispatch 子调用不进请求
   假设 日志含 tool/ptc-dispatch-start 与 tool/ptc-dispatch 事件
   当 deriveMessages 重建时
-  那么 重建结果不含任何子调用消息
+  那么 重建结果输出不含任何子调用消息
 
 Rule: REQ-FR-SESSION-5 — fork 与续用拒绝
 
@@ -1903,31 +1903,31 @@ Rule: REQ-FR-SESSION-9 — 角色与 ContentBlock
 场景: 五角色与七种 ContentBlock 往返无损
   假设 会话含 System/Developer/User/Assistant/ToolResult 五种角色与 text/reasoning/image/file/tool-call/tool-addition/tool-removal 七种 block
   当 写出并重载时
-  那么 角色判别与 block 类型逐条还原
+  那么 输出角色判别与 block 类型逐条还原
 
 Rule: REQ-FR-SESSION-10 — system surface 路由
 
 场景: in-history 增量追加
   假设 同一请求世代内提示词增量变化
   当 提交 surface 时
-  那么 以 in-history 增量追加节点，不重写既有节点
+  那么 请求输出以 in-history 增量追加节点，不重写既有节点
 
 场景: 世代更替走 first-node 归一化
   假设 请求世代更替
   当 提交 surface 时
-  那么 system 节点按 first-node 归一化路由重写首节点
+  那么 请求输出中 system 节点按 first-node 归一化路由重写首节点
 
 场景: 空渲染清空活跃尾部
   假设 system prompt 渲染结果为空
   当 提交 surface 时
-  那么 活跃尾部 system 节点被清空且 head 节点以 replace 落为空文本节点
+  那么 请求输出中活跃尾部 system 节点被清空且 head 节点以 replace 落为空文本节点
 
 Rule: REQ-FR-SESSION-1 — 扩展事件与 end-seed 回环
 
 场景: 扩展事件与 end-seed 参与回环
   假设 会话含 approval 扩展事件、tool/ptc 扩展事件与 session/end-seed
   当 写出并重载时
-  那么 全部事件逐条还原
+  那么 重放输出全部事件逐条还原
 
 Rule: REQ-FR-SESSION-11 — 编码与发布不变量
 
@@ -1939,19 +1939,19 @@ Rule: REQ-FR-SESSION-11 — 编码与发布不变量
 场景: 文件名世代与头版本不一致报错
   假设 磁盘文件名为 v4 但头内 version 为 5
   当 加载时
-  那么 报错拒绝
+  那么 返回错误并拒绝
 
 Rule: REQ-FR-SESSION-12 — surface 硬约束
 
 场景: 非法 replace 被拒
   假设 replace 的 sourceEventSeqs 遗漏某个被遮蔽节点或 assistant 消息携带它
   当 提交时
-  那么 校验失败拒绝落盘
+  那么 校验失败返回错误并拒绝落盘
 
 场景: tool/result 替换越权
   假设 对某 tool/result 的 replace 同时改动 content 以外字段
   当 提交时
-  那么 拒绝
+  那么 返回错误拒绝
 
 Rule: REQ-FR-SESSION-13 — 两级补偿精确形态
 
@@ -1965,335 +1965,335 @@ Rule: REQ-FR-SESSION-14 — 序列折叠编码
 场景: 折叠编码回环
   假设 sourceEventSeqs 含长度 3 以上的连续段
   当 落盘并读回时
-  那么 磁盘为折叠区间而内存还原为展开序列
+  那么 磁盘文件为折叠区间而内存还原为展开序列
 
 Rule: REQ-FR-SESSION-1 — 事件全集枚举（枚举生成）
 
 场景: 事件 turn/start 触发
   假设 会话运行中满足条件：开启 turn 时
   当 结算时
-  那么 日志追加 turn/start 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 turn/start 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 turn/start 表面归属
   假设 事件 turn/start 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 turn/start 回环
   假设 含 turn/start 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 turn/end 触发
   假设 会话运行中满足条件：turn 结束时携带 reason 枚举
   当 结算时
-  那么 日志追加 turn/end 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 turn/end 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 turn/end 表面归属
   假设 事件 turn/end 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 turn/end 回环
   假设 含 turn/end 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 step/start 触发
   假设 会话运行中满足条件：step 开启时
   当 结算时
-  那么 日志追加 step/start 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 step/start 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 step/start 表面归属
   假设 事件 step/start 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 step/start 回环
   假设 含 step/start 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 step/end 触发
   假设 会话运行中满足条件：step 收尾时
   当 结算时
-  那么 日志追加 step/end 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 step/end 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 step/end 表面归属
   假设 事件 step/end 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 step/end 回环
   假设 含 step/end 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 user/message 触发
   假设 会话运行中满足条件：用户输入提交时
   当 结算时
-  那么 日志追加 user/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 user/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 user/message 表面归属
   假设 事件 user/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 user/message 回环
   假设 含 user/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 developer/message 触发
   假设 会话运行中满足条件：工具增删声明时
   当 结算时
-  那么 日志追加 developer/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 developer/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 developer/message 表面归属
   假设 事件 developer/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 developer/message 回环
   假设 含 developer/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 system/message 触发
   假设 会话运行中满足条件：系统提示词入表面时
   当 结算时
-  那么 日志追加 system/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 system/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 system/message 表面归属
   假设 事件 system/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 system/message 回环
   假设 含 system/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 assistant/message 触发
   假设 会话运行中满足条件：成功结算时内嵌完整 stream
   当 结算时
-  那么 日志追加 assistant/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 assistant/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 assistant/message 表面归属
   假设 事件 assistant/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 assistant/message 回环
   假设 含 assistant/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 assistant/attempt 触发
   假设 会话运行中满足条件：失败尝试时且不进模型历史
   当 结算时
-  那么 日志追加 assistant/attempt 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 assistant/attempt 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 assistant/attempt 表面归属
   假设 事件 assistant/attempt 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 assistant/attempt 回环
   假设 含 assistant/attempt 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/call 触发
   假设 会话运行中满足条件：派发前追加且参数原始未解析
   当 结算时
-  那么 日志追加 tool/call 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/call 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/call 表面归属
   假设 事件 tool/call 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/call 回环
   假设 含 tool/call 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/result 触发
   假设 会话运行中满足条件：finalize 后按模型序提交且 cite callSeq
   当 结算时
-  那么 日志追加 tool/result 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/result 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/result 表面归属
   假设 事件 tool/result 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/result 回环
   假设 含 tool/result 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 request/header 触发
   假设 会话运行中满足条件：世代判定满足时
   当 结算时
-  那么 日志追加 request/header 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 request/header 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 request/header 表面归属
   假设 事件 request/header 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 request/header 回环
   假设 含 request/header 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 request/context 触发
   假设 会话运行中满足条件：四字段变化时
   当 结算时
-  那么 日志追加 request/context 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 request/context 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 request/context 表面归属
   假设 事件 request/context 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 request/context 回环
   假设 含 request/context 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 session/end-seed 触发
   假设 会话运行中满足条件：继承标记时
   当 结算时
-  那么 日志追加 session/end-seed 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 session/end-seed 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 session/end-seed 表面归属
   假设 事件 session/end-seed 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 session/end-seed 回环
   假设 含 session/end-seed 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 approval/policy 触发
   假设 会话运行中满足条件：策略切换时且 log-only
   当 结算时
-  那么 日志追加 approval/policy 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 approval/policy 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 approval/policy 表面归属
   假设 事件 approval/policy 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 approval/policy 回环
   假设 含 approval/policy 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 approval/asked 触发
   假设 会话运行中满足条件：ask 发起时与 decided 配对
   当 结算时
-  那么 日志追加 approval/asked 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 approval/asked 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 approval/asked 表面归属
   假设 事件 approval/asked 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 approval/asked 回环
   假设 含 approval/asked 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 approval/decided 触发
   假设 会话运行中满足条件：应答结算时
   当 结算时
-  那么 日志追加 approval/decided 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 approval/decided 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 approval/decided 表面归属
   假设 事件 approval/decided 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 approval/decided 回环
   假设 含 approval/decided 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/ptc-dispatch-start 触发
   假设 会话运行中满足条件：子调用获得槽位时
   当 结算时
-  那么 日志追加 tool/ptc-dispatch-start 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/ptc-dispatch-start 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/ptc-dispatch-start 表面归属
   假设 事件 tool/ptc-dispatch-start 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/ptc-dispatch-start 回环
   假设 含 tool/ptc-dispatch-start 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/ptc-dispatch 触发
   假设 会话运行中满足条件：子调用结算时配对
   当 结算时
-  那么 日志追加 tool/ptc-dispatch 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/ptc-dispatch 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/ptc-dispatch 表面归属
   假设 事件 tool/ptc-dispatch 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/ptc-dispatch 回环
   假设 含 tool/ptc-dispatch 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 Rule: REQ-FR-SESSION-15 — 投影细则
 
 场景: contentGeneration 变化触发整表重建
   假设 某表面节点的 contentGeneration 发生变化
   当 deriveMessages 重建时
-  那么 从该节点起整表重建而非尾增量投影
+  那么 投影输出从该节点起整表重建而非尾增量投影
 
 场景: 表面尾增长走增量投影
   假设 仅在日志尾部追加了新表面节点
   当 deriveMessages 重建时
-  那么 复用上次投影仅增量追加新节点
+  那么 投影输出复用上次结果仅增量追加新节点
 
 场景: 空 assistant 投影为 null
   假设 某 assistant 消息无内容块仅承载 max-tokens usage
   当 deriveMessages 投影时
-  那么 该 assistant 投影为 null
+  那么 投影输出该 assistant 为 null
 
 Rule: REQ-FR-SESSION-16 — canonical header 细则
 
 场景: canonicalHeader 空 tools 省略
   假设 世代内工具集合为空
   当 生成 canonicalHeader 时
-  那么 tools 字段整体省略
+  那么 请求输出中 tools 字段整体省略
 
 场景: tool schema 比较顺序敏感
   假设 两个同名工具的 schema JSON 键序不同
   当 headerEquals 比较时
-  那么 判定为不相等且 reason 升级为 change
+  那么 判定返回不相等且 reason 升级为 change
 
 场景: 工具增删 developer 声明门控
   假设 工具集合相对 baseline 的名字集合无差异
   当 结算新请求世代时
-  那么 不追加 developer/message 且 headerSeq 不携带；有名字集合差且 baseline 存在时追加 developer/message，headerSeq 仅 additions>0 时携带
+  那么 日志中不出现 developer/message 且 headerSeq 不携带；有名字集合差且 baseline 存在时日志中出现 developer/message，headerSeq 仅 additions>0 时携带
 
 Rule: REQ-FR-SESSION-11 — 撕裂与世代发布
 
 场景: zstd 撕裂尾恢复
   假设 session.v4.jsonl.zstd 尾部记录被截断
   当 加载时
-  那么 丢弃不完整尾记录、完整记录全部还原且会话可继续追加
+  那么 文件读取丢弃不完整尾记录、完整记录全部还原且会话可继续追加
 
 场景: 后继世代 EEXIST 逐字节比对
   假设 发布后继世代时目标文件名已存在
@@ -2305,21 +2305,21 @@ Rule: REQ-FR-SESSION-12 — node-0 保护
 场景: node-0 重写白名单
   假设 对 node-0 的 replace 携带非 system/message 类型的单节点
   当 提交时
-  那么 拒绝；仅 system/message 单节点重写被接受
+  那么 返回错误拒绝；仅 system/message 单节点重写被接受
 
 Rule: REQ-FR-SESSION-17 — end-seed 切点
 
 场景: 继承切点取最后一个 tagged end-seed
   假设 会话含多个 session/end-seed 事件
   当 计算继承切点时
-  那么 切点为最后一个 tagged session/end-seed 所在 seq 且 isSeeded 头携带该继承事件数
+  那么 返回切点为最后一个 tagged session/end-seed 所在 seq 且 isSeeded 头携带该继承事件数
 
 Rule: REQ-FR-SESSION-18 — 激活期声明事件词表
 
 场景: 激活期声明聚合为读路径已知集
   假设 fr-approval 在激活期声明 approval/asked、approval/decided、approval/policy
   当 fr-session 聚合词表并读取含这些类型的日志时
-  那么 全部类型按已知事件正常重建，与内核静态类型并集一致
+  那么 输出全部类型按已知事件逐条重建，与内核静态类型并集一致
 
 场景: 重复声明同类型装配失败
   假设 两个插件在各自激活期声明了同一持久事件类型名
@@ -2336,60 +2336,60 @@ Rule: REQ-FR-SESSION-19 — plugin 记录通道
 场景: 非 plugin: 语法类型拒绝
   假设 append-record 收到类型名 example/state（无 plugin: 前缀）
   当 通道校验该类型名时
-  那么 拒绝写入且日志不变（fail-closed）
+  那么 返回错误拒绝写入且日志不变（fail-closed）
 
 Rule: REQ-FR-SESSION-20 — tools 投影
 
 场景: series 重置基线弃 prefix reuse
   假设 会话先落 baseline header 与若干 tool-addition updates，随后落 reason 为 series 的 header 且某同名工具定义已变更
   当 tools 投影消费该 header 时
-  那么 基线重置为该 header 的 tools、updates 清空、declared 表重建
+  那么 输出基线重置为该 header 的 tools、updates 清空、declared 表重建
 
 场景: tool-addition 经 headerSeq 解析进 updates
   假设 developer/message 携带 tool-addition 且 headerSeq 指向既有 request/header
   当 tools 投影消费该事件时
-  那么 additions 从该 header 解析定义并追加进 updates，快照为 {tools: 基线, updates}
+  那么 输出 additions 从该 header 解析定义并追加进 updates，快照为 {tools: 基线, updates}
 
 Rule: REQ-FR-SESSION-21 — 写侧坐标正数
 
 场景: system/message turn 0 写侧即拒
   假设 活会话将追加 data.turn 为 0 的 system/message
   当 append 提交该事件时
-  那么 写侧拒绝（session event system/message turn must be positive），事件不入日志
+  那么 写侧返回错误（session event system/message turn must be positive），事件不入日志
 
 场景: developer/message step 0 写侧即拒
   假设 活会话将追加 data.step 为 0 的 developer/message
   当 append 提交该事件时
-  那么 写侧拒绝（session event developer/message step must be positive），事件不入日志
+  那么 写侧返回错误（session event developer/message step must be positive），事件不入日志
 
 场景: 正坐标 step 消息照常接受
   假设 活会话将追加 turn 与 step 均为正的 system/message 与 developer/message
   当 append 依次提交这些事件时
-  那么 写侧接受并照常入日志折叠
+  那么 写侧接受并在日志中出现折叠结果
 
 Rule: REQ-FR-SESSION-22 — 写侧保护头
 
 场景: 非保护头上的 system/message 写侧即拒
   假设 活会话 surface 首节点为 user/message（保护头缺席）且 surface 非空
   当 append 提交 system/message 时
-  那么 写侧拒绝（system/message requires a protected first surface head），事件不入日志
+  那么 写侧返回错误（system/message requires a protected first surface head），事件不入日志
 
 场景: 空 surface 首插 system/message 建保护头
   假设 活会话 surface 为空
   当 append 提交 system/message 时
-  那么 写侧接受且该节点成为保护头
+  那么 写侧接受且输出中该节点成为保护头
 
 场景: 保护头经单节点重写转移
   假设 保护头在位且新 system/message 以 replace 恰好只覆盖保护头节点
   当 append 提交该替换时
-  那么 写侧接受且保护头转移为新节点
+  那么 写侧接受且输出中保护头转移为新节点
 
 Rule: REQ-FR-SESSION-23 — 投影缓存持久化
 
 场景: turn/end 写 checkpoint
   假设 活会话已注册投影单元并提交 turn/end
   当 缓存收到该事件时
-  那么 立即持久化该会话全部已注册单元 checkpoint，行含 ver/seq/val
+  那么 立即持久化该会话全部已注册单元 checkpoint 为文件行，行含 ver/seq/val
 
 场景: 创建与销毁写 checkpoint
   假设 会话创建与销毁两个 mandatory 点到达
@@ -2399,32 +2399,32 @@ Rule: REQ-FR-SESSION-23 — 投影缓存持久化
 场景: 事件数阈值触发写
   假设 自上次写入后累计事件数达到 write-every-events
   当 下一事件到达时
-  那么 触发一次 durable checkpoint 写
+  那么 文件侧触发一次 durable checkpoint 写
 
 场景: 时间间隔触发写
   假设 自首次脏事件后达到 write-interval-ms 且未达数量阈值
   当 定时器到期时
-  那么 触发一次 durable checkpoint 写
+  那么 文件侧触发一次 durable checkpoint 写
 
 场景: 写失败 fail-soft 自愈
   假设 一次 durable 写返回失败
   当 该写失败被报告时
-  那么 只记录警告，事件路径不受影响，下一次写成功
+  那么 只输出警告，事件路径不受影响，下一次写成功
 
 场景: 身份不匹配丢弃记录
   假设 存储记录的 formatVersion/createdAt/cwd/isSeeded/inheritedEventCount 与当前会话不一致
   当 读取该记录时
-  那么 记录被丢弃并按无缓存冷读
+  那么 文件读取时该记录被丢弃并按无缓存冷读
 
 场景: 状态版本不匹配丢弃记录
   假设 记录行的 ver 与当前注册单元 stateVersion 不一致
   当 读取该行时
-  那么 该行被丢弃，单元全量重折
+  那么 文件读取时该行被丢弃，单元全量重折
 
 场景: 冷读从 checkpoint 补尾并回写
   假设 冷读会话时存在身份匹配的 checkpoint
   当 执行 coldSnapshot 时
-  那么 只对 checkpoint 水位之后的事件应用折叠，并把刷新后的 checkpoint 回写
+  那么 只对 checkpoint 水位之后的事件应用折叠，并把刷新后的 checkpoint 回写文件
 
 场景: hydration 播种与回退
   假设 已准备会话持有身份匹配的 checkpoint
@@ -2439,29 +2439,29 @@ Rule: REQ-FR-SESSION-23 — 投影缓存持久化
 场景: 跨会话 checkpoint 隔离
   假设 两个会话各自注册同一投影键并产生不同状态
   当 分别 checkpoint 与读取时
-  那么 两会话的记录与状态互不串扰
+  那么 两会话的记录与状态输出互不串扰
 
 Rule: REQ-FR-SESSION-24 — 会话标题生成面
 
 场景: 首条合格消息触发 fallback 标题
   假设 会话收到首条 source.kind=user 且归一化非空的文本消息
   当 服务收到该 user/message 事件且尚无标题时
-  那么 异步保底导出 fallback 标题（首 N 词再截字节帽）并 append session/title（source=fallback，messageSeqs=[首条 seq]）
+  那么 日志中出现异步保底导出的 fallback 标题（首 N 词再截字节帽）与 session/title（source=fallback，messageSeqs=[首条 seq]）
 
 场景: 归一化剥离控制序列并截断
   假设 标题文本含 OSC/CSI/ESC/C0C1/方向控制字符
   当 服务归一化该文本时
-  那么 剥离全部控制序列、折叠空白为单空格、UTF-8 码点安全截断到 max-title-bytes 并 trimEnd
+  那么 标题输出剥离全部控制序列、折叠空白为单空格、UTF-8 码点安全截断到 max-title-bytes 并 trimEnd
 
 场景: fallback 词数与字节双帽
   假设 首条消息文本超过 fallbackMaxWords 或 fallbackMaxBytes
   当 服务导出 fallback 时
-  那么 先取前 fallback-max-words 个空白词再截 fallback-max-bytes 字节，两帽取更严者
+  那么 标题输出先取前 fallback-max-words 个空白词再截 fallback-max-bytes 字节，两帽取更严者
 
 场景: rename 钉住标题
   假设 会话已有自动标题或尚无标题
   当 调 rename 写入合法文本时
-  那么 supersede 在途自动生成并 append source=user 的 session/title（messageSeqs=[]），此后自动生成停止调度
+  那么 日志中出现 supersede 在途自动生成与 source=user 的 session/title（messageSeqs=[]），此后自动生成停止调度
 
 场景: rename 空归一化拒绝
   假设 rename 收到归一化为空的输入（纯控制字符/空白）
@@ -2471,22 +2471,22 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: refresh 解钉
   假设 有 standing user 钉且 refresh 到达
   当 无 provider 时 refresh
-  那么 同步重导 fallback 覆盖用户钉；有 provider 时 supersede 后按 logged route 启动一次生成
+  那么 标题输出同步重导 fallback 覆盖用户钉；有 provider 时 supersede 后按 logged route 启动一次生成
 
 场景: provider 启动双门
   假设 pending 在册
   当 request/header 事件晚于该消息且 route 与主请求一致时
-  那么 启动 provider 生成；header 不晚于消息的事件序不启动
+  那么 启动 provider 生成并在日志中出现生成请求；header 不晚于消息的事件序不启动
 
 场景: fork 不触发
   假设 会话由 fork 创建（parentSession 存在）
   当 首条合格用户消息到达时
-  那么 不调度 provider 生成（fallback 仍可用）
+  那么 不调度 provider 生成，仅输出 fallback 标题
 
 场景: supersession 中止在途生成
   假设 provider 生成在途且新合格消息到达（或 rename/refresh 竞入）
   当 服务 supersede 时
-  那么 在途工作被中止（revision++），陈旧完成的四重校验（注册/revision/活跃槽/会话身份）拒绝提交
+  那么 在途工作被中止（revision++），陈旧结果的四重校验（注册/revision/活跃槽/会话身份）返回错误拒绝提交
 
 场景: provider 单槽注册
   假设 已有一个 provider 在册且未开始 disposal
@@ -2496,7 +2496,7 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: provider 结果校验拒绝畸形
   假设 provider 返回畸形结果（title 非串/空、messageSeqs 空/无序/越快照）
   当 服务校验该结果时
-  那么 拒绝提交并保持既有标题不变
+  那么 返回错误拒绝提交并保持既有标题不变
 
 场景: 持久化往返 fold 最新胜
   假设 会话日志含多个 session/title 事件
@@ -2506,37 +2506,37 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: titleInput 有界聚合
   假设 会话累计大量合格用户消息
   当 折叠 titleInput 投影时
-  那么 状态保持 {first, count, lastSeq} 有界聚合，不随日志长度增长
+  那么 状态输出保持 {first, count, lastSeq} 有界聚合，不随日志长度增长
 
 场景: 字节上限在日志与派发之前抛
   假设 provider 准备的输入超过 max-input-bytes
   当 执行标题 LLM 请求时
-  那么 在 append 日志与派发之前即拒绝
+  那么 在 append 日志与派发之前即返回错误拒绝
 
 场景: route 解析三级
   假设 配置了显式 provider/model 对
   当 解析 route 时
-  那么 显式对优先；未配对时用 logged route；两者皆无报错
+  那么 显式对优先；未配对时用 logged route；两者皆无返回错误
 
 场景: provider/model 成对校验
   假设 配置只给 provider 或只给 model
   当 激活期校验该配置时
-  那么 拒绝（provider and model must be supplied together）
+  那么 返回错误拒绝（provider and model must be supplied together）
 
 场景: timeoutMs 上限
   假设 timeoutMs 超过 MAX_TIMER_DELAY_MS
   当 激活期校验该配置时
-  那么 拒绝（must not exceed 2^31-1）
+  那么 返回错误拒绝（must not exceed 2^31-1）
 
 场景: 先记录后派发
   假设 标题 LLM 请求通过输入帽检查
   当 执行时
-  那么 先 append session/title-llm-request（记录在失败时也存留）再流式
+  那么 先在日志中 append session/title-llm-request（失败时输出的记录也存留）再流式
 
 场景: 迟到成功拒绝
   假设 流期间或完成后 deadline/abort 触发
   当 迟到的成功结算到达时
-  那么 仍按取消拒绝，不提交
+  那么 仍按取消返回错误拒绝，不提交
 
 场景: finish 分类
   假设 流正常结算
@@ -2546,12 +2546,12 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: first-prompt 解析七案
   假设 模型输出含首非空行/星号整行强调/内部强调/多行
   当 provider 解析输出时
-  那么 取首非空行；整行星号包裹剥离（inner 含 marker 则保留原行）；纯 reasoning 流与工具块拒绝
+  那么 标题输出取首非空行；整行星号包裹剥离（inner 含 marker 则保留原行）；纯 reasoning 流与工具块返回错误拒绝
 
 场景: first-prompt 只收 stop
   假设 模型以 tool-calls 或 max-tokens 结束
   当 provider 解释响应时
-  那么 拒绝（逐字文案 'title output must contain text only'/'title output reached maxOutputTokens'）
+  那么 返回错误拒绝（逐字文案 'title output must contain text only'/'title output reached maxOutputTokens'）
 
 场景: first-prompt 系统提示逐字
   假设 first-prompt provider 构造标题请求
@@ -2561,22 +2561,22 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: 装配默认双行启用
   假设 headless/tui 入口装载默认 bundle
   当 列举装配行时
-  那么 session-title 行（5/40/80）与 session-title-llm 行（挂 first-prompt，5/10/4096/4096/60000）在册且启用
+  那么 装配输出中 session-title 行（5/40/80）与 session-title-llm 行（挂 first-prompt，5/10/4096/4096/60000）在册且启用
 
 场景: sdk/acp 标题行禁用
   假设 sdk/acp 入口装载默认 bundle
   当 列举装配行时
-  那么 session-title-llm 行在册但 disabled:true，session-title 服务行保留启用（dsh sdk-app/acp-app 同型：两入口 patch 只禁 LLM 行，fallback 标题仍可用；本勘误 2026-11-11 经用户裁决，对勘真源 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）
+  那么 装配输出中 session-title-llm 行在册但 disabled:true，session-title 服务行保留启用（dsh sdk-app/acp-app 同型：两入口 patch 只禁 LLM 行，fallback 标题仍可用；本勘误 2026-11-11 经用户裁决，对勘真源 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）
 
 场景: 跨字段校验拒绝
   假设 fallback-max-bytes > max-title-bytes
   当 激活期再校验该行时
-  那么 拒绝（must not exceed maxTitleBytes）
+  那么 返回错误拒绝（must not exceed maxTitleBytes）
 
 场景: golden 对拍含标题行
   假设 22e golden fixture 已重生成（含标题行）
   当 headless 全流程对拍时
-  那么 fr 会话日志与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）
+  那么 fr 会话日志输出与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）
 
 ## Dependencies
 
@@ -2630,40 +2630,40 @@ Rule: REQ-FR-SESSION-PROJECTIONS-1 — 独立激活与纯日志退化
 场景: 投影服务缝由独立激活 provide
   假设 装配引导完成
   当 检查两工件 descriptor 与服务解析
-  那么 fr-session-projections 提供 session-projections 且 inject 含 session-persistence，fr-session 仅提供 session-persistence，全部消费者按名解析到新激活
+  那么 装配输出中 fr-session-projections 提供 session-projections 且 inject 包含 session-persistence，fr-session 仅提供 session-persistence，全部消费者按名解析到新激活
 
 场景: sp 投影方法带退役
   假设 fr-session 工件收到 1000+ 号段方法（原共享投影带）
   当 按名 require session-persistence 携带该选择子
-  那么 报 unknown session-persistence method 文案，投影带随拆分退役
+  那么 返回错误 unknown session-persistence method 文案，投影带随拆分退役
 
 Rule: REQ-FR-SESSION-PROJECTIONS-2 — grant 按名重定向
 
 场景: 注册族 grant 落新激活
   假设 注册族（presets/wd/token-meter/sandbox/tools-builtin/subagent）已 grant("session-projections", 自身服务)
   当 投影激活 STATE_OF relay 调用注册族 fold 端点
-  那么 调用成功且注册族代码零改
+  那么 调用返回成功且注册族代码零改
 
 Rule: REQ-FR-SESSION-PROJECTIONS-3 — 冷读腿经 sp 读面
 
 场景: relay 冷读走 persistence 读面
   假设 投影激活持有 fold 单元且该 (session, unit) 无 cell
   当 STATE_OF relay 触发冷读
-  那么 投影激活 require session-persistence 的 persisted cold-read，以回复日志驱动 fold 端点并缓存 cell
+  那么 投影激活 require session-persistence 的 persisted cold-read 并返回 fold 应答，以回复日志驱动 fold 端点并缓存 cell
 
 Rule: REQ-FR-SESSION-PROJECTIONS-4 — 装配行与工件
 
 场景: bundle 行解析到投影工件
   假设 四个入口 bundle 编译并引导装配
   当 解析全部插件行
-  那么 session-projections 行解析到 fr-session-projections 工件并 committed，host_boot 清单含该工件
+  那么 装配输出中 session-projections 行解析到 fr-session-projections 工件并 committed，host_boot 清单包含该工件
 
 Rule: REQ-FR-SESSION-PROJECTIONS-5 — 反环验收
 
 场景: serial 反环连绿
   假设 拆分后的完整装配
   当 serial 连续运行 acp_delegate e2e
-  那么 ≥6 连绿且零挂死零 reentrancy_cycle 快败
+  那么 e2e 输出 ≥6 连绿且零挂死零 reentrancy_cycle 快败
 
 <!-- /agent-spec:requirement -->
 
@@ -2694,152 +2694,152 @@ Rule: REQ-FR-AGENT-LOOP-1 — 循环插件形态与 agent 服务
 场景: agent 服务四入口入 inbox
   假设 会话循环运行中
   当 调用 agent 服务的 send、steer、inject 或 followup 时
-  那么 输入进入 inbox 并唤醒 driver
+  那么 inbox 中出现该输入并唤醒 driver
 
 场景: 每会话循环 fiber 置于会话 realm
   假设 新会话启动
   当 循环 fiber 创建时
-  那么 fiber 置于该会话 realm，循环实现仅存在于 fr-agent-loop dylib 工件，宿主代码不含循环实现
+  那么 fiber 创建于该会话 realm，循环实现仅存在于 fr-agent-loop dylib 工件，宿主代码不含循环实现
 
 Rule: REQ-FR-AGENT-LOOP-2 — 七步控制流
 
 场景: 完整 turn 无工具调用
   假设 headless 任务提交后模型返回纯文本
   当 turn 结束时
-  那么 会话日志含 turn/start、step/start、user/message、assistant/message、step/end、turn/end 且 reason 为 completed
+  那么 会话日志包含 turn/start、step/start、user/message、assistant/message、step/end、turn/end 且 reason 为 completed
 
 场景: 含工具调用的 turn
   假设 模型请求调用 bash 工具
   当 工具结果回填后继续下一 step
-  那么 会话日志含模型序的 tool/call 与 tool/result，且无更多 tool-call 时 turn 为 completed
+  那么 会话日志包含模型序的 tool/call 与 tool/result，且无更多 tool-call 时 turn 为 completed
 
 场景: max-tokens 粘滞结束
   假设 流结算 finish kind 为 max-tokens
   当 结算完成时
-  那么 step 粘滞结束且 turn reason 为 max-tokens
+  那么 step 粘滞结束且输出 turn reason 为 max-tokens
 
 场景: steer 输入排队开新 turn
   当 turn 进行中调用 steer 时
-  那么 输入入 inbox，当前 turn 正常收尾后开启下一 turn
+  那么 输入入 inbox，当前 turn 收尾后开启下一 turn，日志中出现新 turn/start
 
 Rule: REQ-FR-AGENT-LOOP-3 — 请求从日志冻结投影
 
 场景: 冻结请求拒绝内存改动
   假设 deriveMessages 已产出冻结请求
   当 尝试在内存中修改请求内容时
-  那么 修改被拒绝，请求仍与日志投影一致
+  那么 修改返回错误被拒绝，请求仍与日志投影一致
 
 Rule: REQ-FR-AGENT-LOOP-4 — 失败恢复
 
 场景: step 抛错补齐缺失 tool/result
   假设 step 抛错时存在未结算的工具调用
   当 失败恢复运行时
-  那么 缺失的 tool/result 被补齐且重放合法
+  那么 日志中出现补齐的 tool/result 且重放合法
 
 场景: provider 重试策略生效
   假设 provider 插件声明了 provider_retry_policy
   当 流错误发生时
-  那么 按策略重试，超限后向循环抛错
+  那么 按策略重试并返回错误，超限后向循环抛错
 
 Rule: REQ-FR-AGENT-LOOP-5 — 热路径批量分发
 
 场景: assistant-stream 批量分发基准
   假设 会话内 assistant-stream chunk 高频到达
   当 运行 M1 验收的分发开销基准时
-  那么 chunk 经批量分发送达监听者且基准达标
+  那么 chunk 经批量分发送达监听者并输出基准数字且基准达标
 
 Rule: REQ-FR-AGENT-LOOP-2 — preStep 与收尾分支
 
 场景: pre-step 拒绝或空输入收尾 turn
   假设 agent/pre-step waterfall 拒绝输入或 inbox 无可领取输入
   当 preStep 结算时
-  那么 不发起请求，turn 直接收尾并 append turn/end
+  那么 不发起请求，turn 直接收尾并输出 append turn/end
 
 场景: turn 收尾前派发 turn-stopping
   假设 turn 即将正常结束
   当 收尾时
-  那么 先以 serial 语义派发 agent/turn-stopping，再 append turn/end
+  那么 先以 serial 语义派发 agent/turn-stopping，再输出 append turn/end
 
 Rule: REQ-FR-AGENT-LOOP-3 — 无适配器容忍
 
 场景: 无适配器时中间件路由容忍
   假设 agent/request waterfall 提出的配置无绑定适配器
   当 调用 prepare_call 时
-  那么 容忍中间件路由不报错，由后续件决定行为
+  那么 容忍中间件路由并返回成功，由后续件决定行为
 
 Rule: REQ-FR-AGENT-LOOP-2 — inbox claim 顺序
 
 场景: 多输入按入队顺序 claim
   假设 inbox 中排队多个输入
   当 preStep claim 时
-  那么 按入队顺序消费
+  那么 inbox 输出按入队顺序消费
 
 场景: incapable 模型走归一化路由
   假设 当前模型不支持提示词缓存增量
   当 提交 system prompt surface 时
-  那么 走归一化路由整段重写首节点
+  那么 请求输出走归一化路由整段重写首节点
 
 Rule: REQ-FR-AGENT-LOOP-6 — header 发布判定
 
 场景: header reason 判定
   假设 会话经历新建、工具集变更、仅序列推进三种情形
   当 发布 request/header 时
-  那么 reason 分别为 initial、change、series；工具 schema 仅顺序不同的相等比较按顺序敏感判定
+  那么 返回的 reason 分别为 initial、change、series；工具 schema 仅顺序不同的相等比较按顺序敏感判定
 
 Rule: REQ-FR-AGENT-LOOP-7 — 缓存友好路由
 
 场景: 策略变化不打破前缀
   假设 会话中途审批策略变化
   当 构造下一请求时
-  那么 历史前缀逐字节不变，新 runtime-context 快照追加在保留历史之后
+  那么 请求输出历史前缀逐字节不变，新 runtime-context 快照追加在保留历史之后
 
 Rule: REQ-FR-AGENT-LOOP-8 — inbox 语义
 
 场景: claim 队列语义
   假设 inbox 中有两条 next-step 与一条 next-turn 输入
   当 preStep claim 时
-  那么 next-step 全部取走、next-turn 至多取一条，且变更产生 inbox/spliced 事件
+  那么 next-step 全部取走、next-turn 至多取一条，且变更在日志中出现 inbox/spliced 事件
 
 Rule: REQ-FR-AGENT-LOOP-9 — 跨 turn 信号隔离
 
 场景: 新 turn 旧信号失效
   假设 上一 turn 的 AbortController 已触发
   当 开启新 turn 时
-  那么 换新 controller，旧信号上的闩不再影响新 turn
+  那么 换新 controller，旧信号上的闩不再影响新 turn（输出以新信号为准）
 
 Rule: REQ-FR-AGENT-LOOP-10 — attempt 结算分支
 
 场景: 中断保留部分内容
   假设 流 aborted 时已积累非空白文本与 reasoning 内容
   当 结算该 attempt 时
-  那么 追加 assistant/message 且 interrupted:true，中断内容进入历史
+  那么 日志中出现 assistant/message 且 interrupted:true，中断内容进入历史
 
 场景: 重试不重复 user/message
   假设 首次 attempt 失败进入重试
   当 第二次 attempt 发起请求时
-  那么 user/message 仅存在 firstAttempt 的一条，未重复注入
+  那么 日志中 user/message 仅出现 firstAttempt 的一条，未重复注入
 
 场景: 错误 attempt 走 waterfall 裁决
   假设 流以 error 结束
   当 结算时
-  那么 追加 assistant/attempt 并交 agent/request-error waterfall 裁决，默认不重试则抛错
+  那么 日志中出现 assistant/attempt 并交 agent/request-error waterfall 裁决，默认不重试则抛错
 
 Rule: REQ-FR-AGENT-LOOP-11 — 状态机精确行为
 
 场景: step0 空输入不花模型调用
   假设 turn 开启后 preStep 无可领取输入
   当 step0 结算时
-  那么 turn reason 为 completed 且未发起任何模型请求
+  那么 返回的 turn reason 为 completed 且未发起任何模型请求
 
 场景: pre-step reject 置 blocked
   假设 agent/pre-step waterfall 以 reject 裁决
   当 结算时
-  那么 turnEnds 置为 blocked 并收尾 turn
+  那么 输出中 turnEnds 置为 blocked 并收尾 turn
 
 场景: 维护相位不接受新步
   假设 循环处于 maintenance 相位
   当 请求发起新 step 时
-  那么 该请求不被执行，循环仅在恢复 running 后继续
+  那么 该请求不被执行且返回错误，循环仅在恢复 running 后继续
 
 Rule: REQ-FR-AGENT-LOOP-7 — runtime-context 准入一次
 
@@ -2858,47 +2858,47 @@ Rule: REQ-FR-AGENT-LOOP-12 — agents 配置启动
 场景: exact session-id 优先恢复已有会话
   假设 agents 行 entry 带 session-id 且持久层已有该会话
   当 插件启动完成
-  那么 恢复该会话而非新建
+  那么 返回恢复该会话而非新建
 
 场景: exact session-id NotFound 回落同 id 直建
   假设 agents 行 entry 带 session-id 且持久层无该会话
   当 插件启动完成
-  那么 以该 session-id 直建新会话
+  那么 以该 session-id 直建新会话并输出新会话 id
 
 场景: exact session-id 恢复遇非 NotFound 错误响亮包容
   假设 agents 行 entry 带 session-id 且持久层打开报非 NotFound 错误
   当 启动臂结算时
-  那么 不做直建回落，发 `agent-loop/config-start-failed` 事件且进程不崩溃
+  那么 不做直建回落，日志中出现 `agent-loop/config-start-failed` 事件且进程不崩溃
 
 场景: resume-session-id 臂恢复持久会话
   假设 agents 行 entry 带 resume-session-id 且持久层有该会话
   当 插件启动完成
-  那么 恢复该持久会话
+  那么 返回恢复该持久会话
 
 场景: resume-session-id 缺失会话包容为失败事件
   假设 agents 行 entry 带 resume-session-id 且持久层无该会话
   当 启动臂结算时
-  那么 发 `agent-loop/config-start-failed` 事件，无 agent 且进程不崩溃
+  那么 日志中出现 `agent-loop/config-start-failed` 事件，无 agent 且进程不崩溃
 
 场景: 装载期互斥与重复身份逐字拒绝
   假设 agents 行某 entry 同时带 session-id 与 resume-session-id，或两条 entry 使用相同 exact 身份
   当 配置校验时
-  那么 分别以 `agent "${id}": sessionId and resumeSessionId are mutually exclusive` 与 `agents "${firstId}" and "${id}" use duplicate exact session identity "${exactIdentity}"` 拒绝，且无任何 agent 启动
+  那么 分别以 `agent "${id}": sessionId and resumeSessionId are mutually exclusive` 与 `agents "${firstId}" and "${id}" use duplicate exact session identity "${exactIdentity}"` 返回错误拒绝，且无任何 agent 启动
 
 场景: 启动失败事件随插件处置抑制
   假设 配置 agent 启动失败且随后插件 teardown
   当 teardown 后迟到的启动失败结算时
-  那么 不再发 `agent-loop/config-start-failed` 事件
+  那么 日志中不再出现 `agent-loop/config-start-failed` 事件
 
 场景: exact 身份 drain-wait 后启动
   假设 同 id 旧生命周期仍占用 registry 未释放
   当 配置启动臂到达该 exact 身份
-  那么 等待 agent/disposed 或 session/disposed 释放后继续恢复或直建
+  那么 等待日志中出现 agent/disposed 或 session/disposed 后继续恢复或直建
 
 场景: launcher 身份键按 config id 覆盖
   假设 宿主注入 configured-agent-identities 键
   当 插件启动应用 launcher 身份时
-  那么 被命名 entry 的 session-id 与 resume-session-id 两键被整体替换，未命中 entry 保持原样
+  那么 输出中被命名 entry 的 session-id 与 resume-session-id 两键被整体替换，未命中 entry 保持原样
 
 场景: 启动线程随插件 teardown 汇合
   假设 配置 agent 启动线程仍在运行
@@ -2944,13 +2944,13 @@ Rule: REQ-FR-TOOLS-1 — 注册与 schema
 
 场景: 工具注册元数据齐备
   当 注册任一内置工具时
-  那么 名称、JSON Schema、executionMode、presentation 元数据与说明 section order 全部登记
+  那么 注册表输出名称、JSON Schema、executionMode、presentation 元数据与说明 section order 全部登记
 
 Rule: REQ-FR-TOOLS-2 — 执行管线
 
 场景: 管线事件顺序
   当 任一工具执行时
-  那么 顺序为 createExecution、pre-execute、guards、execute、post-execute、tool/call 加 tool/result
+  那么 调用顺序输出为 createExecution、pre-execute、guards、execute、post-execute、tool/call 加 tool/result
 
 场景: pre-execute deny 短路执行
   假设 tools/pre-execute waterfall 返回 deny
@@ -2962,74 +2962,74 @@ Rule: REQ-FR-TOOLS-3 — 调度
 场景: exclusive 串行屏障
   假设 模型一次请求多个 exclusive 工具调用
   当 执行时
-  那么 按模型序逐个执行，无并发重叠
+  那么 按模型序逐个执行并输出结果，无并发重叠
 
 场景: parallel 有界滚动池
   假设 模型一次请求多个 parallel 工具调用
   当 执行时
-  那么 并发数不超过有界池上限，全部完成后才结算 step
+  那么 并发数不超过有界池上限并输出，全部结算后才结算 step
 
 场景: concludeTurn 调用终结 turn
   假设 模型请求 concludeTurn 类调用
   当 其 tool/result 提交后
-  那么 turn 终结且不再开启下一 step
+  那么 输出 turn 终结且不再开启下一 step
 
 Rule: REQ-FR-TOOLS-4 — schema 推断对齐
 
 场景: schema 类型推断与 dsh 一致
   当 对相同参数对象运行类型推断时
-  那么 推断产出与 dsh schema.ts 的结果一致
+  那么 推断产出输出与 dsh schema.ts 的结果一致
 
 Rule: REQ-FR-TOOLS-2 — guards 防重复风暴
 
 场景: 重复调用达阈值触发守卫
   假设 同一工具被重复调用达到提醒阈值
   当 守卫链结算时
-  那么 按阈值档位注入提醒（阈值取自默认 [3, 5, 8]）
+  那么 按阈值档位注入提醒（阈值输出取自默认 [3, 5, 8]）
 
 Rule: REQ-FR-TOOLS-3 — 混合调度组屏障
 
 场景: exclusive 与 parallel 混合分组屏障
   假设 模型一次请求依次含 parallel 组、exclusive 组、parallel 组
   当 分组调度时
-  那么 组间按模型序串行推进，exclusive 组内串行、parallel 组内有界并发
+  那么 输出组间按模型序串行推进，exclusive 组内串行、parallel 组内有界并发
 
 Rule: REQ-FR-TOOLS-1 — presentation 元模型
 
 场景: presentation 推断与 dsh 一致
   当 对相同工具运行呈现元数据推断时
-  那么 结果与 dsh presentation.ts 一致
+  那么 渲染结果输出与 dsh presentation.ts 一致
 
 Rule: REQ-FR-TOOLS-2 — 参数快照冻结
 
 场景: 执行中参数快照不可变
   假设 createExecution 已冻结参数快照
   当 执行期间原始参数对象被修改时
-  那么 工具体看到的仍为快照值
+  那么 工具体看到的仍为快照值（输出不变）
 
 Rule: REQ-FR-TOOLS-5 — schema 白名单与推断
 
 场景: 超集键拒绝与深嵌套编译
   假设 工具 schema 含白名单外键、另一工具含 16 层以上嵌套
   当 注册时
-  那么 超集键注册失败；深嵌套 schema 迭代编译无递归、不设运行时深度上限（栈安全，2026-10-29 Q-B 勘误：原「回退 JsonValue」系 dsh TS 类型层推断非运行时行为）
+  那么 超集键注册返回错误失败；深嵌套 schema 迭代编译输出无递归、不设运行时深度上限（栈安全，2026-10-29 Q-B 勘误：原「回退 JsonValue」系 dsh TS 类型层推断非运行时行为）
 
 场景: additionalProperties 非显式布尔拒绝
   假设 object 类 schema 的 additionalProperties 缺省或为非布尔值
   当 注册时
-  那么 拒绝；仅显式 true/false 被接受
+  那么 返回错误拒绝；仅显式 true/false 被接受
 
 Rule: REQ-FR-TOOLS-2 — guards 求值与 post-execute 结算
 
 场景: guards 仅 allow 时求值且单调
   假设 pre-execute 裁决为 deny 或 ask
   当 该调用进入守卫阶段时
-  那么 guards 不求值；allow 路径上守卫状态跨 waterfall 单调，不允许已触发档位回退
+  那么 guards 不求值并输出 allow；allow 路径上守卫状态跨 waterfall 单调，不允许已触发档位回退
 
 场景: guard 拒绝仍过 post-execute
   假设 guards 拒绝了某调用
   当 结算管线时
-  那么 该调用仍经过 tools/post-execute 后产出拒绝结果
+  那么 该调用仍经过 tools/post-execute 后返回拒绝结果
 
 场景: post-execute block 双替换抛 TypeError
   假设 tools/post-execute 裁决同时替换 value 与 content
@@ -3041,24 +3041,24 @@ Rule: REQ-FR-TOOLS-3 — 池上限与惰性重分类
 场景: parallel 池上限默认 10
   假设 一批 parallel 调用超过 10 个且配置未覆盖 maxParallelToolCalls
   当 调度时
-  那么 同时在飞不超过 10，完成即递补
+  那么 同时在飞不超过 10，结算即输出递补结果
 
 场景: 注册表变更触发惰性重分类
   假设 并行组执行中某未启动调用的 executionMode 被注册表更新为 exclusive
   当 填池扫描到该调用时
-  那么 并行组在此处断开，该调用按新屏障语义执行
+  那么 输出并行组在此处断开，该调用按新屏障语义执行
 
 场景: concludeTurn 错误结果不终结 turn
   假设 concludeTurn 类调用产出错误结果
   当 其 tool/result 提交后
-  那么 turn 不终结且继续下一 step；仅成功结果终结 turn
+  那么 输出 turn 不终结且继续下一 step；仅成功结果终结 turn
 
 Rule: REQ-FR-TOOLS-6 — 执行态探针
 
 场景: 执行态只读探针
   假设 一次执行携带调用方信号
   当 以 token 查询 abort-state 时
-  那么 未中止答 aborted=false；中止后答 aborted=true 且超时来源携 timeoutCode；未知 token 答 aborted=false（与取消方法的无操作语义一致）
+  那么 探针返回未中止时 aborted=false；中止后返回 aborted=true 且超时来源携 timeoutCode；未知 token 返回 aborted=false（与取消方法的无操作语义一致）
 
 ## Dependencies
 
@@ -3111,81 +3111,81 @@ Rule: REQ-FR-PTC-1 — node 子进程 strip-only 执行
 场景: 不可擦除语法 fail-closed 拒绝
   假设 程序含 strip-only 模式不可擦除的语法
   当 子进程装载程序时
-  那么 fail-closed 报错且不执行程序
+  那么 fail-closed 返回错误且不执行程序
 
 Rule: REQ-FR-PTC-2 — wire 帧协议
 
 场景: 超帧上限归类 protocol
   假设 一帧超过协议帧上限
   当 帧解析时
-  那么 该调用以 protocol 失败分类结算
+  那么 该调用返回 protocol 失败分类结算结果
 
 场景: 大输出触发有界写队列背压
   假设 子进程 stdout 大量输出
   当 写队列达到上限时
-  那么 应用背压，不无界缓冲
+  那么 应用背压并返回容量状态，不无界缓冲
 
 Rule: REQ-FR-PTC-3 — 失败分类全集
 
 场景: 程序超时归类 timeout
   假设 程序超过 timeout-ms 预算
   当 预算耗尽时
-  那么 失败分类为 timeout
+  那么 返回的失败分类为 timeout
 
 场景: 子进程异常退出归类 worker-exit
   假设 子进程非正常退出
   当 结算时
-  那么 失败分类为 worker-exit
+  那么 返回的失败分类为 worker-exit
 
 Rule: REQ-FR-PTC-4 — 能力面与预算
 
 场景: console 输出超预算归类 output-limit
   假设 程序 console 输出超过共享字节预算
   当 结算时
-  那么 失败分类为 output-limit
+  那么 返回的失败分类为 output-limit
 
 场景: 非 lossless JSON 值被拒
   假设 工具参数或返回值不可 lossless JSON 化
   当 程序调用该工具时
-  那么 该子调用报错
+  那么 该子调用返回错误
 
 Rule: REQ-FR-PTC-5 — 绑定名校验
 
 场景: 保留名绑定被拒
   假设 程序声明绑定名 console、__proto__、dunder 或保留字
   当 绑定名校验时
-  那么 拒绝该程序
+  那么 返回错误拒绝该程序
 
 Rule: REQ-FR-PTC-6 — 声明生成
 
 场景: TOOLS_SDK 声明覆盖全部工具
   假设 registry 已注册全部内置工具
   当 生成 TS 绑定声明文本时
-  那么 声明覆盖全部注册工具 schema 且经 order 5000 的 TOOLS_SDK section 下发
+  那么 声明输出覆盖全部注册工具 schema 且经 order 5000 的 TOOLS_SDK section 下发
 
 Rule: REQ-FR-PTC-7 — 子调度
 
 场景: 子调度回流完整管线并触发审批
   假设 程序内子调用命中需审批操作
   当 子调度回流管线时
-  那么 走同一审批 seam，未应答则 fail-closed
+  那么 走同一审批 seam，未应答则 fail-closed 返回错误
 
 场景: 子调用并发上限 submission-ordered
   假设 程序发起 11 个子调用且上限为 10
   当 并发提交时
-  那么 第 11 个排队，完成一个放行一个
+  那么 第 11 个排队，前一个结算后返回放行状态
 
 场景: 沙箱策略切换中止在跑程序
   假设 程序运行中权限模式切换
   当 切换结算时
-  那么 在跑程序被中止
+  那么 在跑程序被中止并输出中止状态
 
 Rule: REQ-FR-PTC-8 — 持久 REPL
 
 场景: persistent-in-memory 状态跨调用保留
   假设 execution-mode 为 persistent-in-memory 且同 state owner 连续两次调用
   当 第二次调用访问第一次的变量时
-  那么 状态保留可见
+  那么 状态保留可见并输出查询结果
 
 Rule: REQ-FR-PTC-9 — node 缺失 fail-closed
 
@@ -3199,7 +3199,7 @@ Rule: REQ-FR-PTC-6 — run_code 保留传输
 场景: run_code 不参与可过滤能力层
   假设 配置了工具过滤能力
   当 应用过滤时
-  那么 run_code 仍注册（mode 为 ptc 的保留传输），不可被过滤移除
+  那么 注册表输出中 run_code 仍注册（mode 为 ptc 的保留传输），不可被过滤移除
 
 Rule: REQ-FR-PTC-2 — 流式 stdout
 
@@ -3213,14 +3213,14 @@ Rule: REQ-FR-PTC-10 — 子调用协议
 场景: 子调用 id 与 pending 上限
   假设 程序并发提交超过 pending 双上限
   当 host 结算时
-  那么 超限以 protocol 失败，id 非严格递增亦然
+  那么 超限返回 protocol 失败，id 非严格递增亦然
 
 Rule: REQ-FR-PTC-11 — 审批升级
 
 场景: 升级路径判定
   假设 程序分别请求同模式、更宽模式与非目标模式升级
   当 approveEscalation 结算时
-  那么 同模式免审、合法宽模式走审批、非法目标直接抛错
+  那么 同模式免审、合法宽模式走审批、非法目标直接返回错误
 
 Rule: REQ-FR-PTC-3 — 失败分类精确触发（枚举生成）
 
@@ -3269,7 +3269,7 @@ Rule: REQ-FR-PTC-5 — 绑定名与注入细则
 场景: __proto__ 绑定按 own key 注入
   假设 程序声明名为 __proto__ 的绑定
   当 宿主构建绑定对象时
-  那么 不拒绝，经 null-prototype 对象 defineProperty 以普通 own key 注入
+  那么 不拒绝并输出注入结果，经 null-prototype 对象 defineProperty 以普通 own key 注入
 
 场景: error 成员位 dunder 拒绝
   假设 程序在 error 成员位声明 dunder 名绑定
@@ -3281,33 +3281,33 @@ Rule: REQ-FR-PTC-1 — 执行形态
 场景: 程序包装与严格求值
   假设 模型提交合法 TS 程序
   当 装载执行时
-  那么 程序包成 async function __dsh_program__ 经 stripTypeScriptTypes 后以 AsyncFunction('use strict') 求值
+  那么 程序输出包成 async function __dsh_program__ 经 stripTypeScriptTypes 后以 AsyncFunction('use strict') 求值
 
 场景: 程序 fs 访问按沙箱策略
   假设 程序内子调用触发文件系统访问
   当 沙箱策略结算该访问时
-  那么 按策略允许或拒绝，不因 PTC 路径一律禁止
+  那么 按策略允许或返回错误拒绝，不因 PTC 路径一律禁止
 
 Rule: REQ-FR-PTC-13 — 运行时默认值
 
 场景: PTC 默认值全表
   假设 部署未覆盖 ptc-runtime-node 配置
   当 读取生效配置时
-  那么 execution-mode 'per-call'、timeoutMs 120000、maxTimeoutMs 600000、maxOutputBytes 67108864、maxOldGenerationSizeMb 512、maxMessageBytes 134217728、maxPendingCalls 128、graceMs 3000
+  那么 配置输出 execution-mode 'per-call'、timeoutMs 120000、maxTimeoutMs 600000、maxOutputBytes 67108864、maxOldGenerationSizeMb 512、maxMessageBytes 134217728、maxPendingCalls 128、graceMs 3000
 
 Rule: REQ-FR-PTC-6 — 声明生成细则
 
 场景: 声明文本规范化
   假设 registry 含名称字典序交错、键含非裸标识符、JSDoc 含闭合序列的工具
   当 生成 TS 声明时
-  那么 工具按 name 字典序、非裸键 JSON 引号、JSDoc 转义闭合序列、additionalProperties!==false 追加 Record 重载、敌意 schema 降级 unknown
+  那么 声明输出工具按 name 字典序、非裸键 JSON 引号、JSDoc 转义闭合序列、additionalProperties!==false 追加 Record 重载、敌意 schema 降级 unknown
 
 Rule: REQ-FR-PTC-8 — 释放与单并发
 
 场景: 换策略须先 release
   假设 persistent-in-memory 进程存活且请求切换沙箱策略
   当 策略切换结算时
-  那么 先 release 旧进程再新建；进程存活期间同 owner 第二并发请求被拒
+  那么 先 release 旧进程再新建；进程存活期间同 owner 第二并发请求返回错误被拒
 
 Rule: REQ-FR-PTC-10 — dispatch-log 与背压
 
@@ -3321,7 +3321,7 @@ Rule: REQ-FR-PTC-12 — 坍缩调用
 场景: model-direct 调用在管线前坍缩
   假设 mode:ptc 下模型直接提交 run_code 以外的工具调用
   当 结算时
-  那么 在策略管线前以 UNKNOWN_TOOL 加路由文本终结，绕过 pre-execute 与 guards
+  那么 在策略管线前以 UNKNOWN_TOOL 加路由文本返回错误终结，绕过 pre-execute 与 guards
 
 ## Dependencies
 
@@ -3362,7 +3362,7 @@ Rule: REQ-FR-PROMPT-1 — section 注册与插值
 场景: 变量插值与 tool-order 重排
   假设 section 文本含占位变量且注册工具集变化
   当 组装提示词时
-  那么 占位变量替换为运行时值，工具说明 section 按当前工具集与 tool-order 重排
+  那么 输出占位变量替换为运行时值，工具说明 section 按当前工具集与 tool-order 重排
 
 Rule: REQ-FR-PROMPT-2 — orders 权威
 
@@ -3375,7 +3375,7 @@ Rule: REQ-FR-PROMPT-3 — 身份句与开关
 场景: 身份句默认渲染
   假设 include-harness-identity 保持默认 true
   当 组装提示词时
-  那么 section 序列含 You are an AI agent powered by Fly Rafter.
+  那么 section 序列包含 You are an AI agent powered by Fly Rafter.
 
 场景: 身份句可关闭与前缀
   假设 include-harness-identity 为 false 且 persona-prefix 非空
@@ -3387,215 +3387,215 @@ Rule: REQ-FR-PROMPT-4 — AGENTS.md 注入
 场景: 项目指令进入 agent-instructions
   假设 工作目录存在 AGENTS.md
   当 组装提示词时
-  那么 其内容进入 agent-instructions section
+  那么 其内容输出进入 agent-instructions section
 
 Rule: REQ-FR-PROMPT-5 — 脚本抽取禁手抄
 
 场景: 提示词常量与 dsh 源逐字一致
   当 以抽取脚本生成提示词常量并与 dsh 源文件比对时
-  那么 除身份句外逐字一致
+  那么 输出除身份句外逐字一致
 
 Rule: REQ-FR-PROMPT-3 — 计划模式文案
 
 场景: plan-mode 文案与 base patch 逐字
   假设 计划模式启用
   当 组装计划模式 section 时
-  那么 文案与 dsh base patch 的 plan-mode 行逐字一致
+  那么 输出文案与 dsh base patch 的 plan-mode 行逐字一致
 
 Rule: REQ-FR-PROMPT-4 — 无 AGENTS.md 负向
 
 场景: 无 AGENTS.md 不产生空 section
   假设 工作目录无 AGENTS.md
   当 组装提示词时
-  那么 不存在空的 agent-instructions section
+  那么 输出中不存在空的 agent-instructions section
 
 Rule: REQ-FR-PROMPT-2 — working-directory context
 
 场景: working-directory context 跟随 cwd
   假设 会话工作目录变更
   当 组装 runtime-context 时
-  那么 WORKING_DIRECTORY context 反映新 cwd
+  那么 输出 WORKING_DIRECTORY context 反映新 cwd
 
 Rule: REQ-FR-PROMPT-6 — 组装确定性
 
 场景: 同序工具名排序与未列工具
   假设 两个 section 同 order、工具集含 toolOrder 未列出项
   当 组装时
-  那么 同 order 按 name 码元序排列，未列工具按字典序插入 unlisted 标记位
+  那么 输出同 order 按 name 码元序排列，未列工具按字典序插入 unlisted 标记位
 
 Rule: REQ-FR-PROMPT-2 — SECTION_ORDERS 全表（枚举生成）
 
 场景: section HARNESS_IDENTITY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 HARNESS_IDENTITY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section DEPLOYMENT_PERSONA_PREFIX 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 DEPLOYMENT_PERSONA_PREFIX 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section PLAN_POLICY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 PLAN_POLICY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TEAM_POLICY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TEAM_POLICY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section PTC_ONLY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 PTC_ONLY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section FILE_REFERENCE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 FILE_REFERENCE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_BASH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_BASH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_PWSH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_PWSH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_READ 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_READ 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WRITE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WRITE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_EDIT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_EDIT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_GLOB 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_GLOB 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_GREP 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_GREP 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_JOBS 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_JOBS 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_PTY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_PTY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WEB_SEARCH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WEB_SEARCH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WEB_FETCH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WEB_FETCH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_LSP 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_LSP 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_SESSION_QUERY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_SESSION_QUERY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_GOAL 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_GOAL 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WORKFLOW 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WORKFLOW 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_RALPH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_RALPH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_SUBAGENT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_SUBAGENT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_REPORT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_REPORT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_COMPUTER_USE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_COMPUTER_USE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section MCP_SERVERS 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 MCP_SERVERS 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOLS_SDK 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOLS_SDK 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section DELIVERABLE_FILE_REFERENCES 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 DELIVERABLE_FILE_REFERENCES 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section STRUCTURED_OUTPUT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 STRUCTURED_OUTPUT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section HARNESS_SOURCE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 HARNESS_SOURCE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section WEB_SURFACE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 WEB_SURFACE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section DEPLOYMENT_PERSONA_SUFFIX 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 DEPLOYMENT_PERSONA_SUFFIX 时
-  那么 序值与 REQ-FR-PROMPT-7 全表逐字一致
+  那么 序值输出与 REQ-FR-PROMPT-7 全表逐字一致
 
 Rule: REQ-FR-PROMPT-4 — AGENTS.md 注入形态
 
 场景: 注入为 user 消息 system-reminder 帧
   假设 工作目录存在 AGENTS.md
   当 组装提示词时
-  那么 内容渲染为 user 消息、包裹 system-reminder 帧、首行 "Instructions from: <path>"，而非 system section
+  那么 输出内容渲染为 user 消息、包裹 system-reminder 帧、首行 "Instructions from: <path>"，而非 system section
 
 场景: 变更与删除再注入
   假设 会话中 AGENTS.md 被修改或删除
   当 fs 工具触碰该嵌套指令文件后组装时
-  那么 以 Updated/removed 语义再注入且触发再投影
+  那么 以 Updated/removed 语义再注入并输出更新，且触发再投影
 
 场景: 尺寸门控与去重
   假设 指令文件超 maxSourceBytes 1MiB 或同组重复
@@ -3607,12 +3607,12 @@ Rule: REQ-FR-PROMPT-6 — section 唯一性与字面保留
 场景: complete section 唯一
   假设 多个提供者竞逐 complete section
   当 waterfall 结算时
-  那么 至多一个生效且恢复唯一 prompt section；refreshContext 仅重跑 context 节
+  那么 生效并输出至多一个 prompt section；refreshContext 仅重跑 context 节
 
 场景: interpolate false 保留字面
   假设 section 声明 interpolate:false 且文本含 {{var}}
   当 组装时
-  那么 {{var}} 按字面保留不替换
+  那么 输出 {{var}} 按字面保留不替换
 
 ## Dependencies
 
@@ -3650,26 +3650,26 @@ Rule: REQ-FR-APPROVAL-1 — 策略语义
 场景: never 策略自动拒绝
   假设 策略为 never
   当 任一工具请求审批时
-  那么 自动拒绝（decided=rejected）且不派发 answerer；asked/decided 审计对仍完整产生
+  那么 自动返回 rejected（decided=rejected）且不派发 answerer；asked/decided 审计对仍完整产生
 
 场景: 权限模式映射策略
   假设 权限模式为 danger-full-access
   当 解析审批策略时
-  那么 策略为 never；其余非 danger 模式下默认 ask
+  那么 返回策略为 never；其余非 danger 模式下默认 ask
 
 Rule: REQ-FR-APPROVAL-2 — turn 封闭
 
 场景: open turn 之外请求被拒
   假设 当前无 open turn
   当 调用 request() 时
-  那么 请求被拒，不产生 approval/asked 事件
+  那么 请求返回错误被拒，不产生 approval/asked 事件
 
 Rule: REQ-FR-APPROVAL-3 — fail-closed 与归一化
 
 场景: 无 answerer fail-closed
   假设 headless 形态无 UI answerer
   当 工具请求审批时
-  那么 结果为 unavailable，模型收到拒绝结果
+  那么 输出结果为 unavailable，模型收到拒绝结果
 
 场景: 词表外返回值归一化
   假设 answerer 返回结果词表之外的值
@@ -3679,21 +3679,21 @@ Rule: REQ-FR-APPROVAL-3 — fail-closed 与归一化
 场景: allowed-once 一次性授予
   假设 answerer 应答 allowed-once
   当 审批结算时
-  那么 该次放行且不产生任何持久 allow-list
+  那么 该次返回放行且不产生任何持久 allow-list
 
 Rule: REQ-FR-APPROVAL-4 — 策略持久化与通知
 
 场景: 策略切换落事件并通知模型
   假设 用户把策略切换为 never
   当 切换结算时
-  那么 append approval/policy 事件（最后一条生效）且向模型注入 user-message 通知
+  那么 日志中出现 append approval/policy 事件（最后一条生效）且向模型注入 user-message 通知
 
 Rule: REQ-FR-APPROVAL-5 — 统一审批 seam
 
 场景: bash 沙箱升级走同一 seam
   假设 bash 调用携带 sandbox_permissions 升级
   当 pre-execute 返回 ask 时
-  那么 走 ApprovalService 同一 seam 结算
+  那么 走 ApprovalService 同一 seam 结算并返回 decided
 
 Rule: REQ-FR-APPROVAL-3 — rejected 与 cancelled 结算
 
@@ -3707,36 +3707,36 @@ Rule: REQ-FR-APPROVAL-2 — asked/decided 配对
 场景: 正常 ask 产生 asked 与 decided 配对
   假设 open turn 内工具触发 ask 且获得应答
   当 结算时
-  那么 依次产生 approval/asked 与 approval/decided 且二者均在 turn 内
+  那么 审计输出依次产生 approval/asked 与 approval/decided 且二者均在 turn 内
 
 Rule: REQ-FR-APPROVAL-2 — 请求 id 新鲜性
 
 场景: 审批请求 id 每次新鲜
   假设 同一会话连续两次 ask
   当 生成 ApprovalRequestId 时
-  那么 每次为全新 randomUUID 且不复用
+  那么 每次返回全新 randomUUID 且不复用
 
 Rule: REQ-FR-APPROVAL-4 — 策略切换细则
 
 场景: 同值切换 no-op
   假设 当前策略已是 never
   当 setPolicy 再设 never 时
-  那么 no-op：不落事件、不注入通知
+  那么 no-op：输出无事件、不注入通知
 
 场景: 切换文案逐字
   假设 策略从 ask 切到 never
   当 注入通知时
-  那么 user 消息文本恰为 The approval policy changed from "ask" to "never" (changed by the user).
+  那么 输出的 user 消息文本恰为 The approval policy changed from "ask" to "never" (changed by the user).
 
 场景: 竞速取消由工具管线承载
   假设 工具调用等待审批或执行中同时发生调用方 abort 与完成
   当 竞速结算时
-  那么 先到者胜出；先到 abort 的调用以取消性合成错误结果结算，后到的完成结果弃置
+  那么 先到者胜出；先到 abort 的调用以取消性合成错误结果结算，后到的结算结果弃置
 
 场景: effectivePolicy 优先级链
   假设 同时存在 override 与 config 值
   当 解析生效策略时
-  那么 override 优先于 config 优先于默认 ask
+  那么 解析返回 override 优先于 config 优先于默认 ask
 
 ## Dependencies
 
@@ -3771,24 +3771,24 @@ Rule: REQ-FR-SANDBOX-1 — 三预设与覆盖
 场景: 默认 workspace-write 与 root
   假设 未设置 FR_PERMISSION_MODE
   当 解析权限模式时
-  那么 生效 workspace-write 且 workspace root 为进程启动 cwd
+  那么 输出生效工作区写模式且工作区 root 为进程启动 cwd
 
 场景: read-only 与 danger-full-access 预设
   假设 FR_PERMISSION_MODE 分别为 read-only 与 danger-full-access
   当 解析时
-  那么 沙箱模式对应生效且审批按公式 mode === 'danger-full-access' ? 'never' : 'ask' 联动
+  那么 沙箱模式对应生效并输出，且审批按公式 mode === 'danger-full-access' ? 'never' : 'ask' 联动
 
 场景: 两层默认并存
   假设 未设置 FR_PERMISSION_MODE 且读取插件 schema 缺省
   当 分别取插件缺省与装配生效值时
-  那么 插件 schema 缺省 read-only、装配层生效 workspace-write，两层并存均须复现
+  那么 输出中插件 schema 缺省 read-only、装配层生效工作区写模式，两层并存均须复现
 
 Rule: REQ-FR-SANDBOX-2 — 策略文本快照
 
 场景: 解析后策略文本进入 runtime-context
   假设 任意请求准备就绪
   当 构造 runtime-context 快照时
-  那么 解析后的策略文本写入快照，且完整当前值跟随保留历史之后
+  那么 解析后的策略文本写入快照文件，且完整当前值跟随保留历史之后
 
 Rule: REQ-FR-SANDBOX-3 — 执行体后端链
 
@@ -3814,14 +3814,14 @@ Rule: REQ-FR-SANDBOX-3 — 平台后端选择
 场景: 按平台解析执行体后端
   假设 分别在 linux、macos、windows 目标声明下解析
   当 选择沙箱执行体时
-  那么 依次命中 bubblewrap/Landlock、Seatbelt、ACL restricted-token 链
+  那么 选路返回依次命中 bubblewrap/Landlock、Seatbelt、ACL restricted-token 链
 
 Rule: REQ-FR-SANDBOX-4 — fence 边界语义细节
 
 场景: fence 边界语义与 dsh 对齐
   假设 temp 根位于 workspace 内、或 workspace 与候选路径互为包含
   当 判定边界时
-  那么 workspace 内 temp 根拒绝（不因在 workspace 内而放行）、双向包含合并能力、缺失路径按拼写比较；观察状态策略（dsh fs-observation-policy）属 fs 工具域，随工具切片验证（2026-10-29 Q-F 裁决）
+  那么 工作区内 temp 根返回错误拒绝（不因在工作区内而放行）、双向包含合并能力、缺失路径按拼写比较；观察状态策略（dsh fs-observation-policy）属 fs 工具域，随工具切片验证（2026-10-29 Q-F 裁决）
 
 ## Dependencies
 
@@ -3863,29 +3863,29 @@ Rule: REQ-FR-COMPACTION-1 — 契约与 summarizer 提示词
 
 场景: summarizer 提示词逐字一致
   当 以脚本抽取 summarizer 提示词常量时
-  那么 与 dsh summarizer.ts:32-147 逐字一致，含 9 个固定 ## 节名与合并非复制规则
+  那么 输出与 dsh summarizer.ts:32-147 逐字一致，含 9 个固定 ## 节名与合并非复制规则
 
 场景: 摘要请求消息组成
   假设 压缩启动且表面节点 0 为 system/message
   当 构造摘要请求时
-  那么 消息含 system head、影子区消息按表面序、会话工具与恰一条全文为指令的 user 消息
+  那么 消息包含 system head、影子区消息按表面序、会话工具与恰一条全文为指令的 user 消息
 
 Rule: REQ-FR-COMPACTION-2 — 触发数学
 
 场景: 阈值计算与触发
   假设 上下文窗 200000、routed maxTokens 8192
   当 计算 thresholdTokens 时
-  那么 取 floor(min(200000×0.8, (200000−8192)−65536)) 且 measured totalTokens 达阈值即在 pre-step 触发
+  那么 返回取 floor(min(200000×0.8, (200000−8192)−65536)) 且 measured totalTokens 达阈值即在 pre-step 触发
 
 场景: 缺上下文窗跳过
   假设 adapter 未声明上下文窗
   当 解析目标压力时
-  那么 警告一次后跳过该 provider/model，不报错中断
+  那么 输出警告一次后跳过该 provider/model，不报错中断
 
 场景: 剪枝后复查
   假设 触发时先执行工具结果剪枝
   当 剪枝结算后
-  那么 复查 totalTokens，已低于阈值则不再压缩
+  那么 复查输出 totalTokens，已低于阈值则不再压缩
 
 Rule: REQ-FR-COMPACTION-3 — 摘要目标与参数
 
@@ -3904,31 +3904,31 @@ Rule: REQ-FR-COMPACTION-4 — fail-closed
 场景: 空文本拒绝
   假设 摘要流成功但零文本
   当 结算时
-  那么 报 summarization produced no text summary content
+  那么 返回错误 summarization produced no text summary content
 
 Rule: REQ-FR-COMPACTION-5 — 替换与收缩门
 
 场景: 替换消息形状
   假设 摘要文本就绪
   当 构造替换 user 消息时
-  那么 为 CHECKPOINT_PREAMBLE 加 <compacted-summary> 包裹与收尾标记
+  那么 输出为 CHECKPOINT_PREAMBLE 加 <compacted-summary> 包裹与收尾标记
 
 场景: 收缩门拒绝
   假设 框架后估算不小于影子区 tokens
   当 结算替换时
-  那么 拒绝并报 summary is not smaller than the shadowed content (N estimated framed tokens >= M)
+  那么 返回错误拒绝（summary is not smaller than the shadowed content (N estimated framed tokens >= M)）
 
 场景: summary-error waterfall 默认不恢复
   假设 摘要调用失败
   当 compaction/summary-error waterfall 裁决时
-  那么 recover 默认 false；重试时重备输入
+  那么 返回 recover 默认 false；重试时重备输入
 
 Rule: REQ-FR-COMPACTION-6 — 保留与选区
 
 场景: 保留边界与配平回退
   假设 尾部累积越过 retainTokens 且下一节点是半个 tool 对
   当 选区结算时
-  那么 边界回退到配平位置使 assistant tool-call/result 对不拆分，且永不含 node-0
+  那么 边界输出回退到配平位置使 assistant tool-call/result 对不拆分，且永不含 node-0
 
 场景: 非法保留配置拒绝装载
   假设 retainRatio ≥ thresholdRatio 或 resolved retainTokens ≥ thresholdTokens
@@ -3952,31 +3952,31 @@ Rule: REQ-FR-COMPACTION-8 — 持久括弧
 场景: 括弧事件序列
   假设 一次压缩成功
   当 检查日志时
-  那么 含 compaction/start 与 compaction/summary、replace-surface 与 compaction/end 的完整序列，失败 close 留可检测未配对 start
+  那么 日志输出包含 compaction/start 与 compaction/summary、replace-surface 与 compaction/end 的完整序列，失败 close 留可检测未配对 start
 
 场景: 全表面稳定性复查
   假设 摘要结算时表面已被并发修改
   当 复查时
-  那么 检出变化并按稳定性规则处理（放弃或重试）
+  那么 输出检出变化并按稳定性规则处理（放弃或重试）
 
 Rule: REQ-FR-COMPACTION-9 — 剪枝细则
 
 场景: 剪枝度量与标记
   假设 某工具结果含 10000 码点文本与非文本块
   当 剪枝结算时
-  那么 仅按文本码点计总量，超 8192 才剪，移除 [4096, total−1024) 段，标记一次逐字 \n\n[... tool result middle pruned ...]\n\n，非文本块保序
+  那么 输出仅按文本码点计总量，超 8192 才剪，移除 [4096, total−1024) 段，标记一次逐字 \n\n[... tool result middle pruned ...]\n\n，非文本块保序
 
 场景: 剪枝落盘形态
   假设 一次剪枝生效
   当 检查日志时
-  那么 append compaction/prune 影子事件与 surfaceOp replace 的 tool/result 且 sourceEventSeqs 恰含原 seq
+  那么 日志中出现 append compaction/prune 影子事件与 surfaceOp replace 的 tool/result 且 sourceEventSeqs 恰含原 seq
 
 Rule: REQ-FR-COMPACTION-10 — spill
 
 场景: spill 替换形状与 footer
   假设 某工具结果估算超 12500 tokens
   当 spill 结算时
-  那么 全文落盘、内联替换为头加 [...] 加尾加逐字 footer (Omitted N bytes.[ Omitted M images.] Full formatted result stored at: <locator>. <retrievalHint>)，read 工具与纯文本 PTC 子调用豁免
+  那么 全文落盘为文件、内联替换为头加 [...] 加尾加逐字 footer (Omitted N bytes.[ Omitted M images.] Full formatted result stored at: <locator>. <retrievalHint>)，read 工具与纯文本 PTC 子调用豁免
 
 场景: spill 存储与清扫
   假设 多会话产生 spill 文件且存在超 30 天旧文件
@@ -3986,7 +3986,7 @@ Rule: REQ-FR-COMPACTION-10 — spill
 场景: spill 失败保留内联
   假设 spill 落盘或替换任一步失败
   当 结算时
-  那么 警告 spill-policy: ...; keeping the inline content 并保留内联原文
+  那么 输出警告 spill-policy: ...; keeping the inline content 并保留内联原文
 
 Rule: REQ-FR-COMPACTION-12 — 图片卸载恢复
 
@@ -4003,14 +4003,14 @@ Rule: REQ-FR-COMPACTION-12 — 图片卸载恢复
 场景: 卸载投影 fail-closed
   假设 image/offload 事件 targets 含重复 seq 或越界索引或重复卸载
   当 投影重放时
-  那么 报错拒绝；合法 targets 将选中图置 offloaded:true 且消息身份与节点不变
+  那么 返回错误拒绝；合法 targets 将选中图置 offloaded:true 且消息身份与节点不变
 
 Rule: REQ-FR-COMPACTION-11 — 手动压缩
 
 场景: /compact 空闲限定与文案
   假设 agent 忙碌时执行 /compact
   当 结算时
-  那么 报 manual compaction requires an idle agent with no waking queued work；空闲成功时回 Compacted N history items (~M tokens).，无历史回 No compactable history yet.
+  那么 返回错误 manual compaction requires an idle agent with no waking queued work；空闲成功时回 Compacted N history items (~M tokens).，无历史回 No compactable history yet.
 
 ## Dependencies
 
@@ -4055,14 +4055,14 @@ Rule: REQ-FR-LLM-1 — adapter 契约
 场景: prepare_call 代际绑定防竞态
   假设 同一 session 连续两次 prepare_call
   当 持过期代际句柄发起调用时
-  那么 过期句柄被拒
+  那么 过期句柄返回错误被拒
 
 Rule: REQ-FR-LLM-2 — GenerateOptions
 
 场景: purpose 标记传递
   假设 压缩引擎与标题生成分别发起请求
   当 构造 GenerateOptions 时
-  那么 purpose 分别为 compaction 与 session-title
+  那么 返回的 purpose 分别为 compaction 与 session-title
 
 Rule: REQ-FR-LLM-3 — StreamChunk 序
 
@@ -4074,89 +4074,89 @@ Rule: REQ-FR-LLM-3 — StreamChunk 序
 场景: tool arguments 原始串保持
   假设 流中 tool-call-delta 交错到达
   当 拼接 arguments 时
-  那么 拼接结果与 provider 原始 JSON 字符串逐字节一致，tool/call 事件按 unparsed 存储
+  那么 拼接结果输出与 provider 原始 JSON 字符串逐字节一致，tool/call 事件按 unparsed 存储
 
 Rule: REQ-FR-LLM-4 — 三 provider
 
 场景: deepseek 无私有 wire 扩展
   假设 使用 fr-llm-deepseek 发起请求
   当 检查发出的 HTTP 请求时
-  那么 目标为 base-url 加 anthropic-version 头，且无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 头
+  那么 请求输出目标为 base-url 加 anthropic-version 头，且无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 头
 
 场景: openai base-url 覆盖
   假设 配置了自定义 base-url
   当 fr-llm-openai 发起请求时
-  那么 请求发往配置端点而非硬编码地址
+  那么 请求发往配置端点而非硬编码地址并返回响应
 
 场景: anthropic 官方端点
   假设 使用 fr-llm-anthropic
   当 发起请求时
-  那么 请求发往 Anthropic 官方端点且协议头正确
+  那么 请求发往 Anthropic 官方端点，输出协议头正确
 
 Rule: REQ-FR-LLM-5 — 鉴权来源
 
 场景: headless 与 SDK 无交互凭证库
   假设 headless 或 SDK 形态启动
   当 检查装配与凭证读取时
-  那么 仅从环境变量与配置读取，交互式凭证库插件不在装配中
+  那么 凭证仅从环境变量与配置读取，装配输出中无交互式凭证库插件
 
 Rule: REQ-FR-LLM-4 — SSE fixture 回放
 
 场景: dsh 录制 SSE 回放产出相同 chunk 序
   假设 以 dsh 真实响应录制的 SSE fixture 为输入
   当 三 provider 的 SSE 解析器回放该 fixture 时
-  那么 产出的 StreamChunk 序列与 dsh 解析结果一致
+  那么 产出的 StreamChunk 序列输出与 dsh 解析结果一致
 
 Rule: REQ-FR-LLM-2 — 参数透传
 
 场景: 采样参数透传 wire
   假设 GenerateOptions 携带 temperature、max_tokens 与 stop
   当 provider 构造协议请求时
-  那么 三者按协议字段透传
+  那么 三者按协议字段透传并返回响应
 
 Rule: REQ-FR-LLM-6 — 装配结算
 
 场景: max-tokens 与中断的块处理
   假设 流分别以 max-tokens 结束与中途中断
   当 装配结算时
-  那么 max-tokens 丢弃全部 tool-call 块且 envelope 同步过滤；中断仅保留非空白 text 与 reasoning
+  那么 max-tokens 丢弃全部 tool-call 块且 envelope 同步过滤（输出无 tool-call 块）；中断仅保留非空白 text 与 reasoning
 
 Rule: REQ-FR-LLM-3 — StreamChunk 枚举与装配（枚举生成）
 
 场景: chunk block-start 字段
   假设 适配器流式输出
   当 产生 block-start chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk text-delta 字段
   假设 适配器流式输出
   当 产生 text-delta chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk reasoning-delta 字段
   假设 适配器流式输出
   当 产生 reasoning-delta chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk tool-call-delta 字段
   假设 适配器流式输出
   当 产生 tool-call-delta chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk block-end 字段
   假设 适配器流式输出
   当 产生 block-end chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk usage 字段
   假设 适配器流式输出
   当 产生 usage chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk finish 字段
   假设 适配器流式输出
   当 产生 finish chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: usage 强制先于 finish
   假设 正常结算流
@@ -4166,38 +4166,38 @@ Rule: REQ-FR-LLM-3 — StreamChunk 枚举与装配（枚举生成）
 场景: 重复 close 忽略
   假设 同一 block 索引收到两次 block-end
   当 装配时
-  那么 首次生效后续忽略
+那么 首次生效后续忽略，日志中仅出现一次
 
 场景: delta 落在已关闭块
   假设 delta 的目标块已 block-end
   当 装配时
-  那么 该 delta 被忽略
+那么 该 delta 被忽略且不输出
 
 场景: 缺 finish 默认 stop
   假设 流结束但无 finish chunk
   当 装配时
-  那么 默认 finish kind 为 stop
+那么 默认返回 finish kind 为 stop
 
 Rule: REQ-FR-LLM-7 — 持久化打包
 
 场景: 内嵌流四 record 打包
   假设 一次成功 step 的 StreamChunk 全集
   当 打包进 assistant/message 时
-  那么 text 与 reasoning 与 tool-call-chunks 与 chunk 四类 record、dt 差分时间、id/name 不全的 tool-call-delta 落 raw、block-start/end 与 usage 与 finish 恒 raw
+  那么 输出 text 与 reasoning 与 tool-call-chunks 与 chunk 四类 record、dt 差分时间、id/name 不全的 tool-call-delta 落 raw、block-start/end 与 usage 与 finish 恒 raw
 
 Rule: REQ-FR-LLM-8 — prepared call 一次性
 
 场景: 二次派发拒绝
   假设 同一 PreparedAdapterCall 的 stream 已被消费
   当 再次派发时
-  那么 报 INVALID_PREPARED_CALL；callConfig 跨代 capability 不匹配亦被拒
+  那么 返回错误 INVALID_PREPARED_CALL；callConfig 跨代 capability 不匹配亦被拒
 
 Rule: REQ-FR-LLM-9 — 重试数值
 
 场景: normal 模式五次退避
   假设 retryable 错误连续发生
   当 重试结算时
-  那么 最多 5 次、backoff 500ms 起步 10s 封顶、jitter 0.1 对称抖动；always 模式不限次数
+  那么 返回最多 5 次、backoff 500ms 起步 10s 封顶、jitter 0.1 对称抖动；always 模式不限次数
 
 Rule: REQ-FR-LLM-10 — deepseek 协议细则
 
@@ -4209,7 +4209,7 @@ Rule: REQ-FR-LLM-10 — deepseek 协议细则
 场景: message_stop 三重校验
   假设 stop_reason 非法、或存在未闭合块、或 tool arguments 非合法 JSON
   当 message_stop 校验时
-  那么 三种情形均拒绝；正常时 stop_reason 按映射表转 finish kind、usage 以 message_start 起底被 delta 覆盖
+  那么 三种情形均返回错误拒绝；其余情形 stop_reason 按映射表转 finish kind、usage 以 message_start 起底被 delta 覆盖
 
 Rule: REQ-FR-LLM-11 — 适配层收尾与 toolUpdate
 
@@ -4221,7 +4221,7 @@ Rule: REQ-FR-LLM-11 — 适配层收尾与 toolUpdate
 场景: toolUpdate 能力差异
   假设 同一工具更新分别路由到 anthropic 与 fr-llm-openai 两协议模型（2026-10-27 A2 修订）
   当 应用更新时
-  那么 三 provider 均无 toolUpdate 能力——anthropic in-history 需双 compat 旗标（withhold 不可配）+内置 catalog（fr 无）结构性不可达；openai 两协议维持 Q74-B 判定；一律基线折叠（工具全集每请求重发），延迟装载不可用
+  那么 请求输出中三 provider 均无 toolUpdate 能力——anthropic in-history 需双 compat 旗标（withhold 不可配）+内置 catalog（fr 无）结构性不可达；openai 两协议维持 Q74-B 判定；一律基线折叠（工具全集每请求重发），延迟装载不可用
 
 Rule: REQ-FR-LLM-12 — 形态与命名
 
@@ -4233,12 +4233,12 @@ Rule: REQ-FR-LLM-12 — 形态与命名
 场景: attribution 头格式与不可抑制
   假设 任意 provider 发起请求
   当 构造 User-Agent 时
-  那么 值为 fly-rafter/<version> (+https://github.com/greatwallisme/fly-rafter) 格式、version 取 crate 元数据，且不存在不携带 attribution 的请求路径
+  那么 输出值为 fly-rafter/<version> (+https://github.com/greatwallisme/fly-rafter) 格式、version 取 crate 元数据，且不存在不携带 attribution 的请求路径
 
 场景: 重放信封 kind 命名
   假设 三 provider 各自产出重放信封
   当 读取 response.kind 时
-  那么 deepseek 侧为 'deepseek-messages'、openai 族为 'fr-openai'、anthropic 族为 'fr-anthropic'；不可用重放降级走 'fr-foreign' 哨兵
+  那么 输出 deepseek 侧为 'deepseek-messages'、openai 族为 'fr-openai'、anthropic 族为 'fr-anthropic'；不可用重放降级走 'fr-foreign' 哨兵
 
 场景: Files 前缀与索引路径逐字
   假设 fr-llm-deepseek 经 Files API 上传一张请求图片
@@ -4250,7 +4250,7 @@ Rule: REQ-FR-LLM-13 — 重试策略解析诊断
 场景: 诊断文案与校验顺序逐字钉死
   假设 用户在 provider 配置中写非法 retryPolicy
   当 resolveRetryPolicy 拒绝时
-  那么 八条消息与 dsh retry-policy.ts:128-193 逐字同文（含 .backoff 路径中段）、normal 臂校验顺序 maxRetries 先于 retryableCodes 先于 backoff
+  那么 输出八条消息与 dsh retry-policy.ts:128-193 逐字同文（含 .backoff 路径中段）、normal 臂校验顺序 maxRetries 先于 retryableCodes 先于 backoff
 
 ## Dependencies
 
@@ -4295,19 +4295,19 @@ Rule: REQ-FR-MCP-1 — 双 transport
 场景: stdio 服务器连接
   假设 配置了一个 stdio MCP 服务器
   当 建立连接并完成握手时
-  那么 连接就绪且子进程环境为净化父环境加配置 env，可列举工具
+  那么 连接就绪且子进程环境为净化父环境加配置 env，列举返回工具清单
 
 场景: Streamable HTTP 服务器连接
   假设 配置了一个 Streamable HTTP MCP 服务器
   当 建立连接并完成握手时
-  那么 连接就绪且请求携带配置 url 与 headers，可列举工具
+  那么 连接就绪且请求携带配置 url 与 headers，列举返回工具清单
 
 Rule: REQ-FR-MCP-2 — 命名空间与动态注册
 
 场景: 工具以命名空间前缀注册
   假设 已连接一个 MCP 服务器
   当 列举其工具时
-  那么 工具以命名空间前缀按 raw JSON Schema 动态注册进 ToolRegistry
+  那么 注册表输出工具以命名空间前缀按 raw JSON Schema 动态注册
 
 Rule: REQ-FR-MCP-3 — 资源工具
 
@@ -4325,17 +4325,17 @@ Rule: REQ-FR-MCP-2 — 工具命名模式
 场景: stdio 工具命名模式
   假设 已连接 stdio 服务器 server-a 且其工具名为 raw-tool
   当 注册进 ToolRegistry 时
-  那么 注册名严格为 mcp__server-a__raw-tool
+  那么 注册表输出注册名严格为 mcp__server-a__raw-tool
 
 场景: server 名约束
   假设 服务器名含非法字符或超过 32 字符
   当 配置加载时
-  那么 拒绝（须 [A-Za-z0-9_-]{1,32} 且实例间唯一）
+  那么 返回错误拒绝（须 [A-Za-z0-9_-]{1,32} 且实例间唯一）
 
 场景: 长名有损归一
   假设 server 加 raw 拼接超 64 字符或含非法字符
   当 生成公名时
-  那么 归一到合法形态并追加 _加 12hex sha256 后缀，raw 名仅在 wire tools/call 使用
+  那么 输出归一到合法形态并追加 _加 12hex sha256 后缀，raw 名仅在 wire tools/call 使用
 
 Rule: REQ-FR-MCP-4 — 生命周期
 
@@ -4347,48 +4347,48 @@ Rule: REQ-FR-MCP-4 — 生命周期
 场景: dispose 语义
   假设 插件被卸载
   当 dispose 结算时
-  那么 停止重连、5s 关闭确认、等待在途尝试与同步链、注销全部工具
+  那么 输出停止重连、5s 关闭确认、等待在途尝试与同步链、注销全部工具
 
 Rule: REQ-FR-MCP-5 — 服务器指令
 
 场景: 指令捕获与超限
   假设 服务器返回 instructions 且长度逼近上限
   当 发布提示词段时
-  那么 以逐字 ### MCP server 头发布为 mcp:<server> 段（interpolate:false），超 32768 字节该次尝试失败
+  那么 输出以逐字 ### MCP server 头发布为 mcp:<server> 段（interpolate:false），超 32768 字节该次尝试失败
 
 Rule: REQ-FR-MCP-6 — 重连
 
 场景: 退避与稳定窗
   假设 连续 3 次连接失败
   当 计算重试延迟时
-  那么 依次 500ms、1000ms、2000ms（封顶 30000ms）；仅存活满 30000ms 后掉线才重置计数
+  那么 重连依次输出 500ms、1000ms、2000ms（封顶 30000ms）；仅存活满 30000ms 后掉线才重置计数
 
 场景: 重连耗尽
   假设 连续失败超过 10 次
   当 结算时
-  那么 注销全部工具并清指令，日志 giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect
+  那么 注销全部工具并清指令，输出日志 giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect
 
 场景: 断连期间调用
   假设 服务器断连且重连进行中
   当 调用其工具与资源接口时
-  那么 工具保持注册但调用失败，资源请求抛 mcp-client(<server>): server is disconnected，死代在途调用被作废
+  那么 工具保持注册但调用返回错误失败，资源请求抛 mcp-client(<server>): server is disconnected，死代在途调用被作废
 
 Rule: REQ-FR-MCP-7 — 工具同步
 
 场景: 两段式同步与回滚
   假设 新代获取失败与注册表冲突两种故障
   当 同步结算时
-  那么 取代失败旧代不动；注册冲突回滚该服务器全部工具并 contain
+  那么 取代失败返回错误且旧代不动；注册冲突回滚该服务器全部工具并 contain
 
 场景: 重复工具名拒绝
   假设 服务器列表返回同名工具两次
   当 同步时
-  那么 报 server listed tool "X" more than once — invalid tool list
+  那么 返回错误 server listed tool "X" more than once — invalid tool list
 
 场景: list_changed 触发重同步
   假设 服务器发 tools/list_changed 通知
   当 处理时
-  那么 串行重同步且 cacheMode 为 refresh，不打断在途调用
+  那么 输出串行重同步且 cacheMode 为 refresh，不打断在途调用
 
 Rule: REQ-FR-MCP-8 — 工具调用
 
@@ -4400,19 +4400,19 @@ Rule: REQ-FR-MCP-8 — 工具调用
 场景: 非法结果与 task 工具
   假设 服务器返回不合 schema 的 CallToolResult 与声明 task 必需的工具
   当 结算时
-  那么 分别报 Tool "<raw>" returned an invalid MCP result 与 requires task-based execution 文案
+  那么 分别返回错误文案 Tool "<raw>" returned an invalid MCP result 与 requires task-based execution
 
 场景: 非对象参数坍缩
   假设 模型对某 MCP 工具提交非对象参数
   当 调用时
-  那么 参数坍缩为 {} 上 wire
+  那么 参数坍缩为 {} 上 wire 输出
 
 Rule: REQ-FR-MCP-9 — 内容投影
 
 场景: 特殊内容块逐字投影
   假设 结果分别含 resource_link、audio、embedded resource、未知类型、非对象块
   当 投影时
-  那么 五种情形各自产出逐字占位文案，text 块以换行连接
+  那么 五种情形各自返回逐字占位文案，text 块以换行连接
 
 场景: 图片准入门控
   假设 图片结果分别为合法 canonical base64 且模型支持、与模型不支持 image input
@@ -4469,12 +4469,12 @@ Rule: REQ-FR-SUBAGENT-1 — spawn 生命周期
 场景: catalog 与生命周期事件
   假设 子代理自创建到结束
   当 检查父日志与事件时
-  那么 父日志含 subagent/catalog 分块清单，subagent/start 与 subagent/end 事件载荷含 runId/provider/id/local 与 stopReason
+  那么 父日志包含 subagent/catalog 分块清单，subagent/start 与 subagent/end 事件载荷含 runId/provider/id/local 与 stopReason
 
 场景: 重复 id 拒绝
   假设 请求的 child id 已存在
   当 创建时
-  那么 报 subagent "X" already exists 码 DUPLICATE_CHILD
+  那么 返回错误 subagent "X" already exists 码 DUPLICATE_CHILD
 
 Rule: REQ-FR-SUBAGENT-2 — 结果送达
 
@@ -4491,14 +4491,14 @@ Rule: REQ-FR-SUBAGENT-2 — 结果送达
 场景: 送达时机
   假设 父会话分别处于运行中与空闲
   当 子代理结束送达时
-  那么 运行中走 steer 队列、空闲走 queue 开新轮
+  那么 运行中走 steer 队列、空闲走 queue 开新轮并输出新 turn/start
 
 Rule: REQ-FR-SUBAGENT-3 — fork 语义
 
 场景: fork 前缀派生
   假设 主会话含三个完成 turn 与一个进行中 turn 时调用 subagent_fork
   当 子会话创建时
-  那么 种子为最后 turn/end 为止的均衡前缀、in-flight 排除、delegationDepth 递增，子以后续冷续重放该 transcript 而非重新 fork
+  那么 输出种子为最后 turn/end 为止的均衡前缀、in-flight 排除、delegationDepth 递增，子以后续冷续重放该 transcript 而非重新 fork
 
 场景: fork 无完成 turn
   假设 父日志无任何完成 turn
@@ -4515,7 +4515,7 @@ Rule: REQ-FR-SUBAGENT-4 — interrupt_agent
 场景: 非法目标四情形
   假设 分别对不存在目标、自身、他父子代、非活跃后代调用
   当 结算时
-  那么 不存在为 accepted no-op，其余三类报 UNAUTHORIZED
+  那么 不存在为 accepted no-op，其余三类返回 UNAUTHORIZED 错误
 
 Rule: REQ-FR-SUBAGENT-5 — send_message
 
@@ -4527,19 +4527,19 @@ Rule: REQ-FR-SUBAGENT-5 — send_message
 场景: child 到 parent 中继
   假设 子代理向父发消息
   当 投递时
-  那么 以 Agent <id> sent a message: … 包裹且 source 为 agent-message relay
+  那么 输出以 Agent <id> sent a message: … 包裹且 source 为 agent-message relay
 
 场景: external 与缺席目标
   假设 对 external child 发消息、缺席 direct child 发消息
   当 结算时
-  那么 external 报 NOT_CONTINUABLE，缺席者自持久层冷续后送达
+  那么 external 返回 NOT_CONTINUABLE 错误，缺席者自持久层冷续后送达
 
 Rule: REQ-FR-SUBAGENT-6 — list_agents
 
 场景: 清单行格式与空态
   假设 存在直接子代与孙代、另有 one-shot 子代
   当 分别以 children 与 descendants scope 列举时
-  那么 children 仅直接子代，descendants 前序含 parent 与 depth；one-shot 不列；空时渲染 (no subagents)
+  那么 列表输出 children 仅直接子代，descendants 前序含 parent 与 depth；one-shot 不列；空时渲染 (no subagents)
 
 场景: 诊断行与状态
   假设 catalog 存在损坏记录且部分子代活跃
@@ -4551,47 +4551,47 @@ Rule: REQ-FR-SUBAGENT-7 — 容量与深度
 场景: 激活池超限
   假设 活跃子代达 maxActiveSubagents 上限后再次 spawn
   当 结算时
-  那么 报 subagent limit reached (active child limit: N) 文案且建议等待或收敛
+  那么 返回错误文案 subagent limit reached (active child limit: N) 且建议等待或收敛
 
 场景: 深度超帽
   假设 委派深度达 maxDepth 后继续委派
   当 结算时
-  那么 报 subagent depth D exceeds maxDepth M；到帽 agent 收到逐字 Delegation depth 上下文
+  那么 返回错误 subagent depth D exceeds maxDepth M；到帽 agent 收到逐字 Delegation depth 上下文
 
 场景: maxDepth 能力门控
   假设 provider 无 depthLimit 能力而配置数字 maxDepth
   当 装载时
-  那么 失败并报 cannot enforce maxDepth (no depthLimit capability) 指引 provider-managed
+  那么 失败并返回错误 cannot enforce maxDepth (no depthLimit capability) 指引 provider-managed
 
 Rule: REQ-FR-SUBAGENT-8 — preset 门控
 
 场景: 独立 preset 能力校验
   假设 fork（inheritsParentContext）请求自定义 agentPreset
   当 结算时
-  那么 UNSUPPORTED_CAPABILITY does not support independent agent preset selection；spawn 路径合法放行并 append agent-preset/selected 与 subagent/descriptor
+  那么 返回 UNSUPPORTED_CAPABILITY does not support independent agent preset selection；spawn 路径合法放行并在日志中 append agent-preset/selected 与 subagent/descriptor
 
 场景: 冷续投影要求
   假设 独立选 preset 的子代理进程消失后冷续
   当 恢复时
-  那么 preset 投影存在则恢复，缺失报 NOT_RESUMABLE
+  那么 preset 投影存在则恢复，缺失返回 NOT_RESUMABLE 错误
 
 Rule: REQ-FR-SUBAGENT-9 — 委托策略
 
 场景: 子审批与沙箱委托
   假设 父会话携带沙箱 override 与 Full-access preset 委派子代理
   当 子会话组装时
-  那么 子审批策略钉 never、委托事实以 delegation 来源事件留存、子获固定委派上下文文案
+  那么 子审批策略钉 never、委托事实以 delegation 来源事件留存于文件、子获固定委派上下文文案并输出
 
 Rule: REQ-FR-SUBAGENT-10 — ACP 桥与排除
 
 场景: ACP 桥端到端委派
   假设 外部 ACP agent 进程可用
   当 通过 subagent-acp 委派任务时
-  那么 任务完成结果回流主会话且权限请求默认 reject
+  那么 任务结算结果回流主会话且权限请求默认返回 reject
 
 场景: 委派桥清单仅含 ACP
   当 列举全部委派桥时
-  那么 仅存在 subagent-acp，无 claude-code 与 codex 桥
+  那么 输出仅存在 subagent-acp，无 claude-code 与 codex 桥
 
 场景: 桥的 stopReason 与诊断映射
   假设 外部 ACP agent 分别以 end_turn、max_tokens、refusal、cancelled、max_turn_requests 结束
@@ -4601,14 +4601,14 @@ Rule: REQ-FR-SUBAGENT-10 — ACP 桥与排除
 场景: 桥的权限策略
   假设 permission 配置为 reject 或 allow，外部 agent 请求权限
   当 应答时
-  那么 reject 模式回 cancelled（denied），allow 模式选择首个 allow_once 或 allow_always 选项
+  那么 reject 模式返回 cancelled（denied），allow 模式选择首个 allow_once 或 allow_always 选项
 
 Rule: REQ-FR-SUBAGENT-11 — 外部 provider 线上面
 
 场景: 外部 provider 注册与能力门控
   假设 注册 acp provider（四项能力 false、inheritsParentContext false）
   当 请求携带 agentOptions、agentPreset、outputSchema 或数字 maxDepth 时
-  那么 以 UNSUPPORTED_CAPABILITY 拒绝，provider-managed 深度放行
+  那么 返回 UNSUPPORTED_CAPABILITY 拒绝，provider-managed 深度放行
 
 场景: 外部运行结算与停止
   假设 两个外部子任务分别运行中与已结算
@@ -4618,7 +4618,7 @@ Rule: REQ-FR-SUBAGENT-11 — 外部 provider 线上面
 场景: external 子代语义
   假设 对外部子代发送消息、列举、interrupt
   当 结算时
-  那么 send_message 报 NOT_CONTINUABLE、list 不列出、interrupt 永久停止
+  那么 send_message 返回 NOT_CONTINUABLE 错误、list 不列出、interrupt 永久停止
 
 ## Dependencies
 
@@ -4661,14 +4661,14 @@ Rule: REQ-FR-COMMANDS-1 — 解析
 场景: 正则与 rawInput 保真
   假设 输入分别为 /goal 上下文含双空格、/goal、/1bad、裸 /
   当 parseCommand 结算时
-  那么 首例 name 为 goal 且 rawInput 原样含双空格；/goal 命中空参；/1bad 与裸 / 不命中且不记日志、交模型普通输入
+  那么 解析输出首例 name 为 goal 且 rawInput 原样包含双空格；/goal 命中空参；/1bad 与裸 / 不命中且不记日志、交模型普通输入
 
 Rule: REQ-FR-COMMANDS-2 — 注册
 
 场景: 重名与遮蔽
   假设 同层注册重复名、另一 agent 层注册同名命令
   当 注册与列举时
-  那么 同层报 already registered；scoped 层遮蔽 global；list 名称序；变更发 commands/change
+  那么 同层返回错误 already registered；scoped 层遮蔽 global；list 输出名称序；变更发 commands/change 事件
 
 Rule: REQ-FR-COMMANDS-3 — 生命周期事件
 
@@ -4692,35 +4692,35 @@ Rule: REQ-FR-COMMANDS-4 — 内置命令
 场景: /goal 附件规则
   假设 create 带附件与非 create 子命令带附件
   当 分发时
-  那么 前者以 Reference attachments for the goal objective. followup 入队，后者报错
+  那么 前者以 Reference attachments for the goal objective. followup 入队并输出，后者返回错误
 
 场景: /compact 全分支
   假设 空闲无历史、空闲有历史、带参数、压缩被取消四种输入
   当 分发时
-  那么 分别回 No compactable history yet.、Compacted N history items (~M tokens).、Usage: /compact (no arguments)、Compaction cancelled.
+  那么 分别返回 No compactable history yet.、Compacted N history items (~M tokens).、Usage: /compact (no arguments)、Compaction cancelled.
 
 场景: /feedback 与 /permission
   假设 /feedback 空白与有文本、/permission 空参与未知名
   当 分发时
-  那么 feedback 报必填文案或成功文案并落 log-only 记录；permission 报当前 preset 表或 unknown preset 文案，合法名切换成功回 preset X
+  那么 feedback 返回必填文案或成功文案并落 log-only 记录；permission 返回当前 preset 表或 unknown preset 文案，合法名切换成功回 preset X
 
 场景: /plan 文案族
   假设 依次 /plan off（活动/非活动/待进入取消）、/plan 开启消息、/plan off 带附件
   当 分发时
-  那么 off 文案族按态回正确一条；非 off 消息经 agent.steer 以用户消息转发并回开启文案；off 带附件报 Attachments cannot accompany /plan off.
+  那么 off 文案族按态返回正确一条；非 off 消息经 agent.steer 以用户消息转发并回开启文案；off 带附件返回错误 Attachments cannot accompany /plan off.
 
 Rule: REQ-FR-COMMANDS-5 — 无 help 命令
 
 场景: /help 未注册
   当 输入 /help 时
-  那么 宿主注册表无 help 命令，按未知命令路径处理
+  那么 宿主注册表输出中无 help 命令，按未知命令路径处理
 
 Rule: REQ-FR-COMMANDS-6 — headless 不解析
 
 场景: 任务文本不触发命令分发
   假设 任务文本以 /compact 开头
   当 headless 处理时
-  那么 整段文本作为任务交给模型，不触发命令分发
+  那么 整段文本作为任务交给模型并输出，不触发命令分发
 
 Rule: REQ-FR-COMMANDS-7 — 交互入口提交
 
@@ -4768,14 +4768,14 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具全集
 场景: persistent shell 需 opt-in
   假设 未启用 persistent shell 配置
   当 列举默认装配的工具时
-  那么 无 persistent bash 与 persistent pwsh
+  那么 列举输出无 persistent bash 与 persistent pwsh
 
 Rule: REQ-FR-BUILTIN-TOOLS-2 — catalog 冻结与生成
 
 场景: 工具 schema 与 catalog diff 为空
   假设 以生成脚本从真实装配产出 tool-catalog
   当 与冻结的参数表比对时
-  那么 diff 为空
+  那么 比对输出 diff 为空
 
 Rule: REQ-FR-BUILTIN-TOOLS-3 — ripgrep 解析
 
@@ -4787,7 +4787,7 @@ Rule: REQ-FR-BUILTIN-TOOLS-3 — ripgrep 解析
 场景: FR_RIPGREP 指认生效
   假设 FR_RIPGREP 指向一个 rg 可执行文件
   当 调用 grep 工具时
-  那么 使用该指认的 rg 执行
+  那么 使用该指认的 rg 执行并返回结果
 
 Rule: REQ-FR-BUILTIN-TOOLS-4 — ask 类 fail-closed
 
@@ -4800,40 +4800,40 @@ Rule: REQ-FR-BUILTIN-TOOLS-5 — 无 plugin_market
 
 场景: 注册表不含 plugin_market
   当 列举全部工具与插件名时
-  那么 不存在 plugin_market
+  那么 列举输出中不存在 plugin_market
 
 Rule: REQ-FR-BUILTIN-TOOLS-6 — web provider 适配位
 
 场景: web_search provider 可切换
   假设 web 搜索 provider 配置为 exa
   当 调用 web_search 时
-  那么 请求经 exa 适配位发出
+  那么 请求经 exa 适配位发出并返回响应
 
 Rule: REQ-FR-BUILTIN-TOOLS-1 — str_replace_editor opt-in
 
 场景: 替代编辑器默认不装配
   假设 未启用 str_replace_editor 配置
   当 列举默认装配工具时
-  那么 无 str_replace_editor
+  那么 列举输出无 str_replace_editor
 
 Rule: REQ-FR-BUILTIN-TOOLS-1 — 后台作业与 todo 状态
 
 场景: run_in_background 产生可管理作业
   假设 bash 以 run_in_background 执行
   当 作业运行时
-  那么 job_list 可见、job_output 可读、job_kill 可终止
+  那么 job_list 输出可见、job_output 可读、job_kill 可返回终止结果
 
 场景: todo 状态流转校验
   假设 todo 列表含 pending、in_progress 与 completed 项
   当 todo_write 提交状态变更时
-  那么 非法流转被拒，合法流转写入
+  那么 非法流转返回错误被拒，合法流转写入文件
 
 Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 
 场景: bash 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 bash 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
 
 场景: bash 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -4843,67 +4843,67 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: bash 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 bash 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 bash 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: bash 参数 description 形状
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [description:string:req（主动语态 5-10 词，置于 command 前）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [description:string:req（主动语态 5-10 词，置于 command 前）] 的名称与类型按目录行实现
 
 场景: bash 参数 description 约束
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [description:string:req（主动语态 5-10 词，置于 command 前）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [description:string:req（主动语态 5-10 词，置于 command 前）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: bash 参数 command 形状
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [command:string:req（bash -c 命令）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [command:string:req（bash -c 命令）] 的名称与类型按目录行实现
 
 场景: bash 参数 command 约束
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [command:string:req（bash -c 命令）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [command:string:req（bash -c 命令）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: bash 参数 timeoutMs 形状
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [timeoutMs:number:opt（执行器施加默认与上限；到期转后台 job 而非杀死）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [timeoutMs:number:opt（执行器施加默认与上限；到期转后台 job 而非杀死）] 的名称与类型按目录行实现
 
 场景: bash 参数 timeoutMs 约束
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [timeoutMs:number:opt（执行器施加默认与上限；到期转后台 job 而非杀死）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [timeoutMs:number:opt（执行器施加默认与上限；到期转后台 job 而非杀死）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: bash 参数 workdir 形状
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [workdir:string:opt（默认 session workspace）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [workdir:string:opt（默认会话工作目录）] 的名称与类型按目录行实现
 
 场景: bash 参数 workdir 约束
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [workdir:string:opt（默认 session workspace）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [workdir:string:opt（默认会话工作目录）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: bash 参数 run_in_background 形状
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [run_in_background:boolean:opt（无 job registry 或 enableRunInBackground:false 时不注册）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [run_in_background:boolean:opt（无 job registry 或 enableRunInBackground:false 时不注册）] 的名称与类型按目录行实现
 
 场景: bash 参数 run_in_background 约束
   假设 工具 bash 已注册
   当 校验 schema 时
-  那么 参数行 [run_in_background:boolean:opt（无 job registry 或 enableRunInBackground:false 时不注册）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [run_in_background:boolean:opt（无 job registry 或 enableRunInBackground:false 时不注册）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: bash 行为 1
   假设 工具 bash 执行时
   当 达到触发条件时
-  那么 每次调用全新 shell，勿用 cd 传 workdir；DSH_* 暴露 harness 事实；长输出截尾、完整输出落盘报路径；删除/移动前校验解析后绝对路径；未设变量展开为空串用 ${VAR:?} 防护；沙箱拒绝报 [sandbox: file access denied under <mode
+那么 每次调用全新 shell，勿用 cd 传 workdir；DSH_* 暴露 harness 事实；长输出截尾、完整输出落盘报路径；删除/移动前校验解析后绝对路径；未设变量展开为空串用 ${VAR:?} 防护；沙箱拒绝报 [sandbox: file access denied under <mode，且工具返回与事件记录可核对
 
 场景: pwsh 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 pwsh 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
 
 场景: pwsh 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -4913,17 +4913,17 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: pwsh 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 pwsh 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 pwsh 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: pwsh 行为 1
   假设 工具 pwsh 执行时
   当 达到触发条件时
-  那么 pwsh -Command 方言，每次新进程无持久 PTY；C:\ 原生路径与 $env:NAME；Windows 强杀 [exit code: 1] 视为中断；勿赋值 $HOME 等自动变量；mirror bash 但无沙箱控制
+那么 pwsh -Command 方言，每次新进程无持久 PTY；C:\ 原生路径与 $env:NAME；Windows 强杀 [exit code: 1] 视为中断；勿赋值 $HOME 等自动变量；mirror bash 但无沙箱控制，且工具返回与事件记录可核对
 
 场景: persistent-bash 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 persistent bash 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
 
 场景: persistent-bash 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -4933,27 +4933,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: persistent-bash 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 persistent bash 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 persistent bash 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: persistent-bash 参数 command 形状
   假设 工具 persistent bash 已注册
   当 校验 schema 时
-  那么 参数行 [command:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [command:string:req] 的名称与类型按目录行实现
 
 场景: persistent-bash 参数 command 约束
   假设 工具 persistent bash 已注册
   当 校验 schema 时
-  那么 参数行 [command:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [command:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: persistent-bash 行为 1
   假设 工具 persistent bash 执行时
   当 达到触发条件时
-  那么 owner 隔离持久 PTY，cwd/env 跨调用保持；config backendType 默认 shell、timeoutMs 300000、maxOutputChars 16000
+那么 owner 隔离持久 PTY，cwd/env 跨调用保持；config backendType 默认 shell、timeoutMs 300000、maxOutputChars 16000，且工具返回与事件记录可核对
 
 场景: persistent-pwsh 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 persistent pwsh 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 terminal
 
 场景: persistent-pwsh 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -4963,12 +4963,12 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: persistent-pwsh 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 persistent pwsh 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 persistent pwsh 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: read 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 read 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: read 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -4978,47 +4978,47 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: read 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 read 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 read 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: read 参数 file_path 形状
   假设 工具 read 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [file_path:string:req] 的名称与类型按目录行实现
 
 场景: read 参数 file_path 约束
   假设 工具 read 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [file_path:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: read 参数 offset 形状
   假设 工具 read 已注册
   当 校验 schema 时
-  那么 参数行 [offset:number:opt:1（1-based 起始行）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [offset:number:opt:1（1-based 起始行）] 的名称与类型按目录行实现
 
 场景: read 参数 offset 约束
   假设 工具 read 已注册
   当 校验 schema 时
-  那么 参数行 [offset:number:opt:1（1-based 起始行）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [offset:number:opt:1（1-based 起始行）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: read 参数 limit 形状
   假设 工具 read 已注册
   当 校验 schema 时
-  那么 参数行 [limit:number:opt:2000（最大行数）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [limit:number:opt:2000（最大行数）] 的名称与类型按目录行实现
 
 场景: read 参数 limit 约束
   假设 工具 read 已注册
   当 校验 schema 时
-  那么 参数行 [limit:number:opt:2000（最大行数）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [limit:number:opt:2000（最大行数）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: read 行为 1
   假设 工具 read 执行时
   当 达到触发条件时
-  那么 返回行号内容；config readLimit（默认兼上限）/readMaxLineLength/readMaxBytes/readStreamMinSize（超限转流）；presence/absence 发 fs/observed
+那么 返回行号内容；config readLimit（默认兼上限）/readMaxLineLength/readMaxBytes/readStreamMinSize（超限转流）；presence/absence 发 fs/observed，且工具返回与事件记录可核对
 
 场景: read_image 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 read_image 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: read_image 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5028,27 +5028,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: read_image 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 read_image 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 read_image 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: read_image 参数 file_path 形状
   假设 工具 read_image 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [file_path:string:req] 的名称与类型按目录行实现
 
 场景: read_image 参数 file_path 约束
   假设 工具 read_image 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [file_path:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: read_image 行为 1
   假设 工具 read_image 执行时
   当 达到触发条件时
-  那么 PNG/JPEG/WebP/GIF 返回图像本体，大图自动缩；无 ctx.attachments 不注册；仅精确路由模型声明 image input 才执行否则拒绝
+那么 PNG/JPEG/WebP/GIF 返回图像本体，大图自动缩；无 ctx.attachments 不注册；仅精确路由模型声明 image input 才执行否则拒绝，且工具返回与事件记录可核对
 
 场景: write 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 write 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 diff
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 diff
 
 场景: write 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5058,37 +5058,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: write 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 write 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 write 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: write 参数 file_path 形状
   假设 工具 write 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req（先于 content）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [file_path:string:req（先于 content）] 的名称与类型按目录行实现
 
 场景: write 参数 file_path 约束
   假设 工具 write 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req（先于 content）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [file_path:string:req（先于 content）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: write 参数 content 形状
   假设 工具 write 已注册
   当 校验 schema 时
-  那么 参数行 [content:string:req（完整 UTF-8）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [content:string:req（完整 UTF-8）] 的名称与类型按目录行实现
 
 场景: write 参数 content 约束
   假设 工具 write 已注册
   当 校验 schema 时
-  那么 参数行 [content:string:req（完整 UTF-8）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [content:string:req（完整 UTF-8）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: write 行为 1
   假设 工具 write 执行时
   当 达到触发条件时
-  那么 创建或整文件替换；发 fs/write-intent；read-before-write 由 fs-observation-policy 施加
+那么 创建或整文件替换；发 fs/write-intent；read-before-write 由 fs-observation-policy 施加，且工具返回与事件记录可核对
 
 场景: edit 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 edit 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 diff
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 diff
 
 场景: edit 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5098,57 +5098,57 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: edit 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 edit 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 edit 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: edit 参数 file_path 形状
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req（先于 old/new）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [file_path:string:req（先于 old/new）] 的名称与类型按目录行实现
 
 场景: edit 参数 file_path 约束
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [file_path:string:req（先于 old/new）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [file_path:string:req（先于 old/new）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: edit 参数 old_string 形状
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [old_string:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [old_string:string:req] 的名称与类型按目录行实现
 
 场景: edit 参数 old_string 约束
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [old_string:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [old_string:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: edit 参数 new_string 形状
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [new_string:string:req（空串即删除）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [new_string:string:req（空串即删除）] 的名称与类型按目录行实现
 
 场景: edit 参数 new_string 约束
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [new_string:string:req（空串即删除）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [new_string:string:req（空串即删除）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: edit 参数 replace_all 形状
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [replace_all:boolean:opt:false（false 时 old_string 须恰好出现一次）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [replace_all:boolean:opt:false（false 时 old_string 须恰好出现一次）] 的名称与类型按目录行实现
 
 场景: edit 参数 replace_all 约束
   假设 工具 edit 已注册
   当 校验 schema 时
-  那么 参数行 [replace_all:boolean:opt:false（false 时 old_string 须恰好出现一次）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [replace_all:boolean:opt:false（false 时 old_string 须恰好出现一次）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: edit 行为 1
   假设 工具 edit 执行时
   当 达到触发条件时
-  那么 UTF-8 字面替换；发 fs/edit-intent；read-before-write 同 write
+那么 UTF-8 字面替换；发 fs/edit-intent；read-before-write 同 write，且工具返回与事件记录可核对
 
 场景: glob 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 glob 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
 
 场景: glob 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5158,37 +5158,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: glob 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 glob 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 glob 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: glob 参数 pattern 形状
   假设 工具 glob 已注册
   当 校验 schema 时
-  那么 参数行 [pattern:string:req（无分隔符按任意深度 basename 匹配，带分隔符锚定深度）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [pattern:string:req（无分隔符按任意深度 basename 匹配，带分隔符锚定深度）] 的名称与类型按目录行实现
 
 场景: glob 参数 pattern 约束
   假设 工具 glob 已注册
   当 校验 schema 时
-  那么 参数行 [pattern:string:req（无分隔符按任意深度 basename 匹配，带分隔符锚定深度）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [pattern:string:req（无分隔符按任意深度 basename 匹配，带分隔符锚定深度）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: glob 参数 path 形状
   假设 工具 glob 已注册
   当 校验 schema 时
-  那么 参数行 [path:string:opt（默认 session workspace）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [path:string:opt（默认会话工作目录）] 的名称与类型按目录行实现
 
 场景: glob 参数 path 约束
   假设 工具 glob 已注册
   当 校验 schema 时
-  那么 参数行 [path:string:opt（默认 session workspace）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [path:string:opt（默认会话工作目录）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: glob 行为 1
   假设 工具 glob 执行时
   当 达到触发条件时
-  那么 打包 ripgrep 经 ctx.subprocess 前台运行（永不后台 job、无 host rg 依赖、无 shell 层）；返回 ≤100 路径按 mtime 序；超限按 sampleOverCapGlobResults 顶层采样并报完整列表保存位置（spill 落盘）
+那么 打包 ripgrep 经 ctx.subprocess 前台运行（永不后台 job、无 host rg 依赖、无 shell 层）；返回 ≤100 路径按 mtime 序；超限按 sampleOverCapGlobResults 顶层采样并报完整列表保存位置（spill 落盘），且工具返回与事件记录可核对
 
 场景: grep 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 grep 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
 
 场景: grep 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5198,47 +5198,47 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: grep 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 grep 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 grep 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: grep 参数 pattern 形状
   假设 工具 grep 已注册
   当 校验 schema 时
-  那么 参数行 [pattern:string:req（ripgrep 正则）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [pattern:string:req（ripgrep 正则）] 的名称与类型按目录行实现
 
 场景: grep 参数 pattern 约束
   假设 工具 grep 已注册
   当 校验 schema 时
-  那么 参数行 [pattern:string:req（ripgrep 正则）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [pattern:string:req（ripgrep 正则）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: grep 参数 path 形状
   假设 工具 grep 已注册
   当 校验 schema 时
-  那么 参数行 [path:string:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [path:string:opt] 的名称与类型按目录行实现
 
 场景: grep 参数 path 约束
   假设 工具 grep 已注册
   当 校验 schema 时
-  那么 参数行 [path:string:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [path:string:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: grep 参数 include 形状
   假设 工具 grep 已注册
   当 校验 schema 时
-  那么 参数行 [include:string:opt（单 glob，不支持否定）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [include:string:opt（单 glob，不支持否定）] 的名称与类型按目录行实现
 
 场景: grep 参数 include 约束
   假设 工具 grep 已注册
   当 校验 schema 时
-  那么 参数行 [include:string:opt（单 glob，不支持否定）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [include:string:opt（单 glob，不支持否定）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: grep 行为 1
   假设 工具 grep 执行时
   当 达到触发条件时
-  那么 匹配行+行号按文件分组 ≤250 匹配；超限报完整列表位置；config globMaxResults/grepMaxMatches/grepMaxLineBytes/searchMetaMaxBytes/rawOutputMaxBytes（溢出 SEARCH_RAW_OUTPUT_OVERFLOW
+那么 匹配行+行号按文件分组 ≤250 匹配；超限报完整列表位置；config globMaxResults/grepMaxMatches/grepMaxLineBytes/searchMetaMaxBytes/rawOutputMaxBytes（溢出 SEARCH_RAW_OUTPUT_OVERFLOW，且工具返回与事件记录可核对
 
 场景: str_replace_editor 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 str_replace_editor 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 diff(str_replace/create)+generic(view)
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 diff(str_replace/create)+generic(view)
 
 场景: str_replace_editor 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5248,87 +5248,87 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: str_replace_editor 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 str_replace_editor 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 str_replace_editor 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: str_replace_editor 参数 command 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [command:string:req:enum[view|create|str_replace|insert]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [command:string:req:enum[view|create|str_replace|insert]] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 command 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [command:string:req:enum[view|create|str_replace|insert]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [command:string:req:enum[view|create|str_replace|insert]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 参数 path 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [path:string:req（绝对路径）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [path:string:req（绝对路径）] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 path 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [path:string:req（绝对路径）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [path:string:req（绝对路径）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 参数 file_text 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [file_text:string|null:opt（create 必填，已存在不可 create）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [file_text:string|null:opt（create 必填，已存在不可 create）] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 file_text 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [file_text:string|null:opt（create 必填，已存在不可 create）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [file_text:string|null:opt（create 必填，已存在不可 create）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 参数 insert_line 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [insert_line:integer|null:opt（insert 必填）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [insert_line:integer|null:opt（insert 必填）] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 insert_line 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [insert_line:integer|null:opt（insert 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [insert_line:integer|null:opt（insert 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 参数 new_str 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [new_str:string|null:opt（str_replace 可选=删除，insert 必填）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [new_str:string|null:opt（str_replace 可选=删除，insert 必填）] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 new_str 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [new_str:string|null:opt（str_replace 可选=删除，insert 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [new_str:string|null:opt（str_replace 可选=删除，insert 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 参数 old_str 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [old_str:string|null:opt（str_replace 必填，须唯一匹配否则不替换）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [old_str:string|null:opt（str_replace 必填，须唯一匹配否则不替换）] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 old_str 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [old_str:string|null:opt（str_replace 必填，须唯一匹配否则不替换）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [old_str:string|null:opt（str_replace 必填，须唯一匹配否则不替换）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 参数 view_range 形状
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [view_range:array<integer>|null:opt（1-based，[start,-1] 到末尾）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [view_range:array<integer>|null:opt（1-based，[start,-1] 到末尾）] 的名称与类型按目录行实现
 
 场景: str_replace_editor 参数 view_range 约束
   假设 工具 str_replace_editor 已注册
   当 校验 schema 时
-  那么 参数行 [view_range:array<integer>|null:opt（1-based，[start,-1] 到末尾）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [view_range:array<integer>|null:opt（1-based，[start,-1] 到末尾）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: str_replace_editor 行为 1
   假设 工具 str_replace_editor 执行时
   当 达到触发条件时
-  那么 view=cat -n；目录 view 列非隐藏两层；长输出截断标 <response clipped>；未用命令的 null 占位视为省略
+那么 view=cat -n；目录 view 列非隐藏两层；长输出截断标 <response clipped>；未用命令的 null 占位视为省略，且工具返回与事件记录可核对
 
 场景: web_search 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 web_search 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search+web
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search+web
 
 场景: web_search 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5338,27 +5338,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: web_search 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 web_search 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 web_search 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: web_search 参数 queries 形状
   假设 工具 web_search 已注册
   当 校验 schema 时
-  那么 参数行 [queries:array<string>:req（1-4 条，结果合并）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [queries:array<string>:req（1-4 条，结果合并）] 的名称与类型按目录行实现
 
 场景: web_search 参数 queries 约束
   假设 工具 web_search 已注册
   当 校验 schema 时
-  那么 参数行 [queries:array<string>:req（1-4 条，结果合并）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [queries:array<string>:req（1-4 条，结果合并）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: web_search 行为 1
   假设 工具 web_search 执行时
   当 达到触发条件时
-  那么 可选摘要答案+源 URL 列表；config searchTimeoutMs 30000、searchMaxQueries/searchMaxResults 上限；后端 deepseek/exa/perplexity
+那么 可选摘要答案+源 URL 列表；config searchTimeoutMs 30000、searchMaxQueries/searchMaxResults 上限；后端 deepseek/exa/perplexity，且工具返回与事件记录可核对
 
 场景: web_fetch 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 web_fetch 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 fetch+web
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 fetch+web
 
 场景: web_fetch 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5368,27 +5368,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: web_fetch 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 web_fetch 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 web_fetch 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: web_fetch 参数 url 形状
   假设 工具 web_fetch 已注册
   当 校验 schema 时
-  那么 参数行 [url:string:req（HTTP(S)）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [url:string:req（HTTP(S)）] 的名称与类型按目录行实现
 
 场景: web_fetch 参数 url 约束
   假设 工具 web_fetch 已注册
   当 校验 schema 时
-  那么 参数行 [url:string:req（HTTP(S)）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [url:string:req（HTTP(S)）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: web_fetch 行为 1
   假设 工具 web_fetch 执行时
   当 达到触发条件时
-  那么 解码为文本；config fetchTimeoutMs 30000、fetchMaxOutputChars 200000、search/fetch 注册开关默认 true
+那么 解码为文本；config fetchTimeoutMs 30000、fetchMaxOutputChars 200000、search/fetch 注册开关默认 true，且工具返回与事件记录可核对
 
 场景: todo_write 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 todo_write 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 other
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 other
 
 场景: todo_write 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5398,47 +5398,47 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: todo_write 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 todo_write 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 todo_write 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: todo_write 参数 todos 形状
   假设 工具 todo_write 已注册
   当 校验 schema 时
-  那么 参数行 [todos:array<object>:req（完整表替换）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [todos:array<object>:req（完整表替换）] 的名称与类型按目录行实现
 
 场景: todo_write 参数 todos 约束
   假设 工具 todo_write 已注册
   当 校验 schema 时
-  那么 参数行 [todos:array<object>:req（完整表替换）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [todos:array<object>:req（完整表替换）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: todo_write 参数 todos[].content 形状
   假设 工具 todo_write 已注册
   当 校验 schema 时
-  那么 参数行 [todos[].content:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [todos[].content:string:req] 的名称与类型按目录行实现
 
 场景: todo_write 参数 todos[].content 约束
   假设 工具 todo_write 已注册
   当 校验 schema 时
-  那么 参数行 [todos[].content:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [todos[].content:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: todo_write 参数 todos[].status 形状
   假设 工具 todo_write 已注册
   当 校验 schema 时
-  那么 参数行 [todos[].status:string:req:enum[pending|in_progress|completed]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [todos[].status:string:req:enum[pending|in_progress|completed]] 的名称与类型按目录行实现
 
 场景: todo_write 参数 todos[].status 约束
   假设 工具 todo_write 已注册
   当 校验 schema 时
-  那么 参数行 [todos[].status:string:req:enum[pending|in_progress|completed]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [todos[].status:string:req:enum[pending|in_progress|completed]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: todo_write 行为 1
   假设 工具 todo_write 执行时
   当 达到触发条件时
-  那么 session 持有状态；并行工作可多个 in_progress（allowParallelInProgress:true），false 则恰一活跃且多标拒绝
+那么 session 持有状态；并行工作可多个 in_progress（allowParallelInProgress:true），false 则恰一活跃且多标拒绝，且工具返回与事件记录可核对
 
 场景: create_goal 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 create_goal 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 other
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 other
 
 场景: create_goal 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5448,37 +5448,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: create_goal 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 create_goal 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 create_goal 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: create_goal 参数 objective 形状
   假设 工具 create_goal 已注册
   当 校验 schema 时
-  那么 参数行 [objective:string:req（直接人类请求推断的长时目标）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [objective:string:req（直接人类请求推断的长时目标）] 的名称与类型按目录行实现
 
 场景: create_goal 参数 objective 约束
   假设 工具 create_goal 已注册
   当 校验 schema 时
-  那么 参数行 [objective:string:req（直接人类请求推断的长时目标）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [objective:string:req（直接人类请求推断的长时目标）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: create_goal 参数 max_goal_rounds 形状
   假设 工具 create_goal 已注册
   当 校验 schema 时
-  那么 参数行 [max_goal_rounds:number:opt（正安全整数）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [max_goal_rounds:number:opt（正安全整数）] 的名称与类型按目录行实现
 
 场景: create_goal 参数 max_goal_rounds 约束
   假设 工具 create_goal 已注册
   当 校验 schema 时
-  那么 参数行 [max_goal_rounds:number:opt（正安全整数）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [max_goal_rounds:number:opt（正安全整数）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: create_goal 行为 1
   假设 工具 create_goal 执行时
   当 达到触发条件时
-  那么 跨自动续轮；仅长时目标
+那么 跨自动续轮；仅长时目标，且工具返回与事件记录可核对
 
 场景: get_goal 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 get_goal 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: get_goal 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5488,17 +5488,17 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: get_goal 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 get_goal 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 get_goal 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: get_goal 行为 1
   假设 工具 get_goal 执行时
   当 达到触发条件时
-  那么 读当前 goal 含 id/revision
+那么 读当前 goal 含 id/revision，且工具返回与事件记录可核对
 
 场景: update_goal 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 update_goal 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: update_goal 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5508,77 +5508,77 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: update_goal 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 update_goal 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 update_goal 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: update_goal 参数 goal_id 形状
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [goal_id:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [goal_id:string:req] 的名称与类型按目录行实现
 
 场景: update_goal 参数 goal_id 约束
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [goal_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [goal_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: update_goal 参数 revision 形状
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [revision:number:req（精确正 revision）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [revision:number:req（精确正 revision）] 的名称与类型按目录行实现
 
 场景: update_goal 参数 revision 约束
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [revision:number:req（精确正 revision）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [revision:number:req（精确正 revision）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: update_goal 参数 action 形状
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [action:string:req:enum[edit|pause|resume|complete|blocked]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [action:string:req:enum[edit|pause|resume|complete|blocked]] 的名称与类型按目录行实现
 
 场景: update_goal 参数 action 约束
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [action:string:req:enum[edit|pause|resume|complete|blocked]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [action:string:req:enum[edit|pause|resume|complete|blocked]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: update_goal 参数 objective 形状
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [objective:string:opt（仅 edit）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [objective:string:opt（仅 edit）] 的名称与类型按目录行实现
 
 场景: update_goal 参数 objective 约束
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [objective:string:opt（仅 edit）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [objective:string:opt（仅 edit）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: update_goal 参数 max_goal_rounds 形状
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [max_goal_rounds:number:opt（仅 edit）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [max_goal_rounds:number:opt（仅 edit）] 的名称与类型按目录行实现
 
 场景: update_goal 参数 max_goal_rounds 约束
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [max_goal_rounds:number:opt（仅 edit）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [max_goal_rounds:number:opt（仅 edit）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: update_goal 参数 blocked_reason 形状
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [blocked_reason:string:opt（仅 blocked 必填）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [blocked_reason:string:opt（仅 blocked 必填）] 的名称与类型按目录行实现
 
 场景: update_goal 参数 blocked_reason 约束
   假设 工具 update_goal 已注册
   当 校验 schema 时
-  那么 参数行 [blocked_reason:string:opt（仅 blocked 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [blocked_reason:string:opt（仅 blocked 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: update_goal 行为 1
   假设 工具 update_goal 执行时
   当 达到触发条件时
-  那么 edit/pause/resume 需直接人类 root 权威；blocked 在最小轮前被拒（blockedAfterConsecutiveRounds 默认 3）
+那么 edit/pause/resume 需直接人类 root 权威；blocked 在最小轮前被拒（blockedAfterConsecutiveRounds 默认 3），且工具返回与事件记录可核对
 
 场景: job_kill 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 job_kill 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 execute
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 execute
 
 场景: job_kill 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5588,32 +5588,32 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: job_kill 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 job_kill 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 job_kill 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: job_kill 参数 job_id 形状
   假设 工具 job_kill 已注册
   当 校验 schema 时
-  那么 参数行 [job_id:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [job_id:string:req] 的名称与类型按目录行实现
 
 场景: job_kill 参数 job_id 约束
   假设 工具 job_kill 已注册
   当 校验 schema 时
-  那么 参数行 [job_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [job_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: job_kill 参数 reason 形状
   假设 工具 job_kill 已注册
   当 校验 schema 时
-  那么 参数行 [reason:string:opt（入日志并转发）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [reason:string:opt（入日志并转发）] 的名称与类型按目录行实现
 
 场景: job_kill 参数 reason 约束
   假设 工具 job_kill 已注册
   当 校验 schema 时
-  那么 参数行 [reason:string:opt（入日志并转发）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [reason:string:opt（入日志并转发）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: job_list 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 job_list 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: job_list 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5623,17 +5623,17 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: job_list 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 job_list 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 job_list 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: job_list 行为 1
   假设 工具 job_list 执行时
   当 达到触发条件时
-  那么 列 running+finished 的 id/kind/status
+那么 列 running+finished 的 id/kind/status，且工具返回与事件记录可核对
 
 场景: job_output 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 job_output 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: job_output 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5643,47 +5643,47 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: job_output 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 job_output 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 job_output 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: job_output 参数 job_id 形状
   假设 工具 job_output 已注册
   当 校验 schema 时
-  那么 参数行 [job_id:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [job_id:string:req] 的名称与类型按目录行实现
 
 场景: job_output 参数 job_id 约束
   假设 工具 job_output 已注册
   当 校验 schema 时
-  那么 参数行 [job_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [job_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: job_output 参数 wait 形状
   假设 工具 job_output 已注册
   当 校验 schema 时
-  那么 参数行 [wait:boolean:opt:false] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [wait:boolean:opt:false] 的名称与类型按目录行实现
 
 场景: job_output 参数 wait 约束
   假设 工具 job_output 已注册
   当 校验 schema 时
-  那么 参数行 [wait:boolean:opt:false] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [wait:boolean:opt:false] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: job_output 参数 timeout_ms 形状
   假设 工具 job_output 已注册
   当 校验 schema 时
-  那么 参数行 [timeout_ms:number:opt（默认 30s，钳至 maxWaitTimeoutMs 10min）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [timeout_ms:number:opt（默认 30s，钳至 maxWaitTimeoutMs 10min）] 的名称与类型按目录行实现
 
 场景: job_output 参数 timeout_ms 约束
   假设 工具 job_output 已注册
   当 校验 schema 时
-  那么 参数行 [timeout_ms:number:opt（默认 30s，钳至 maxWaitTimeoutMs 10min）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [timeout_ms:number:opt（默认 30s，钳至 maxWaitTimeoutMs 10min）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: job_output 行为 1
   假设 工具 job_output 执行时
   当 达到触发条件时
-  那么 流式增量读取；wait 超时留 job 运行
+那么 流式增量读取；wait 超时留 job 运行，且工具返回与事件记录可核对
 
 场景: schedule_create 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 schedule_create 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 other
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 other
 
 场景: schedule_create 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5693,37 +5693,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: schedule_create 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 schedule_create 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 schedule_create 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: schedule_create 参数 prompt 形状
   假设 工具 schedule_create 已注册
   当 校验 schema 时
-  那么 参数行 [prompt:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [prompt:string:req] 的名称与类型按目录行实现
 
 场景: schedule_create 参数 prompt 约束
   假设 工具 schedule_create 已注册
   当 校验 schema 时
-  那么 参数行 [prompt:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [prompt:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: schedule_create 参数 title 形状
   假设 工具 schedule_create 已注册
   当 校验 schema 时
-  那么 参数行 [title:string:req（≤120 字符规则）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [title:string:req（≤120 字符规则）] 的名称与类型按目录行实现
 
 场景: schedule_create 参数 title 约束
   假设 工具 schedule_create 已注册
   当 校验 schema 时
-  那么 参数行 [title:string:req（≤120 字符规则）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [title:string:req（≤120 字符规则）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: schedule_create 行为 1
   假设 工具 schedule_create 执行时
   当 达到触发条件时
-  那么 时区 UTC 或 IANA；不存在本地时刻跳过、重复取较早；宕机后循环提醒只补最近一次；管理走 storage domain
+那么 时区 UTC 或 IANA；不存在本地时刻跳过、重复取较早；宕机后循环提醒只补最近一次；管理走 storage domain，且工具返回与事件记录可核对
 
 场景: schedule_delete 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 schedule_delete 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: schedule_delete 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5733,27 +5733,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: schedule_delete 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 schedule_delete 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 schedule_delete 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: schedule_delete 参数 id 形状
   假设 工具 schedule_delete 已注册
   当 校验 schema 时
-  那么 参数行 [id:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [id:string:req] 的名称与类型按目录行实现
 
 场景: schedule_delete 参数 id 约束
   假设 工具 schedule_delete 已注册
   当 校验 schema 时
-  那么 参数行 [id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: schedule_delete 行为 1
   假设 工具 schedule_delete 执行时
   当 达到触发条件时
-  那么 活动/非活动均可删，不撤回已入队
+那么 活动/非活动均可删，不撤回已入队，且工具返回与事件记录可核对
 
 场景: schedule_list 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 schedule_list 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: schedule_list 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5763,17 +5763,17 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: schedule_list 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 schedule_list 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 schedule_list 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: schedule_list 行为 1
   假设 工具 schedule_list 执行时
   当 达到触发条件时
-  那么 列当前 session 活动提醒
+那么 列当前 session 活动提醒，且工具返回与事件记录可核对
 
 场景: schedule_update 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 schedule_update 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: schedule_update 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5783,27 +5783,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: schedule_update 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 schedule_update 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 schedule_update 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: schedule_update 参数 id 形状
   假设 工具 schedule_update 已注册
   当 校验 schema 时
-  那么 参数行 [id:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [id:string:req] 的名称与类型按目录行实现
 
 场景: schedule_update 参数 id 约束
   假设 工具 schedule_update 已注册
   当 校验 schema 时
-  那么 参数行 [id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: schedule_update 行为 1
   假设 工具 schedule_update 执行时
   当 达到触发条件时
-  那么 原地改保留 id；改相对延迟须新建；every_seconds 改动按保存时刻重对齐
+那么 原地改保留 id；改相对延迟须新建；every_seconds 改动按保存时刻重对齐，且工具返回与事件记录可核对
 
 场景: ask_user_question 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 ask_user_question 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: ask_user_question 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5813,27 +5813,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: ask_user_question 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 ask_user_question 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 ask_user_question 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: ask_user_question 参数 questions 形状
   假设 工具 ask_user_question 已注册
   当 校验 schema 时
-  那么 参数行 [questions:array<object>:req（[].id:req 稳定 id、[].question:req、[].header:opt、[].options:opt（label 必填+description；推荐首位加 (Recommended)）、[].multi_select:opt:false）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [questions:array<object>:req（[].id:req 稳定 id、[].question:req、[].header:opt、[].options:opt（label 必填+description；推荐首位加 (Recommended)）、[].multi_select:opt:false）] 的名称与类型按目录行实现
 
 场景: ask_user_question 参数 questions 约束
   假设 工具 ask_user_question 已注册
   当 校验 schema 时
-  那么 参数行 [questions:array<object>:req（[].id:req 稳定 id、[].question:req、[].header:opt、[].options:opt（label 必填+description；推荐首位加 (Recommended)）、[].multi_select:opt:false）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [questions:array<object>:req（[].id:req 稳定 id、[].question:req、[].header:opt、[].options:opt（label 必填+description；推荐首位加 (Recommended)）、[].multi_select:opt:false）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: ask_user_question 行为 1
   假设 工具 ask_user_question 执行时
   当 达到触发条件时
-  那么 默认阻塞等回答；config mode:timed 启用超时+pending result（timeout 默认 120s，-1 无限阻塞）
+那么 默认阻塞等回答；config mode:timed 启用超时+pending result（timeout 默认 120s，-1 无限阻塞），且工具返回与事件记录可核对
 
 场景: exit_plan_mode 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 exit_plan_mode 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: exit_plan_mode 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5843,27 +5843,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: exit_plan_mode 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 exit_plan_mode 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 exit_plan_mode 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: exit_plan_mode 参数 plan 形状
   假设 工具 exit_plan_mode 已注册
   当 校验 schema 时
-  那么 参数行 [plan:string:req（完整 markdown，# 标题开头）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [plan:string:req（完整 markdown，# 标题开头）] 的名称与类型按目录行实现
 
 场景: exit_plan_mode 参数 plan 约束
   假设 工具 exit_plan_mode 已注册
   当 校验 schema 时
-  那么 参数行 [plan:string:req（完整 markdown，# 标题开头）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [plan:string:req（完整 markdown，# 标题开头）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: exit_plan_mode 行为 1
   假设 工具 exit_plan_mode 执行时
   当 达到触发条件时
-  那么 schema 常驻防 churn；plan 外 execute 拒绝；plan 内经 user-questions 呈批 approve/继续规划；批准在 step 边界记录 inactive
+那么 schema 常驻防 churn；plan 外 execute 拒绝；plan 内经 user-questions 呈批 approve/继续规划；批准在 step 边界记录 inactive，且工具返回与事件记录可核对
 
 场景: run_code 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 run_code 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic（PTC）
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic（PTC）
 
 场景: run_code 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5873,67 +5873,67 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: run_code 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 run_code 的说明 section 为 tools:ptc-only、order 800（dsh PTC_ONLY 真值，非 1000-3000 通用带）、文本 PTC_ONLY_INSTRUCTION 逐字（2026-11-08 用户裁决 A，dsh system-prompt/src/index.ts:136 + tools/src/index.ts:859-861 三锚）
+  那么 注册表输出中工具 run_code 的说明 section 为 tools:ptc-only、order 800（dsh PTC_ONLY 真值，非 1000-3000 通用带）、文本 PTC_ONLY_INSTRUCTION 逐字（2026-11-08 用户裁决 A，dsh system-prompt/src/index.ts:136 + tools/src/index.ts:859-861 三锚）
 
 场景: run_code 参数 code 形状
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [code:string:req（TypeScript 程序）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [code:string:req（TypeScript 程序）] 的名称与类型按目录行实现
 
 场景: run_code 参数 code 约束
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [code:string:req（TypeScript 程序）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [code:string:req（TypeScript 程序）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: run_code 参数 description 形状
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [description:string:req（5-10 词）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [description:string:req（5-10 词）] 的名称与类型按目录行实现
 
 场景: run_code 参数 description 约束
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [description:string:req（5-10 词）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [description:string:req（5-10 词）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: run_code 参数 timeoutMs 形状
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [timeoutMs:number:opt（正数，受部署上限封顶）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [timeoutMs:number:opt（正数，受部署上限封顶）] 的名称与类型按目录行实现
 
 场景: run_code 参数 timeoutMs 约束
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [timeoutMs:number:opt（正数，受部署上限封顶）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [timeoutMs:number:opt（正数，受部署上限封顶）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: run_code 参数 sandbox_permissions 形状
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [sandbox_permissions:string:opt:enum[workspace-write|danger-full-access]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [sandbox_permissions:string:opt:enum[工作区写模式|danger-full-access]] 的名称与类型按目录行实现
 
 场景: run_code 参数 sandbox_permissions 约束
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [sandbox_permissions:string:opt:enum[workspace-write|danger-full-access]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [sandbox_permissions:string:opt:enum[工作区写模式|danger-full-access]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: run_code 参数 justification 形状
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [justification:string:opt（用户当前请求语言）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [justification:string:opt（用户当前请求语言）] 的名称与类型按目录行实现
 
 场景: run_code 参数 justification 约束
   假设 工具 run_code 已注册
   当 校验 schema 时
-  那么 参数行 [justification:string:opt（用户当前请求语言）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [justification:string:opt（用户当前请求语言）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: run_code 行为 1
   假设 工具 run_code 执行时
   当 达到触发条件时
-  那么 mode:ptc 保留传输不可过滤；子调用经完整 guarded pipeline；并发安全子调用重叠至 maxParallelSubCalls（默认 10，1=串行）；图片型子工具结果 run 后附加
+那么 mode:ptc 保留传输不可过滤；子调用经完整 guarded pipeline；并发安全子调用重叠至 maxParallelSubCalls（默认 10，1=串行）；图片型子工具结果 run 后附加，且工具返回与事件记录可核对
 
 场景: session_search 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 session_search 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
 
 场景: session_search 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5943,37 +5943,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: session_search 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 session_search 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 session_search 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: session_search 参数 query 形状
   假设 工具 session_search 已注册
   当 校验 schema 时
-  那么 参数行 [query:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [query:string:req] 的名称与类型按目录行实现
 
 场景: session_search 参数 query 约束
   假设 工具 session_search 已注册
   当 校验 schema 时
-  那么 参数行 [query:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [query:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_search 参数 availability 形状
   假设 工具 session_search 已注册
   当 校验 schema 时
-  那么 参数行 [availability:enum[live|persisted]:opt（至少一选）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [availability:enum[live|persisted]:opt（至少一选）] 的名称与类型按目录行实现
 
 场景: session_search 参数 availability 约束
   假设 工具 session_search 已注册
   当 校验 schema 时
-  那么 参数行 [availability:enum[live|persisted]:opt（至少一选）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [availability:enum[live|persisted]:opt（至少一选）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_search 行为 1
   假设 工具 session_search 执行时
   当 达到触发条件时
-  那么 跨 workspace 搜先前会话每会话回最强匹配；config maxSearchResults 100、searchTimeoutMs 30000
+那么 跨工作区搜索先前会话每会话返回最强匹配；config maxSearchResults 100、searchTimeoutMs 30000，且工具返回与事件记录可核对
 
 场景: session_trace 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 session_trace 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: session_trace 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -5983,27 +5983,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: session_trace 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 session_trace 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 session_trace 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: session_trace 参数 session_id 形状
   假设 工具 session_trace 已注册
   当 校验 schema 时
-  那么 参数行 [session_id:opt（省略当前）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [session_id:opt（省略当前）] 的名称与类型按目录行实现
 
 场景: session_trace 参数 session_id 约束
   假设 工具 session_trace 已注册
   当 校验 schema 时
-  那么 参数行 [session_id:opt（省略当前）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [session_id:opt（省略当前）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_trace 行为 1
   假设 工具 session_trace 执行时
   当 达到触发条件时
-  那么 读授权谱系
+那么 读授权谱系，且工具返回与事件记录可核对
 
 场景: session_event_read 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 session_event_read 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: session_event_read 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6013,32 +6013,32 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: session_event_read 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 session_event_read 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 session_event_read 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: session_event_read 参数 seq 形状
   假设 工具 session_event_read 已注册
   当 校验 schema 时
-  那么 参数行 [seq:integer:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [seq:integer:req] 的名称与类型按目录行实现
 
 场景: session_event_read 参数 seq 约束
   假设 工具 session_event_read 已注册
   当 校验 schema 时
-  那么 参数行 [seq:integer:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [seq:integer:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_event_read 参数 session_id 形状
   假设 工具 session_event_read 已注册
   当 校验 schema 时
-  那么 参数行 [session_id:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [session_id:opt] 的名称与类型按目录行实现
 
 场景: session_event_read 参数 session_id 约束
   假设 工具 session_event_read 已注册
   当 校验 schema 时
-  那么 参数行 [session_id:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [session_id:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_event_search 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 session_event_search 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 search
 
 场景: session_event_search 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6048,27 +6048,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: session_event_search 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 session_event_search 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 session_event_search 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: session_event_search 参数 query 形状
   假设 工具 session_event_search 已注册
   当 校验 schema 时
-  那么 参数行 [query:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [query:string:req] 的名称与类型按目录行实现
 
 场景: session_event_search 参数 query 约束
   假设 工具 session_event_search 已注册
   当 校验 schema 时
-  那么 参数行 [query:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [query:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_event_search 行为 1
   假设 工具 session_event_search 执行时
   当 达到触发条件时
-  那么 排除执行本调用的 step
+那么 排除执行本调用的 step，且工具返回与事件记录可核对
 
 场景: session_event_trace 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 session_event_trace 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: session_event_trace 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6078,37 +6078,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: session_event_trace 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 session_event_trace 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 session_event_trace 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: session_event_trace 参数 seq 形状
   假设 工具 session_event_trace 已注册
   当 校验 schema 时
-  那么 参数行 [seq:integer:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [seq:integer:req] 的名称与类型按目录行实现
 
 场景: session_event_trace 参数 seq 约束
   假设 工具 session_event_trace 已注册
   当 校验 schema 时
-  那么 参数行 [seq:integer:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [seq:integer:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_event_trace 参数 session_id 形状
   假设 工具 session_event_trace 已注册
   当 校验 schema 时
-  那么 参数行 [session_id:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [session_id:opt] 的名称与类型按目录行实现
 
 场景: session_event_trace 参数 session_id 约束
   假设 工具 session_event_trace 已注册
   当 校验 schema 时
-  那么 参数行 [session_id:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [session_id:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: session_event_trace 行为 1
   假设 工具 session_event_trace 执行时
   当 达到触发条件时
-  那么 读直接替换与关系
+那么 读直接替换与关系，且工具返回与事件记录可核对
 
 场景: terminal_open 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 terminal_open 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 execute
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 execute
 
 场景: terminal_open 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6118,42 +6118,42 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: terminal_open 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 terminal_open 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 terminal_open 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: terminal_open 参数 type 形状
   假设 工具 terminal_open 已注册
   当 校验 schema 时
-  那么 参数行 [type:string:req（通常 shell）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [type:string:req（通常 shell）] 的名称与类型按目录行实现
 
 场景: terminal_open 参数 type 约束
   假设 工具 terminal_open 已注册
   当 校验 schema 时
-  那么 参数行 [type:string:req（通常 shell）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [type:string:req（通常 shell）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_open 参数 name 形状
   假设 工具 terminal_open 已注册
   当 校验 schema 时
-  那么 参数行 [name:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [name:opt] 的名称与类型按目录行实现
 
 场景: terminal_open 参数 name 约束
   假设 工具 terminal_open 已注册
   当 校验 schema 时
-  那么 参数行 [name:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [name:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_open 参数 cwd 形状
   假设 工具 terminal_open 已注册
   当 校验 schema 时
-  那么 参数行 [cwd:opt（非绝对按 Session 目录解析）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [cwd:opt（非绝对按 Session 目录解析）] 的名称与类型按目录行实现
 
 场景: terminal_open 参数 cwd 约束
   假设 工具 terminal_open 已注册
   当 校验 schema 时
-  那么 参数行 [cwd:opt（非绝对按 Session 目录解析）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [cwd:opt（非绝对按 Session 目录解析）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_read 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 terminal_read 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: terminal_read 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6163,42 +6163,42 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: terminal_read 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 terminal_read 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 terminal_read 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: terminal_read 参数 sessionId 形状
   假设 工具 terminal_read 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [sessionId:req] 的名称与类型按目录行实现
 
 场景: terminal_read 参数 sessionId 约束
   假设 工具 terminal_read 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_read 参数 offset 形状
   假设 工具 terminal_read 已注册
   当 校验 schema 时
-  那么 参数行 [offset:opt:0] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [offset:opt:0] 的名称与类型按目录行实现
 
 场景: terminal_read 参数 offset 约束
   假设 工具 terminal_read 已注册
   当 校验 schema 时
-  那么 参数行 [offset:opt:0] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [offset:opt:0] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_read 参数 count 形状
   假设 工具 terminal_read 已注册
   当 校验 schema 时
-  那么 参数行 [count:opt:500（后端封顶）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [count:opt:500（后端封顶）] 的名称与类型按目录行实现
 
 场景: terminal_read 参数 count 约束
   假设 工具 terminal_read 已注册
   当 校验 schema 时
-  那么 参数行 [count:opt:500（后端封顶）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [count:opt:500（后端封顶）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_send 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 terminal_send 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: terminal_send 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6208,57 +6208,57 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: terminal_send 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 terminal_send 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 terminal_send 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: terminal_send 参数 sessionId 形状
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [sessionId:req] 的名称与类型按目录行实现
 
 场景: terminal_send 参数 sessionId 约束
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_send 参数 text 形状
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [text:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [text:string:req] 的名称与类型按目录行实现
 
 场景: terminal_send 参数 text 约束
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [text:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [text:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_send 参数 submit 形状
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [submit:boolean:opt:true] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [submit:boolean:opt:true] 的名称与类型按目录行实现
 
 场景: terminal_send 参数 submit 约束
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [submit:boolean:opt:true] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [submit:boolean:opt:true] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_send 参数 run_in_background 形状
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [run_in_background:opt（立即返回 job id）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [run_in_background:opt（立即返回 job id）] 的名称与类型按目录行实现
 
 场景: terminal_send 参数 run_in_background 约束
   假设 工具 terminal_send 已注册
   当 校验 schema 时
-  那么 参数行 [run_in_background:opt（立即返回 job id）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [run_in_background:opt（立即返回 job id）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_send 行为 1
   假设 工具 terminal_send 执行时
   当 达到触发条件时
-  那么 默认等 prompt/静默/超时/退出；后台经 ctx.jobs
+那么 默认等 prompt/静默/超时/退出；后台经 ctx.jobs，且工具返回与事件记录可核对
 
 场景: terminal_signal 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 terminal_signal 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 execute
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 execute
 
 场景: terminal_signal 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6268,37 +6268,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: terminal_signal 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 terminal_signal 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 terminal_signal 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: terminal_signal 参数 sessionId 形状
   假设 工具 terminal_signal 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [sessionId:req] 的名称与类型按目录行实现
 
 场景: terminal_signal 参数 sessionId 约束
   假设 工具 terminal_signal 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_signal 参数 signal 形状
   假设 工具 terminal_signal 已注册
   当 校验 schema 时
-  那么 参数行 [signal:string:req:enum[SIGINT|SIGTERM|SIGKILL|SIGTSTP|SIGHUP]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [signal:string:req:enum[SIGINT|SIGTERM|SIGKILL|SIGTSTP|SIGHUP]] 的名称与类型按目录行实现
 
 场景: terminal_signal 参数 signal 约束
   假设 工具 terminal_signal 已注册
   当 校验 schema 时
-  那么 参数行 [signal:string:req:enum[SIGINT|SIGTERM|SIGKILL|SIGTSTP|SIGHUP]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [signal:string:req:enum[SIGINT|SIGTERM|SIGKILL|SIGTSTP|SIGHUP]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_signal 行为 1
   假设 工具 terminal_signal 执行时
   当 达到触发条件时
-  那么 shell 目标 SIGKILL 被拒用 terminal_close
+那么 shell 目标 SIGKILL 被拒用 terminal_close，且工具返回与事件记录可核对
 
 场景: terminal_list 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 terminal_list 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: terminal_list 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6308,12 +6308,12 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: terminal_list 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 terminal_list 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 terminal_list 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: terminal_close 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 terminal_close 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 delete
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 delete
 
 场景: terminal_close 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6323,27 +6323,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: terminal_close 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 terminal_close 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 terminal_close 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: terminal_close 参数 sessionId 形状
   假设 工具 terminal_close 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [sessionId:req] 的名称与类型按目录行实现
 
 场景: terminal_close 参数 sessionId 约束
   假设 工具 terminal_close 已注册
   当 校验 schema 时
-  那么 参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [sessionId:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: terminal_close 行为 1
   假设 工具 terminal_close 执行时
   当 达到触发条件时
-  那么 等待 owned 进程树消亡
+那么 等待 owned 进程树消亡，且工具返回与事件记录可核对
 
 场景: skill 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 skill 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: skill 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6353,22 +6353,22 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: skill 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 skill 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 skill 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: skill 参数 name 形状
   假设 工具 skill 已注册
   当 校验 schema 时
-  那么 参数行 [name:string:req（精确技能名）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [name:string:req（精确技能名）] 的名称与类型按目录行实现
 
 场景: skill 参数 name 约束
   假设 工具 skill 已注册
   当 校验 schema 时
-  那么 参数行 [name:string:req（精确技能名）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [name:string:req（精确技能名）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: load_workspace_dependencies 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 load_workspace_dependencies 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: load_workspace_dependencies 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6378,17 +6378,17 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: load_workspace_dependencies 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 load_workspace_dependencies 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工作区依赖加载工具的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: load_workspace_dependencies 行为 1
   假设 工具 load_workspace_dependencies 执行时
   当 达到触发条件时
-  那么 返回捆绑 Python+库路径与版本（numpy/pandas 等）；Node/pnpm 在 payload 提供时附上
+那么 返回捆绑 Python+库路径与版本（numpy/pandas 等）；Node/pnpm 在 payload 提供时附上，且工具返回与事件记录可核对
 
 场景: lsp 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 lsp 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: lsp 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6398,27 +6398,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: lsp 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 lsp 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 lsp 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: lsp 参数 operation 形状
   假设 工具 lsp 已注册
   当 校验 schema 时
-  那么 参数行 [operation:string:req:enum[goToDefinition|findReferences|goToImplementation|hover]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [operation:string:req:enum[goToDefinition|findReferences|goToImplementation|hover]] 的名称与类型按目录行实现
 
 场景: lsp 参数 operation 约束
   假设 工具 lsp 已注册
   当 校验 schema 时
-  那么 参数行 [operation:string:req:enum[goToDefinition|findReferences|goToImplementation|hover]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [operation:string:req:enum[goToDefinition|findReferences|goToImplementation|hover]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: lsp 行为 1
   假设 工具 lsp 执行时
   当 达到触发条件时
-  那么 无 provider 返回结构化 LSP_UNAVAILABLE 不改 schema；config maxLocations 100、maxResultChars 16000、timeoutMs 60000（即 60000 归属 lsp）
+那么 无 provider 返回结构化 LSP_UNAVAILABLE 不改 schema；config maxLocations 100、maxResultChars 16000、timeoutMs 60000（即 60000 归属 lsp），且工具返回与事件记录可核对
 
 场景: working_directory 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 working_directory 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: working_directory 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6428,27 +6428,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: working_directory 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 working_directory 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 working_directory 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: working_directory 参数 cd 形状
   假设 工具 working_directory 已注册
   当 校验 schema 时
-  那么 参数行 [cd:string:opt（省略读当前）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [cd:string:opt（省略读当前）] 的名称与类型按目录行实现
 
 场景: working_directory 参数 cd 约束
   假设 工具 working_directory 已注册
   当 校验 schema 时
-  那么 参数行 [cd:string:opt（省略读当前）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [cd:string:opt（省略读当前）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: working_directory 行为 1
   假设 工具 working_directory 执行时
   当 达到触发条件时
-  那么 shell 与运行进程保留自身目录；origin 元数据与权限根固定
+那么 shell 与运行进程保留自身目录；origin 元数据与权限根固定，且工具返回与事件记录可核对
 
 场景: cordis_inspect_list 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 cordis_inspect_list 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: cordis_inspect_list 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6458,17 +6458,17 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: cordis_inspect_list 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 cordis_inspect_list 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 cordis_inspect_list 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: cordis_inspect_list 行为 1
   假设 工具 cordis_inspect_list 执行时
   当 达到触发条件时
-  那么 列全部 Inspect Provider；写/配插件前先调用
+那么 列全部 Inspect Provider；写/配插件前先调用，且工具返回与事件记录可核对
 
 场景: cordis_inspect_query 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 cordis_inspect_query 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
 
 场景: cordis_inspect_query 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6478,52 +6478,52 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: cordis_inspect_query 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 cordis_inspect_query 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 cordis_inspect_query 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: cordis_inspect_query 参数 platform 形状
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [platform:string:req:enum[host|client]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [platform:string:req:enum[host|client]] 的名称与类型按目录行实现
 
 场景: cordis_inspect_query 参数 platform 约束
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [platform:string:req:enum[host|client]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [platform:string:req:enum[host|client]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: cordis_inspect_query 参数 provider 形状
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [provider:string:req（精确 ID）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [provider:string:req（精确 ID）] 的名称与类型按目录行实现
 
 场景: cordis_inspect_query 参数 provider 约束
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [provider:string:req（精确 ID）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [provider:string:req（精确 ID）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: cordis_inspect_query 参数 method 形状
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [method:string:req（manifest 精确方法）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [method:string:req（manifest 精确方法）] 的名称与类型按目录行实现
 
 场景: cordis_inspect_query 参数 method 约束
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [method:string:req（manifest 精确方法）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [method:string:req（manifest 精确方法）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: cordis_inspect_query 参数 input 形状
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [input:any:opt（满足 input schema）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [input:any:opt（满足 input schema）] 的名称与类型按目录行实现
 
 场景: cordis_inspect_query 参数 input 约束
   假设 工具 cordis_inspect_query 已注册
   当 校验 schema 时
-  那么 参数行 [input:any:opt（满足 input schema）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [input:any:opt（满足 input schema）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 plugin_manager 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: plugin_manager 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6533,107 +6533,107 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: plugin_manager 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 plugin_manager 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 plugin_manager 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: plugin_manager 参数 action 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [action:string:req:enum[list_plugins|list_bundles|set_plugin|set_bundle|install_bundle|remove_bundle|list_version_exemptions|set_version_exemption]] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [action:string:req:enum[list_plugins|list_bundles|set_plugin|set_bundle|install_bundle|remove_bundle|list_version_exemptions|set_version_exemption]] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 action 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [action:string:req:enum[list_plugins|list_bundles|set_plugin|set_bundle|install_bundle|remove_bundle|list_version_exemptions|set_version_exemption]] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [action:string:req:enum[list_plugins|list_bundles|set_plugin|set_bundle|install_bundle|remove_bundle|list_version_exemptions|set_version_exemption]] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 target 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [target:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [target:opt] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 target 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [target:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [target:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 enabled 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [enabled:opt（set 必填）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [enabled:opt（set 必填）] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 enabled 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [enabled:opt（set 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [enabled:opt（set 必填）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 runtimeVersion 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [runtimeVersion:opt（精确版本）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [runtimeVersion:opt（精确版本）] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 runtimeVersion 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [runtimeVersion:opt（精确版本）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [runtimeVersion:opt（精确版本）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 acceptRisk 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [acceptRisk:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [acceptRisk:opt] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 acceptRisk 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [acceptRisk:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [acceptRisk:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 approvedBuilds 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [approvedBuilds:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [approvedBuilds:opt] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 approvedBuilds 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [approvedBuilds:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [approvedBuilds:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 registry 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [registry:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [registry:opt] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 registry 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [registry:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [registry:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 offset 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [offset:opt:0] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [offset:opt:0] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 offset 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [offset:opt:0] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [offset:opt:0] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 参数 limit 形状
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [limit:opt:25（1..100）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [limit:opt:25（1..100）] 的名称与类型按目录行实现
 
 场景: plugin_manager 参数 limit 约束
   假设 工具 plugin_manager 已注册
   当 校验 schema 时
-  那么 参数行 [limit:opt:25（1..100）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [limit:opt:25（1..100）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: plugin_manager 行为 1
   假设 工具 plugin_manager 执行时
   当 达到触发条件时
-  那么 每动作需 danger-full-access 或本次批准；安装可执行允许的 build 脚本
+那么 每动作需 danger-full-access 或本次批准；安装可执行允许的 build 脚本，且工具返回与事件记录可核对
 
 场景: subagent 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 subagent 的声明时
-  那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: subagent 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6643,47 +6643,47 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: subagent 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 subagent 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 subagent 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: subagent 参数 description 形状
   假设 工具 subagent 已注册
   当 校验 schema 时
-  那么 参数行 [description:string:req（3-5 词）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [description:string:req（3-5 词）] 的名称与类型按目录行实现
 
 场景: subagent 参数 description 约束
   假设 工具 subagent 已注册
   当 校验 schema 时
-  那么 参数行 [description:string:req（3-5 词）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [description:string:req（3-5 词）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: subagent 参数 prompt 形状
   假设 工具 subagent 已注册
   当 校验 schema 时
-  那么 参数行 [prompt:string:req（自包含，child 不共享对话）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [prompt:string:req（自包含，child 不共享对话）] 的名称与类型按目录行实现
 
 场景: subagent 参数 prompt 约束
   假设 工具 subagent 已注册
   当 校验 schema 时
-  那么 参数行 [prompt:string:req（自包含，child 不共享对话）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [prompt:string:req（自包含，child 不共享对话）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: subagent 参数 cwd 形状
   假设 工具 subagent 已注册
   当 校验 schema 时
-  那么 参数行 [cwd:opt（相对按当前，省略继承；双方后续变更互不影响）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [cwd:opt（相对按当前，省略继承；双方后续变更互不影响）] 的名称与类型按目录行实现
 
 场景: subagent 参数 cwd 约束
   假设 工具 subagent 已注册
   当 校验 schema 时
-  那么 参数行 [cwd:opt（相对按当前，省略继承；双方后续变更互不影响）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [cwd:opt（相对按当前，省略继承；双方后续变更互不影响）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: subagent 行为 1
   假设 工具 subagent 执行时
   当 达到触发条件时
-  那么 立即返回 child id，完成通知；config provider 必填、maxDepth（0=禁委托或 provider-managed；省略读 Host 默认 1）、agentPreset/allowedAgentPresets（非空才暴露 agent_preset）
+那么 立即返回 child id 与通知；config provider 必填、maxDepth（0=禁委托或 provider-managed；省略读 Host 默认 1）、agentPreset/allowedAgentPresets（非空才暴露 agent_preset），且工具返回与事件记录可核对
 
 场景: interrupt_agent 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 interrupt_agent 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: interrupt_agent 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6693,27 +6693,27 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: interrupt_agent 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 interrupt_agent 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 interrupt_agent 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: interrupt_agent 参数 agent_id 形状
   假设 工具 interrupt_agent 已注册
   当 校验 schema 时
-  那么 参数行 [agent_id:string:req（直接子代或更深后代）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [agent_id:string:req（直接子代或更深后代）] 的名称与类型按目录行实现
 
 场景: interrupt_agent 参数 agent_id 约束
   假设 工具 interrupt_agent 已注册
   当 校验 schema 时
-  那么 参数行 [agent_id:string:req（直接子代或更深后代）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [agent_id:string:req（直接子代或更深后代）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: interrupt_agent 行为 1
   假设 工具 interrupt_agent 执行时
   当 达到触发条件时
-  那么 请求停止不等待；外部执行永久停止；其启动的 subagent 继续跑
+那么 请求停止不等待；外部执行永久停止；其启动的 subagent 继续跑，且工具返回与事件记录可核对
 
 场景: list_agents 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 list_agents 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: list_agents 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6723,22 +6723,22 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: list_agents 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 list_agents 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 list_agents 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: list_agents 参数 scope 形状
   假设 工具 list_agents 已注册
   当 校验 schema 时
-  那么 参数行 [scope:opt:enum[children|descendants]（descendants 深>1 仅可 interrupt）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [scope:opt:enum[children|descendants]（descendants 深>1 仅可 interrupt）] 的名称与类型按目录行实现
 
 场景: list_agents 参数 scope 约束
   假设 工具 list_agents 已注册
   当 校验 schema 时
-  那么 参数行 [scope:opt:enum[children|descendants]（descendants 深>1 仅可 interrupt）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [scope:opt:enum[children|descendants]（descendants 深>1 仅可 interrupt）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: send_message 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 send_message 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: send_message 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6748,37 +6748,37 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: send_message 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 send_message 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 send_message 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: send_message 参数 agent_id 形状
   假设 工具 send_message 已注册
   当 校验 schema 时
-  那么 参数行 [agent_id:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [agent_id:string:req] 的名称与类型按目录行实现
 
 场景: send_message 参数 agent_id 约束
   假设 工具 send_message 已注册
   当 校验 schema 时
-  那么 参数行 [agent_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [agent_id:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: send_message 参数 message 形状
   假设 工具 send_message 已注册
   当 校验 schema 时
-  那么 参数行 [message:string:req] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [message:string:req] 的名称与类型按目录行实现
 
 场景: send_message 参数 message 约束
   假设 工具 send_message 已注册
   当 校验 schema 时
-  那么 参数行 [message:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [message:string:req] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: send_message 行为 1
   假设 工具 send_message 执行时
   当 达到触发条件时
-  那么 工作中者最近 step 收到，空闲者开新轮；返回送达确认非答案
+那么 工作中者最近 step 收到，空闲者开新轮；返回送达确认非答案，且工具返回与事件记录可核对
 
 场景: list_subagent_models 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 list_subagent_models 的声明时
-  那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
+那么 读取声明返回 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 generic
 
 场景: list_subagent_models 参数越界拒绝
   假设 提交违反该工具 schema 的参数
@@ -6788,32 +6788,32 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 场景: list_subagent_models 说明 section 注册
   假设 组装系统提示词时
   当 扫描 section 注册表
-  那么 工具 list_subagent_models 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取
+那么 注册表中出现工具 list_subagent_models 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取
 
 场景: list_subagent_models 参数 provider 形状
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
-  那么 参数行 [provider:opt] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [provider:opt] 的名称与类型按目录行实现
 
 场景: list_subagent_models 参数 provider 约束
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
-  那么 参数行 [provider:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [provider:opt] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: list_subagent_models 参数 model 形状
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
-  那么 参数行 [model:opt（需 provider）] 的名称与类型按目录行实现
+那么 schema 输出中参数行 [model:opt（需 provider）] 的名称与类型按目录行实现
 
 场景: list_subagent_models 参数 model 约束
   假设 工具 list_subagent_models 已注册
   当 校验 schema 时
-  那么 参数行 [model:opt（需 provider）] 的 required、默认值与枚举约束按目录行实现并冻结对照
+那么 schema 输出中参数行 [model:opt（需 provider）] 的 required、默认值与枚举约束按目录行实现并冻结对照
 
 场景: list_subagent_models 行为 1
   假设 工具 list_subagent_models 执行时
   当 达到触发条件时
-  那么 目录仅 advisory
+那么 目录仅 advisory，且工具返回与事件记录可核对
 
 ## Dependencies
 
@@ -6855,12 +6855,12 @@ Rule: REQ-FR-HEADLESS-1 — CLI 与 stdin 规则
 场景: 裸连字符从 stdin 读整段任务
   假设 TASK 为裸 - 且 stdin 提供整段任务文本
   当 运行 fr headless 加该参数时
-  那么 整段文本作为任务且不再等待更多输入
+  那么 整段文本作为任务并输出，且不再等待更多输入
 
 场景: 给了 TASK 不读 stdin
   假设 命令行已给定 TASK
   当 运行时
-  那么 stdin 被忽略且不阻塞
+  那么 stdin 被忽略且不阻塞（输出无读取）
 
 场景: 无 TASK 且 stdin 为 TTY 报 usage error
   假设 终端交互运行且未给 TASK
@@ -6889,7 +6889,7 @@ Rule: REQ-FR-HEADLESS-3 — --json 事件流
 场景: --json 首末事件定型
   假设 --json 模式运行成功
   当 解析 stdout 事件流时
-  那么 首事件 type 为 session，末事件 type 为 final 且答案无损
+  那么 输出首事件 type 为 session，末事件 type 为 final 且答案无损
 
 场景: 中间事件类型齐备
   假设 任务触发工具调用
@@ -6908,7 +6908,7 @@ Rule: REQ-FR-HEADLESS-5 — 截断与错误事件
 场景: 值截断封顶
   假设 某 tool_result 值超过 8 KiB
   当 输出该事件时
-  那么 值被截断且标 truncated 为 true，单行不超过 32 KiB
+  那么 输出值被截断且标 truncated 为 true，单行不超过 32 KiB
 
 场景: 运行错误输出 error 无 final
   假设 --json 模式运行失败
@@ -6925,14 +6925,14 @@ Rule: REQ-FR-HEADLESS-6 — 审批 fail-closed
 场景: danger-full-access 直接放行
   假设 FR_PERMISSION_MODE 为 danger-full-access
   当 工具执行时
-  那么 策略为 never 且工具直接执行
+  那么 返回策略为 never 且工具直接执行
 
 Rule: REQ-FR-HEADLESS-7 --session-id 续用
 
 场景: 续用已持久化会话
   假设 存在一个已持久化的非 fork 非 子代理会话
   当 以 --session-id 指定该 id 运行时
-  那么 接续其历史继续且新事件追加到原会话
+  那么 接续其历史继续且新事件出现在原会话日志
 
 场景: 不存在的 session id 失败
   假设 --session-id 指向不存在的会话
@@ -6949,7 +6949,7 @@ Rule: REQ-FR-HEADLESS-8 — 装配约束
 场景: headless 装配无交互运行时
   假设 headless profile 装配完成
   当 检查装配产物时
-  那么 无 Host/HTTP/Web 运行时插件、无交互式凭证插件、无 UI answerer
+  那么 装配输出中无 Host/HTTP/Web 运行时插件、无交互式凭证插件、无 UI answerer
 
 Rule: REQ-FR-HEADLESS-1 — help
 
@@ -6967,7 +6967,7 @@ Rule: REQ-FR-HEADLESS-9 — 续用与输出硬细则
 场景: key 级截断与降级梯
   假设 事件含超长 key 与超大值
   当 boundJsonLine 处理时
-  那么 key 与字符串值均封顶 8KiB，行超限依次降级为标量加 truncated 再到仅 type
+  那么 输出 key 与字符串值均封顶 8KiB，行超限依次降级为标量加 truncated 再到仅 type
 
 场景: 采纳四拒与 live 拒绝
   假设 --session-id 分别指向 preset 不匹配、子代理、cwd 不一致或已被 live Agent 占用的会话
@@ -6982,12 +6982,12 @@ Rule: REQ-FR-HEADLESS-9 — 续用与输出硬细则
 场景: final 来源与提前唤醒抑制
   假设 会话日志含多段 assistant 文本且某子代理在收尾时提前唤醒主循环
   当 汇总输出时
-  那么 final 取 durable log 最后一段非空 assistant text，唤醒以 seq 未变且无存活子判定抑制、继续等待
+  那么 输出 final 取 durable log 最后一段非空 assistant text，唤醒以 seq 未变且无存活子判定抑制、继续等待
 
 场景: usage 累加与省略
   假设 同一 step 跨两次 attempt 且其中一次无 usage 样本
   当 投影事件时
-  那么 有效样本跨 attempt 累加；任一 attempt 无样本则整 step 省略 usage
+  那么 有效样本跨 attempt 累加；任一 attempt 无样本则整 step 输出省略 usage
 
 场景: tool_result 仅 append 投影
   假设 某工具结果曾被压缩替换（surfaceOp 非 append）
@@ -7045,82 +7045,82 @@ Rule: REQ-FR-TUI-2 — 事件循环
 场景: 多事件源单循环汇聚
   假设 按键、会话事件、审批、问题、补全 debounce、重绘 ticker 与 shutdown watch 多源并发
   当 任一源触发时
-  那么 全部经主循环 select 处理且通信全走 channel
+  那么 全部经主循环 select 处理并输出事件，且通信全走 channel
 
 Rule: REQ-FR-TUI-3 — band-stack 布局与降级
 
 场景: 极矮终端按序降级
   假设 终端高度小于 8 行
   当 渲染时
-  那么 按排队行、help、activity、输入框顺序降级且不 panic
+  那么 渲染输出按排队行、help、activity、输入框顺序降级且不 panic
 
 场景: 手动滚动暂停与恢复 auto-follow
   假设 用户滚动离开时间线底部后滚回
   当 新事件到达时
-  那么 离开底部期间不跟随，回到底部后恢复自动跟随
+  那么 输出中离开底部期间不跟随，回到底部后恢复自动跟随
 
 场景: docked 卡不遮挡时间线
   当 工具卡以 docked 形式展示时
-  那么 时间线完整可见，仅审批与问题 modal 为 overlay
+  那么 渲染输出时间线完整可见，仅审批与问题 modal 为 overlay
 
 场景: footer 贪心打包
   假设 统计项较多
   当 渲染 footer 时
-  那么 统计项贪心打包占多行
+  那么 渲染输出统计项贪心打包占多行
 
 Rule: REQ-FR-TUI-4 — 键位表
 
 场景: Ctrl+C 中断运行中会话
   假设 会话 running
   当 按下 Ctrl+C
-  那么 发送中断且输入恢复可编辑
+  那么 发送返回中断且输入恢复可编辑
 
 场景: idle 双击 Ctrl+C 退出
   假设 空闲状态且 3 秒内第二次 Ctrl+C
   当 第二次按下时
-  那么 退出 TUI
+  那么 退出 TUI 并返回终端恢复结果
 
 场景: 多行输入与整段粘贴
   假设 输入框有焦点
   当 Ctrl+J、行尾反斜杠加 Enter 或 bracketed paste 时
-  那么 换行插入或整段粘贴生效
+  那么 换行插入或整段粘贴生效并输出到输入区
 
 场景: Shift+Tab 循环权限模式
   当 连续按 Shift+Tab 时
-  那么 按 read-only、workspace-write、danger-full-access 循环切换
+  那么 按 read-only、工作区写、danger-full-access 循环切换并输出当前模式
 
 场景: 上下方向翻 prompt 历史带 draft 保护
   假设 输入框有未发送草稿
   当 翻历史后再回到底部时
-  那么 草稿内容恢复不丢失
+  那么 草稿内容恢复不丢失并输出到输入区
 
 场景: PageUp PageDown 与滚轮滚动
   当 按 PageUp/PageDown 或滚动滚轮时
-  那么 时间线翻页或滚动，翻页步长 5 行
+  那么 渲染输出时间线翻页或滚动，翻页步长 5 行
 
 Rule: REQ-FR-TUI-5 — 审批卡
 
 场景: y a n 单键直判
   假设 审批 modal 打开
   当 按下 y、a 或 n
-  那么 立即结算对应审批选项且无需 Enter
+  那么 立即结算对应审批选项并输出 decided 事件，无需 Enter
 
 场景: Esc 永远可退出审批 modal
   假设 审批 modal 打开
   当 按 Esc 或 Ctrl+C 时
-  那么 modal 关闭且键盘焦点回归主循环
+  那么 modal 关闭且键盘焦点回归主循环（输出恢复主视图）
 
 场景: 超长命令全文标注
   假设 审批对象命令超过卡高
   当 渲染审批卡时
-  那么 命令全文手动 wrap、尾部必须可见且超长部分带省略标注
+  那么 渲染输出命令全文手动 wrap、尾部必须可见且超长部分带省略标注
 
 Rule: REQ-FR-TUI-6 — 问题对话框
 
 场景: 数字直选与多选
   假设 ask_user_question 对话框打开
   当 数字 1-9 直选、Space 多选切换、Enter 激活时
-  那么 选择生效，Esc 拒绝，Tab 与 Shift+Tab 翻问题页，Other 自由输入行常驻
+  那么 选择生效，Esc 返回错误拒绝，Tab 与 Shift+Tab 翻问题页，Other 自由输入行常驻
 
 Rule: REQ-FR-TUI-7 — 渲染规范
 
@@ -7137,25 +7137,25 @@ Rule: REQ-FR-TUI-7 — 渲染规范
 场景: 工具卡三态
   假设 工具卡经历 queued、running 与终态
   当 各状态渲染时
-  那么 分别呈现静态、闪烁与耗时三种形态
+  那么 渲染输出分别呈现静态、闪烁与耗时三种形态
 
 Rule: REQ-FR-TUI-8 — 终端生命周期
 
 场景: TerminalGuard RAII 恢复
   假设 TUI 异常退出
   当 TerminalGuard drop 时
-  那么 raw mode 与 alternate screen 恢复，bracketed paste 复位
+  那么 raw mode 与 alternate screen 恢复并输出终端状态，bracketed paste 复位
 
 场景: CI 环境降级
   假设 运行在 CI 或非交互终端
   当 TUI 启动时
-  那么 按降级路径运行或明确报错，不破坏终端
+  那么 按降级路径运行或明确返回错误，不破坏终端
 
 Rule: REQ-FR-TUI-9 — 搬运模块出处
 
 场景: 四搬运模块保留出处头注释
   当 检查 markdown.rs、diff.rs、complete.rs 与 env 目录文件头时
-  那么 均保留 shadow-tui 出处注释且代码不依赖 shadow-tui crate 本体
+  那么 源文件中均保留 shadow-tui 出处注释且代码不依赖 shadow-tui crate 本体
 
 Rule: REQ-FR-TUI-10 — 斜杠与补全
 
@@ -7169,155 +7169,155 @@ Rule: REQ-FR-TUI-4 — 键位补遗
 场景: Enter 发送与 ? 帮助
   假设 输入框有内容或为空
   当 分别按 Enter 与 ? 时
-  那么 有内容则发送，空输入时 ? 打开帮助 overlay
+  那么 有内容则发送并输出消息，空输入时 ? 打开帮助 overlay
 
 场景: Ctrl+O T R 面板
   当 分别按 Ctrl+O、Ctrl+T、Ctrl+R 时
-  那么 展开最新工具卡、任务面板与子代理实时视图
+  那么 渲染输出展开最新工具卡、任务面板与子代理实时视图
 
 场景: kitty 协议探测降级
   假设 终端不支持 kitty keyboard protocol
   当 启动探测 CSI u 失败时
-  那么 回退传统按键语义且 Ctrl+Enter 降级可用
+  那么 按键输出回退传统语义且 Ctrl+Enter 降级可用
 
 Rule: REQ-FR-TUI-1 — 对齐基线
 
 场景: 不复刻 dsh pi-tui 交互形态
   假设 以 dsh 最后版 TUI（packages/ui/tui，上游 commit 10bb9cbf4a 已删除）的键位与布局对照 fr TUI
   当 评审 TUI 行为时
-  那么 对齐对象为 PRD 18.2 自有规格（ratatui band-stack、PRD 键位表、shadow-tui 范式）；dsh TUI 键位（如 Ctrl+L 重绘、Ctrl+O 三态循环）不构成 fr 验收依据，仅会话语义层（命令解析、审批、问题、steer/followup）与 dsh 对齐
+  那么 验收输出对齐对象为 PRD 18.2 自有规格（ratatui band-stack、PRD 键位表、shadow-tui 范式）；dsh TUI 键位（如 Ctrl+L 重绘、Ctrl+O 三态循环）不构成 fr 验收依据，仅会话语义层（命令解析、审批、问题、steer/followup）与 dsh 对齐
 
 Rule: REQ-FR-TUI-4 — 键位全表枚举（枚举生成）
 
 场景: 键位 Enter
   假设 TUI 运行中
   当 按下 Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+Enter
   假设 TUI 运行中
   当 按下 Ctrl+Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Alt+Enter
   假设 TUI 运行中
   当 按下 Alt+Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+J
   假设 TUI 运行中
   当 按下 Ctrl+J
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 行尾反斜杠加 Enter
   假设 TUI 运行中
   当 按下 行尾反斜杠加 Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Backspace
   假设 TUI 运行中
   当 按下 Backspace
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Delete
   假设 TUI 运行中
   当 按下 Delete
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 左方向
   假设 TUI 运行中
   当 按下 左方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 右方向
   假设 TUI 运行中
   当 按下 右方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Home
   假设 TUI 运行中
   当 按下 Home
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 End
   假设 TUI 运行中
   当 按下 End
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+A
   假设 TUI 运行中
   当 按下 Ctrl+A
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+E
   假设 TUI 运行中
   当 按下 Ctrl+E
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+U
   假设 TUI 运行中
   当 按下 Ctrl+U
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 上方向
   假设 TUI 运行中
   当 按下 上方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 下方向
   假设 TUI 运行中
   当 按下 下方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+C
   假设 TUI 运行中
   当 按下 Ctrl+C
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Esc
   假设 TUI 运行中
   当 按下 Esc
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 PageUp
   假设 TUI 运行中
   当 按下 PageUp
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 PageDown
   假设 TUI 运行中
   当 按下 PageDown
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Shift+Tab
   假设 TUI 运行中
   当 按下 Shift+Tab
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+O
   假设 TUI 运行中
   当 按下 Ctrl+O
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+T
   假设 TUI 运行中
   当 按下 Ctrl+T
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+R
   假设 TUI 运行中
   当 按下 Ctrl+R
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 ?
   假设 TUI 运行中
   当 按下 ?
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 滚轮
   假设 TUI 运行中
   当 按下 滚轮
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 ## Dependencies
 
@@ -7372,11 +7372,11 @@ Rule: REQ-FR-ACP-2 — 方法面
 场景: 每会话仅一个 in-flight prompt
   假设 某会话已有进行中的 prompt
   当 第二个 session/prompt 到达该会话时
-  那么 第二个被拒绝
+  那么 第二个返回错误被拒绝
 
 场景: cancel 未知 id no-op
   当 session/cancel 或 $/cancel_request 携带未知 id 时
-  那么 no-op 且不报错
+  那么 no-op 且不返回错误
 
 场景: set_config_option 返回结果态
   当 session/set_config_option 修改 model 或 reasoning_effort 时
@@ -7385,31 +7385,31 @@ Rule: REQ-FR-ACP-2 — 方法面
 场景: resume 不重放旧更新
   假设 持久会话已有历史更新
   当 session/resume 时
-  那么 恢复成功且不重放 resume 前的更新
+  那么 恢复成功并输出历史，且不重放 resume 前的更新
 
 场景: close 排干并处置
   假设 会话正在运行且有子代理
   当 session/close 时
-  那么 静默取消、排干更新、处置子孙、flush 持久化并处置该会话 scope
+  那么 静默取消、排干更新、处置子孙、flush 持久化到文件并处置该会话 scope
 
 Rule: REQ-FR-ACP-3 — 下行更新
 
 场景: session/update 每会话串行
   假设 同一会话产生多个更新
   当 下行时
-  那么 按序串行下发，且不含原始 provider delta 与重试细节
+  那么 按序串行输出，且不含原始 provider delta 与重试细节
 
 场景: request_permission 一次性
   假设 工具需要审批
   当 session/request_permission 下行时
-  那么 客户端一次性 allow 或 reject 即结算
+  那么 客户端一次性 allow 或 reject 即结算并返回 decided
 
 Rule: REQ-FR-ACP-4 — 模型 pin
 
 场景: 模型快照 pin 整个 turn
   假设 prompt 准入时选中模型 A
   当 turn 运行中配置变化时
-  那么 本 turn 仍使用模型 A
+  那么 本 turn 输出仍使用模型 A
 
 Rule: REQ-FR-ACP-5 — 不支持清单
 
@@ -7433,19 +7433,19 @@ Rule: REQ-FR-ACP-2 — authenticate 与多会话
 场景: 一连接多会话并行
   假设 同一连接已建立两个会话且会话 A prompt 进行中
   当 会话 B 发起 prompt 时
-  那么 B 正常执行，不受 A 阻塞
+  那么 B 照常执行并返回结果，不受 A 阻塞
 
 Rule: REQ-FR-ACP-7 — 生命周期细则
 
 场景: resume 的 cwd 与路由
   假设 持久会话记录于另一 cwd 或记录过显式模型路由
   当 resume 时
-  那么 cwd 物理不等同即拒绝，恢复后优先日志记录的路由
+  那么 cwd 物理不等同即返回错误拒绝，恢复后优先日志记录的路由
 
 场景: 游标防伪
   假设 客户端提交被篡改的 list 游标
   当 session/list 分页时
-  那么 canonical 校验失败即拒绝
+  那么 canonical 校验失败即返回错误拒绝
 
 Rule: REQ-FR-ACP-2 — 方法面枚举（枚举生成）
 
@@ -7504,7 +7504,7 @@ Rule: REQ-FR-ACP-7 — 准入与过滤细则
 场景: resume 拒绝形态
   假设 目标会话分别处于活跃或 activating、为子代理会话、为 fork 会话
   当 session/resume 时
-  那么 三种形态均以 invalidParams 拒绝；仅非活动持久根会话可恢复
+  那么 三种形态均返回 invalidParams 拒绝；仅非活动持久根会话可恢复
 
 场景: list 过滤与同刻决胜
   假设 会话集合含活跃、子代理、fork、cwd 缺失或非绝对与会话
@@ -7514,7 +7514,7 @@ Rule: REQ-FR-ACP-7 — 准入与过滤细则
 场景: prompt 图片准入
   假设 prompt 含图片而能力未通告 image、或 base64 非 canonical
   当 准入校验时
-  那么 以 invalidParams 拒绝；单 in-flight 冲突亦为 invalidParams
+  那么 返回 invalidParams 拒绝；单 in-flight 冲突亦为 invalidParams
 
 场景: request_permission 门控与排干
   假设 权限请求非本会话所有或缺 callId
@@ -7526,17 +7526,17 @@ Rule: REQ-FR-ACP-8 — 协议引擎
 场景: 首包必须为 initialize
   假设 连接建立后首包是 session/new 请求或通知
   当 帧到达时
-  那么 以 invalidRequest 拒绝并关闭连接，不注册任何 handler
+  那么 返回 invalidRequest 拒绝并关闭连接，不注册任何 handler
 
 场景: 帧与 handler 错误码族
   假设 客户端发送坏 JSON 行、非对象帧、未知方法、handler 抛错
   当 分别处理时
-  那么 依次回 -32700、-32600、-32601、-32603
+  那么 依次返回 -32700、-32600、-32601、-32603
 
 场景: $/cancel_request 与 session/cancel
   假设 在途请求 id 收到 $/cancel_request，另有未知 id 与无 prompt 的 session/cancel
   当 结算时
-  那么 在途请求以 -32800 中止、未知 id no-op；session/cancel 无 prompt 时取消自主工作且未知会话 no-op
+  那么 在途请求返回 -32800 中止、未知 id no-op；session/cancel 无 prompt 时取消自主工作且未知会话 no-op
 
 Rule: REQ-FR-ACP-9 — MCP 会话隔离
 
@@ -7548,12 +7548,12 @@ Rule: REQ-FR-ACP-9 — MCP 会话隔离
 场景: 同名服务器跨会话隔离
   假设 两个会话各自挂载同名 MCP 服务器
   当 分别列出模型可见工具时
-  那么 各自只看到本会话挂载的服务器工具，互不可见
+  那么 列表输出各自只看到本会话挂载的服务器工具，互不可见
 
 场景: close 只卸载本会话
   假设 两个会话各挂载 MCP 服务器且 A 被 close
   当 B 继续 prompt 时
-  那么 A 的服务器已卸载、B 的服务器仍可用
+  那么 输出中 A 的服务器已卸载、B 的服务器仍可用
 
 Rule: REQ-FR-ACP-10 — 入口
 
@@ -7571,19 +7571,19 @@ Rule: REQ-FR-ACP-4 — 配置目录与并发变更
 场景: 配置选项目录与并发变更
   假设 会话配置项由 live provider/model 目录与精确模型 reasoning 项构成
   当 并发提交两次 set_config_option 且首个 prompt 正在运行
-  那么 变更按接收顺序串行应用，当前 turn 保持准入时选择，下一 turn 使用最后选择
+  那么 变更按接收顺序串行应用并输出确认，当前 turn 保持准入时选择，下一 turn 使用最后选择
 
 Rule: REQ-FR-ACP-3 — 更新边界
 
 场景: 更新交付失败不阻断结算
   假设 客户端拒收 session/update 通知
   当 prompt 结算时
-  那么 turn 正常完成（仅记 outputError），后续更新继续按序交付
+  那么 turn 照常收尾（仅记 outputError），后续更新继续按序输出交付
 
 场景: assistant 图片回读
   假设 已提交助手消息含图片附件
   当 下行 session/update 时
-  那么 从附件存储回读并校验后以 base64 图片块交付
+  那么 从附件存储回读并校验后以 base64 图片块输出交付
 
 ## Dependencies
 
@@ -7636,7 +7636,7 @@ Rule: REQ-FR-SDK-1 — 传输与错误码
 
 场景: malformed 行忽略
   当 输入流中出现无法解析的行时
-  那么 忽略该行并继续服务
+  那么 忽略该行并继续服务（输出错误事件）
 
 Rule: REQ-FR-SDK-2 — 请求方法
 
@@ -7653,7 +7653,7 @@ Rule: REQ-FR-SDK-2 — 请求方法
 场景: resume 拒绝不存在与占用
   假设 目标会话不存在或正被占用
   当 session/resume 时
-  那么 拒绝该请求
+  那么 返回错误拒绝该请求
 
 场景: working-directory 相对解析
   假设 session/working-directory/set 携带相对路径
@@ -7672,7 +7672,7 @@ Rule: REQ-FR-SDK-2 — 请求方法
 
 场景: shutdown 进程级
   当 调用 shutdown 时
-  那么 进程级关停且协议内无 session/close
+  那么 进程级关停并输出退出结果，协议内无 session/close
 
 Rule: REQ-FR-SDK-3 — 下行通知
 
@@ -7684,7 +7684,7 @@ Rule: REQ-FR-SDK-3 — 下行通知
 场景: resume 历史不补发
   假设 目标会话已有历史事件
   当 session/resume 完成后产生新事件
-  那么 仅新提交的事件经 session.event 下发，历史事件不再补发
+  那么 仅新提交的事件经 session.event 下发，历史事件不再补发（输出无历史）
 
 场景: 通知先于 wait 响应
   假设 会话事件与 session/wait 同时在途
@@ -7694,42 +7694,42 @@ Rule: REQ-FR-SDK-3 — 下行通知
 场景: 未知事件类型透传
   假设 运行时产生未知 type 的事件
   当 转发 session.event 时
-  那么 按信封字段原样透传，不拒绝也不解释
+  那么 按信封字段原样透传输出，不拒绝也不解释
 
 场景: subagent 生命周期通知
   假设 主会话 spawn 子代理并结束
   当 子代理开始与结束时
-  那么 下行 subagent.started 与 subagent.finished 通知
+  那么 下行输出 subagent.started 与 subagent.finished 通知
 
 场景: status 转发不归属结果
   假设 某 turn 以错误结算
   当 session.status 转发时
-  那么 状态通知只反映 idle|running，不携带也不归属该 turn 的结果
+  那么 状态通知输出只反映 idle|running，不携带也不归属该 turn 的结果
 
 Rule: REQ-FR-SDK-5 — 无官方客户端
 
 场景: 仓库不提供客户端 SDK 产物
   当 检查交付物清单时
-  那么 不存在官方客户端 SDK 与 Python SDK 产物
+  那么 输出产物中不存在官方客户端 SDK 与 Python SDK
 
 Rule: REQ-FR-SDK-2 — 图片块准入
 
 场景: 图片块经 attachment store
   假设 session/prompt 的 contentBlocks 含 png/jpeg/webp/gif 图片块
   当 处理该请求时
-  那么 图片经 durable attachment store 准入并进入消息
+  那么 图片经 durable attachment store 准入并进入消息（日志中出现图片块）
 
 场景: 无 attachment store 时图片拒绝
   假设 装配中不存在 attachment store
   当 session/prompt 的 contentBlocks 含图片块
-  那么 该请求被拒绝，图片不进入消息
+  那么 该请求返回错误被拒绝，图片不进入消息
 
 Rule: REQ-FR-SDK-4 — serverInfo wire 稳定
 
 场景: serverInfo 名称冻结
   假设 SDK 服务器多次版本迭代
   当 检查 serverInfo.name 常量时
-  那么 恒为 fly-rafter-sdk-runtime 且 wire 层一经发布不改动
+  那么 返回恒为 fly-rafter-sdk-runtime 且 wire 层一经发布不改动
 
 Rule: REQ-FR-SDK-6 — 语义细则
 
@@ -7743,69 +7743,69 @@ Rule: REQ-FR-SDK-2 — 方法与通知枚举（枚举生成）
 场景: SDK initialize 契约
   假设 JSON-RPC 客户端连接
   当 调用 initialize 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/prompt 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/prompt 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/resume 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/resume 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/wait 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/wait 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/working-directory/get 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/working-directory/get 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK session/working-directory/set 契约
   假设 JSON-RPC 客户端连接
   当 调用 session/working-directory/set 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK shutdown 契约
   假设 JSON-RPC 客户端连接
   当 调用 shutdown 时
-  那么 行为与 PRD 18.4 表逐字一致
+那么 响应行为与 PRD 18.4 表逐字一致
 
 场景: SDK 通知 session.event
   假设 运行时内会话活动
   当 触发 session.event 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 场景: SDK 通知 session.status
   假设 运行时内会话活动
   当 触发 session.status 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 场景: SDK 通知 subagent.started
   假设 运行时内会话活动
   当 触发 subagent.started 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 场景: SDK 通知 subagent.finished
   假设 运行时内会话活动
   当 触发 subagent.finished 时
-  那么 载荷字段与 PRD 18.4 一致且实时下发
+那么 推送载荷字段输出与 PRD 18.4 一致且实时下发
 
 Rule: REQ-FR-SDK-6 — 校验与关停序
 
 场景: initialize 参数校验
   假设 initialize 分别携带空串 reasoningEffort、非正或非整数 maxTokens
   当 处理时
-  那么 两种情形均报错；合法值正常受理；无适配器时仅 provider 为 deepseek-official 允许惰性挂载并做路由预检
+  那么 两种情形均返回错误；合法值照常受理；无适配器时仅 provider 为 deepseek-official 允许惰性挂载并做路由预检
 
 场景: wait 未知 id 报错
   假设 session/wait 携带从未存在的 sessionId
   当 处理时
-  那么 报错且不创建任何会话；等待循环在 whenIdle 且子孙完成且事件序未变时才退出
+  那么 返回错误且不创建任何会话；等待循环在 whenIdle 且子孙结算且事件序未变时才退出
 
 场景: loader 就绪与 shutdown 退出序
   假设 初始化请求先于插件装载完成到达、随后调用 shutdown
@@ -7815,17 +7815,17 @@ Rule: REQ-FR-SDK-6 — 校验与关停序
 场景: initialize 就绪边界三拒
   假设 initialize 尚未完成
   当 分别发送 session/prompt、session/resume 与工作目录请求
-  那么 三族请求一律拒绝；initialize 在装配 settle 后才应答
+  那么 三族请求一律返回错误拒绝；initialize 在装配 settle 后才应答
 
 场景: adapter 已注册不重挂
   假设 所选 provider 的适配器已注册
   当 处理 initialize 时
-  那么 不重复挂载，直接以既有适配器做路由预检；非 deepseek provider 无适配器时拒绝
+  那么 不重复挂载，直接以既有适配器做路由预检；非 deepseek provider 无适配器时返回错误拒绝
 
 场景: shutdown 竞速只退一次
   假设 shutdown 与 SIGINT 几乎同时到达
   当 结算时
-  那么 进程只执行一次关停序列：应答先行→flush 持久化→逆序 dispose→失败聚合后 exit 0；在途 resume 先完成再释放
+  那么 输出进程只执行一次关停序列：应答先行→flush 持久化→逆序 dispose→失败聚合后 exit 0；在途 resume 先结算再释放
 
 ## Dependencies
 
@@ -7877,70 +7877,70 @@ Rule: REQ-FR-QUALITY-2 — 工具链钉死
 
 场景: 工具链与 dougong 一致
   当 读取 rust-toolchain.toml 并与 dougong 对比时
-  那么 1.99.1 补丁级一致且含 wasm32-wasip2 与 musl target
+  那么 输出 1.99.1 补丁级一致且含 wasm32-wasip2 与 musl target
 
 场景: lints 配置与 dougong 对齐
   当 对比 workspace lints 配置与 dougong 的 [workspace.lints] 时
-  那么 rust lints 与 clippy 组合一致且未放宽
+  那么 输出 rust lints 与 clippy 组合一致且未放宽
 
 Rule: REQ-FR-QUALITY-3 — 命名硬约束
 
 场景: 配置键 kebab-case
   假设 新增自有配置键
   当 校验键名时
-  那么 键名为 kebab-case，dsh 协议 wire 字段豁免保持原拼写
+  那么 校验输出键名为 kebab-case，dsh 协议 wire 字段豁免保持原拼写
 
 场景: Rust 标识符无 camelCase
   当 对全部 crate 运行标识符扫描与 clippy 时
-  那么 零 camelCase 标识符，serde rename 对接的 wire 原值除外
+  那么 扫描输出零 camelCase 标识符，serde rename 对接的 wire 原值除外
 
 Rule: REQ-FR-QUALITY-4 — 对照测试锚点
 
 场景: golden session 回放一致
   假设 构造与 dsh 同场景的 v4 会话文件
   当 deriveMessages 重建冻结请求时
-  那么 与 dsh 产出的冻结请求一致
+  那么 输出与 dsh 产出的冻结请求一致
 
 场景: 会话日志逐事件同型
   假设 同一任务在同模型同参数下分别由 fly-rafter 与 dsh 执行
   当 比对双方会话日志时
-  那么 工具名、事件类型与字段名 diff 为空
+  那么 比对输出工具名、事件类型与字段名 diff 为空
 
 场景: wire 一致性三面
   当 分别运行 --json 事件流、SDK 帧、ACP 帧的 wire 一致性测试时
-  那么 三者与 dsh 基准一致
+  那么 三者输出与 dsh 基准一致
 
 Rule: REQ-FR-QUALITY-5 — 文档即生成物
 
 场景: 生成式文档无漂移
   当 重新生成 tool-catalog 与 config-catalog 等价物时
-  那么 与入库版本 diff 为空
+  那么 比对输出与入库版本 diff 为空
 
 Rule: REQ-FR-QUALITY-6 — 禁止放宽
 
 场景: 放宽 lint 的变更被拒绝
   假设 变更引入 lint 放宽或断言弱化
   当 质量门运行时
-  那么 门禁失败且不得合并
+  那么 门禁返回失败且不得合并
 
 Rule: REQ-FR-QUALITY-7 — 缝与事件名逐字
 
 场景: 缝名与事件名清单逐字
   当 列举全部服务缝与事件名时
-  那么 与 PRD 4.4 清单逐字一致
+  那么 输出与 PRD 4.4 清单逐字一致
 
 Rule: REQ-FR-QUALITY-8 — Invoker 消费约束
 
 场景: ctx.get 消费被禁
   当 扫描全部插件 crate 源码时
-  那么 不存在以 ctx.get 消费 Invoker 的用法
+  那么 扫描输出中不存在以 ctx.get 消费 Invoker 的用法
 
 Rule: REQ-FR-QUALITY-9 — 依赖方向
 
 场景: 领域 crate 依赖入口即失败
   假设 某领域 crate 引用了入口 crate
   当 运行结构检查时
-  那么 检查失败，门禁不通过
+  那么 检查返回失败，门禁不通过
 
 ## Dependencies
 
@@ -7977,73 +7977,73 @@ Rule: REQ-FR-SCOPE-1 — 排除清单
 场景: 排除项不出现于装配
   假设 全部内置插件注册完成
   当 列举插件与工具名时
-  那么 不含 PRD 19.1 排除清单任一名称
+  那么 输出中不包含 PRD 19.1 排除清单任一名称
 
 Rule: REQ-FR-SCOPE-2 — 偏差治理
 
 场景: 新偏差先记录后实施
   假设 实现中发现新的不可避免偏差
   当 尚未记录到 PRD 19.2 并经用户确认时
-  那么 该偏差不得落地
+  那么 该偏差不得落地（门禁返回失败）
 
 Rule: REQ-FR-SCOPE-3 — 无私有 wire
 
 场景: 官方 API 交互无私有扩展
   当 检查全部对外 HTTP 请求与代码时
-  那么 无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 前缀头
+  那么 请求头输出中无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 前缀头
 
 Rule: REQ-FR-SCOPE-4 — 参照物锚定
 
 场景: dsh 版本锚定
   当 检查参照物路径与版本时
-  那么 锚定 v0.2.1-rc.2 与固定路径，升级需显式决策
+  那么 文件锚定 v0.2.1-rc.2 与固定路径，升级需显式决策
 
 Rule: REQ-FR-SCOPE-1 — 排除工具负向枚举（catalog 生成）
 
 场景: 排除工具 ralph 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 ralph
+那么 列举输出中不存在 ralph
 
 场景: 排除工具 workflow 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 workflow
+那么 列举输出中不存在 workflow
 
 场景: 排除工具 team_task 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 team_task
+那么 列举输出中不存在 team_task
 
 场景: 排除工具 spawn_teammate 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 spawn_teammate
+那么 列举输出中不存在 spawn_teammate
 
 场景: 排除工具 wait_agent 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 wait_agent
+那么 列举输出中不存在 wait_agent
 
 场景: 排除工具 stagehand 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 stagehand
+那么 列举输出中不存在 stagehand
 
 场景: 排除工具 create_worktree 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 create_worktree
+那么 列举输出中不存在 create_worktree
 
 场景: 排除工具 present 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 present
+那么 列举输出中不存在 present
 
 场景: 排除工具 plugin_market 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 plugin_market
+那么 列举输出中不存在 plugin_market
 
 ## Dependencies
 
@@ -8083,22 +8083,22 @@ Rule: REQ-FR-LSP-1 — 注册表与选路
 场景: 末扩展名归一化
   假设 路径分别为 `src/Foo.TS`、`a/b/foo.d.ts`、`C:\proj\Main.CS`、`Makefile`、`.bashrc`、`dir.d/file`
   当 取末扩展名时
-  那么 前三者分别为 `.ts`/`.ts`/`.cs`，后三者不匹配任何路由
+  那么 输出前三者分别为 `.ts`/`.ts`/`.cs`，后三者不匹配任何路由
 
 场景: 注册五拒与冲突回滚
   假设 注册分别携带空 id、空扩展表、`.tar.gz` 非法扩展、空语言 id、同 provider 两形重复扩展
   当 注册时
-  那么 全部 `LSP_INVALID_PROVIDER`；重复 id 与跨 provider 扩展冲突 `LSP_CONFLICT`；后验冲突的注册整体回滚（先验合法的扩展不得被预留）
+  那么 全部返回 `LSP_INVALID_PROVIDER`；重复 id 与跨 provider 扩展冲突返回 `LSP_CONFLICT`；后验冲突的注册整体回滚（先验合法的扩展不得被预留）
 
 场景: 选路 order-independent 与释放
   假设 两个 provider 覆盖不同扩展
   当 以任意注册序查询两扩展时
-  那么 各自路由到正确 provider（languageId 注入）；owner 释放后同一扩展 `LSP_UNAVAILABLE`
+  那么 输出各自路由到正确 provider（languageId 注入）；owner 释放后同一扩展返回 `LSP_UNAVAILABLE`
 
 场景: 无路由拒绝
   假设 无 provider 覆盖该扩展
   当 查询时
-  那么 `LSP_UNAVAILABLE` 且消息逐字（`no LSP provider handles "<path>"`）
+  那么 返回 `LSP_UNAVAILABLE` 且消息逐字（`no LSP provider handles "<path>"`）
 
 Rule: REQ-FR-LSP-2 — stdio 提供者
 
@@ -8110,22 +8110,22 @@ Rule: REQ-FR-LSP-2 — stdio 提供者
 场景: initialize 与能力协商
   假设 服务器应答 capabilities（位置编码缺省或 utf-16）
   当 初始化完成时
-  那么 请求体含 processId=null/rootUri/workspaceFolders/capabilities；非 utf-16 协商拒；`initialized` 通告发出
+  那么 请求体包含 processId=null/rootUri/工作区目录列表/capabilities；非 utf-16 协商返回错误拒绝；`initialized` 通告发出
 
 场景: 瞬态文档生命周期与请求形状
   假设 一次 goToDefinition/findReferences/goToImplementation/hover 查询
   当 执行时
-  那么 先 didOpen（languageId/text/version 1）后请求后 didClose；findReferences 请求含 `context.includeDeclaration=true`；结果按 Location/LocationLink/Hover 归一化
+  那么 输出先 didOpen（languageId/text/version 1）后请求后 didClose；findReferences 请求包含 `context.includeDeclaration=true`；结果按 Location/LocationLink/Hover 归一化
 
 场景: 能力缺失拒绝
   假设 服务器未宣告对应 provider 能力或 textDocumentSync 不支持 open/close
   当 查询时
-  那么 `LSP_UNSUPPORTED_OPERATION`
+  那么 返回 `LSP_UNSUPPORTED_OPERATION`
 
 场景: 传输失败单次重试
   假设 已选进程在空闲或写路径死亡
   当 查询失败且原因属于传输面
-  那么 干净处置后替换进程重试一次；第二次失败原样上报
+  那么 干净处置后替换进程重试一次并输出结果；第二次失败原样上报
 
 场景: 关闭阶梯与在途收敛
   假设 插件 dispose 时存在在途查询/排队查询/空闲进程
@@ -8140,29 +8140,29 @@ Rule: REQ-FR-LSP-2 — stdio 提供者
 场景: 服务器请求应答四臂
   假设 服务器发起 workspace/configuration、三条 lifecycle 请求、workspace/applyEdit、未知方法
   当 应答时
-  那么 configuration 每项回静态值、lifecycle 回空、applyEdit 拒、未知拒（均不终止服务）
+  那么 configuration 每项返回静态值、lifecycle 返回空、applyEdit 返回错误拒绝、未知返回错误拒绝（均不终止服务）
 
 场景: abort 阶梯
   假设 查询在队列等待或请求在途时收到中止
   当 中止到达时
-  那么 队列等待立即放弃且不启动服务器；在途请求发 `$/cancelRequest` 并在 killGrace 内等结算，未结算即 teardown；预中止不产生 I/O
+  那么 队列等待立即放弃且不启动服务器；在途请求输出 `$/cancelRequest` 并在 killGrace 内等结算，未结算即 teardown；预中止不产生 I/O
 
 Rule: REQ-FR-LSP-3 — 所有权与取消载体
 
 场景: owner 取自身份
   假设 fr-lsp-stdio 在 setup 登记 provider
   当 注册分发运行在另一个插件的服务面内
-  那么 owner 取自内核 `caller_activation`（非请求体字段）
+  那么 返回的 owner 取自内核 `caller_activation`（非请求体字段）
 
 场景: watch 释放
   假设 fr-lsp-stdio 已登记 watch("lsp", release-by-owner)
   当 其激活处置时
-  那么 内核在活性门翻转后、teardown export 前投递 `{"owner": id}`，fr-lsp 按 owner 批量摘除路由与 id 预留
+  那么 内核在活性门翻转后、teardown export 前投递 `{"owner": id}`，fr-lsp 输出按 owner 批量摘除路由与 id 预留
 
 场景: alive 修剪残留
   假设 某 owner 的 teardown 被 cleanup 预算孤儿化且释放投递未达
   当 fr-lsp 下一次注册或查询时
-  那么 以 `activation_alive` 摘除已死 owner 的条目（查询撞死 owner 先摘后按 `LSP_UNAVAILABLE` 返回）
+  那么 输出以 `activation_alive` 摘除已死 owner 的条目（查询撞死 owner 先摘后按 `LSP_UNAVAILABLE` 返回）
 
 场景: 取消探针与 body 截止
   假设 工具调用超预算或调用方中止
@@ -8174,14 +8174,14 @@ Rule: REQ-FR-LSP-4 — 配置面
 场景: lsp-stdio rail 默认与约束
   假设 插件 fr-lsp-stdio 已注册
   当 读取解析后配置并校验时
-  那么 servers 逐键默认值按目录行生效、未知键拒、timer 上限与正整数约束生效
+  那么 servers 逐键默认值按目录行生效、未知键返回错误拒绝、timer 上限与正整数约束生效并输出
 
 Rule: REQ-FR-LSP-5 — 装配面
 
 场景: 四 bundle 零挂载
   假设 headless/tui/acp/sdk 四 bundle 装配
   当 检查装配清单时
-  那么 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行均缺席
+  那么 装配输出中 fr-lsp/fr-lsp-stdio/fr-tool-lsp 三行均缺席
 
 场景: e2e 真装三工件
   假设 测试 patch 挂三行 + mock stdio 服务器

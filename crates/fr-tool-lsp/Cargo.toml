@@ -16,8 +16,6 @@ doctest = false
 [dependencies]
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema = { workspace = true }
-# The working-directory face constants (the single-sourced wire vocabulary).
-fr-working-directory = { workspace = true }
 dougong-abi = { workspace = true }
 fr-wire = { workspace = true }
 percent-encoding = "2.3"

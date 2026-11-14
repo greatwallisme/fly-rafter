@@ -26,26 +26,26 @@ Rule: REQ-FR-APPROVAL-1 — 策略语义
 场景: never 策略自动拒绝
   假设 策略为 never
   当 任一工具请求审批时
-  那么 自动拒绝（decided=rejected）且不派发 answerer；asked/decided 审计对仍完整产生
+  那么 自动返回 rejected（decided=rejected）且不派发 answerer；asked/decided 审计对仍完整产生
 
 场景: 权限模式映射策略
   假设 权限模式为 danger-full-access
   当 解析审批策略时
-  那么 策略为 never；其余非 danger 模式下默认 ask
+  那么 返回策略为 never；其余非 danger 模式下默认 ask
 
 Rule: REQ-FR-APPROVAL-2 — turn 封闭
 
 场景: open turn 之外请求被拒
   假设 当前无 open turn
   当 调用 request() 时
-  那么 请求被拒，不产生 approval/asked 事件
+  那么 请求返回错误被拒，不产生 approval/asked 事件
 
 Rule: REQ-FR-APPROVAL-3 — fail-closed 与归一化
 
 场景: 无 answerer fail-closed
   假设 headless 形态无 UI answerer
   当 工具请求审批时
-  那么 结果为 unavailable，模型收到拒绝结果
+  那么 输出结果为 unavailable，模型收到拒绝结果
 
 场景: 词表外返回值归一化
   假设 answerer 返回结果词表之外的值
@@ -55,21 +55,21 @@ Rule: REQ-FR-APPROVAL-3 — fail-closed 与归一化
 场景: allowed-once 一次性授予
   假设 answerer 应答 allowed-once
   当 审批结算时
-  那么 该次放行且不产生任何持久 allow-list
+  那么 该次返回放行且不产生任何持久 allow-list
 
 Rule: REQ-FR-APPROVAL-4 — 策略持久化与通知
 
 场景: 策略切换落事件并通知模型
   假设 用户把策略切换为 never
   当 切换结算时
-  那么 append approval/policy 事件（最后一条生效）且向模型注入 user-message 通知
+  那么 日志中出现 append approval/policy 事件（最后一条生效）且向模型注入 user-message 通知
 
 Rule: REQ-FR-APPROVAL-5 — 统一审批 seam
 
 场景: bash 沙箱升级走同一 seam
   假设 bash 调用携带 sandbox_permissions 升级
   当 pre-execute 返回 ask 时
-  那么 走 ApprovalService 同一 seam 结算
+  那么 走 ApprovalService 同一 seam 结算并返回 decided
 
 Rule: REQ-FR-APPROVAL-3 — rejected 与 cancelled 结算
 
@@ -83,36 +83,36 @@ Rule: REQ-FR-APPROVAL-2 — asked/decided 配对
 场景: 正常 ask 产生 asked 与 decided 配对
   假设 open turn 内工具触发 ask 且获得应答
   当 结算时
-  那么 依次产生 approval/asked 与 approval/decided 且二者均在 turn 内
+  那么 审计输出依次产生 approval/asked 与 approval/decided 且二者均在 turn 内
 
 Rule: REQ-FR-APPROVAL-2 — 请求 id 新鲜性
 
 场景: 审批请求 id 每次新鲜
   假设 同一会话连续两次 ask
   当 生成 ApprovalRequestId 时
-  那么 每次为全新 randomUUID 且不复用
+  那么 每次返回全新 randomUUID 且不复用
 
 Rule: REQ-FR-APPROVAL-4 — 策略切换细则
 
 场景: 同值切换 no-op
   假设 当前策略已是 never
   当 setPolicy 再设 never 时
-  那么 no-op：不落事件、不注入通知
+  那么 no-op：输出无事件、不注入通知
 
 场景: 切换文案逐字
   假设 策略从 ask 切到 never
   当 注入通知时
-  那么 user 消息文本恰为 The approval policy changed from "ask" to "never" (changed by the user).
+  那么 输出的 user 消息文本恰为 The approval policy changed from "ask" to "never" (changed by the user).
 
 场景: 竞速取消由工具管线承载
   假设 工具调用等待审批或执行中同时发生调用方 abort 与完成
   当 竞速结算时
-  那么 先到者胜出；先到 abort 的调用以取消性合成错误结果结算，后到的完成结果弃置
+  那么 先到者胜出；先到 abort 的调用以取消性合成错误结果结算，后到的结算结果弃置
 
 场景: effectivePolicy 优先级链
   假设 同时存在 override 与 config 值
   当 解析生效策略时
-  那么 override 优先于 config 优先于默认 ask
+  那么 解析返回 override 优先于 config 优先于默认 ask
 
 ## Dependencies
 

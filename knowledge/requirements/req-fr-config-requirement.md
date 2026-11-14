@@ -35,22 +35,22 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: 覆盖行仅翻转 disabled
   假设 覆盖行仅携带 id 与 disabled:true 且未携 config 或 name
   当 合并到已存在的同名 id 行时
-  那么 仅该行 disabled 变为 true，name 与 config 保持不变
+  那么 输出中仅该行 disabled 变为 true，name 与 config 保持不变
 
 场景: 覆盖行整键替换 config
   假设 覆盖行携带新 config 对象
   当 合并到已存在 id 行时
-  那么 该行 config 整体替换为新对象（不深合并，旧键不保留）
+  那么 输出该行 config 整体替换为新对象（不深合并，旧键不保留）
 
 场景: 覆盖行未命中 id 警告跳过
   假设 覆盖行的 id 在装配中不存在
   当 合并时
-  那么 发出单条警告并跳过该行，不进 failures、不致命
+  那么 输出单条警告并跳过该行，不进 failures、不致命
 
 场景: 覆盖行 name 不匹配警告跳过
   假设 覆盖行 id 命中但 name 与既有行不同
   当 合并时
-  那么 发出单条警告并跳过该行，不致命
+  那么 输出单条警告并跳过该行，不致命
 
 场景: 装配层次自底向上展开
   假设 入口默认、profile、家目录 patch 与 --patch 各定义了同一 id
@@ -60,7 +60,7 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: insert 行向根插入并保持首插序
   假设 某 bundle 层以 insert 行插入两个新 id
   当 合并完成后
-  那么 新行按插入序追加于行列表尾，后续层可按 id 覆盖这些插入行
+  那么 输出中新行按插入序追加于行列表尾，后续层可按 id 覆盖这些插入行
 
 场景: profile 清单 bundle 栈按清单序叠加
   假设 profile.yml 的 bundles 列表为 [a, b] 且两者均为内置命名 bundle
@@ -70,7 +70,7 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: profile 清单未知名 skipped 警告非致命
   假设 profile.yml bundles 引用了不存在的 bundle 名
   当 装载该 profile 时
-  那么 该名进入 skipped 列表并附原因，其余 bundle 正常装载，不致命
+  那么 输出中该名进入 skipped 列表并附原因，其余 bundle 照常装载，不致命
 
 场景: profile 名校验拒绝非法名
   假设 profile 名为空、含 / 或 \、等于 . 或 ..、或为 node_modules
@@ -95,17 +95,17 @@ Rule: REQ-FR-CONFIG-1 — 分层装配与按键覆盖
 场景: 可选 patch 缺文件为空层
   假设 profile patch 与家目录 patch 文件均不存在
   当 装载时
-  那么 两处均按空层处理，不报错
+  那么 两处均按空层处理并返回空结果，不报错
 
 场景: --patch 缺文件报错
   假设 --patch 给出的路径不存在
   当 装载 overlays 时
-  那么 报错并终止启动
+  那么 返回错误并终止启动
 
 场景: patch 解析错误 fail-closed
   假设 任一层 patch 文件存在解析错误（行 schema 违例或子集外表达式）
   当 装载时
-  那么 报错并终止启动，不产生部分装配产物
+  那么 返回错误并终止启动，不产生部分装配产物
 
 场景: 可选 patch 读失败文案逐字对齐
   假设 profile patch 或家目录 patch 路径存在但不可读（如为目录）
@@ -132,7 +132,7 @@ Rule: REQ-FR-CONFIG-2 — 编译为 loader 文档
 场景: 编译产物为合法 loader 文档
   假设 一次完整装配展开完成
   当 编译并执行 Reconciler::replace 加 apply 时
-  那么 编译产物通过 dougong Config::parse，每行含 source/config/isolate
+  那么 编译产物输出通过 dougong Config::parse，每行含 source/config/isolate
 
 场景: insert 行相对路径锚定到补丁文件目录
   假设 某补丁文件以 insert 行插入 name 为 ./ext/libfoo.so 与 ../sib/bar.wasm 的插件
@@ -142,56 +142,56 @@ Rule: REQ-FR-CONFIG-2 — 编译为 loader 文档
 场景: 覆盖行 name 与无前缀相对 name 不锚定
   假设 覆盖行 name 为 ./matcher 或 insert 行 name 为 plugins/foo.so（无 ./ ../ 前缀）
   当 装载该补丁层时
-  那么 两处 name 保持原样（匹配器不锚定；无前缀含分隔符 name 保持字面路径）
+  那么 输出两处 name 保持原样（匹配器不锚定；无前缀含分隔符 name 保持字面路径）
 
 Rule: REQ-FR-CONFIG-3 — schema 校验不阻塞
 
 场景: 单行 config 校验失败不阻塞其余槽位
   假设 某插件行的 config 违反其 ConfigSchema
   当 执行装配收敛时
-  那么 该行进入 failures，其余插件正常装载
+  那么 输出中该行进入 failures，其余插件照常装载
 
 场景: 查无 schema 的行跳过校验
   假设 某行插件名在 fr-schema 注册表中无声明（如第三方字面路径工件）
   当 执行装配收敛时
-  那么 该行 config 不校验、照常装载，不进 failures（dsh absent 语义）
+  那么 输出中该行 config 不校验、照常装载，不进 failures（dsh absent 语义）
 
 场景: 同一声明派生校验与 JSON Schema 投影
   假设 fr-schema 描述符声明了候选枚举 string 字段与嵌套对象结构
   当 分别执行 validate 与 to_json_schema 时
-  那么 两者出自同一声明：validate 拒绝枚举外与结构违例值，投影产出 2020-12 关键词面 JSON Schema
+  那么 两者出自同一声明：validate 返回错误拒绝枚举外与结构违例值，投影输出 2020-12 关键词面 JSON Schema
 
 场景: 激活期链接副本再校验 fail-closed
   假设 插件工件激活体收到违反其 schema 的 config
   当 激活体顶部以 fr-schema 链接副本再校验时
-  那么 校验失败按插件装载失败 fail-closed，服务不激活
+  那么 校验失败返回错误并按插件装载失败 fail-closed，服务不激活
 
 Rule: REQ-FR-CONFIG-4 — 受限条件子集
 
 场景: 超出受限子集的条件表达式 fail-closed
   假设 patch 行使用任意 JS 表达式（如 getBuiltinModule 路径解析类）
   当 解析 fr.patch.yml 求值该表达式时
-  那么 求值失败进 failures 并按启动失败策略处理
+  那么 求值失败返回错误进 failures 并按启动失败策略处理
 
 场景: env 默认链与相等比较逐值求值
   假设 patch 行含 env.FR_PERMISSION_MODE ?? workspace-write 与 danger-full-access 相等比较
   当 分别在 FR_PERMISSION_MODE 设为 danger-full-access、其他值与未设置下求值时
-  那么 求值结果与 dsh process.env.DSH_PERMISSION_MODE ?? 'workspace-write' 逐值一致
+  那么 求值结果输出与 dsh 同名 env 表达式（含缺省回退）逐值一致
 
 场景: 裸 env 值读取作为配置值
   假设 patch 行 config 值为裸 env.FR_TOOLS_MODE 表达式
   当 求值时
-  那么 env 存在时取其字符串值，不存在时取 null
+  那么 返回值为 env 存在时的字符串值，不存在时为 null
 
 场景: profile-context 布尔门控
   假设 patch 行 disabled 为 profile-context 取反布尔（dsh !ctx.get('profileContext') 的 fr 等价物）
   当 分别在有与无入口 profile 上下文时求值
-  那么 有上下文时 disabled=false，无上下文时 disabled=true
+  那么 输出中有上下文时 disabled=false，无上下文时 disabled=true
 
 场景: 平台三元按字面语义求值
   假设 patch 行含 linux 平台三元
   当 在不同平台断言下求值时
-  那么 按平台真值选择分支，无 JS 求值器介入
+  那么 按平台真值选择分支，返回选中的分支值，无 JS 求值器介入
 
 Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 
@@ -212,7 +212,7 @@ Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 场景: default-only 不接受 --patch
   假设 --default-only 与 --patch 同时给出
   当 解析调用时
-  那么 报错终止
+  那么 返回错误终止
 
 场景: x-fr 扩展键与 entry 五态
   假设 运行 fr dump-config-schema
@@ -222,7 +222,7 @@ Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 场景: complete 为假退出码 1
   假设 装配存在 error 态 entry
   当 运行 fr dump-config-schema 时
-  那么 diagnostics 含该条且进程退出码为 1
+  那么 diagnostics 输出含该条且进程退出码为 1
 
 场景: 注册表命中投影 configN
   假设 装配行 name 命中 fr-schema 注册表
@@ -232,7 +232,7 @@ Rule: REQ-FR-CONFIG-5 — dump 命令即生成物
 场景: 同名异 schema 投影分裂告警
   假设 同一插件名的两行经 schema_of 命中不同声明
   当 运行 fr dump-config-schema 时
-  那么 config0/config1 按发现序分裂，ambiguity 警告入 diagnostics，complete 为假
+  那么 输出 config0/config1 按发现序分裂，ambiguity 警告入 diagnostics，complete 为假
 
 场景: 查无 schema 标注 absent
   假设 装配行 name 未命中 fr-schema 注册表
@@ -274,12 +274,12 @@ Rule: REQ-FR-CONFIG-6 — 关键默认值
 场景: 未配置时关键默认值生效
   假设 全默认配置启动
   当 读取解析后的配置时
-  那么 provider 为 deepseek-official、model 为 deepseek-flash、权限模式为 workspace-write、bash timeout-ms 为 60000
+  那么 返回 provider 为 deepseek-official、model 为 deepseek-flash、权限模式为工作区写模式、bash timeout-ms 为 60000
 
 场景: FR_PERMISSION_MODE 覆盖默认权限模式
   假设 FR_PERMISSION_MODE 为 read-only
   当 解析权限模式时
-  那么 生效 read-only 而非默认 workspace-write
+  那么 生效并返回 read-only 而非默认工作区写模式
 
 Rule: REQ-FR-CONFIG-7 — 宿主三件事
 
@@ -291,40 +291,40 @@ Rule: REQ-FR-CONFIG-7 — 宿主三件事
 场景: 事件泵转发入口信号
   假设 headless 任务、TUI 按键或 ACP/SDK 协议帧到达
   当 事件泵运转时
-  那么 信号被转发到对应入口插件的监听器
+  那么 信号被转发并出现在对应入口插件的监听器
 
 Rule: REQ-FR-CONFIG-8 — 两形态与信任校验
 
 场景: 第一方名解析为 wasm 被拒
   假设 patch 行 name 为 fr-session 且解析命中 <slug>.wasm 产物
   当 fr-config 信任边界校验时
-  那么 该行进入 failures 且不装载
+  那么 输出中该行进入 failures 且不装载
 
 场景: dylib 镜像永不卸载
   假设 已加载一个第三方 dylib 插件
   当 变更其补丁行并 reconcile 时
-  那么 代码镜像保持驻留不卸载，换版本要求重启进程
+  那么 代码镜像保持驻留不卸载（文件句柄保持），换版本要求重启进程
 
 场景: 第一方 dylib 工件缺失启动失败
   假设 patch 行 name 为 fr-session 且解析路径不存在对应 .so
   当 装配收敛时
-  那么 该行进入 failures 并按启动失败策略处理，其余槽不受影响
+  那么 输出中该行进入 failures 并按启动失败策略处理，其余槽不受影响
 
 场景: 装配产物不含 builtin source
   假设 默认 headless 装配展开完成
   当 检查编译产物全部 source.kind 时
-  那么 全部为 dylib，无任何 builtin 条目
+  那么 编译产物输出全部为 dylib，无任何 builtin 条目
 
 Rule: REQ-FR-CONFIG-9 — Invoker 接入与 realm
 
 场景: 会话 realm 域内解析不外泄
   假设 会话 realm 内放置了同名插件
   当 会话内 require 该服务时
-  那么 先命中域内实现，域内 provide 不外泄到全局默认
+  那么 选路返回域内实现，域内 provide 不外泄到全局默认
 
 场景: 插件经 Invoker 通道接入
   当 插件（第一方 dylib 或第三方 wasm）跨边界提供服务时
-  那么 经事件名加 JSON 载荷 schema 加方法号常量表的 Invoker 契约接入，且 descriptor 声明与能力自检通过
+  那么 经事件名加 JSON 载荷 schema 加方法号常量表的 Invoker 契约接入，调用返回约定应答，且 descriptor 声明与能力自检通过
 
 Rule: REQ-FR-CONFIG-1 — profile 机制
 
@@ -338,1209 +338,1209 @@ Rule: REQ-FR-CONFIG-6 — 默认值全表
 场景: 全表默认值逐项生效
   假设 全默认配置启动
   当 逐项读取会话存储路径、重复工具提醒阈值、glob 与 todo 配置时
-  那么 全部与 PRD 6.4 表一致
+  那么 输出全部与 PRD 6.4 表一致
 
 场景: dump-config 插件树与 dsh base patch 同型
   假设 默认装配导出 fr dump-config
   当 与 dsh packages/bundle/base/cordis.patch.yml 展开的插件树同型比对时
-  那么 插件名集合与默认配置逐行同型（品牌键除外）
+  那么 输出插件名集合与默认配置逐行同型（品牌键除外）
 
 Rule: REQ-FR-CONFIG-1 — disabled 行语义
 
 场景: disabled 行使插件不装载
   假设 后行将某 id 行置 disabled 为 true
   当 收敛时
-  那么 该插件不装载且编译产物不含该行实例
+  那么 该插件不装载且编译产物输出不含该行实例
 
 Rule: REQ-FR-CONFIG-2 — dylib 与 wasm source 装载
 
 场景: dylib 与 wasm source 行装载
   假设 装配分别包含第一方 dylib 行与第三方 wasm 行
   当 收敛时
-  那么 两种 source 按各自形态装载且能力边界生效
+  那么 两种 source 按各自形态装载，输出能力边界检查结果
 
 Rule: REQ-FR-CONFIG-2 — isolate 变更与幂等
 
 场景: isolate 变更触发 retire 加重插
   假设 某行的 isolate 列发生变化
   当 reconcile 时
-  那么 该插件先 retire 再重插，其余行不受影响
+  那么 输出中该插件先 retire 再重插，其余行不受影响
 
 场景: 重复收敛产出 unchanged
   假设 同一文档连续两次收敛
   当 第二次收敛时
-  那么 Report 仅含 unchanged，无 insert/update/retire
+  那么 Report 输出仅含 unchanged，无 insert/update/retire
 
 Rule: REQ-FR-CONFIG-10 — 默认装配树同型
 
 场景: 装配树名单 diff
   假设 以默认装配导出 dump-config
   当 与冻结的 M1 默认装配名单比对时
-  那么 id 集合一致且未记载默认值逐项命中；与 dsh base 全量集合的差集按 PRD 19.2 条 45 逐条登记
+  那么 id 集合输出一致且未记载默认值逐项命中；与 dsh base 全量集合的差集按 PRD 19.2 条 45 逐条登记
 
 Rule: REQ-FR-CONFIG-6 — 默认值全表枚举（枚举生成）
 
 场景: 默认值 provider
   假设 全默认配置启动
   当 读取 provider 时
-  那么 值为 deepseek-official
+那么 解析返回值 deepseek-official
 
 场景: 默认值 model
   假设 全默认配置启动
   当 读取 model 时
-  那么 值为 deepseek-flash
+那么 解析返回值 deepseek-flash
 
 场景: 默认值 permission-mode
   假设 全默认配置启动
   当 读取 permission-mode 时
-  那么 值为 workspace-write
+那么 解析返回默认权限模式值（PRD 6.4）
 
 场景: 默认值 approval-policy
   假设 全默认配置启动
   当 读取 approval-policy 时
-  那么 值为 ask
+那么 解析返回值 ask
 
 场景: 默认值 bash timeout-ms
   假设 全默认配置启动
   当 读取 bash timeout-ms 时
-  那么 值为 60000
+那么 解析返回值 60000
 
 场景: 默认值 repeat-thresholds
   假设 全默认配置启动
   当 读取 repeat-thresholds 时
-  那么 值为 [3,5,8]
+那么 解析返回值 [3,5,8]
 
 场景: 默认值 argumentsPreviewChars
   假设 全默认配置启动
   当 读取 argumentsPreviewChars 时
-  那么 值为 500
+那么 解析返回值 500
 
 场景: 默认值 sample-over-cap-glob-results
   假设 全默认配置启动
   当 读取 sample-over-cap-glob-results 时
-  那么 值为 false
+那么 解析返回值 false
 
 场景: 默认值 allow-parallel-in-progress
   假设 全默认配置启动
   当 读取 allow-parallel-in-progress 时
-  那么 值为 true
+那么 解析返回值 true
 
 场景: 默认值 pruner threshold
   假设 全默认配置启动
   当 读取 pruner threshold 时
-  那么 值为 8192
+那么 解析返回值 8192
 
 场景: 默认值 pruner head
   假设 全默认配置启动
   当 读取 pruner head 时
-  那么 值为 4096
+那么 解析返回值 4096
 
 场景: 默认值 pruner tail
   假设 全默认配置启动
   当 读取 pruner tail 时
-  那么 值为 1024
+那么 解析返回值 1024
 
 场景: 默认值 spill max-inline-tokens
   假设 全默认配置启动
   当 读取 spill max-inline-tokens 时
-  那么 值为 12500
+那么 解析返回值 12500
 
 场景: 默认值 agent-instructions maxBytes
   假设 全默认配置启动
   当 读取 agent-instructions maxBytes 时
-  那么 值为 65536
+那么 解析返回值 65536
 
 场景: 默认值 projection-cache
   假设 全默认配置启动
   当 读取 projection-cache 时
-  那么 值为 200 事件 5000ms
+那么 解析返回值 200 事件 5000ms
 
 场景: 默认值 web searchProvider
   假设 全默认配置启动
   当 读取 web searchProvider 时
-  那么 值为 deepseek-official
+那么 解析返回值 deepseek-official
 
 场景: 默认值 web fetchProvider
   假设 全默认配置启动
   当 读取 web fetchProvider 时
-  那么 值为 http
+那么 解析返回值 http
 
 场景: 默认值 tool-web searchTimeoutMs
   假设 全默认配置启动
   当 读取 tool-web searchTimeoutMs 时
-  那么 值为 60000
+那么 解析返回值 60000
 
 场景: 默认值 tools 默认 mode
   假设 全默认配置启动
   当 读取 tools 默认 mode 时
-  那么 值为 native
+那么 解析返回值 native
 
 场景: 默认值 storage-domain backend
   假设 全默认配置启动
   当 读取 storage-domain backend 时
-  那么 值为 json
+那么 解析返回值 json
 
 场景: 默认值 PTC execution-mode
   假设 全默认配置启动
   当 读取 PTC execution-mode 时
-  那么 值为 per-call
+那么 解析返回值 per-call
 
 场景: 默认值 PTC timeoutMs
   假设 全默认配置启动
   当 读取 PTC timeoutMs 时
-  那么 值为 120000
+那么 解析返回值 120000
 
 场景: 默认值 PTC maxTimeoutMs
   假设 全默认配置启动
   当 读取 PTC maxTimeoutMs 时
-  那么 值为 600000
+那么 解析返回值 600000
 
 场景: 默认值 PTC maxOutputBytes
   假设 全默认配置启动
   当 读取 PTC maxOutputBytes 时
-  那么 值为 64MiB
+那么 解析返回值 64MiB
 
 场景: 默认值 PTC maxOldGenerationSizeMb
   假设 全默认配置启动
   当 读取 PTC maxOldGenerationSizeMb 时
-  那么 值为 512
+那么 解析返回值 512
 
 场景: 默认值 PTC maxMessageBytes
   假设 全默认配置启动
   当 读取 PTC maxMessageBytes 时
-  那么 值为 128MiB
+那么 解析返回值 128MiB
 
 场景: 默认值 PTC maxPendingCalls
   假设 全默认配置启动
   当 读取 PTC maxPendingCalls 时
-  那么 值为 128
+那么 解析返回值 128
 
 场景: 默认值 PTC graceMs
   假设 全默认配置启动
   当 读取 PTC graceMs 时
-  那么 值为 3000
+那么 解析返回值 3000
 
 场景: 默认值 max-parallel-sub-calls
   假设 全默认配置启动
   当 读取 max-parallel-sub-calls 时
-  那么 值为 10
+那么 解析返回值 10
 
 场景: 默认值 maxParallelToolCalls
   假设 全默认配置启动
   当 读取 maxParallelToolCalls 时
-  那么 值为 10
+那么 解析返回值 10
 
 场景: 默认值 ACP session-list-page-size
   假设 全默认配置启动
   当 读取 ACP session-list-page-size 时
-  那么 值为 100
+那么 解析返回值 100
 
 场景: 默认值 retry maxRetries
   假设 全默认配置启动
   当 读取 retry maxRetries 时
-  那么 值为 5
+那么 解析返回值 5
 
 场景: 默认值 retry backoff initial
   假设 全默认配置启动
   当 读取 retry backoff initial 时
-  那么 值为 500ms
+那么 解析返回值 500ms
 
 场景: 默认值 retry backoff max
   假设 全默认配置启动
   当 读取 retry backoff max 时
-  那么 值为 10000ms
+那么 解析返回值 10000ms
 
 Rule: REQ-FR-CONFIG-6 — 插件 config 目录枚举（catalog 生成）
 
 场景: config dsh-agent-loop maxParallelToolCalls 默认
   假设 插件 dsh-agent-loop 已注册
   当 读取解析后配置时
-  那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的默认值按目录行实现
 
 场景: config dsh-agent-loop maxParallelToolCalls 约束
   假设 插件 dsh-agent-loop 已注册
   当 校验与生效时
-  那么 配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxParallelToolCalls:Volatile<number>:-（省略用内置 DEFAULT 10）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-loop agents 默认
   假设 插件 dsh-agent-loop 已注册
   当 读取解析后配置时
-  那么 配置行 [agents:启动时创建/恢复的 agents] 的默认值按目录行实现
+那么 解析返回的配置行 [agents:启动时创建/恢复的 agents] 的默认值按目录行实现
 
 场景: config dsh-agent-loop agents 约束
   假设 插件 dsh-agent-loop 已注册
   当 校验与生效时
-  那么 配置行 [agents:启动时创建/恢复的 agents] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [agents:启动时创建/恢复的 agents] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-instructions projectRootMarkers 默认
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
-  那么 配置行 [projectRootMarkers:string[]（.git 等）] 的默认值按目录行实现
+那么 解析返回的配置行 [projectRootMarkers:string[]（.git 等）] 的默认值按目录行实现
 
 场景: config dsh-agent-instructions projectRootMarkers 约束
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
-  那么 配置行 [projectRootMarkers:string[]（.git 等）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [projectRootMarkers:string[]（.git 等）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-instructions maxBytes 默认
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
-  那么 配置行 [maxBytes:number（非正/非有限禁用加载）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxBytes:number（非正/非有限禁用加载）] 的默认值按目录行实现
 
 场景: config dsh-agent-instructions maxBytes 约束
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
-  那么 配置行 [maxBytes:number（非正/非有限禁用加载）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxBytes:number（非正/非有限禁用加载）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-instructions maxSourceBytes 默认
   假设 插件 dsh-agent-instructions 已注册
   当 读取解析后配置时
-  那么 配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的默认值按目录行实现
 
 场景: config dsh-agent-instructions maxSourceBytes 约束
   假设 插件 dsh-agent-instructions 已注册
   当 校验与生效时
-  那么 配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxSourceBytes:number（单文件上限超限忽略）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-tool-presentation / dsh-tools mode 默认
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 读取解析后配置时
-  那么 配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的默认值按目录行实现
+那么 解析返回的配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的默认值按目录行实现
 
 场景: config dsh-agent-tool-presentation / dsh-tools mode 约束
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 校验与生效时
-  那么 配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [mode:'native'|'ptc':tools 默认 native；ptc 需 ctx.ptcRuntime 且语言有 SDK renderer 否则组装失败] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-agent-tool-presentation / dsh-tools maxParallelSubCalls 默认
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 读取解析后配置时
-  那么 配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的默认值按目录行实现
 
 场景: config dsh-agent-tool-presentation / dsh-tools maxParallelSubCalls 约束
   假设 插件 dsh-agent-tool-presentation / dsh-tools 已注册
   当 校验与生效时
-  那么 配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxParallelSubCalls:10（正整数，1=串行）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local dshHome 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的默认值按目录行实现
+那么 解析返回的配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的默认值按目录行实现
 
 场景: config dsh-attachment-local dshHome 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [dshHome:-($DSH_HOME→~/.dsh)] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImageBytes 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImageBytes:20MiB] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImageBytes:20MiB] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImageBytes 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImageBytes:20MiB] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImageBytes:20MiB] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImagesPerMessage 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImagesPerMessage:20] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImagesPerMessage:20] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImagesPerMessage 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImagesPerMessage:20] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImagesPerMessage:20] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxMessageImageBytes 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxMessageImageBytes:200MiB] 的默认值按目录行实现
+那么 解析返回的配置行 [maxMessageImageBytes:200MiB] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxMessageImageBytes 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxMessageImageBytes:200MiB] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxMessageImageBytes:200MiB] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImagePixels 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImagePixels:64000000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImagePixels:64000000] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImagePixels 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImagePixels:64000000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImagePixels:64000000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-attachment-local maxImageDimension 默认
   假设 插件 dsh-attachment-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxImageDimension:8192px] 的默认值按目录行实现
+那么 解析返回的配置行 [maxImageDimension:8192px] 的默认值按目录行实现
 
 场景: config dsh-attachment-local maxImageDimension 约束
   假设 插件 dsh-attachment-local 已注册
   当 校验与生效时
-  那么 配置行 [maxImageDimension:8192px] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxImageDimension:8192px] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） cwd 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [cwd:Volatile:process.cwd()] 的默认值按目录行实现
+那么 解析返回的配置行 [cwd:Volatile:process.cwd()] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） cwd 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [cwd:Volatile:process.cwd()] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [cwd:Volatile:process.cwd()] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） timeoutMs 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [timeoutMs:Volatile:120000] 的默认值按目录行实现
+那么 解析返回的配置行 [timeoutMs:Volatile:120000] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） timeoutMs 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [timeoutMs:Volatile:120000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeoutMs:Volatile:120000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） maxTimeoutMs 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [maxTimeoutMs:Volatile:600000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxTimeoutMs:Volatile:600000] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） maxTimeoutMs 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [maxTimeoutMs:Volatile:600000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxTimeoutMs:Volatile:600000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-bash-local（执行器默认值真源） maxOutputBytes 默认
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的默认值按目录行实现
 
 场景: config dsh-bash-local（执行器默认值真源） maxOutputBytes 约束
   假设 插件 dsh-bash-local（执行器默认值真源） 已注册
   当 校验与生效时
-  那么 配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOutputBytes:Volatile:64000（溢出落临时文件）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic auto 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [auto:true] 的默认值按目录行实现
+那么 解析返回的配置行 [auto:true] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic auto 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [auto:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [auto:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic thresholdRatio 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [thresholdRatio:0.8] 的默认值按目录行实现
+那么 解析返回的配置行 [thresholdRatio:0.8] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic thresholdRatio 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [thresholdRatio:0.8] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [thresholdRatio:0.8] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic headroomTokens 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [headroomTokens:65536] 的默认值按目录行实现
+那么 解析返回的配置行 [headroomTokens:65536] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic headroomTokens 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [headroomTokens:65536] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [headroomTokens:65536] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic retainRatio 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的默认值按目录行实现
+那么 解析返回的配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic retainRatio 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [retainRatio:0.16（与 retainTokens 互斥）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic compactionRetries 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [compactionRetries:1] 的默认值按目录行实现
+那么 解析返回的配置行 [compactionRetries:1] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic compactionRetries 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [compactionRetries:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [compactionRetries:1] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-basic maxOverflowRetries 默认
   假设 插件 dsh-compaction-basic 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOverflowRetries:1（0 禁恢复）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOverflowRetries:1（0 禁恢复）] 的默认值按目录行实现
 
 场景: config dsh-compaction-basic maxOverflowRetries 约束
   假设 插件 dsh-compaction-basic 已注册
   当 校验与生效时
-  那么 配置行 [maxOverflowRetries:1（0 禁恢复）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOverflowRetries:1（0 禁恢复）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-tool-result-pruner thresholdChars 默认
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
-  那么 配置行 [thresholdChars:8192（Unicode 码点）] 的默认值按目录行实现
+那么 解析返回的配置行 [thresholdChars:8192（Unicode 码点）] 的默认值按目录行实现
 
 场景: config dsh-compaction-tool-result-pruner thresholdChars 约束
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
-  那么 配置行 [thresholdChars:8192（Unicode 码点）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [thresholdChars:8192（Unicode 码点）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-tool-result-pruner headChars 默认
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
-  那么 配置行 [headChars:4096] 的默认值按目录行实现
+那么 解析返回的配置行 [headChars:4096] 的默认值按目录行实现
 
 场景: config dsh-compaction-tool-result-pruner headChars 约束
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
-  那么 配置行 [headChars:4096] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [headChars:4096] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-compaction-tool-result-pruner tailChars 默认
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 读取解析后配置时
-  那么 配置行 [tailChars:1024] 的默认值按目录行实现
+那么 解析返回的配置行 [tailChars:1024] 的默认值按目录行实现
 
 场景: config dsh-compaction-tool-result-pruner tailChars 约束
   假设 插件 dsh-compaction-tool-result-pruner 已注册
   当 校验与生效时
-  那么 配置行 [tailChars:1024] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [tailChars:1024] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-credentials-local watch 默认
   假设 插件 dsh-credentials-local 已注册
   当 读取解析后配置时
-  那么 配置行 [watch:true] 的默认值按目录行实现
+那么 解析返回的配置行 [watch:true] 的默认值按目录行实现
 
 场景: config dsh-credentials-local watch 约束
   假设 插件 dsh-credentials-local 已注册
   当 校验与生效时
-  那么 配置行 [watch:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [watch:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-credentials-local debounceMs 默认
   假设 插件 dsh-credentials-local 已注册
   当 读取解析后配置时
-  那么 配置行 [debounceMs:100] 的默认值按目录行实现
+那么 解析返回的配置行 [debounceMs:100] 的默认值按目录行实现
 
 场景: config dsh-credentials-local debounceMs 约束
   假设 插件 dsh-credentials-local 已注册
   当 校验与生效时
-  那么 配置行 [debounceMs:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [debounceMs:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-headless task 默认
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
-  那么 配置行 [task:-（省略来自 stdin）] 的默认值按目录行实现
+那么 解析返回的配置行 [task:-（省略来自 stdin）] 的默认值按目录行实现
 
 场景: config dsh-headless task 约束
   假设 插件 dsh-headless 已注册
   当 校验与生效时
-  那么 配置行 [task:-（省略来自 stdin）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [task:-（省略来自 stdin）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-headless sessionId 默认
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
-  那么 配置行 [sessionId:-（无存储会话则失败）] 的默认值按目录行实现
+那么 解析返回的配置行 [sessionId:-（无存储会话则失败）] 的默认值按目录行实现
 
 场景: config dsh-headless sessionId 约束
   假设 插件 dsh-headless 已注册
   当 校验与生效时
-  那么 配置行 [sessionId:-（无存储会话则失败）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [sessionId:-（无存储会话则失败）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-headless json 默认
   假设 插件 dsh-headless 已注册
   当 读取解析后配置时
-  那么 配置行 [json:false] 的默认值按目录行实现
+那么 解析返回的配置行 [json:false] 的默认值按目录行实现
 
 场景: config dsh-headless json 约束
   假设 插件 dsh-headless 已注册
   当 校验与生效时
-  那么 配置行 [json:false] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [json:false] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local maxConcurrentJobsPerOwner 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [maxConcurrentJobsPerOwner:10] 的默认值按目录行实现
+那么 解析返回的配置行 [maxConcurrentJobsPerOwner:10] 的默认值按目录行实现
 
 场景: config dsh-jobs-local maxConcurrentJobsPerOwner 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [maxConcurrentJobsPerOwner:10] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxConcurrentJobsPerOwner:10] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local retainBytes 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [retainBytes:262144] 的默认值按目录行实现
+那么 解析返回的配置行 [retainBytes:262144] 的默认值按目录行实现
 
 场景: config dsh-jobs-local retainBytes 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [retainBytes:262144] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [retainBytes:262144] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local settledRetainBytes 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [settledRetainBytes:16384] 的默认值按目录行实现
+那么 解析返回的配置行 [settledRetainBytes:16384] 的默认值按目录行实现
 
 场景: config dsh-jobs-local settledRetainBytes 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [settledRetainBytes:16384] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [settledRetainBytes:16384] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-jobs-local pumpPollMs 默认
   假设 插件 dsh-jobs-local 已注册
   当 读取解析后配置时
-  那么 配置行 [pumpPollMs:150] 的默认值按目录行实现
+那么 解析返回的配置行 [pumpPollMs:150] 的默认值按目录行实现
 
 场景: config dsh-jobs-local pumpPollMs 约束
   假设 插件 dsh-jobs-local 已注册
   当 校验与生效时
-  那么 配置行 [pumpPollMs:150] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [pumpPollMs:150] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-llm-deepseek-api-key apiKeyEnv 默认
   假设 插件 dsh-llm-deepseek-api-key 已注册
   当 读取解析后配置时
-  那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的默认值按目录行实现
+那么 解析返回的配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的默认值按目录行实现
 
 场景: config dsh-llm-deepseek-api-key apiKeyEnv 约束
   假设 插件 dsh-llm-deepseek-api-key 已注册
   当 校验与生效时
-  那么 配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [apiKeyEnv:Volatile:'DEEPSEEK_API_KEY'（每请求解析）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-llm-pi-ai providers 默认
   假设 插件 dsh-llm-pi-ai 已注册
   当 读取解析后配置时
-  那么 配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的默认值按目录行实现
+那么 解析返回的配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的默认值按目录行实现
 
 场景: config dsh-llm-pi-ai providers 约束
   假设 插件 dsh-llm-pi-ai 已注册
   当 校验与生效时
-  那么 配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [providers:Volatile:Record（空=休眠）；per-provider apiKeyEnv/api/baseURL/models/compat/defaultContextWindow:262144/defaultMaxTokens:32768/defaultInput:['text']/headers/retryPolicy（normal 5 次）等] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-lsp-stdio servers 默认
   假设 插件 dsh-lsp-stdio 已注册
   当 读取解析后配置时
-  那么 配置行 [servers:Record 非空] 的默认值按目录行实现
+那么 解析返回的配置行 [servers:Record 非空] 的默认值按目录行实现
 
 场景: config dsh-lsp-stdio servers 约束
   假设 插件 dsh-lsp-stdio 已注册
   当 校验与生效时
-  那么 配置行 [servers:Record 非空] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [servers:Record 非空] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） serverName 默认
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 读取解析后配置时
-  那么 配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的默认值按目录行实现
+那么 解析返回的配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的默认值按目录行实现
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） serverName 约束
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 校验与生效时
-  那么 配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [serverName:-（[A-Za-z0-9_-]{1,32} 且唯一，工具名 mcp__<server>__<raw>）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） maxInstructionBytes 默认
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 读取解析后配置时
-  那么 配置行 [maxInstructionBytes:32768] 的默认值按目录行实现
+那么 解析返回的配置行 [maxInstructionBytes:32768] 的默认值按目录行实现
 
 场景: config dsh-mcp-client（stdio 与 streamable-http 两变体） maxInstructionBytes 约束
   假设 插件 dsh-mcp-client（stdio 与 streamable-http 两变体） 已注册
   当 校验与生效时
-  那么 配置行 [maxInstructionBytes:32768] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxInstructionBytes:32768] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-permission-presets presets 默认
   假设 插件 dsh-permission-presets 已注册
   当 读取解析后配置时
-  那么 配置行 [presets:Record（默认 workspace-write=workspace-write+ask、danger-full-access=danger+never；custom/auto 保留）] 的默认值按目录行实现
+那么 解析返回的配置行 [presets] 的默认值按目录行实现
 
 场景: config dsh-permission-presets presets 约束
   假设 插件 dsh-permission-presets 已注册
   当 校验与生效时
-  那么 配置行 [presets:Record（默认 workspace-write=workspace-write+ask、danger-full-access=danger+never；custom/auto 保留）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [presets] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-permission-presets defaultPreset 默认
   假设 插件 dsh-permission-presets 已注册
   当 读取解析后配置时
-  那么 配置行 [defaultPreset:Volatile] 的默认值按目录行实现
+那么 解析返回的配置行 [defaultPreset:Volatile] 的默认值按目录行实现
 
 场景: config dsh-permission-presets defaultPreset 约束
   假设 插件 dsh-permission-presets 已注册
   当 校验与生效时
-  那么 配置行 [defaultPreset:Volatile] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [defaultPreset:Volatile] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-plan-mode section 默认
   假设 插件 dsh-plan-mode 已注册
   当 读取解析后配置时
-  那么 配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的默认值按目录行实现
+那么 解析返回的配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的默认值按目录行实现
 
 场景: config dsh-plan-mode section 约束
   假设 插件 dsh-plan-mode 已注册
   当 校验与生效时
-  那么 配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [section:string（plan 活动期渲染 plan:policy 段）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-ptc-runtime-node launch 默认
   假设 插件 dsh-ptc-runtime-node 已注册
   当 读取解析后配置时
-  那么 配置行 [launch:node-script|embedded] 的默认值按目录行实现
+那么 解析返回的配置行 [launch:node-script|embedded] 的默认值按目录行实现
 
 场景: config dsh-ptc-runtime-node launch 约束
   假设 插件 dsh-ptc-runtime-node 已注册
   当 校验与生效时
-  那么 配置行 [launch:node-script|embedded] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [launch:node-script|embedded] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-ptc-runtime-node executionMode 默认
   假设 插件 dsh-ptc-runtime-node 已注册
   当 读取解析后配置时
-  那么 配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的默认值按目录行实现
+那么 解析返回的配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的默认值按目录行实现
 
 场景: config dsh-ptc-runtime-node executionMode 约束
   假设 插件 dsh-ptc-runtime-node 已注册
   当 校验与生效时
-  那么 配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [executionMode:'per-call'|'persistent-in-memory' 默认 per-call] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-repeat-tool-reminder thresholds 默认
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 读取解析后配置时
-  那么 配置行 [thresholds:[3,5,8]] 的默认值按目录行实现
+那么 解析返回的配置行 [thresholds:[3,5,8]] 的默认值按目录行实现
 
 场景: config dsh-repeat-tool-reminder thresholds 约束
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 校验与生效时
-  那么 配置行 [thresholds:[3,5,8]] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [thresholds:[3,5,8]] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-repeat-tool-reminder argumentsPreviewChars 默认
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 读取解析后配置时
-  那么 配置行 [argumentsPreviewChars:500] 的默认值按目录行实现
+那么 解析返回的配置行 [argumentsPreviewChars:500] 的默认值按目录行实现
 
 场景: config dsh-repeat-tool-reminder argumentsPreviewChars 约束
   假设 插件 dsh-repeat-tool-reminder 已注册
   当 校验与生效时
-  那么 配置行 [argumentsPreviewChars:500] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [argumentsPreviewChars:500] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-sandbox-policy mode 默认
   假设 插件 dsh-sandbox-policy 已注册
   当 读取解析后配置时
-  那么 配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的默认值按目录行实现
+那么 解析返回的配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的默认值按目录行实现
 
 场景: config dsh-sandbox-policy mode 约束
   假设 插件 dsh-sandbox-policy 已注册
   当 校验与生效时
-  那么 配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [mode:'read-only'（会话起始模式，DSH_PERMISSION_MODE/FR 覆盖）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-sandbox-policy workspaceRoot 默认
   假设 插件 dsh-sandbox-policy 已注册
   当 读取解析后配置时
-  那么 配置行 [workspaceRoot:process.cwd()] 的默认值按目录行实现
+那么 解析返回的工作目录配置行默认值按目录行实现（根取进程 cwd）
 
 场景: config dsh-sandbox-policy workspaceRoot 约束
   假设 插件 dsh-sandbox-policy 已注册
   当 校验与生效时
-  那么 配置行 [workspaceRoot:process.cwd()] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，工作目录配置行的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-schedule deliveryHistoryDays 默认
   假设 插件 dsh-schedule 已注册
   当 读取解析后配置时
-  那么 配置行 [deliveryHistoryDays:30] 的默认值按目录行实现
+那么 解析返回的配置行 [deliveryHistoryDays:30] 的默认值按目录行实现
 
 场景: config dsh-schedule deliveryHistoryDays 约束
   假设 插件 dsh-schedule 已注册
   当 校验与生效时
-  那么 配置行 [deliveryHistoryDays:30] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [deliveryHistoryDays:30] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-schedule deliveryHistoryRecords 默认
   假设 插件 dsh-schedule 已注册
   当 读取解析后配置时
-  那么 配置行 [deliveryHistoryRecords:200] 的默认值按目录行实现
+那么 解析返回的配置行 [deliveryHistoryRecords:200] 的默认值按目录行实现
 
 场景: config dsh-schedule deliveryHistoryRecords 约束
   假设 插件 dsh-schedule 已注册
   当 校验与生效时
-  那么 配置行 [deliveryHistoryRecords:200] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [deliveryHistoryRecords:200] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 默认
   假设 插件 dsh-sdk-jsonrpc-server 已注册
   当 读取解析后配置时
-  那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxTokensAsSuccess:-（默认 false）] 的默认值按目录行实现
 
 场景: config dsh-sdk-jsonrpc-server maxTokensAsSuccess 约束
   假设 插件 dsh-sdk-jsonrpc-server 已注册
   当 校验与生效时
-  那么 配置行 [maxTokensAsSuccess:-（默认 false）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxTokensAsSuccess:-（默认 false）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-persistence-jsonl root 默认
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
-  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的默认值按目录行实现
+  那么 解析返回的配置行 [root] 的默认值按目录行实现
 
 场景: config dsh-session-persistence-jsonl root 约束
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
-  那么 配置行 [root:可选（缺省 <FR_HOME>/sessions；显式值优先）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+  那么 校验失败时返回错误，配置行 [root] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-persistence-jsonl listConcurrency 默认
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 读取解析后配置时
-  那么 配置行 [listConcurrency:3] 的默认值按目录行实现
+那么 解析返回的配置行 [listConcurrency:3] 的默认值按目录行实现
 
 场景: config dsh-session-persistence-jsonl listConcurrency 约束
   假设 插件 dsh-session-persistence-jsonl 已注册
   当 校验与生效时
-  那么 配置行 [listConcurrency:3] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [listConcurrency:3] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite journalMode 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [journalMode:'wal'] 的默认值按目录行实现
+那么 解析返回的配置行 [journalMode:'wal'] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite journalMode 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [journalMode:'wal'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [journalMode:'wal'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite defaultLimit 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [defaultLimit:20] 的默认值按目录行实现
+那么 解析返回的配置行 [defaultLimit:20] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite defaultLimit 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [defaultLimit:20] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [defaultLimit:20] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite maxLimit 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [maxLimit:100] 的默认值按目录行实现
+那么 解析返回的配置行 [maxLimit:100] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite maxLimit 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [maxLimit:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxLimit:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite snippetChars 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [snippetChars:240] 的默认值按目录行实现
+那么 解析返回的配置行 [snippetChars:240] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite snippetChars 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [snippetChars:240] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [snippetChars:240] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite persistedReadConcurrency 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [persistedReadConcurrency:4] 的默认值按目录行实现
+那么 解析返回的配置行 [persistedReadConcurrency:4] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite persistedReadConcurrency 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [persistedReadConcurrency:4] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [persistedReadConcurrency:4] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-session-query-sqlite preparedSessionCacheSize 默认
   假设 插件 dsh-session-query-sqlite 已注册
   当 读取解析后配置时
-  那么 配置行 [preparedSessionCacheSize:5] 的默认值按目录行实现
+那么 解析返回的配置行 [preparedSessionCacheSize:5] 的默认值按目录行实现
 
 场景: config dsh-session-query-sqlite preparedSessionCacheSize 约束
   假设 插件 dsh-session-query-sqlite 已注册
   当 校验与生效时
-  那么 配置行 [preparedSessionCacheSize:5] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [preparedSessionCacheSize:5] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-skill-filesystem providerName 默认
   假设 插件 dsh-skill-filesystem 已注册
   当 读取解析后配置时
-  那么 配置行 [providerName:'filesystem'] 的默认值按目录行实现
+那么 解析返回的配置行 [providerName:'filesystem'] 的默认值按目录行实现
 
 场景: config dsh-skill-filesystem providerName 约束
   假设 插件 dsh-skill-filesystem 已注册
   当 校验与生效时
-  那么 配置行 [providerName:'filesystem'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [providerName:'filesystem'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-spill-local cleanupPeriodDays 默认
   假设 插件 dsh-spill-local 已注册
   当 读取解析后配置时
-  那么 配置行 [cleanupPeriodDays:30（0 禁清理）] 的默认值按目录行实现
+那么 解析返回的配置行 [cleanupPeriodDays:30（0 禁清理）] 的默认值按目录行实现
 
 场景: config dsh-spill-local cleanupPeriodDays 约束
   假设 插件 dsh-spill-local 已注册
   当 校验与生效时
-  那么 配置行 [cleanupPeriodDays:30（0 禁清理）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [cleanupPeriodDays:30（0 禁清理）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-spill-policy maxInlineTokens 默认
   假设 插件 dsh-spill-policy 已注册
   当 读取解析后配置时
-  那么 配置行 [maxInlineTokens:-（省略禁保留）] 的默认值按目录行实现
+那么 解析返回的配置行 [maxInlineTokens:-（省略禁保留）] 的默认值按目录行实现
 
 场景: config dsh-spill-policy maxInlineTokens 约束
   假设 插件 dsh-spill-policy 已注册
   当 校验与生效时
-  那么 配置行 [maxInlineTokens:-（省略禁保留）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxInlineTokens:-（省略禁保留）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-subagent maxActiveSubagents 默认
   假设 插件 dsh-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [maxActiveSubagents:Volatile:8] 的默认值按目录行实现
+那么 解析返回的配置行 [maxActiveSubagents:Volatile:8] 的默认值按目录行实现
 
 场景: config dsh-subagent maxActiveSubagents 约束
   假设 插件 dsh-subagent 已注册
   当 校验与生效时
-  那么 配置行 [maxActiveSubagents:Volatile:8] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxActiveSubagents:Volatile:8] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-subagent maxDepth 默认
   假设 插件 dsh-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [maxDepth:Volatile:1] 的默认值按目录行实现
+那么 解析返回的配置行 [maxDepth:Volatile:1] 的默认值按目录行实现
 
 场景: config dsh-subagent maxDepth 约束
   假设 插件 dsh-subagent 已注册
   当 校验与生效时
-  那么 配置行 [maxDepth:Volatile:1] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxDepth:Volatile:1] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-subagent-acp providerName 默认
   假设 插件 dsh-subagent-acp 已注册
   当 读取解析后配置时
-  那么 配置行 [providerName:'acp'] 的默认值按目录行实现
+那么 解析返回的配置行 [providerName:'acp'] 的默认值按目录行实现
 
 场景: config dsh-subagent-acp providerName 约束
   假设 插件 dsh-subagent-acp 已注册
   当 校验与生效时
-  那么 配置行 [providerName:'acp'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [providerName:'acp'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-system-prompt includeHarnessIdentity 默认
   假设 插件 dsh-system-prompt 已注册
   当 读取解析后配置时
-  那么 配置行 [includeHarnessIdentity:true] 的默认值按目录行实现
+那么 解析返回的配置行 [includeHarnessIdentity:true] 的默认值按目录行实现
 
 场景: config dsh-system-prompt includeHarnessIdentity 约束
   假设 插件 dsh-system-prompt 已注册
   当 校验与生效时
-  那么 配置行 [includeHarnessIdentity:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [includeHarnessIdentity:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-system-prompt includeRuntimeContext 默认
   假设 插件 dsh-system-prompt 已注册
   当 读取解析后配置时
-  那么 配置行 [includeRuntimeContext:true] 的默认值按目录行实现
+那么 解析返回的配置行 [includeRuntimeContext:true] 的默认值按目录行实现
 
 场景: config dsh-system-prompt includeRuntimeContext 约束
   假设 插件 dsh-system-prompt 已注册
   当 校验与生效时
-  那么 配置行 [includeRuntimeContext:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [includeRuntimeContext:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-terminal-bash backendType 默认
   假设 插件 dsh-terminal-bash 已注册
   当 读取解析后配置时
-  那么 配置行 [backendType:'shell'] 的默认值按目录行实现
+那么 解析返回的配置行 [backendType:'shell'] 的默认值按目录行实现
 
 场景: config dsh-terminal-bash backendType 约束
   假设 插件 dsh-terminal-bash 已注册
   当 校验与生效时
-  那么 配置行 [backendType:'shell'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [backendType:'shell'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-terminal-bash shellDialect 默认
   假设 插件 dsh-terminal-bash 已注册
   当 读取解析后配置时
-  那么 配置行 [shellDialect:'bash'] 的默认值按目录行实现
+那么 解析返回的配置行 [shellDialect:'bash'] 的默认值按目录行实现
 
 场景: config dsh-terminal-bash shellDialect 约束
   假设 插件 dsh-terminal-bash 已注册
   当 校验与生效时
-  那么 配置行 [shellDialect:'bash'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [shellDialect:'bash'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-time-context refreshIntervalMs 默认
   假设 插件 dsh-time-context 已注册
   当 读取解析后配置时
-  那么 配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的默认值按目录行实现
+那么 解析返回的配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的默认值按目录行实现
 
 场景: config dsh-time-context refreshIntervalMs 约束
   假设 插件 dsh-time-context 已注册
   当 校验与生效时
-  那么 配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [refreshIntervalMs:600000（0=每合格 step 注入）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-ask-user mode 默认
   假设 插件 dsh-tool-ask-user 已注册
   当 读取解析后配置时
-  那么 配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的默认值按目录行实现
+那么 解析返回的配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的默认值按目录行实现
 
 场景: config dsh-tool-ask-user mode 约束
   假设 插件 dsh-tool-ask-user 已注册
   当 校验与生效时
-  那么 配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [mode:'legacy'|'timed'（默认阻塞 legacy）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-ask-user timeout 默认
   假设 插件 dsh-tool-ask-user 已注册
   当 读取解析后配置时
-  那么 配置行 [timeout:120s] 的默认值按目录行实现
+那么 解析返回的配置行 [timeout:120s] 的默认值按目录行实现
 
 场景: config dsh-tool-ask-user timeout 约束
   假设 插件 dsh-tool-ask-user 已注册
   当 校验与生效时
-  那么 配置行 [timeout:120s] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeout:120s] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash / dsh-tool-pwsh enableRunInBackground 默认
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 读取解析后配置时
-  那么 配置行 [enableRunInBackground:true] 的默认值按目录行实现
+那么 解析返回的配置行 [enableRunInBackground:true] 的默认值按目录行实现
 
 场景: config dsh-tool-bash / dsh-tool-pwsh enableRunInBackground 约束
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 校验与生效时
-  那么 配置行 [enableRunInBackground:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [enableRunInBackground:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash / dsh-tool-pwsh promoteOnTimeout 默认
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 读取解析后配置时
-  那么 配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的默认值按目录行实现
+那么 解析返回的配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的默认值按目录行实现
 
 场景: config dsh-tool-bash / dsh-tool-pwsh promoteOnTimeout 约束
   假设 插件 dsh-tool-bash / dsh-tool-pwsh 已注册
   当 校验与生效时
-  那么 配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [promoteOnTimeout:true（超时转后台 job 不杀；仅后台可用时生效）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent backendType 默认
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 读取解析后配置时
-  那么 配置行 [backendType:'shell'] 的默认值按目录行实现
+那么 解析返回的配置行 [backendType:'shell'] 的默认值按目录行实现
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent backendType 约束
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 校验与生效时
-  那么 配置行 [backendType:'shell'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [backendType:'shell'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent timeoutMs 默认
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 读取解析后配置时
-  那么 配置行 [timeoutMs:300000] 的默认值按目录行实现
+那么 解析返回的配置行 [timeoutMs:300000] 的默认值按目录行实现
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent timeoutMs 约束
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 校验与生效时
-  那么 配置行 [timeoutMs:300000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeoutMs:300000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent maxOutputChars 默认
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOutputChars:16000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOutputChars:16000] 的默认值按目录行实现
 
 场景: config dsh-tool-bash-persistent / dsh-tool-pwsh-persistent maxOutputChars 约束
   假设 插件 dsh-tool-bash-persistent / dsh-tool-pwsh-persistent 已注册
   当 校验与生效时
-  那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOutputChars:16000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-fs-search sampleOverCapGlobResults 默认
   假设 插件 dsh-tool-fs-search 已注册
   当 读取解析后配置时
-  那么 配置行 [sampleOverCapGlobResults:必填] 的默认值按目录行实现
+那么 解析返回的配置行 [sampleOverCapGlobResults:必填] 的默认值按目录行实现
 
 场景: config dsh-tool-fs-search sampleOverCapGlobResults 约束
   假设 插件 dsh-tool-fs-search 已注册
   当 校验与生效时
-  那么 配置行 [sampleOverCapGlobResults:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [sampleOverCapGlobResults:必填] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-jobs waitTimeoutMs 默认
   假设 插件 dsh-tool-jobs 已注册
   当 读取解析后配置时
-  那么 配置行 [waitTimeoutMs:30s] 的默认值按目录行实现
+那么 解析返回的配置行 [waitTimeoutMs:30s] 的默认值按目录行实现
 
 场景: config dsh-tool-jobs waitTimeoutMs 约束
   假设 插件 dsh-tool-jobs 已注册
   当 校验与生效时
-  那么 配置行 [waitTimeoutMs:30s] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [waitTimeoutMs:30s] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-jobs maxWaitTimeoutMs 默认
   假设 插件 dsh-tool-jobs 已注册
   当 读取解析后配置时
-  那么 配置行 [maxWaitTimeoutMs:10min] 的默认值按目录行实现
+那么 解析返回的配置行 [maxWaitTimeoutMs:10min] 的默认值按目录行实现
 
 场景: config dsh-tool-jobs maxWaitTimeoutMs 约束
   假设 插件 dsh-tool-jobs 已注册
   当 校验与生效时
-  那么 配置行 [maxWaitTimeoutMs:10min] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxWaitTimeoutMs:10min] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-jobs completionDelivery 默认
   假设 插件 dsh-tool-jobs 已注册
   当 读取解析后配置时
-  那么 配置行 [completionDelivery:'wakeup'] 的默认值按目录行实现
+那么 解析返回的配置行 [completionDelivery:'wakeup'] 的默认值按目录行实现
 
 场景: config dsh-tool-jobs completionDelivery 约束
   假设 插件 dsh-tool-jobs 已注册
   当 校验与生效时
-  那么 配置行 [completionDelivery:'wakeup'] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [completionDelivery:'wakeup'] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-lsp maxLocations 默认
   假设 插件 dsh-tool-lsp 已注册
   当 读取解析后配置时
-  那么 配置行 [maxLocations:100] 的默认值按目录行实现
+那么 解析返回的配置行 [maxLocations:100] 的默认值按目录行实现
 
 场景: config dsh-tool-lsp maxLocations 约束
   假设 插件 dsh-tool-lsp 已注册
   当 校验与生效时
-  那么 配置行 [maxLocations:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxLocations:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-lsp maxResultChars 默认
   假设 插件 dsh-tool-lsp 已注册
   当 读取解析后配置时
-  那么 配置行 [maxResultChars:16000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxResultChars:16000] 的默认值按目录行实现
 
 场景: config dsh-tool-lsp maxResultChars 约束
   假设 插件 dsh-tool-lsp 已注册
   当 校验与生效时
-  那么 配置行 [maxResultChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxResultChars:16000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-lsp timeoutMs 默认
   假设 插件 dsh-tool-lsp 已注册
   当 读取解析后配置时
-  那么 配置行 [timeoutMs:60000] 的默认值按目录行实现
+那么 解析返回的配置行 [timeoutMs:60000] 的默认值按目录行实现
 
 场景: config dsh-tool-lsp timeoutMs 约束
   假设 插件 dsh-tool-lsp 已注册
   当 校验与生效时
-  那么 配置行 [timeoutMs:60000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [timeoutMs:60000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-session-query maxSearchResults 默认
   假设 插件 dsh-tool-session-query 已注册
   当 读取解析后配置时
-  那么 配置行 [maxSearchResults:100] 的默认值按目录行实现
+那么 解析返回的配置行 [maxSearchResults:100] 的默认值按目录行实现
 
 场景: config dsh-tool-session-query maxSearchResults 约束
   假设 插件 dsh-tool-session-query 已注册
   当 校验与生效时
-  那么 配置行 [maxSearchResults:100] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxSearchResults:100] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-session-query searchTimeoutMs 默认
   假设 插件 dsh-tool-session-query 已注册
   当 读取解析后配置时
-  那么 配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
+那么 解析返回的配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
 
 场景: config dsh-tool-session-query searchTimeoutMs 约束
   假设 插件 dsh-tool-session-query 已注册
   当 校验与生效时
-  那么 配置行 [searchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [searchTimeoutMs:30000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-str-replace-editor maxOutputChars 默认
   假设 插件 dsh-tool-str-replace-editor 已注册
   当 读取解析后配置时
-  那么 配置行 [maxOutputChars:16000] 的默认值按目录行实现
+那么 解析返回的配置行 [maxOutputChars:16000] 的默认值按目录行实现
 
 场景: config dsh-tool-str-replace-editor maxOutputChars 约束
   假设 插件 dsh-tool-str-replace-editor 已注册
   当 校验与生效时
-  那么 配置行 [maxOutputChars:16000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [maxOutputChars:16000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-subagent provider 默认
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [provider:必填] 的默认值按目录行实现
+那么 解析返回的配置行 [provider:必填] 的默认值按目录行实现
 
 场景: config dsh-tool-subagent provider 约束
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
-  那么 配置行 [provider:必填] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [provider:必填] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-subagent toolName 默认
   假设 插件 dsh-tool-subagent 已注册
   当 读取解析后配置时
-  那么 配置行 [toolName:'subagent'（实例名互异）] 的默认值按目录行实现
+那么 解析返回的配置行 [toolName:'subagent'（实例名互异）] 的默认值按目录行实现
 
 场景: config dsh-tool-subagent toolName 约束
   假设 插件 dsh-tool-subagent 已注册
   当 校验与生效时
-  那么 配置行 [toolName:'subagent'（实例名互异）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [toolName:'subagent'（实例名互异）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-terminal enableRunInBackground 默认
   假设 插件 dsh-tool-terminal 已注册
   当 读取解析后配置时
-  那么 配置行 [enableRunInBackground:true] 的默认值按目录行实现
+那么 解析返回的配置行 [enableRunInBackground:true] 的默认值按目录行实现
 
 场景: config dsh-tool-terminal enableRunInBackground 约束
   假设 插件 dsh-tool-terminal 已注册
   当 校验与生效时
-  那么 配置行 [enableRunInBackground:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [enableRunInBackground:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-todo allowParallelInProgress 默认
   假设 插件 dsh-tool-todo 已注册
   当 读取解析后配置时
-  那么 配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的默认值按目录行实现
+那么 解析返回的配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的默认值按目录行实现
 
 场景: config dsh-tool-todo allowParallelInProgress 约束
   假设 插件 dsh-tool-todo 已注册
   当 校验与生效时
-  那么 配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [allowParallelInProgress:必填部署选择（true=多 in_progress；false=恰一且多标拒绝）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web search 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [search:true] 的默认值按目录行实现
+那么 解析返回的配置行 [search:true] 的默认值按目录行实现
 
 场景: config dsh-tool-web search 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [search:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [search:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web fetch 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [fetch:true] 的默认值按目录行实现
+那么 解析返回的配置行 [fetch:true] 的默认值按目录行实现
 
 场景: config dsh-tool-web fetch 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [fetch:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [fetch:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web fetchTimeoutMs 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [fetchTimeoutMs:30000] 的默认值按目录行实现
+那么 解析返回的配置行 [fetchTimeoutMs:30000] 的默认值按目录行实现
 
 场景: config dsh-tool-web fetchTimeoutMs 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [fetchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [fetchTimeoutMs:30000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web searchTimeoutMs 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
+那么 解析返回的配置行 [searchTimeoutMs:30000] 的默认值按目录行实现
 
 场景: config dsh-tool-web searchTimeoutMs 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [searchTimeoutMs:30000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [searchTimeoutMs:30000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-tool-web fetchMaxOutputChars 默认
   假设 插件 dsh-tool-web 已注册
   当 读取解析后配置时
-  那么 配置行 [fetchMaxOutputChars:200000] 的默认值按目录行实现
+那么 解析返回的配置行 [fetchMaxOutputChars:200000] 的默认值按目录行实现
 
 场景: config dsh-tool-web fetchMaxOutputChars 约束
   假设 插件 dsh-tool-web 已注册
   当 校验与生效时
-  那么 配置行 [fetchMaxOutputChars:200000] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [fetchMaxOutputChars:200000] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http count 默认
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 读取解析后配置时
-  那么 配置行 [count:10（1..50）] 的默认值按目录行实现
+那么 解析返回的配置行 [count:10（1..50）] 的默认值按目录行实现
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http count 约束
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 校验与生效时
-  那么 配置行 [count:10（1..50）] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [count:10（1..50）] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http sendOriginalQuestion 默认
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 读取解析后配置时
-  那么 配置行 [sendOriginalQuestion:true] 的默认值按目录行实现
+那么 解析返回的配置行 [sendOriginalQuestion:true] 的默认值按目录行实现
 
 场景: config dsh-web-deepseek-api / dsh-web-fetch-http sendOriginalQuestion 约束
   假设 插件 dsh-web-deepseek-api / dsh-web-fetch-http 已注册
   当 校验与生效时
-  那么 配置行 [sendOriginalQuestion:true] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写
+那么 校验失败时返回错误，配置行 [sendOriginalQuestion:true] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写
 
 Rule: REQ-FR-CONFIG-11 — 启动失败策略
 
@@ -1552,38 +1552,38 @@ Rule: REQ-FR-CONFIG-11 — 启动失败策略
 场景: 缺注入服务 pending
   假设 某可选插件声明的注入服务未由任何插件提供
   当 装载时
-  那么 该插件 fiber 置 pending 容忍不中止装配；同情形发生在必需 id 上则致命
+  那么 输出中该插件 fiber 置 pending 容忍不中止装配；同情形发生在必需 id 上则致命
 
 场景: 整行替换非键级合并
   假设 后层补丁行与前层同 id 但仅给出部分 config 键
   当 展开装配时
-  那么 该行整体以后层版本生效，前层同 id 行的其余 config 键不参与合并
+  那么 输出中该行整体以后层版本生效，前层同 id 行的其余 config 键不参与合并
 
 场景: env 缺省表达式映射
   假设 FR_PERMISSION_MODE 分别设置与未设置
   当 求值受限子集的 env 缺省表达式时
-  那么 结果与 dsh !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write' 逐值一致
+  那么 结果输出与 dsh 同名 env 表达式（含缺省回退）逐值一致
 
 Rule: REQ-FR-CONFIG-13 — .env 分层
 
 场景: 三层优先序
   假设 同名变量同时出现在进程环境、项目 .env 与家目录 .env
   当 fr-config 启动解析时
-  那么 进程 env 值胜出，其次项目 .env，最后家目录 .env
+  那么 解析输出进程 env 值胜出，其次项目 .env，最后家目录 .env
 
 场景: 已设名不被覆盖
   假设 某变量已由进程环境设定且项目 .env 试图赋不同值
   当 解析 .env 时
-  那么 项目 .env 的值被忽略、不替换既有值
+  那么 项目 .env 的值被忽略、不替换既有值（输出保持进程值）
 
 场景: bootstrap 专名拒绝与代理例外
   假设 项目 .env 试图设 FR_SESSIONS_ROOT 与 PATH，家目录 .env 试图设 HTTPS_PROXY
   当 解析各层时
-  那么 前两者在任何 .env 层均拒绝（FR_ 前缀与 bootstrap 专名）；家目录层的 HTTPS_PROXY 依例外接受，项目层设代理四键仍拒绝
+  那么 前两者在任何 .env 层均返回错误拒绝（FR_ 前缀与 bootstrap 专名）；家目录层的 HTTPS_PROXY 依例外接受，项目层设代理四键仍返回错误拒绝
 场景: 任一层违例两文件均不应用
   假设 项目 .env 含合法变量，家目录 .env 含 FR_ 前缀违例名
   当 启动解析分层环境时
-  那么 启动终止报错，且项目 .env 的合法值也不应用
+  那么 启动终止并返回错误，且项目 .env 的合法值也不应用
 
 场景: 读错误非 ENOENT 警告跳层
   假设 某 .env 路径存在但不可读（如为目录）
@@ -1593,12 +1593,12 @@ Rule: REQ-FR-CONFIG-13 — .env 分层
 场景: 专名检查大小写不敏感
   假设 项目 .env 以小写 path= 设置变量
   当 bootstrap 校验时
-  那么 该行拒绝，启动终止
+  那么 该行返回错误拒绝，启动终止
 
 场景: cwd 即家目录时家层不读
   假设 进程 cwd 与 FR_HOME 解析为同一路径
   当 启动解析分层环境时
-  那么 家目录层不读取，仅项目层生效一次
+  那么 家目录层不读取，仅项目层生效一次并输出结果
 
 场景: materialize 与环境快照双轨
   假设 项目 .env 设未被进程环境定义的变量 X
@@ -1608,7 +1608,7 @@ Rule: REQ-FR-CONFIG-13 — .env 分层
 场景: env 解析方言对齐 Node util.parseEnv
   假设 .env 含 # 注释行、单引号与双引号值、双引号内转义与跨行多行值
   当 解析该文件时
-  那么 各形态结果与 Node util.parseEnv 方言逐值一致（键值去包裹、转义展开、多行保留）
+  那么 各形态结果输出与 Node util.parseEnv 方言逐值一致（键值去包裹、转义展开、多行保留）
 
 Rule: REQ-FR-CONFIG-14 — `!!js` 结构感知保真
 
@@ -1616,13 +1616,13 @@ Rule: REQ-FR-CONFIG-14 — `!!js` 结构感知保真
   测试: block_scalar_tag_shaped_text_mounts_verbatim
   假设 patch 行 config 含块标量字符串，其内容行形如 key: !!js v
   当 解析该 patch 文档时
-  那么 字符串值逐字为该文本内容，不翻转不求值
+  那么 读取返回的字符串值逐字为该文本内容，不翻转不求值
 
 场景: 引号多行标量含 tag 形文本逐字装载
   测试: quoted_multiline_tag_shaped_text_mounts_verbatim
   假设 patch 行 config 含引号多行标量，其内容行形如 key: !!js v
   当 解析该 patch 文档时
-  那么 字符串值逐字为该文本内容，不翻转不求值
+  那么 读取返回的字符串值逐字为该文本内容，不翻转不求值
 
 场景: 识别位外结构值位 fail-closed（flow 式）
   测试: flow_style_js_tag_is_rejected_fail_closed

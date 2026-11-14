@@ -38,82 +38,82 @@ Rule: REQ-FR-TUI-2 — 事件循环
 场景: 多事件源单循环汇聚
   假设 按键、会话事件、审批、问题、补全 debounce、重绘 ticker 与 shutdown watch 多源并发
   当 任一源触发时
-  那么 全部经主循环 select 处理且通信全走 channel
+  那么 全部经主循环 select 处理并输出事件，且通信全走 channel
 
 Rule: REQ-FR-TUI-3 — band-stack 布局与降级
 
 场景: 极矮终端按序降级
   假设 终端高度小于 8 行
   当 渲染时
-  那么 按排队行、help、activity、输入框顺序降级且不 panic
+  那么 渲染输出按排队行、help、activity、输入框顺序降级且不 panic
 
 场景: 手动滚动暂停与恢复 auto-follow
   假设 用户滚动离开时间线底部后滚回
   当 新事件到达时
-  那么 离开底部期间不跟随，回到底部后恢复自动跟随
+  那么 输出中离开底部期间不跟随，回到底部后恢复自动跟随
 
 场景: docked 卡不遮挡时间线
   当 工具卡以 docked 形式展示时
-  那么 时间线完整可见，仅审批与问题 modal 为 overlay
+  那么 渲染输出时间线完整可见，仅审批与问题 modal 为 overlay
 
 场景: footer 贪心打包
   假设 统计项较多
   当 渲染 footer 时
-  那么 统计项贪心打包占多行
+  那么 渲染输出统计项贪心打包占多行
 
 Rule: REQ-FR-TUI-4 — 键位表
 
 场景: Ctrl+C 中断运行中会话
   假设 会话 running
   当 按下 Ctrl+C
-  那么 发送中断且输入恢复可编辑
+  那么 发送返回中断且输入恢复可编辑
 
 场景: idle 双击 Ctrl+C 退出
   假设 空闲状态且 3 秒内第二次 Ctrl+C
   当 第二次按下时
-  那么 退出 TUI
+  那么 退出 TUI 并返回终端恢复结果
 
 场景: 多行输入与整段粘贴
   假设 输入框有焦点
   当 Ctrl+J、行尾反斜杠加 Enter 或 bracketed paste 时
-  那么 换行插入或整段粘贴生效
+  那么 换行插入或整段粘贴生效并输出到输入区
 
 场景: Shift+Tab 循环权限模式
   当 连续按 Shift+Tab 时
-  那么 按 read-only、workspace-write、danger-full-access 循环切换
+  那么 按 read-only、工作区写、danger-full-access 循环切换并输出当前模式
 
 场景: 上下方向翻 prompt 历史带 draft 保护
   假设 输入框有未发送草稿
   当 翻历史后再回到底部时
-  那么 草稿内容恢复不丢失
+  那么 草稿内容恢复不丢失并输出到输入区
 
 场景: PageUp PageDown 与滚轮滚动
   当 按 PageUp/PageDown 或滚动滚轮时
-  那么 时间线翻页或滚动，翻页步长 5 行
+  那么 渲染输出时间线翻页或滚动，翻页步长 5 行
 
 Rule: REQ-FR-TUI-5 — 审批卡
 
 场景: y a n 单键直判
   假设 审批 modal 打开
   当 按下 y、a 或 n
-  那么 立即结算对应审批选项且无需 Enter
+  那么 立即结算对应审批选项并输出 decided 事件，无需 Enter
 
 场景: Esc 永远可退出审批 modal
   假设 审批 modal 打开
   当 按 Esc 或 Ctrl+C 时
-  那么 modal 关闭且键盘焦点回归主循环
+  那么 modal 关闭且键盘焦点回归主循环（输出恢复主视图）
 
 场景: 超长命令全文标注
   假设 审批对象命令超过卡高
   当 渲染审批卡时
-  那么 命令全文手动 wrap、尾部必须可见且超长部分带省略标注
+  那么 渲染输出命令全文手动 wrap、尾部必须可见且超长部分带省略标注
 
 Rule: REQ-FR-TUI-6 — 问题对话框
 
 场景: 数字直选与多选
   假设 ask_user_question 对话框打开
   当 数字 1-9 直选、Space 多选切换、Enter 激活时
-  那么 选择生效，Esc 拒绝，Tab 与 Shift+Tab 翻问题页，Other 自由输入行常驻
+  那么 选择生效，Esc 返回错误拒绝，Tab 与 Shift+Tab 翻问题页，Other 自由输入行常驻
 
 Rule: REQ-FR-TUI-7 — 渲染规范
 
@@ -130,25 +130,25 @@ Rule: REQ-FR-TUI-7 — 渲染规范
 场景: 工具卡三态
   假设 工具卡经历 queued、running 与终态
   当 各状态渲染时
-  那么 分别呈现静态、闪烁与耗时三种形态
+  那么 渲染输出分别呈现静态、闪烁与耗时三种形态
 
 Rule: REQ-FR-TUI-8 — 终端生命周期
 
 场景: TerminalGuard RAII 恢复
   假设 TUI 异常退出
   当 TerminalGuard drop 时
-  那么 raw mode 与 alternate screen 恢复，bracketed paste 复位
+  那么 raw mode 与 alternate screen 恢复并输出终端状态，bracketed paste 复位
 
 场景: CI 环境降级
   假设 运行在 CI 或非交互终端
   当 TUI 启动时
-  那么 按降级路径运行或明确报错，不破坏终端
+  那么 按降级路径运行或明确返回错误，不破坏终端
 
 Rule: REQ-FR-TUI-9 — 搬运模块出处
 
 场景: 四搬运模块保留出处头注释
   当 检查 markdown.rs、diff.rs、complete.rs 与 env 目录文件头时
-  那么 均保留 shadow-tui 出处注释且代码不依赖 shadow-tui crate 本体
+  那么 源文件中均保留 shadow-tui 出处注释且代码不依赖 shadow-tui crate 本体
 
 Rule: REQ-FR-TUI-10 — 斜杠与补全
 
@@ -162,155 +162,155 @@ Rule: REQ-FR-TUI-4 — 键位补遗
 场景: Enter 发送与 ? 帮助
   假设 输入框有内容或为空
   当 分别按 Enter 与 ? 时
-  那么 有内容则发送，空输入时 ? 打开帮助 overlay
+  那么 有内容则发送并输出消息，空输入时 ? 打开帮助 overlay
 
 场景: Ctrl+O T R 面板
   当 分别按 Ctrl+O、Ctrl+T、Ctrl+R 时
-  那么 展开最新工具卡、任务面板与子代理实时视图
+  那么 渲染输出展开最新工具卡、任务面板与子代理实时视图
 
 场景: kitty 协议探测降级
   假设 终端不支持 kitty keyboard protocol
   当 启动探测 CSI u 失败时
-  那么 回退传统按键语义且 Ctrl+Enter 降级可用
+  那么 按键输出回退传统语义且 Ctrl+Enter 降级可用
 
 Rule: REQ-FR-TUI-1 — 对齐基线
 
 场景: 不复刻 dsh pi-tui 交互形态
   假设 以 dsh 最后版 TUI（packages/ui/tui，上游 commit 10bb9cbf4a 已删除）的键位与布局对照 fr TUI
   当 评审 TUI 行为时
-  那么 对齐对象为 PRD 18.2 自有规格（ratatui band-stack、PRD 键位表、shadow-tui 范式）；dsh TUI 键位（如 Ctrl+L 重绘、Ctrl+O 三态循环）不构成 fr 验收依据，仅会话语义层（命令解析、审批、问题、steer/followup）与 dsh 对齐
+  那么 验收输出对齐对象为 PRD 18.2 自有规格（ratatui band-stack、PRD 键位表、shadow-tui 范式）；dsh TUI 键位（如 Ctrl+L 重绘、Ctrl+O 三态循环）不构成 fr 验收依据，仅会话语义层（命令解析、审批、问题、steer/followup）与 dsh 对齐
 
 Rule: REQ-FR-TUI-4 — 键位全表枚举（枚举生成）
 
 场景: 键位 Enter
   假设 TUI 运行中
   当 按下 Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+Enter
   假设 TUI 运行中
   当 按下 Ctrl+Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Alt+Enter
   假设 TUI 运行中
   当 按下 Alt+Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+J
   假设 TUI 运行中
   当 按下 Ctrl+J
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 行尾反斜杠加 Enter
   假设 TUI 运行中
   当 按下 行尾反斜杠加 Enter
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Backspace
   假设 TUI 运行中
   当 按下 Backspace
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Delete
   假设 TUI 运行中
   当 按下 Delete
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 左方向
   假设 TUI 运行中
   当 按下 左方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 右方向
   假设 TUI 运行中
   当 按下 右方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Home
   假设 TUI 运行中
   当 按下 Home
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 End
   假设 TUI 运行中
   当 按下 End
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+A
   假设 TUI 运行中
   当 按下 Ctrl+A
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+E
   假设 TUI 运行中
   当 按下 Ctrl+E
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+U
   假设 TUI 运行中
   当 按下 Ctrl+U
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 上方向
   假设 TUI 运行中
   当 按下 上方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 下方向
   假设 TUI 运行中
   当 按下 下方向
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+C
   假设 TUI 运行中
   当 按下 Ctrl+C
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Esc
   假设 TUI 运行中
   当 按下 Esc
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 PageUp
   假设 TUI 运行中
   当 按下 PageUp
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 PageDown
   假设 TUI 运行中
   当 按下 PageDown
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Shift+Tab
   假设 TUI 运行中
   当 按下 Shift+Tab
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+O
   假设 TUI 运行中
   当 按下 Ctrl+O
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+T
   假设 TUI 运行中
   当 按下 Ctrl+T
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 Ctrl+R
   假设 TUI 运行中
   当 按下 Ctrl+R
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 ?
   假设 TUI 运行中
   当 按下 ?
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 场景: 键位 滚轮
   假设 TUI 运行中
   当 按下 滚轮
-  那么 行为与 PRD 18.2 键位表一致且有 TestBackend 断言
+那么 渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言
 
 ## Dependencies
 

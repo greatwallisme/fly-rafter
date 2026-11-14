@@ -63,11 +63,11 @@ TOOLS = [
 
 # 通用维度（每工具都生成）
 DIMENSIONS = [
-    ("schema 对照", "当 以生成脚本比对该工具的参数级 schema 与冻结 catalog 时", "那么 逐字段一致"),
-    ("executionMode", "当 读取该工具的调度声明时", "那么 exclusive 或 parallel 定义明确且与 catalog 一致"),
-    ("presentation", "当 推断该工具的呈现元数据时", "那么 视图族与 dsh presentation 元模型一致"),
+    ("schema 对照", "当 以生成脚本比对该工具的参数级 schema 与冻结 catalog 时", "那么 比对结果输出逐字段一致"),
+    ("executionMode", "当 读取该工具的调度声明时", "那么 读取声明返回 exclusive 或 parallel 且与 catalog 一致"),
+    ("presentation", "当 推断该工具的呈现元数据时", "那么 推断结果输出视图族与 dsh presentation 元模型一致"),
     ("参数校验", "当 提交违反 schema 的参数时", "那么 校验失败并返回结构化错误"),
-    ("事件落盘", "当 该工具执行完成时", "那么 产生配对的 tool/call 与 tool/result 且参数原始串未解析保存"),
+    ("事件落盘", "当 该工具执行完成时", "那么 会话日志中出现配对的 tool/call 与 tool/result 且参数原始串未解析保存"),
 ]
 
 EVENTS = [
@@ -143,31 +143,38 @@ for name, domain, extras in TOOLS:
     for dim, when, then in DIMENSIONS:
         lines.append(scen(f"{slug} {dim}", f"工具 {name} 已注册", when, then))
     for ex in extras:
-        lines.append(scen(f"{slug} 特判 {ex[:18]}", f"工具 {name} 在标准配置下", "执行相关路径时", ex))
+        lines.append(
+            scen(
+                f"{slug} 特判 {ex[:18]}",
+                f"工具 {name} 在标准配置下",
+                "执行相关路径时",
+                f"{ex}，且工具返回与事件记录可核对",
+            )
+        )
 out.append(block("REQ-FR-BUILTIN-TOOLS-1", "工具全集枚举", lines))
 
 # 2) 会话事件全集：每事件 3 维
 lines = []
 for ev, trigger in EVENTS:
-    lines.append(scen(f"事件 {ev} 触发", f"会话运行中满足条件：{trigger}", "结算时", f"日志追加 {ev} 事件且字段与 dsh types.ts 逐字一致"))
-    lines.append(scen(f"事件 {ev} 表面归属", f"事件 {ev} 落盘", "重放分类时", "按类型正确判定 入表面 或 log-only"))
-    lines.append(scen(f"事件 {ev} 回环", f"含 {ev} 的会话持久化", "写出并重载时", "事件逐字节还原"))
+    lines.append(scen(f"事件 {ev} 触发", f"会话运行中满足条件：{trigger}", "结算时", f"会话日志中出现 {ev} 事件且字段与 dsh types.ts 逐字一致"))
+    lines.append(scen(f"事件 {ev} 表面归属", f"事件 {ev} 落盘", "重放分类时", "判定结果输出为 入表面 或 log-only"))
+    lines.append(scen(f"事件 {ev} 回环", f"含 {ev} 的会话持久化", "写出并重载时", "重放输出事件逐字节还原"))
 out.append(block("REQ-FR-SESSION-1", "事件全集枚举", lines))
 
 # 3) StreamChunk 全型 × 结算规则
 lines = []
 for kind in CHUNK_KINDS:
-    lines.append(scen(f"chunk {kind} 字段", "适配器流式输出", f"产生 {kind} chunk 时", "字段与 dsh types.ts 470 行定义逐字一致"))
+    lines.append(scen(f"chunk {kind} 字段", "适配器流式输出", f"产生 {kind} chunk 时", "chunk 字段输出与 dsh types.ts 470 行定义逐字一致"))
 lines.append(scen("usage 强制先于 finish", "正常结算流", "消费 chunk 序列时", "usage 出现在 terminal finish 之前且其后无任何 chunk"))
-lines.append(scen("重复 close 忽略", "同一 block 索引收到两次 block-end", "装配时", "首次生效后续忽略"))
-lines.append(scen("delta 落在已关闭块", "delta 的目标块已 block-end", "装配时", "该 delta 被忽略"))
-lines.append(scen("缺 finish 默认 stop", "流结束但无 finish chunk", "装配时", "默认 finish kind 为 stop"))
+lines.append(scen("重复 close 忽略", "同一 block 索引收到两次 block-end", "装配时", "首次生效后续忽略，日志中仅出现一次"))
+lines.append(scen("delta 落在已关闭块", "delta 的目标块已 block-end", "装配时", "该 delta 被忽略且不输出"))
+lines.append(scen("缺 finish 默认 stop", "流结束但无 finish chunk", "装配时", "默认返回 finish kind 为 stop"))
 out.append(block("REQ-FR-LLM-3", "StreamChunk 枚举与装配", lines))
 
 # 4) SECTION_ORDERS 全表
 lines = []
 for i, s in enumerate(SECTIONS):
-    lines.append(scen(f"section {s} 序值", "读取 SECTION_ORDERS 常量表", f"查 {s} 时", "序值与 dsh index.ts:131 全表一致"))
+    lines.append(scen(f"section {s} 序值", "读取 SECTION_ORDERS 常量表", f"查 {s} 时", "序值输出与 dsh index.ts:131 全表一致"))
 out.append(block("REQ-FR-PROMPT-2", "SECTION_ORDERS 全表", lines))
 
 # 5) PTC 失败分类 × 触发
@@ -185,21 +192,21 @@ out.append(block("REQ-FR-ACP-2", "方法面枚举", lines))
 # 7) SDK 方法与通知枚举
 lines = []
 for m in SDK_METHODS:
-    lines.append(scen(f"SDK {m} 契约", "JSON-RPC 客户端连接", f"调用 {m} 时", "行为与 PRD 18.4 表逐字一致"))
+    lines.append(scen(f"SDK {m} 契约", "JSON-RPC 客户端连接", f"调用 {m} 时", "响应行为与 PRD 18.4 表逐字一致"))
 for n in SDK_NOTIFICATIONS:
-    lines.append(scen(f"SDK 通知 {n}", "运行时内会话活动", f"触发 {n} 时", "载荷字段与 PRD 18.4 一致且实时下发"))
+    lines.append(scen(f"SDK 通知 {n}", "运行时内会话活动", f"触发 {n} 时", "推送载荷字段输出与 PRD 18.4 一致且实时下发"))
 out.append(block("REQ-FR-SDK-2", "方法与通知枚举", lines))
 
 # 8) TUI 键位全表
 lines = []
 for k in TUI_KEYS:
-    lines.append(scen(f"键位 {k}", "TUI 运行中", f"按下 {k}", "行为与 PRD 18.2 键位表一致且有 TestBackend 断言"))
+    lines.append(scen(f"键位 {k}", "TUI 运行中", f"按下 {k}", "渲染输出与 PRD 18.2 键位表一致且有 TestBackend 断言"))
 out.append(block("REQ-FR-TUI-4", "键位全表枚举", lines))
 
 # 9) 默认值全表
 lines = []
 for k, v in DEFAULTS:
-    lines.append(scen(f"默认值 {k}", "全默认配置启动", f"读取 {k} 时", f"值为 {v}"))
+    lines.append(scen(f"默认值 {k}", "全默认配置启动", f"读取 {k} 时", f"解析返回值 {v}"))
 out.append(block("REQ-FR-CONFIG-6", "默认值全表枚举", lines))
 
 text = "".join(out)

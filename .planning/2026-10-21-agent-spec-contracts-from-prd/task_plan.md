@@ -3,7 +3,7 @@
 ## Goal
 将 doc/prd.md（fly-rafter 唯一需求真源）转化为 agent-spec 合约体系（已完成，1193 场景门禁全绿）；随后按 PRD 第 20 节实现 M1（headless）：约 20 个 crate、六条验收标准，质量门四关全绿。
 
-## Phases（M2 TUI 完成，下一里程碑 M3 ACP）
+## Phases（M1-M4 完成，M5 Web 延后；Phase 36 收尾）
 
 ### Phase 18b d — runner 集成
 **Status:** complete（commit fb10a2e:lifecycle 32/32 全过 0 败 0 跳 quality 1.0;四关 receipt=0;e2e 进程级 5 场景全绿）
@@ -84,7 +84,7 @@
 
 ### Phase 36 — review.md 清单全批（2026-11-13 用户裁：全量清账，按建议序）
 
-**Status:** in_progress（36a 文件处置已裁）
+**Status:** complete（36a-36i 全收口；2026-11-14 36i 收口回执见 progress）
 
 **批源**：根 review.md（2026-11-13 评估@79fcda0，已裁移 .planning/ 卷宗）。**执行序：36a→36b→36c→36d→36e→36f→36g→36h→36i**。
 
@@ -98,12 +98,12 @@
 | 36f | 28d F2 credentials-local 全量+TUI 仅装配层扩展（bundle 挂行+解析链经 store，无 UI 命令面） | complete（commit d82b53f：fr-credentials rlib+fr-credentials-local 插件（0600 门/watch settle/flock 写路径/CAS/dispose）+宿主 .env 分层装载根修+三 provider store 优先+TUI 装配行；credentials lifecycle 13/13 q1.0；config 316/0/4（credentials 4 枚兑现，余 lsp-stdio 2=36g+time-context 2=F4）；四关 EXIT=0；guard 零新增失败线；watch ready 竞窗与 ptc 假绿两处根修） |
 | 36g | 28e/P1-2 F3 lsp 三包全量（fr-lsp/fr-lsp-stdio/fr-tool-lsp+fr-wire lsp 缝）+PRD 19.2 账本 | complete（dougong 0.10.0 发布；三 crate+abort 探针+rail+生成器分流+e2e 全落；lifecycle lsp 20/20 q1.0、tools 21/21、builtin 411/411、config 318/0/2=F4 队列；guard 零新增失败线；stamp lsp/tools/builtin Spec-Passing true） |
 | 36h | P1-3 负载 flake 定位：已知族 10 连复现，第一嫌疑=自己代码排查，结论落盘（修复或文档判例） | complete（用户三裁 Q1①/Q2全项/Q3压力钉落地：**根因=dougong `Fiber::cache_state` 发布次序窗**——mirror 置 Active+wake wait_active 先于 mark_active，strict 解析查 active set ⇒ boot facts relay 伪 undeclared；实证 heal 168.871µs/467.976µs、修前 ~12%/boot。dougong 0.10.1 发布（commit 0a1b762，push+tag+crates.io 五件；CHANGELOG+release-handoff-0.10.1+压力钉 wait_active_implies_strict_resolution 500 轮）。fr 升 0.10.1+测试三加固（per-test FR_HOME gate、event_pump 全条件等待、sigint turn/start 条件等待）。验证：boot 160/160、sigint 24/24、套件 9×12/12；check.sh all gates passed；lifecycle headless 33/33、projections 6/6、config 318/0/2（既定 F4 队列）；guard=config 2 skip+session-v4 1 skip（零新增）；stamp headless true、config false（既定）、projections false（并发三验证负载下 streak 单例，隔离 3/3 绿=负载族）。commit 见下方回执） |
-| 36i | P2 批：文档真源漂移（PRD 头/task_plan 头/CLAUDE.md 当前阶段/crate 描述）；criterion 基准（stream 分发+deriveMessages）；生成式目录文档纳入 --check；知识层 weak-then 告警分批收紧；首启 parked 噪音抑制；无 CI 声明入 CLAUDE.md/README | pending |
+| 36i | P2 批：文档真源漂移（PRD 头/task_plan 头/CLAUDE.md 当前阶段/crate 描述）；criterion 基准（stream 分发+deriveMessages）；生成式目录文档纳入 --check；知识层 weak-then 告警分批收紧；首启 parked 噪音抑制；无 CI 声明入 CLAUDE.md/README | complete（用户四裁 Q1 升 v1.2+基座注记 / Q2 criterion 双基准+验收记录 / Q3 真实装配双源目录 / Q4 weak-then 全量清零：**1106→0**（生成器模板+720 处映射+逐文件手写收紧；23 需求 re-accept；draft-specs 派生验证到 /tmp 后保留精炼合约）；doc/catalog 双文档 + gen-config-catalog.py--check；doc/m1-acceptance.md；首启噪音零复现记录；无 CI 声明；**插片 release 链接根修**——fr-tool-lsp 因链入 fr-working-directory rlib 撞 DOUGONG_PLUGIN_EXPORTS，wire 词表迁 fr-wire+四消费方去插件 rlib 依赖，release 全量 EXIT=0+ABI 8 装载零 stderr；连带 FR_HOME 测试竞态修复；check.sh **all gates passed**、lifecycle quality EXIT=0、stamp 13/13 true、guard 2+2 线=既定队列+隔离复跑绿） |
 
 **坑账**：review 记载的原 check.sh 与 README 重写版均不在树=源会话改动被回退的实证——本片所有产出当场提交，不留未入账树态；长任务全量落盘 /tmp+单实例+后台等待。
 
 ## Next Step
-**2026-11-14（36h 收口）**：负载 flake 定位完成——内核根因=dougong `cache_state` 发布次序窗，已发 0.10.1（五 crate）并由 fr 升依赖；三测试面加固落地；boot 160/160、sigint 24/24、套件 9×12/12、check.sh 全绿。Phase 36 队列只剩 **36i（P2 批：文档真源漂移/criterion 基准/生成式目录文档 --check/知识层 weak-then 告警收紧/首启 parked 噪音/无 CI 声明）**。收口回执见 progress 2026-11-14「36h 收口回执」。
+**2026-11-14（Phase 36 全收口）**：36a-36i 全部 complete。最终回执：`scripts/check.sh` all gates passed（116 测试二进制零失败）；knowledge 三门 0 errors、weak-then 0；release `cargo build --workspace --release` EXIT=0；guard 仅既定队列（config 2 skip + session-v4 1 skip）+ mcp/builtin 各 1 隔离复跑绿（负载族）；lifecycle quality EXIT=0、stamp 13/13 Spec-Passing true。下一入口待用户裁决：M5 Web（PRD 18.5 仅能力清单，详案附录先行）或新指示。收口回执见 progress 2026-11-14「36i 收口回执」。
 
 **2026-11-14（36g 六裁全落定，dougong 需求文档待确认）**：Q1a 新 REQ 含服务+提供者；Q2c 探针+body 截止都做；Q3a 自动回收（含内核）；Q4a 全休眠；Q5=watch+alive 混合；Q6=身份双面都开。dougong 需求文档已草拟：doc/maintenance/ownership_requirements.md（ABI v8：self_activation/caller_activation/watch/activation_alive 四字段）。下一步=用户确认文档 → dougong 实现+四关+demo → 发布 0.10.0（push+tag+crates.io）→ fr 升依赖 → 合同管线 → 三 crate 实现。
 

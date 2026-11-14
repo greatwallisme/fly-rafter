@@ -26,7 +26,7 @@ Rule: REQ-FR-CREDENTIALS-1 — 缝类型与 grammar
 场景: CredentialRef 与 CredentialKey grammar 逐字
   假设 fr-credentials 类型面已装载
   当 校验 CredentialRef 或解析 CredentialKey 时
-  那么 非 POSIX 标识符的 ref 被拒、非 `<scope>/<id>` 两段的 key 被拒，合法值通过
+  那么 非 POSIX 标识符的 ref 返回错误被拒、非 `<scope>/<id>` 两段的 key 返回错误被拒，合法值通过
 
 场景: wire DTO 序列化逐字
   假设 credentials 服务应答一次 resolve
@@ -43,17 +43,17 @@ Rule: REQ-FR-CREDENTIALS-2 — 文档面与启动臂
 场景: 0600 权限门
   假设 文档带组或其它读权限位
   当 启动读或写前检查时
-  那么 拒绝并给 `chmod 600` 建议文案
+  那么 返回错误拒绝并给 `chmod 600` 建议文案
 
 场景: 启动读三分支
   假设 文档分别缺席、合法、无效
   当 插件启动时
-  那么 缺席即空店、合法即装载、无效即拒激活
+  那么 缺席即空店、合法即装载、无效即返回错误拒激活
 
 场景: watch 热发布
   假设 watch 开启且外部编辑落盘超过 debounce 窗口
   当 重载完成时
-  那么 变更 ref 发 `credentials/reference-updated`、变更 record 发 `credentials/record-updated`、内容不变 no-op、无效文档 warn 保末次快照
+  那么 变更 ref 输出 `credentials/reference-updated`、变更 record 输出 `credentials/record-updated`、内容不变 no-op、无效文档 warn 保末次快照
 
 场景: 写路径锁内读改写与事件
  假设 对某 ref 执行 set/unset
@@ -68,7 +68,7 @@ Rule: REQ-FR-CREDENTIALS-2 — 文档面与启动臂
 场景: dispose 排干
   假设 写操作在途
   当 插件 dispose 时
-  那么 新写被拒、在途操作排干完成后 dispose 返回、watcher 关闭
+  那么 新写返回错误被拒、在途操作排干结算后 dispose 返回、watcher 关闭
 
 Rule: REQ-FR-CREDENTIALS-3 — 解析序
 
@@ -92,7 +92,7 @@ Rule: REQ-FR-CREDENTIALS-4 — 消费者接线
 场景: TUI bundle 挂行与无命令面
   假设 TUI bundle 装配
   当 检查 bundle 与命令面时
-  那么 fr-credentials-local 行在装配中且 TUI 无凭证相关命令
+  那么 装配输出中 fr-credentials-local 行在册且 TUI 无凭证相关命令
 
 ## Dependencies
 

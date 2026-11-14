@@ -42,11 +42,11 @@ Rule: REQ-FR-ACP-2 — 方法面
 场景: 每会话仅一个 in-flight prompt
   假设 某会话已有进行中的 prompt
   当 第二个 session/prompt 到达该会话时
-  那么 第二个被拒绝
+  那么 第二个返回错误被拒绝
 
 场景: cancel 未知 id no-op
   当 session/cancel 或 $/cancel_request 携带未知 id 时
-  那么 no-op 且不报错
+  那么 no-op 且不返回错误
 
 场景: set_config_option 返回结果态
   当 session/set_config_option 修改 model 或 reasoning_effort 时
@@ -55,31 +55,31 @@ Rule: REQ-FR-ACP-2 — 方法面
 场景: resume 不重放旧更新
   假设 持久会话已有历史更新
   当 session/resume 时
-  那么 恢复成功且不重放 resume 前的更新
+  那么 恢复成功并输出历史，且不重放 resume 前的更新
 
 场景: close 排干并处置
   假设 会话正在运行且有子代理
   当 session/close 时
-  那么 静默取消、排干更新、处置子孙、flush 持久化并处置该会话 scope
+  那么 静默取消、排干更新、处置子孙、flush 持久化到文件并处置该会话 scope
 
 Rule: REQ-FR-ACP-3 — 下行更新
 
 场景: session/update 每会话串行
   假设 同一会话产生多个更新
   当 下行时
-  那么 按序串行下发，且不含原始 provider delta 与重试细节
+  那么 按序串行输出，且不含原始 provider delta 与重试细节
 
 场景: request_permission 一次性
   假设 工具需要审批
   当 session/request_permission 下行时
-  那么 客户端一次性 allow 或 reject 即结算
+  那么 客户端一次性 allow 或 reject 即结算并返回 decided
 
 Rule: REQ-FR-ACP-4 — 模型 pin
 
 场景: 模型快照 pin 整个 turn
   假设 prompt 准入时选中模型 A
   当 turn 运行中配置变化时
-  那么 本 turn 仍使用模型 A
+  那么 本 turn 输出仍使用模型 A
 
 Rule: REQ-FR-ACP-5 — 不支持清单
 
@@ -103,19 +103,19 @@ Rule: REQ-FR-ACP-2 — authenticate 与多会话
 场景: 一连接多会话并行
   假设 同一连接已建立两个会话且会话 A prompt 进行中
   当 会话 B 发起 prompt 时
-  那么 B 正常执行，不受 A 阻塞
+  那么 B 照常执行并返回结果，不受 A 阻塞
 
 Rule: REQ-FR-ACP-7 — 生命周期细则
 
 场景: resume 的 cwd 与路由
   假设 持久会话记录于另一 cwd 或记录过显式模型路由
   当 resume 时
-  那么 cwd 物理不等同即拒绝，恢复后优先日志记录的路由
+  那么 cwd 物理不等同即返回错误拒绝，恢复后优先日志记录的路由
 
 场景: 游标防伪
   假设 客户端提交被篡改的 list 游标
   当 session/list 分页时
-  那么 canonical 校验失败即拒绝
+  那么 canonical 校验失败即返回错误拒绝
 
 Rule: REQ-FR-ACP-2 — 方法面枚举（枚举生成）
 
@@ -174,7 +174,7 @@ Rule: REQ-FR-ACP-7 — 准入与过滤细则
 场景: resume 拒绝形态
   假设 目标会话分别处于活跃或 activating、为子代理会话、为 fork 会话
   当 session/resume 时
-  那么 三种形态均以 invalidParams 拒绝；仅非活动持久根会话可恢复
+  那么 三种形态均返回 invalidParams 拒绝；仅非活动持久根会话可恢复
 
 场景: list 过滤与同刻决胜
   假设 会话集合含活跃、子代理、fork、cwd 缺失或非绝对与会话
@@ -184,7 +184,7 @@ Rule: REQ-FR-ACP-7 — 准入与过滤细则
 场景: prompt 图片准入
   假设 prompt 含图片而能力未通告 image、或 base64 非 canonical
   当 准入校验时
-  那么 以 invalidParams 拒绝；单 in-flight 冲突亦为 invalidParams
+  那么 返回 invalidParams 拒绝；单 in-flight 冲突亦为 invalidParams
 
 场景: request_permission 门控与排干
   假设 权限请求非本会话所有或缺 callId
@@ -196,17 +196,17 @@ Rule: REQ-FR-ACP-8 — 协议引擎
 场景: 首包必须为 initialize
   假设 连接建立后首包是 session/new 请求或通知
   当 帧到达时
-  那么 以 invalidRequest 拒绝并关闭连接，不注册任何 handler
+  那么 返回 invalidRequest 拒绝并关闭连接，不注册任何 handler
 
 场景: 帧与 handler 错误码族
   假设 客户端发送坏 JSON 行、非对象帧、未知方法、handler 抛错
   当 分别处理时
-  那么 依次回 -32700、-32600、-32601、-32603
+  那么 依次返回 -32700、-32600、-32601、-32603
 
 场景: $/cancel_request 与 session/cancel
   假设 在途请求 id 收到 $/cancel_request，另有未知 id 与无 prompt 的 session/cancel
   当 结算时
-  那么 在途请求以 -32800 中止、未知 id no-op；session/cancel 无 prompt 时取消自主工作且未知会话 no-op
+  那么 在途请求返回 -32800 中止、未知 id no-op；session/cancel 无 prompt 时取消自主工作且未知会话 no-op
 
 Rule: REQ-FR-ACP-9 — MCP 会话隔离
 
@@ -218,12 +218,12 @@ Rule: REQ-FR-ACP-9 — MCP 会话隔离
 场景: 同名服务器跨会话隔离
   假设 两个会话各自挂载同名 MCP 服务器
   当 分别列出模型可见工具时
-  那么 各自只看到本会话挂载的服务器工具，互不可见
+  那么 列表输出各自只看到本会话挂载的服务器工具，互不可见
 
 场景: close 只卸载本会话
   假设 两个会话各挂载 MCP 服务器且 A 被 close
   当 B 继续 prompt 时
-  那么 A 的服务器已卸载、B 的服务器仍可用
+  那么 输出中 A 的服务器已卸载、B 的服务器仍可用
 
 Rule: REQ-FR-ACP-10 — 入口
 
@@ -241,19 +241,19 @@ Rule: REQ-FR-ACP-4 — 配置目录与并发变更
 场景: 配置选项目录与并发变更
   假设 会话配置项由 live provider/model 目录与精确模型 reasoning 项构成
   当 并发提交两次 set_config_option 且首个 prompt 正在运行
-  那么 变更按接收顺序串行应用，当前 turn 保持准入时选择，下一 turn 使用最后选择
+  那么 变更按接收顺序串行应用并输出确认，当前 turn 保持准入时选择，下一 turn 使用最后选择
 
 Rule: REQ-FR-ACP-3 — 更新边界
 
 场景: 更新交付失败不阻断结算
   假设 客户端拒收 session/update 通知
   当 prompt 结算时
-  那么 turn 正常完成（仅记 outputError），后续更新继续按序交付
+  那么 turn 照常收尾（仅记 outputError），后续更新继续按序输出交付
 
 场景: assistant 图片回读
   假设 已提交助手消息含图片附件
   当 下行 session/update 时
-  那么 从附件存储回读并校验后以 base64 图片块交付
+  那么 从附件存储回读并校验后以 base64 图片块输出交付
 
 ## Dependencies
 

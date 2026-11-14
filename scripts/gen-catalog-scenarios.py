@@ -49,20 +49,20 @@ for name, d in tools.items():
     slug = name.replace(" ", "-")
     rule = "REQ-FR-BUILTIN-TOOLS-1"
     emit(rule, f"{slug} 调度与呈现", "合约要求的行为已实现",
-         f"读取工具 {name} 的声明时", f"executionMode 为 {d['mode']}（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 {d['pres']}")
+         f"读取工具 {name} 的声明时", f"读取声明返回 executionMode 为 {d['mode']}（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 {d['pres']}")
     emit(rule, f"{slug} 参数越界拒绝", "提交违反该工具 schema 的参数", "校验运行时", "校验失败返回结构化错误且不执行")
-    emit(rule, f"{slug} 说明 section 注册", "组装系统提示词时", "扫描 section 注册表", f"工具 {name} 的说明 section 由工具插件注册且 order 位于 1000-3000，文本从 catalog 逐字抽取")
+    emit(rule, f"{slug} 说明 section 注册", "组装系统提示词时", "扫描 section 注册表", f"注册表中出现工具 {name} 的说明 section，order 输出位于 1000-3000，文本从 catalog 逐字抽取")
     for p in d["params"]:
         n_params += 1
         key = p.split(":")[0]
-        emit(rule, f"{slug} 参数 {key} 形状", f"工具 {name} 已注册", "校验 schema 时", f"参数行 [{p}] 的名称与类型按目录行实现")
-        emit(rule, f"{slug} 参数 {key} 约束", f"工具 {name} 已注册", "校验 schema 时", f"参数行 [{p}] 的 required、默认值与枚举约束按目录行实现并冻结对照")
+        emit(rule, f"{slug} 参数 {key} 形状", f"工具 {name} 已注册", "校验 schema 时", f"schema 输出中参数行 [{p}] 的名称与类型按目录行实现")
+        emit(rule, f"{slug} 参数 {key} 约束", f"工具 {name} 已注册", "校验 schema 时", f"schema 输出中参数行 [{p}] 的 required、默认值与枚举约束按目录行实现并冻结对照")
     for bi, b in enumerate(d["behaviors"], 1):
         n_beh += 1
-        emit(rule, f"{slug} 行为 {bi}", f"工具 {name} 执行时", "达到触发条件时", b[:150])
+        emit(rule, f"{slug} 行为 {bi}", f"工具 {name} 执行时", "达到触发条件时", f"{b[:150]}，且工具返回与事件记录可核对")
 
 for ex in EXCLUDED:
-    emit("REQ-FR-SCOPE-1", f"排除工具 {ex} 不存在", "全部插件注册完成", "列举工具与插件名时", f"不存在 {ex}")
+    emit("REQ-FR-SCOPE-1", f"排除工具 {ex} 不存在", "全部插件注册完成", "列举工具与插件名时", f"列举输出中不存在 {ex}")
 
 # --- CONFIG ---
 config_keys: list[tuple[str, str]] = []
@@ -86,8 +86,8 @@ n_cfg = 0
 for plugin, kv in config_keys:
     n_cfg += 1
     key = kv.split(":")[0]
-    emit("REQ-FR-CONFIG-6", f"config {plugin} {key} 默认", f"插件 {plugin} 已注册", "读取解析后配置时", f"配置行 [{kv}] 的默认值按目录行实现")
-    emit("REQ-FR-CONFIG-6", f"config {plugin} {key} 约束", f"插件 {plugin} 已注册", "校验与生效时", f"配置行 [{kv}] 的类型与约束生效，自有键 kebab-case 转换、wire 键保持原拼写")
+    emit("REQ-FR-CONFIG-6", f"config {plugin} {key} 默认", f"插件 {plugin} 已注册", "读取解析后配置时", f"解析返回的配置行 [{kv}] 的默认值按目录行实现")
+    emit("REQ-FR-CONFIG-6", f"config {plugin} {key} 约束", f"插件 {plugin} 已注册", "校验与生效时", f"校验失败时返回错误，配置行 [{kv}] 的类型与约束生效；自有键 kebab-case 转换、wire 键保持原拼写")
 
 parsed_params = sum(len(d["params"]) for d in tools.values())
 parsed_beh = sum(len(d["behaviors"]) for d in tools.values())

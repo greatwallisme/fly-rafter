@@ -1,6 +1,6 @@
 [package]
 name = "fr-headless"
-description = "Fly Rafter headless entry plugin: the headless-startup facts face (the runner faces arrive with the Phase 18 runner slices)"
+description = "Fly Rafter headless entry plugin: startup parsing, the one-shot runner, and the --json projection"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

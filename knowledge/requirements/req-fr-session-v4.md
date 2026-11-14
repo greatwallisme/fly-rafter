@@ -45,27 +45,27 @@ Rule: REQ-FR-SESSION-1 — v4 事件全集与 EpochHeader
 场景: v4 会话写入与读取回环
   假设 一个含 turn/step/消息/工具事件的会话被持久化为 session.v4.jsonl
   当 读取该文件重建会话时
-  那么 全部事件逐条还原，无丢失与变形
+  那么 重放输出全部事件逐条还原，无丢失与变形
 
 场景: request/header reason 枚举
   假设 同一会话经历新建、续用、配置变化与请求序列中段
   当 各情形生成 request/header 时
-  那么 reason 分别为 initial、resume、change、series
+  那么 返回的 reason 分别为 initial、resume、change、series
 
 场景: crash 孤儿 turn 的 interrupted 关闭
   假设 一份持久化日志的尾 turn 只有 turn/start 而无 turn/end（进程崩溃）
   当 resume 重建该会话时
-  那么 追加合成 step/end（若 step 开）与 turn/end{kind: interrupted}，seq 连续、time 复用最后真实事件，且 loop 永不 live 发出 interrupted
+  那么 日志中出现追加的合成 step/end（若 step 开）与 turn/end{kind: interrupted}，seq 连续、time 复用最后真实事件，且 loop 永不 live 发出 interrupted
 
 场景: fork seed 的 forked 关闭
   假设 fork 边界落在源会话的开放 turn 内
   当 构造 fork seed 时
-  那么 子会话在切点携带 tagged session/end-seed，开放 turn 以 turn/end{kind: forked} 关闭，合成 tool/result 文案取 forked CLOSER_TEXT
+  那么 子会话日志中出现切点的 tagged session/end-seed，开放 turn 以 turn/end{kind: forked} 关闭，合成 tool/result 文案取 forked CLOSER_TEXT
 
 场景: user/message 直载形态
   假设 一条 user/message 与一条 developer/message 事件落盘
   当 读取两事件的 data 字段时
-  那么 user/message 的 data 即 UserMessage 本体（无 {turn,step,message} 包裹），developer/message 的 data 为 {turn,step,message,headerSeq?}
+  那么 日志输出中 user/message 的 data 即 UserMessage 本体（无 {turn,step,message} 包裹），developer/message 的 data 为 {turn,step,message,headerSeq?}
 
 Rule: REQ-FR-SESSION-2 — v4 文件与写路径
 
@@ -77,7 +77,7 @@ Rule: REQ-FR-SESSION-2 — v4 文件与写路径
 场景: zstd 压缩回环
   假设 启用 zstd 压缩
   当 写出并重新加载 session.v4.jsonl.zstd 时
-  那么 事件序列逐条一致
+  那么 输出事件序列逐条一致
 
 场景: 写路径校验失败不发布后继文件
   假设 写路径中编码或校验失败
@@ -89,19 +89,19 @@ Rule: REQ-FR-SESSION-3 — surface 与 replace-op
 场景: replace-op 后源事件永久留存
   假设 压缩以 op 为 replace、startSeq 与 endSeq 界定的区间结算
   当 重放读取该区间时
-  那么 区间内原事件全部留存，表面显示引用 sourceEventSeqs 的新内容
+  那么 输出区间内原事件全部留存，表面显示引用 sourceEventSeqs 的新内容
 
 Rule: REQ-FR-SESSION-4 — deriveMessages 确定性
 
 场景: deriveMessages 两次重建逐字节一致
   假设 同一份会话日志
   当 两次执行 deriveMessages 时
-  那么 冻结请求逐字节一致
+  那么 冻结请求输出逐字节一致
 
 场景: ptc-dispatch 子调用不进请求
   假设 日志含 tool/ptc-dispatch-start 与 tool/ptc-dispatch 事件
   当 deriveMessages 重建时
-  那么 重建结果不含任何子调用消息
+  那么 重建结果输出不含任何子调用消息
 
 Rule: REQ-FR-SESSION-5 — fork 与续用拒绝
 
@@ -141,31 +141,31 @@ Rule: REQ-FR-SESSION-9 — 角色与 ContentBlock
 场景: 五角色与七种 ContentBlock 往返无损
   假设 会话含 System/Developer/User/Assistant/ToolResult 五种角色与 text/reasoning/image/file/tool-call/tool-addition/tool-removal 七种 block
   当 写出并重载时
-  那么 角色判别与 block 类型逐条还原
+  那么 输出角色判别与 block 类型逐条还原
 
 Rule: REQ-FR-SESSION-10 — system surface 路由
 
 场景: in-history 增量追加
   假设 同一请求世代内提示词增量变化
   当 提交 surface 时
-  那么 以 in-history 增量追加节点，不重写既有节点
+  那么 请求输出以 in-history 增量追加节点，不重写既有节点
 
 场景: 世代更替走 first-node 归一化
   假设 请求世代更替
   当 提交 surface 时
-  那么 system 节点按 first-node 归一化路由重写首节点
+  那么 请求输出中 system 节点按 first-node 归一化路由重写首节点
 
 场景: 空渲染清空活跃尾部
   假设 system prompt 渲染结果为空
   当 提交 surface 时
-  那么 活跃尾部 system 节点被清空且 head 节点以 replace 落为空文本节点
+  那么 请求输出中活跃尾部 system 节点被清空且 head 节点以 replace 落为空文本节点
 
 Rule: REQ-FR-SESSION-1 — 扩展事件与 end-seed 回环
 
 场景: 扩展事件与 end-seed 参与回环
   假设 会话含 approval 扩展事件、tool/ptc 扩展事件与 session/end-seed
   当 写出并重载时
-  那么 全部事件逐条还原
+  那么 重放输出全部事件逐条还原
 
 Rule: REQ-FR-SESSION-11 — 编码与发布不变量
 
@@ -177,19 +177,19 @@ Rule: REQ-FR-SESSION-11 — 编码与发布不变量
 场景: 文件名世代与头版本不一致报错
   假设 磁盘文件名为 v4 但头内 version 为 5
   当 加载时
-  那么 报错拒绝
+  那么 返回错误并拒绝
 
 Rule: REQ-FR-SESSION-12 — surface 硬约束
 
 场景: 非法 replace 被拒
   假设 replace 的 sourceEventSeqs 遗漏某个被遮蔽节点或 assistant 消息携带它
   当 提交时
-  那么 校验失败拒绝落盘
+  那么 校验失败返回错误并拒绝落盘
 
 场景: tool/result 替换越权
   假设 对某 tool/result 的 replace 同时改动 content 以外字段
   当 提交时
-  那么 拒绝
+  那么 返回错误拒绝
 
 Rule: REQ-FR-SESSION-13 — 两级补偿精确形态
 
@@ -203,335 +203,335 @@ Rule: REQ-FR-SESSION-14 — 序列折叠编码
 场景: 折叠编码回环
   假设 sourceEventSeqs 含长度 3 以上的连续段
   当 落盘并读回时
-  那么 磁盘为折叠区间而内存还原为展开序列
+  那么 磁盘文件为折叠区间而内存还原为展开序列
 
 Rule: REQ-FR-SESSION-1 — 事件全集枚举（枚举生成）
 
 场景: 事件 turn/start 触发
   假设 会话运行中满足条件：开启 turn 时
   当 结算时
-  那么 日志追加 turn/start 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 turn/start 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 turn/start 表面归属
   假设 事件 turn/start 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 turn/start 回环
   假设 含 turn/start 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 turn/end 触发
   假设 会话运行中满足条件：turn 结束时携带 reason 枚举
   当 结算时
-  那么 日志追加 turn/end 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 turn/end 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 turn/end 表面归属
   假设 事件 turn/end 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 turn/end 回环
   假设 含 turn/end 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 step/start 触发
   假设 会话运行中满足条件：step 开启时
   当 结算时
-  那么 日志追加 step/start 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 step/start 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 step/start 表面归属
   假设 事件 step/start 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 step/start 回环
   假设 含 step/start 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 step/end 触发
   假设 会话运行中满足条件：step 收尾时
   当 结算时
-  那么 日志追加 step/end 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 step/end 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 step/end 表面归属
   假设 事件 step/end 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 step/end 回环
   假设 含 step/end 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 user/message 触发
   假设 会话运行中满足条件：用户输入提交时
   当 结算时
-  那么 日志追加 user/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 user/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 user/message 表面归属
   假设 事件 user/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 user/message 回环
   假设 含 user/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 developer/message 触发
   假设 会话运行中满足条件：工具增删声明时
   当 结算时
-  那么 日志追加 developer/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 developer/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 developer/message 表面归属
   假设 事件 developer/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 developer/message 回环
   假设 含 developer/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 system/message 触发
   假设 会话运行中满足条件：系统提示词入表面时
   当 结算时
-  那么 日志追加 system/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 system/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 system/message 表面归属
   假设 事件 system/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 system/message 回环
   假设 含 system/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 assistant/message 触发
   假设 会话运行中满足条件：成功结算时内嵌完整 stream
   当 结算时
-  那么 日志追加 assistant/message 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 assistant/message 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 assistant/message 表面归属
   假设 事件 assistant/message 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 assistant/message 回环
   假设 含 assistant/message 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 assistant/attempt 触发
   假设 会话运行中满足条件：失败尝试时且不进模型历史
   当 结算时
-  那么 日志追加 assistant/attempt 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 assistant/attempt 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 assistant/attempt 表面归属
   假设 事件 assistant/attempt 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 assistant/attempt 回环
   假设 含 assistant/attempt 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/call 触发
   假设 会话运行中满足条件：派发前追加且参数原始未解析
   当 结算时
-  那么 日志追加 tool/call 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/call 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/call 表面归属
   假设 事件 tool/call 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/call 回环
   假设 含 tool/call 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/result 触发
   假设 会话运行中满足条件：finalize 后按模型序提交且 cite callSeq
   当 结算时
-  那么 日志追加 tool/result 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/result 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/result 表面归属
   假设 事件 tool/result 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/result 回环
   假设 含 tool/result 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 request/header 触发
   假设 会话运行中满足条件：世代判定满足时
   当 结算时
-  那么 日志追加 request/header 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 request/header 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 request/header 表面归属
   假设 事件 request/header 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 request/header 回环
   假设 含 request/header 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 request/context 触发
   假设 会话运行中满足条件：四字段变化时
   当 结算时
-  那么 日志追加 request/context 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 request/context 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 request/context 表面归属
   假设 事件 request/context 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 request/context 回环
   假设 含 request/context 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 session/end-seed 触发
   假设 会话运行中满足条件：继承标记时
   当 结算时
-  那么 日志追加 session/end-seed 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 session/end-seed 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 session/end-seed 表面归属
   假设 事件 session/end-seed 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 session/end-seed 回环
   假设 含 session/end-seed 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 approval/policy 触发
   假设 会话运行中满足条件：策略切换时且 log-only
   当 结算时
-  那么 日志追加 approval/policy 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 approval/policy 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 approval/policy 表面归属
   假设 事件 approval/policy 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 approval/policy 回环
   假设 含 approval/policy 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 approval/asked 触发
   假设 会话运行中满足条件：ask 发起时与 decided 配对
   当 结算时
-  那么 日志追加 approval/asked 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 approval/asked 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 approval/asked 表面归属
   假设 事件 approval/asked 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 approval/asked 回环
   假设 含 approval/asked 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 approval/decided 触发
   假设 会话运行中满足条件：应答结算时
   当 结算时
-  那么 日志追加 approval/decided 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 approval/decided 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 approval/decided 表面归属
   假设 事件 approval/decided 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 approval/decided 回环
   假设 含 approval/decided 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/ptc-dispatch-start 触发
   假设 会话运行中满足条件：子调用获得槽位时
   当 结算时
-  那么 日志追加 tool/ptc-dispatch-start 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/ptc-dispatch-start 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/ptc-dispatch-start 表面归属
   假设 事件 tool/ptc-dispatch-start 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/ptc-dispatch-start 回环
   假设 含 tool/ptc-dispatch-start 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 场景: 事件 tool/ptc-dispatch 触发
   假设 会话运行中满足条件：子调用结算时配对
   当 结算时
-  那么 日志追加 tool/ptc-dispatch 事件且字段与 dsh types.ts 逐字一致
+那么 会话日志中出现 tool/ptc-dispatch 事件且字段与 dsh types.ts 逐字一致
 
 场景: 事件 tool/ptc-dispatch 表面归属
   假设 事件 tool/ptc-dispatch 落盘
   当 重放分类时
-  那么 按类型正确判定 入表面 或 log-only
+那么 判定结果输出为 入表面 或 log-only
 
 场景: 事件 tool/ptc-dispatch 回环
   假设 含 tool/ptc-dispatch 的会话持久化
   当 写出并重载时
-  那么 事件逐字节还原
+那么 重放输出事件逐字节还原
 
 Rule: REQ-FR-SESSION-15 — 投影细则
 
 场景: contentGeneration 变化触发整表重建
   假设 某表面节点的 contentGeneration 发生变化
   当 deriveMessages 重建时
-  那么 从该节点起整表重建而非尾增量投影
+  那么 投影输出从该节点起整表重建而非尾增量投影
 
 场景: 表面尾增长走增量投影
   假设 仅在日志尾部追加了新表面节点
   当 deriveMessages 重建时
-  那么 复用上次投影仅增量追加新节点
+  那么 投影输出复用上次结果仅增量追加新节点
 
 场景: 空 assistant 投影为 null
   假设 某 assistant 消息无内容块仅承载 max-tokens usage
   当 deriveMessages 投影时
-  那么 该 assistant 投影为 null
+  那么 投影输出该 assistant 为 null
 
 Rule: REQ-FR-SESSION-16 — canonical header 细则
 
 场景: canonicalHeader 空 tools 省略
   假设 世代内工具集合为空
   当 生成 canonicalHeader 时
-  那么 tools 字段整体省略
+  那么 请求输出中 tools 字段整体省略
 
 场景: tool schema 比较顺序敏感
   假设 两个同名工具的 schema JSON 键序不同
   当 headerEquals 比较时
-  那么 判定为不相等且 reason 升级为 change
+  那么 判定返回不相等且 reason 升级为 change
 
 场景: 工具增删 developer 声明门控
   假设 工具集合相对 baseline 的名字集合无差异
   当 结算新请求世代时
-  那么 不追加 developer/message 且 headerSeq 不携带；有名字集合差且 baseline 存在时追加 developer/message，headerSeq 仅 additions>0 时携带
+  那么 日志中不出现 developer/message 且 headerSeq 不携带；有名字集合差且 baseline 存在时日志中出现 developer/message，headerSeq 仅 additions>0 时携带
 
 Rule: REQ-FR-SESSION-11 — 撕裂与世代发布
 
 场景: zstd 撕裂尾恢复
   假设 session.v4.jsonl.zstd 尾部记录被截断
   当 加载时
-  那么 丢弃不完整尾记录、完整记录全部还原且会话可继续追加
+  那么 文件读取丢弃不完整尾记录、完整记录全部还原且会话可继续追加
 
 场景: 后继世代 EEXIST 逐字节比对
   假设 发布后继世代时目标文件名已存在
@@ -543,21 +543,21 @@ Rule: REQ-FR-SESSION-12 — node-0 保护
 场景: node-0 重写白名单
   假设 对 node-0 的 replace 携带非 system/message 类型的单节点
   当 提交时
-  那么 拒绝；仅 system/message 单节点重写被接受
+  那么 返回错误拒绝；仅 system/message 单节点重写被接受
 
 Rule: REQ-FR-SESSION-17 — end-seed 切点
 
 场景: 继承切点取最后一个 tagged end-seed
   假设 会话含多个 session/end-seed 事件
   当 计算继承切点时
-  那么 切点为最后一个 tagged session/end-seed 所在 seq 且 isSeeded 头携带该继承事件数
+  那么 返回切点为最后一个 tagged session/end-seed 所在 seq 且 isSeeded 头携带该继承事件数
 
 Rule: REQ-FR-SESSION-18 — 激活期声明事件词表
 
 场景: 激活期声明聚合为读路径已知集
   假设 fr-approval 在激活期声明 approval/asked、approval/decided、approval/policy
   当 fr-session 聚合词表并读取含这些类型的日志时
-  那么 全部类型按已知事件正常重建，与内核静态类型并集一致
+  那么 输出全部类型按已知事件逐条重建，与内核静态类型并集一致
 
 场景: 重复声明同类型装配失败
   假设 两个插件在各自激活期声明了同一持久事件类型名
@@ -574,60 +574,60 @@ Rule: REQ-FR-SESSION-19 — plugin 记录通道
 场景: 非 plugin: 语法类型拒绝
   假设 append-record 收到类型名 example/state（无 plugin: 前缀）
   当 通道校验该类型名时
-  那么 拒绝写入且日志不变（fail-closed）
+  那么 返回错误拒绝写入且日志不变（fail-closed）
 
 Rule: REQ-FR-SESSION-20 — tools 投影
 
 场景: series 重置基线弃 prefix reuse
   假设 会话先落 baseline header 与若干 tool-addition updates，随后落 reason 为 series 的 header 且某同名工具定义已变更
   当 tools 投影消费该 header 时
-  那么 基线重置为该 header 的 tools、updates 清空、declared 表重建
+  那么 输出基线重置为该 header 的 tools、updates 清空、declared 表重建
 
 场景: tool-addition 经 headerSeq 解析进 updates
   假设 developer/message 携带 tool-addition 且 headerSeq 指向既有 request/header
   当 tools 投影消费该事件时
-  那么 additions 从该 header 解析定义并追加进 updates，快照为 {tools: 基线, updates}
+  那么 输出 additions 从该 header 解析定义并追加进 updates，快照为 {tools: 基线, updates}
 
 Rule: REQ-FR-SESSION-21 — 写侧坐标正数
 
 场景: system/message turn 0 写侧即拒
   假设 活会话将追加 data.turn 为 0 的 system/message
   当 append 提交该事件时
-  那么 写侧拒绝（session event system/message turn must be positive），事件不入日志
+  那么 写侧返回错误（session event system/message turn must be positive），事件不入日志
 
 场景: developer/message step 0 写侧即拒
   假设 活会话将追加 data.step 为 0 的 developer/message
   当 append 提交该事件时
-  那么 写侧拒绝（session event developer/message step must be positive），事件不入日志
+  那么 写侧返回错误（session event developer/message step must be positive），事件不入日志
 
 场景: 正坐标 step 消息照常接受
   假设 活会话将追加 turn 与 step 均为正的 system/message 与 developer/message
   当 append 依次提交这些事件时
-  那么 写侧接受并照常入日志折叠
+  那么 写侧接受并在日志中出现折叠结果
 
 Rule: REQ-FR-SESSION-22 — 写侧保护头
 
 场景: 非保护头上的 system/message 写侧即拒
   假设 活会话 surface 首节点为 user/message（保护头缺席）且 surface 非空
   当 append 提交 system/message 时
-  那么 写侧拒绝（system/message requires a protected first surface head），事件不入日志
+  那么 写侧返回错误（system/message requires a protected first surface head），事件不入日志
 
 场景: 空 surface 首插 system/message 建保护头
   假设 活会话 surface 为空
   当 append 提交 system/message 时
-  那么 写侧接受且该节点成为保护头
+  那么 写侧接受且输出中该节点成为保护头
 
 场景: 保护头经单节点重写转移
   假设 保护头在位且新 system/message 以 replace 恰好只覆盖保护头节点
   当 append 提交该替换时
-  那么 写侧接受且保护头转移为新节点
+  那么 写侧接受且输出中保护头转移为新节点
 
 Rule: REQ-FR-SESSION-23 — 投影缓存持久化
 
 场景: turn/end 写 checkpoint
   假设 活会话已注册投影单元并提交 turn/end
   当 缓存收到该事件时
-  那么 立即持久化该会话全部已注册单元 checkpoint，行含 ver/seq/val
+  那么 立即持久化该会话全部已注册单元 checkpoint 为文件行，行含 ver/seq/val
 
 场景: 创建与销毁写 checkpoint
   假设 会话创建与销毁两个 mandatory 点到达
@@ -637,32 +637,32 @@ Rule: REQ-FR-SESSION-23 — 投影缓存持久化
 场景: 事件数阈值触发写
   假设 自上次写入后累计事件数达到 write-every-events
   当 下一事件到达时
-  那么 触发一次 durable checkpoint 写
+  那么 文件侧触发一次 durable checkpoint 写
 
 场景: 时间间隔触发写
   假设 自首次脏事件后达到 write-interval-ms 且未达数量阈值
   当 定时器到期时
-  那么 触发一次 durable checkpoint 写
+  那么 文件侧触发一次 durable checkpoint 写
 
 场景: 写失败 fail-soft 自愈
   假设 一次 durable 写返回失败
   当 该写失败被报告时
-  那么 只记录警告，事件路径不受影响，下一次写成功
+  那么 只输出警告，事件路径不受影响，下一次写成功
 
 场景: 身份不匹配丢弃记录
   假设 存储记录的 formatVersion/createdAt/cwd/isSeeded/inheritedEventCount 与当前会话不一致
   当 读取该记录时
-  那么 记录被丢弃并按无缓存冷读
+  那么 文件读取时该记录被丢弃并按无缓存冷读
 
 场景: 状态版本不匹配丢弃记录
   假设 记录行的 ver 与当前注册单元 stateVersion 不一致
   当 读取该行时
-  那么 该行被丢弃，单元全量重折
+  那么 文件读取时该行被丢弃，单元全量重折
 
 场景: 冷读从 checkpoint 补尾并回写
   假设 冷读会话时存在身份匹配的 checkpoint
   当 执行 coldSnapshot 时
-  那么 只对 checkpoint 水位之后的事件应用折叠，并把刷新后的 checkpoint 回写
+  那么 只对 checkpoint 水位之后的事件应用折叠，并把刷新后的 checkpoint 回写文件
 
 场景: hydration 播种与回退
   假设 已准备会话持有身份匹配的 checkpoint
@@ -677,29 +677,29 @@ Rule: REQ-FR-SESSION-23 — 投影缓存持久化
 场景: 跨会话 checkpoint 隔离
   假设 两个会话各自注册同一投影键并产生不同状态
   当 分别 checkpoint 与读取时
-  那么 两会话的记录与状态互不串扰
+  那么 两会话的记录与状态输出互不串扰
 
 Rule: REQ-FR-SESSION-24 — 会话标题生成面
 
 场景: 首条合格消息触发 fallback 标题
   假设 会话收到首条 source.kind=user 且归一化非空的文本消息
   当 服务收到该 user/message 事件且尚无标题时
-  那么 异步保底导出 fallback 标题（首 N 词再截字节帽）并 append session/title（source=fallback，messageSeqs=[首条 seq]）
+  那么 日志中出现异步保底导出的 fallback 标题（首 N 词再截字节帽）与 session/title（source=fallback，messageSeqs=[首条 seq]）
 
 场景: 归一化剥离控制序列并截断
   假设 标题文本含 OSC/CSI/ESC/C0C1/方向控制字符
   当 服务归一化该文本时
-  那么 剥离全部控制序列、折叠空白为单空格、UTF-8 码点安全截断到 max-title-bytes 并 trimEnd
+  那么 标题输出剥离全部控制序列、折叠空白为单空格、UTF-8 码点安全截断到 max-title-bytes 并 trimEnd
 
 场景: fallback 词数与字节双帽
   假设 首条消息文本超过 fallbackMaxWords 或 fallbackMaxBytes
   当 服务导出 fallback 时
-  那么 先取前 fallback-max-words 个空白词再截 fallback-max-bytes 字节，两帽取更严者
+  那么 标题输出先取前 fallback-max-words 个空白词再截 fallback-max-bytes 字节，两帽取更严者
 
 场景: rename 钉住标题
   假设 会话已有自动标题或尚无标题
   当 调 rename 写入合法文本时
-  那么 supersede 在途自动生成并 append source=user 的 session/title（messageSeqs=[]），此后自动生成停止调度
+  那么 日志中出现 supersede 在途自动生成与 source=user 的 session/title（messageSeqs=[]），此后自动生成停止调度
 
 场景: rename 空归一化拒绝
   假设 rename 收到归一化为空的输入（纯控制字符/空白）
@@ -709,22 +709,22 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: refresh 解钉
   假设 有 standing user 钉且 refresh 到达
   当 无 provider 时 refresh
-  那么 同步重导 fallback 覆盖用户钉；有 provider 时 supersede 后按 logged route 启动一次生成
+  那么 标题输出同步重导 fallback 覆盖用户钉；有 provider 时 supersede 后按 logged route 启动一次生成
 
 场景: provider 启动双门
   假设 pending 在册
   当 request/header 事件晚于该消息且 route 与主请求一致时
-  那么 启动 provider 生成；header 不晚于消息的事件序不启动
+  那么 启动 provider 生成并在日志中出现生成请求；header 不晚于消息的事件序不启动
 
 场景: fork 不触发
   假设 会话由 fork 创建（parentSession 存在）
   当 首条合格用户消息到达时
-  那么 不调度 provider 生成（fallback 仍可用）
+  那么 不调度 provider 生成，仅输出 fallback 标题
 
 场景: supersession 中止在途生成
   假设 provider 生成在途且新合格消息到达（或 rename/refresh 竞入）
   当 服务 supersede 时
-  那么 在途工作被中止（revision++），陈旧完成的四重校验（注册/revision/活跃槽/会话身份）拒绝提交
+  那么 在途工作被中止（revision++），陈旧结果的四重校验（注册/revision/活跃槽/会话身份）返回错误拒绝提交
 
 场景: provider 单槽注册
   假设 已有一个 provider 在册且未开始 disposal
@@ -734,7 +734,7 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: provider 结果校验拒绝畸形
   假设 provider 返回畸形结果（title 非串/空、messageSeqs 空/无序/越快照）
   当 服务校验该结果时
-  那么 拒绝提交并保持既有标题不变
+  那么 返回错误拒绝提交并保持既有标题不变
 
 场景: 持久化往返 fold 最新胜
   假设 会话日志含多个 session/title 事件
@@ -744,37 +744,37 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: titleInput 有界聚合
   假设 会话累计大量合格用户消息
   当 折叠 titleInput 投影时
-  那么 状态保持 {first, count, lastSeq} 有界聚合，不随日志长度增长
+  那么 状态输出保持 {first, count, lastSeq} 有界聚合，不随日志长度增长
 
 场景: 字节上限在日志与派发之前抛
   假设 provider 准备的输入超过 max-input-bytes
   当 执行标题 LLM 请求时
-  那么 在 append 日志与派发之前即拒绝
+  那么 在 append 日志与派发之前即返回错误拒绝
 
 场景: route 解析三级
   假设 配置了显式 provider/model 对
   当 解析 route 时
-  那么 显式对优先；未配对时用 logged route；两者皆无报错
+  那么 显式对优先；未配对时用 logged route；两者皆无返回错误
 
 场景: provider/model 成对校验
   假设 配置只给 provider 或只给 model
   当 激活期校验该配置时
-  那么 拒绝（provider and model must be supplied together）
+  那么 返回错误拒绝（provider and model must be supplied together）
 
 场景: timeoutMs 上限
   假设 timeoutMs 超过 MAX_TIMER_DELAY_MS
   当 激活期校验该配置时
-  那么 拒绝（must not exceed 2^31-1）
+  那么 返回错误拒绝（must not exceed 2^31-1）
 
 场景: 先记录后派发
   假设 标题 LLM 请求通过输入帽检查
   当 执行时
-  那么 先 append session/title-llm-request（记录在失败时也存留）再流式
+  那么 先在日志中 append session/title-llm-request（失败时输出的记录也存留）再流式
 
 场景: 迟到成功拒绝
   假设 流期间或完成后 deadline/abort 触发
   当 迟到的成功结算到达时
-  那么 仍按取消拒绝，不提交
+  那么 仍按取消返回错误拒绝，不提交
 
 场景: finish 分类
   假设 流正常结算
@@ -784,12 +784,12 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: first-prompt 解析七案
   假设 模型输出含首非空行/星号整行强调/内部强调/多行
   当 provider 解析输出时
-  那么 取首非空行；整行星号包裹剥离（inner 含 marker 则保留原行）；纯 reasoning 流与工具块拒绝
+  那么 标题输出取首非空行；整行星号包裹剥离（inner 含 marker 则保留原行）；纯 reasoning 流与工具块返回错误拒绝
 
 场景: first-prompt 只收 stop
   假设 模型以 tool-calls 或 max-tokens 结束
   当 provider 解释响应时
-  那么 拒绝（逐字文案 'title output must contain text only'/'title output reached maxOutputTokens'）
+  那么 返回错误拒绝（逐字文案 'title output must contain text only'/'title output reached maxOutputTokens'）
 
 场景: first-prompt 系统提示逐字
   假设 first-prompt provider 构造标题请求
@@ -799,22 +799,22 @@ Rule: REQ-FR-SESSION-24 — 会话标题生成面
 场景: 装配默认双行启用
   假设 headless/tui 入口装载默认 bundle
   当 列举装配行时
-  那么 session-title 行（5/40/80）与 session-title-llm 行（挂 first-prompt，5/10/4096/4096/60000）在册且启用
+  那么 装配输出中 session-title 行（5/40/80）与 session-title-llm 行（挂 first-prompt，5/10/4096/4096/60000）在册且启用
 
 场景: sdk/acp 标题行禁用
   假设 sdk/acp 入口装载默认 bundle
   当 列举装配行时
-  那么 session-title-llm 行在册但 disabled:true，session-title 服务行保留启用（dsh sdk-app/acp-app 同型：两入口 patch 只禁 LLM 行，fallback 标题仍可用；本勘误 2026-11-11 经用户裁决，对勘真源 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）
+  那么 装配输出中 session-title-llm 行在册但 disabled:true，session-title 服务行保留启用（dsh sdk-app/acp-app 同型：两入口 patch 只禁 LLM 行，fallback 标题仍可用；本勘误 2026-11-11 经用户裁决，对勘真源 packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9）
 
 场景: 跨字段校验拒绝
   假设 fallback-max-bytes > max-title-bytes
   当 激活期再校验该行时
-  那么 拒绝（must not exceed maxTitleBytes）
+  那么 返回错误拒绝（must not exceed maxTitleBytes）
 
 场景: golden 对拍含标题行
   假设 22e golden fixture 已重生成（含标题行）
   当 headless 全流程对拍时
-  那么 fr 会话日志与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）
+  那么 fr 会话日志输出与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）
 
 ## Dependencies
 

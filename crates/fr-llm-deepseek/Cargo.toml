@@ -1,6 +1,6 @@
 [package]
 name = "fr-llm-deepseek"
-description = "Fly Rafter DeepSeek provider: Anthropic Messages protocol adapter (serialize, SSE translate, replay, credentials)"
+description = "Fly Rafter DeepSeek provider: the deepseek-messages protocol adapter (serialize, SSE translate, replay, credentials)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -20,8 +20,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use fr_wire::services::working_directory;
 use fr_wire::services::{agent, llm, subagents};
-use fr_working_directory::wire as working_directory;
 
 use crate::config::Config;
 use crate::engine::Connection;
@@ -760,7 +760,7 @@ mod tests {
     /// The service faces (the fr-wire vocabulary spellings).
     const AGENT: &str = fr_wire::services::agent::SERVICE_NAME;
     const LLM: &str = fr_wire::services::llm::SERVICE_NAME;
-    const WD: &str = fr_working_directory::wire::SERVICE_NAME;
+    const WD: &str = fr_wire::services::working_directory::SERVICE_NAME;
     const SUBAGENTS: &str = fr_wire::services::subagents::SERVICE_NAME;
 
     /// Builds a scripted link answering the SDK service faces.
@@ -1152,10 +1152,10 @@ mod tests {
             if service == AGENT && method == fr_wire::services::agent::METHOD_CREATE {
                 return Ok(json!({ "sessionId": payload["sessionId"] }));
             }
-            if service == WD && method == fr_working_directory::wire::METHOD_ENSURE {
+            if service == WD && method == fr_wire::services::working_directory::METHOD_ENSURE {
                 return Ok(json!({ "cwd": "/work/lazy" }));
             }
-            if service == WD && method == fr_working_directory::wire::METHOD_SET {
+            if service == WD && method == fr_wire::services::working_directory::METHOD_SET {
                 return Ok(json!({ "cwd": "/work/changed" }));
             }
             Ok(json!({}))
@@ -1186,7 +1186,7 @@ mod tests {
         let recorded = calls.lock().expect("calls lock").clone();
         let ensure = recorded
             .iter()
-            .find(|(_, method, _)| *method == fr_working_directory::wire::METHOD_ENSURE)
+            .find(|(_, method, _)| *method == fr_wire::services::working_directory::METHOD_ENSURE)
             .expect("the ensure call");
         assert_eq!(ensure.2["agent"], json!("fresh"));
     }

@@ -23,3 +23,47 @@ pub const INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
 
 /// The agent-loop face's initial `out` buffer (see the module docs).
 pub const AGENT_LOOP_INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
+
+/// Extracts the message from one outbound failure detail document
+/// (`{"error": "<message>"}`), falling back to the raw detail text.
+///
+/// The service faces report failures as a JSON detail document; plugins
+/// that surface the remote error to the model want the message, not the
+/// envelope. The helper lives here (the cross-plugin contract file) so
+/// consumers do not link the owning plugin's rlib for one function.
+#[must_use]
+pub fn error_message(detail: &str) -> String {
+    let start = detail.find("{\"error\":").unwrap_or(0);
+    serde_json::from_str::<serde_json::Value>(&detail[start..])
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| detail.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::error_message;
+
+    #[test]
+    fn error_message_unwraps_the_detail_envelope() {
+        assert_eq!(
+            error_message("{\"error\":\"working-directory: cd must not be empty\"}"),
+            "working-directory: cd must not be empty"
+        );
+        assert_eq!(
+            error_message("prefix {\"error\":\"plain\"}"),
+            "plain",
+            "the envelope may follow a transport prefix"
+        );
+        assert_eq!(
+            error_message("plain transport text"),
+            "plain transport text",
+            "a bare detail passes through"
+        );
+    }
+}

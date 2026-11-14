@@ -8,10 +8,10 @@
 //! the fr-approval spelling established.
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
+use fr_wire::services::working_directory;
 use fr_wire::services::{
     agent, approval, session_persistence, session_projections, session_query, system_prompt, tools,
 };
-use fr_working_directory::wire as working_directory;
 use serde_json::{Value, json};
 
 use crate::manager::{ChildCreate, ChildRoute, Observation, Seams};

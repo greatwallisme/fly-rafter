@@ -10,9 +10,9 @@ Fly Rafter（飞椽，命令 `fr`）：以 Dougong 为基座的 Rust 版 agent h
 - dougong：crates.io https://crates.io/crates/dougong ，本机 `~/project/dougong`（内核设计裁决见其 `doc/research/dougong-design.md`）
 - deepseek-harness：https://github.com/deepseek-ai/deepseek-harness.git ，本机 `~/project/reference/cordis/deepseek-harness`（行为权威规格：其 `docs/architecture.md`、`docs/tool-catalog.md`、`docs/config-catalog.md`）
 
-## 当前阶段（2026-10-29）
+## 当前阶段（2026-11-14）
 
-M1 实现进行中，已落切片（均按七步合约流闭环、四门全绿）：fr-config 分层编译（切片 1-6，dump-config 系 CLI 前置）；fr-session v4 全量（SESSION 82 真实/0/26）；fr-llm seam+三 provider（LLM 40/40 全真实）；fr-agent-loop（AGENT-LOOP 23 真实+3 跨切片 skip：fiber_realm Phase 18/provider_retry llm-retry 外/header_reason fr-session 侧）；fr-system-prompt+loop 桥（PROMPT 46 真实+1 跨切片 skip=working-directory context Phase 18）；Phase 14 全收口（2026-10-29）：fr-tools+fr-guard 两件+fr-approval+fr-permission-presets+fr-session projections 缝+fr-sandbox（TOOLS 19/19、APPROVAL 15/15、SANDBOX 9/9 全真实绑定零跳过，liveness 三需求 Honored；批 3 Q-A…Q-F 裁决=调度测试落 driver.rs 且 TOOLS 边界扩 fr-agent-loop、深度 16=TS 类型层勘误、never 审计对勘误、ask id UUID v4、竞速载体=工具管线、观察策略=fs 工具域 Phase 16）。测试基线 workspace 1111 tests；guard 四 spec 绿（TOOLS/APPROVAL/SANDBOX/LLM），其余 pending 态随各 Phase 转绿。下一片：fr-tools-builtin+fr-shell（Phase 16，Q92-A builtin-tools spec 扩 `crates/fr-shell/**` 单合同双 crate；Q93-A 域服务 provider 全归 fr-tools-builtin、fr-shell 仅 provide shell/subprocess/jobs；Q94-A 拆 16a shell 组/16b 文件组/16c 任务状态/16d 交互+会话查询/16e PTY+persistent/16f web+skill+lsp+目录+内省；Q95-A catalog 脚本 Q89-A 判例同款（python3+FR_DSH_SOURCE+--check，抽取源 docs/tool-catalog.md）；Q96-A run_code+subagent 族场景绑跨切片 skip；Q97-A 每工具一件全 schema 钉测覆盖其全部形状/约束场景）。绑定回放脚本：`scripts/bind-session-tests.py` / `bind-config-tests.py` / `bind-prompt-tests.py`（draft-specs 全量重生成后必须重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 extract-prompts --check 钉测按设计 fail）。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
+M1-M4 已交付（headless / TUI / ACP / SDK 四入口），M5 Web 延后（PRD 18.5 仅能力清单）。Phase 36（review 清单全批）36a-36h 已收口，当前只剩 36i（P2 批：文档真源/criterion 基准/生成式目录文档/知识层 weak-then 收紧/首启噪音核验/无 CI 声明）。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（112 个测试二进制；`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。绑定回放脚本：`scripts/bind-session-tests.py` / `bind-config-tests.py` / `bind-prompt-tests.py` / `bind-tui-tests.py`（draft-specs 全量重生成后必须重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 extract-prompts --check 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。无 CI：四关与合约门禁为本地执行回执，提交前必须本地跑通 `scripts/check.sh`，回执写入提交说明。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
 
 ## 文档地图（真源优先级）
 
@@ -20,7 +20,9 @@ M1 实现进行中，已落切片（均按七步合约流闭环、四门全绿�
 2. `doc/coverage-audit.md` —— PRD 与合约的覆盖度审计（17 处缺口及修复记录）
 3. `doc/requirements-intake.md` —— KLL 导入源（20 个 `<!-- agent-spec:requirement -->` 标记块）；`doc/requirements-deferred-web.md` —— Web 块（M5 延后，用户裁决）
 4. `knowledge/requirements/` —— 20 个 accepted 需求（107 条 MUST 条款），由 intake 导入生成的派生物
-5. `specs/generated/` —— 20 份任务合约草稿（`satisfies: [REQ-*]`；`pending_*` 测试选择器待对应里程碑绑定真实测试）
+5. `specs/generated/` —— 任务合约（`satisfies: [REQ-*]`；`pending_*` 测试选择器待对应里程碑绑定真实测试）
+6. `doc/m1-acceptance.md` —— M1 六条验收标准的证据索引与 criterion 基准数字（复现命令同文件）
+7. `doc/catalog/` —— 生成式目录文档（tool-catalog 真实装配快照 / config-catalog 四 profile 合并），`--check` 门随 quality 合约
 
 ## 常用命令
 

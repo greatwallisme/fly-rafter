@@ -7,7 +7,7 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Fly Rafter file-backed credentials provider: the .credentials.yaml document face, owner-only permission gate, watch hot-publish loop, and locked read-modify-write path (dsh credentials-local 1:1)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

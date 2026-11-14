@@ -28,7 +28,7 @@ Rule: REQ-FR-PROMPT-1 — section 注册与插值
 场景: 变量插值与 tool-order 重排
   假设 section 文本含占位变量且注册工具集变化
   当 组装提示词时
-  那么 占位变量替换为运行时值，工具说明 section 按当前工具集与 tool-order 重排
+  那么 输出占位变量替换为运行时值，工具说明 section 按当前工具集与 tool-order 重排
 
 Rule: REQ-FR-PROMPT-2 — orders 权威
 
@@ -41,7 +41,7 @@ Rule: REQ-FR-PROMPT-3 — 身份句与开关
 场景: 身份句默认渲染
   假设 include-harness-identity 保持默认 true
   当 组装提示词时
-  那么 section 序列含 You are an AI agent powered by Fly Rafter.
+  那么 section 序列包含 You are an AI agent powered by Fly Rafter.
 
 场景: 身份句可关闭与前缀
   假设 include-harness-identity 为 false 且 persona-prefix 非空
@@ -53,215 +53,215 @@ Rule: REQ-FR-PROMPT-4 — AGENTS.md 注入
 场景: 项目指令进入 agent-instructions
   假设 工作目录存在 AGENTS.md
   当 组装提示词时
-  那么 其内容进入 agent-instructions section
+  那么 其内容输出进入 agent-instructions section
 
 Rule: REQ-FR-PROMPT-5 — 脚本抽取禁手抄
 
 场景: 提示词常量与 dsh 源逐字一致
   当 以抽取脚本生成提示词常量并与 dsh 源文件比对时
-  那么 除身份句外逐字一致
+  那么 输出除身份句外逐字一致
 
 Rule: REQ-FR-PROMPT-3 — 计划模式文案
 
 场景: plan-mode 文案与 base patch 逐字
   假设 计划模式启用
   当 组装计划模式 section 时
-  那么 文案与 dsh base patch 的 plan-mode 行逐字一致
+  那么 输出文案与 dsh base patch 的 plan-mode 行逐字一致
 
 Rule: REQ-FR-PROMPT-4 — 无 AGENTS.md 负向
 
 场景: 无 AGENTS.md 不产生空 section
   假设 工作目录无 AGENTS.md
   当 组装提示词时
-  那么 不存在空的 agent-instructions section
+  那么 输出中不存在空的 agent-instructions section
 
 Rule: REQ-FR-PROMPT-2 — working-directory context
 
 场景: working-directory context 跟随 cwd
   假设 会话工作目录变更
   当 组装 runtime-context 时
-  那么 WORKING_DIRECTORY context 反映新 cwd
+  那么 输出 WORKING_DIRECTORY context 反映新 cwd
 
 Rule: REQ-FR-PROMPT-6 — 组装确定性
 
 场景: 同序工具名排序与未列工具
   假设 两个 section 同 order、工具集含 toolOrder 未列出项
   当 组装时
-  那么 同 order 按 name 码元序排列，未列工具按字典序插入 unlisted 标记位
+  那么 输出同 order 按 name 码元序排列，未列工具按字典序插入 unlisted 标记位
 
 Rule: REQ-FR-PROMPT-2 — SECTION_ORDERS 全表（枚举生成）
 
 场景: section HARNESS_IDENTITY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 HARNESS_IDENTITY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section DEPLOYMENT_PERSONA_PREFIX 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 DEPLOYMENT_PERSONA_PREFIX 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section PLAN_POLICY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 PLAN_POLICY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TEAM_POLICY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TEAM_POLICY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section PTC_ONLY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 PTC_ONLY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section FILE_REFERENCE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 FILE_REFERENCE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_BASH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_BASH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_PWSH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_PWSH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_READ 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_READ 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WRITE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WRITE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_EDIT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_EDIT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_GLOB 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_GLOB 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_GREP 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_GREP 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_JOBS 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_JOBS 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_PTY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_PTY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WEB_SEARCH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WEB_SEARCH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WEB_FETCH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WEB_FETCH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_LSP 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_LSP 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_SESSION_QUERY 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_SESSION_QUERY 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_GOAL 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_GOAL 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_WORKFLOW 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_WORKFLOW 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_RALPH 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_RALPH 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_SUBAGENT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_SUBAGENT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_REPORT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_REPORT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOL_COMPUTER_USE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOL_COMPUTER_USE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section MCP_SERVERS 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 MCP_SERVERS 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section TOOLS_SDK 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 TOOLS_SDK 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section DELIVERABLE_FILE_REFERENCES 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 DELIVERABLE_FILE_REFERENCES 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section STRUCTURED_OUTPUT 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 STRUCTURED_OUTPUT 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section HARNESS_SOURCE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 HARNESS_SOURCE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section WEB_SURFACE 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 WEB_SURFACE 时
-  那么 序值与 dsh index.ts:131 全表一致
+那么 序值输出与 dsh index.ts:131 全表一致
 
 场景: section DEPLOYMENT_PERSONA_SUFFIX 序值
   假设 读取 SECTION_ORDERS 常量表
   当 查 DEPLOYMENT_PERSONA_SUFFIX 时
-  那么 序值与 REQ-FR-PROMPT-7 全表逐字一致
+  那么 序值输出与 REQ-FR-PROMPT-7 全表逐字一致
 
 Rule: REQ-FR-PROMPT-4 — AGENTS.md 注入形态
 
 场景: 注入为 user 消息 system-reminder 帧
   假设 工作目录存在 AGENTS.md
   当 组装提示词时
-  那么 内容渲染为 user 消息、包裹 system-reminder 帧、首行 "Instructions from: <path>"，而非 system section
+  那么 输出内容渲染为 user 消息、包裹 system-reminder 帧、首行 "Instructions from: <path>"，而非 system section
 
 场景: 变更与删除再注入
   假设 会话中 AGENTS.md 被修改或删除
   当 fs 工具触碰该嵌套指令文件后组装时
-  那么 以 Updated/removed 语义再注入且触发再投影
+  那么 以 Updated/removed 语义再注入并输出更新，且触发再投影
 
 场景: 尺寸门控与去重
   假设 指令文件超 maxSourceBytes 1MiB 或同组重复
@@ -273,12 +273,12 @@ Rule: REQ-FR-PROMPT-6 — section 唯一性与字面保留
 场景: complete section 唯一
   假设 多个提供者竞逐 complete section
   当 waterfall 结算时
-  那么 至多一个生效且恢复唯一 prompt section；refreshContext 仅重跑 context 节
+  那么 生效并输出至多一个 prompt section；refreshContext 仅重跑 context 节
 
 场景: interpolate false 保留字面
   假设 section 声明 interpolate:false 且文本含 {{var}}
   当 组装时
-  那么 {{var}} 按字面保留不替换
+  那么 输出 {{var}} 按字面保留不替换
 
 ## Dependencies
 

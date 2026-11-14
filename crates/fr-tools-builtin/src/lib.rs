@@ -3,9 +3,9 @@
 //! `tool-pwsh` + `shell-env` + `working-directory`, one crate per PRD
 //! 4.5 and Q93-A.
 //!
-//! The 16a slice lands the shell-group two tools and their two
-//! in-crate domain services. The tools consume their executor through
-//! the fr-shell wire faces (`'shell'` resolve/start/result, `'jobs'`
+//! The crate carries the full built-in tool set and its in-crate domain
+//! services. The shell-group tools consume their executor through the
+//! fr-shell wire faces (`'shell'` resolve/start/result, `'jobs'`
 //! wait/read/kill/remove); the dougong per-instance lock spans a whole
 //! wire call, so the tool bodies never block on their own service and
 //! every cross-plugin wait rides the registry's bounded faces.

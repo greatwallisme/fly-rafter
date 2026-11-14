@@ -37,3 +37,9 @@ dougong = { workspace = true }
 fr-config.workspace = true
 dougong-dylib = { workspace = true }
 tokio = { workspace = true }
+# The M1 deriveMessages benchmark (PRD 22 frozen-request projection).
+criterion.workspace = true
+
+[[bench]]
+name = "derive_messages"
+harness = false

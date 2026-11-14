@@ -7,7 +7,7 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Fly Rafter wire shape library: service seams, event vocabulary, ids, and the cross-plugin DTOs"
 
 [dependencies]
 # The kernel ABI: the vtable scaffolding module mirrors HostExports (the

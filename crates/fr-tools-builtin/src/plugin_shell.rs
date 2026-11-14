@@ -211,8 +211,12 @@ impl WireSeams {
             .map_err(|error| format!("working-directory encode failed: {error}"))?;
         let reply = self
             .link
-            .require(fr_working_directory::wire::SERVICE_NAME, method, &bytes)
-            .map_err(|detail| fr_working_directory::outbound::Outbound::message_of(&detail))?;
+            .require(
+                fr_wire::services::working_directory::SERVICE_NAME,
+                method,
+                &bytes,
+            )
+            .map_err(|detail| fr_wire::outbound::error_message(&detail))?;
         let parsed: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("working-directory decode failed: {error}"))?;
         parsed
@@ -491,11 +495,19 @@ impl Seams for WireSeams {
     }
 
     fn working_directory_ensure(&self, agent: &str) -> Result<String, String> {
-        self.working_directory_call(fr_working_directory::wire::METHOD_ENSURE, agent, None)
+        self.working_directory_call(
+            fr_wire::services::working_directory::METHOD_ENSURE,
+            agent,
+            None,
+        )
     }
 
     fn working_directory_set(&self, agent: &str, path: &str) -> Result<String, String> {
-        self.working_directory_call(fr_working_directory::wire::METHOD_SET, agent, Some(path))
+        self.working_directory_call(
+            fr_wire::services::working_directory::METHOD_SET,
+            agent,
+            Some(path),
+        )
     }
 
     fn shell_env_collect(
@@ -4949,7 +4961,10 @@ mod tests {
         let calls = far.calls.lock().expect("calls");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "working-directory");
-        assert_eq!(calls[0].1, fr_working_directory::wire::METHOD_ENSURE);
+        assert_eq!(
+            calls[0].1,
+            fr_wire::services::working_directory::METHOD_ENSURE
+        );
         assert_eq!(calls[0].2, serde_json::json!({ "agent": "s1" }));
     }
 
@@ -4971,7 +4986,7 @@ mod tests {
         let calls = far.calls.lock().expect("calls");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "working-directory");
-        assert_eq!(calls[0].1, fr_working_directory::wire::METHOD_SET);
+        assert_eq!(calls[0].1, fr_wire::services::working_directory::METHOD_SET);
         assert_eq!(calls[0].2, serde_json::json!({ "agent": "s1", "path": "" }));
     }
     /// The inspect pair keeps its registration rows reachable with

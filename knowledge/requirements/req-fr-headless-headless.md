@@ -30,12 +30,12 @@ Rule: REQ-FR-HEADLESS-1 — CLI 与 stdin 规则
 场景: 裸连字符从 stdin 读整段任务
   假设 TASK 为裸 - 且 stdin 提供整段任务文本
   当 运行 fr headless 加该参数时
-  那么 整段文本作为任务且不再等待更多输入
+  那么 整段文本作为任务并输出，且不再等待更多输入
 
 场景: 给了 TASK 不读 stdin
   假设 命令行已给定 TASK
   当 运行时
-  那么 stdin 被忽略且不阻塞
+  那么 stdin 被忽略且不阻塞（输出无读取）
 
 场景: 无 TASK 且 stdin 为 TTY 报 usage error
   假设 终端交互运行且未给 TASK
@@ -64,7 +64,7 @@ Rule: REQ-FR-HEADLESS-3 — --json 事件流
 场景: --json 首末事件定型
   假设 --json 模式运行成功
   当 解析 stdout 事件流时
-  那么 首事件 type 为 session，末事件 type 为 final 且答案无损
+  那么 输出首事件 type 为 session，末事件 type 为 final 且答案无损
 
 场景: 中间事件类型齐备
   假设 任务触发工具调用
@@ -83,7 +83,7 @@ Rule: REQ-FR-HEADLESS-5 — 截断与错误事件
 场景: 值截断封顶
   假设 某 tool_result 值超过 8 KiB
   当 输出该事件时
-  那么 值被截断且标 truncated 为 true，单行不超过 32 KiB
+  那么 输出值被截断且标 truncated 为 true，单行不超过 32 KiB
 
 场景: 运行错误输出 error 无 final
   假设 --json 模式运行失败
@@ -100,14 +100,14 @@ Rule: REQ-FR-HEADLESS-6 — 审批 fail-closed
 场景: danger-full-access 直接放行
   假设 FR_PERMISSION_MODE 为 danger-full-access
   当 工具执行时
-  那么 策略为 never 且工具直接执行
+  那么 返回策略为 never 且工具直接执行
 
 Rule: REQ-FR-HEADLESS-7 --session-id 续用
 
 场景: 续用已持久化会话
   假设 存在一个已持久化的非 fork 非 子代理会话
   当 以 --session-id 指定该 id 运行时
-  那么 接续其历史继续且新事件追加到原会话
+  那么 接续其历史继续且新事件出现在原会话日志
 
 场景: 不存在的 session id 失败
   假设 --session-id 指向不存在的会话
@@ -124,7 +124,7 @@ Rule: REQ-FR-HEADLESS-8 — 装配约束
 场景: headless 装配无交互运行时
   假设 headless profile 装配完成
   当 检查装配产物时
-  那么 无 Host/HTTP/Web 运行时插件、无交互式凭证插件、无 UI answerer
+  那么 装配输出中无 Host/HTTP/Web 运行时插件、无交互式凭证插件、无 UI answerer
 
 Rule: REQ-FR-HEADLESS-1 — help
 
@@ -142,7 +142,7 @@ Rule: REQ-FR-HEADLESS-9 — 续用与输出硬细则
 场景: key 级截断与降级梯
   假设 事件含超长 key 与超大值
   当 boundJsonLine 处理时
-  那么 key 与字符串值均封顶 8KiB，行超限依次降级为标量加 truncated 再到仅 type
+  那么 输出 key 与字符串值均封顶 8KiB，行超限依次降级为标量加 truncated 再到仅 type
 
 场景: 采纳四拒与 live 拒绝
   假设 --session-id 分别指向 preset 不匹配、子代理、cwd 不一致或已被 live Agent 占用的会话
@@ -157,12 +157,12 @@ Rule: REQ-FR-HEADLESS-9 — 续用与输出硬细则
 场景: final 来源与提前唤醒抑制
   假设 会话日志含多段 assistant 文本且某子代理在收尾时提前唤醒主循环
   当 汇总输出时
-  那么 final 取 durable log 最后一段非空 assistant text，唤醒以 seq 未变且无存活子判定抑制、继续等待
+  那么 输出 final 取 durable log 最后一段非空 assistant text，唤醒以 seq 未变且无存活子判定抑制、继续等待
 
 场景: usage 累加与省略
   假设 同一 step 跨两次 attempt 且其中一次无 usage 样本
   当 投影事件时
-  那么 有效样本跨 attempt 累加；任一 attempt 无样本则整 step 省略 usage
+  那么 有效样本跨 attempt 累加；任一 attempt 无样本则整 step 输出省略 usage
 
 场景: tool_result 仅 append 投影
   假设 某工具结果曾被压缩替换（surfaceOp 非 append）

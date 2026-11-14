@@ -23,10 +23,9 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
-# rlib faces only: the wire vocabulary stays single-sourced in the owner
-# crate (the tools_client judgment — wire DTOs of a boundary never get
-# local copies). fr-tools-builtin consumes this rlib for the service face
-# constants its ensure/set seams require.
+# The cross-plugin wire vocabulary (the service face lives in
+# `fr_wire::services::working_directory`; consumers depend on fr-wire, not
+# on this plugin's rlib — the release duplicate-export finding, 2026-11-14).
 fr-wire = { workspace = true }
 
 # Kernel family edge for the C-ABI dylib artifact (PRD 4.5): the plugin

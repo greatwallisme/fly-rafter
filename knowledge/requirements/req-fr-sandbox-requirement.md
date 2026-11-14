@@ -25,24 +25,24 @@ Rule: REQ-FR-SANDBOX-1 — 三预设与覆盖
 场景: 默认 workspace-write 与 root
   假设 未设置 FR_PERMISSION_MODE
   当 解析权限模式时
-  那么 生效 workspace-write 且 workspace root 为进程启动 cwd
+  那么 输出生效工作区写模式且工作区 root 为进程启动 cwd
 
 场景: read-only 与 danger-full-access 预设
   假设 FR_PERMISSION_MODE 分别为 read-only 与 danger-full-access
   当 解析时
-  那么 沙箱模式对应生效且审批按公式 mode === 'danger-full-access' ? 'never' : 'ask' 联动
+  那么 沙箱模式对应生效并输出，且审批按公式 mode === 'danger-full-access' ? 'never' : 'ask' 联动
 
 场景: 两层默认并存
   假设 未设置 FR_PERMISSION_MODE 且读取插件 schema 缺省
   当 分别取插件缺省与装配生效值时
-  那么 插件 schema 缺省 read-only、装配层生效 workspace-write，两层并存均须复现
+  那么 输出中插件 schema 缺省 read-only、装配层生效工作区写模式，两层并存均须复现
 
 Rule: REQ-FR-SANDBOX-2 — 策略文本快照
 
 场景: 解析后策略文本进入 runtime-context
   假设 任意请求准备就绪
   当 构造 runtime-context 快照时
-  那么 解析后的策略文本写入快照，且完整当前值跟随保留历史之后
+  那么 解析后的策略文本写入快照文件，且完整当前值跟随保留历史之后
 
 Rule: REQ-FR-SANDBOX-3 — 执行体后端链
 
@@ -68,14 +68,14 @@ Rule: REQ-FR-SANDBOX-3 — 平台后端选择
 场景: 按平台解析执行体后端
   假设 分别在 linux、macos、windows 目标声明下解析
   当 选择沙箱执行体时
-  那么 依次命中 bubblewrap/Landlock、Seatbelt、ACL restricted-token 链
+  那么 选路返回依次命中 bubblewrap/Landlock、Seatbelt、ACL restricted-token 链
 
 Rule: REQ-FR-SANDBOX-4 — fence 边界语义细节
 
 场景: fence 边界语义与 dsh 对齐
   假设 temp 根位于 workspace 内、或 workspace 与候选路径互为包含
   当 判定边界时
-  那么 workspace 内 temp 根拒绝（不因在 workspace 内而放行）、双向包含合并能力、缺失路径按拼写比较；观察状态策略（dsh fs-observation-policy）属 fs 工具域，随工具切片验证（2026-10-29 Q-F 裁决）
+  那么 工作区内 temp 根返回错误拒绝（不因在工作区内而放行）、双向包含合并能力、缺失路径按拼写比较；观察状态策略（dsh fs-observation-policy）属 fs 工具域，随工具切片验证（2026-10-29 Q-F 裁决）
 
 ## Dependencies
 

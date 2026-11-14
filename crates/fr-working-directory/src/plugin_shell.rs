@@ -621,17 +621,19 @@ mod tests {
     #[test]
     fn outbound_message_extracts_the_error_body() {
         assert_eq!(
-            Outbound::message_of("{\"error\":\"working-directory: cd must not be empty\"}"),
+            fr_wire::outbound::error_message(
+                "{\"error\":\"working-directory: cd must not be empty\"}"
+            ),
             "working-directory: cd must not be empty"
         );
         assert_eq!(
-            Outbound::message_of(
+            fr_wire::outbound::error_message(
                 "require working-directory.2 failed with host status 2: {\"error\":\"working-directory: cd must not be empty\"}"
             ),
             "working-directory: cd must not be empty"
         );
         assert_eq!(
-            Outbound::message_of("plain transport text"),
+            fr_wire::outbound::error_message("plain transport text"),
             "plain transport text"
         );
     }

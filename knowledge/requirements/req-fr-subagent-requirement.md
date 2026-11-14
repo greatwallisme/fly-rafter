@@ -37,12 +37,12 @@ Rule: REQ-FR-SUBAGENT-1 — spawn 生命周期
 场景: catalog 与生命周期事件
   假设 子代理自创建到结束
   当 检查父日志与事件时
-  那么 父日志含 subagent/catalog 分块清单，subagent/start 与 subagent/end 事件载荷含 runId/provider/id/local 与 stopReason
+  那么 父日志包含 subagent/catalog 分块清单，subagent/start 与 subagent/end 事件载荷含 runId/provider/id/local 与 stopReason
 
 场景: 重复 id 拒绝
   假设 请求的 child id 已存在
   当 创建时
-  那么 报 subagent "X" already exists 码 DUPLICATE_CHILD
+  那么 返回错误 subagent "X" already exists 码 DUPLICATE_CHILD
 
 Rule: REQ-FR-SUBAGENT-2 — 结果送达
 
@@ -59,14 +59,14 @@ Rule: REQ-FR-SUBAGENT-2 — 结果送达
 场景: 送达时机
   假设 父会话分别处于运行中与空闲
   当 子代理结束送达时
-  那么 运行中走 steer 队列、空闲走 queue 开新轮
+  那么 运行中走 steer 队列、空闲走 queue 开新轮并输出新 turn/start
 
 Rule: REQ-FR-SUBAGENT-3 — fork 语义
 
 场景: fork 前缀派生
   假设 主会话含三个完成 turn 与一个进行中 turn 时调用 subagent_fork
   当 子会话创建时
-  那么 种子为最后 turn/end 为止的均衡前缀、in-flight 排除、delegationDepth 递增，子以后续冷续重放该 transcript 而非重新 fork
+  那么 输出种子为最后 turn/end 为止的均衡前缀、in-flight 排除、delegationDepth 递增，子以后续冷续重放该 transcript 而非重新 fork
 
 场景: fork 无完成 turn
   假设 父日志无任何完成 turn
@@ -83,7 +83,7 @@ Rule: REQ-FR-SUBAGENT-4 — interrupt_agent
 场景: 非法目标四情形
   假设 分别对不存在目标、自身、他父子代、非活跃后代调用
   当 结算时
-  那么 不存在为 accepted no-op，其余三类报 UNAUTHORIZED
+  那么 不存在为 accepted no-op，其余三类返回 UNAUTHORIZED 错误
 
 Rule: REQ-FR-SUBAGENT-5 — send_message
 
@@ -95,19 +95,19 @@ Rule: REQ-FR-SUBAGENT-5 — send_message
 场景: child 到 parent 中继
   假设 子代理向父发消息
   当 投递时
-  那么 以 Agent <id> sent a message: … 包裹且 source 为 agent-message relay
+  那么 输出以 Agent <id> sent a message: … 包裹且 source 为 agent-message relay
 
 场景: external 与缺席目标
   假设 对 external child 发消息、缺席 direct child 发消息
   当 结算时
-  那么 external 报 NOT_CONTINUABLE，缺席者自持久层冷续后送达
+  那么 external 返回 NOT_CONTINUABLE 错误，缺席者自持久层冷续后送达
 
 Rule: REQ-FR-SUBAGENT-6 — list_agents
 
 场景: 清单行格式与空态
   假设 存在直接子代与孙代、另有 one-shot 子代
   当 分别以 children 与 descendants scope 列举时
-  那么 children 仅直接子代，descendants 前序含 parent 与 depth；one-shot 不列；空时渲染 (no subagents)
+  那么 列表输出 children 仅直接子代，descendants 前序含 parent 与 depth；one-shot 不列；空时渲染 (no subagents)
 
 场景: 诊断行与状态
   假设 catalog 存在损坏记录且部分子代活跃
@@ -119,47 +119,47 @@ Rule: REQ-FR-SUBAGENT-7 — 容量与深度
 场景: 激活池超限
   假设 活跃子代达 maxActiveSubagents 上限后再次 spawn
   当 结算时
-  那么 报 subagent limit reached (active child limit: N) 文案且建议等待或收敛
+  那么 返回错误文案 subagent limit reached (active child limit: N) 且建议等待或收敛
 
 场景: 深度超帽
   假设 委派深度达 maxDepth 后继续委派
   当 结算时
-  那么 报 subagent depth D exceeds maxDepth M；到帽 agent 收到逐字 Delegation depth 上下文
+  那么 返回错误 subagent depth D exceeds maxDepth M；到帽 agent 收到逐字 Delegation depth 上下文
 
 场景: maxDepth 能力门控
   假设 provider 无 depthLimit 能力而配置数字 maxDepth
   当 装载时
-  那么 失败并报 cannot enforce maxDepth (no depthLimit capability) 指引 provider-managed
+  那么 失败并返回错误 cannot enforce maxDepth (no depthLimit capability) 指引 provider-managed
 
 Rule: REQ-FR-SUBAGENT-8 — preset 门控
 
 场景: 独立 preset 能力校验
   假设 fork（inheritsParentContext）请求自定义 agentPreset
   当 结算时
-  那么 UNSUPPORTED_CAPABILITY does not support independent agent preset selection；spawn 路径合法放行并 append agent-preset/selected 与 subagent/descriptor
+  那么 返回 UNSUPPORTED_CAPABILITY does not support independent agent preset selection；spawn 路径合法放行并在日志中 append agent-preset/selected 与 subagent/descriptor
 
 场景: 冷续投影要求
   假设 独立选 preset 的子代理进程消失后冷续
   当 恢复时
-  那么 preset 投影存在则恢复，缺失报 NOT_RESUMABLE
+  那么 preset 投影存在则恢复，缺失返回 NOT_RESUMABLE 错误
 
 Rule: REQ-FR-SUBAGENT-9 — 委托策略
 
 场景: 子审批与沙箱委托
   假设 父会话携带沙箱 override 与 Full-access preset 委派子代理
   当 子会话组装时
-  那么 子审批策略钉 never、委托事实以 delegation 来源事件留存、子获固定委派上下文文案
+  那么 子审批策略钉 never、委托事实以 delegation 来源事件留存于文件、子获固定委派上下文文案并输出
 
 Rule: REQ-FR-SUBAGENT-10 — ACP 桥与排除
 
 场景: ACP 桥端到端委派
   假设 外部 ACP agent 进程可用
   当 通过 subagent-acp 委派任务时
-  那么 任务完成结果回流主会话且权限请求默认 reject
+  那么 任务结算结果回流主会话且权限请求默认返回 reject
 
 场景: 委派桥清单仅含 ACP
   当 列举全部委派桥时
-  那么 仅存在 subagent-acp，无 claude-code 与 codex 桥
+  那么 输出仅存在 subagent-acp，无 claude-code 与 codex 桥
 
 场景: 桥的 stopReason 与诊断映射
   假设 外部 ACP agent 分别以 end_turn、max_tokens、refusal、cancelled、max_turn_requests 结束
@@ -169,14 +169,14 @@ Rule: REQ-FR-SUBAGENT-10 — ACP 桥与排除
 场景: 桥的权限策略
   假设 permission 配置为 reject 或 allow，外部 agent 请求权限
   当 应答时
-  那么 reject 模式回 cancelled（denied），allow 模式选择首个 allow_once 或 allow_always 选项
+  那么 reject 模式返回 cancelled（denied），allow 模式选择首个 allow_once 或 allow_always 选项
 
 Rule: REQ-FR-SUBAGENT-11 — 外部 provider 线上面
 
 场景: 外部 provider 注册与能力门控
   假设 注册 acp provider（四项能力 false、inheritsParentContext false）
   当 请求携带 agentOptions、agentPreset、outputSchema 或数字 maxDepth 时
-  那么 以 UNSUPPORTED_CAPABILITY 拒绝，provider-managed 深度放行
+  那么 返回 UNSUPPORTED_CAPABILITY 拒绝，provider-managed 深度放行
 
 场景: 外部运行结算与停止
   假设 两个外部子任务分别运行中与已结算
@@ -186,7 +186,7 @@ Rule: REQ-FR-SUBAGENT-11 — 外部 provider 线上面
 场景: external 子代语义
   假设 对外部子代发送消息、列举、interrupt
   当 结算时
-  那么 send_message 报 NOT_CONTINUABLE、list 不列出、interrupt 永久停止
+  那么 send_message 返回 NOT_CONTINUABLE 错误、list 不列出、interrupt 永久停止
 
 ## Dependencies
 

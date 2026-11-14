@@ -4816,3 +4816,48 @@ D. 文档明令+fr 宿主改 multi-thread runtime——fr 侧一行改动+内核
 **实证**：/tmp/fr-36h/ 战役（16 并发真进程 boot）修前 ~12%/boot relay 失败；heal 探针 168.871µs/467.976µs；修后 160/160 绿；sigint 单测载具修前 1/16 败（resume 子进程 exit 1）、修后 24/24 绿。
 
 **修复候选**（dougong 工作树，未提交）：cache_state 改为 Active 时 mark_active 先于 swap+notify；非 Active 时 mark_inactive 后于 swap+notify。不变量=「mirror=Active ⇒ 服务 strict 可解析」，且 active set 在撤回方向保持保守超集（槽位清除仍是唯一可见性门）。
+
+## 2026-11-14 — 36i 开工勘察（P2 批六项，HEAD 0a56752）
+
+**恢复态**：PLAN_ID=2026-10-21-agent-spec-contracts-from-prd；工作树干净；36a-36h 全收口；队列只剩 36i。
+
+### 1 文档真源漂移（P2-1）事实清单
+- `doc/prd.md:5` 版本 v1.1（2026-10-21）；决策记录已至 55 条（`doc/prd.md:836`，最后一条 2026-11-14 lsp）；`doc/prd.md:10` 基座仍写 dougong 0.3.0（现行 0.10.1）。
+- `.planning/.../task_plan.md:6` 头部仍写「M2 TUI 完成，下一里程碑 M3 ACP」；M3/M4 已于 :179/:196 标 complete；Phase 28 表 :207 仍 in_progress（28c/d/e 已由 Phase 36e/f/g 兑现）。
+- `CLAUDE.md` 当前阶段段仍写 2026-10-29 / M1 进行中 / 下一片 Phase 16。
+- `crates/fr/Cargo.toml:3` 描述停在「dump CLI surface (... arrive with the full M1 host slice)」。
+- `crates/fr-agent-loop/Cargo.toml:11` description.workspace=true → 继承 `Cargo.toml:58` 的「Fly Rafter wire shape library」（错位）；`fr-wire`/`fr-credentials`/`fr-credentials-local` 同继承（fr-wire 可视为合理，另两件需自有描述）。
+- 额外发现（review 未列）：`crates/fr-llm-deepseek/Cargo.toml:3` 写「Anthropic Messages protocol adapter」（协议名错，实为 DeepSeek provider）；`crates/fr-headless/Cargo.toml:3` 写「the runner faces arrive with the Phase 18 runner slices」（Phase 18 已完成）；`crates/fr-tools-builtin/Cargo.toml:3` 写「the 16a shell-group slice」（实为全量内建工具集）。
+- `README.md:10` 写「workspace 44 个 crate」，实际 members=49（`Cargo.toml:4-57`）；`README.md:39` 仍写 lsp 为诚实空壳、三包「Phase 36g 立项」，36g 已交付。
+
+### 2 基准验收（P2-2）事实
+- 现有唯一基准下限测试 `crates/fr-agent-loop/src/agent_events.rs:1139`（100k 帧 <5s，注释明确「the recorded figure prints for the acceptance review」）。
+- workspace 无 criterion 依赖；本机 cargo 缓存已有 criterion-0.7.0/criterion-plot-0.6.0（可离线）。
+- `deriveMessages` 公共面：`crates/fr-session/src/session.rs:59` `Session::new`、:181 `append_surface`、:338 `derive_messages`（有尾增长缓存，:701 测试钉缓存语义）。
+- 需求面：`doc/requirements-intake.md:2681` REQ-FR-AGENT-LOOP-5「基准测试 MUST 纳入 M1 验收」；场景 `doc/requirements-intake.md:2748`；PRD 22 `doc/prd.md:766`。
+- 仓库无 M1 验收记录文档（rg「M1 验收」仅 PRD/coverage-audit 命中）。
+
+### 3 生成式目录文档（P2-3）事实
+- PRD 21 `doc/prd.md:754` 文档即生成物；PRD 20 `doc/prd.md:743` 每里程碑收尾更新等价物。
+- quality spec 已有场景「生成式文档无漂移」（`specs/generated/task-req-fr-quality-requirement.spec.md:86-89`，Test=`generated_docs_replay_without_drift`），绑 `crates/fr/tests/quality_scope_gates.rs:705`，脚本清单 `CHECK_SCRIPTS` :517-523。
+- 现有生成器产物均为代码/场景而非用户文档：`scripts/generate-tool-catalog.py` 产 catalog_gen.rs；`scripts/gen-catalog-scenarios.py` 产 /tmp 场景文本。
+- config 侧真实装配可导出：`fr dump-config-schema --profile headless` 输出 21 entries（`x-fr.entries[].{path,id,name,status,configRef}` + `$defs.config0…`），EXIT=0（本机 target/debug/fr）。
+- tools 侧真实装配可导出：`tools` 服务 `METHOD_LIST_ALL=16`（`crates/fr-tools/src/service.rs:91`）返回 `{schemas: listed_tools_for(agent)}`，元素含 name/description/parameters/output（`crates/fr-tools/src/registry.rs:215,401-426`）。
+- dsh 对位格式：`~/project/reference/cordis/deepseek-harness/docs/config-catalog.md`（生成头 + 每包 inject/source/声明块）。
+
+### 4 知识层 weak-then（P2-4）事实
+- 实测 `lint-knowledge --gate`：1177 诊断（1173 Warning + 4 Info），其中 `requirement-weak-then` **1106**（review 记 1,078，36g 新增 lsp 后漂移）；其余 48 single-statement / 6 ears-subject / 6 bcp14 / 5 compound / 4 clause-uncovered 等。
+- 规则实现：`agent-spec-1.4.0/src/spec_knowledge/lint.rs:172-225` — Then 行含 weak 词（works/handles it/is supported/succeeds/完成/正常）或缺 observable 词表（stdout/stderr/file/status/response/contains/returns/writes/persists/visible/error/exits/appears/emits/lists/shows/created/available/输出/响应/状态码/文件/包含/返回/错误/出现/展示/创建）即告警。
+- 分布：builtin-tools 326、config 275、session 124、tui 49、prompt 44、agent-loop 33、llm 28、sdk 27、ptc 23、acp 20、subagent 19、compaction 18、tools 18、mcp 17、scope 13、approval 12、lsp 12、quality 12、headless 10、commands 8、credentials 6、sandbox 6、projections 6。
+- 932 条去重消息；Top-15 消息族覆盖 160 行/6 文件（31×「序值与 dsh index.ts:131 全表一致」、26× TUI 键位表、19× 入表面判定、19× 事件逐字节还原、executionMode 族 35× 等）。
+- 真源链路：`doc/requirements-intake.md` → `requirements import`（status 重置 proposed，需逐条 re-accept）→ `draft-specs`（无 id 过滤，全量重生成会把选择器回退 pending）→ bind 脚本仅 session/config/prompt/tui 可用；其余 spec 的内联绑定须 HEAD 恢复/手工回植（Phase 24/22a 判例）。CLAUDE.md 明令「KLL 与草稿是派生物，不要手改」。
+
+### 5 首启 parked 噪音（P2-5）实测
+- 发射点 `crates/fr/src/assembly.rs:682-684`（rearm_parked 对非必需驻留槽 warn_startup）。
+- 2026-11-14 在 HEAD 0a56752 复现：四个入口全新 FR_HOME 各跑 `--help`，stderr 均 **0 行**（headless stdout 20 行、tui 1、acp 3、sdk 3；profiles/storages 已创建证明 boot 真跑）。review 在 79fcda0 观察到的三行首启噪音在现行装配下不可复现（机制仍活，host_boot 关闭 token-meter 测试仍走该臂）。
+- 结论候选：已随 36f/36g 装配演化自然消解；可记录证据不改码，或防御性降为 debug 级（需裁）。
+
+### 6 无 CI 声明（P2-6）
+- `README.md:35-36` 已有「无 CI：四关与合约门禁为本地执行回执」；`CLAUDE.md` 质量门段列了 check.sh 与固定 commit 获取，但无显式「无 CI，提交前必须本地跑 check.sh，回执入提交说明」句。
+
+**六项性质**：1/5/6 为文档与记录；2 为新增 dev 工具与验收记录；3 为生成器+门禁扩展；4 为需求真源文本收紧（治理管线最重）。设计分叉见呈报。

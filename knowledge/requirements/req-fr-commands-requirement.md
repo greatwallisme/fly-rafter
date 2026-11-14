@@ -28,14 +28,14 @@ Rule: REQ-FR-COMMANDS-1 — 解析
 场景: 正则与 rawInput 保真
   假设 输入分别为 /goal 上下文含双空格、/goal、/1bad、裸 /
   当 parseCommand 结算时
-  那么 首例 name 为 goal 且 rawInput 原样含双空格；/goal 命中空参；/1bad 与裸 / 不命中且不记日志、交模型普通输入
+  那么 解析输出首例 name 为 goal 且 rawInput 原样包含双空格；/goal 命中空参；/1bad 与裸 / 不命中且不记日志、交模型普通输入
 
 Rule: REQ-FR-COMMANDS-2 — 注册
 
 场景: 重名与遮蔽
   假设 同层注册重复名、另一 agent 层注册同名命令
   当 注册与列举时
-  那么 同层报 already registered；scoped 层遮蔽 global；list 名称序；变更发 commands/change
+  那么 同层返回错误 already registered；scoped 层遮蔽 global；list 输出名称序；变更发 commands/change 事件
 
 Rule: REQ-FR-COMMANDS-3 — 生命周期事件
 
@@ -59,35 +59,35 @@ Rule: REQ-FR-COMMANDS-4 — 内置命令
 场景: /goal 附件规则
   假设 create 带附件与非 create 子命令带附件
   当 分发时
-  那么 前者以 Reference attachments for the goal objective. followup 入队，后者报错
+  那么 前者以 Reference attachments for the goal objective. followup 入队并输出，后者返回错误
 
 场景: /compact 全分支
   假设 空闲无历史、空闲有历史、带参数、压缩被取消四种输入
   当 分发时
-  那么 分别回 No compactable history yet.、Compacted N history items (~M tokens).、Usage: /compact (no arguments)、Compaction cancelled.
+  那么 分别返回 No compactable history yet.、Compacted N history items (~M tokens).、Usage: /compact (no arguments)、Compaction cancelled.
 
 场景: /feedback 与 /permission
   假设 /feedback 空白与有文本、/permission 空参与未知名
   当 分发时
-  那么 feedback 报必填文案或成功文案并落 log-only 记录；permission 报当前 preset 表或 unknown preset 文案，合法名切换成功回 preset X
+  那么 feedback 返回必填文案或成功文案并落 log-only 记录；permission 返回当前 preset 表或 unknown preset 文案，合法名切换成功回 preset X
 
 场景: /plan 文案族
   假设 依次 /plan off（活动/非活动/待进入取消）、/plan 开启消息、/plan off 带附件
   当 分发时
-  那么 off 文案族按态回正确一条；非 off 消息经 agent.steer 以用户消息转发并回开启文案；off 带附件报 Attachments cannot accompany /plan off.
+  那么 off 文案族按态返回正确一条；非 off 消息经 agent.steer 以用户消息转发并回开启文案；off 带附件返回错误 Attachments cannot accompany /plan off.
 
 Rule: REQ-FR-COMMANDS-5 — 无 help 命令
 
 场景: /help 未注册
   当 输入 /help 时
-  那么 宿主注册表无 help 命令，按未知命令路径处理
+  那么 宿主注册表输出中无 help 命令，按未知命令路径处理
 
 Rule: REQ-FR-COMMANDS-6 — headless 不解析
 
 场景: 任务文本不触发命令分发
   假设 任务文本以 /compact 开头
   当 headless 处理时
-  那么 整段文本作为任务交给模型，不触发命令分发
+  那么 整段文本作为任务交给模型并输出，不触发命令分发
 
 Rule: REQ-FR-COMMANDS-7 — 交互入口提交
 

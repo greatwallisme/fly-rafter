@@ -26,13 +26,13 @@ Rule: REQ-FR-TOOLS-1 — 注册与 schema
 
 场景: 工具注册元数据齐备
   当 注册任一内置工具时
-  那么 名称、JSON Schema、executionMode、presentation 元数据与说明 section order 全部登记
+  那么 注册表输出名称、JSON Schema、executionMode、presentation 元数据与说明 section order 全部登记
 
 Rule: REQ-FR-TOOLS-2 — 执行管线
 
 场景: 管线事件顺序
   当 任一工具执行时
-  那么 顺序为 createExecution、pre-execute、guards、execute、post-execute、tool/call 加 tool/result
+  那么 调用顺序输出为 createExecution、pre-execute、guards、execute、post-execute、tool/call 加 tool/result
 
 场景: pre-execute deny 短路执行
   假设 tools/pre-execute waterfall 返回 deny
@@ -44,74 +44,74 @@ Rule: REQ-FR-TOOLS-3 — 调度
 场景: exclusive 串行屏障
   假设 模型一次请求多个 exclusive 工具调用
   当 执行时
-  那么 按模型序逐个执行，无并发重叠
+  那么 按模型序逐个执行并输出结果，无并发重叠
 
 场景: parallel 有界滚动池
   假设 模型一次请求多个 parallel 工具调用
   当 执行时
-  那么 并发数不超过有界池上限，全部完成后才结算 step
+  那么 并发数不超过有界池上限并输出，全部结算后才结算 step
 
 场景: concludeTurn 调用终结 turn
   假设 模型请求 concludeTurn 类调用
   当 其 tool/result 提交后
-  那么 turn 终结且不再开启下一 step
+  那么 输出 turn 终结且不再开启下一 step
 
 Rule: REQ-FR-TOOLS-4 — schema 推断对齐
 
 场景: schema 类型推断与 dsh 一致
   当 对相同参数对象运行类型推断时
-  那么 推断产出与 dsh schema.ts 的结果一致
+  那么 推断产出输出与 dsh schema.ts 的结果一致
 
 Rule: REQ-FR-TOOLS-2 — guards 防重复风暴
 
 场景: 重复调用达阈值触发守卫
   假设 同一工具被重复调用达到提醒阈值
   当 守卫链结算时
-  那么 按阈值档位注入提醒（阈值取自默认 [3, 5, 8]）
+  那么 按阈值档位注入提醒（阈值输出取自默认 [3, 5, 8]）
 
 Rule: REQ-FR-TOOLS-3 — 混合调度组屏障
 
 场景: exclusive 与 parallel 混合分组屏障
   假设 模型一次请求依次含 parallel 组、exclusive 组、parallel 组
   当 分组调度时
-  那么 组间按模型序串行推进，exclusive 组内串行、parallel 组内有界并发
+  那么 输出组间按模型序串行推进，exclusive 组内串行、parallel 组内有界并发
 
 Rule: REQ-FR-TOOLS-1 — presentation 元模型
 
 场景: presentation 推断与 dsh 一致
   当 对相同工具运行呈现元数据推断时
-  那么 结果与 dsh presentation.ts 一致
+  那么 渲染结果输出与 dsh presentation.ts 一致
 
 Rule: REQ-FR-TOOLS-2 — 参数快照冻结
 
 场景: 执行中参数快照不可变
   假设 createExecution 已冻结参数快照
   当 执行期间原始参数对象被修改时
-  那么 工具体看到的仍为快照值
+  那么 工具体看到的仍为快照值（输出不变）
 
 Rule: REQ-FR-TOOLS-5 — schema 白名单与推断
 
 场景: 超集键拒绝与深嵌套编译
   假设 工具 schema 含白名单外键、另一工具含 16 层以上嵌套
   当 注册时
-  那么 超集键注册失败；深嵌套 schema 迭代编译无递归、不设运行时深度上限（栈安全，2026-10-29 Q-B 勘误：原「回退 JsonValue」系 dsh TS 类型层推断非运行时行为）
+  那么 超集键注册返回错误失败；深嵌套 schema 迭代编译输出无递归、不设运行时深度上限（栈安全，2026-10-29 Q-B 勘误：原「回退 JsonValue」系 dsh TS 类型层推断非运行时行为）
 
 场景: additionalProperties 非显式布尔拒绝
   假设 object 类 schema 的 additionalProperties 缺省或为非布尔值
   当 注册时
-  那么 拒绝；仅显式 true/false 被接受
+  那么 返回错误拒绝；仅显式 true/false 被接受
 
 Rule: REQ-FR-TOOLS-2 — guards 求值与 post-execute 结算
 
 场景: guards 仅 allow 时求值且单调
   假设 pre-execute 裁决为 deny 或 ask
   当 该调用进入守卫阶段时
-  那么 guards 不求值；allow 路径上守卫状态跨 waterfall 单调，不允许已触发档位回退
+  那么 guards 不求值并输出 allow；allow 路径上守卫状态跨 waterfall 单调，不允许已触发档位回退
 
 场景: guard 拒绝仍过 post-execute
   假设 guards 拒绝了某调用
   当 结算管线时
-  那么 该调用仍经过 tools/post-execute 后产出拒绝结果
+  那么 该调用仍经过 tools/post-execute 后返回拒绝结果
 
 场景: post-execute block 双替换抛 TypeError
   假设 tools/post-execute 裁决同时替换 value 与 content
@@ -123,24 +123,24 @@ Rule: REQ-FR-TOOLS-3 — 池上限与惰性重分类
 场景: parallel 池上限默认 10
   假设 一批 parallel 调用超过 10 个且配置未覆盖 maxParallelToolCalls
   当 调度时
-  那么 同时在飞不超过 10，完成即递补
+  那么 同时在飞不超过 10，结算即输出递补结果
 
 场景: 注册表变更触发惰性重分类
   假设 并行组执行中某未启动调用的 executionMode 被注册表更新为 exclusive
   当 填池扫描到该调用时
-  那么 并行组在此处断开，该调用按新屏障语义执行
+  那么 输出并行组在此处断开，该调用按新屏障语义执行
 
 场景: concludeTurn 错误结果不终结 turn
   假设 concludeTurn 类调用产出错误结果
   当 其 tool/result 提交后
-  那么 turn 不终结且继续下一 step；仅成功结果终结 turn
+  那么 输出 turn 不终结且继续下一 step；仅成功结果终结 turn
 
 Rule: REQ-FR-TOOLS-6 — 执行态探针
 
 场景: 执行态只读探针
   假设 一次执行携带调用方信号
   当 以 token 查询 abort-state 时
-  那么 未中止答 aborted=false；中止后答 aborted=true 且超时来源携 timeoutCode；未知 token 答 aborted=false（与取消方法的无操作语义一致）
+  那么 探针返回未中止时 aborted=false；中止后返回 aborted=true 且超时来源携 timeoutCode；未知 token 返回 aborted=false（与取消方法的无操作语义一致）
 
 ## Dependencies
 

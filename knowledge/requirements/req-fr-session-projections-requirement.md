@@ -26,40 +26,40 @@ Rule: REQ-FR-SESSION-PROJECTIONS-1 — 独立激活与纯日志退化
 场景: 投影服务缝由独立激活 provide
   假设 装配引导完成
   当 检查两工件 descriptor 与服务解析
-  那么 fr-session-projections 提供 session-projections 且 inject 含 session-persistence，fr-session 仅提供 session-persistence，全部消费者按名解析到新激活
+  那么 装配输出中 fr-session-projections 提供 session-projections 且 inject 包含 session-persistence，fr-session 仅提供 session-persistence，全部消费者按名解析到新激活
 
 场景: sp 投影方法带退役
   假设 fr-session 工件收到 1000+ 号段方法（原共享投影带）
   当 按名 require session-persistence 携带该选择子
-  那么 报 unknown session-persistence method 文案，投影带随拆分退役
+  那么 返回错误 unknown session-persistence method 文案，投影带随拆分退役
 
 Rule: REQ-FR-SESSION-PROJECTIONS-2 — grant 按名重定向
 
 场景: 注册族 grant 落新激活
   假设 注册族（presets/wd/token-meter/sandbox/tools-builtin/subagent）已 grant("session-projections", 自身服务)
   当 投影激活 STATE_OF relay 调用注册族 fold 端点
-  那么 调用成功且注册族代码零改
+  那么 调用返回成功且注册族代码零改
 
 Rule: REQ-FR-SESSION-PROJECTIONS-3 — 冷读腿经 sp 读面
 
 场景: relay 冷读走 persistence 读面
   假设 投影激活持有 fold 单元且该 (session, unit) 无 cell
   当 STATE_OF relay 触发冷读
-  那么 投影激活 require session-persistence 的 persisted cold-read，以回复日志驱动 fold 端点并缓存 cell
+  那么 投影激活 require session-persistence 的 persisted cold-read 并返回 fold 应答，以回复日志驱动 fold 端点并缓存 cell
 
 Rule: REQ-FR-SESSION-PROJECTIONS-4 — 装配行与工件
 
 场景: bundle 行解析到投影工件
   假设 四个入口 bundle 编译并引导装配
   当 解析全部插件行
-  那么 session-projections 行解析到 fr-session-projections 工件并 committed，host_boot 清单含该工件
+  那么 装配输出中 session-projections 行解析到 fr-session-projections 工件并 committed，host_boot 清单包含该工件
 
 Rule: REQ-FR-SESSION-PROJECTIONS-5 — 反环验收
 
 场景: serial 反环连绿
   假设 拆分后的完整装配
   当 serial 连续运行 acp_delegate e2e
-  那么 ≥6 连绿且零挂死零 reentrancy_cycle 快败
+  那么 e2e 输出 ≥6 连绿且零挂死零 reentrancy_cycle 快败
 ## Source Trace
 
 - doc/prd.md

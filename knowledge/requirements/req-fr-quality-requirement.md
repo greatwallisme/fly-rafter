@@ -36,70 +36,70 @@ Rule: REQ-FR-QUALITY-2 — 工具链钉死
 
 场景: 工具链与 dougong 一致
   当 读取 rust-toolchain.toml 并与 dougong 对比时
-  那么 1.99.1 补丁级一致且含 wasm32-wasip2 与 musl target
+  那么 输出 1.99.1 补丁级一致且含 wasm32-wasip2 与 musl target
 
 场景: lints 配置与 dougong 对齐
   当 对比 workspace lints 配置与 dougong 的 [workspace.lints] 时
-  那么 rust lints 与 clippy 组合一致且未放宽
+  那么 输出 rust lints 与 clippy 组合一致且未放宽
 
 Rule: REQ-FR-QUALITY-3 — 命名硬约束
 
 场景: 配置键 kebab-case
   假设 新增自有配置键
   当 校验键名时
-  那么 键名为 kebab-case，dsh 协议 wire 字段豁免保持原拼写
+  那么 校验输出键名为 kebab-case，dsh 协议 wire 字段豁免保持原拼写
 
 场景: Rust 标识符无 camelCase
   当 对全部 crate 运行标识符扫描与 clippy 时
-  那么 零 camelCase 标识符，serde rename 对接的 wire 原值除外
+  那么 扫描输出零 camelCase 标识符，serde rename 对接的 wire 原值除外
 
 Rule: REQ-FR-QUALITY-4 — 对照测试锚点
 
 场景: golden session 回放一致
   假设 构造与 dsh 同场景的 v4 会话文件
   当 deriveMessages 重建冻结请求时
-  那么 与 dsh 产出的冻结请求一致
+  那么 输出与 dsh 产出的冻结请求一致
 
 场景: 会话日志逐事件同型
   假设 同一任务在同模型同参数下分别由 fly-rafter 与 dsh 执行
   当 比对双方会话日志时
-  那么 工具名、事件类型与字段名 diff 为空
+  那么 比对输出工具名、事件类型与字段名 diff 为空
 
 场景: wire 一致性三面
   当 分别运行 --json 事件流、SDK 帧、ACP 帧的 wire 一致性测试时
-  那么 三者与 dsh 基准一致
+  那么 三者输出与 dsh 基准一致
 
 Rule: REQ-FR-QUALITY-5 — 文档即生成物
 
 场景: 生成式文档无漂移
   当 重新生成 tool-catalog 与 config-catalog 等价物时
-  那么 与入库版本 diff 为空
+  那么 比对输出与入库版本 diff 为空
 
 Rule: REQ-FR-QUALITY-6 — 禁止放宽
 
 场景: 放宽 lint 的变更被拒绝
   假设 变更引入 lint 放宽或断言弱化
   当 质量门运行时
-  那么 门禁失败且不得合并
+  那么 门禁返回失败且不得合并
 
 Rule: REQ-FR-QUALITY-7 — 缝与事件名逐字
 
 场景: 缝名与事件名清单逐字
   当 列举全部服务缝与事件名时
-  那么 与 PRD 4.4 清单逐字一致
+  那么 输出与 PRD 4.4 清单逐字一致
 
 Rule: REQ-FR-QUALITY-8 — Invoker 消费约束
 
 场景: ctx.get 消费被禁
   当 扫描全部插件 crate 源码时
-  那么 不存在以 ctx.get 消费 Invoker 的用法
+  那么 扫描输出中不存在以 ctx.get 消费 Invoker 的用法
 
 Rule: REQ-FR-QUALITY-9 — 依赖方向
 
 场景: 领域 crate 依赖入口即失败
   假设 某领域 crate 引用了入口 crate
   当 运行结构检查时
-  那么 检查失败，门禁不通过
+  那么 检查返回失败，门禁不通过
 
 ## Dependencies
 

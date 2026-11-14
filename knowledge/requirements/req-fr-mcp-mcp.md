@@ -30,19 +30,19 @@ Rule: REQ-FR-MCP-1 — 双 transport
 场景: stdio 服务器连接
   假设 配置了一个 stdio MCP 服务器
   当 建立连接并完成握手时
-  那么 连接就绪且子进程环境为净化父环境加配置 env，可列举工具
+  那么 连接就绪且子进程环境为净化父环境加配置 env，列举返回工具清单
 
 场景: Streamable HTTP 服务器连接
   假设 配置了一个 Streamable HTTP MCP 服务器
   当 建立连接并完成握手时
-  那么 连接就绪且请求携带配置 url 与 headers，可列举工具
+  那么 连接就绪且请求携带配置 url 与 headers，列举返回工具清单
 
 Rule: REQ-FR-MCP-2 — 命名空间与动态注册
 
 场景: 工具以命名空间前缀注册
   假设 已连接一个 MCP 服务器
   当 列举其工具时
-  那么 工具以命名空间前缀按 raw JSON Schema 动态注册进 ToolRegistry
+  那么 注册表输出工具以命名空间前缀按 raw JSON Schema 动态注册
 
 Rule: REQ-FR-MCP-3 — 资源工具
 
@@ -60,17 +60,17 @@ Rule: REQ-FR-MCP-2 — 工具命名模式
 场景: stdio 工具命名模式
   假设 已连接 stdio 服务器 server-a 且其工具名为 raw-tool
   当 注册进 ToolRegistry 时
-  那么 注册名严格为 mcp__server-a__raw-tool
+  那么 注册表输出注册名严格为 mcp__server-a__raw-tool
 
 场景: server 名约束
   假设 服务器名含非法字符或超过 32 字符
   当 配置加载时
-  那么 拒绝（须 [A-Za-z0-9_-]{1,32} 且实例间唯一）
+  那么 返回错误拒绝（须 [A-Za-z0-9_-]{1,32} 且实例间唯一）
 
 场景: 长名有损归一
   假设 server 加 raw 拼接超 64 字符或含非法字符
   当 生成公名时
-  那么 归一到合法形态并追加 _加 12hex sha256 后缀，raw 名仅在 wire tools/call 使用
+  那么 输出归一到合法形态并追加 _加 12hex sha256 后缀，raw 名仅在 wire tools/call 使用
 
 Rule: REQ-FR-MCP-4 — 生命周期
 
@@ -82,48 +82,48 @@ Rule: REQ-FR-MCP-4 — 生命周期
 场景: dispose 语义
   假设 插件被卸载
   当 dispose 结算时
-  那么 停止重连、5s 关闭确认、等待在途尝试与同步链、注销全部工具
+  那么 输出停止重连、5s 关闭确认、等待在途尝试与同步链、注销全部工具
 
 Rule: REQ-FR-MCP-5 — 服务器指令
 
 场景: 指令捕获与超限
   假设 服务器返回 instructions 且长度逼近上限
   当 发布提示词段时
-  那么 以逐字 ### MCP server 头发布为 mcp:<server> 段（interpolate:false），超 32768 字节该次尝试失败
+  那么 输出以逐字 ### MCP server 头发布为 mcp:<server> 段（interpolate:false），超 32768 字节该次尝试失败
 
 Rule: REQ-FR-MCP-6 — 重连
 
 场景: 退避与稳定窗
   假设 连续 3 次连接失败
   当 计算重试延迟时
-  那么 依次 500ms、1000ms、2000ms（封顶 30000ms）；仅存活满 30000ms 后掉线才重置计数
+  那么 重连依次输出 500ms、1000ms、2000ms（封顶 30000ms）；仅存活满 30000ms 后掉线才重置计数
 
 场景: 重连耗尽
   假设 连续失败超过 10 次
   当 结算时
-  那么 注销全部工具并清指令，日志 giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect
+  那么 注销全部工具并清指令，输出日志 giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect
 
 场景: 断连期间调用
   假设 服务器断连且重连进行中
   当 调用其工具与资源接口时
-  那么 工具保持注册但调用失败，资源请求抛 mcp-client(<server>): server is disconnected，死代在途调用被作废
+  那么 工具保持注册但调用返回错误失败，资源请求抛 mcp-client(<server>): server is disconnected，死代在途调用被作废
 
 Rule: REQ-FR-MCP-7 — 工具同步
 
 场景: 两段式同步与回滚
   假设 新代获取失败与注册表冲突两种故障
   当 同步结算时
-  那么 取代失败旧代不动；注册冲突回滚该服务器全部工具并 contain
+  那么 取代失败返回错误且旧代不动；注册冲突回滚该服务器全部工具并 contain
 
 场景: 重复工具名拒绝
   假设 服务器列表返回同名工具两次
   当 同步时
-  那么 报 server listed tool "X" more than once — invalid tool list
+  那么 返回错误 server listed tool "X" more than once — invalid tool list
 
 场景: list_changed 触发重同步
   假设 服务器发 tools/list_changed 通知
   当 处理时
-  那么 串行重同步且 cacheMode 为 refresh，不打断在途调用
+  那么 输出串行重同步且 cacheMode 为 refresh，不打断在途调用
 
 Rule: REQ-FR-MCP-8 — 工具调用
 
@@ -135,19 +135,19 @@ Rule: REQ-FR-MCP-8 — 工具调用
 场景: 非法结果与 task 工具
   假设 服务器返回不合 schema 的 CallToolResult 与声明 task 必需的工具
   当 结算时
-  那么 分别报 Tool "<raw>" returned an invalid MCP result 与 requires task-based execution 文案
+  那么 分别返回错误文案 Tool "<raw>" returned an invalid MCP result 与 requires task-based execution
 
 场景: 非对象参数坍缩
   假设 模型对某 MCP 工具提交非对象参数
   当 调用时
-  那么 参数坍缩为 {} 上 wire
+  那么 参数坍缩为 {} 上 wire 输出
 
 Rule: REQ-FR-MCP-9 — 内容投影
 
 场景: 特殊内容块逐字投影
   假设 结果分别含 resource_link、audio、embedded resource、未知类型、非对象块
   当 投影时
-  那么 五种情形各自产出逐字占位文案，text 块以换行连接
+  那么 五种情形各自返回逐字占位文案，text 块以换行连接
 
 场景: 图片准入门控
   假设 图片结果分别为合法 canonical base64 且模型支持、与模型不支持 image input

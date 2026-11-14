@@ -7,7 +7,7 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Fly Rafter credential seam vocabulary: the CredentialRef/CredentialKey grammars and the wire DTOs both the service and its consumers speak (dsh credentials 1:1)"
 
 [lib]
 crate-type = ["rlib"]

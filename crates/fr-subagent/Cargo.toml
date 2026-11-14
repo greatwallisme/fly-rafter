@@ -28,11 +28,6 @@ uuid.workspace = true
 # local copies).
 fr-wire = { workspace = true }
 
-# The working-directory seam constants (the tools_client judgment: wire DTOs
-# stay single-sourced in the owner crate; the ensure/set selectors this
-# plugin's directory legs require).
-fr-working-directory = { workspace = true }
-
 # Kernel family edge for the C-ABI dylib artifact (PRD 4.5): the plugin
 # shell links only dougong-abi across the kernel boundary.
 dougong-abi = { workspace = true }

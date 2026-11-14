@@ -25,73 +25,73 @@ Rule: REQ-FR-SCOPE-1 — 排除清单
 场景: 排除项不出现于装配
   假设 全部内置插件注册完成
   当 列举插件与工具名时
-  那么 不含 PRD 19.1 排除清单任一名称
+  那么 输出中不包含 PRD 19.1 排除清单任一名称
 
 Rule: REQ-FR-SCOPE-2 — 偏差治理
 
 场景: 新偏差先记录后实施
   假设 实现中发现新的不可避免偏差
   当 尚未记录到 PRD 19.2 并经用户确认时
-  那么 该偏差不得落地
+  那么 该偏差不得落地（门禁返回失败）
 
 Rule: REQ-FR-SCOPE-3 — 无私有 wire
 
 场景: 官方 API 交互无私有扩展
   当 检查全部对外 HTTP 请求与代码时
-  那么 无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 前缀头
+  那么 请求头输出中无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 前缀头
 
 Rule: REQ-FR-SCOPE-4 — 参照物锚定
 
 场景: dsh 版本锚定
   当 检查参照物路径与版本时
-  那么 锚定 v0.2.1-rc.2 与固定路径，升级需显式决策
+  那么 文件锚定 v0.2.1-rc.2 与固定路径，升级需显式决策
 
 Rule: REQ-FR-SCOPE-1 — 排除工具负向枚举（catalog 生成）
 
 场景: 排除工具 ralph 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 ralph
+那么 列举输出中不存在 ralph
 
 场景: 排除工具 workflow 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 workflow
+那么 列举输出中不存在 workflow
 
 场景: 排除工具 team_task 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 team_task
+那么 列举输出中不存在 team_task
 
 场景: 排除工具 spawn_teammate 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 spawn_teammate
+那么 列举输出中不存在 spawn_teammate
 
 场景: 排除工具 wait_agent 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 wait_agent
+那么 列举输出中不存在 wait_agent
 
 场景: 排除工具 stagehand 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 stagehand
+那么 列举输出中不存在 stagehand
 
 场景: 排除工具 create_worktree 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 create_worktree
+那么 列举输出中不存在 create_worktree
 
 场景: 排除工具 present 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 present
+那么 列举输出中不存在 present
 
 场景: 排除工具 plugin_market 不存在
   假设 全部插件注册完成
   当 列举工具与插件名时
-  那么 不存在 plugin_market
+那么 列举输出中不存在 plugin_market
 
 ## Dependencies
 

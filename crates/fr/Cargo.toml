@@ -1,6 +1,6 @@
 [package]
 name = "fr"
-description = "Fly Rafter host binary: dump CLI surface (assembler, event pump, and entry dispatch arrive with the full M1 host slice)"
+description = "Fly Rafter host binary: composition assembler, event pump, and entry dispatch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

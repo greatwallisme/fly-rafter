@@ -20,7 +20,9 @@ use fr_wire::services::tools::{
     METHOD_REGISTER as METHOD_REGISTER_TOOL, METHOD_UNREGISTER as METHOD_UNREGISTER_TOOL,
     SERVICE_NAME as TOOLS_SERVICE,
 };
-use fr_working_directory::wire::{METHOD_ENSURE, SERVICE_NAME as WORKING_DIRECTORY_SERVICE};
+use fr_wire::services::working_directory::{
+    METHOD_ENSURE, SERVICE_NAME as WORKING_DIRECTORY_SERVICE,
+};
 use serde_json::{Value, json};
 
 use crate::catalog_gen::{LSP_DESCRIPTION, LSP_SECTION_TEXT};

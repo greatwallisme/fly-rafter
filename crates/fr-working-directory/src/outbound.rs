@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::core::{AgentInject, ColdLog, SessionLog};
 use crate::wire::{CHANGE_EVENT, METHOD_CONTEXT_TEXT, METHOD_FOLD, SERVICE_NAME};
+use fr_wire::outbound::error_message;
 use fr_wire::services::{agent, session_persistence, session_projections, system_prompt};
 
 /// The copied vtable wrapper (per-activation lifetime: callable until
@@ -109,25 +110,6 @@ impl Outbound {
             ))
         }
     }
-
-    /// The refusal detail's message body (the fr-approval carrier
-    /// spells refusals as `{"error": <text>}`; the host may prefix the
-    /// detail with its require failure line, so the carrier JSON is
-    /// located by its opening brace and anything else passes through
-    /// verbatim).
-    #[must_use]
-    pub fn message_of(detail: &str) -> String {
-        let start = detail.find("{\"error\":").unwrap_or(0);
-        serde_json::from_str::<Value>(&detail[start..])
-            .ok()
-            .and_then(|parsed| {
-                parsed
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| detail.to_owned())
-    }
 }
 
 // SAFETY: the ABI vtable contract allows require from any plugin
@@ -169,7 +151,7 @@ impl SessionLog for WireSessionLog {
                 session_persistence::METHOD_SESSION_READ,
                 &bytes,
             )
-            .map_err(|(_, detail)| Outbound::message_of(&detail))?;
+            .map_err(|(_, detail)| error_message(&detail))?;
         let parsed: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("session read decode failed: {error}"))?;
         Ok(ColdLog {
@@ -199,7 +181,7 @@ impl SessionLog for WireSessionLog {
                 &bytes,
             )
             .map(|_| ())
-            .map_err(|(_, detail)| Outbound::message_of(&detail))
+            .map_err(|(_, detail)| error_message(&detail))
     }
 }
 
@@ -228,7 +210,7 @@ impl AgentInject for WireAgentInject {
         self.outbound
             .require(agent::SERVICE_NAME, agent::METHOD_INJECT, &bytes)
             .map(|_| ())
-            .map_err(|(_, detail)| Outbound::message_of(&detail))
+            .map_err(|(_, detail)| error_message(&detail))
     }
 }
 
@@ -246,7 +228,7 @@ pub fn declare_change_event(outbound: &Outbound) -> Result<(), String> {
             &declared_event_types_bytes(),
         )
         .map(|_| ())
-        .map_err(|(_, detail)| format!("declare: {}", Outbound::message_of(&detail)))
+        .map_err(|(_, detail)| format!("declare: {}", error_message(&detail)))
 }
 
 /// Registers the `workingDirectory` projection (the relay's third-party
@@ -263,7 +245,7 @@ pub fn register_projection(outbound: &Outbound) -> Result<(), String> {
             &projection_registration_bytes(),
         )
         .map(|_| ())
-        .map_err(|(_, detail)| format!("projection register: {}", Outbound::message_of(&detail)))
+        .map_err(|(_, detail)| format!("projection register: {}", error_message(&detail)))
 }
 
 /// Registers the working-directory runtime context (order 100
@@ -283,7 +265,7 @@ pub fn register_context(outbound: &Outbound) -> Result<(), String> {
             &context_registration_bytes(),
         )
         .map(|_| ())
-        .map_err(|(_, detail)| format!("context register: {}", Outbound::message_of(&detail)))
+        .map_err(|(_, detail)| format!("context register: {}", error_message(&detail)))
 }
 
 /// The declared event types document.

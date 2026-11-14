@@ -34,14 +34,14 @@ Rule: REQ-FR-LLM-1 — adapter 契约
 场景: prepare_call 代际绑定防竞态
   假设 同一 session 连续两次 prepare_call
   当 持过期代际句柄发起调用时
-  那么 过期句柄被拒
+  那么 过期句柄返回错误被拒
 
 Rule: REQ-FR-LLM-2 — GenerateOptions
 
 场景: purpose 标记传递
   假设 压缩引擎与标题生成分别发起请求
   当 构造 GenerateOptions 时
-  那么 purpose 分别为 compaction 与 session-title
+  那么 返回的 purpose 分别为 compaction 与 session-title
 
 Rule: REQ-FR-LLM-3 — StreamChunk 序
 
@@ -53,89 +53,89 @@ Rule: REQ-FR-LLM-3 — StreamChunk 序
 场景: tool arguments 原始串保持
   假设 流中 tool-call-delta 交错到达
   当 拼接 arguments 时
-  那么 拼接结果与 provider 原始 JSON 字符串逐字节一致，tool/call 事件按 unparsed 存储
+  那么 拼接结果输出与 provider 原始 JSON 字符串逐字节一致，tool/call 事件按 unparsed 存储
 
 Rule: REQ-FR-LLM-4 — 三 provider
 
 场景: deepseek 无私有 wire 扩展
   假设 使用 fr-llm-deepseek 发起请求
   当 检查发出的 HTTP 请求时
-  那么 目标为 base-url 加 anthropic-version 头，且无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 头
+  那么 请求输出目标为 base-url 加 anthropic-version 头，且无 dsh_session_log、dsh_plugin_packages 与 x-deepseek-harness 头
 
 场景: openai base-url 覆盖
   假设 配置了自定义 base-url
   当 fr-llm-openai 发起请求时
-  那么 请求发往配置端点而非硬编码地址
+  那么 请求发往配置端点而非硬编码地址并返回响应
 
 场景: anthropic 官方端点
   假设 使用 fr-llm-anthropic
   当 发起请求时
-  那么 请求发往 Anthropic 官方端点且协议头正确
+  那么 请求发往 Anthropic 官方端点，输出协议头正确
 
 Rule: REQ-FR-LLM-5 — 鉴权来源
 
 场景: headless 与 SDK 无交互凭证库
   假设 headless 或 SDK 形态启动
   当 检查装配与凭证读取时
-  那么 仅从环境变量与配置读取，交互式凭证库插件不在装配中
+  那么 凭证仅从环境变量与配置读取，装配输出中无交互式凭证库插件
 
 Rule: REQ-FR-LLM-4 — SSE fixture 回放
 
 场景: dsh 录制 SSE 回放产出相同 chunk 序
   假设 以 dsh 真实响应录制的 SSE fixture 为输入
   当 三 provider 的 SSE 解析器回放该 fixture 时
-  那么 产出的 StreamChunk 序列与 dsh 解析结果一致
+  那么 产出的 StreamChunk 序列输出与 dsh 解析结果一致
 
 Rule: REQ-FR-LLM-2 — 参数透传
 
 场景: 采样参数透传 wire
   假设 GenerateOptions 携带 temperature、max_tokens 与 stop
   当 provider 构造协议请求时
-  那么 三者按协议字段透传
+  那么 三者按协议字段透传并返回响应
 
 Rule: REQ-FR-LLM-6 — 装配结算
 
 场景: max-tokens 与中断的块处理
   假设 流分别以 max-tokens 结束与中途中断
   当 装配结算时
-  那么 max-tokens 丢弃全部 tool-call 块且 envelope 同步过滤；中断仅保留非空白 text 与 reasoning
+  那么 max-tokens 丢弃全部 tool-call 块且 envelope 同步过滤（输出无 tool-call 块）；中断仅保留非空白 text 与 reasoning
 
 Rule: REQ-FR-LLM-3 — StreamChunk 枚举与装配（枚举生成）
 
 场景: chunk block-start 字段
   假设 适配器流式输出
   当 产生 block-start chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk text-delta 字段
   假设 适配器流式输出
   当 产生 text-delta chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk reasoning-delta 字段
   假设 适配器流式输出
   当 产生 reasoning-delta chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk tool-call-delta 字段
   假设 适配器流式输出
   当 产生 tool-call-delta chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk block-end 字段
   假设 适配器流式输出
   当 产生 block-end chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk usage 字段
   假设 适配器流式输出
   当 产生 usage chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: chunk finish 字段
   假设 适配器流式输出
   当 产生 finish chunk 时
-  那么 字段与 dsh types.ts 470 行定义逐字一致
+那么 chunk 字段输出与 dsh types.ts 470 行定义逐字一致
 
 场景: usage 强制先于 finish
   假设 正常结算流
@@ -145,38 +145,38 @@ Rule: REQ-FR-LLM-3 — StreamChunk 枚举与装配（枚举生成）
 场景: 重复 close 忽略
   假设 同一 block 索引收到两次 block-end
   当 装配时
-  那么 首次生效后续忽略
+那么 首次生效后续忽略，日志中仅出现一次
 
 场景: delta 落在已关闭块
   假设 delta 的目标块已 block-end
   当 装配时
-  那么 该 delta 被忽略
+那么 该 delta 被忽略且不输出
 
 场景: 缺 finish 默认 stop
   假设 流结束但无 finish chunk
   当 装配时
-  那么 默认 finish kind 为 stop
+那么 默认返回 finish kind 为 stop
 
 Rule: REQ-FR-LLM-7 — 持久化打包
 
 场景: 内嵌流四 record 打包
   假设 一次成功 step 的 StreamChunk 全集
   当 打包进 assistant/message 时
-  那么 text 与 reasoning 与 tool-call-chunks 与 chunk 四类 record、dt 差分时间、id/name 不全的 tool-call-delta 落 raw、block-start/end 与 usage 与 finish 恒 raw
+  那么 输出 text 与 reasoning 与 tool-call-chunks 与 chunk 四类 record、dt 差分时间、id/name 不全的 tool-call-delta 落 raw、block-start/end 与 usage 与 finish 恒 raw
 
 Rule: REQ-FR-LLM-8 — prepared call 一次性
 
 场景: 二次派发拒绝
   假设 同一 PreparedAdapterCall 的 stream 已被消费
   当 再次派发时
-  那么 报 INVALID_PREPARED_CALL；callConfig 跨代 capability 不匹配亦被拒
+  那么 返回错误 INVALID_PREPARED_CALL；callConfig 跨代 capability 不匹配亦被拒
 
 Rule: REQ-FR-LLM-9 — 重试数值
 
 场景: normal 模式五次退避
   假设 retryable 错误连续发生
   当 重试结算时
-  那么 最多 5 次、backoff 500ms 起步 10s 封顶、jitter 0.1 对称抖动；always 模式不限次数
+  那么 返回最多 5 次、backoff 500ms 起步 10s 封顶、jitter 0.1 对称抖动；always 模式不限次数
 
 Rule: REQ-FR-LLM-10 — deepseek 协议细则
 
@@ -188,7 +188,7 @@ Rule: REQ-FR-LLM-10 — deepseek 协议细则
 场景: message_stop 三重校验
   假设 stop_reason 非法、或存在未闭合块、或 tool arguments 非合法 JSON
   当 message_stop 校验时
-  那么 三种情形均拒绝；正常时 stop_reason 按映射表转 finish kind、usage 以 message_start 起底被 delta 覆盖
+  那么 三种情形均返回错误拒绝；其余情形 stop_reason 按映射表转 finish kind、usage 以 message_start 起底被 delta 覆盖
 
 Rule: REQ-FR-LLM-11 — 适配层收尾与 toolUpdate
 
@@ -200,7 +200,7 @@ Rule: REQ-FR-LLM-11 — 适配层收尾与 toolUpdate
 场景: toolUpdate 能力差异
   假设 同一工具更新分别路由到 anthropic 与 fr-llm-openai 两协议模型（2026-10-27 A2 修订）
   当 应用更新时
-  那么 三 provider 均无 toolUpdate 能力——anthropic in-history 需双 compat 旗标（withhold 不可配）+内置 catalog（fr 无）结构性不可达；openai 两协议维持 Q74-B 判定；一律基线折叠（工具全集每请求重发），延迟装载不可用
+  那么 请求输出中三 provider 均无 toolUpdate 能力——anthropic in-history 需双 compat 旗标（withhold 不可配）+内置 catalog（fr 无）结构性不可达；openai 两协议维持 Q74-B 判定；一律基线折叠（工具全集每请求重发），延迟装载不可用
 
 Rule: REQ-FR-LLM-12 — 形态与命名
 
@@ -212,12 +212,12 @@ Rule: REQ-FR-LLM-12 — 形态与命名
 场景: attribution 头格式与不可抑制
   假设 任意 provider 发起请求
   当 构造 User-Agent 时
-  那么 值为 fly-rafter/<version> (+https://github.com/greatwallisme/fly-rafter) 格式、version 取 crate 元数据，且不存在不携带 attribution 的请求路径
+  那么 输出值为 fly-rafter/<version> (+https://github.com/greatwallisme/fly-rafter) 格式、version 取 crate 元数据，且不存在不携带 attribution 的请求路径
 
 场景: 重放信封 kind 命名
   假设 三 provider 各自产出重放信封
   当 读取 response.kind 时
-  那么 deepseek 侧为 'deepseek-messages'、openai 族为 'fr-openai'、anthropic 族为 'fr-anthropic'；不可用重放降级走 'fr-foreign' 哨兵
+  那么 输出 deepseek 侧为 'deepseek-messages'、openai 族为 'fr-openai'、anthropic 族为 'fr-anthropic'；不可用重放降级走 'fr-foreign' 哨兵
 
 场景: Files 前缀与索引路径逐字
   假设 fr-llm-deepseek 经 Files API 上传一张请求图片
@@ -229,7 +229,7 @@ Rule: REQ-FR-LLM-13 — 重试策略解析诊断
 场景: 诊断文案与校验顺序逐字钉死
   假设 用户在 provider 配置中写非法 retryPolicy
   当 resolveRetryPolicy 拒绝时
-  那么 八条消息与 dsh retry-policy.ts:128-193 逐字同文（含 .backoff 路径中段）、normal 臂校验顺序 maxRetries 先于 retryableCodes 先于 backoff
+  那么 输出八条消息与 dsh retry-policy.ts:128-193 逐字同文（含 .backoff 路径中段）、normal 臂校验顺序 maxRetries 先于 retryableCodes 先于 backoff
 
 ## Dependencies
 

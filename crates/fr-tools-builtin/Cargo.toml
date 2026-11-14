@@ -1,6 +1,6 @@
 [package]
 name = "fr-tools-builtin"
-description = "Fly Rafter built-in model tools (dsh tool-bash + tool-pwsh + shell-env + working-directory parity; the 16a shell-group slice of the builtin-tools contract)"
+description = "Fly Rafter built-in model tools: the shell, file, search, state, interaction, PTY, web, skill, introspection, session-query, and job tool domains (dsh builtin tool-set parity)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,10 +15,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
-# The working-directory service face constants (the tools_client
-# judgment: the wire vocabulary stays single-sourced in the owner crate).
-fr-working-directory = { workspace = true }
-
 dougong-abi.workspace = true
 encoding_rs = "0.8"
 percent-encoding = "2.3"

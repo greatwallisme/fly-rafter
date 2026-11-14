@@ -2,9 +2,10 @@
 //! co-location finding): the version script promotes
 //! `DOUGONG_PLUGIN_EXPORTS` to an exported GC root in every cdylib link,
 //! so the symbol's codegen unit must never share an object with generic
-//! monomorphizations a dependent crate's rlib link could pull —
-//! fr-tools-builtin consumes this crate's rlib for the working-directory
-//! service face constants.
+//! monomorphizations a dependent crate's rlib link could pull. No other
+//! plugin links this rlib since the 2026-11-14 wire move (consumers use
+//! `fr_wire::services::working_directory`); the isolation stays as
+//! defense in depth for release CGU merging.
 
 use dougong_abi::{ABI_VERSION, PluginExports};
 
