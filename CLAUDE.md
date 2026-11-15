@@ -10,16 +10,16 @@ Fly Rafter（飞椽，命令 `fr`）：以 Dougong 为基座的 Rust 版 agent h
 - dougong：crates.io https://crates.io/crates/dougong ，本机 `~/project/dougong`（内核设计裁决见其 `doc/research/dougong-design.md`）
 - deepseek-harness：https://github.com/deepseek-ai/deepseek-harness.git ，本机 `~/project/reference/cordis/deepseek-harness`（行为权威规格：其 `docs/architecture.md`、`docs/tool-catalog.md`、`docs/config-catalog.md`）
 
-## 当前阶段（2026-11-14）
+## 当前阶段（2026-11-15）
 
-M1-M4 已交付（headless / TUI / ACP / SDK 四入口），M5 Web 延后（PRD 18.5 仅能力清单）。Phase 36（review 清单全批）36a-36h 已收口，当前只剩 36i（P2 批：文档真源/criterion 基准/生成式目录文档/知识层 weak-then 收紧/首启噪音核验/无 CI 声明）。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（112 个测试二进制；`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。绑定回放脚本：`scripts/bind-session-tests.py` / `bind-config-tests.py` / `bind-prompt-tests.py` / `bind-tui-tests.py`（draft-specs 全量重生成后必须重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 extract-prompts --check 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。无 CI：四关与合约门禁为本地执行回执，提交前必须本地跑通 `scripts/check.sh`，回执写入提交说明。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
+M1-M4 已交付（headless / TUI / ACP / SDK 四入口），M5 Web 延后（PRD 18.5 仅能力清单）。Phase 36（review 清单全批，36a-36i）、Phase 37（TUI 缺陷回潮根修）、Phase 38（TUI 采纳会话 followup 根修）均已收口；下一入口待用户裁决。各切片账见 `.planning/2026-10-21-agent-spec-contracts-from-prd/task_plan.md`。质量基线：workspace 四关全绿（最新回执 116 个测试二进制；`FR_DSH_SOURCE` 硬依赖），合约 lifecycle 除既定队列外 0 fail；guard 余项=既定裁决队列（config time-context 2、session-v4 1）。绑定回放脚本：`scripts/bind-session-tests.py` / `bind-config-tests.py` / `bind-prompt-tests.py` / `bind-tui-tests.py`（draft-specs 全量重生成后必须重放，其余切片的绑定随各切片提交内联维护；非目标 spec 可 HEAD 恢复+脚本幂等复放验证）。注意：workspace 测试门与 PROMPT lifecycle 需 `FR_DSH_SOURCE=<本机 dsh checkout>`（缺席时 extract-prompts --check 钉测按设计 fail）；长测试任务按「全量落盘 /tmp、单实例、只跑一次」纪律。无 CI：四关与合约门禁为本地执行回执，提交前必须本地跑通 `scripts/check.sh`，回执写入提交说明。入口顺序 headless → TUI → ACP → SDK → web（PRD 第 20 节里程碑 M1-M5）。
 
 ## 文档地图（真源优先级）
 
 1. `doc/prd.md` —— 唯一需求真源（23 节，含决策记录、偏差治理规则）
-2. `doc/coverage-audit.md` —— PRD 与合约的覆盖度审计（17 处缺口及修复记录）
-3. `doc/requirements-intake.md` —— KLL 导入源（20 个 `<!-- agent-spec:requirement -->` 标记块）；`doc/requirements-deferred-web.md` —— Web 块（M5 延后，用户裁决）
-4. `knowledge/requirements/` —— 20 个 accepted 需求（107 条 MUST 条款），由 intake 导入生成的派生物
+2. `doc/coverage-audit.md` —— PRD 与合约的覆盖度审计（16 处缺口即 6 大 10 小，及后续八节审计记录）
+3. `doc/requirements-intake.md` —— KLL 导入源（23 个 `<!-- agent-spec:requirement id=... -->` 标记块）；`doc/requirements-deferred-web.md` —— Web 块（M5 延后，用户裁决）
+4. `knowledge/requirements/` —— 23 个 accepted 需求（201 条 MUST 条款），由 intake 导入生成的派生物
 5. `specs/generated/` —— 任务合约（`satisfies: [REQ-*]`；`pending_*` 测试选择器待对应里程碑绑定真实测试）
 6. `doc/m1-acceptance.md` —— M1 六条验收标准的证据索引与 criterion 基准数字（复现命令同文件）
 7. `doc/catalog/` —— 生成式目录文档（tool-catalog 真实装配快照 / config-catalog 四 profile 合并），`--check` 门随 quality 合约
@@ -45,7 +45,7 @@ python3 scripts/refine-drafts.py   # 依赖行清理 + PRD 4.5 真实 crate 边�
 # 生成器会把需求 id 误写进草稿 frontmatter depends:（该字段只接受 spec 名），必须删除：
 sed -i '/^depends: \[REQ-FR-/d' specs/generated/*.spec.md
 # draft-specs 全量重生成会把 Test 选择器回退为 pending_*；已实现切片须重放幂等绑定脚本：
-python3 scripts/bind-session-tests.py && python3 scripts/bind-config-tests.py   # SESSION 82 真实 / CONFIG 60 真实（重放后核对 lifecycle 基线 82/0/26 与 60/0/259）
+python3 scripts/bind-session-tests.py && python3 scripts/bind-config-tests.py   # 重放后核对 lifecycle 基线：既定队列外 0 fail（config time-context 2、session-v4 1）
 agent-spec requirements questions --knowledge knowledge --specs specs/generated --format json   # 反向访谈问题（blocking 才需处理）
 agent-spec trace REQ-FR-<ID> --specs specs/generated --code .                                   # satisfies 追溯与 liveness
 ```
@@ -94,6 +94,7 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 ## 架构要点（需要跨文件理解的部分）
 
 - **1:1 口径 = 行为与协议对齐**：工具名、提示词文本、会话格式、SDK/ACP wire 逐字对齐 dsh；内部结构按 dougong 插件模型重造，不镜像 dsh 的 TypeScript 模块划分
+- **crate 地图**：宿主 `crates/fr`（`src/main.rs`：装配器+事件泵+入口分发）；入口插件 `fr-headless` / `fr-tui` / `fr-acp` / `fr-sdk`；主循环 `fr-agent-loop`；跨插件契约常量 `fr-wire`；配置 `fr-config`（分层/patch）+ `fr-schema`（rail 声明）；会话日志 `fr-session` + 投影 `fr-session-projections`；其余 48 个 crate：41 个导出 cdylib（插件），7 个纯 rlib 支撑件（`fr-config`/`fr-schema`/`fr-timeout`/`fr-wire`/`fr-credentials`/`fr-mcp-core`/`fr-session-title-llm`）。每个 crate 目录的 `CLAUDE.md` 是该 crate 的局部契约卡（provide/inject/listen、关键文件、数据流、失败面、测试与合约）。
 - **装配完备性纪律**（2026-11-12 /plan 缺陷判例，全文见 `doc/experience/2026-11-12-why-assembly-wiring-gaps-cross-every-gate.md`）：wire 架构下接线义务没有对象引用强制，装配错误表现为运行时 `None` 而非构造期崩溃——必须主动补载体：
   1. 勘察义务=读 dsh 对位包 `index.ts` 的**激活期 effect 全集**（register/grant/declare/listen/provide/setFactory），不是只读要移植的函数；
   2. 合同场景凡消费服务 X 的投影/状态，必须携带「提供方激活期注册 X」场景——消费方存在即注册义务存在；

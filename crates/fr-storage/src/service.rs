@@ -444,6 +444,25 @@ mod tests {
     }
 
     #[test]
+    fn close_releases_the_name_for_reopen() {
+        let (service, root) = service("reopen");
+        let open = json!({
+            "name": "schedule", "version": 1, "tables": ["tasks"], "hasGlobal": false,
+        });
+        serve_json(&service, METHOD_OPEN, &open).unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_COMMIT, &json!({"name": "schedule"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_CLOSE, &json!({"domain": "schedule"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        // The on_close hook removed the facility entry, so the same name
+        // reopens in the same process (the re-activation arm).
+        serve_json(&service, METHOD_OPEN, &open).unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_COMMIT, &json!({"name": "schedule"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
     fn per_record_open_writes_one_document_per_session() {
         let (service, root) = service("per-record");
         let snapshot = serve_json(

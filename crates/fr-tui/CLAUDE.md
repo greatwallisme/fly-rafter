@@ -1,0 +1,44 @@
+# fr-tui（crates/fr-tui/）
+
+TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模态、键路由与终端事件循环。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v8）。
+- provide：`tui-startup`（facts 中继）、`tui-interaction`（审批/提问 answerer 端点）。
+- inject：`agent`, `session-persistence`, `session-query`, `session-projections`, `subagents`, `approval`, `user-questions`, `permission-presets`, `commands`, `attachments`, `session-title`, `llm`。
+- listen：`agent/assistant-stream`, `agent/error`, `agent/status`, `command/executed`, `commands/change`, `session/created`, `session/event`, `subagent/end`, `subagent/start`。
+
+## 关键文件
+
+- `src/plugin_shell.rs` — dylib 壳与入口循环：facts 中继、answerer 端点注册（D31 grant `tui-interaction`）、crossterm 轮询线程、持有终端的 tokio select 循环。
+- `src/model.rs` — 投影模型：`apply_event`/`apply_frames`/`apply_status` 分别折叠会话事件/流帧/agent 状态；折叠对未知事件保持全函数。
+- `src/ui.rs` — band-stack 渲染：header/timeline/任务面板/活动行/输入/queued 预览/help/footer + 审批与提问覆盖层；退化尺寸不得 panic。
+- `src/keys.rs` — 单一键路由：模态优先级（question → approval → 全局键 → readline 编辑/历史）。
+- `src/complete.rs` — 补全匹配与菜单状态（纯逻辑，无 I/O）。
+- `src/details.rs` — `/details` 本地命令三值结算：`Applied` 清输入入历史、`Failed` 保留草稿（notice 已发）、`NotLocal` 才回落 commands 服务（`settle_command_line`）。
+- `src/backfill.rs` — 采纳会话的 boot 期时间线回填（重放 durable timeline）。
+- `src/diagnostics.rs` — 终端归属：foreign stderr 写入重定向，避免与 alternate screen 交错。
+- `src/theme.rs` — 四语义色 + 粗/斜/下划线与工具族配色。
+- `src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）。
+
+## 数据流与状态机
+
+- 事件总线 → `UiCore::apply_bus` 分派 `apply_event`/`apply_frames`/`apply_status` → `ui.draw`；渲染不读取服务。
+- 键输入 → `keys` 路由 → 本地状态变更（滚动/输入/模态）或服务调用（followup/steer/approval/command/cancel/preset）。
+- 审批与提问：`tui-interaction` 端点挂在 UI 线程上 park，用户决定后回包；审批服务侧对缺席/失败的 answerer fail-closed（无超时机制）。
+- 采纳会话：`--session-id` → backfill 重放 → 标题/目标/route 预检 → resume 携 route → followup 起 turn。
+
+## 失败路径与不变量
+
+- 模态优先级固定：question 高于 approval，高于全局键；不得让审批覆盖未答问题。
+- `draw` 对退化尺寸/空模型必须安全；渲染缓存失效不得导致状态漂移。
+- `/details` 三值结算：`Failed` 与 `Applied` 都不触 commands 桥，仅 `NotLocal` 发 EXECUTE（spec 36 的“不经 commands 服务往返”）。
+- 终端所有权：TUI 运行期间 foreign stderr（插件告警）不得直接写屏。
+- 采纳会话的 resume 必须携带 route；followup 必须真正起 turn（Phase 38 判例）。
+
+## 测试与合约
+
+- `cargo test -p fr-tui`（model/ui/keys/scenarios 单测）。
+- e2e：`cargo test -p fr --test tui_entry`；tmux 冒烟 `cargo test -p fr --test tui_smoke`。
+- 主合约：`task-req-fr-tui-tui.spec.md`（REQ-FR-TUI）。

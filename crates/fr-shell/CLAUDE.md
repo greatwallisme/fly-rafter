@@ -1,0 +1,42 @@
+# fr-shell（crates/fr-shell/）
+
+shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh shell/bash-local/bash-sandbox/pwsh/subprocess/jobs 等一 crate）。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v8）。
+- provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。
+- inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`。
+- listen：无。
+
+## 关键文件
+
+- `src/plugin_shell.rs` — 激活：声明两个 durable job 生命周期事件、装配 registry 与 executor；任一拒绝 fail-closed。
+- `src/service.rs` — 四分带 wire 服务面（subprocess/jobs/shell/terminals）。
+- `src/executors.rs` — 四种 dsh executor 变体合一执行模型。
+- `src/subprocess.rs` — 进程 plumbing：完整 spawn、per-stream stdio、tail-keep 与私有 spill 文件。
+- `src/jobs_local.rs` / `src/jobs_types.rs` — 内存 job 注册表与 client-safe 视图。
+- `src/ring.rs` / `src/pump.rs` — 有界输出环与 registry 拉取泵。
+- `src/shell_types.rs` — 执行请求/结果与首因分类。
+- `src/terminal*.rs` — PTY 原语、持久 shell 后端、有界滚动缓冲、控制序列清洗、终端注册表与会话状态机。
+- `src/inspect.rs` — Linux `/proc` 进程检查。
+
+## 数据流与状态机
+
+- dougong 实例锁覆盖整次 wire 调用：任何 handler 都不得无界阻塞；spawn 立即返回，等待由消费方按有界 slice 调用驱动。
+- `shell` start 把命令注册为 job 并绑定进程输出源；pump 以有界节奏把流抄入 ring，producer 结算后再 drain 一次。
+- ring 以绝对字节偏移存 chunk；head eviction 不移动已分配偏移；从任意偏移可非消费读取。
+- PTY：就绪需三证据状态机；控制序列清洗带跨 chunk carry。
+
+## 失败路径与不变量
+
+- 禁止在 handler 内无界等待；所有等待必须有界、可取消。
+- job 输出环必须保留 producer 结算后的全部字节（bounds 内），不得丢尾。
+- 终端会话语义：写/读/清洗/滚动缓冲均按 owner 隔离。
+- teardown join run/pump 线程；watcher/PTY 线程经 settle/close 栅栏等待退出（未逐一线程 join）。confinement 经 `'sandbox'`，默认策略经 `'sandbox-policy'`。
+
+## 测试与合约
+
+- `cargo test -p fr-shell`（executors/ring/jobs_local/service/terminal 单测；subprocess/pump 无独立单测，经执行链间接覆盖）。
+- 集成：`cargo test -p fr-shell` 的 `config_defaults` / `residue`。
+- 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（shell 工具/PTY 面）；subagent 相关面见 subagent 合约。

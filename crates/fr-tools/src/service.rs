@@ -231,6 +231,42 @@ impl HostSeam {
             ))
         }
     }
+
+    /// The inbound call's caller activation id, when one exists (the
+    /// kernel-authoritative registration owner).
+    fn caller_activation(&self) -> Option<u64> {
+        let mut buf = [0_u8; 64];
+        let mut len = 0_usize;
+        // SAFETY: the copied vtable is live; the out buffer is
+        // caller-owned.
+        let status = unsafe {
+            (self.host.caller_activation)(
+                self.host.host_handle,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+            )
+        };
+        if status != STATUS_OK {
+            return None;
+        }
+        let doc: Value = serde_json::from_slice(&buf[..len]).ok()?;
+        doc.get("activation").and_then(Value::as_u64)
+    }
+
+    /// Whether one activation id is live (the orphaned-teardown prune).
+    fn activation_alive(&self, id: u64) -> bool {
+        // SAFETY: the copied vtable is live; the probe is read-only.
+        unsafe { (self.host.activation_alive)(self.host.host_handle, id) == STATUS_OK }
+    }
+}
+
+/// One mounted wire registration: the registry disposer plus the
+/// registering activation's owner key (the `watch` release face).
+struct WireRegistration {
+    /// Kept alive for its `Drop` (the deregistration disposer).
+    _registration: crate::registry::ToolRegistration,
+    owner: Option<u64>,
 }
 
 /// The registry notification bridge: mirrors `tools/change` and
@@ -1317,8 +1353,9 @@ pub struct ToolsService {
     workers: Vec<JoinHandle<()>>,
     interner: Arc<CodeInterner>,
     /// The wire-registered tools' disposer records, keyed by name (the
-    /// dsh register disposer; `METHOD_UNREGISTER` takes one by key).
-    wire_registrations: std::collections::HashMap<String, crate::registry::ToolRegistration>,
+    /// dsh register disposer; `METHOD_UNREGISTER` takes one by key, and
+    /// `METHOD_RELEASE_BY_OWNER` drops every record of one activation).
+    wire_registrations: std::collections::HashMap<String, WireRegistration>,
 }
 
 impl std::fmt::Debug for ToolsService {
@@ -1611,6 +1648,7 @@ impl ToolsService {
             }
             fr_wire::services::tools::METHOD_REGISTER => self.serve_register(payload),
             fr_wire::services::tools::METHOD_UNREGISTER => self.serve_unregister(payload),
+            fr_wire::services::tools::METHOD_RELEASE_BY_OWNER => self.serve_release(payload),
             METHOD_SET_PTC_TRANSPORT
             | METHOD_LIST_ALL
             | METHOD_DEFER_CONTEXTS
@@ -1633,6 +1671,7 @@ impl ToolsService {
         let seam = self.seam.ok_or_else(|| {
             ServiceError("tools register requires the attached host seam".to_owned())
         })?;
+        self.prune_dead_wire_registrations();
         let request: WireToolRegistration = decode(payload, "register")?;
         let scope = request.agent.clone();
         let definition = WireToolDefinition::build(seam, request, Arc::clone(&self.interner));
@@ -1643,8 +1682,43 @@ impl ToolsService {
         }
         .map_err(|error| ServiceError(error.to_string()))?;
         let id = scope.map_or_else(|| name.clone(), |agent| format!("{agent}\u{0}{name}"));
-        self.wire_registrations.insert(id.clone(), registration);
+        self.wire_registrations.insert(
+            id.clone(),
+            WireRegistration {
+                _registration: registration,
+                owner: seam.caller_activation(),
+            },
+        );
         encode(&serde_json::json!({ "id": id }))
+    }
+
+    /// Releases every wire registration owned by one activation; an
+    /// unknown owner is a no-op (the kernel delivery is idempotent).
+    ///
+    /// # Errors
+    ///
+    /// The payload decode refusal.
+    fn serve_release(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: Value = decode(payload, "release")?;
+        let owner = request
+            .get("owner")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ServiceError("tools release payload requires owner".to_owned()))?;
+        self.wire_registrations
+            .retain(|_, entry| entry.owner != Some(owner));
+        self.prune_dead_wire_registrations();
+        encode(&serde_json::json!({}))
+    }
+
+    /// Drops wire registrations whose owner activation is gone (an
+    /// orphaned teardown past the kernel's cleanup budget); the dropped
+    /// disposers unregister the tools.
+    fn prune_dead_wire_registrations(&mut self) {
+        let Some(seam) = self.seam else {
+            return;
+        };
+        self.wire_registrations
+            .retain(|_, entry| entry.owner.is_none_or(|id| seam.activation_alive(id)));
     }
 
     /// Removes one wire registration by id; a second call is a no-op.

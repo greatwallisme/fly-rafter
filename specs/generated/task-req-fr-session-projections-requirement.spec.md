@@ -17,6 +17,8 @@ dougong 0.9.0 lane 根修后等待图全盲区消失，正确拒绝一类真死�
 - 装配 MUST：四个入口 bundle（headless/tui/sdk/acp）在 session-persistence 行后各增投影激活行（id: session-projections，无 config）；工件进 host_boot REQUIRED_ARTIFACTS 清单；cache 插件对投影缝的 require 零改（按名解析跟随）。
 - 反环验收 MUST：serial acp_delegate ≥6 连绿（挂死绝迹+reentrancy_cycle 快败绝迹）；golden 对拍复跑日志结构不变。
 
+- 2026-11-15 用户裁 F3=C（内核 effect 化）：投影注册记录入站 `caller_activation` 为 owner；新增 `RELEASE_BY_OWNER {owner}` 作为 ABI v8 `watch` 交付目标，按引用计数递减（共享 key 仍由其它 owner 持有），最后一个引用释放时移除 key 与其 per-session cells。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -70,6 +72,12 @@ Scenario: serial 反环连绿
   假设 拆分后的完整装配
   当 serial 连续运行 acp_delegate e2e
   那么 ≥6 连绿且零挂死零 reentrancy_cycle 快败
+
+Scenario: 投影注册按 owner 释放且尊重共享引用
+  Test: release_by_owner_unwinds_shared_references
+  假设 两个激活以同版本注册同一投影 key
+  当 其中一个 owner 被释放
+  那么 只递减该 owner 的引用，key 仍由另一 owner 持有；最后一个引用释放后 key 与 cells 一并移除，未知 owner 幂等 no-op
 
 ## Questions
 

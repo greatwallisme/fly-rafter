@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dougong_abi::{HostExports, STATUS_FAILED, STATUS_INVALID_PAYLOAD, STATUS_OK, write_out};
+use fr_wire::services::jobs as wire_jobs;
+use fr_wire::services::tools as wire;
 use serde_json::{Value, json};
 
 use super::service::{
@@ -83,15 +85,46 @@ struct TestHost {
     endpoint: Endpoint,
     /// Recorded emits (event name, payload).
     emits: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+    /// The inbound caller activation id, when the test simulates one.
+    owner: Option<u64>,
+}
+
+unsafe extern "C" fn test_caller_activation(
+    host: *mut std::ffi::c_void,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: the handle is the leaked TestHost the test owns.
+    let host = unsafe { &*host.cast::<TestHost>() };
+    let Some(owner) = host.owner else {
+        return dougong_abi::STATUS_FAILED;
+    };
+    let body = format!("{{\"activation\":{owner}}}");
+    // SAFETY: the host out-buffer contract.
+    if unsafe { dougong_abi::write_out(body.as_bytes(), out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        dougong_abi::STATUS_CAPACITY
+    }
+}
+
+unsafe extern "C" fn test_activation_alive(_host: *mut std::ffi::c_void, _id: u64) -> i32 {
+    STATUS_OK
 }
 
 impl TestHost {
     /// Builds the host state and its vtable; `TestVtable` reclaims the
     /// box on drop.
     fn into_vtable(endpoint: Endpoint) -> TestVtable {
+        Self::into_vtable_with_owner(endpoint, None)
+    }
+
+    fn into_vtable_with_owner(endpoint: Endpoint, owner: Option<u64>) -> TestVtable {
         let handle = Box::into_raw(Box::new(Self {
             endpoint,
             emits: std::sync::Mutex::new(Vec::new()),
+            owner,
         }));
         TestVtable {
             handle,
@@ -104,6 +137,8 @@ impl TestHost {
                 realm_spawn: quiet_realm_spawn,
                 realm_retire: quiet_realm_retire,
                 realm_require: quiet_realm_require,
+                caller_activation: test_caller_activation,
+                activation_alive: test_activation_alive,
                 ..fr_wire::vtable::inert_host_exports()
             },
         }
@@ -225,6 +260,18 @@ fn service_with_host(endpoint: Endpoint) -> (TestVtable, ToolsService) {
     );
     let mut service = ToolsService::new(registry, events);
     let vtable = TestHost::into_vtable(endpoint);
+    service.attach(HostSeam::new(vtable.exports));
+    (vtable, service)
+}
+
+fn service_with_owner_host(endpoint: Endpoint, owner: u64) -> (TestVtable, ToolsService) {
+    let events = Arc::new(ToolEvents::default());
+    let registry = ToolRegistry::new(
+        ToolPresentationMode::Native,
+        Arc::clone(&events) as Arc<dyn crate::registry::ToolsEmitter>,
+    );
+    let mut service = ToolsService::new(registry, events);
+    let vtable = TestHost::into_vtable_with_owner(endpoint, Some(owner));
     service.attach(HostSeam::new(vtable.exports));
     (vtable, service)
 }
@@ -1061,7 +1108,6 @@ fn set_approval_without_an_agent_routes_nowhere() {
 
 #[test]
 fn service_face_constants_match_the_wire_table() {
-    use fr_wire::services::tools as wire;
     assert_eq!(super::service::SERVICE_NAME, wire::SERVICE_NAME);
     assert_eq!(super::service::METHOD_DESCRIBE, wire::METHOD_DESCRIBE);
     assert_eq!(
@@ -1167,13 +1213,57 @@ fn wire_register_mounts_and_unregisters() {
     assert_eq!(again["removed"], false, "a second unregister is a no-op");
 }
 
+/// The owner release drops every wire registration of one activation;
+/// a re-register proves the names are free, and an unknown owner is a
+/// no-op (the kernel delivery is idempotent).
+#[test]
+fn release_by_owner_unregisters_the_owners_tools() {
+    let endpoint: Endpoint = Box::new(|_, _| Err("unused".to_owned()));
+    let (_vtable, mut service) = service_with_owner_host(endpoint, 7);
+    let definition = json!({
+        "name": "owned",
+        "description": "Owned by the test activation.",
+        "parameters": { "type": "object", "properties": {} },
+        "output": {
+            "schema": { "type": "object", "properties": {} },
+            "render": { "service": "builtin", "method": 10 },
+        },
+        "execute": { "service": "builtin", "method": 9 },
+        "isConcurrencySafe": true,
+    });
+    let body = serde_json::to_vec(&definition).expect("encode");
+    service
+        .serve(fr_wire::services::tools::METHOD_REGISTER, &body)
+        .expect("register");
+    assert!(service.registry().get("owned").is_some());
+    let reply: Value = serde_json::from_slice(
+        &service
+            .serve(
+                fr_wire::services::tools::METHOD_RELEASE_BY_OWNER,
+                br#"{"owner":7}"#,
+            )
+            .expect("release"),
+    )
+    .expect("decode");
+    assert_eq!(reply, json!({}));
+    assert!(service.registry().get("owned").is_none());
+    service
+        .serve(fr_wire::services::tools::METHOD_REGISTER, &body)
+        .expect("re-register");
+    service
+        .serve(
+            fr_wire::services::tools::METHOD_RELEASE_BY_OWNER,
+            br#"{"owner":99}"#,
+        )
+        .expect("an unknown owner is a no-op");
+}
+
 /// The wire-tool abort watcher kills through the jobs kill-by-tool-call
 /// face mid-dispatch (the Q16a-6 carrier): a blocked body, an aborted
 /// caller signal, and the kill request arriving on the scripted jobs
 /// endpoint carrying the call id and the dsh stop reason.
 #[test]
 fn abort_watcher_kills_through_kill_by_tool_call() {
-    use fr_wire::services::jobs as wire_jobs;
     let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let kills = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -1322,7 +1412,7 @@ fn wire_presentation_endpoints_ride_the_registration() {
         .expect("the wire tool is mounted");
     let call = tool.present_call(&json!({})).expect("the terminal view");
     let crate::presentation::ToolCallView::Terminal(terminal) = call else {
-        panic!("expected the terminal card: {call:?}");
+        panic!("the terminal card must be present: {call:?}");
     };
     assert_eq!(terminal.title, "ls -la");
     assert_eq!(terminal.cwd.as_deref(), Some("/tmp"));
@@ -1335,7 +1425,7 @@ fn wire_presentation_endpoints_ride_the_registration() {
         .present_result(&json!({}), &result)
         .expect("the generic view");
     let crate::presentation::ToolResultView::Generic(generic) = view else {
-        panic!("expected the generic card: {view:?}");
+        panic!("the generic card must be present: {view:?}");
     };
     assert_eq!(generic.title.as_deref(), Some("done"));
     // An error result presents as the null reply: none.
@@ -1397,7 +1487,7 @@ fn wire_content_endpoints_install_prepared_content() {
     assert_eq!(result["kind"], "success", "{result}");
     let content = result["content"]
         .as_array()
-        .unwrap_or_else(|| panic!("the success content: {result}"));
+        .unwrap_or_else(|| panic!("the success content must be present: {result}"));
     assert!(
         content
             .iter()

@@ -183,6 +183,30 @@ impl HostLink {
             ))
         }
     }
+
+    /// Registers one kernel teardown delivery: when this activation is
+    /// disposed (including the failed-setup effect rollback), the kernel
+    /// calls `method` on `service` with `{"owner": <this activation>}`
+    /// (the ABI v8 ownership primitive; no call, no buffer).
+    pub(crate) fn watch(&self, service: &str, method: u32) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until this activation's
+        // `teardown` returns; the name is a read-only byte string.
+        let status = unsafe {
+            (self.host.watch)(
+                self.host.host_handle,
+                service.as_ptr(),
+                service.len(),
+                method,
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "watch {service}#{method} failed with host status {status}"
+            ))
+        }
+    }
 }
 
 /// The wire implementation of the tool bodies' cross-plugin seam
@@ -922,15 +946,16 @@ impl std::fmt::Debug for BuiltinState {
     }
 }
 
-/// Declares the durable change vocabulary (a duplicate fails closed at
-/// the session service). The artifact owns `working-directory/change` and
-/// `todo/write` (the goal/schedule change events join with their
-/// batches).
+/// Declares the durable change vocabulary through the idempotent
+/// re-activation face (the `ensure` arm skips known names, so a retry
+/// after a failed activation never fails on a duplicate). The artifact
+/// owns `working-directory/change` and `todo/write` (the goal/schedule
+/// change events join with their batches).
 fn declare_change_event(link: &HostLink) -> Option<()> {
     step(
         link,
         fr_wire::services::session_persistence::SERVICE_NAME,
-        fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES,
+        fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
         serde_json::to_vec(&json!({
             "types": [
                 crate::todo::CHANGE_EVENT,
@@ -941,6 +966,30 @@ fn declare_change_event(link: &HostLink) -> Option<()> {
         .ok()?
         .as_slice(),
     )
+}
+
+/// Registers the three kernel teardown deliveries that release this
+/// activation's cross-plugin registrations (the failed-setup effect
+/// rollback delivers the same records, so registration residue is
+/// kernel-reversed rather than compensated by hand).
+fn watch_release_targets(link: &HostLink) -> Option<()> {
+    for (service, method) in [
+        (
+            fr_wire::services::system_prompt::SERVICE_NAME,
+            fr_wire::services::system_prompt::METHOD_RELEASE_BY_OWNER,
+        ),
+        (
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_RELEASE_BY_OWNER,
+        ),
+        (
+            fr_wire::services::tools::SERVICE_NAME,
+            fr_wire::services::tools::METHOD_RELEASE_BY_OWNER,
+        ),
+    ] {
+        link.watch(service, method).ok()?;
+    }
+    Some(())
 }
 
 /// Reads the mounted shell's default mode (the escalation
@@ -2765,7 +2814,6 @@ impl BuiltinState {
     pub fn try_new(link: Option<HostLink>) -> Option<Self> {
         let link = link?;
 
-        declare_change_event(&link)?;
         // The D31 grants: the tools fabric consumes the execute/render
         // endpoints; the projection relay consumes the fold endpoint.
         link.grant("tools", "builtin-tools").ok()?;
@@ -2823,11 +2871,6 @@ impl BuiltinState {
             crate::job_tools::BAKED_DELIVERY,
             crate::job_tools::BAKED_WAKE_BUDGET,
         ));
-        let worker = crate::job_tools::spawn_notice_worker(Arc::clone(&notices), receiver, link);
-        register_sections(&link)?;
-        register_plan_policy_section(&link)?;
-        register_projection(&link)?;
-        register_tools(&link, !escalation.is_empty(), attachments_mounted)?;
 
         // The managed-environment registry over the resolved home.
         let env = ShellEnvRegistry::new(None).ok()?;
@@ -2862,11 +2905,9 @@ impl BuiltinState {
         let schedules = Arc::new(crate::schedule::Schedules::new(Box::new(
             WireScheduleSeams { link },
         )));
-        open_schedule_domain(&link)?;
         let signal = crate::schedule::runtime_handle();
         let state_signal = Arc::clone(&signal);
         schedules.bind_signal(Arc::clone(&signal));
-        let schedule_worker = crate::schedule::spawn_runtime(Arc::clone(&schedules), signal);
 
         let env_arc = Arc::new(env);
         let seams = WireSeams {
@@ -2957,7 +2998,7 @@ impl BuiltinState {
             env_arc,
             Arc::new(lists),
             Arc::new(goals),
-            notices,
+            Arc::clone(&notices),
             Arc::clone(&schedules),
             Arc::clone(&interactions),
             Arc::clone(&session_query),
@@ -2971,6 +3012,27 @@ impl BuiltinState {
             Some(std::sync::Arc::clone(&skills)),
         )
         .ok()?;
+
+        // Kernel-reversed cross-plugin registrations: the watch records
+        // precede the registrations, so a failure from here on (including
+        // the checks below) delivers the releases in the failed-setup
+        // effect rollback.
+        watch_release_targets(&link)?;
+        register_sections(&link)?;
+        register_plan_policy_section(&link)?;
+        register_projection(&link)?;
+        register_tools(&link, !escalation.is_empty(), attachments_mounted)?;
+
+        // The last fallible cross-plugin steps: the idempotent vocabulary
+        // declaration and the storage domain open. A failure here still
+        // delivers the watch releases, and the declaration is retry-safe.
+        declare_change_event(&link)?;
+        open_schedule_domain(&link)?;
+
+        // Plugin-owned workers spawn only after every fallible step: a
+        // failed activation cannot leak a thread.
+        let worker = crate::job_tools::spawn_notice_worker(Arc::clone(&notices), receiver, link);
+        let schedule_worker = crate::schedule::spawn_runtime(Arc::clone(&schedules), signal);
 
         Some(Self {
             tools,
@@ -3966,6 +4028,18 @@ unsafe extern "C" fn teardown(handle: *mut c_void) {
     if let Some(worker) = state.schedule_worker.take() {
         let _ignored = worker.join();
     }
+    // The schedule domain close (the same-process re-activation arm):
+    // the worker is joined above, so no plugin thread uses the domain;
+    // the storage provider outlives this activation (this activation
+    // injects it, and LIFO reverses after). Best-effort: the provider's
+    // own teardown closes leftovers.
+    if let Ok(payload) = serde_json::to_vec(&json!({ "domain": crate::schedule::DOMAIN_NAME })) {
+        let _ = state.link.require(
+            fr_wire::services::storage_domain::SERVICE_NAME,
+            fr_wire::services::storage_domain::METHOD_CLOSE,
+            &payload,
+        );
+    }
     // The persistent shells close before the vtable goes dark (the
     // dsh shell-cleanup effect; best-effort — a dead terminals band
     // cannot block the teardown).
@@ -4392,11 +4466,271 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 
 #[cfg(test)]
 mod tests {
-    use super::{ShellEnvRegistry, WireSeams};
+    use super::{HostLink, ShellEnvRegistry, WireSeams, watch_release_targets};
     use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     use crate::tools::Seams;
+    use fr_wire::services::{attachments, session_persistence, storage_domain};
     use serde_json::Value;
     use std::sync::Arc;
+
+    /// Records the kernel `watch` registrations for the teardown-effect
+    /// pin.
+    struct WatchHost {
+        calls: std::sync::Mutex<Vec<(String, u32)>>,
+    }
+
+    unsafe extern "C" fn recording_watch(
+        host: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+    ) -> i32 {
+        // SAFETY: the handle is the leaked WatchHost the test owns.
+        let host = unsafe { &*host.cast::<WatchHost>() };
+        // SAFETY: service_len bytes readable per the host contract.
+        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        let service = std::str::from_utf8(service)
+            .expect("service utf8")
+            .to_owned();
+        host.calls.lock().expect("calls").push((service, method));
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn refusing_watch(
+        _host: *mut std::ffi::c_void,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+    ) -> i32 {
+        dougong_abi::STATUS_FAILED
+    }
+
+    #[test]
+    fn setup_watches_the_three_release_targets() {
+        let host: &'static WatchHost = Box::leak(Box::new(WatchHost {
+            calls: std::sync::Mutex::new(Vec::new()),
+        }));
+        let mut exports = fr_wire::vtable::inert_host_exports();
+        exports.host_handle = std::ptr::from_ref(host)
+            .cast::<std::os::raw::c_void>()
+            .cast_mut();
+        exports.watch = recording_watch;
+        watch_release_targets(&HostLink::new(exports)).expect("the three watches register");
+        let calls = host.calls.lock().expect("calls").clone();
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    fr_wire::services::system_prompt::SERVICE_NAME.to_owned(),
+                    fr_wire::services::system_prompt::METHOD_RELEASE_BY_OWNER,
+                ),
+                (
+                    fr_wire::services::session_projections::SERVICE_NAME.to_owned(),
+                    fr_wire::services::session_projections::METHOD_RELEASE_BY_OWNER,
+                ),
+                (
+                    fr_wire::services::tools::SERVICE_NAME.to_owned(),
+                    fr_wire::services::tools::METHOD_RELEASE_BY_OWNER,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refused_watch_declines_the_setup() {
+        let mut exports = fr_wire::vtable::inert_host_exports();
+        exports.watch = refusing_watch;
+        assert!(watch_release_targets(&HostLink::new(exports)).is_none());
+    }
+
+    /// The full setup router: answers every activation-time require and
+    /// records the watch registrations; `fail_open` injects the late
+    /// storage-domain failure that drives the rollback arm.
+    struct SetupHost {
+        watches: std::sync::Mutex<Vec<(String, u32)>>,
+        requires: std::sync::Mutex<Vec<(String, u32)>>,
+        fail_open: std::sync::atomic::AtomicBool,
+    }
+
+    unsafe extern "C" fn setup_require(
+        host: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the handle is the leaked SetupHost the test owns.
+        let host = unsafe { &*host.cast::<SetupHost>() };
+        // SAFETY: service_len bytes readable per the host contract.
+        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        let service = std::str::from_utf8(service).expect("service utf8");
+        host.requires
+            .lock()
+            .expect("requires")
+            .push((service.to_owned(), method));
+        let (status, body): (i32, &[u8]) = match (service, method) {
+            (
+                fr_wire::services::shell::SERVICE_NAME,
+                fr_wire::services::shell::METHOD_SANDBOX_MODE,
+            )
+            | (attachments::SERVICE_NAME, attachments::METHOD_DESCRIBE)
+            | (
+                fr_wire::services::system_prompt::SERVICE_NAME,
+                fr_wire::services::system_prompt::METHOD_REGISTER_SECTION
+                | fr_wire::services::system_prompt::METHOD_REGISTER_TOOLS,
+            )
+            | (
+                storage_domain::SERVICE_NAME,
+                storage_domain::METHOD_COMMIT | storage_domain::METHOD_CLOSE,
+            ) => (dougong_abi::STATUS_OK, b"{}"),
+            (
+                fr_wire::services::session_projections::SERVICE_NAME,
+                fr_wire::services::session_projections::METHOD_REGISTER,
+            ) => (dougong_abi::STATUS_OK, b"null"),
+            (fr_wire::services::tools::SERVICE_NAME, fr_wire::services::tools::METHOD_REGISTER) => {
+                (dougong_abi::STATUS_OK, b"{\"id\":\"tool\"}")
+            }
+            (
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
+            ) => (dougong_abi::STATUS_OK, b"{\"declared\":3}"),
+            (storage_domain::SERVICE_NAME, storage_domain::METHOD_OPEN) => {
+                if host.fail_open.load(std::sync::atomic::Ordering::SeqCst) {
+                    (dougong_abi::STATUS_FAILED, b"storage open refused")
+                } else {
+                    (dougong_abi::STATUS_OK, b"{\"records\":{\"tasks\":{}}}")
+                }
+            }
+            _ => (dougong_abi::STATUS_FAILED, b"unscripted require"),
+        };
+        if body.len() > cap {
+            return dougong_abi::STATUS_CAPACITY;
+        }
+        // SAFETY: host buffer contract.
+        unsafe {
+            std::ptr::copy_nonoverlapping(body.as_ptr(), out, body.len());
+            *out_len = body.len();
+        }
+        status
+    }
+
+    unsafe extern "C" fn setup_watch(
+        host: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+    ) -> i32 {
+        // SAFETY: the handle is the leaked SetupHost the test owns.
+        let host = unsafe { &*host.cast::<SetupHost>() };
+        // SAFETY: service_len bytes readable per the host contract.
+        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        let service = std::str::from_utf8(service)
+            .expect("service utf8")
+            .to_owned();
+        host.watches
+            .lock()
+            .expect("watches")
+            .push((service, method));
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn ok_two_name(
+        _host: *mut std::ffi::c_void,
+        _a: *const u8,
+        _b: usize,
+        _c: *const u8,
+        _d: usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn quiet_dispatch(
+        _host: *mut std::ffi::c_void,
+        _a: *const u8,
+        _b: usize,
+        _c: u32,
+        _d: *const u8,
+        _e: usize,
+        _f: *mut u8,
+        _g: usize,
+        _h: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    fn setup_link(host: &'static SetupHost) -> HostLink {
+        let exports = dougong_abi::HostExports {
+            host_handle: std::ptr::from_ref(host)
+                .cast_mut()
+                .cast::<std::ffi::c_void>(),
+            require: setup_require,
+            emit: ok_two_name,
+            grant: ok_two_name,
+            dispatch: quiet_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+            watch: setup_watch,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        HostLink::new(exports)
+    }
+
+    #[test]
+    fn a_failed_setup_watches_the_release_targets_and_retries() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_open: std::sync::atomic::AtomicBool::new(true),
+        }));
+        assert!(
+            super::BuiltinState::try_new(Some(setup_link(host))).is_none(),
+            "the late storage open failure must decline the setup"
+        );
+        let watched = host.watches.lock().expect("watches").clone();
+        assert_eq!(
+            watched,
+            vec![
+                (
+                    fr_wire::services::system_prompt::SERVICE_NAME.to_owned(),
+                    fr_wire::services::system_prompt::METHOD_RELEASE_BY_OWNER,
+                ),
+                (
+                    fr_wire::services::session_projections::SERVICE_NAME.to_owned(),
+                    fr_wire::services::session_projections::METHOD_RELEASE_BY_OWNER,
+                ),
+                (
+                    fr_wire::services::tools::SERVICE_NAME.to_owned(),
+                    fr_wire::services::tools::METHOD_RELEASE_BY_OWNER,
+                ),
+            ],
+            "the failed setup must register the three kernel release records"
+        );
+        host.fail_open
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        host.requires.lock().expect("requires").clear();
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!(
+                "the retry must succeed; requires: {:?}",
+                host.requires.lock().expect("requires")
+            );
+        };
+        let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
+        // SAFETY: the raw handle came from `try_new` and is torn down
+        // exactly once; teardown joins the plugin-owned workers.
+        unsafe { super::teardown(raw) };
+        let requires = host.requires.lock().expect("requires").clone();
+        assert!(
+            requires.iter().any(|(service, method)| {
+                service == storage_domain::SERVICE_NAME && *method == storage_domain::METHOD_CLOSE
+            }),
+            "teardown must close the schedule domain: {requires:?}"
+        );
+    }
 
     /// The registration sequence enumerates exactly the default-baked
     /// tool set (the builtin-tools contract's「注册表含第 17 节全部工具」

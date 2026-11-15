@@ -3630,3 +3630,91 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - **七步全绿**：合同（两决策行+两场景，用户裁）→ lint EXIT=0 → lifecycle 98/98 quality 1.0 → guard 仅既定两条（零新增）→ explain EXIT=0 → stamp dry-run true；另 check.sh all gates passed（CHECK2_EXIT=0）+ knowledge 三门 0 errors + 手动复现/5f smoke 回执。
 - 清理：/tmp/fr-repro 沙箱已删、mock 进程与 tmux 会话已停；/tmp/fr38-* 日志作为回执保留。
 - 变更随本批单提交入库（Phase 38）。
+- 提交：master `08e7f1e`（单提交 10 文件；pre-commit guard 按 2026-11-12 裁决 --no-verify，理由写入提交说明）。工作树剩余两个未跟踪 doc/review/{lsp,mcp}.md 非本切片产物（另一审核会话生成），未动。
+
+## 2026-11-15 — CLAUDE.md 质量审计与修正（用户批准全量更新）
+- 审计范围：仓库 `CLAUDE.md`（115 行）；对照 task_plan/git/实测值核验所有事实引用。
+- 修正五处陈旧事实：①当前阶段（Phase 36 36a-36h→36a-36i 全收口，补 Phase 37/38 已收口与下一入口待裁，日期 2026-11-14→2026-11-15）；②测试二进制 112→116（回执 `/tmp/fr38-check2.log` 116 条 test result: ok，task_plan.md:110 同值）；③intake 需求块 20→23（实测 `agent-spec:requirement id=` 块 23）；④accepted 需求 20→23、MUST 条款 107→201（`knowledge/requirements/req-fr-*.md` 实测）；⑤coverage-audit 缺口 17→16（`doc/coverage-audit.md:7,59` 明写 16 处=6 大 10 小；17 为 intake G1-G17 修订数）。
+- 另修绑定重放基线注释（旧 82/0/26 与 60/0/259 已被后续切片超越，改为既定队列口径：config time-context 2、session-v4 1）。
+- 新增「crate 地图」架构条目（49 crate：宿主 `crates/fr/src/main.rs`、四入口插件、主循环、fr-wire、fr-config/fr-schema、会话两 crate；41 cdylib / 7 纯 rlib 支撑件，cargo metadata 实测）。
+- 评分：修正前 86/100（B），主要失分=时效性 8/15；修正后 5 处计数与阶段状态全对齐仓库现状。
+
+## 2026-11-15 — 49 个 crate 级 CLAUDE.md 全量落地（用户裁：每 crate 一份详解卡）
+- 覆盖：`crates/<name>/CLAUDE.md` 49/49（宿主 1 + cdylib 插件 41 + 纯 rlib 支撑件 7）；结构统一为「形态与契约 / 关键文件 / 数据流与状态机 / 失败路径与不变量 / 测试与合约」。
+- 事实源：`cargo metadata`（49 crate、cdylib 41、rlib-only 7）+ 各 crate descriptor 字面量（Rust 字符串拼接还原后 JSON 解析）+ `lib.rs`/`plugin_shell.rs` 顶部文档 + `specs/generated` 路径引用。
+- 核验脚本（/tmp）：descriptor 的 provide/inject/listen 集合与文档逐 crate 比对 ALL CONSISTENT；文档引用的 `src/`/`tests/`/`specs/`/`scripts/` 路径全部存在；49 文件均有五个必备章节；根 CLAUDE.md crate 地图补「每 crate 目录有局部契约卡」索引行。
+- 格式治理：首版 24 份把 inject/listen 写在同一行，已统一拆为独立 `- provide：` / `- inject：` / `- listen：` 三行，便于机器校验与 diff。
+- 无代码变更；未提交。
+
+## 2026-11-15 — 49 个 crate CLAUDE.md 逐源码复核（用户要求“仔细检查一遍”）
+- 方法：7 个只读审计 agent 按 crate 分组逐份对照 `src`/`Cargo.toml`/descriptor/spec，再由本会话逐条复核证据后修正；未采信 agent 结论即改。
+- 规模：7 组报告共约 110 条差异（同一根因在不同文档重复计入）；44/49 份文档修正，5 份 PASS（fr-timeout / fr-guard-timeout / fr-session-projections / fr-subagent-acp / fr-lsp）。
+- 主要修正类型：
+  1. 所有权/归属错误：fr-pump 只做 session mirror 重发（插件间投递由内核完成）；tool/call+tool/result 由 fr-agent-loop 追加（fr-tools 只发通知）；AGENTS.md 指令落 system-reminder 用户消息而非 runtime-context；空渲染清空语义在 fr-agent-loop；fr-subagent 的 skills 授权在 fr-agent-loop。
+  2. 接口/计数错误：fr-shell 四分带（terminals 3000+）；fr-tools-builtin 四 grant/10+1 section/4 投影/30 工具、fold 901-904（900 属 working-directory）；fr-sandbox policy 0-4 + sandbox 1000-1001；fr-llm generation 为 prepare_call/begin/drain/abort；fr-storage 双 layout；fr-ptc e2e 7 场景；fr-subagent manager_tests 26 测试/21 场景。
+  3. 行为断言错误：fr-net 当前只是 rlib Fetch（net 服务仅 describe 回显），redirect 分 Fetch 拒绝与 web fetch same-origin 跟随；fr-approval 的 TUI/ACP 会注册 answerer；fr-tui `/details` Failed 仍发 commands EXECUTE；fr-acp close 未调用 mcp unmount；fr-headless 只调 followup、无 send；fr-agent-loop abort latch 在内存；fr-session created listener 为 veto；fr-credentials-local 读取顺序为受管文件优先；Windows/非 unix 的权限与 flock 降级。
+  4. 测试命令：25 处 `cargo test -p fr <文件>` 全部改为 `--test <文件>`（原写法按测试函数名过滤，实测 0 测试、退出码 0 空跑）；并按实际覆盖修正指向（工具链→ptc_run、审批→tui_smoke、目录上下文→fr-working-directory 单测）。
+- 发现 3 处文档之外的真实实现/合约不一致（已写入对应文档，待用户裁决是否改码）：
+  1. fr-tui `/details` 的 `Failed` 分支仍发 commands EXECUTE，与 TUI spec 第 36 行“不经 commands 服务往返”冲突。
+  2. fr-acp `close` 未调用 mcp unmount；fr-mcp-mount 的 unmount 无生产调用方，会话连接保留到挂载管理器 teardown。
+  3. fr-tools-builtin 激活中途失败时 setup 返回 null，但已完成的跨插件 section/投影/工具注册不回滚（与“原子激活”表述不符）。
+- 终态核验：49/49 文件、descriptor provide/inject/listen 与源码全等、五个章节各一次、无空章节/占位符、引用路径全部存在、`--test` 目标全部存在、0 处裸 filter——`FINAL VERIFY OK` + `STRUCT VERIFY OK`。
+- 代码零改动；未提交。
+- 三处实现/合约不一致已按用户要求详细记录至 `findings.md`（2026-11-15 节，F1/F2/F3）：含状态汇总表、逐条症状与期望、代码/spec file:line 证据、根因、影响面、复现/验证建议、修复选项与验收标准、对应 crate 文档同步；三处均未改码，待裁决。
+
+## 2026-11-15 — Phase 39 开片：F1/F2/F3 修复（开工勘察）
+- 用户指示“修复上一轮中发现的三个问题”；Phase 39 已立，状态 in_progress，修复选项 Q1-Q4 待裁决。
+- 勘察复核（HEAD 08e7f1e + 工作树）：F1/F3 证据维持；F2 新增虚假绑定证据——ACP spec :274-278「close 只卸载本会话」绑定的测试实为 fr-mcp-resources/core/tests.rs:793 的 hub 隔离测试，不含 ACP close 路径（Phase 19 判例同型）。
+- F3 API 结论：system-prompt unregister 存在（service.rs:467-503，幂等）；tools unregister 存在（METHOD_UNREGISTER=14，register 回包 {id}）；session-projections 无 unregister（selectors 1000-1008）；notice worker 在注册前 spawn（plugin_shell.rs:2820-2826），后段失败泄漏线程。
+- 未改任何代码；等待用户对 Q1（F1 分派）/Q2（F2 卸载）/Q3（F3 原子性）/Q4（合同与测试）的裁决。
+
+## 2026-11-15 — Phase 39 实施：F1/F2/F3 三修（Q1=A/Q2=A/Q3=C/Q4=A）
+- 用户裁决：F1=A 三值分派+钉测；F2=A close 调 unmount；F3=C 内核 effect 化；合同=A 同片补场景+钉测。
+- **F3=C 机制更正（源码核实）**：无需改 dougong/ABI。ABI v8 已有 `watch` + `caller_activation`；失败 setup 的 effect 回滚同样执行 `deliver_watches`（dougong-dylib/src/lib.rs:2869-2910）。落法=三 provider owner 键控 + 注册者 watch；fr-lsp/fr-lsp-stdio 为既有判例。
+- **39a F1**：`fr-tui/src/details.rs` 增 `CommandDisposition`/`command_disposition`/`settle_command_line`；`plugin_shell.rs` 的 KeyAction::Command 改走三值结算（Failed 保留草稿、不调 execute_command）；TUI spec 增场景并以 `bind-tui-tests.py` 绑定；钉测 `failed_details_stay_local` 以回调计数断言 Failed/Applied 不触 commands 桥、仅 NotLocal 触达。
+- **39b F2**：`fr-acp/src/session.rs close_once` 在 agent dispose 后增 `mcp METHOD_UNMOUNT {sessionId}`，失败并入 failures 聚合；close 顺序测试扩期望、新增 `close_unmounts_only_the_closing_session`（两会话分别卸载、互不影响）；ACP spec :274-278 的「close 只卸载本会话」由 `scoped_names_are_independent_across_sessions`（fr-mcp-resources hub 测试，不含 close 路径=虚假绑定）重绑到新测试；fr-acp/fr-mcp-mount 文档同步。
+- **39c F3**：fr-wire 增 `RELEASE_BY_OWNER`（system-prompt=10、session-projections=1009、tools=21）；三 provider：
+  - system-prompt：section 注册记录 `caller_activation` owner；`RELEASE_BY_OWNER` 注销该 owner 全部 section，未知 owner 幂等，`activation_alive` 惰性剪枝。
+  - session-projections：OwnerProbe + owner→keys 映射；释放按 refs 递减，最后一个引用移除 key 与 per-session cells；共享 key 由其它 owner 持有。
+  - tools：`HostSeam` 取 caller；wire 注册记录 owner；`RELEASE_BY_OWNER` retain 反选并 drop disposer（即注销工具），未知 owner 幂等。
+  - fr-tools-builtin：`HostLink::watch` + `watch_release_targets`（三目标，非 OK 即 fail-closed）；`declare_change_event` 改 `METHOD_DECLARE_EVENT_TYPES_ENSURE`（重试安全）；`try_new` 重排为 本地构造 → watch → 跨插件注册 → ENSURE 词表 → 存储域打开 → 最后 spawn worker；`notices` 传 `Arc::clone` 以留 worker 腿。
+  - 钉测：三 provider `release_by_owner_*`、`setup_watches_the_three_release_targets`、`a_refused_watch_declines_the_setup`、`a_failed_setup_watches_the_release_targets_and_retries`（fake host 全路由；第一次在 storage OPEN 失败→断言三个 watch 记录；第二次成功并 `teardown` join worker）。
+  - 合约：builtin-tools 增 3 场景+Decision+fr-wire 边界；prompt/projections/tools 各增 1 场景+Decision；四 crate CLAUDE.md 同步。
+- **回执**：`FR_DSH_SOURCE=… cargo test -p fr-wire -p fr-system-prompt -p fr-session-projections -p fr-tools -p fr-tools-builtin -p fr-acp -p fr-tui` → TEST_EXIT=0（/tmp/fr39-tests.log）；同集合 `cargo clippy --all-targets -- -D warnings` → CLIPPY_EXIT=0（/tmp/fr39-clippy.log）。
+- **无效回执说明**：首次 TUI lifecycle（/tmp/fr39-lifecycle-tui.json）因并发编辑 fr-acp（import 未落）导致工作区编译失败，17 pass/82 uncertain/EXIT=1；该回执作废。修正后六份 lifecycle 单实例顺序重跑（/tmp/fr39-lifecycle-all.log + 每 spec 的 /tmp/fr39-lifecycle-<spec>.json）。
+- **残余**：存储域 open 已置末（失败 setup 不再留域），但成功 teardown 不关闭该域；同进程再激活仍撞 already-open（既有生命周期面，未纳入本切片）。
+
+## 2026-11-15 — Phase 39 六份 lifecycle 首轮回执 + owner 映射清理
+- 首轮回执（/tmp/fr39-lifecycle-task-req-fr-*.json）：TUI 99/99、ACP 42/42、builtin 414/414、prompt 48/48、projections 7/7、tools 22/22；六份均 passed=true / stage=complete / quality 1.0 / EXIT=0。
+- 旧 /tmp/fr39-lifecycle-tui.json（17 pass / 82 uncertain / EXIT=1）为并发编辑 fr-acp 导致的工作区编译失败，作废；以 task-req-fr-tui-tui.json 为准。
+- 复核发现：fr-system-prompt 的 owner 映射在显式 section 注销（fr-mcp-mount 连接 dispose 的 METHOD_UNREGISTER）时不清理，长驻 ACP 多会话会累积；已加 `forget_section_owner(name, session_id)`，钉测 `release_by_owner_removes_the_owners_sections` 扩展断言 owners 清空；prompt spec 场景补句、fr-system-prompt CLAUDE.md 同步。
+- 复跑：`cargo test -p fr-system-prompt` TEST_EXIT=0（/tmp/fr39-prompt-tests2.log）、`cargo clippy -p fr-system-prompt --all-targets -- -D warnings` CLIPPY_EXIT=0；prompt lifecycle 重跑（/tmp/fr39-lifecycle-task-req-fr-prompt-requirement-2.json）：48/48 passed，quality 1.0，EXIT=0。
+
+## 2026-11-15 — Phase 39 guard 分类与 explain/stamp
+- guard（/tmp/fr39-guard.log）：GUARD_EXIT=1，23 条线，每条 1-3 failed。**分类=边界检查**：50 个 staged 文件（上轮 49 份 crate CLAUDE.md + 根 CLAUDE.md）不在各 spec 的 Allowed Changes 内；sandbox 直跑 `--change-scope staged` 复现 `[boundaries] explicit change set respects declared paths` 并逐文件列出（/tmp/fr39-guard-sandbox.json）。六份直跑 lifecycle（带 FR_DSH_SOURCE）全绿，符合 2026-11-12 判例「guard 结构性不可过，真门=四 cargo 关+lifecycle 直跑」。
+- 执行疏漏（如实记）：首次 guard 未带 FR_DSH_SOURCE；项目把该变量列为硬依赖，guard 的额外失败可能混入 prompt/extract 钉测，不能以「边界」一概而论。分类证据以直跑 `--change-scope staged` 的 boundary 场景与六份带环境的 lifecycle 为准。
+- 分类闭合证据：prompt 在 `--change-scope staged` + `FR_DSH_SOURCE` 下 48/49 passed，唯一失败为 `[boundaries]` 且逐文件列出 50 个 staged CLAUDE.md（/tmp/fr39-guard-prompt-with-src.json）；对照 guard 的 prompt 3 failed，差额 2 为首次 guard 缺 FR_DSH_SOURCE 的钉测。结论：guard 23 条=边界线（+首次缺环境的额外失败），非代码失败；check.sh（fresh build + FR_DSH_SOURCE）全绿为最终测试证据。
+- explain/stamp 六份运行中（/tmp/fr39-explain-*.md、/tmp/fr39-stamp-*.log、/tmp/fr39-explain-stamp.log）。
+
+## 2026-11-15 — Phase 39 explain/stamp 六份回执
+- explain：六份 EXPLAIN_EXIT=0（/tmp/fr39-explain-*.md）。
+- stamp 干跑：六份 STAMP_EXIT=0、Spec-Passing true、0 failed/0 skipped/0 uncertain——TUI 99/99、ACP 42/42、builtin 414/414、prompt 48/48、projections 7/7、tools 22/22（/tmp/fr39-stamp-*.log）。
+- check.sh 全量门运行中（/tmp/fr39-check.log）。
+
+## 2026-11-15 — Phase 39 check.sh 全量门回执与收口
+- `FR_DSH_SOURCE=… ./scripts/check.sh` → **all gates passed / CHECK_EXIT=0**（/tmp/fr39-check.log；含 build 前置、fmt/clippy/workspace test/doc、知识三门）。日志中的 `error: a task is required`（headless 行 454/456/459/532）为负向测试的预期输出，非门禁失败。
+- fr-tui/CLAUDE.md 同步：`/details` 三值结算（Failed 不再发 commands），旧“待裁决”表述清除；全仓 crate/根 CLAUDE.md 无残留陈旧表述。
+- Phase 39 收口：三处修复全落；六份 lifecycle/explain/stamp 全绿；check.sh 全绿；guard 仅 staged 文档边界线（非代码失败）；变更未提交。
+
+## 2026-11-15 — Phase 39 残余清零：存储域 re-activation
+- `fr-tools-builtin::teardown` 在 join 调度 worker 后向 storage-domain 发 `METHOD_CLOSE {domain: schedule}`；`PreparedDomain::commit` 的 on_close 从 facility 移除域名（facility.rs:315-325），同进程再激活可重开。
+- 新增 fr-storage 单测 `close_releases_the_name_for_reopen`（open→commit→close→同名重开）；builtin 故障注入测试断言 teardown 发出 CLOSE；builtin spec 增场景「成功 teardown 关闭 schedule 存储域」与 Decision 补句；fr-tools-builtin / fr-storage 文档同步。
+- 回执：`FR_DSH_SOURCE=… cargo test -p fr-storage -p fr-tools-builtin` TEST_EXIT=0（/tmp/fr39-storage-builtin-tests.log，builtin 409 passed）；两 crate clippy EXIT=0。
+- builtin lifecycle 重跑（/tmp/fr39-lifecycle-task-req-fr-builtin-tools-requirement-2.json）：415/415 passed，quality 1.0；explain EXIT=0、stamp Spec-Passing true 415/415（/tmp/fr39-explain-builtin-2.md、/tmp/fr39-stamp-builtin-2.log）。
+- check.sh 全量门重跑：**all gates passed / CHECK_EXIT=0**（/tmp/fr39-check2.log）。
+- guard `--change-scope none` 运行中（/tmp/fr39-guard-none.log；真实契约门，不含 staged 边界）。
+
+## 2026-11-15 — Phase 39 残余清零回执：guard 真实门
+- `FR_DSH_SOURCE=… agent-spec guard --spec-dir specs/generated --code . --min-score 0.7 --change-scope none` → GUARD_NONE_EXIT=1，仅两条既定裁决队列：config `0 failed / 2 skipped`（time-context）、session-v4 `0 failed / 1 skipped`；**零代码失败**（/tmp/fr39-guard-none.log）。
+- 默认 staged 的 23 条是 50 个上轮 staged CLAUDE.md 的边界线（变更加载检查），非代码失败；2026-11-12 判例已裁定 guard 结构性不可过、真门=四 cargo 关+lifecycle 直跑。本切片的真实门：check.sh 重跑 **all gates passed / CHECK_EXIT=0**（/tmp/fr39-check2.log）。
+- 存储域 re-activation：builtin lifecycle 415/415、fr-storage 重开单测与 teardown CLOSE 断言全绿；无残余代码项。

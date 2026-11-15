@@ -102,6 +102,43 @@ impl HostLink {
             ));
         }
     }
+
+    /// The inbound call's caller activation id, when one exists.
+    fn caller_activation(&self) -> Option<u64> {
+        let mut buf = [0_u8; 64];
+        let mut len = 0_usize;
+        // SAFETY: the copied vtable is live; the out buffer is
+        // caller-owned.
+        let status = unsafe {
+            (self.host.caller_activation)(
+                self.host.host_handle,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+            )
+        };
+        if status != STATUS_OK {
+            return None;
+        }
+        let doc: Value = serde_json::from_slice(&buf[..len]).ok()?;
+        doc.get("activation").and_then(Value::as_u64)
+    }
+
+    /// Whether one activation id is live (the pruning probe).
+    fn activation_alive(&self, id: u64) -> bool {
+        // SAFETY: the copied vtable is live; the probe is read-only.
+        unsafe { (self.host.activation_alive)(self.host.host_handle, id) == STATUS_OK }
+    }
+}
+
+impl crate::projections::OwnerProbe for HostLink {
+    fn caller_activation(&self) -> Option<u64> {
+        self.caller_activation()
+    }
+
+    fn activation_alive(&self, id: u64) -> bool {
+        self.activation_alive(id)
+    }
 }
 
 /// The cold-read seam over one copied vtable: the persistence read face
@@ -197,12 +234,12 @@ impl ShellState {
     #[must_use]
     pub fn try_new(link: Option<HostLink>) -> Option<Self> {
         let link = link?;
-        Some(Self {
-            projections: Projections::new(
-                Arc::new(SpColdRead { link }),
-                Arc::new(WireFoldCaller { link }),
-            ),
-        })
+        let mut projections = Projections::new(
+            Arc::new(SpColdRead { link }),
+            Arc::new(WireFoldCaller { link }),
+        );
+        projections.attach_owner_probe(Arc::new(link));
+        Some(Self { projections })
     }
 
     /// Serves one method invocation against the registry (the pure

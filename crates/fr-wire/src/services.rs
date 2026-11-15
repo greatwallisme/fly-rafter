@@ -340,6 +340,9 @@ pub mod system_prompt {
     pub const METHOD_UNREGISTER: u32 = 8;
     /// Compose the instructions payload for one context.
     pub const METHOD_COMPOSE_INSTRUCTIONS: u32 = 9;
+    /// Release every section registration owned by one activation
+    /// (`{owner}`; the ABI v8 `watch` delivery target).
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 10;
 }
 
 /// The `'tools'` service face (owner crate `fr-tools`).
@@ -385,6 +388,9 @@ pub mod tools {
     /// remains the write path. An unknown or settled token answers
     /// `aborted: false` (the no-op arm of the cancel entry).
     pub const METHOD_ABORT_STATE: u32 = 20;
+    /// Release every wire tool registration owned by one activation
+    /// (`{owner}`; the ABI v8 `watch` delivery target).
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 21;
 }
 
 /// The `'lsp'` service face (owner crate `fr-lsp`; dsh `ctx.lsp`).
@@ -536,6 +542,9 @@ pub mod session_projections {
     /// served; `asOfSeq` is the lowest served watermark (the listing
     /// hint face, REQ-FR-SESSION-23).
     pub const METHOD_VIEW: u32 = 1008;
+    /// Release every projection registration owned by one activation
+    /// (`{owner}`; the ABI v8 `watch` delivery target).
+    pub const METHOD_RELEASE_BY_OWNER: u32 = 1009;
 }
 
 /// The `'session-title'` service face (owner crate `fr-session-title`;

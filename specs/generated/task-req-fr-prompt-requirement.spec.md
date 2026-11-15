@@ -20,11 +20,14 @@ satisfies: [REQ-FR-PROMPT]
 - SECTION_ORDERS 全表 32 项数值 MUST 逐字为：HARNESS_IDENTITY -1000、DEPLOYMENT_PERSONA_PREFIX 0、PLAN_POLICY 500、TEAM_POLICY 600、PTC_ONLY 800、FILE_REFERENCE 900、TOOL_BASH 1000、TOOL_PWSH 1010、TOOL_READ 1100、TOOL_WRITE 1200、TOOL_EDIT 1300、TOOL_GLOB 1400、TOOL_GREP 1500、TOOL_JOBS 1600、TOOL_PTY 1700、TOOL_WEB_SEARCH 2000、TOOL_WEB_FETCH 2100、TOOL_LSP 2200、TOOL_SESSION_QUERY 2300、TOOL_GOAL 2400、TOOL_WORKFLOW 2600、TOOL_RALPH 2700、TOOL_SUBAGENT 2800、TOOL_REPORT 2900、TOOL_COMPUTER_USE 3000、MCP_SERVERS 3100、TOOLS_SDK 5000、DELIVERABLE_FILE_REFERENCES 9000、STRUCTURED_OUTPUT 9900、HARNESS_SOURCE 10000、WEB_SURFACE 10100、DEPLOYMENT_PERSONA_SUFFIX 10200；CONTEXT_ORDERS 7 项：WORKING_DIRECTORY 100、SANDBOX_POLICY 110、APPROVAL_POLICY 115、SUBAGENT_DELEGATION 120、TEAM_IDENTITY 125、HARNESS_SOURCE 200、WEB_SURFACE 210（dsh system-prompt/src/index.ts:131-165,170-179）。
 - working-directory context 端点迁移 MUST（2026-11-05 18d 执行决策 47-3A）：`working-directory:current` context 的 textProvider 注册随域迁至 fr-working-directory 服务（workingDirectory 投影 fold 端点同迁；注册驱动消费，fr-system-prompt 组装面零改动）；`context_tracks_the_working_directory` 真测随域迁至 crates/fr-working-directory（测试名不变）。Allowed += crates/fr-working-directory/**。
 
+- 2026-11-15 用户裁 F3=C（内核 effect 化）：section 注册记录入站 `caller_activation` 为 owner；新增 `RELEASE_BY_OWNER {owner}` 作为 ABI v8 `watch` 交付目标，内核在注册激活的 teardown（含失败 setup 的 effect 回滚）投递并注销该 owner 的全部 section。
+
 ## Boundaries
 
 ### Allowed Changes
 - crates/fr-system-prompt/**
 - crates/fr-working-directory/**
+- crates/fr-wire/**（RELEASE_BY_OWNER 选择子）
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -314,6 +317,12 @@ Scenario: interpolate false 保留字面
   假设 section 声明 interpolate:false 且文本含 {{var}}
   当 组装时
   那么 {{var}} 按字面保留不替换
+
+Scenario: section 注册按 owner 释放
+  Test: release_by_owner_removes_the_owners_sections
+  假设 一个激活注册了 section 并登记了 RELEASE_BY_OWNER watch
+  当 内核在 teardown 或失败回滚时投递 {owner}
+  那么 该 owner 的 section 全部注销、同名可再注册；未知 owner 与重复投递均为幂等 no-op；显式 section 注销（fr-mcp-mount 连接 dispose 路径）同步清理 owner 记录
 
 ## Questions
 

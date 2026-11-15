@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::complete::{CompletionItem, fuzzy_score, rank_files};
-use crate::details::{DetailsOutcome, run_local};
+use crate::details::settle_command_line;
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
@@ -1642,27 +1642,18 @@ async fn ui_loop(
                             }
                             KeyAction::Command(line) => {
                                 // The local `/details` command settles on
-                                // the UI thread and never reaches the
-                                // commands service (PRD 19.2 item 52).
-                                if matches!(
-                                    run_local(&mut core.model, &line),
-                                    DetailsOutcome::Applied
-                                ) {
-                                    // The service-hit disposition: clear
-                                    // the consumed line into the history.
-                                    core.model.input.clear();
-                                    core.model.caret = 0;
-                                    core.model.invalidate_completion();
-                                    core.model.history.push(line);
-                                } else {
+                                // the UI thread; only a non-local line
+                                // reaches the commands service (PRD 19.2
+                                // item 52).
+                                settle_command_line(&mut core.model, &line, |input| {
                                     let tx = cmd_tx.clone();
                                     let session = session_id.clone();
-                                    let input = line.clone();
+                                    let input = input.to_owned();
                                     tokio::task::spawn_blocking(move || {
                                         let reply = execute_command(&link, &session, &input);
                                         let _ = tx.send(CommandReply { line: input, reply });
                                     });
-                                }
+                                });
                             }
                             KeyAction::Interrupt => {
                                 let _ = cancel_turn(&link, &session_id);

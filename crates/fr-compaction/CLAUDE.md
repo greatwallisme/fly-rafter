@@ -1,0 +1,44 @@
+# fr-compaction（crates/fr-compaction/）
+
+上下文压缩插件：压缩服务词汇、checkpoint 消息源、工具配对平衡与 compaction-basic 配置解析。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v8）。
+- provide：`compaction`, `spill-store`。
+- inject：`llm`, `token-meter`, `session-persistence`, `agent`, `tools`。
+- listen：`agent/pre-step`, `agent/request-error`, `agent/status`, `session/event`。
+
+## 关键文件
+
+- `src/engine.rs` — replay 感知的压缩管线：两个自动触发都为最新 durable routed request envelope 定价。
+- `src/region.rs` — surface 保留选择与共享的日志记录压缩事务。
+- `src/session_view.rs` — wire 支撑的会话视图（每次 open 全量读一次）。
+- `src/summarizer.rs` / `src/llm_face.rs` — 一次性摘要调用与 durable checkpoint framing。
+- `src/tool_pairing.rs` — 工具配对平衡：安全切点按当前 surface 顺序推导，不按 step 标记。
+- `src/pruner.rs` — 确定性 tool-result 剪枝（head/middle/tail，shadow 定价替换）。
+- `src/image_offload.rs` — provider 驱动的图片离线恢复。
+- `src/spill*.rs` — spill seam、本地后端、启动清理与预算策略。
+- `src/checkpoint.rs` / `src/brand.rs` / `src/types.rs` / `src/config.rs` — checkpoint 源、事务身份、词汇与配置。
+- `src/prompts.rs` — 生成的压缩提示词（禁止手改）。
+- `src/plugin_shell.rs` — dylib 壳：compact-now、两个 spill 回调端点、四个自动监听器、summary-error relay。
+
+## 数据流与状态机
+
+- 自动触发（pre-step / request-error）：给最新请求 envelope 定价 → 决定是否压缩 → 选区 → 摘要 → 记录 compaction 事务与 shadow 事件。
+- compact-now（`/compact`）：在调用者 frame 内、经 agent 服务的 maintenance 窗口（BEGIN/POLL/END）执行；禁止在 job 回调内重入 require（`STATUS_REENTRANCY`）。
+- summary-error 恢复：经插件自有 relay 线程 dispatch `compaction/summary-error`，等待方阻塞在 relay 回包上。
+
+## 失败路径与不变量
+
+- 压缩改变 surface 位置：安全切点必须从当前 surface 顺序推导。
+- `auto` 配置门在 handler 内查询（内核无条件投递声明事件）。
+- 提示词常量只由脚本抽取；drift 由 extractor `--check` 捕获。
+- teardown 前 join relay 与 startup sweep 两个插件自有线程。
+- 失败压缩至多一次 close；close 失败故意留下未匹配的 `compaction/start` 作为可检测残留。手动压缩错误按分类返回。
+
+## 测试与合约
+
+- `cargo test -p fr-compaction`（engine/region/tool_pairing/pruner/spill 等单测）。
+- 集成：`cargo test -p fr-compaction` 的 `residue` / `wire_shapes`。
+- 主合约：`task-req-fr-compaction-requirement.spec.md`（REQ-FR-COMPACTION）。

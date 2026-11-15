@@ -19,8 +19,10 @@
 //! Register refusals reuse the dsh session-projection texts verbatim
 //! (the `JSON.stringify` quoted-key forms); refs counting mirrors the
 //! dsh sharing rule — a matching-version re-register increments the
-//! count, and the dispose leg rides the registrant activation's teardown
-//! (the Phase 18 assembler's wiring), not a wire method.
+//! count. The dispose leg rides the ABI v8 `watch` delivery: every
+//! registration records its inbound caller activation, and the kernel
+//! delivers `RELEASE_BY_OWNER {owner}` at that activation's teardown
+//! (including a failed setup's effect rollback).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,6 +62,9 @@ pub const METHOD_HYDRATE: u32 = 1007;
 /// Method selector: view stored checkpoint rows as one version-filtered
 /// block (`{rows, keys?}` → `{values, asOfSeq}`).
 pub const METHOD_VIEW: u32 = 1008;
+/// Release every projection registration owned by one activation
+/// (`{owner}`; the ABI v8 `watch` delivery target).
+pub const METHOD_RELEASE_BY_OWNER: u32 = 1009;
 
 /// One registration's pure folding endpoint on the registrant's service
 /// (full log to state; no outbound requires inside).
@@ -133,6 +138,15 @@ struct Registration {
     refs: u64,
 }
 
+/// The owner probe: the inbound caller's activation id and liveness
+/// (the ABI v8 `watch` registration/release face).
+pub trait OwnerProbe: Send + Sync + std::fmt::Debug {
+    /// The inbound call's caller activation id, when one exists.
+    fn caller_activation(&self) -> Option<u64>;
+    /// Whether one activation id is live (the orphaned-teardown prune).
+    fn activation_alive(&self, id: u64) -> bool;
+}
+
 /// The `'session-projections'` service over one registry and the two
 /// seams (REQ-FR-SESSION-23: per-session cells with observed seqs).
 pub struct Projections {
@@ -141,6 +155,10 @@ pub struct Projections {
     cells: HashMap<String, HashMap<String, Cell>>,
     read: Arc<dyn ColdLogRead>,
     fold: Arc<dyn FoldCaller>,
+    /// Owner-keyed registrations (the `watch` release face); an
+    /// unattached service records none.
+    owners: HashMap<u64, Vec<String>>,
+    probe: Option<Arc<dyn OwnerProbe>>,
 }
 
 impl std::fmt::Debug for Projections {
@@ -161,7 +179,14 @@ impl Projections {
             cells: HashMap::new(),
             read,
             fold,
+            owners: HashMap::new(),
+            probe: None,
         }
+    }
+
+    /// Attaches the owner probe (the shell's copied vtable).
+    pub fn attach_owner_probe(&mut self, probe: Arc<dyn OwnerProbe>) {
+        self.probe = Some(probe);
     }
 
     /// Serves one method invocation.
@@ -177,6 +202,7 @@ impl Projections {
             METHOD_CHECKPOINT => self.serve_checkpoint(payload),
             METHOD_HYDRATE => self.serve_hydrate(payload),
             METHOD_VIEW => self.serve_view(payload),
+            METHOD_RELEASE_BY_OWNER => self.serve_release(payload),
             other => Err(format!("unknown session-projections method {other}")),
         }
     }
@@ -218,7 +244,68 @@ impl Projections {
                 });
             }
         }
+        if let Some(owner) = self
+            .probe
+            .as_ref()
+            .and_then(|probe| probe.caller_activation())
+        {
+            self.owners.entry(owner).or_default().push(key);
+        }
+        self.prune_dead_owners();
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
+    }
+
+    /// Releases every registration recorded for one owner; an unknown
+    /// owner is a no-op (the kernel delivery is idempotent).
+    fn serve_release(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let request: Value = serde_json::from_slice(payload)
+            .map_err(|error| format!("release payload must be JSON: {error}"))?;
+        let owner = request
+            .get("owner")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "release payload requires an owner".to_owned())?;
+        let keys = self.owners.remove(&owner).unwrap_or_default();
+        for key in keys {
+            self.release_reference(&key);
+        }
+        self.prune_dead_owners();
+        Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
+    }
+
+    /// Drops one registration reference; the unit and its cells go when
+    /// the last owner withdraws.
+    fn release_reference(&mut self, key: &str) {
+        let Some(entry) = self.registrations.get_mut(key) else {
+            return;
+        };
+        entry.refs = entry.refs.saturating_sub(1);
+        if entry.refs > 0 {
+            return;
+        }
+        self.registrations.remove(key);
+        for cells in self.cells.values_mut() {
+            cells.remove(key);
+        }
+    }
+
+    /// Drops owner entries whose activation is gone (an orphaned
+    /// teardown past the kernel's cleanup budget) and their references.
+    fn prune_dead_owners(&mut self) {
+        let Some(probe) = self.probe.as_ref() else {
+            return;
+        };
+        let dead: Vec<u64> = self
+            .owners
+            .keys()
+            .copied()
+            .filter(|owner| !probe.activation_alive(*owner))
+            .collect();
+        for owner in dead {
+            let keys = self.owners.remove(&owner).unwrap_or_default();
+            for key in keys {
+                self.release_reference(&key);
+            }
+        }
     }
 
     /// The push-mode update face (the 3A ruling, per-session since
@@ -572,7 +659,8 @@ fn render_js_value(raw: &Value) -> String {
 mod tests {
     use super::{
         ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, METHOD_CHECKPOINT, METHOD_HYDRATE,
-        METHOD_REGISTER, METHOD_STATE_OF, METHOD_UPDATE, METHOD_VIEW, Projections,
+        METHOD_REGISTER, METHOD_RELEASE_BY_OWNER, METHOD_STATE_OF, METHOD_UPDATE, METHOD_VIEW,
+        OwnerProbe, Projections,
     };
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -670,6 +758,52 @@ mod tests {
             super::METHOD_HYDRATE,
             fr_wire::services::session_projections::METHOD_HYDRATE
         );
+        assert_eq!(
+            super::METHOD_RELEASE_BY_OWNER,
+            fr_wire::services::session_projections::METHOD_RELEASE_BY_OWNER
+        );
+    }
+
+    #[derive(Debug)]
+    struct TestProbe {
+        id: std::sync::atomic::AtomicU64,
+        alive: std::sync::atomic::AtomicBool,
+    }
+
+    impl OwnerProbe for TestProbe {
+        fn caller_activation(&self) -> Option<u64> {
+            Some(self.id.load(std::sync::atomic::Ordering::SeqCst))
+        }
+
+        fn activation_alive(&self, _id: u64) -> bool {
+            self.alive.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn release_by_owner_unwinds_shared_references() {
+        let (mut service, _fold) = projections(None, json!("unused"));
+        let probe = Arc::new(TestProbe {
+            id: std::sync::atomic::AtomicU64::new(1),
+            alive: std::sync::atomic::AtomicBool::new(true),
+        });
+        service.attach_owner_probe(Arc::clone(&probe) as Arc<dyn OwnerProbe>);
+        register(&mut service, "shared", &json!(2), 2).expect("owner 1 registers");
+        probe.id.store(2, std::sync::atomic::Ordering::SeqCst);
+        register(&mut service, "shared", &json!(2), 2).expect("owner 2 shares");
+        service
+            .serve(METHOD_RELEASE_BY_OWNER, br#"{"owner":1}"#)
+            .expect("release owner 1");
+        let error = register(&mut service, "shared", &json!(3), 2)
+            .expect_err("the unit survives through owner 2");
+        assert!(error.contains("already registered"), "{error}");
+        service
+            .serve(METHOD_RELEASE_BY_OWNER, br#"{"owner":2}"#)
+            .expect("release owner 2");
+        register(&mut service, "shared", &json!(3), 2).expect("the unit is gone");
+        service
+            .serve(METHOD_RELEASE_BY_OWNER, br#"{"owner":2}"#)
+            .expect("an unknown owner is a no-op");
     }
 
     #[test]

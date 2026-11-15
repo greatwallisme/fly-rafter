@@ -50,6 +50,9 @@ pub const METHOD_REGISTER_TOOLS: u32 = 7;
 pub const METHOD_UNREGISTER: u32 = 8;
 /// Method selector: compose the workspace-instruction message.
 pub const METHOD_COMPOSE_INSTRUCTIONS: u32 = 9;
+/// Method selector: release every section registration owned by one
+/// activation (the ABI v8 `watch` delivery target).
+pub const METHOD_RELEASE_BY_OWNER: u32 = 10;
 
 /// The host protocol's documented out-buffer ceiling (16 MiB).
 const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
@@ -122,6 +125,34 @@ impl RequireSeam {
                 String::from_utf8_lossy(&buf)
             ));
         }
+    }
+
+    /// The inbound call's caller activation id, when one exists (the
+    /// kernel-authoritative registration owner).
+    fn caller_activation(&self) -> Option<u64> {
+        let mut buf = [0_u8; 64];
+        let mut len = 0_usize;
+        // SAFETY: the copied vtable is live until this activation's
+        // `teardown` returns; the out buffer is caller-owned.
+        let status = unsafe {
+            (self.host.caller_activation)(
+                self.host.host_handle,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+            )
+        };
+        if status != STATUS_OK {
+            return None;
+        }
+        let doc: serde_json::Value = serde_json::from_slice(&buf[..len]).ok()?;
+        doc.get("activation").and_then(serde_json::Value::as_u64)
+    }
+
+    /// Whether one activation id is live (the orphaned-teardown prune).
+    fn activation_alive(&self, id: u64) -> bool {
+        // SAFETY: the copied vtable is live; the probe is read-only.
+        unsafe { (self.host.activation_alive)(self.host.host_handle, id) == STATUS_OK }
     }
 }
 
@@ -339,6 +370,9 @@ pub struct PromptService {
     sessions: std::collections::HashMap<String, SessionState>,
     seam: Box<dyn FileSeam>,
     require: Option<RequireSeam>,
+    /// Owner-keyed section registrations (the ABI v8 `watch` release
+    /// face); an unattached service records none.
+    owners: std::collections::HashMap<u64, Vec<(String, Option<String>)>>,
 }
 
 impl std::fmt::Debug for PromptService {
@@ -349,6 +383,7 @@ impl std::fmt::Debug for PromptService {
             .field("sessions", &self.sessions.len())
             .field("seam", &"dyn FileSeam")
             .field("require seam", &self.require.is_some())
+            .field("owners", &self.owners.len())
             .finish()
     }
 }
@@ -372,6 +407,7 @@ impl PromptService {
             sessions: std::collections::HashMap::new(),
             seam,
             require: None,
+            owners: std::collections::HashMap::new(),
         })
     }
 
@@ -427,14 +463,7 @@ pub fn serve(
                 .map_err(|error| ServiceError(error.0))?;
             encode(&assembly)
         }
-        METHOD_REGISTER_SECTION => register_call(
-            payload,
-            |registry, spec| {
-                let spec: PromptSectionSpec = spec;
-                registry.register_section(spec)
-            },
-            service,
-        ),
+        METHOD_REGISTER_SECTION => register_section_call(payload, service),
         METHOD_REGISTER_CONTEXT => register_call(
             payload,
             |registry, spec| {
@@ -468,10 +497,12 @@ pub fn serve(
             let request: UnregisterRequest = decode(payload)?;
             match request.kind {
                 UnregisterKind::Section => {
-                    service.registry.unregister_section_scoped(
-                        &request.name.unwrap_or_default(),
-                        request.session_id.as_deref(),
-                    );
+                    let name = request.name.unwrap_or_default();
+                    let session_id = request.session_id;
+                    service
+                        .registry
+                        .unregister_section_scoped(&name, session_id.as_deref());
+                    forget_section_owner(service, &name, session_id.as_deref());
                 }
                 UnregisterKind::Context => {
                     service
@@ -502,6 +533,7 @@ pub fn serve(
             encode(&serde_json::json!({}))
         }
         METHOD_COMPOSE_INSTRUCTIONS => compose_call(service, payload),
+        METHOD_RELEASE_BY_OWNER => release_by_owner_call(payload, service),
         _ => Err(ServiceError(format!(
             "unknown fr-system-prompt method {method}"
         ))),
@@ -516,6 +548,97 @@ fn describe_reply() -> Vec<u8> {
         "abiVersion": dougong_abi::ABI_VERSION,
     }))
     .unwrap_or_default()
+}
+
+/// The section registration arm: registers, then records the inbound
+/// caller activation as the owner (the `watch` release key).
+fn register_section_call(
+    payload: &[u8],
+    service: &mut PromptService,
+) -> Result<Vec<u8>, ServiceError> {
+    let spec: PromptSectionSpec = decode(payload)?;
+    let name = spec.name.clone();
+    let session_id = spec.session_id.clone();
+    service
+        .registry
+        .register_section(spec)
+        .map_err(|error| ServiceError(error.0))?;
+    if let Some(seam) = service.require
+        && let Some(owner) = seam.caller_activation()
+    {
+        service
+            .owners
+            .entry(owner)
+            .or_default()
+            .push((name, session_id));
+    }
+    prune_dead_owners(service);
+    encode(&serde_json::json!({}))
+}
+
+/// Releases every section registration recorded for one owner; an
+/// unknown owner is a no-op (the kernel delivery is idempotent).
+fn release_by_owner_call(
+    payload: &[u8],
+    service: &mut PromptService,
+) -> Result<Vec<u8>, ServiceError> {
+    let request: serde_json::Value = decode(payload)?;
+    let owner = request
+        .get("owner")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| ServiceError("release payload requires an owner".to_owned()))?;
+    let entries = service.owners.remove(&owner).unwrap_or_default();
+    for (name, session_id) in entries {
+        service
+            .registry
+            .unregister_section_scoped(&name, session_id.as_deref());
+    }
+    prune_dead_owners(service);
+    encode(&serde_json::json!({}))
+}
+
+/// Forgets the owner record of one explicitly unregistered section (the
+/// fr-mcp-mount connection dispose path); the kernel watch release only
+/// covers registrations still live at teardown.
+fn forget_section_owner(service: &mut PromptService, name: &str, session_id: Option<&str>) {
+    let mut emptied = Vec::new();
+    for (owner, entries) in &mut service.owners {
+        if let Some(index) = entries
+            .iter()
+            .position(|(registered, scope)| registered == name && scope.as_deref() == session_id)
+        {
+            entries.remove(index);
+            if entries.is_empty() {
+                emptied.push(*owner);
+            }
+            break;
+        }
+    }
+    for owner in emptied {
+        service.owners.remove(&owner);
+    }
+}
+
+/// Drops owner entries whose activation is gone (an orphaned teardown
+/// past the kernel's cleanup budget) and their sections.
+fn prune_dead_owners(service: &mut PromptService) {
+    let Some(seam) = service.require else {
+        return;
+    };
+    let dead: Vec<u64> = service
+        .owners
+        .keys()
+        .copied()
+        .filter(|owner| !seam.activation_alive(*owner))
+        .collect();
+    for owner in dead {
+        let entries = service.owners.remove(&owner).unwrap_or_default();
+        for (name, session_id) in entries {
+            service
+                .registry
+                .unregister_section_scoped(&name, session_id.as_deref());
+        }
+    }
 }
 
 /// One registration arm shared by the section/context families.
@@ -1040,6 +1163,63 @@ mod tests {
         .expect("service")
     }
 
+    unsafe extern "C" fn owner_caller(
+        _host: *mut std::ffi::c_void,
+        out: *mut u8,
+        cap: usize,
+        len: *mut usize,
+    ) -> i32 {
+        let body = br#"{"activation":7}"#;
+        // SAFETY: the host out-buffer contract.
+        if unsafe { dougong_abi::write_out(body, out, cap, len) } {
+            dougong_abi::STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn owner_alive(_host: *mut std::ffi::c_void, _id: u64) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    fn owner_seam() -> RequireSeam {
+        let mut exports = fr_wire::vtable::inert_host_exports();
+        exports.caller_activation = owner_caller;
+        exports.activation_alive = owner_alive;
+        RequireSeam::new(exports)
+    }
+
+    #[test]
+    fn release_by_owner_removes_the_owners_sections() {
+        let mut service = service(MemoryFs::new());
+        service.attach_require_seam(owner_seam());
+        let spec = serde_json::json!({"name": "owned", "order": 100.0, "text": "owned"});
+        let body = spec.to_string();
+        serve(&mut service, METHOD_REGISTER_SECTION, body.as_bytes()).expect("register");
+        // The explicit section unregister also forgets the owner entry
+        // (the fr-mcp-mount connection dispose path).
+        let unregister = serde_json::json!({"kind": "section", "name": "owned"});
+        serve(
+            &mut service,
+            METHOD_UNREGISTER,
+            unregister.to_string().as_bytes(),
+        )
+        .expect("unregister");
+        assert!(service.owners.is_empty());
+        serve(&mut service, METHOD_REGISTER_SECTION, body.as_bytes()).expect("re-register");
+        let reply =
+            serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":7}"#).expect("release");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&reply).expect("json"),
+            serde_json::json!({})
+        );
+        // The released name is free again.
+        serve(&mut service, METHOD_REGISTER_SECTION, body.as_bytes()).expect("re-register");
+        // A repeated release and an unknown owner are no-ops.
+        serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":7}"#).expect("release again");
+        serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":99}"#).expect("unknown owner");
+    }
+
     #[test]
     fn describe_reports_the_shell_metadata() {
         let mut service = service(MemoryFs::new());
@@ -1269,6 +1449,10 @@ mod tests {
         assert_eq!(
             super::METHOD_COMPOSE_INSTRUCTIONS,
             wire::METHOD_COMPOSE_INSTRUCTIONS
+        );
+        assert_eq!(
+            super::METHOD_RELEASE_BY_OWNER,
+            wire::METHOD_RELEASE_BY_OWNER
         );
     }
 }

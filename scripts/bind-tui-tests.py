@@ -117,6 +117,7 @@ TUI_PAIRS = [
         "审批 ask 携带 command subject",
         "request_forwards_the_subject_to_the_answerer",
     ),
+    ("失败 /details 不进入 commands 分支", "failed_details_stay_local"),
 ]
 
 COMMANDS_PAIRS = [

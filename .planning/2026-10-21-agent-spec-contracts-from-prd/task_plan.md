@@ -401,4 +401,32 @@ fr: acp: frame delivery failed: the ACP connection is closed
 - **38c 合同**：TUI spec 增两决策行 + 两场景（resume 载荷携 route / 已认领预览行随 turn 终结消减），Test 绑 `adopt_session_resumes_with_the_configured_route` 与 `claimed_preview_rows_clear_when_the_turn_ends_without_admission`；`scripts/bind-tui-tests.py` 加映射。
 - **38d 测试与验证**：单测（adopt payload 有/无 facts；预览四路径=claim+turn/end 错误/claim+admission/claim+turn 继续时未认领行保留/canceled 即时移除/外部消息不动预览）；tmux smoke 增 5f（采纳后提交 followup → 脚本按内容应答 → 应答可见且 queued 行消失）；手动复现复跑；四关 + `check.sh` + lifecycle/guard/explain/stamp 回执。
 
-**Next Step:** 38a 代码落地。
+### Phase 39 — 三处实现/合约不一致修复（F1/F2/F3，2026-11-15 用户开片）
+**Status:** complete（2026-11-15：39a/39b/39c 全落；六份 lifecycle 全绿：TUI 99/99、ACP 42/42、builtin 415/415（含 teardown 存储域场景）、prompt 48/48、projections 7/7、tools 22/22，quality 1.0；explain/stamp 六份 Spec-Passing true；check.sh 重跑 **all gates passed / CHECK_EXIT=0**（/tmp/fr39-check2.log）；guard 真实门 `--change-scope none` 仅 config 2 / session-v4 1 既定 skip、**0 failed**（/tmp/fr39-guard-none.log）；存储域 re-activation 已修（teardown CLOSE + fr-storage 重开单测）；变更未提交）
+
+**批源**：findings.md 2026-11-15 节 F1/F2/F3；用户指示“修复上一轮中发现的三个问题”。
+
+**勘察复核（HEAD 08e7f1e + 工作树，2026-11-15）**：
+- F1 事实维持：`details.rs:17-27` 三值 `DetailsOutcome`；`plugin_shell.rs:1643-1665` 只把 `Applied` 当本地结算，`Failed` 与 `NotLocal` 合流到 commands EXECUTE；TUI spec :36 明文“不经 commands 服务往返”，场景 :505-509 只绑 `run_local` 返回值。
+- F2 事实维持并新增：ACP spec :274-278「close 只卸载本会话」绑定的 `scoped_names_are_independent_across_sessions` 实为 `fr-mcp-resources/src/core/tests.rs:793` 的 hub 注册表隔离测试，不含 ACP close 路径（虚假绑定、假绿）；`session.rs:857-921 close_once` 全程无 `mcp::METHOD_UNMOUNT`；`fr-mcp-mount` unmount 幂等（`plugin_shell.rs:157-173`），`mcp` 已在 fr-acp descriptor inject 内。
+- F3 事实维持并新增：system-prompt unregister 存在（`service.rs:467-503`，kind=section 按名注销、幂等 no-op；register 重名拒绝 `registry.rs:484-489`）；tools unregister 存在（`METHOD_UNREGISTER=14`；register 回包 `{id}`，二次 no-op）；**session-projections 无 unregister**（selectors 1000-1008），同 key 同版本重复注册被允许（`projections.rs` 测试 “re-register shares”），版本冲突才拒绝；notice worker 在跨插件注册前 spawn（`plugin_shell.rs:2820-2826`），当前后段失败会泄漏线程。
+
+**用户裁决（2026-11-15）**：Q1=A（三值分派+钉测）、Q2=A（close 调 unmount）、Q3=C（内核 effect 化）、Q4=A（同片补场景+钉测）。
+
+**落地记录**：
+- **39a F1 ✓**：`details.rs` 增 `CommandDisposition`/`command_disposition`/`settle_command_line`（三值分派，`Failed` 保留草稿且不触 commands 桥）；`plugin_shell.rs` 改走 `settle_command_line`；TUI spec 增「失败 /details 不进入 commands 分支」场景，`bind-tui-tests.py` 加映射；钉测 `failed_details_stay_local`。
+- **39b F2 ✓**：`session.rs close_once` 在 agent dispose 后调用 `mcp METHOD_UNMOUNT {sessionId}`，失败并入 failures 聚合；`close_cancels_drains_flushes_and_disposes_in_order` 扩序、新增 `close_unmounts_only_the_closing_session`；ACP spec 的「close 只卸载本会话」从 hub 测试（虚假绑定）重绑到新测试；`fr-acp`/`fr-mcp-mount` 文档同步。
+- **39c F3 ✓**：fr-wire 增三个 `RELEASE_BY_OWNER`（system-prompt 10 / session-projections 1009 / tools 21）；三 provider 记录入站 `caller_activation` 为 owner 并实现释放（projections 按引用计数、tools 按 wire 注册、system-prompt 按 section）；fr-tools-builtin 增 `HostLink::watch` 与 `watch_release_targets`，`try_new` 重排（本地构造 → watch → 注册 → ENSURE 词表 → 存储域打开 → 最后 spawn worker），`declare_change_event` 改 ENSURE；钉测 `release_by_owner_*`（三 provider）+ `setup_watches_the_three_release_targets` + `a_refused_watch_declines_the_setup` + `a_failed_setup_watches_the_release_targets_and_retries`；四份合约增 Decision 与场景；四个 crate 文档同步。
+- **回执**：受影响七 crate `cargo test` EXIT=0（/tmp/fr39-tests.log）、`cargo clippy -D warnings` EXIT=0（/tmp/fr39-clippy.log）。
+
+**残余（如实记录）**：
+- ~~成功 teardown 不关闭存储域~~ **已修**：`teardown` 在 join 调度 worker 后向 storage-domain 发 `METHOD_CLOSE {domain: schedule}`；`Domain::close` 的 on_close 从 facility 移除域名（facility.rs:315-325），同进程再激活可重开。失败 setup 仍由 open 置末 + refusal 释放保证无残留；fr-storage 新增 `close_releases_the_name_for_reopen` 单测，builtin 故障注入测试断言 teardown 发出 CLOSE。
+- 失败 setup 的 watch 投递由内核 effect 回滚执行（dougong-dylib/src/lib.rs:2869-2910 源码核实；fr-lsp 判例）；本切片钉测覆盖「watch 登记 + 重试成功 + provider 释放行为」，未在内核级再造 dwatch 投递测试。
+- ~~guard staged 边界线~~ **已闭环**：真实门 `--change-scope none` 仅 config 2 / session-v4 1 既定 skip、0 failed；默认 staged 的 23 条是 50 个上轮 staged CLAUDE.md 的边界加载检查，非代码失败（2026-11-12 判例）。
+- 首次 TUI lifecycle（/tmp/fr39-lifecycle-tui.json）因并发编辑 fr-acp 导致工作区编译失败（82 uncertain），为无效回执；已修正并以新日志重跑。
+
+**首轮 lifecycle 回执**：`/tmp/fr39-lifecycle-task-req-fr-*.json`——TUI 99/99、ACP 42/42、builtin 414/414、prompt 48/48、projections 7/7、tools 22/22，全部 passed=true / quality 1.0（旧 `/tmp/fr39-lifecycle-tui.json` 为并发编辑导致的无效回执，已作废）。
+**owner 映射清理补丁**：`METHOD_UNREGISTER` 的 section 臂在注销后 `forget_section_owner`（fr-mcp-mount 连接 dispose 路径），防长驻 ACP 多会话累积；钉测扩展 `release_by_owner_removes_the_owners_sections`；prompt spec 场景补句；prompt lifecycle 重跑（`/tmp/fr39-lifecycle-task-req-fr-prompt-requirement-2.json`）。
+**guard 分类证据**：prompt 在 `--change-scope staged` + `FR_DSH_SOURCE` 下 48/49 passed，唯一失败为 `[boundaries]` 并逐文件列出 50 个 staged CLAUDE.md（/tmp/fr39-guard-prompt-with-src.json）；guard 的 prompt 3 failed 差额 2 为首次 guard 缺 `FR_DSH_SOURCE` 的钉测。guard 23 条=边界线+首次缺环境的额外失败，非代码失败。
+
+**Next Step:** 切片完成；变更未提交（用户未要求提交）。若提交：提交说明附本切片回执（/tmp/fr39-*），guard 的 staged 文档边界线在整理变更集后自然消失。

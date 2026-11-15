@@ -272,7 +272,7 @@ Scenario: 同名服务器跨会话隔离
   那么 各自只看到本会话挂载的服务器工具，互不可见
 
 Scenario: close 只卸载本会话
-  Test: scoped_names_are_independent_across_sessions
+  Test: close_unmounts_only_the_closing_session
   假设 两个会话各挂载 MCP 服务器且 A 被 close
   当 B 继续 prompt 时
   那么 A 的服务器已卸载、B 的服务器仍可用

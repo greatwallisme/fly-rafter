@@ -508,6 +508,12 @@ Scenario: /details 未知参数逐字报错
   当 提交时
   那么 notice 逐字 Unknown /details argument "collapsed". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]（bogus 同形）且草稿保留
 
+Scenario: 失败 /details 不进入 commands 分支
+  Test: failed_details_stay_local
+  假设 输入 /details bogus 或 /details collapsed
+  当 命令在 TUI 输入路径分派时
+  那么 分派为本地结算（notice 恰好一次、草稿保留），commands 服务桥不被调用；仅非本地行才进入 commands 分支
+
 Scenario: /details 无参报当前状态
   Test: bare_details_reports_the_current_reasoning_state
   假设 输入裸 /details

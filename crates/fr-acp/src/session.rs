@@ -18,7 +18,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use fr_wire::acp::{SessionConfigOption, SessionUpdate, StopReason};
 use fr_wire::event::{SessionEvent, SessionEventData, TurnEndReason, TurnEndReasonKind};
 use fr_wire::message::Message;
-use fr_wire::services::{agent, session_persistence, subagents};
+use fr_wire::services::{agent, mcp, session_persistence, subagents};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -906,6 +906,16 @@ impl Session {
         ) {
             failures.push(format!("session dispose failed: {error}"));
         }
+        // The session scope teardown releases this session's dynamic MCP
+        // servers (the Q1A close contract); the mount side is idempotent
+        // for an unknown session, so a repeated close is safe.
+        if let Err(error) = self.link.require(
+            mcp::SERVICE_NAME,
+            mcp::METHOD_UNMOUNT,
+            &json!({ "sessionId": self.id }),
+        ) {
+            failures.push(format!("session MCP unmount failed: {error}"));
+        }
         // The worker drains its queue and stops.
         let _ = self.jobs.send(Job::Stop);
         self.watch.close();
@@ -958,7 +968,7 @@ mod tests {
         AssistantMessageData, SessionEvent, SessionEventData, TurnEndData, TurnEndReason,
         TurnEndReasonKind, TurnStartData,
     };
-    use fr_wire::services::{agent, session_persistence, subagents};
+    use fr_wire::services::{agent, mcp, session_persistence, subagents};
     use serde_json::json;
 
     use super::Session;
@@ -980,7 +990,8 @@ mod tests {
                 agent::SERVICE_NAME,
                 agent::METHOD_CANCEL | agent::METHOD_DISPOSE | agent::METHOD_SET_OPTIONS,
             )
-            | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS) => Ok(json!({})),
+            | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS)
+            | (mcp::SERVICE_NAME, mcp::METHOD_UNMOUNT) => Ok(json!({})),
             (subagents::SERVICE_NAME, subagents::METHOD_WAIT_FOR_CHILDREN) => {
                 Ok(json!({"progressing": false}))
             }
@@ -1182,8 +1193,36 @@ mod tests {
                     session_persistence::METHOD_SESSION_FLUSH
                 ),
                 (agent::SERVICE_NAME.to_owned(), agent::METHOD_DISPOSE),
+                (mcp::SERVICE_NAME.to_owned(), mcp::METHOD_UNMOUNT),
             ]
         );
+    }
+
+    #[test]
+    fn close_unmounts_only_the_closing_session() {
+        let (link, _followups) = host();
+        let (first, _writer, recorded) = session(link);
+        let writer = RecordingWriter::new();
+        let line_writer: Arc<dyn LineWriter> = Arc::clone(&writer) as Arc<dyn LineWriter>;
+        let connection = Arc::new(Connection::new(line_writer));
+        let service: Arc<dyn Link> = Arc::clone(&recorded) as Arc<dyn Link>;
+        let second = Session::new(
+            "s2".to_owned(),
+            Arc::clone(&service),
+            connection,
+            Arc::new(ModelControl::new(service, None)),
+        );
+        first.close("test close").expect("close");
+        second.close("test close").expect("close");
+        let unmounted: Vec<String> = recorded
+            .calls()
+            .into_iter()
+            .filter(|(service, method, _)| {
+                service == mcp::SERVICE_NAME && *method == mcp::METHOD_UNMOUNT
+            })
+            .map(|(_, _, payload)| payload["sessionId"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(unmounted, vec!["s1".to_owned(), "s2".to_owned()]);
     }
 
     /// A writer that refuses every line (the client-gone arm).
@@ -1240,7 +1279,8 @@ mod tests {
                 agent::SERVICE_NAME,
                 agent::METHOD_CANCEL | agent::METHOD_DISPOSE | agent::METHOD_SET_OPTIONS,
             )
-            | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS) => Ok(json!({})),
+            | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS)
+            | (mcp::SERVICE_NAME, mcp::METHOD_UNMOUNT) => Ok(json!({})),
             (subagents::SERVICE_NAME, subagents::METHOD_WAIT_FOR_CHILDREN) => {
                 Ok(json!({ "progressing": false }))
             }

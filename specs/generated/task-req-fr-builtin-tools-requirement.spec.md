@@ -25,6 +25,8 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - fr-working-directory config rail MUST：fr-schema 增 `fr-working-directory` 行=可选单键 `default-directory`（dsh defaultDirectory kebab 投影，绝对目录）；dylib 激活无 config 通道→缺省值烘焙 process.cwd()（fr-shell 键表文档载判例）。
 - skills 面接线 MUST（2026-11-09 22h 用户裁选项1）：fr-tools-builtin 移除 `agent` 声明 inject；fr-agent-loop descriptor 声明 `skills`，并在 setup 以 D31 grant 把 `agent` 授予 builtin-tools（完成通知消费）。grant 目标未提交时 setup 按既有失败路径 fail-closed。
 
+- 2026-11-15 用户裁 F3=C（内核 effect 化）：激活的跨插件注册由 ABI v8 `watch` 回滚——setup 先登记三个 `RELEASE_BY_OWNER` 交付目标，再执行 section/投影/工具注册；本地可失败构造前移、vocabulary ensure 与存储域打开置末、插件自有 worker 最后 spawn。失败 setup 的 effect 回滚由内核投递释放，无需手写补偿日志。成功 teardown 在 join 调度 worker 后向 storage-domain 发 `METHOD_CLOSE {domain: schedule}`；域名的 on_close 释放使同进程再激活可重开。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -35,6 +37,7 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - crates/fr-llm/**
 - crates/fr-working-directory/**
 - crates/fr-subagent/**（Phase 19：subagent 五工具族适配器与定义级钉测归位，Q93-A 域归属精神+PRD 4.5 唯一 crate 边界）
+- crates/fr-wire/**（F3=C：三个 RELEASE_BY_OWNER 选择子）
 - scripts/**（2026-11-10 用户裁 Q2A：工具目录抽取扩 subagent 五工具族）
 
 ### Forbidden
@@ -2511,6 +2514,29 @@ Scenario: agent-loop 授予反向消费者 agent 面
   假设 fr-agent-loop 与 fr-tools-builtin 同时装配，agent-loop 声明 skills
   当 boot 完成时
   那么 agent-loop 的 grant 使 builtin-tools/working-directory/approval 可 require agent，装配无声明环
+
+Scenario: 激活失败由内核 watch 回滚跨插件注册
+  Test: a_failed_setup_watches_the_release_targets_and_retries
+  假设 激活在跨插件注册完成后、存储域打开时失败
+  当 setup 返回 null
+  那么 三个 RELEASE_BY_OWNER watch 记录已登记并由内核失败回滚统一投递；同一宿主重试激活成功且不留 worker
+
+Scenario: 三个释放目标在注册前登记 watch
+  Test: setup_watches_the_three_release_targets
+  当 激活装配跨插件注册时
+  那么 先向 system-prompt、session-projections、tools 登记 RELEASE_BY_OWNER 交付
+
+Scenario: watch 登记被拒绝即拒绝激活
+  Test: a_refused_watch_declines_the_setup
+  假设 宿主拒绝 watch 登记
+  当 setup 时
+  那么 拒绝整个激活（fail-closed），不进入跨插件注册
+
+Scenario: 成功 teardown 关闭 schedule 存储域
+  Test: a_failed_setup_watches_the_release_targets_and_retries
+  假设 激活成功且调度 worker 已 join
+  当 teardown 时
+  那么 向 storage-domain 发送 METHOD_CLOSE {domain: schedule 域名}；存储域 on_close 释放域名，同进程再激活可重新 open
 
 ## Questions
 

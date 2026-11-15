@@ -1,0 +1,47 @@
+# fr-session（crates/fr-session/）
+
+会话日志子系统：追加侧准入、有序 surface fold（双世代计数）、派生 LLM 历史、工具历史投影与事件词汇聚合。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v8）；纯日志插件，无 outbound vtable（null host 仍可激活）。
+- provide：`session-persistence`（selectors 0-1009）。
+- inject：无。
+- listen：无。
+- 词汇聚合：插件激活期经 declare-event-types 声明 durable 事件类型；重复声明按装配错误 fail-closed。
+
+## 关键文件
+
+- `src/session.rs` — 内存会话：追加日志、增量 surface fold、派生消息缓存、request-header fold。
+- `src/store.rs` — live 会话 publication store：prepare/enter/announce/detach 事务与四条 listener feed。
+- `src/surface.rs` — 有序 surface：eligibility、replace-op 硬约束、双世代计数。
+- `src/admission.rs` — 类型化事件数据准入；seed 连续性由 `src/session.rs` 的 `append_seed_event`/`from_seed_parts` 执行。
+- `src/repair.rs` — pending tool-result 恢复（失败 step、中断日志、fork seed）。
+- `src/fork.rs` — 精确源事件前缀的 fork seed 构造。
+- `src/message_projection.rs` — 插件自有事件的纯解释器，在 surface fold 内改写既有消息内容。
+- `src/tool_history.rs` — 与能力无关的工具历史投影。
+- `src/vocabulary.rs` — 核心类型 + 激活期插件声明聚合；读取路径拒绝未知必需事件。
+- `src/service.rs` — 动态通道方法面 + Q43-A outbound drain lane。
+- `src/persist/` — v4 JSONL（可选 zstd）持久化后端。
+
+## 数据流与状态机
+
+- append：准入校验 → surface fold（派生缓存失效/更新）→ 入内存日志 → listener 投递写缓冲（v4 落盘异步，在 fold 之后）。
+- 会话根：rail config 的显式 `root` 覆盖整条环境链；未配置时 `FR_SESSIONS_ROOT` > `FR_HOME/sessions` > OS home 的 `.fly-rafter/sessions`；根缺席视为新部署，不是错误。
+- 冷读：restore 只从调用方 seed 在内存重建（不读持久化日志）；磁盘冷读是 `METHOD_PERSISTED_COLD_READ`（resume/投影腿）。fork 复制精确前缀并补 seed 边界。
+- store 生命周期：prepare → enter → announce → detach；`session/created` listener 是 veto 语义（首个失败中止 announce 并回滚），只有 event/flush/disposed feed 容错。
+
+## 失败路径与不变量
+
+- 只实现 v4；世代命名永不改名；日志追加式，禁止原地改写历史。
+- deriveMessages 每次从日志确定性重建并冻结（逐字节可比较）；`tool/ptc-dispatch*` 子调用不进模型历史。
+- surface 的 replace-op 受硬约束并保护 node-0；空渲染清空语义实现在 fr-agent-loop 的 runtime-context。
+- 未知必需事件在读取路径拒绝（fail-closed），不得猜测。
+- shell 层词汇无需额外锁（宿主按插件实例串行化外部调用）；组装后的运行时把词汇放进 `Arc<Mutex>` 供持久化后端跨线程共享，投影注册表已迁至 fr-session-projections。
+- append 失败必须回滚（append_rollback 判例）。
+
+## 测试与合约
+
+- `cargo test -p fr-session`（admission/surface/repair/fork/golden 等单测）。
+- 集成：`cargo test -p fr-session` 的 `append_rollback` / `config_defaults` / `golden_session` / `plugin_shell_e2e` / `residue`。
+- 主合约：`task-req-fr-session-v4.spec.md`（REQ-FR-SESSION）。

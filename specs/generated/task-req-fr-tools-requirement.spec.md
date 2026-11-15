@@ -19,6 +19,8 @@ satisfies: [REQ-FR-TOOLS]
 - schema 类型推断与呈现元模型 MUST 对齐 dsh schema.ts / presentation.ts。
 - schema 子集白名单 MUST（type/oneOf/properties/required/additionalProperties/items/enum/const 加注释词，其余键拒绝）；object 类的 additionalProperties MUST 显式 boolean（缺省或非布尔拒绝）；推断规则（dsh TS 类型层，2026-10-29 Q-B 勘误：const 优先于 enum 优先于宽类型、integer 归 number、oneOf 并集、深度 16 上限回退 JsonValue 均为 dsh 编译期类型推断 InferValueAt 非运行时行为；fr 运行时等值=author 子集校验+迭代编译，无递归且不设运行时深度上限）；isConcurrencySafe 仅严格 true 才 parallel（否则 fail-closed exclusive）（dsh schema.ts:97-166,153-170,367-369、json-schema.ts:6-10）。
 
+- 2026-11-15 用户裁 F3=C（内核 effect 化）：wire 工具注册记录入站 `caller_activation` 为 owner；新增 `RELEASE_BY_OWNER {owner}`（21）作为 ABI v8 `watch` 交付目标，释放该 owner 的全部 wire 注册；未知 owner 与重复投递幂等 no-op。
+
 ## Boundaries
 
 ### Allowed Changes
@@ -160,6 +162,12 @@ Scenario: concludeTurn 错误结果不终结 turn
   假设 concludeTurn 类调用产出错误结果
   当 其 tool/result 提交后
   那么 turn 不终结且继续下一 step；仅成功结果终结 turn
+
+Scenario: wire 工具注册按 owner 释放
+  Test: release_by_owner_unregisters_the_owners_tools
+  假设 一个激活通过 tools.register 注册了工具并登记 RELEASE_BY_OWNER watch
+  当 内核投递 {owner}
+  那么 该 owner 的 wire 注册全部注销、名字可再注册；未知 owner 与重复投递均为幂等 no-op
 
 ## Questions
 

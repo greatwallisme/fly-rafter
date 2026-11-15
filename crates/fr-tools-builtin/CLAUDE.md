@@ -1,0 +1,45 @@
+# fr-tools-builtin（crates/fr-tools-builtin/）
+
+内置模型工具域：shell、文件、搜索、状态、交互、PTY、web、skill、内省、session-query 与 job 工具。
+
+## 形态与契约
+
+- 形态：cdylib 插件（ABI v8）。
+- provide：`builtin-tools`, `fs`, `user-questions`, `plan-mode`, `goals`, `session-query`, `skills`。
+- inject：`tools`, `shell`, `jobs`, `sandbox-policy`, `approval`, `session-persistence`, `system-prompt`, `subprocess`, `attachments`, `llm`, `session-projections`, `session-projection-cache`, `storage-domain`, `terminals`, `working-directory`。
+- listen：`agent/inbox/claimed`, `agent/pre-step`, `job/settled`, `session/created`, `session/event`。
+
+## 关键文件
+
+- `src/plugin_shell.rs` — 激活序列：grant 四个消费者（tools/session-projections/working-directory/system-prompt）→ 读 shell 默认模式与 attachments → 本地构造全部域 → 登记三个 `RELEASE_BY_OWNER` watch → 注册 10 条 `tool:*` section（web/pty 按门追加）+ plan-policy section + 四个自有投影（todos/goal/userQuestions/plan）+ 30 个工具 → `ENSURE` 声明 change 词表 → 打开 schedule 存储域 → 最后 spawn worker；任一拒绝使 setup 返回 null，内核失败回滚按 watch 注销已完成注册；teardown join 调度 worker 后向 storage-domain 发 `CLOSE` 关闭 schedule 域（同进程再激活可重开）。
+- `src/service.rs` — `builtin-tools` 服务端点（0 describe，bash 1-4，pwsh 11-14，投影 fold 901-904；900 属 working-directory 服务面）。
+- `src/tools.rs` / `src/persistent.rs` / `src/render.rs` / `src/schema.rs` — bash/pwsh 工具体、持久 shell 对、渲染与 schema。
+- `src/fs_domain.rs` / `src/fs_tools.rs` / `src/fsio.rs` / `src/fence.rs` / `src/observation.rs` — fs 域、工具体、本地 IO、策略围栏、观察门。
+- `src/search_core.rs` / `src/search_tools.rs` / `src/search_views.rs` — glob/grep。
+- `src/goal*.rs` / `src/plan_*.rs` / `src/todo.rs` / `src/user_questions.rs` — 状态与交互域。
+- `src/skill_runtime.rs` / `src/skill_filesystem.rs` / `src/skill_tools.rs` — skill 能力、文件系统 provider 与加载工具。
+- `src/session_query*.rs` — session-query 引擎与五个模型工具。
+- `src/web_*.rs` — web seam 与各 search/fetch provider。
+- `src/terminal_*.rs` — PTY 工具与渲染。
+- `src/catalog_gen.rs` / `src/verify.rs` — 工具目录常量（生成物，禁止手改）与冻结校验。
+
+## 数据流与状态机
+
+- 激活期注册 prompt section、投影与工具；工具体通过 in-crate 域服务与跨插件 wire 面消费 shell/jobs/sandbox/approval。
+- shell 组工具经 `'shell'` resolve/start/result 与 `'jobs'` wait/read/kill/remove 消费；dougong 实例锁覆盖整次 wire 调用，工具体绝不在自有服务上阻塞。
+- 模型调用 → `builtin-tools` 端点（或 `fs`/`skills` 等自有面）→ 域执行 → 结果呈现。
+
+## 失败路径与不变量
+
+- 仅 job-backed 注册变体（M1 组合恒有 jobs）；foreground-only 臂结构性不可达。
+- 任何注册/读取拒绝都使 setup 返回 null；跨插件注册由 ABI v8 watch 在失败回滚/teardown 中注销（system-prompt/session-projections/tools 三目标），worker 只在全部可失败步骤后 spawn。
+- teardown 在 join 调度 worker 后关闭 schedule 存储域（storage-domain `CLOSE`），使同进程再激活不撞 already-open。
+- 目录常量由脚本从 dsh 抽取；参数 schema 漂移由 `verify` 冻结测试捕获。
+- 观察门（fs observation policy）与 fence 是 fs 变更的唯一策略执法点。
+- 工具名/参数/描述逐字对齐 dsh；FR_ 前缀只用于自有命名。
+
+## 测试与合约
+
+- `cargo test -p fr-tools-builtin`（域单测 + schedule + verify）。
+- e2e：`cargo test -p fr --test ptc_run`（真实工具管线）；`tui_entry` 仅入口帮助/config，`headless_run` 不发工具调用。
+- 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（REQ-FR-BUILTIN-TOOLS）。

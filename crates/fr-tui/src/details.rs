@@ -26,6 +26,50 @@ pub enum DetailsOutcome {
     NotLocal,
 }
 
+/// The input path's disposition for one command line (the PRD 19.2 item
+/// 52 local-interception policy): only a `NotLocal` line reaches the
+/// commands service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandDisposition {
+    /// A local command consumed the line: clear the input and record it.
+    Consumed,
+    /// A local command rejected its arguments; `run_local` already
+    /// rendered the notice and the input line stays for editing.
+    Rejected,
+    /// Not a local command: forward to the commands service.
+    Forward,
+}
+
+/// Classifies one command line through the local pass. The three-way
+/// match keeps `Failed` out of the commands-service branch.
+pub fn command_disposition(model: &mut Model, line: &str) -> CommandDisposition {
+    match run_local(model, line) {
+        DetailsOutcome::Applied => CommandDisposition::Consumed,
+        DetailsOutcome::Failed(_) => CommandDisposition::Rejected,
+        DetailsOutcome::NotLocal => CommandDisposition::Forward,
+    }
+}
+
+/// Settles one command line: the local pass runs first and `forward`
+/// (the commands-service bridge) runs only for a `NotLocal` line.
+pub fn settle_command_line<F>(model: &mut Model, line: &str, forward: F) -> CommandDisposition
+where
+    F: FnOnce(&str),
+{
+    let disposition = command_disposition(model, line);
+    match disposition {
+        CommandDisposition::Consumed => {
+            model.input.clear();
+            model.caret = 0;
+            model.invalidate_completion();
+            model.history.push(line.to_owned());
+        }
+        CommandDisposition::Rejected => {}
+        CommandDisposition::Forward => forward(line),
+    }
+    disposition
+}
+
 /// Applies one `/details` line to the model. The command word must be the
 /// whole first token (`/details` exactly, like every other slash command).
 pub fn run_local(model: &mut Model, line: &str) -> DetailsOutcome {
@@ -155,6 +199,22 @@ mod tests {
             // A failed line stays in the editor for correction.
             assert!(model.show_reasoning);
         }
+    }
+
+    #[test]
+    fn failed_details_stay_local() {
+        let mut model = model();
+        let mut forwarded = 0;
+        let disposition = settle_command_line(&mut model, "/details bogus", |_| forwarded += 1);
+        assert_eq!(disposition, CommandDisposition::Rejected);
+        assert_eq!(forwarded, 0);
+        let disposition =
+            settle_command_line(&mut model, "/details reasoning off", |_| forwarded += 1);
+        assert_eq!(disposition, CommandDisposition::Consumed);
+        assert_eq!(forwarded, 0);
+        let disposition = settle_command_line(&mut model, "/compact", |_| forwarded += 1);
+        assert_eq!(disposition, CommandDisposition::Forward);
+        assert_eq!(forwarded, 1);
     }
 
     #[test]

@@ -4924,3 +4924,205 @@ DEEPSEEK_BASE_URL=http://127.0.0.1:7814 ./target/release/fr tui \
 **复现回执（2026-11-14，a1e2627 HEAD）**：headless 播种会话（mock SSE 端点）→ `fr tui --session-id` 采纳 → 提交 hello → pane：notice（has no provider/model）+ `1 queued · hello` + `0.0 tokens/s`；mock 请求数 0 增。会话日志 2 号 turn 事件序：spliced insert（id f1e9…）→ turn/start → spliced claim（removedCount 1, inserted []）→ step/start → step/end → turn/end error。
 **spliced 事件语义（源码事实）**：InboxSplice {target(kebab-case next-turn/next-step), start, removedCount(缺省=0), inserted(全量消息含 id), outcome(canceled=丢弃, 缺省=claim)}（crates/fr-agent-loop/src/inbox.rs:41-90,283-286）；claim=mutate(discard_removed=false)（loop_inbox.rs:205-219,292-344）；claimed/discarded 为 bus live 事件（无序 best-effort），spliced 为有序 session 日志事件。
 **修法定案（用户两裁）**：38a adopt_session resume 载荷携 facts route；38b Model 增 inbox 镜像（按 target 的 message id FIFO），折叠 spliced：insert 记 id / remove 按位置取 id（canceled→立即移除预览行，缺省 claim→标记）；user/message 按 id 消减；turn/end 移除仍 claimed 的行；退役 bus discarded 监听（有序 spliced 路径取代）。外部插入消息（jobs 通知等）经镜像对位，不会误消预览行。
+
+## 2026-11-15 — 49-crate CLAUDE.md 审计：3 处实现/合约不一致（详细取证，未修复）
+
+**来源**：2026-11-15 对 `crates/<name>/CLAUDE.md` 49 份详解卡逐源码复核（7 个只读审计 agent 分组取证 + 本会话逐条复核）。三处问题均超出“文档写错”范围，属于实现与合约/spec 的真实分叉；对应 crate 文档已改为记录实际行为，本文记录完整证据、根因、影响与修复选项。**未改任何代码，未提交。**
+
+**状态**：源码级路径已确认；F2/F3 尚未做进程级复现。三处均待用户裁决（改码 / 改合同 / 接受现状）。
+
+| ID | 问题 | 严重度 | 与 spec 关系 | 当前状态 |
+|----|------|--------|--------------|----------|
+| F1 | fr-tui `/details` 的 `Failed` 分支仍发 commands EXECUTE | 中 | 直接违反 TUI spec 第 36 行“不经 commands 服务往返” | 已定位，文档已记录 |
+| F2 | fr-acp `session/close` 不调用 MCP unmount；unmount 无生产调用方 | 高 | 违反 ACP spec 第 22/24 行“close 只卸载该会话的服务器 / close 注销本会话全部服务器” | 已定位，文档已记录 |
+| F3 | fr-tools-builtin 激活中途失败时，已完成的跨插件注册不回滚 | 中高 | 与“激活原子/fail-closed、禁止半接线工具域”的既有表述不符 | 已定位，文档已记录 |
+
+---
+
+### F1 — fr-tui `/details` 的 `Failed` 分支仍发 commands EXECUTE
+
+**结论**：`/details` 的本地解析只对 `Applied` 生效；`DetailsOutcome::Failed`（本地命令、参数非法）被当成“非本地”落到 commands 服务分支，与“本地拦截、不经 commands 服务往返”的合约冲突。`NotLocal` 才应回落 commands 服务。
+
+**代码证据**
+- `crates/fr-tui/src/details.rs:17-28` 定义三种结果：`Applied`（本地生效、消费输入）、`Failed(String)`（本地命令但参数不支持，输入行保留）、`NotLocal`（不是 `/details`，回落 commands 服务）。
+- `crates/fr-tui/src/details.rs:31-40`：`run_local` 对 `/details` 的未知参数先在 `unknown` 闭包里 `model.notice(...)` 输出 dsh 逐字错误，再返回 `DetailsOutcome::Failed(text)`。
+- `crates/fr-tui/src/plugin_shell.rs:1643-1667`：`KeyAction::Command(line)` 只用 `matches!(run_local(...), DetailsOutcome::Applied)` 判断本地消费；`else` 分支（含 `Failed` 与 `NotLocal`）统一 `spawn_blocking(execute_command(&link, &session, &input))`。
+- `crates/fr-tui/src/plugin_shell.rs:1812-1817`：`execute_command` 调 `fr_wire::services::commands::METHOD_EXECUTE`。
+- 结果：输入 `/details bogus` 时，本地先显示一次逐字错误 notice，随后仍向 commands 服务发一次 `details` 执行请求；该请求在命令注册表无 `details` 行时再产生一次命令错误回包（具体呈现取决于 commands 错误路径）。
+
+**合约证据**
+- `specs/generated/task-req-fr-tui-tui.spec.md:36`：“/details 本地命令……fr-tui 输入路径本地拦截，不经 commands 服务往返；解析逐字对齐 dsh runDetails……未知参数……逐字报错；……错误 notice 保留草稿”。
+- 同一 spec 的 `details_unknown_arguments_report_the_dsh_usage` 场景（:505-509）要求 notice 逐字且草稿保留；当前实现虽然满足 notice/草稿，但额外多了一次服务往返。
+- PRD 19.2 条 52 是该本地拦截的决策来源（代码注释 `plugin_shell.rs:1645` 也引用了它）。
+
+**根因**
+- 分派谓词选错：把 `DetailsOutcome` 当成二值（Applied / 其它），而它实际是三值；`Failed` 与 `NotLocal` 被合并到同一 else。
+- `run_local` 已经完成了错误呈现，分派层却没有把 `Failed` 视为“已本地结算”，导致“本地错误 + 远程未知命令”双路径。
+
+**影响面**
+- 违反 TUI spec 的显式 MUST（“不经 commands 服务往返”）。
+- 用户可见面：一次输入可能出现两条错误（本地逐字 notice + commands 回包错误），或 commands 服务不可用时多一条传输错误。
+- 未来风险：若 commands 注册表以后真的注册 `details` 命令，`Failed` 行会执行远程命令，形成本地/远程双实现分叉。
+- 数据完整性：不影响会话日志/工具执行；属于交互面与服务边界问题。
+
+**复现/验证建议**
+- 单测（不需要 TUI 进程）：把 `KeyAction::Command` 的分派抽成可测函数，断言 `/details bogus` → `Failed` 时 `execute_command` 未被调用；`/details reasoning off` → `Applied` 时本地清输入；`/foo` → `NotLocal` 时才调用 commands。
+- 进程级（可选）：TUI 输入 `/details bogus`，在 commands 服务侧加临时调用计数（或用 fake host），确认无 EXECUTE。
+- 现有 `details.rs` 单测（`details_unknown_arguments_report_the_dsh_usage` 等）只覆盖 `run_local` 返回值，不覆盖分派落点，因此没有抓到该缺陷。
+
+**修复选项（未实施）**
+- A（推荐，最小）：分派改为 `match run_local(...)`：`Applied` → 清输入/入历史；`Failed` → 保留草稿（notice 已由 run_local 发出），不调 commands；`NotLocal` → 调 commands。补分派级钉测。
+- B（不推荐）：修改 spec 允许 `Failed` 回落 commands。与“本地拦截”决策直接冲突，且会保留双错误面。
+- C（结构改良）：让 `run_local` 返回“已结算/需回落”两态加可选错误，由分派层穷举；同时把命令本地拦截抽成可复用策略（未来其它本地命令）。成本高于 A，但能防同类三值/二值误用。
+
+**验收标准**
+- `Failed`：本地 notice 恰好一次、草稿保留、commands EXECUTE 调用数 0。
+- `Applied`：输入清空、入历史、commands 调用数 0。
+- `NotLocal`：commands EXECUTE 恰好一次（回归不变）。
+- TUI spec 第 36 行与 `details_unknown_arguments_report_the_dsh_usage` 场景全绿。
+
+**文档同步**
+- `crates/fr-tui/CLAUDE.md`：`src/details.rs` 的关键文件行、`## 失败路径与不变量` 的 `/details` 行已改为记录“Applied 本地、Failed 仍发 commands（与 spec 36 不符）”。
+
+---
+
+### F2 — fr-acp `session/close` 不调用 MCP unmount；unmount 无生产调用方
+
+**结论**：ACP 在 `session/new` 与 `session/resume` 会 `mcp` mount，但 `session/close` 的关闭链没有 `mcp` unmount 调用；`fr-mcp-mount` 虽然实现了 `METHOD_UNMOUNT`，生产代码中没有任何调用点。关闭会话后，该会话的动态 MCP 连接保留在挂载管理器的 `sessions` 映射中，直到插件 teardown（进程退出）。
+
+**代码证据**
+- 挂载：`crates/fr-acp/src/server.rs:441-442`（session/new）与 `:704-705`（session/resume）调用 `mcp::SERVICE_NAME` / `mcp::METHOD_MOUNT`。
+- 关闭：`crates/fr-acp/src/session.rs:857-925` `close_once` 的顺序为：取消 in-flight prompt → 等待 admission → 排干 updates → `subagents` drain descendants（:899 附近）→ `session-persistence` `METHOD_SESSION_FLUSH`（:897）→ `agent` `METHOD_DISPOSE`（:904）→ `Job::Stop` + join worker（:910 起）。**全程没有 `mcp::METHOD_UNMOUNT` require**。
+- `rg METHOD_UNMOUNT crates/fr-acp/src` 唯一命中是测试 fake（`server.rs:1025` 的 mock 路由允许 `MOUNT | UNMOUNT`），不是生产调用。
+- `fr-mcp-mount` 的挂载：`crates/fr-mcp-mount/src/plugin_shell.rs:103-153`；`:144-150` 对 `sessions` 映射执行 `entry(session).or_default().extend(mounted)`（重复 mount 会追加连接）。
+- `fr-mcp-mount` 的卸载：`plugin_shell.rs:157-171` `unmount` 移除会话并 `dispose` 连接；`sessions.remove(session).unwrap_or_default()` 对未知会话返回空（幂等 no-op）。
+- teardown 清理：`plugin_shell.rs:404-411` 调 `state.dispose_all()`；`dispose_all`（:63-78）取走全部会话并逐个 dispose。也就是说，资源释放只发生在插件 teardown（进程结束/插件退出）。
+
+**合约证据**
+- `specs/generated/task-req-fr-acp-acp.spec.md:22`：“……挂载只属于该会话（跨会话同名服务器互不可见、各自独立）；**close 只卸载该会话的服务器且邻居会话不受影响**；校验或挂载失败回滚未发布 agent 并以 invalidParams/internal 失败。”
+- 同文件 `:24`（2026-11-10 用户裁 Q1A）：“fr-mcp 增 mount/unmount `{sessionId, servers}` 服务面，同名 MCP 服务器跨会话独立，**close 注销本会话全部服务器**。”
+- 同文件 `:28`（Q11A）：运行时挂载面由单实例 `fr-mcp-mount` 提供（provide `mcp`：mount/unmount `{sessionId, servers}`）。
+- `crates/fr-mcp-mount/src/lib.rs:3-4` 的 crate 文档也写明 ACP 入口在 `session/new` 与 `session/close` 调用。
+- 当前实现只满足 mount 侧；close 侧与 spec 的 MUST 冲突。
+
+**根因**
+- Q11A 引入 `fr-mcp-mount` 时，ACP 侧只接了 mount（new/resume），close 链没有补 unmount；`fr-mcp-mount` 的 unmount 服务面因此成为“只有测试 mock 调用的死面”。
+- 测试盲区：`acp_flow` / `acp_entry` 装载 `fr_mcp_mount` 工件，但没有断言 close 后连接被卸载；`mcp_run` 甚至不装载该 crate（其 `REQUIRED_ARTIFACTS` 无 `fr-mcp-mount`）。因此七步门禁/生命周期都无法发现“unmount 无生产调用方”。
+- 关闭链的失败聚合是“收集 failures 后返回”；即便补 unmount，也应遵循同一聚合策略（失败不中断其余清理）。
+
+**影响面**
+- 资源泄漏：每个关闭会话的动态 MCP 连接（stdio 子进程、Streamable HTTP 连接、supervisor 线程）保留到进程退出。长期运行的 ACP server（IDE/客户端常驻）会积累子进程、fd、socket 与内存。
+- 状态泄漏：`ShellState.sessions: HashMap<String, Vec<Arc<Connection>>>` 无界增长；重复 mount 还会追加连接（非幂等），同一会话 new/close 循环会叠加。
+- 工具面风险：连接注册的工具按 owner 会话过滤；关闭后若连接未处置，其注册/announcement 是否仍对模型可见取决于 owner 过滤实现，但至少资源与映射项确定残留。邻居会话不受影响（按 session 键隔离），与 spec 的隔离要求不冲突，但卸载义务未履行。
+- 进程退出时 teardown 会统一 dispose，因此“进程很快退出”的短生命周期 ACP 场景影响小；“长驻 ACP server + 多会话”场景是明确缺陷。
+
+**复现/验证建议（尚未执行）**
+- 进程级：用 mock stdio MCP server（记录 PID/退出）驱动 `session/new` → 完成一次工具或资源调用 → `session/close` → 断言：子进程在 close 后退出、`fr-mcp-mount` 的会话映射不再含该 id、邻居会话连接仍存活。
+- 单元级：给 `fr-acp` 的 `Session` 注入 fake `mcp` 服务，close 后断言收到 `METHOD_UNMOUNT {sessionId}`；再断言 close 重复执行两次仍只卸载一次/幂等。
+- 回归：`session/resume` 后重新 mount 成功；`session/close` 的 flush/dispose 失败聚合不被 unmount 失败掩盖。
+
+**修复选项（未实施）**
+- A（推荐，最小且合约对齐）：在 `close_once` 的清理链中、`agent` dispose 之后（或与 flush/dispose 同批）调用 `mcp::METHOD_UNMOUNT {sessionId}`，失败进入既有 `failures` 聚合；因为 `fr-mcp-mount` 的 unmount 对未知会话是 no-op，重复 close/竞态安全。
+- B（解耦）：让 `fr-mcp-mount` 订阅 `session/disposed` 并自动卸载该会话；优点是不依赖 ACP 调用方，缺点是增加 descriptor listen、事件时序和跨入口一致性成本，且目前只有 ACP 一个动态挂载入口。
+- C（不推荐）：接受 teardown-only 清理并修改 spec。与 Q1A/Q11A 的“close 注销本会话全部服务器”冲突，长驻 server 资源泄漏不可接受。
+
+**验收标准**
+- `session/close` 后：该会话在 `fr-mcp-mount` 的映射项消失；全部连接 dispose（子进程退出、socket 关闭、线程 join）；邻居会话的连接与工具不受影响。
+- 重复 `session/close`/未知会话 unmount：幂等 no-op，不报错。
+- `session/resume` 重新 mount 后工具/资源可用；close 的 flush/dispose 失败仍按原聚合返回。
+- 新增 e2e 场景（ACP spec 的 `session/close` 契约 + MCP 隔离场景）绑定真实测试，避免再次出现“服务面存在但无调用方”。
+
+**文档同步**
+- `crates/fr-acp/CLAUDE.md` 的 `## 数据流与状态机` MCP 行已改为“当前 close 路径未调用 mcp unmount（卸载只在 mcp-mount teardown）”。
+- `crates/fr-mcp-mount/CLAUDE.md` 已改：intro 说明 mount 只在 new/resume、无生产 unmount 调用点；`session/close → unmount` 行改为“路径存在但无生产调用方”；幂等断言改为“unmount 幂等、未知会话 no-op；重复 mount 追加连接（非幂等）”；e2e 指向 `--test acp_flow`（`mcp_run` 不装载本 crate）。
+
+---
+
+### F3 — fr-tools-builtin 激活中途失败时，已完成的跨插件注册不回滚
+
+**结论**：`try_new` 在完成 `register_sections` / `register_plan_policy_section` / `register_projection` / `register_tools` 之后，还有多处可失败点（env、fs 域、schedule、web、skills、BuiltinTools::new）。任一后续步骤失败都返回 `None`（setup 失败），但此前对其他插件（system-prompt、session-projections、tools）的注册已经生效且没有补偿；`teardown` 也不注销这些注册。这与“激活原子 / 禁止半接线工具域”的表述不符。
+
+**代码证据**
+- `crates/fr-tools-builtin/src/plugin_shell.rs:2765-2810` `try_new`：`declare_change_event`、四个 `grant`、`read_default_mode`、attachments describe 之后，`2827 register_sections(&link)?`、`2828 register_plan_policy_section(&link)?`、`2829 register_projection(&link)?`、`2830 register_tools(...)`。
+- 注册之后的失败点（仍在 `try_new` 内）：
+  - `2833 let env = ShellEnvRegistry::new(None).ok()?;`
+  - `2839 let config = crate::fs_domain::FsDomainConfig::new().ok()?;`（随后构造 `FsDomain`）
+  - `2865 open_schedule_domain(&link)?;`
+  - `2904 let web = build_web_runtime()?;`
+  - `2934 .register_provider(|_| Ok(Box::new(skills_provider)))`（`.ok()?`）
+  - `2955 let tools = BuiltinTools::new(...).ok()?;`
+  - 任一处 `?`/`.ok()?` 都直接返回 `None`，没有逆序 unregister。
+- 注册函数本身：`register_sections`（:1169）、`register_plan_policy_section`（:1148）、`register_projection`（:1196）、`register_tools`（:1288）。它们通过 `system-prompt` / `session-projections` / `tools` 的服务面写入外部插件状态，不是本插件 activation 的可逆 effect。
+- `teardown`：`plugin_shell.rs:3945-3976` 只 join 两个 worker、`close_tasks`、`schedule_signal.shutdown`、dispose persistent shells，然后 `drop(state)`；没有 section/projection/tool 的 unregister。
+- `fr-system-prompt` 的 teardown 只回收自身状态（`crates/fr-system-prompt/src/plugin_shell.rs:10` 附近；其 service 文档也说明同步服务，teardown 只回收状态），不会替 fr-tools-builtin 清 section。
+- 内核侧：`setup` 返回 null 即激活失败；失败激活不会拿到可调 teardown 的 handle。因此“返回 null 后由 teardown 清理”的路径不存在。
+
+**合约/表述证据**
+- 本次审计前 `crates/fr-tools-builtin/CLAUDE.md` 的不变量写着“激活必须原子：任何注册/读取拒绝都拒绝整个激活，禁止半接线工具域”；实际实现是“setup 返回 null，但已完成的跨插件注册不回滚”。本次已将该行改为事实描述。
+- 根 `CLAUDE.md` 的装配完备性纪律（2026-11-12）要求“消费方存在即注册义务存在”，并强调装配错误会在运行时表现为 None；部分注册属于同一类“半接线”风险。
+- 相关 spec 若声明工具/section 注册的原子性，应同步核对；当前代码事实已足以确认缺陷。
+
+**根因**
+- 构造顺序把“跨插件副作用”放在“本插件剩余可失败构造”之前；`try_new` 把两类失败（本地构造 / 外部注册）混在同一线性序列里，任一后段失败都会留下前段副作用。
+- 缺少补偿日志：没有记录“本次 setup 已注册的 section 名/投影 key/工具 id”，也没有对应的 unregister 调用；`teardown` 也没有补。
+- 测试只覆盖成功路径与注册内容（`register_tools_enumerates_the_baked_section_17_names`、`register_projection_registers_foldless_units` 等），没有“注册后失败”的故障注入。
+
+**影响面**
+- 常见场景：tools-builtin 是许多插件的硬 inject；其激活失败通常会使依赖链失败、boot 失败，进程很快退出，残留随进程结束。因此“用户可见的坏状态”多出现在 boot 失败本身，而不是残留。
+- 重试/协调场景：kernel reconciler 在依赖变化后可能重新尝试激活；已注册的 section/projection/tool 会让第二次 setup 撞重复注册（system-prompt 同名 section、projection 同 key、tool 同 id），把一次可恢复失败变成反复失败。
+- 休眠/非必需槽位：若组合把该行放在非必需路径（或未来支持运行时装载/卸载），失败后残留的 section/tool 可能继续被模型看到，形成“工具域半接线”。
+- 顺序风险：section 已注册但工具行未注册（或反之）时，prompt 会描述不存在的工具，模型调用会得到未知工具错误；这正是“禁止半接线”要防的形态。
+
+**复现/验证建议（尚未执行）**
+- 故障注入：在 `register_tools` 成功后让 `ShellEnvRegistry::new` / `open_schedule_domain` / `build_web_runtime` / `BuiltinTools::new` 之一返回失败（测试专用 seam 或环境构造），断言 `try_new` 返回 None 且 system-prompt/session-projections/tools 侧没有残留。
+- 重试：同一 HostLink 上连续调用两次 `try_new`（第一次后段失败），断言第二次不因重复注册失败；当前实现预计会重复注册。
+- 成功路径回归：正常激活的 10+1 section、4 投影、30 工具数量与名称不变（现有钉测继续通过）。
+
+**修复选项（未实施）**
+- A（推荐，先做）：重排 `try_new`——把所有本地可失败构造（env、fs、schedule、web、skills、BuiltinTools）前移，跨插件注册（section/projection/tool）后移为最后阶段；这样绝大多数失败不会留下注册副作用。仍需处理“注册阶段自身失败”的残余。
+- B（推荐，与 A 组合）：补偿日志——按顺序记录每次成功注册（section 名、projection key、tool id、必要的 change 事件），任一后续失败按逆序调用对应 unregister/detach 后再返回 None。需要确认 system-prompt 的 section unregister、session-projections 的 projection detach 是否已有 API；tools 已有 `METHOD_UNREGISTER`（`fr-wire::services::tools` 14）。
+- C（架构）：把 section/projection/tool 注册改为本插件的 activation effect（由内核 reverse），而不是对其他插件的命令式调用；成本最高，但能从根上消除“外部状态不可逆”。
+- D（不推荐）：接受现状并在文档声明“失败激活可能残留”。与 fail-closed/原子激活的纪律冲突，且重试会放大。
+
+**验收标准**
+- 对每个后段失败点注入失败：`try_new` 返回 None；`system-prompt` 无本次注册的 section；`session-projections` 无本次注册的投影；`tools` 无本次注册的工具；无 worker 泄漏（已 spawn 的 worker 被 join/停止）。
+- 同一组合重试激活成功，不出现重复注册错误。
+- 成功激活的 section/投影/工具清单与现有钉测完全一致。
+- 失败路径有专门测试（不能只测成功路径）。
+
+**文档同步**
+- `crates/fr-tools-builtin/CLAUDE.md` 的关键文件行已改为“四个 grant / 10 条 tool:* section + plan-policy section / 四个自有投影 / 30 个工具；任一拒绝使 setup 返回 null（已完成的跨插件注册不回滚）”；不变量行已改为“任何注册/读取拒绝都使 setup 返回 null；已完成的跨插件注册不回滚（无 unregister 路径）”。
+
+---
+
+### 附：审计方法与同批修正（供回溯）
+
+- 49 份 crate `CLAUDE.md` 由 7 个只读审计 agent 分组逐份对照 `src`/`Cargo.toml`/descriptor/`specs/generated`，本会话逐条复核证据后修正；共约 110 条差异，44/49 份修正，5 份 PASS（fr-timeout、fr-guard-timeout、fr-session-projections、fr-subagent-acp、fr-lsp）。
+- 同批修正还包括 25 处 `cargo test -p fr <文件>` 的零测试空跑（libtest 按测试函数名过滤，测试文件名不参与匹配；实测 0 tests、退出码 0），全部改为 `cargo test -p fr --test <文件>`；并按真实覆盖修正指向（工具链→`ptc_run`、审批→`tui_smoke`、目录上下文→`fr-working-directory context_tracks_the_working_directory`）。
+- 终态核验：49/49 文件、descriptor provide/inject/listen 与源码全等、五章节各一次、无空章节/占位符、引用路径与 `--test` 目标全部存在、0 处裸 filter（`FINAL VERIFY OK` + `STRUCT VERIFY OK`）。
+- 本文三处问题均未改码；对应 crate 文档已记录实际行为。修复需另开切片并按七步合约流（合同场景 → 实现 → lifecycle/guard/explain/stamp）收口。
+
+## 2026-11-15 — Phase 39 开工勘察：F3 选择 C（内核 effect 化）的执法点核实
+
+**用户裁决**：F1=A（三值分派+钉测）、F2=A（close 调 unmount）、F3=C（内核 effect 化）、合同=A（同片补场景+钉测）。
+
+**关键更正（源码级）**：F3=C 无需修改 dougong 内核或 ABI。dougong 0.10.1（ABI v8）已具备本需求的原语链：
+- `HostExports.watch(host, service, method)`：注册「本激活被处置时内核调用 service#method，载荷 `{"owner": <本激活 id>}`」的交付记录（`dougong-abi/src/lib.rs:541-555`）。
+- `HostExports.caller_activation`：提供方在入站 `call` 帧内取调用者激活 id（`dougong-abi/src/lib.rs:528-540`）。
+- 失败 setup 的 effect 回滚同样执行 disposer，而 disposer **无条件先** `deliver_watches(activation)` 再走 teardown export 的槽位判定（`dougong-dylib/src/lib.rs:2869-2910`；注释明说失败 setup 时槽位为空、跳过 export，但 watch 交付已执行）。因此失败激活的 watch 释放路径真实存在。
+- 判例：fr-lsp 的 provider 侧按 `caller_activation` 键控 + `METHOD_RELEASE_BY_OWNER`（fr-wire/services.rs:393-396；fr-lsp/src/plugin_shell.rs:94-116/210/243/285），fr-lsp-stdio 的注册侧在 setup 调 `host.watch(LSP_SERVICE, METHOD_RELEASE_BY_OWNER)` 并对非 STATUS_OK fail-closed（fr-lsp-stdio/src/plugin_shell.rs:115-118/644-648）。
+
+**F3-C 设计骨架（fr 仓内，不新增 ABI）**：
+1. 三个 provider 增 owner 键控与释放端点：system-prompt（section 注册记录 owner，新增 RELEASE_BY_OWNER）、session-projections（投影注册记录 owner，新增 RELEASE_BY_OWNER）、tools（wire 工具注册记录 owner，新增 RELEASE_BY_OWNER）；载荷统一 `{owner}`，未知 owner 幂等 no-op，按 fr-lsp 判例以 `activation_alive` 惰性剪枝。
+2. fr-tools-builtin HostLink 增 `watch` 包装；setup 期对三服务登记 watch，非 OK 即 fail-closed 拒绝激活。
+3. try_new 重排：本地可失败构造先行，跨插件注册次之（受 watch 保护），schedule domain open 与两个 worker spawn 最后（失败激活不留线程）；注册失败由内核 effect 回滚统一释放，无需手写补偿日志。
+
+**待办**：39a（F1）/39b（F2）/39c（F3-C）按七步流收口；合同场景同片补（TUI/ACP/builtin-tools + 三个 provider spec 的释放端点）。
+
+**实施记录（2026-11-15，Phase 39）**：
+- 39a F1：三值分派落地，`Failed` 与 `NotLocal` 分离；新钉测以 forward 回调计数证明 `Failed` 不触 commands 桥。
+- 39b F2：close_once 增 MCP unmount；发现并修复第二个缺陷——ACP spec 的 close 隔离场景原先绑定 fr-mcp-resources hub 测试（不含 close 路径），已重绑到 ACP 级真实测试。
+- 39c F3：三 provider owner 键控 + `RELEASE_BY_OWNER`，fr-tools-builtin 三 watch + 重排 + ENSURE 词表；故障注入测试覆盖晚段失败→watch 记录→同宿主重试成功→teardown join。
+- 残余（已修）：fr-storage 的 schedule 域 open 曾置末但 teardown 不关闭（同进程再激活会撞 already-open）。已加 `teardown` join 调度 worker 后的 `storage-domain CLOSE`；Domain::close 的 on_close 移除 facility 域名（facility.rs:315-325），fr-storage 单测 `close_releases_the_name_for_reopen` 钉住同进程重开；builtin 故障注入测试断言 teardown 发 CLOSE。
+- guard 残余（已闭环）：真实门 `--change-scope none` 仅 config 2 / session-v4 1 既定 skip、0 failed；默认 staged 的边界线来自 50 个上轮 staged CLAUDE.md，非代码失败（2026-11-12 判例）。
+- **复核边角（已修）**：fr-system-prompt 的 owner 映射只在 `RELEASE_BY_OWNER` 清理；fr-mcp-mount 连接 dispose 走显式 `METHOD_UNREGISTER`（kind=section）注销 `mcp:<server>` section 时原不会同步删除 owner 条目 → 长驻 ACP 多会话挂载/卸载会累积 owner 映射项。已加 `forget_section_owner(name, session_id)` 于 section 注销臂；钉测扩展并断言 `owners` 清空；prompt lifecycle 重跑。

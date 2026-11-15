@@ -1,0 +1,36 @@
+# fr-wire（crates/fr-wire/）
+
+跨插件 wire 形状库：服务面常量、事件词汇、标识与跨边界 DTO；纯 serde，无状态、无指针。
+
+## 形态与契约
+
+- 形态：纯 rlib 支撑件（非插件）；每个插件工件链接自己的一份副本。
+- 边界：dylib 动态通道只传 JSON 字节；跨边界的只有值，不携带指针或运行时状态。
+- 服务面真源：`src/services.rs` 声明插件间服务名与方法选择子；宿主→入口 startup 服务与 `session-projection-cache` 选择子由各自 crate 持有。owner 侧本地选择子必须以等值钉测绑定 fr-wire 表。
+
+## 关键文件
+
+- `src/services.rs` — 跨插件服务契约常量（名称 + 方法号 + 事件名）。
+- `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。
+- `src/message.rs` / `src/content.rs` — 消息、内容块与附件引用。
+- `src/stream.rs` / `src/call_config.rs` — 模型流 chunk 与调用配置/工具 schema。
+- `src/acp.rs` — ACP v1 JSON-RPC 帧形状；`src/ids.rs` — 透明字符串新类型。
+- `src/outbound.rs` — 动态通道可增长 out buffer 的常量。
+- `src/vtable.rs` — 测试用 `HostExports` 手工装配脚手架。
+
+## 数据流与状态机
+
+- 消费方 encode JSON 字节 → `require` 动态通道 → 提供方 decode → 领域处理 → 回包字节。
+- 事件面：插件 descriptor 的 listen 表只登记事件名与本地 id；事件名在 `services::events`，载荷形状由生产方 crate 定义，消费方以镜像结构与测试钉住。
+
+## 失败路径与不变量
+
+- wire 字段名与取值以 dsh/ACP 逐字为准（联合 tag 含 kebab-case 与 snake_case），是命名规则的豁免面；内部 DTO 仍 snake_case。
+- 可合并的 dsh 联合类型必须带 `Other` 兜底，未知变体原样回传，保证新写入者的日志可回放。
+- 消费方不得手写服务名/方法号；owner 侧本地选择子必须以等值钉测绑定 fr-wire 表。跨 crate 链接两个插件 rlib 会撞 `DOUGONG_PLUGIN_EXPORTS`，共享面只能经 fr-wire 承载。
+- 未知必需事件在读取路径必须拒绝（由 fr-session 的 vocabulary 执法）。
+
+## 测试与合约
+
+- `cargo test -p fr-wire`（stream/event/message 等模块单测；`services`/`vtable` 无 crate 内测试）。
+- 主约束：PRD 4.4/4.5；被 acp / agent-loop / commands / credentials / llm / lsp / mcp / session / subagent / tools / tui 等合约共同引用。
