@@ -226,6 +226,18 @@ Scenario: external 子代语义
   当 结算时
   那么 send_message 报 NOT_CONTINUABLE、list 不列出、interrupt 永久停止
 
+Scenario: 子代理行配置驱动工具名与并发上限
+  Test: the_row_config_carries_the_tool_name_and_live_cap
+  假设 激活行配置为 tool-name=other_delegate、max-active-subagents=2
+  当 解析行配置并生成工具注册规格时
+  那么 首个注册工具名即 other_delegate（模型可见名与深度上下文同步），存活子代理上限为 2，而不是硬编码的 subagent/8
+
+Scenario: 子代理行配置的 max-depth null 与缺键同义
+  Test: row_config_requires_a_provider_name
+  假设 激活行显式写 max-depth: null
+  当 解析行配置时
+  那么 取 host 默认深度（与键缺席一致），而不是拒绝激活
+
 ## Questions
 
 - Source trace: doc/prd.md#15: 进程内 spawn/fork、配套工具、ACP 委派桥、不做 claude-code/codex, doc/prd.md#18.3: ACP 方法面与委派桥共享客户端代码（fr-subagent-acp 行）, confidence: high, dsh `packages/subagent/subagent-acp/src/{index,run}.ts`：外部 provider 能力矩阵、stopReason 映射、permission 策略、dispose 阶梯（REQ-FR-SUBAGENT-10）, dsh `packages/subagent/subagent/src`：registerProvider 外部槽（REQ-FR-SUBAGENT-11）

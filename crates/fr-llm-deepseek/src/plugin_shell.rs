@@ -269,8 +269,12 @@ impl ShellState {
     /// Registers the crate's production adapter into the face hub under
     /// the `deepseek-official` route key (the in-process registration
     /// seam; the channel-side `llm` registration is the caller's).
-    fn register_production_adapter(&self, host: HostExports) -> Result<(), String> {
-        let dependencies = production_dependencies(host)?;
+    fn register_production_adapter(
+        &self,
+        host: HostExports,
+        row: &RowConfig,
+    ) -> Result<(), String> {
+        let dependencies = production_dependencies(host, row)?;
         let adapter = std::sync::Arc::new(crate::adapter::DeepSeekAdapter::new(dependencies));
         self.service.register_source(
             PROVIDER_KEY,
@@ -323,34 +327,105 @@ fn require_route(link: &AccessLink) -> Result<(), String> {
 ///
 /// The connection-resolution diagnostic (a plain `String`, the dsh
 /// `resolveConnection` twin).
-fn production_dependencies(host: HostExports) -> Result<crate::types::Dependencies, String> {
+fn production_dependencies(
+    host: HostExports,
+    row: &RowConfig,
+) -> Result<crate::types::Dependencies, String> {
+    // The row's `base-url` outranks the ambient `$DEEPSEEK_BASE_URL`,
+    // which outranks the public endpoint (the resolver's own ladder).
     let ambient_base_url = std::env::var(crate::config::BASE_URL_ENV).ok();
+    let options = crate::config::ConfigOptions {
+        base_url: row.base_url.clone(),
+        ..crate::config::ConfigOptions::default()
+    };
     let connection = std::sync::Arc::new(crate::config::resolve_adapter_options(
-        &crate::config::ConfigOptions::default(),
+        &options,
         ambient_base_url.as_deref(),
     )?);
+    let api_key_env = row.api_key_env.clone();
     let auth_link = AccessLink { host };
     let mut dependencies = crate::types::Dependencies::new(
         std::sync::Arc::new(move || (*connection).clone()),
         std::sync::Arc::new(move |_connection: &crate::types::ConnectionOptions| {
-            // The 36f resolution chain: the managed store first, the
-            // ambient launch environment as the fallback arm.
+            // The 36f resolution chain: the managed store first (keyed by
+            // the row's `api-key-env`), the ambient launch environment as
+            // the fallback arm.
             let resolved = fr_credentials::resolve_credential(
                 |service, method, payload| auth_link.require(service, method, payload),
-                crate::auth::DEFAULT_API_KEY_ENV,
+                &api_key_env,
             )
-            .or_else(|| std::env::var(crate::auth::DEFAULT_API_KEY_ENV).ok());
-            crate::auth::resolve_api_key(resolved.as_deref(), crate::auth::DEFAULT_API_KEY_ENV).map(
-                |key| crate::types::RequestAuth {
+            .or_else(|| std::env::var(&api_key_env).ok());
+            crate::auth::resolve_api_key(resolved.as_deref(), &api_key_env).map(|key| {
+                crate::types::RequestAuth {
                     headers: vec![(crate::auth::API_KEY_HEADER.to_owned(), key)],
                     on_request_error: None,
-                },
-            )
+                }
+            })
         }),
         std::sync::Arc::new(fr_net::http::UreqFetch::new()),
     );
     dependencies.image_access = Some(wire_image_access(host));
     Ok(dependencies)
+}
+
+/// One activation row's config (dsh `static Config`): the connection facts
+/// the adapter resolves once at activation.
+///
+/// Absent keys keep the pre-channel behaviour: `base-url` falls back to
+/// `$DEEPSEEK_BASE_URL` then the public endpoint, and `api-key-env` falls
+/// back to `DEEPSEEK_API_KEY`. A row that names either key outranks those
+/// fallbacks (PRD 6.1/6.3). `provider`, `model` and `reasoning-effort`
+/// ride the model-selection facts document, not this reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowConfig {
+    base_url: Option<String>,
+    api_key_env: String,
+}
+
+impl Default for RowConfig {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            api_key_env: crate::auth::DEFAULT_API_KEY_ENV.to_owned(),
+        }
+    }
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
+    /// yields the environment defaults. Unknown keys are ignored (the
+    /// assembly rail owns the closed-object gate).
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes)
+                .map_err(|error| format!("fr-llm-deepseek config: {error}"))?
+        };
+        if value.is_null() {
+            return Ok(Self::default());
+        }
+        let base_url = match value.get("base-url") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(url)) => Some(url.clone()),
+            Some(_) => {
+                return Err("fr-llm-deepseek config: base-url must be a string".to_owned());
+            }
+        };
+        let api_key_env = match value.get("api-key-env") {
+            None | Some(serde_json::Value::Null) => crate::auth::DEFAULT_API_KEY_ENV.to_owned(),
+            Some(serde_json::Value::String(name)) if !name.is_empty() => name.clone(),
+            Some(_) => {
+                return Err(
+                    "fr-llm-deepseek config: api-key-env must be a non-empty string".to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            base_url,
+            api_key_env,
+        })
+    }
 }
 
 impl std::fmt::Debug for ShellState {
@@ -400,21 +475,25 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-llm-deepseek", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable
+        // for this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-llm-deepseek", &config_value).is_err() {
+        return std::ptr::null_mut();
     }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row the rail accepts but the reader cannot honour declines
+        // the activation fail-closed.
+        return std::ptr::null_mut();
+    };
     let emit = if host.is_null() {
         None
     } else {
@@ -429,7 +508,7 @@ unsafe extern "C" fn setup(
     }
     // SAFETY: non-null by the arm above; the copy is the sanctioned pattern.
     let copied = unsafe { *host };
-    if let Err(error) = state.register_production_adapter(copied) {
+    if let Err(error) = state.register_production_adapter(copied, &row) {
         report_setup_failure(&error);
         return std::ptr::null_mut();
     }
@@ -594,7 +673,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 
 #[cfg(test)]
 mod tests {
-    use super::{METHOD_BEGIN, METHOD_DESCRIBE, PLUGIN_NAME, ShellState, dispatch};
+    use super::{METHOD_BEGIN, METHOD_DESCRIBE, PLUGIN_NAME, RowConfig, ShellState, dispatch};
     use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK, write_out};
     use std::sync::Mutex;
@@ -855,7 +934,8 @@ mod tests {
         // SAFETY: the harness serializes tests; the variable is restored
         // before the test ends.
         unsafe { std::env::set_var(crate::auth::DEFAULT_API_KEY_ENV, "sk-ambient") };
-        let dependencies = super::production_dependencies(host).expect("production dependencies");
+        let dependencies = super::production_dependencies(host, &RowConfig::default())
+            .expect("production dependencies");
         let auth = (dependencies.resolve_auth)(&connection).expect("auth resolves");
         assert_eq!(
             auth.headers[0].1, "sk-store",
@@ -864,8 +944,9 @@ mod tests {
 
         // The absent service (every require fails) falls back to the
         // ambient environment.
-        let dependencies = super::production_dependencies(super::tests::dead_host())
-            .expect("production dependencies");
+        let dependencies =
+            super::production_dependencies(super::tests::dead_host(), &RowConfig::default())
+                .expect("production dependencies");
         let auth = (dependencies.resolve_auth)(&connection).expect("auth resolves");
         assert_eq!(
             auth.headers[0].1, "sk-ambient",
@@ -873,6 +954,57 @@ mod tests {
         );
         // SAFETY: same single-threaded test context as the set above.
         unsafe { std::env::remove_var(crate::auth::DEFAULT_API_KEY_ENV) };
+    }
+    /// The activation row outranks the ambient environment on both keys.
+    /// The regression this pins: the shell validated the row and then
+    /// resolved the connection from the environment alone, so a user's
+    /// `base-url` never reached the adapter.
+    #[test]
+    fn the_row_config_outranks_the_ambient_environment() {
+        let row = RowConfig::parse(
+            br#"{"base-url":"https://gateway.example/v1","api-key-env":"MY_ROUTE_KEY"}"#,
+        )
+        .expect("row config");
+        // Drive the wiring under test: the dependencies' own connection
+        // closure must carry the row's base URL, not the ambient one.
+        // SAFETY: the harness serializes tests; the variable is removed
+        // before the test ends.
+        unsafe { std::env::set_var(crate::config::BASE_URL_ENV, "https://ambient.example/v1") };
+        let host = super::tests::dead_host();
+        let dependencies = super::production_dependencies(host, &row).expect("dependencies");
+        let connection = (dependencies.options)();
+        // SAFETY: same single-threaded test context as the set above.
+        unsafe { std::env::remove_var(crate::config::BASE_URL_ENV) };
+        assert_eq!(
+            connection.base_url, "https://gateway.example/v1",
+            "the row outranks the ambient base URL"
+        );
+        // SAFETY: the harness serializes tests; the variable is removed
+        // before the test ends.
+        unsafe { std::env::set_var("MY_ROUTE_KEY", "sk-row") };
+        let auth = (dependencies.resolve_auth)(&connection).expect("auth resolves");
+        assert_eq!(
+            auth.headers[0].1, "sk-row",
+            "the row's api-key-env names the credential"
+        );
+        // SAFETY: same single-threaded test context as the set above.
+        unsafe { std::env::remove_var("MY_ROUTE_KEY") };
+    }
+
+    #[test]
+    fn an_absent_row_key_keeps_the_environment_defaults() {
+        let row = RowConfig::parse(b"{}").expect("empty row");
+        assert_eq!(row, RowConfig::default());
+        assert_eq!(row.api_key_env, crate::auth::DEFAULT_API_KEY_ENV);
+        assert_eq!(row.base_url, None);
+        assert!(
+            RowConfig::parse(br#"{"base-url":7}"#).is_err(),
+            "a non-string base URL refuses"
+        );
+        assert!(
+            RowConfig::parse(br#"{"api-key-env":""}"#).is_err(),
+            "an empty credential name refuses"
+        );
     }
 }
 

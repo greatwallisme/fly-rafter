@@ -33,7 +33,7 @@ subagent 插件：进程内 spawn/fork 子代理、continuation manager 与六�
 - 激活原子：任何注册拒绝即整个激活 fail-closed，禁止半接线 subagent owner。
 - 深度必须单调不减；恢复不得降低深度。
 - catalog 的 chunked list 是复制边界：不得整表复制。
-- 工具描述与 schema 逐字对齐 dsh；六个工具名不得漂移。
+- 工具描述与 schema 逐字对齐 dsh；六个工具名不得漂移。首工具名（`subagent`）与深度上下文名取自激活行 `tool-name`（缺席即 `subagent`），存活子代理上限取自 `max-active-subagents`（缺席即 8）。
 - 子 realm 隔离：spawn 子会话由 agent 服务创建；本 crate 的 grant 覆盖 tools/system-prompt/session-projections（skills 授权在 fr-agent-loop）。
 
 ## 测试与合约

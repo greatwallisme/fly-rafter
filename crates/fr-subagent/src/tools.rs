@@ -433,7 +433,7 @@ pub const ADJACENT_TOOL_MARK: &str = "dsh.subagent.adjacentAgentSendMessageTool"
 /// registration documents the tools service consumes; the execute and
 /// render endpoints point back at this plugin's service selectors).
 #[must_use]
-pub fn tool_registration_specs() -> Vec<Value> {
+pub fn tool_registration_specs(tool_name: &str) -> Vec<Value> {
     let endpoint = |method: u32| json!({ "service": wire::SERVICE_NAME, "method": method });
     let spec = |name: &str, definition: &ToolDefinition, execute: u32, render: u32| {
         json!({
@@ -450,7 +450,7 @@ pub fn tool_registration_specs() -> Vec<Value> {
     };
     vec![
         spec(
-            "subagent",
+            tool_name,
             &subagent_definition(),
             wire::METHOD_SUBAGENT_TOOL_EXECUTE,
             wire::METHOD_SUBAGENT_TOOL_RENDER,

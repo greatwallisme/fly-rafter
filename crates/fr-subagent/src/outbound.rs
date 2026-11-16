@@ -441,11 +441,12 @@ pub fn register_all(
     outbound: &Outbound,
     manager: &crate::manager::Manager,
     model_selection: bool,
+    tool_name: &str,
 ) -> Result<(), String> {
     declare_vocabulary(outbound)?;
     register_projections(outbound)?;
-    register_contexts(outbound)?;
-    register_tools(outbound, manager, model_selection)?;
+    register_contexts(outbound, tool_name)?;
+    register_tools(outbound, manager, model_selection, tool_name)?;
     // The D31 grants: the tools fabric consumes the six tools'
     // execute/render endpoints, and the prompt assembly consumes the
     // registered context/section textProvider endpoints plus the scoped
@@ -527,13 +528,13 @@ fn register_projections(outbound: &Outbound) -> Result<(), String> {
 pub const DELEGATION_SECTION_ORDER: f64 = 2800.0;
 
 /// Registers the depth and delegation context text providers.
-fn register_contexts(outbound: &Outbound) -> Result<(), String> {
+fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String> {
+    // The depth context's name follows the configured tool name (dsh
+    // `tool:${toolName}:depth`); the delegation context keeps the fixed
+    // `subagent:delegation` identity.
+    let depth_name = format!("tool:{tool_name}:depth");
     let contexts = [
-        (
-            "tool:subagent:depth",
-            120.0,
-            wire::METHOD_CONTEXT_DEPTH_TEXT,
-        ),
+        (depth_name.as_str(), 120.0, wire::METHOD_CONTEXT_DEPTH_TEXT),
         (
             "subagent:delegation",
             120.0,
@@ -576,8 +577,9 @@ fn register_contexts(outbound: &Outbound) -> Result<(), String> {
         .map_err(|(_, detail)| format!("section: {}", Outbound::message_of(&detail)))?;
     // The delegation guidance section (dsh `tool:${toolName}` at the
     // `TOOL_SUBAGENT` order; fr-system-prompt/src/orders.rs holds 2800).
+    let delegation_name = format!("tool:{tool_name}");
     let section = serde_json::to_vec(&json!({
-        "name": "tool:subagent",
+        "name": delegation_name,
         "order": DELEGATION_SECTION_ORDER,
         "text": {
             "textProvider": { "service": wire::SERVICE_NAME, "method": wire::METHOD_SECTION_DELEGATION_TEXT },
@@ -600,8 +602,9 @@ fn register_tools(
     outbound: &Outbound,
     _manager: &crate::manager::Manager,
     model_selection: bool,
+    tool_name: &str,
 ) -> Result<(), String> {
-    for spec in crate::tools::tool_registration_specs() {
+    for spec in crate::tools::tool_registration_specs(tool_name) {
         if !model_selection
             && spec.get("name").and_then(serde_json::Value::as_str) == Some("list_subagent_models")
         {

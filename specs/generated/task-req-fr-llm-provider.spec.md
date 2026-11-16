@@ -391,6 +391,18 @@ satisfies: [REQ-FR-LLM]
   当 fr headless 发起一次任务时
   那么 turn 完成且请求协议、路由键、chunk 结算与 anthropic 合同一致
 
+场景: deepseek 行配置驱动连接事实
+  测试: the_row_config_outranks_the_ambient_environment
+  假设 fr-llm-deepseek 激活行写 base-url 与 api-key-env
+  当 setup 解析行配置并装配生产依赖时
+  那么 连接 base URL 取行值而不是环境值，凭据解析按行指定的环境变量名进行
+
+场景: deepseek 行配置缺键回落环境默认
+  测试: an_absent_row_key_keeps_the_environment_defaults
+  假设 fr-llm-deepseek 激活行 config 为空对象
+  当 解析行配置时
+  那么 base-url 缺省走环境链、api-key-env 为 DEEPSEEK_API_KEY；非字符串 base-url 与空 api-key-env 拒绝激活
+
 场景: 默认模型事实留在主 provider
   测试: model_facts_read_the_primary_llm_row
   假设 默认 headless 装配含 llm-primary=fr-llm-deepseek 与两行 dormant provider

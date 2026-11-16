@@ -60,6 +60,11 @@ struct RowConfig {
     tool_depth: ConfiguredDepth,
     /// Whether the advisory `list_subagent_models` tool mounts.
     model_selection: bool,
+    /// The model-facing delegation tool name (`tool-name`).
+    tool_name: String,
+    /// Maximum live children sharing continuable parent links
+    /// (`max-active-subagents`).
+    max_active: u64,
 }
 
 impl RowConfig {
@@ -80,8 +85,10 @@ impl RowConfig {
             Some(_) => return Err("fr-subagent config: provider must be a string".to_owned()),
             None => return Err("fr-subagent config: provider is required".to_owned()),
         };
+        // An explicit `null` is the schema's "key omitted" spelling (the
+        // union admits it), so it takes the same arm as an absent key.
         let tool_depth = match value.get("max-depth") {
-            None => ConfiguredDepth::HostDefault,
+            None | Some(serde_json::Value::Null) => ConfiguredDepth::HostDefault,
             Some(serde_json::Value::String(word)) if word == "provider-managed" => {
                 ConfiguredDepth::ProviderManaged
             }
@@ -103,10 +110,28 @@ impl RowConfig {
                 return Err("fr-subagent config: model-selection must be a boolean".to_owned());
             }
         };
+        let tool_name = match value.get("tool-name") {
+            None | Some(serde_json::Value::Null) => "subagent".to_owned(),
+            Some(serde_json::Value::String(name)) if !name.is_empty() => name.clone(),
+            Some(_) => {
+                return Err("fr-subagent config: tool-name must be a non-empty string".to_owned());
+            }
+        };
+        let max_active = match value.get("max-active-subagents") {
+            None | Some(serde_json::Value::Null) => 8,
+            Some(number) => number
+                .as_u64()
+                .filter(|active| *active >= 1)
+                .ok_or_else(|| {
+                    "fr-subagent config: max-active-subagents must be a positive integer".to_owned()
+                })?,
+        };
         Ok(Self {
             provider,
             tool_depth,
             model_selection,
+            tool_name,
+            max_active,
         })
     }
 }
@@ -132,6 +157,9 @@ pub struct ShellState {
     /// The activation's outbound seam copy (the external provider
     /// registration's start/stop calls).
     outbound: Outbound,
+    /// The row's model-facing delegation tool name (the depth context
+    /// text names it).
+    default_tool_name: String,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -382,7 +410,9 @@ impl ShellState {
             .unwrap_or(0);
         let max_depth = self.runtime.resolve_max_depth().unwrap_or(0);
         Value::String(crate::tools::depth_context_text(
-            "subagent", depth, max_depth,
+            &self.default_tool_name,
+            depth,
+            max_depth,
         ))
     }
 
@@ -827,10 +857,10 @@ pub(crate) unsafe extern "C" fn setup(
         Arc::clone(&seams),
         Config {
             max_depth: 1,
-            max_active: 8,
+            max_active: row.max_active,
         },
     ));
-    if let Err(error) = register_all(&outbound, &manager, row.model_selection) {
+    if let Err(error) = register_all(&outbound, &manager, row.model_selection, &row.tool_name) {
         report_setup_failure(&error);
         return std::ptr::null_mut();
     }
@@ -850,6 +880,7 @@ pub(crate) unsafe extern "C" fn setup(
         default_provider: row.provider,
         tool_depth: row.tool_depth,
         outbound,
+        default_tool_name: row.tool_name,
     }))
     .cast::<std::ffi::c_void>()
 }
@@ -1122,6 +1153,47 @@ mod tests {
             RowConfig::parse(br#"{"provider":"spawn","model-selection":"yes"}"#).is_err(),
             "a non-boolean switch refuses"
         );
+        // An explicit null is the rail's "key omitted" spelling, so it
+        // shares the absent-key arm instead of refusing.
+        assert_eq!(
+            RowConfig::parse(br#"{"provider":"spawn","max-depth":null}"#)
+                .expect("an explicit null depth")
+                .tool_depth,
+            crate::manager::ConfiguredDepth::HostDefault
+        );
+    }
+
+    /// The two keys the row reader used to ignore: the model-facing tool
+    /// name and the live-child cap. The regression this pins: both were
+    /// hard-coded, so a patch naming either had no effect.
+    #[test]
+    fn the_row_config_carries_the_tool_name_and_live_cap() {
+        let row = RowConfig::parse(
+            br#"{"provider":"spawn","tool-name":"other_delegate","max-active-subagents":2}"#,
+        )
+        .expect("row config");
+        assert_eq!(row.tool_name, "other_delegate");
+        assert_eq!(row.max_active, 2);
+        // The registration specs follow the configured name (the tool the
+        // model sees and the depth context that names it).
+        let specs = crate::tools::tool_registration_specs(&row.tool_name);
+        let names: Vec<&str> = specs
+            .iter()
+            .filter_map(|spec| spec.get("name").and_then(serde_json::Value::as_str))
+            .collect();
+        assert_eq!(names[0], "other_delegate");
+        // Absent keys keep the defaults; a malformed value refuses.
+        let default = RowConfig::parse(br#"{"provider":"spawn"}"#).expect("defaults");
+        assert_eq!(default.tool_name, "subagent");
+        assert_eq!(default.max_active, 8);
+        for bytes in [
+            br#"{"provider":"spawn","tool-name":""}"#.as_slice(),
+            br#"{"provider":"spawn","tool-name":7}"#.as_slice(),
+            br#"{"provider":"spawn","max-active-subagents":0}"#.as_slice(),
+            br#"{"provider":"spawn","max-active-subagents":"many"}"#.as_slice(),
+        ] {
+            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
+        }
     }
 
     #[test]
@@ -1250,6 +1322,7 @@ mod tests {
             default_provider: "spawn".to_owned(),
             tool_depth: crate::manager::ConfiguredDepth::HostDefault,
             outbound,
+            default_tool_name: "subagent".to_owned(),
         }
     }
 

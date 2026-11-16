@@ -8,7 +8,7 @@ DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻�
 - provide：`llm-deepseek`（自有 generation 面）。
 - inject：`llm`, `attachments`, `fs`。
 - listen：无。
-- `setup` 把 `deepseek-official` 路由注册进 `llm` 运行时。
+- `setup` 把 `deepseek-official` 路由注册进 `llm` 运行时。激活行 `base-url`/`api-key-env` 优先于 `$DEEPSEEK_BASE_URL`/`DEEPSEEK_API_KEY`；键缺席即沿用环境链。
 
 ## 关键文件
 
