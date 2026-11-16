@@ -64,6 +64,7 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 - 必须先 `cargo build --workspace` 再跑测试：e2e 套件加载真实 cdylib 插件工件（check.sh 已固化该顺序）。
 - 全量并行存在已知负载型 flake 族（headless_run/provider_wiring/host_boot/sdk_flow 等）；判例形状=全量门 + 隔离复跑回执，第一嫌疑永远是自己代码，禁止 `--test-threads=1` 掩盖。
 - `agent-spec guard` 按判例（结构性不可过）不纳入 check.sh：单独跑并人工分类既有队列项。
+- **不得装回 pre-commit 钩子**（2026-11-16 用户裁定）。`agent-spec install-hooks` 会写入 `.git/hooks/pre-commit` 强制每次提交跑 guard，但 guard 按上述判例结构性不可过，钩子的硬门禁与「人工分类既有队列项」的执行方式直接冲突，且实测在 `detected N staged change(s)` 后不再返回、阻塞全部提交。该钩子已删除；需要跑守卫时按第 5 步手动执行。若某次操作把它装回来，先删掉再提交。
 
 ## 长时间测试任务纪律（2026-11-13 用户裁定，违反=执行错误）
 
@@ -85,7 +86,7 @@ cargo test -p <crate> <test_name>   # 运行单个测试
 | 2 质量门 | 机器 | `agent-spec lint <spec> --min-score 0.7` | 对合同做代码审查 |
 | 3 读合同 | agent | `agent-spec contract <spec>` | 决策、边界、完成条件三重约束 |
 | 4 自检循环 | agent | `agent-spec lifecycle <spec> --code . --format json` | fail → 读证据 → 修码 → 重跑，不许改合同 |
-| 5 守卫 | 机器 | `agent-spec guard --spec-dir specs/generated --code . --min-score 0.7` | 全仓合同一次验证，pre-commit/CI 阻断（守卫非递归扫描，必须直指 specs/generated；skipped 计 not passing；质量分阈值与第 2 步同为 0.7，不用工具默认 0.6） |
+| 5 守卫 | 机器 | `agent-spec guard --spec-dir specs/generated --code . --min-score 0.7` | 全仓合同一次验证；**手动执行，不做 pre-commit 阻断**（守卫结构性不可过，见「常用命令」节的裁定；守卫非递归扫描，必须直指 specs/generated；skipped 计 not passing；质量分阈值与第 2 步同为 0.7，不用工具默认 0.6） |
 | 6 验收 | 人 | `agent-spec explain <spec> --format markdown` | 读合同级摘要，不读 diff |
 | 7 盖章归档 | 机器 | `agent-spec stamp <spec> --dry-run` / `agent-spec archive` | Git trailer 建立合同↔提交溯源 |
 
