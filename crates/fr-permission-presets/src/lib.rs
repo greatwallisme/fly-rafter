@@ -460,9 +460,12 @@ configure defaultPreset explicitly"
     ///
     /// Returns the live mode-read refusal.
     pub fn catalog(&self, mode_read: &dyn SandboxModeRead) -> Result<PermissionCatalog, String> {
-        let mode = mode_read.sandbox_mode()?;
-        let empty = KnobState::default();
-        let default_preset = derive_of(&self.presets, &empty, mode, self.approval_default);
+        // dsh `catalog()` reports `defaultSettings().defaultPreset`: the
+        // configured `defaultPreset` when present, the derived preset
+        // otherwise. The mode read stays because an unconfined executor
+        // must still refuse the catalog call.
+        let _ = mode_read.sandbox_mode()?;
+        let default_preset = self.default_preset().to_owned();
         let options = self
             .names()
             .into_iter()

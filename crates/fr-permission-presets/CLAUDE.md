@@ -26,7 +26,7 @@
 
 - `sandbox-policy` seam 缺失 = 未受限执行器错配：激活必须拒绝。
 - sandbox-mode / approval-policy 词表是 owner 包的本地镜像：插件 rlib 互链会撞导出符号，禁止跨插件 import。
-- 预设表与 approval 默认值由 headless bundle 行烘焙；dylib config 不可变。
+- 预设表与 `default-preset` 来自激活行（dsh `static Config`）；键缺席时回落 bundle 表。`catalog().default_preset` 报告配置值而非重新推导值。
 - dsh 结构性缺席项（Auto 注册钩子、catalog-changed emit、可选 settings/commands 子件、启动 seeding loop）不得自行补造。
 
 ## 测试与合约

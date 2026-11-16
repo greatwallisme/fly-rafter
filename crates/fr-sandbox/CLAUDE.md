@@ -23,7 +23,7 @@
 
 ## 数据流与状态机
 
-- 每会话解析：部署 fallback → 日志中最后一个 `sandbox/mode` 覆盖 → 得出 file-effect mode 与 workspace root。
+- 每会话解析：部署 fallback → 日志中最后一个 `sandbox/mode` 覆盖 → 得出 file-effect mode 与 workspace root。部署 fallback 取自激活行 `mode`/`workspace-root`（dsh `static Config`）；键缺席时回落 `FR_PERMISSION_MODE` 的 bundle 表达式烘焙。
 - 每次 agent 请求前：把解析后的策略写入 cache-safe runtime-context 快照，重放可重建同一 mode/root。
 - 受限执行：多候选链（Linux bwrap→Landlock）按序功能探针；单候选链（Seatbelt/Windows ACL）静态选定 → wrap 精确 argv → 报告执法事实与 stderr 分类。
 

@@ -121,6 +121,18 @@ Scenario: effectivePolicy 优先级链
   当 解析生效策略时
   那么 override 优先于 config 优先于默认 ask
 
+Scenario: 审批行配置覆盖环境烘焙
+  Test: the_row_config_outranks_the_environment_bake
+  假设 激活行配置为 policy=never
+  当 setup 解析行配置并装配 Approval 时
+  那么 会话策略为 never（runtime-context 文本为 never 文案），而不是环境烘焙的 ask
+
+Scenario: 审批行配置缺键回落环境烘焙
+  Test: an_absent_row_key_keeps_the_environment_bake
+  假设 激活行 config 为空对象
+  当 解析行配置时
+  那么 策略取 FR_PERMISSION_MODE 烘焙值（未设置即 ask）；词表外的 policy 与非字符串值拒绝激活
+
 ## Questions
 
 - Source trace: doc/prd.md#11.1: ApprovalService 契约；fail-closed 行号 :55/:62/:139/:283-291 已一手核实, confidence: high

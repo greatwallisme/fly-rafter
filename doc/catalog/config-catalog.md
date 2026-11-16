@@ -36,9 +36,11 @@ Plugins: 27.
 
 - 配置行 id：`approval-policy`
 - 出现于 profile：`headless`, `tui`, `acp`, `sdk`
-- dump 状态：`absent`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `policy` | string 或 null 或 表达式（!!js） | 否 | ask | — | Approval policy for sessions without an `approval/policy` override; `never` auto-rejects every ask. |
 
 ## `fr-commands`
 

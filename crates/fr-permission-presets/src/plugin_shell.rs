@@ -10,9 +10,10 @@
 //! unconfined-executor misconfiguration and declines the activation),
 //! declares its one durable event, and registers the `permissions`
 //! projection. The `session/created` listener (Q106-A) seeds every new
-//! session before its first turn. The preset table and the approval
-//! default are baked from the headless bundle's row (the baked-config
-//! judgment: dougong delivers no config to dylib artifacts).
+//! session before its first turn. The preset table and the composition
+//! default come from the activation row (`presets`, `default-preset`,
+//! dsh `static Config`); absent keys fall back to the bundle's table, so
+//! an unpatched row keeps the pre-channel behaviour.
 //!
 //! The command registration itself lands with the Phase 18 fr-commands
 //! ownership flip; the behavior face lives in the domain and is pinned
@@ -28,8 +29,8 @@ use serde_json::{Value, json};
 use crate::service::{self, PresetService};
 use crate::{
     ApprovalPolicy, ApprovalSetPolicy, PROJECTION_KEY, PROJECTION_STATE_VERSION, PermissionPresets,
-    SandboxMode, SandboxModeRead, SessionLog, baked_default_approval_policy, baked_default_preset,
-    baked_presets,
+    PresetSpec, SandboxMode, SandboxModeRead, SessionLog, baked_default_approval_policy,
+    baked_default_preset, baked_presets,
 };
 
 /// The dylib artifact's plugin name.
@@ -324,6 +325,106 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// One activation row's config (dsh `static Config`): the preset table
+/// and the composition default.
+///
+/// Absent keys keep the bundle table, so an unpatched row behaves
+/// exactly as before the channel existed. A row that names `presets`
+/// replaces the table wholesale (the dsh schema default is a value, not
+/// a merge base).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowConfig {
+    /// Preset name to knob bundle, in declaration order.
+    pub presets: Vec<(String, PresetSpec)>,
+    /// Default for new sessions; `None` derives it from the composed
+    /// sandbox and approval defaults.
+    pub default_preset: Option<String>,
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
+    /// yields the bundle table. Unknown keys are ignored (the fr-tools
+    /// precedent: the assembly rail owns the closed-object gate). An
+    /// unknown sandbox/approval word or a non-object table declines the
+    /// activation.
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes)
+                .map_err(|error| format!("fr-permission-presets config: {error}"))?
+        };
+        if value.is_null() {
+            return Ok(Self {
+                presets: baked_presets(),
+                default_preset: baked_default_preset(),
+            });
+        }
+        let presets = match value.get("presets") {
+            None | Some(serde_json::Value::Null) => baked_presets(),
+            Some(serde_json::Value::Object(table)) => {
+                let mut presets = Vec::with_capacity(table.len());
+                for (name, spec) in table {
+                    presets.push((name.clone(), parse_preset(name, spec)?));
+                }
+                presets
+            }
+            Some(_) => {
+                return Err("fr-permission-presets config: presets must be an object".to_owned());
+            }
+        };
+        let default_preset = match value.get("default-preset") {
+            None | Some(serde_json::Value::Null) => baked_default_preset(),
+            Some(serde_json::Value::String(name)) => Some(name.clone()),
+            Some(_) => {
+                return Err(
+                    "fr-permission-presets config: default-preset must be a string".to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            presets,
+            default_preset,
+        })
+    }
+}
+
+/// Parses one table entry; the two knob words are closed vocabularies.
+fn parse_preset(name: &str, spec: &serde_json::Value) -> Result<PresetSpec, String> {
+    let word = |key: &str| -> Result<&str, String> {
+        spec.get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("fr-permission-presets config: preset {name:?} requires {key}"))
+    };
+    let sandbox_word = word("sandbox")?;
+    let sandbox = SandboxMode::parse(sandbox_word).ok_or_else(|| {
+        format!(
+            "fr-permission-presets config: preset {name:?} names unknown sandbox {sandbox_word:?}"
+        )
+    })?;
+    let approval_word = word("approval")?;
+    let approval = ApprovalPolicy::parse(approval_word).ok_or_else(|| {
+        format!(
+            "fr-permission-presets config: preset {name:?} names unknown approval {approval_word:?}"
+        )
+    })?;
+    let optional = |key: &str| -> Result<Option<String>, String> {
+        match spec.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!(
+                "fr-permission-presets config: preset {name:?} field {key} must be a string"
+            )),
+        }
+    };
+    Ok(PresetSpec {
+        sandbox,
+        approval,
+        name: optional("name")?,
+        description: optional("description")?,
+    })
+}
+
 impl ShellState {
     /// Assembles the state over one copied vtable, wiring the whole
     /// registration sequence; `None` declines the activation
@@ -331,7 +432,7 @@ impl ShellState {
     /// registration refusal leaves the assembly without a permission
     /// seam rather than a half-wired one).
     #[must_use]
-    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+    pub fn try_new(link: Option<HostLink>, config: &RowConfig) -> Option<Self> {
         let link = link?;
         // The relay's fold-call right: fr-session's activation may require
         // this plugin's fold endpoint (Q110′A′).
@@ -345,8 +446,8 @@ impl ShellState {
         // refusal).
         let mode = WireSandboxModeRead { link }.sandbox_mode().ok();
         let domain = PermissionPresets::try_new(
-            baked_presets(),
-            baked_default_preset(),
+            config.presets.clone(),
+            config.default_preset.clone(),
             mode.as_ref(),
             baked_default_approval_policy(),
         )
@@ -390,7 +491,7 @@ impl ShellState {
     /// Test constructor: identical wiring with the pin running inline so
     /// the seam-requires assertions stay synchronous.
     #[cfg(test)]
-    fn try_new_inline(link: Option<HostLink>) -> Option<Self> {
+    fn try_new_inline(link: Option<HostLink>, config: &RowConfig) -> Option<Self> {
         let link = link?;
         // The relay's fold-call right: fr-session's activation may require
         // this plugin's fold endpoint (Q110′A′).
@@ -401,8 +502,8 @@ impl ShellState {
         .ok()?;
         let mode = WireSandboxModeRead { link }.sandbox_mode().ok();
         let domain = PermissionPresets::try_new(
-            baked_presets(),
-            baked_default_preset(),
+            config.presets.clone(),
+            config.default_preset.clone(),
             mode.as_ref(),
             baked_default_approval_policy(),
         )
@@ -499,21 +600,25 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-permission-presets", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable
+        // for this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-permission-presets", &config_value).is_err() {
+        return std::ptr::null_mut();
     }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row the rail accepts but the reader cannot honour declines
+        // the activation fail-closed.
+        return std::ptr::null_mut();
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -521,7 +626,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(link) else {
+    let Some(state) = ShellState::try_new(link, &row) else {
         // Decline activation (null handle): a half-wired permission seam
         // must not exist.
         return std::ptr::null_mut();
@@ -709,7 +814,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 
 #[cfg(test)]
 mod tests {
-    use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
+    use super::{RowConfig, quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     /// Test double for the host side of `dispatch` (D32): no fr test drives an
     /// outbound dispatch, so any surprise call fails loudly.
     #[cfg(test)]
@@ -851,12 +956,69 @@ mod tests {
     }
 
     fn linked_state() -> (super::ShellState, Vec<(String, String)>, Vec<Outbound>) {
+        linked_state_with(&RowConfig::parse(b"null").expect("the bundle table"))
+    }
+
+    fn linked_state_with(
+        config: &super::RowConfig,
+    ) -> (super::ShellState, Vec<(String, String)>, Vec<Outbound>) {
         let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
-        let state = ShellState::try_new(Some(super::HostLink::new(exports(host))))
+        let state = ShellState::try_new(Some(super::HostLink::new(exports(host))), config)
             .expect("wiring succeeds against the scripted host");
         let wiring = host.grants.lock().expect("lock").clone();
         let requires = host.requires.lock().expect("lock").clone();
         (state, wiring, requires)
+    }
+
+    /// The activation row outranks the bundle table. The regression this
+    /// pins: the shell validated the row and then enabled the three
+    /// hard-coded entries, so a user patch could add or remove presets
+    /// with no visible effect.
+    #[test]
+    fn the_row_config_replaces_the_bundle_table() {
+        let row = RowConfig::parse(
+            br#"{"presets":{"strict":{"sandbox":"read-only","approval":"never","name":"Strict","description":"No writes, no prompts."}},"default-preset":"strict"}"#,
+        )
+        .expect("row config");
+        let (state, _wiring, _requires) = linked_state_with(&row);
+        let catalog: Value =
+            serde_json::from_slice(&dispatch(&state, METHOD_CATALOG, b"{}").expect("catalog"))
+                .expect("json");
+        let names: Vec<&str> = catalog["options"]
+            .as_array()
+            .expect("options")
+            .iter()
+            .filter_map(|option| option.get("value").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, vec!["strict"], "the row's table is the only table");
+        assert_eq!(catalog["default_preset"], "strict");
+    }
+
+    /// Absent keys keep the bundle table, so an unpatched row behaves as
+    /// before the channel existed.
+    #[test]
+    fn an_absent_row_key_keeps_the_bundle_table() {
+        let row = RowConfig::parse(b"{}").expect("empty row");
+        assert_eq!(row.presets, crate::baked_presets());
+        assert_eq!(row.default_preset, crate::baked_default_preset());
+        assert!(
+            RowConfig::parse(
+                br#"{"presets":{"x":{"sandbox":"read-everything","approval":"ask"}}}"#
+            )
+            .is_err(),
+            "an out-of-vocabulary sandbox refuses"
+        );
+        assert!(
+            RowConfig::parse(
+                br#"{"presets":{"x":{"sandbox":"read-only","approval":"sometimes"}}}"#
+            )
+            .is_err(),
+            "an out-of-vocabulary approval refuses"
+        );
+        assert!(
+            RowConfig::parse(br#"{"presets":[]}"#).is_err(),
+            "a non-object table refuses"
+        );
     }
 
     #[test]
@@ -919,7 +1081,8 @@ mod tests {
 
     #[test]
     fn a_null_host_declines_the_activation() {
-        assert!(ShellState::try_new(None).is_none());
+        let row = RowConfig::parse(b"null").expect("the bundle table");
+        assert!(ShellState::try_new(None, &row).is_none());
     }
 
     #[test]
@@ -995,7 +1158,11 @@ mod tests {
             ..fr_wire::vtable::inert_host_exports()
         };
         assert!(
-            ShellState::try_new(Some(super::HostLink::new(exports))).is_none(),
+            ShellState::try_new(
+                Some(super::HostLink::new(exports)),
+                &RowConfig::parse(b"null").expect("the bundle table"),
+            )
+            .is_none(),
             "a refused projection registration must decline the whole activation"
         );
     }
@@ -1037,7 +1204,8 @@ mod tests {
     #[test]
     fn the_created_listener_seeds_through_the_wire_seams() {
         let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
-        let state = ShellState::try_new_inline(Some(super::HostLink::new(exports(host))))
+        let row = RowConfig::parse(b"null").expect("the bundle table");
+        let state = ShellState::try_new_inline(Some(super::HostLink::new(exports(host))), &row)
             .expect("wiring succeeds against the scripted host");
         state
             .serve_event(1, br#"{"sessionId":"s-new"}"#)
@@ -1088,8 +1256,11 @@ mod tests {
     fn on_event_answers_handled_notifications_with_an_empty_object() {
         let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
         let state = Box::new(
-            ShellState::try_new(Some(super::HostLink::new(exports(host))))
-                .expect("wiring succeeds against the scripted host"),
+            ShellState::try_new_inline(
+                Some(super::HostLink::new(exports(host))),
+                &RowConfig::parse(b"null").expect("the bundle table"),
+            )
+            .expect("wiring succeeds against the scripted host"),
         );
         let handle = std::ptr::from_ref(state.as_ref()).cast_mut().cast();
         let payload = br#"{"sessionId":"s-new"}"#;

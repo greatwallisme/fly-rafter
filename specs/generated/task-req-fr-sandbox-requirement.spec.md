@@ -84,6 +84,18 @@ Scenario: fence 边界语义与 dsh 对齐
   当 判定边界时
   那么 workspace 内 temp 根拒绝（不因在 workspace 内而放行）、双向包含合并能力、缺失路径按拼写比较；观察状态策略（dsh fs-observation-policy）属 fs 工具域，随工具切片验证（2026-10-29 Q-F 裁决）
 
+Scenario: 激活行配置覆盖环境烘焙
+  Test: the_row_config_outranks_the_environment_bake
+  假设 激活行配置为 mode=read-only 且 workspace-root=/srv/ws
+  当 setup 解析 ABI v7 config 字节并构建 policy home 时
+  那么 生效模式为 read-only、agentless resolve 的 workspace root 为 /srv/ws，而不是环境烘焙的 workspace-write
+
+Scenario: 行配置缺键回落环境烘焙
+  Test: an_absent_row_key_keeps_the_environment_bake
+  假设 激活行 config 为空对象或键为 null
+  当 解析行配置时
+  那么 模式取 FR_PERMISSION_MODE 烘焙值（未设置即 workspace-write）、workspace root 缺省；词表外的 mode 与非字符串 workspace-root 拒绝激活
+
 ## Questions
 
 - Source trace: doc/prd.md#11.2: 三预设表、FR_PERMISSION_MODE 覆盖、执行体后端链、fail-closed, confidence: high

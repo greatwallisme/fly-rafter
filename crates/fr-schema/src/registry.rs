@@ -719,6 +719,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-system-prompt", system_prompt_row()),
         ("fr-tools", tools_row()),
         ("fr-attachment", attachment_row()),
+        ("fr-approval", approval_row()),
         ("fr-permission-presets", permission_presets_row()),
         ("fr-sandbox", sandbox_row()),
         ("fr-session", session_row()),
@@ -736,11 +737,11 @@ fn build_table() -> Vec<(&'static str, Schema)> {
 /// The `fr-working-directory` declaration (dsh
 /// `session/working-directory` Config 1:1): the one optional
 /// deployment fallback directory (dsh `defaultDirectory`, kebab-case;
-/// the dsh constructor validates absolute at runtime). The plugin
-/// bakes the dsh omitted-value default (`process.cwd()`) — the dylib
-/// activation has no config channel (the fr-shell key-table carrier
-/// judgment) — so the rail documents the surface and rejects foreign
-/// keys at assembly.
+/// the dsh constructor validates absolute at runtime). The activation
+/// row reaches `setup` since ABI v7; the plugin currently reads only
+/// the omitted-value default (`process.cwd()`), so this rail documents
+/// the surface and rejects foreign keys at assembly until the row
+/// reader lands (see `doc/review/storage-working-directory.md` P1 #11).
 fn working_directory_row() -> Schema {
     object(vec![optional_string_property(
         "default-directory",
@@ -1437,6 +1438,17 @@ fn attachment_row() -> Schema {
             "Maximum intrinsic width and maximum intrinsic height accepted for one submitted image.",
         ),
     ])
+}
+
+/// The `fr-approval` row (dsh `user-approval` Config): the session
+/// policy a deployment starts from.
+fn approval_row() -> Schema {
+    object(vec![string_property(
+        "policy",
+        &["ask", "never"],
+        "ask",
+        "Approval policy for sessions without an `approval/policy` override; `never` auto-rejects every ask.",
+    )])
 }
 
 /// The `fr-permission-presets` row (dsh `dsh-permission-presets` Config):
@@ -4193,6 +4205,25 @@ mod rail_defaults_tests {
         );
         assert!(violations(schema, &serde_json::json!({"max-image-bytes": 0})) > 0);
         assert!(violations(schema, &serde_json::json!({"maxImageBytes": 1_024})) > 0);
+    }
+
+    #[test]
+    fn approval_config_pins_the_policy() {
+        let schema = lookup("fr-approval").expect("the approval declaration");
+        assert_eq!(names(schema), vec!["policy"]);
+        assert_eq!(violations(schema, &serde_json::json!({})), 0);
+        assert_eq!(
+            violations(schema, &serde_json::json!({"policy": "never"})),
+            0
+        );
+        assert!(
+            violations(schema, &serde_json::json!({"policy": "sometimes"})) > 0,
+            "the policy vocabulary is closed"
+        );
+        assert!(
+            violations(schema, &serde_json::json!({"unknown": true})) > 0,
+            "the row is a closed object"
+        );
     }
 
     #[test]

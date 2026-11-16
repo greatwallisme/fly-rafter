@@ -27,7 +27,7 @@
 - answerer 缺席或异常 → `'unavailable'`（fail-closed）；唯一授予值 `'allowed-once'`，无持久 allow-list。
 - 无 answerer 时 ask 解析 `'unavailable'`；TUI/ACP 入口注册交互 answerer（headless 原生组合不装）。
 - answerer 按注册顺序 dispatch（Q108′A），不得并行竞答。
-- 默认策略由 `FR_PERMISSION_MODE` 按 headless bundle 的精确表达式烘焙（dylib 不收槽位 config）。
+- 默认策略来自激活行 `policy`（dsh `static Config`）；键缺席时才回落 `FR_PERMISSION_MODE` 的 bundle 表达式烘焙，未打补丁的行与旧行为一致。
 
 ## 测试与合约
 

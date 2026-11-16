@@ -198,13 +198,79 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// One activation row's config (dsh `static Config`): the deployment
+/// default mode and the agentless fallback root.
+///
+/// Absent keys keep the assembly-layer bake (the bundle's `!!js`
+/// expression resolves `FR_PERMISSION_MODE` to `workspace-write` when
+/// unset), so an untouched row behaves exactly as before the channel
+/// existed. A row that names `mode` or `workspace-root` outranks the
+/// environment: the user's patch is the last word (PRD 6.1/6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowConfig {
+    /// The file-sandbox mode a session starts from.
+    pub mode: SandboxMode,
+    /// Absolute fallback root for agentless calls; `None` resolves the
+    /// process cwd at construction.
+    pub workspace_root: Option<String>,
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
+    /// yields the environment bake. Unknown keys are ignored (the
+    /// fr-tools precedent: the assembly rail owns the closed-object
+    /// gate). A `mode` outside the vocabulary or a non-string
+    /// `workspace-root` declines the activation.
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes).map_err(|error| format!("fr-sandbox config: {error}"))?
+        };
+        if value.is_null() {
+            let mode = baked_default_mode()
+                .ok_or_else(|| "fr-sandbox config: invalid FR_PERMISSION_MODE".to_owned())?;
+            return Ok(Self {
+                mode,
+                workspace_root: None,
+            });
+        }
+        let mode = match value.get("mode") {
+            None | Some(serde_json::Value::Null) => baked_default_mode()
+                .ok_or_else(|| "fr-sandbox config: invalid FR_PERMISSION_MODE".to_owned())?,
+            Some(serde_json::Value::String(word)) => SandboxMode::parse(word).ok_or_else(|| {
+                format!(
+                    "fr-sandbox config: unknown sandbox mode {word:?} (known: \
+`read-only`, `workspace-write`, `danger-full-access`)"
+                )
+            })?,
+            Some(_) => return Err("fr-sandbox config: mode must be a string".to_owned()),
+        };
+        let workspace_root = match value.get("workspace-root") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(root)) => Some(root.clone()),
+            Some(_) => {
+                return Err("fr-sandbox config: workspace-root must be a string".to_owned());
+            }
+        };
+        Ok(Self {
+            mode,
+            workspace_root,
+        })
+    }
+}
+
 impl ShellState {
     /// Assembles the state over one copied vtable, wiring the whole
     /// registration sequence; `None` declines the activation
     /// fail-closed (any grant or registration refusal leaves the
     /// assembly without a sandbox seam rather than a half-wired one).
     #[must_use]
-    pub fn try_new(link: Option<HostLink>, internals: SandboxInternals) -> Option<Self> {
+    pub fn try_new(
+        link: Option<HostLink>,
+        internals: SandboxInternals,
+        config: RowConfig,
+    ) -> Option<Self> {
         let link = link?;
         // Both callback rights ride runtime grants: the system-prompt
         // provider calls the context-text endpoint, and the
@@ -262,8 +328,8 @@ impl ShellState {
         .ok()?;
 
         let home = PolicyHome::new(&PolicyConfig {
-            mode: baked_default_mode()?,
-            workspace_root: None,
+            mode: config.mode,
+            workspace_root: config.workspace_root,
         })
         .ok()?;
         let provider = LocalSandboxProvider::new(&ProviderConfig::default(), internals).ok()?;
@@ -287,12 +353,14 @@ impl ShellState {
     }
 }
 
-/// The deployment's baked default mode — the exact expression the
-/// headless bundle pins for this plugin's config row (dougong delivers
-/// no config to dylib artifacts, so the approval/tools/guard baking
-/// judgment applies: bake the bundle's expression, read the same
-/// environment at activation). An unparsable word refuses activation
-/// (the dsh assembly's schema union would fail the whole load).
+/// The deployment's environment bake — the exact expression the bundle
+/// pins for this plugin's config row. The value travels through two
+/// layers: the bundle's `!!js` expression resolves here into the row
+/// config, and `RowConfig::parse` lets that row outrank this bake. The
+/// environment read stays for the absent-key arm (an unpatched row must
+/// still start in `workspace-write`). An unparsable word refuses
+/// activation (the dsh assembly's schema union would fail the whole
+/// load).
 fn baked_default_mode() -> Option<SandboxMode> {
     baked_default_mode_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
 }
@@ -343,21 +411,25 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-sandbox", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable
+        // for this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-sandbox", &config_value).is_err() {
+        return std::ptr::null_mut();
     }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row the schema accepts but the reader cannot honour (an
+        // unknown mode word) declines the activation fail-closed.
+        return std::ptr::null_mut();
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -365,7 +437,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(link, SandboxInternals::default()) else {
+    let Some(state) = ShellState::try_new(link, SandboxInternals::default(), row) else {
         // Decline activation (null handle): a half-wired sandbox seam
         // must not exist.
         return std::ptr::null_mut();
@@ -514,7 +586,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 
 #[cfg(test)]
 mod tests {
-    use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
+    use super::{RowConfig, quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     /// Test double for the host side of `dispatch` (D32): no fr test drives an
     /// outbound dispatch, so any surprise call fails loudly.
     #[cfg(test)]
@@ -595,6 +667,10 @@ mod tests {
     }
 
     fn linked_state() -> (super::ShellState, Wiring) {
+        linked_state_with(RowConfig::parse(b"null").expect("the environment bake"))
+    }
+
+    fn linked_state_with(config: super::RowConfig) -> (super::ShellState, Wiring) {
         let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
         let state = ShellState::try_new(
             Some(super::HostLink::new(fake_exports(host))),
@@ -604,6 +680,7 @@ mod tests {
                 landlock_launcher: Some("/opt/fake/landlock-run".to_owned()),
                 ..SandboxInternals::default()
             },
+            config,
         )
         .expect("wiring succeeds against the scripted host");
         let wiring = Wiring {
@@ -704,7 +781,8 @@ mod tests {
 
     #[test]
     fn null_host_refuses_activation() {
-        assert!(ShellState::try_new(None, SandboxInternals::default()).is_none());
+        let row = RowConfig::parse(b"null").expect("the environment bake");
+        assert!(ShellState::try_new(None, SandboxInternals::default(), row).is_none());
     }
 
     #[test]
@@ -812,7 +890,8 @@ mod tests {
         assert!(
             ShellState::try_new(
                 Some(super::HostLink::new(exports)),
-                SandboxInternals::default()
+                SandboxInternals::default(),
+                RowConfig::parse(b"null").expect("the environment bake")
             )
             .is_none(),
             "any refused registration declines the activation"
@@ -852,6 +931,47 @@ mod tests {
             Some(crate::seam::SandboxMode::DangerFullAccess)
         );
         assert_eq!(baked_default_mode_from(Some("root")), None);
+    }
+
+    /// The activation row outranks the environment bake on both keys
+    /// (PRD 6.1/6.3: a user patch is the last word). This is the
+    /// regression that stayed invisible while the shell validated the
+    /// row and then dropped it: `{"mode":"read-only"}` left the policy
+    /// home in the environment's `workspace-write`.
+    #[test]
+    fn the_row_config_outranks_the_environment_bake() {
+        let (state, _wiring) = linked_state_with(
+            super::RowConfig::parse(br#"{"mode":"read-only","workspace-root":"/srv/ws"}"#)
+                .expect("row config"),
+        );
+        let mode: Value =
+            serde_json::from_slice(&dispatch(&state, METHOD_SANDBOX_MODE, b"{}").expect("mode"))
+                .expect("json");
+        assert_eq!(mode["mode"], "read-only");
+        let resolved: Value = serde_json::from_slice(
+            &dispatch(&state, METHOD_RESOLVE, b"{}").expect("agentless resolve"),
+        )
+        .expect("json");
+        assert_eq!(resolved["workspace_root"], "/srv/ws");
+    }
+
+    /// An absent key falls back to the environment bake, so an unpatched
+    /// row keeps the pre-channel behaviour.
+    #[test]
+    fn an_absent_row_key_keeps_the_environment_bake() {
+        let row = super::RowConfig::parse(b"{}").expect("empty row");
+        let expected = baked_default_mode_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
+            .expect("a vocabulary word or unset");
+        assert_eq!(row.mode, expected);
+        assert_eq!(row.workspace_root, None);
+        assert!(
+            super::RowConfig::parse(br#"{"mode":"root"}"#).is_err(),
+            "an out-of-vocabulary mode refuses"
+        );
+        assert!(
+            super::RowConfig::parse(br#"{"workspace-root":7}"#).is_err(),
+            "a non-string root refuses"
+        );
     }
 
     #[test]

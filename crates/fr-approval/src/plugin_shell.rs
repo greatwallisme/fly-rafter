@@ -8,10 +8,10 @@
 //! `system-prompt` (order `APPROVAL_POLICY`), and installs its request
 //! endpoint as the `tools` ask seam (Q109-A) — both callback rights ride
 //! runtime grants (D31), so neither provider declares this plugin's
-//! service. The configured default policy is baked from
-//! `FR_PERMISSION_MODE` with the exact expression the headless bundle
-//! pins (dougong delivers no config to dylib artifacts; the baked-config
-//! judgment the tools and guard shells already carry).
+//! service. The default policy comes from the activation row (`policy`,
+//! dsh `static Config`); an absent key falls back to the bundle's
+//! `!!js` expression over `FR_PERMISSION_MODE`, so an unpatched row
+//! keeps the pre-channel behaviour.
 
 use std::sync::Arc;
 
@@ -257,13 +257,54 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// One activation row's config (dsh `static Config`): the deployment's
+/// default approval policy.
+///
+/// An absent key keeps the bundle expression's environment bake, so an
+/// unpatched row behaves exactly as before the channel existed. A row
+/// that names `policy` outranks the environment (PRD 6.1/6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowConfig {
+    /// The policy sessions without an override start from.
+    pub policy: ApprovalPolicy,
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
+    /// yields the environment bake. Unknown keys are ignored (the
+    /// fr-tools precedent: the assembly rail owns the closed-object
+    /// gate). A word outside `ask`/`never` declines the activation.
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes).map_err(|error| format!("fr-approval config: {error}"))?
+        };
+        if value.is_null() {
+            return Ok(Self {
+                policy: baked_default_policy(),
+            });
+        }
+        let policy = match value.get("policy") {
+            None | Some(serde_json::Value::Null) => baked_default_policy(),
+            Some(serde_json::Value::String(word)) => {
+                ApprovalPolicy::parse(word).ok_or_else(|| {
+                    format!("fr-approval config: unknown policy {word:?} (known: `ask`, `never`)")
+                })?
+            }
+            Some(_) => return Err("fr-approval config: policy must be a string".to_owned()),
+        };
+        Ok(Self { policy })
+    }
+}
+
 impl ShellState {
     /// Assembles the state over one copied vtable, wiring the whole
     /// registration sequence; `None` declines the activation
     /// fail-closed (any grant or registration refusal leaves the
     /// assembly without an approval seam rather than a half-wired one).
     #[must_use]
-    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+    pub fn try_new(link: Option<HostLink>, config: RowConfig) -> Option<Self> {
         let link = link?;
         // Both callback rights ride runtime grants: the system-prompt
         // provider calls the context-text endpoint, the tools provider
@@ -321,7 +362,7 @@ impl ShellState {
         )
         .ok()?;
 
-        let policy = baked_default_policy();
+        let policy = config.policy;
         let log = WireSessionLog { link };
         let inject = WireAgentInject { link };
         let domain = Approval::new(
@@ -344,11 +385,9 @@ impl ShellState {
     }
 }
 
-/// The deployment's baked default policy — the exact expression the
-/// headless bundle pins for this plugin's config row (dougong delivers
-/// no config to dylib artifacts, so the judgment the tools and guard
-/// shells carry applies: bake the bundle's expression, read the same
-/// environment at activation).
+/// The deployment's environment bake — the exact expression the bundle
+/// pins for this plugin's config row. `RowConfig::parse` lets a patched
+/// row outrank it; the environment read stays for the absent-key arm.
 fn baked_default_policy() -> ApprovalPolicy {
     baked_default_policy_from(std::env::var("FR_PERMISSION_MODE").ok().as_deref())
 }
@@ -393,9 +432,28 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for
+        // this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-approval", &config_value).is_err() {
+        return std::ptr::null_mut();
+    }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row the rail accepts but the reader cannot honour declines
+        // the activation fail-closed.
+        return std::ptr::null_mut();
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -403,7 +461,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(link) else {
+    let Some(state) = ShellState::try_new(link, row) else {
         // Decline activation (null handle): a half-wired approval seam
         // must not exist.
         return std::ptr::null_mut();
@@ -548,7 +606,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 
 #[cfg(test)]
 mod tests {
-    use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
+    use super::{RowConfig, quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     /// Test double for the host side of `dispatch` (D32): no fr test drives an
     /// outbound dispatch, so any surprise call fails loudly.
     #[cfg(test)]
@@ -604,6 +662,10 @@ mod tests {
     }
 
     fn linked_state() -> (super::ShellState, Wiring) {
+        linked_state_with(RowConfig::parse(b"null").expect("the environment bake"))
+    }
+
+    fn linked_state_with(config: super::RowConfig) -> (super::ShellState, Wiring) {
         let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
         let exports = HostExports {
             host_handle: std::ptr::from_ref(host)
@@ -618,7 +680,7 @@ mod tests {
             realm_require: quiet_realm_require,
             ..fr_wire::vtable::inert_host_exports()
         };
-        let state = ShellState::try_new(Some(super::HostLink::new(exports)))
+        let state = ShellState::try_new(Some(super::HostLink::new(exports)), config)
             .expect("wiring succeeds against the scripted host");
         let wiring = Wiring {
             grants: host.grants.lock().expect("lock").clone(),
@@ -763,7 +825,8 @@ mod tests {
 
     #[test]
     fn a_null_host_declines_the_activation() {
-        assert!(ShellState::try_new(None).is_none());
+        let row = RowConfig::parse(b"null").expect("the environment bake");
+        assert!(ShellState::try_new(None, row).is_none());
     }
 
     #[test]
@@ -838,7 +901,11 @@ mod tests {
             ..fr_wire::vtable::inert_host_exports()
         };
         assert!(
-            ShellState::try_new(Some(super::HostLink::new(exports))).is_none(),
+            ShellState::try_new(
+                Some(super::HostLink::new(exports)),
+                RowConfig::parse(b"null").expect("the environment bake"),
+            )
+            .is_none(),
             "a refused registration must decline the whole activation"
         );
     }
@@ -862,6 +929,46 @@ mod tests {
         let reply = dispatch(&state, METHOD_CONTEXT_TEXT, b"null").expect("context");
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed, Value::String(String::new()));
+    }
+
+    /// The activation row outranks the environment bake. The regression
+    /// this pins: the shell once accepted the row, validated it against
+    /// a rail that did not exist, and then read the environment anyway.
+    #[test]
+    fn the_row_config_outranks_the_environment_bake() {
+        use crate::ApprovalPolicy;
+        let row = RowConfig::parse(br#"{"policy":"never"}"#).expect("row config");
+        assert_eq!(row.policy, ApprovalPolicy::Never);
+        let (state, _wiring) = linked_state_with(row);
+        // The context text for a bare agent names the effective policy,
+        // so an empty session reads back the row value through the wire.
+        let reply = dispatch(
+            &state,
+            METHOD_CONTEXT_TEXT,
+            json!({ "agent": "s1" }).to_string().as_bytes(),
+        )
+        .expect("context text");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed,
+            Value::String(crate::NEVER_SENTENCE.to_owned()),
+            "the row's never policy reaches the service"
+        );
+    }
+
+    #[test]
+    fn an_absent_row_key_keeps_the_environment_bake() {
+        use super::baked_default_policy;
+        let row = RowConfig::parse(b"{}").expect("empty row");
+        assert_eq!(row.policy, baked_default_policy());
+        assert!(
+            RowConfig::parse(br#"{"policy":"sometimes"}"#).is_err(),
+            "an out-of-vocabulary policy refuses"
+        );
+        assert!(
+            RowConfig::parse(br#"{"policy":7}"#).is_err(),
+            "a non-string policy refuses"
+        );
     }
 
     #[test]
