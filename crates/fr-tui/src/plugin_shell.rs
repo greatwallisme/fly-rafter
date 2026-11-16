@@ -24,11 +24,11 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::complete::{CompletionItem, fuzzy_score, rank_files};
-use crate::details::settle_command_line;
+use crate::details::{LocalEffect, settle_command_line};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
-    ApprovalDialog, Block, CompletionKind, CompletionQuery, Model, QuestionDialog,
+    ApprovalDialog, Block, CompletionKind, CompletionQuery, Level, Model, QuestionDialog,
     QuestionOptionView, QuestionView,
 };
 use crate::theme::Palette;
@@ -76,7 +76,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"tui-startup\",\"tui-interaction\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
-     \"session-title\",\"llm\"],\
+     \"session-title\",\"llm\",\"skills\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
@@ -1014,6 +1014,7 @@ fn run_ui(
         cwd,
         model_name.map(str::to_owned),
         provider.map(str::to_owned),
+        effort,
         show_reasoning,
         &mut bus_rx,
         &mut ask_rx,
@@ -1467,18 +1468,81 @@ fn command_completion_items(link: &HostLink, session: &str, query: &str) -> Vec<
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(row) = local_command_row(
-        "details",
-        "Select tool-card visibility and reasoning display",
-        query,
-    ) {
-        scored.push(row);
+    for (name, description) in LOCAL_COMMANDS {
+        if let Some(row) = local_command_row(name, description, query) {
+            scored.push(row);
+        }
     }
+    // Skills are named with the same leading slash, so one directory answers
+    // both. The pre-step gesture pass recognizes a leading `/name` and injects
+    // the skill body, which means a skill row here is a real, loadable pick —
+    // not a suggestion the submit face then ignores.
+    scored.extend(skill_completion_rows(link, session, query));
     scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
     scored
         .into_iter()
         .map(|(_, label, description)| CompletionItem { label, description })
         .collect()
+}
+
+/// The local commands the TUI serves without the commands service, with the
+/// one-line descriptions the menu shows.
+///
+/// `/details` toggles view state; `/clear` starts a fresh session; `/exit`
+/// ends the process. They are listed here because the commands service knows
+/// none of them (the local-interception policy, PRD 19.2 item 52).
+const LOCAL_COMMANDS: &[(&str, &str)] = &[
+    ("clear", "Start a new conversation"),
+    (
+        "details",
+        "Select tool-card visibility and reasoning display",
+    ),
+    ("exit", "Exit Fly Rafter"),
+    ("export", "Write this session's log to a file"),
+];
+
+/// The user-invocable skills ranked for one `/` query.
+///
+/// The catalog comes from the `skills` service; a refusal yields no rows, so a
+/// composition without skills simply shows the command rows.
+fn skill_completion_rows(
+    link: &HostLink,
+    session: &str,
+    query: &str,
+) -> Vec<(i64, String, String)> {
+    let Ok(bytes) = serde_json::to_vec(&json!({ "session": session })) else {
+        return Vec::new();
+    };
+    let Ok(reply) = link.require(
+        fr_wire::services::skills::SERVICE_NAME,
+        fr_wire::services::skills::METHOD_LIST,
+        &bytes,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return Vec::new();
+    };
+    value
+        .get("skills")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let name = row.get("name")?.as_str()?;
+                    let score = fuzzy_score(name, query)?;
+                    let description = row
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| row.get("whenToUse").and_then(Value::as_str))
+                        .unwrap_or("skill")
+                        .to_owned();
+                    Some((score, format!("/{name}"), description))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The bounded project-file universe ranked for one `@` query.
@@ -1551,10 +1615,11 @@ fn collect_project_paths(root: &Path, max_depth: usize, limit: usize) -> Vec<Str
 async fn ui_loop(
     link: HostLink,
     args: &Args,
-    session_id: String,
+    mut session_id: String,
     cwd: String,
     model_name: Option<String>,
     provider: Option<String>,
+    effort: Option<String>,
     show_reasoning: bool,
     bus_rx: &mut UnboundedReceiver<BusEvent>,
     ask_rx: &mut UnboundedReceiver<Ask>,
@@ -1564,7 +1629,9 @@ async fn ui_loop(
     palette: Palette,
     color: ColorMode,
 ) -> Result<u32, String> {
-    let mut core = UiCore::new(&session_id, &cwd, model_name, provider);
+    // `/clear` needs the route after the first view is built, so the initial
+    // view takes clones and the loop keeps the originals.
+    let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
     core.model.show_reasoning = show_reasoning;
     // The adopted-session boot backfill runs before the task submission and
     // the first live consumption, so the timeline carries the persisted
@@ -1641,19 +1708,53 @@ async fn ui_loop(
                                 submit_prompt(&link, &mut core.model, &text, true)?;
                             }
                             KeyAction::Command(line) => {
-                                // The local `/details` command settles on
-                                // the UI thread; only a non-local line
-                                // reaches the commands service (PRD 19.2
-                                // item 52).
-                                settle_command_line(&mut core.model, &line, |input| {
-                                    let tx = cmd_tx.clone();
-                                    let session = session_id.clone();
-                                    let input = input.to_owned();
-                                    tokio::task::spawn_blocking(move || {
-                                        let reply = execute_command(&link, &session, &input);
-                                        let _ = tx.send(CommandReply { line: input, reply });
+                                // Local commands settle on the UI thread; only
+                                // a non-local line reaches the commands service
+                                // (PRD 19.2 item 52). `/clear` and `/exit` ask
+                                // the loop itself to act, so their effect rides
+                                // out of the settle call.
+                                let (_, effect) =
+                                    settle_command_line(&mut core.model, &line, |input| {
+                                        let tx = cmd_tx.clone();
+                                        let session = session_id.clone();
+                                        let input = input.to_owned();
+                                        tokio::task::spawn_blocking(move || {
+                                            let reply = execute_command(&link, &session, &input);
+                                            let _ = tx.send(CommandReply { line: input, reply });
+                                        });
                                     });
-                                });
+                                match effect {
+                                    Some(LocalEffect::Exit(code)) => {
+                                        exit_code = code;
+                                        break;
+                                    }
+                                    Some(LocalEffect::Export) => {
+                                        let notice = export_session(&link, &core.model);
+                                        core.model.notice(
+                                            notice.0,
+                                            if notice.1 { Level::Info } else { Level::Error },
+                                        );
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Clear) => {
+                                        match clear_session(
+                                            &link,
+                                            &mut core.model,
+                                            &cwd,
+                                            provider.as_deref(),
+                                            model_name.as_deref(),
+                                            effort.as_deref(),
+                                            &mut session_id,
+                                        ) {
+                                            Ok(()) => dirty = true,
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                                dirty = true;
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
                             }
                             KeyAction::Interrupt => {
                                 let _ = cancel_turn(&link, &session_id);
@@ -1758,6 +1859,187 @@ fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
     }
 }
 
+/// Writes the session's canonical JSONL log to a file and reports where it
+/// landed (`/export`).
+///
+/// The bytes are the same shape a backend stores: the header line, then one
+/// line per committed event, in seq order. The log is read through the
+/// persistence face, so this works for a live session as well as a cold one
+/// and never depends on the on-disk compression the backend chose.
+///
+/// The destination is the OS temp directory, named for the session so two
+/// exports from different sessions never collide. A backend that cannot read
+/// the log (a corrupt artifact, or no persistence at all) reports the refusal
+/// in the returned notice instead of writing a partial file.
+fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
+    let payload = json!({ "id": model.session_id });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return ("Export failed: request encode failed.".to_owned(), false);
+    };
+    let reply = match link.require(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+        &bytes,
+    ) {
+        Ok(reply) => reply,
+        Err(error) => return (format!("Export failed: {error}"), false),
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return ("Export failed: read reply decode failed.".to_owned(), false);
+    };
+    let Some(log) = value.get("log") else {
+        return (
+            format!(
+                "Export failed: session \"{}\" has no readable log.",
+                model.session_id
+            ),
+            false,
+        );
+    };
+    let Some(header) = log.get("header") else {
+        return (
+            "Export failed: the log carries no header.".to_owned(),
+            false,
+        );
+    };
+    let mut text = String::new();
+    // The header line first: one compact JSON object, exactly as a backend
+    // stores it.
+    match serde_json::to_string(header) {
+        Ok(encoded) => {
+            text.push_str(&encoded);
+            text.push('\n');
+        }
+        Err(error) => {
+            return (
+                format!("Export failed: header encode failed: {error}"),
+                false,
+            );
+        }
+    }
+    if let Some(events) = log.get("events").and_then(Value::as_array) {
+        for event in events {
+            match serde_json::to_string(event) {
+                Ok(encoded) => {
+                    text.push_str(&encoded);
+                    text.push('\n');
+                }
+                Err(error) => {
+                    return (
+                        format!("Export failed: event encode failed: {error}"),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!("{}.session.v4.jsonl", model.session_id));
+    if let Err(error) = std::fs::write(&path, text.as_bytes()) {
+        return (
+            format!("Export failed: cannot write {}: {error}", path.display()),
+            false,
+        );
+    }
+    (
+        format!(
+            "Session log exported to {} ({} bytes).",
+            path.display(),
+            text.len()
+        ),
+        true,
+    )
+}
+
+/// Replaces the live session with a fresh one (`/clear`).
+///
+/// The old session stays on disk and keeps its projection; only this view
+/// moves to a new conversation. The model is rebuilt from scratch so the
+/// timeline, completion state, and in-flight flags cannot leak across the
+/// boundary, and `session_id` is updated in place for the loop's later
+/// submissions and cancels.
+fn clear_session(
+    link: &HostLink,
+    model: &mut Model,
+    cwd: &str,
+    provider: Option<&str>,
+    model_name: Option<&str>,
+    effort: Option<&str>,
+    session_id: &mut String,
+) -> Result<(), String> {
+    let fresh = format!("session-{}", uuid::Uuid::new_v4());
+    create_session(link, &fresh, cwd, provider, model_name, effort)?;
+    let show_reasoning = model.show_reasoning;
+    *model = Model::new(&fresh, cwd);
+    model.show_reasoning = show_reasoning;
+    *session_id = fresh;
+    Ok(())
+}
+
+/// Builds the user-message content blocks for one submission: the raw text,
+/// then one `file` block per resolvable `@path` mention.
+///
+/// The mention grammar lives in [`crate::complete`] so the completion menu and
+/// the submit face read one spelling. A mention whose file does not exist (or
+/// resolves outside the workspace root, or cannot be read) contributes no
+/// block: the operator sees the literal text they typed, exactly as before the
+/// mention existed, rather than an error for prose that merely started with
+/// `@`.
+fn user_content_blocks(link: &HostLink, cwd: &str, text: &str) -> Vec<serde_json::Value> {
+    let mut blocks = vec![json!({ "type": "text", "text": text })];
+    for mention in crate::complete::mentions_in(text) {
+        let Some(path) = resolve_mention_path(cwd, &mention.path) else {
+            continue;
+        };
+        let Ok(data) = std::fs::read(&path) else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let payload = json!({
+            "data": fr_wire::base64::encode_base64(&data),
+            "name": name,
+        });
+        let Ok(bytes) = serde_json::to_vec(&payload) else {
+            continue;
+        };
+        let Ok(reply) = link.require(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_SAVE_FILE,
+            &bytes,
+        ) else {
+            continue;
+        };
+        // The service answers either the reference or its error document; a
+        // refusal keeps the turn without that block (the same quiet arm).
+        if let Ok(reference) = serde_json::from_slice::<serde_json::Value>(&reply)
+            && reference.get("attachmentId").is_some()
+        {
+            blocks.push(json!({ "type": "file", "attachment": reference }));
+        }
+    }
+    blocks
+}
+
+/// Resolves one `@` mention path against the session directory.
+///
+/// Absolute mention paths are taken as written; relative ones join the cwd.
+/// The result must name an existing regular file, so a directory mention
+/// (which the menu offers with a trailing `/`) contributes nothing until the
+/// operator drills into a file.
+fn resolve_mention_path(cwd: &str, mention: &str) -> Option<std::path::PathBuf> {
+    if mention.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(mention);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new(cwd).join(path)
+    };
+    joined.is_file().then_some(joined)
+}
+
 /// Submits one prompt: idle follows up, running steers (the dsh semantics).
 fn submit_prompt(
     link: &HostLink,
@@ -1777,12 +2059,13 @@ fn submit_prompt(
     // preview row carries the same id so the durable splices and the
     // admission event can retire it.
     let id = uuid::Uuid::new_v4().to_string();
+    let content = user_content_blocks(link, &model.cwd, text);
     let payload = json!({
         "sessionId": model.session_id,
         "message": {
             "role": "user",
             "id": &id,
-            "content": [{ "type": "text", "text": text }],
+            "content": content,
             "source": { "kind": "user" },
         },
     });
@@ -1881,10 +2164,12 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
-        INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, ShellState, UiCore,
-        adopt_session, collect_project_paths, cycle_preset, decode_event, local_command_row,
-        parse_args, resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
+        INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, LOCAL_COMMANDS, ShellState,
+        UiCore, adopt_session, collect_project_paths, cycle_preset, decode_event, export_session,
+        local_command_row, parse_args, resolve_show_reasoning, serve_interaction, setup,
+        submit_prompt, teardown,
     };
+    use crate::details::{CommandDisposition, settle_command_line};
     use crate::keys::{ApprovalChoice, KeyAction};
     use crate::model::{Block, Model};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -3184,6 +3469,102 @@ mod tests {
                 "compact",
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn the_local_command_table_covers_clear_and_exit() {
+        // The menu must advertise every local command, or an operator cannot
+        // discover it; the settle face is the authority on what is local, so
+        // each table row must be consumed by it.
+        for (name, description) in LOCAL_COMMANDS {
+            let line = format!("/{name}");
+            let mut model = Model::new("s", "/tmp");
+            let mut forwarded = 0;
+            let (disposition, _) = settle_command_line(&mut model, &line, |_| forwarded += 1);
+            assert_eq!(
+                disposition,
+                CommandDisposition::Consumed,
+                "/{name} is advertised but not local"
+            );
+            assert_eq!(forwarded, 0, "/{name} must not reach the commands service");
+            assert_ne!(*description, "");
+        }
+    }
+
+    #[test]
+    fn clear_and_exit_appear_in_the_slash_menu() {
+        for query in ["cl", "cle", "ex", "exi"] {
+            assert!(
+                LOCAL_COMMANDS
+                    .iter()
+                    .any(|(name, _)| local_command_row(name, "", query).is_some()),
+                "no local row ranks for {query:?}"
+            );
+        }
+        let clear =
+            local_command_row("clear", "Start a new conversation", "cl").expect("clear ranks");
+        assert_eq!(clear.1, "/clear");
+        let exit = local_command_row("exit", "Exit Fly Rafter", "ex").expect("exit ranks");
+        assert_eq!(exit.1, "/exit");
+    }
+
+    #[test]
+    fn export_writes_the_header_then_one_line_per_event() {
+        let link = FakeLink::default();
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            json!({
+                "log": {
+                    "header": { "version": 4, "id": "s-export", "createdAt": 1000, "isSeeded": false },
+                    "inheritedEventCount": 0,
+                    "events": [
+                        { "seq": 0, "time": 1001, "type": "turn/start", "data": { "turn": 1 } },
+                        { "seq": 1, "time": 1002, "type": "turn/end", "data": { "turn": 1 } }
+                    ]
+                }
+            }),
+        );
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("s-export", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        let path = std::env::temp_dir().join("s-export.session.v4.jsonl");
+        let text = std::fs::read_to_string(&path).expect("the export file exists");
+        let _ = std::fs::remove_file(&path);
+        assert!(ok, "{notice}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "header plus two events: {text}");
+        let header: Value = serde_json::from_str(lines[0]).expect("header is JSON");
+        assert_eq!(header["id"], json!("s-export"));
+        assert_eq!(header["version"], json!(4));
+        let first: Value = serde_json::from_str(lines[1]).expect("event is JSON");
+        assert_eq!(first["type"], json!("turn/start"));
+        assert_eq!(first["seq"], json!(0));
+        let last: Value = serde_json::from_str(lines[2]).expect("event is JSON");
+        assert_eq!(last["type"], json!("turn/end"));
+        assert!(text.ends_with('\n'), "the log ends with a newline");
+    }
+
+    #[test]
+    fn export_keeps_the_session_when_the_persistence_face_refuses() {
+        let link = FakeLink::default();
+        link.failures.lock().expect("failures").push((
+            fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+        ));
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("s-nolog", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        assert!(!ok, "{notice}");
+        assert!(notice.contains("Export failed"), "{notice}");
+        assert!(
+            !std::env::temp_dir()
+                .join("s-nolog.session.v4.jsonl")
+                .exists(),
+            "a refused export must not leave a partial file"
         );
     }
 

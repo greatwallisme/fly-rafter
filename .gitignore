@@ -10,3 +10,6 @@ target/
 .agent-spec/code-bindings.json
 
 __pycache__/
+.shadow
+.shadow.local
+shadow.toml

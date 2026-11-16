@@ -91,15 +91,32 @@ pub struct MentionToken {
 }
 
 impl MentionToken {
-    /// Whether this mention is shaped like a filesystem path at all.
+    /// Whether the completion menu should open for this mention.
     ///
-    /// A bare word (`@handle`: no separator, no dot) is an abbreviation rather
-    /// than a path, so the submit face must read no file for it and warn
-    /// nothing when nothing exists. `README` / `Makefile` need no dot, so an
-    /// EXISTING regular file is a path regardless — this predicate only picks
-    /// the "nothing there, stay quiet" arm.
+    /// The menu opens for ANY non-empty mention body: the operator types `@`
+    /// and   expects the file universe immediately, without knowing in advance
+    /// whether the name carries a separator. A bare word that names nothing on
+    /// disk simply yields no candidate (the caller closes an empty menu), so
+    /// opening the menu can never produce a wrong answer — only a missing one
+    /// if we gated too early.
+    ///
+    /// This is deliberately NOT the same question as "must the submit face
+    /// read a file for this token": prose abbreviations (`@handle`) are
+    /// mention-shaped but resolve to nothing, and the submit face already
+    /// stays quiet when the path does not exist. The two consumers read
+    /// different faces of the same token, so gating completion on the submit
+    /// predicate was the defect: an operator typing `@sr` never saw a
+    /// candidate for `src/`, because `sr` carries neither `/` nor `.`.
     #[must_use]
-    pub fn looks_like_a_path(&self) -> bool {
+    pub const fn looks_like_a_path(&self) -> bool {
+        !self.path.is_empty()
+    }
+
+    /// Whether this mention carries a path separator or a dot — the shape
+    /// that makes a bare word read as a filesystem reference rather than an
+    /// abbreviation (the submit face's quiet arm).
+    #[must_use]
+    pub fn has_path_shape(&self) -> bool {
         self.path.contains('/') || self.path.contains('.')
     }
 }
@@ -594,21 +611,40 @@ mod tests {
     }
 
     #[test]
-    fn test_bare_at_word_is_not_a_path() {
-        // REQ-SHADOW-054-BOUND: `@handle` is an abbreviation, not a path. The
-        // token face says so, and the submit face then only expands it when a
-        // regular file by that name actually exists — `@README` lives in every
-        // repository, `@handle` does not, and the difference is not spellable
-        // as a lexeme test. Nothing there therefore stays silent.
+    fn test_bare_at_word_is_a_mention_but_not_path_shaped() {
+        // REQ-SHADOW-054-BOUND: `@handle` is a mention whose body can open the
+        // completion menu (the operator typed `@` and expects the file
+        // universe), while its dotless, separator-free shape still tells the
+        // submit face to stay quiet when nothing exists by that name.
         let mentions = mentions_in("@handle");
         assert_eq!(mentions.len(), 1);
-        assert!(!mentions[0].looks_like_a_path());
         assert!(
-            !mentions_in("@README")[0].looks_like_a_path(),
+            mentions[0].looks_like_a_path(),
+            "the completion menu opens for any non-empty mention body"
+        );
+        assert!(
+            !mentions[0].has_path_shape(),
             "a dotless bare word is never path-SHAPED; existence decides"
         );
-        assert!(mentions_in("@src/a")[0].looks_like_a_path());
-        assert!(mentions_in("@a.rs")[0].looks_like_a_path());
+        assert!(!mentions_in("@README")[0].has_path_shape());
+        assert!(mentions_in("@src/a")[0].has_path_shape());
+        assert!(mentions_in("@a.rs")[0].has_path_shape());
+        assert!(mentions[0].looks_like_a_path() && mentions_in("@src/a")[0].looks_like_a_path());
+    }
+
+    #[test]
+    fn test_every_typed_prefix_opens_the_file_menu() {
+        // The operator types `@`, then letters, and only later a separator.
+        // Every prefix must open the menu: gating on `has_path_shape` here made
+        // `@sr` show nothing while `@src/` did (the reported defect).
+        for text in ["@s", "@sr", "@src", "@RE", "@src/", "@src/m"] {
+            let mention = at_mention_at(text, text.len()).expect("a live mention");
+            assert!(
+                mention.looks_like_a_path(),
+                "{text} must open the file menu (shape: {})",
+                mention.has_path_shape()
+            );
+        }
     }
 
     #[test]

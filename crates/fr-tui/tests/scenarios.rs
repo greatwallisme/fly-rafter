@@ -1670,9 +1670,17 @@ fn show_reasoning_false_hides_settled_and_streamed_reasoning() {
 }
 
 #[test]
-fn help_panel_carries_the_details_hint() {
+fn help_panel_carries_the_local_command_hints() {
     let mut model = Model::new("s1", "/work");
     model.help = true;
     let rendered = screen(&mut model, 80, 30, ColorMode::None, 0);
-    assert!(rendered.contains("/details reasoning"));
+    // The one help row that names the local slash commands: it must keep
+    // mentioning every command the menu advertises, or an operator reading
+    // the help panel cannot discover them.
+    for command in ["/details", "/clear", "/export", "/exit"] {
+        assert!(
+            rendered.contains(command),
+            "help row must name {command}: {rendered}"
+        );
+    }
 }

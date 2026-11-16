@@ -31,7 +31,7 @@ pub const HELP_ROWS: [&str; 6] = [
     "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
     "Ctrl+C  interrupt · double to exit · Esc  interrupt / close",
     "Shift+Tab  permission mode · Ctrl+O/T/R  card/task/subagent",
-    "/details reasoning  toggle reasoning display",
+    "/details · /clear new chat · /export log · /exit quit",
     "?  close this help",
 ];
 

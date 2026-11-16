@@ -38,7 +38,7 @@ use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject};
 use fr_wire::event::SessionEventData;
 use fr_wire::ids::MessageId;
 use fr_wire::message::{KnownMessage, Message, MessageSource};
-use fr_wire::services::skills::{METHOD_PRE_STEP, SERVICE_NAME};
+use fr_wire::services::skills::{METHOD_LIST, METHOD_PRE_STEP, SERVICE_NAME};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -850,6 +850,42 @@ pub fn serve(deps: &SkillServiceDeps<'_>, method: u32, payload: &[u8]) -> Result
             })?;
             let messages = pre_step(deps, session, messages)?;
             serde_json::to_vec(&json!({ "messages": messages }))
+                .map_err(|error| format!("{SERVICE_NAME} reply encode failed: {error}"))
+        }
+        METHOD_LIST => {
+            let request: Value = if payload.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_slice(payload)
+                    .map_err(|error| format!("{SERVICE_NAME} payload must be JSON: {error}"))?
+            };
+            // The cwd is the calling session's working directory: the catalog
+            // is workspace-scoped, so the same skill name can resolve to
+            // different bodies in different checkouts.
+            let cwd = match request.get("session").and_then(Value::as_str) {
+                Some(session) => Some(deps.seams.working_directory_ensure(session)?),
+                None => None,
+            };
+            let lookup = SkillLookupOptions { cwd };
+            let skills = deps
+                .runtime
+                .registry
+                .list(&lookup)
+                .map_err(|error| format!("{SERVICE_NAME} list failed: {error}"))?
+                .into_iter()
+                // Only user-invocable skills belong in a human-facing menu:
+                // a model-only skill named in `/` would be a candidate the
+                // gesture pass then refuses to load.
+                .filter(crate::skill_runtime::is_user_invocable)
+                .map(|skill| {
+                    json!({
+                        "name": skill.name,
+                        "description": skill.description,
+                        "whenToUse": skill.when_to_use,
+                    })
+                })
+                .collect::<Vec<_>>();
+            serde_json::to_vec(&json!({ "skills": skills }))
                 .map_err(|error| format!("{SERVICE_NAME} reply encode failed: {error}"))
         }
         other => Err(format!("unknown {SERVICE_NAME} method {other}")),

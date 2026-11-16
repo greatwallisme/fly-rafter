@@ -3718,3 +3718,193 @@ serial 六连：3/6 绿；三枚失败环普查 `20->1->20` / `21->1->21`（逐�
 - `FR_DSH_SOURCE=… agent-spec guard --spec-dir specs/generated --code . --min-score 0.7 --change-scope none` → GUARD_NONE_EXIT=1，仅两条既定裁决队列：config `0 failed / 2 skipped`（time-context）、session-v4 `0 failed / 1 skipped`；**零代码失败**（/tmp/fr39-guard-none.log）。
 - 默认 staged 的 23 条是 50 个上轮 staged CLAUDE.md 的边界线（变更加载检查），非代码失败；2026-11-12 判例已裁定 guard 结构性不可过、真门=四 cargo 关+lifecycle 直跑。本切片的真实门：check.sh 重跑 **all gates passed / CHECK_EXIT=0**（/tmp/fr39-check2.log）。
 - 存储域 re-activation：builtin lifecycle 415/415、fr-storage 重开单测与 teardown CLOSE 断言全绿；无残余代码项。
+
+## 2026-11-16 — M04 会话子系统监管回执（fr-session / projections / projection-cache）
+- 产出 `doc/review/session.md`（评分表 7 维 + 17 条分级清单 + 审核方法说明）；P0 1、P1 7、P2 6、P3 3。
+- **P0 已用真实服务实证**：临时集成测试（已删除）调 `fr_session::service::dispatch`，`create probe-1` → `{"sessionId":"probe-1"}`，随后 `resume probe-1` → `ERR session "probe-1" is already owned by an active write handle`，`re-create` → `ERR already exists`。根因：`SessionStore::detach`（唯一发 `session/disposed`）与 `SessionService::teardown` 全仓只有测试调用者；dsh 对位是 `packages/core/agent-loop/src/index.ts:585-587` 的 disposal 尾段 `detachAgent?.(); detachSession?.()`。
+- **P1-2 已用探针实证**（`/tmp/fr-review/m04/vgate`，逐行复刻 `header_line.rs` 两个函数）：`version: 5.5` gate=PASS、`version: 5.5` / `4.5` 均 shape_guard=true ⇒ ADMITTED AS v4；dsh `format.ts:340-346` 用 `typeof version !== 'number'` 判据必然拒绝。
+- **P1-5 丢失唤醒**：生产参数（permits=3、12 项）跑 150 000 轮未命中（窗口纳秒级）；放大窗探针在同一未受互斥保护点插入 50 ms 等待必现（`/tmp/fr-review/m04/lost_wakeup_window`），据此定 PLAUSIBLE。
+- finder 分工：persist/projections/cache finder 交付 8 条，复核后采纳 5 条 P1 + 1 条 P2 + 2 条 P2/P3；`fr-session` 核心 finder 97 轮未交付（无 `report_findings`），按纪律不重跑，A/C/E/F 角度由通读补齐（P0、P1-3、P1-8、P2-11 出于此）。
+- 生产树未改：唯一临时文件 `crates/fr-session/tests/m04_probe_resume_after_create.rs` 验证后删除；`git status --porcelain crates/fr-session/tests/` 为空。
+
+## 2026-11-16 — M05 存储与工作目录监管回执（fr-storage / fr-working-directory）
+
+- 产出 `doc/review/storage-working-directory.md`（评分表 7 维 + 12 条分级清单 + 审核方法说明）；P0 1、P1 4、P2 5、P3 2。
+- **P0 已探针实证**：`crates/fr-storage/src/atomic.rs:74` 把 `OsStr::as_encoded_bytes()`（无 NUL 终止）直传 `libc::open`。逐字复刻该表达式的探针（`/tmp/fr-review/m05/nulprobe4.rs`，24 个合法目录名）有 3 次 `open` 返回 ENOENT；`fd < 0` 分支直接 return，目录 fsync 静默跳过。另两个探针（`nulprobe3.rs` 用哨兵字节、`nulprobe.rs` 看尾字节）共同确认 C 侧越界读。
+- **P1-2 / P1-3 已用真实 `StorageDomainService` 实证**（临时集成测试 `crates/fr-storage/tests/m05_probe.rs`，验证后删除）：漏掉 commit 的 prepared open → 同名重开 `already-open`；对只有 prepared 的域名发 CLOSE 后再 open → 仍 `already-open`；`METHOD_LOAD_ALL` 对 `hasGlobal:false` → `Err("missing-key: domain 'schedule' declares no global")`。
+- **P2-6 已探针实证**：`/tmp/fr-review/m05/bkslash.rs` 复刻 `lexical_resolve`，`/tmp/.../a\b`（合法 POSIX 目录名）被解析成 `a/b`（不存在）；dsh 的 Node `path.resolve` 在 POSIX 只认 `/`。
+- finder 面：两个 finder 均未交付（A 62 轮、B 99 轮，都无 `report_findings`），按纪律不重跑，从 `.shadow/sessions/<id>/subagents/*.jsonl` 取最后分析块复核；A 独立得出 P0 同结论，B 独立得出 P3-11（default-directory 声明而不读）。其余 finder 候选（`put_record` 回滚、`fold_from` 的 `from_seq=-1`、`inheritedEventCount` 忽略）逐条驳回并记入审核方法说明。
+- 生产树未改：`git status --porcelain crates/` 为空；两 crate `cargo build` + `cargo clippy -D warnings` 均 EXIT=0。
+
+## 2026-11-16 — M06 LLM 核心监管回执（fr-llm / fr-llm-retry / fr-token-meter）
+
+- 产出 `doc/review/llm-core.md`（评分表 7 维 + 10 条分级清单 + 审核方法说明）；P0 0、P1 3、P2 4、P3 3。
+- **本轮为内联单遍，未派 finder**：连续三批 finder（M03 leader 130 次工具调用、M04 核心 97 轮、M05 两路 62/99 轮）都未按 `report_findings` 终止契约交付；code-review 技能对此的既定补救即 inline single pass，7 角度全走完，未缩覆盖。
+- **三条 P1 同源**（dsh 靠 GC，fr 需显式回收，回收点只在 shutdown）：
+  - `GenerationService::prepare_call` 的 `prepared` 表只插不删（`generation.rs:1484`），全仓无 remove，`shutdown()` 也不清；调用面是每步一次（`fr-agent-loop/src/llm_client.rs:85-97`）。
+  - 被中止的 generation 永不被 drain 到 `done`：`pump_generation` 的 `poll()?` 提前返回后只调 `abort`，而 `abort`（`generation.rs:1266`）只置标志；唯一退休点是 `drain` 的 `done` 分支（`:1249-1256`），于是条目连同 FIFO 常驻。
+  - `retired` JoinHandle 只在 shutdown 统一 join（`:1253`、`:1292`），每步留下一条。
+- **P2 四条**：`from_wire_retry_policy` 的 `unwrap_or_default()` 把缺省 `retryableCodes` 降成空表（与 `resolve_retry_policy` 的默认集相反，四处调用含真实重试路径）；`normalize_api_key` 的 `str::trim()` 与 JS `String.trim()` 在 U+FEFF 分歧（rustc 探针 + node 对照，`/tmp/fr-review/m06/trimprobe.rs`）；`Generation.session` 随 P1-2 常驻；`pump_generation` 的取消点触发面说明。
+- **行为库质量本轮最高**：`assembler.rs` 与 dsh `assembler.ts` 逐行同构（含 max-tokens 剪枝与 replay envelope 同步、closed 块拒 straggler）；`error.rs` 十组正则逐字；`retry_policy.rs` 八条拒绝文本按行号钉住且臂序一致；`meter.rs` fold 与 dsh `_foldEvent` 连「先算全部可失败步骤」的顺序都对；`projection.rs` 的 `normalizedAccessText` 逐字。
+- **专门查过并驳回的候选**：`fr-llm-retry` 的单槽 `pending`（dougong 实例锁跨 deferred continuation 持有，`dougong-dylib/src/lib.rs:2655-2690` 的 `ChainPoll`），安全。
+- 生产树未改：`git status --porcelain crates/` 为空；三 crate `cargo build` + `cargo clippy -D warnings` 均 EXIT=0。
+
+## 2026-11-16 — M07 LLM Provider 监管回执（fr-llm-deepseek / fr-llm-openai / fr-llm-anthropic）
+
+- 产出 `doc/review/llm-providers.md`（评分表 7 维 + 8 条分级清单 + 审核方法说明）；P0 0、P1 2、P2 3、P3 3。
+- **本轮仍为内联单遍**（M06 已确立的补救形状）。
+- **P1 已探针实证**：JS `text.length`/`slice(0,n)` 按 UTF-16 code unit，Rust `chars()` 按标量。`error_body.rs:90` 的 `truncate_error_text` 对 4000 个 U+1F600 + "TAIL" 的输入：`scalar_len=4004 / js_utf16_len=8004`，`kept scalars: fr=4000 js=2000`，`truncated counts: fr=4 js=4004`（`/tmp/fr-review/m07/truncate_probe.rs`）。同一机制在 `history_transform.rs`（openai `:115/:127/:164/:174`、anthropic `:133/:145/:186/:196`）影响 tool-call id 的 40/64 上限——那里的后果不是展示差异而是**超额**（40 个星平面字符 = 80 code unit，fr 认为未超限）。
+- **仓内已有正确先例**：`fr-llm-openai/src/hash.rs:4-15`（`utf16_units`，注释明确 `charCodeAt` 走 code unit）、`prompt_cache.rs:14`（注释明确 `Array.from` 走码点所以用 `chars()` 是对的）。两处漏判说明这条判断在移植时未被当成 checklist。
+- **P2-3 是仓内第三次同族**：`upload_index.rs:268-274` 的 `create_dir_all` + `set_permissions(0700)`（M05 的 `fr-storage/src/unit.rs:577`、M04 的 `fr-session/src/persist/io.rs` 同形），建议一次性清账。
+- **vendor 源定位留档**：仓内**没有** `reference/` 目录；真实 vendor 在 `~/project/reference/vendor/`（`partial-json-0.1.7`/`earendil-pi-ai-1.1.0`/`anthropic-sdk-0.129.0`/`openai-npm-7.19.0`）。`json_parse.rs:14` 的注释写的是仓内相对路径，指向不存在的位置。
+- **逐行对照 vendor 确认「不报」**：`partial-json` 五个函数同构（含 `lastIndexOf("e")` 怪癖与 `substring(start,-1)` 交换）；`overflow.js` 25+3 条正则字面一致；`error-body.js` 4000 上限与摘要格式一致；`openai-completions.js:876-894` id 归一化逻辑同构（差异仅在计数单位=P1-2）；`anthropic-messages.js:269-293` 的 `consumeLine` 与 fr anthropic 解码器一致；三个 SSE 解码器各自对位各自上游，**不报为重复实现**。
+- **查过并驳回**：`sanitizeSurrogates` 恒等（Rust `&str` 无孤立代理）、`build_headers` route header 不覆盖认证头、Files `redirect: 'error'` 双层、`SharedUpload` waiter 计数与 dsh promise 同构、anthropic withheld compat 六名读取即拒（有测试）。
+- 生产树未改：`git status --porcelain crates/` 为空；三 crate `cargo build` + `cargo clippy -D warnings` 均 EXIT=0。
+
+## 2026-11-16 — M08 Agent Loop + PTC 监管回执（fr-agent-loop / fr-ptc）
+
+- 产出 `doc/review/agent-loop-ptc.md`（评分表 7 维 + 11 条分级清单 + 审核方法说明）；P0 0、P1 3、P2 5、P3 3。
+- **本轮仍为内联单遍**（M06/M07 已确立的补救形状；前三批 finder 均违反 `report_findings` 终止契约）。
+- **P1-1 已探针实证**（`/tmp/fr-review/m08/fd7b.rs`）：`crates/fr-ptc/src/local.rs:151` 的 `libc::dup2(child_raw_fd, 7)` 在 socketpair child 端恰好为 fd 7 时是 POSIX no-op（`man 2 dup2`：「newfd 与 oldfd 同值则 dup2 什么都不做」），而 `UnixStream::pair()` 的两端都带 `FD_CLOEXEC`，于是 exec 关掉控制管道。探针用 `dup(1)` 调奇偶把 child 端推到 7，子进程检查 `/proc/self/fd/7` 得 `FD7_CLOSED`；其余档位（5/9/11/13/…）全 `FD7_OPEN`。子运行时的 `new Socket({fd: 7})`（`js/control.js:25`）因此拿到 `EBADF`，表现为与程序正确性无关的 `worker-exit`/`protocol` 失败。
+- **P1-2 已集成测试实证**（`crates/fr-agent-loop/tests/m08_probe_inject_wake.rs`，验证后删除）：`plugin_shell.rs:613-627` 的 `enqueue` 只对 `wakeup:true`/cancel/maintenance-end 调 `notify_all()`，而 `METHOD_INJECT` 用 `wakeup:false`。先让线程进入 `wait_idle` 并睡 100ms 确保已进 `Condvar::wait`，再执行与 `METHOD_INJECT` 完全相同的 `enqueue`，300ms 后线程仍在等待；随后任意无关唤醒（`notify_tool_settled`）立刻放行并 drain 出该命令。连带：`METHOD_STATUS`（`:1081-1095`）把 `has_commands()` 折进 `Running`，headless `agent_settled`（`runner.rs:377`）永不解除。dsh 的 `inject` 不唤醒是对的，因为它同步写进 inbox；fr 的入队点在 mailbox，不唤醒就永不消费。
+- **P1-3 已集成测试实证**（`crates/fr-agent-loop/tests/m08_probe_fail_read.rs`，验证后删除）：`SessionReadsClient::surface_generation()` 在 inert vtable（require 恒失败）下 `catch_unwind` 返回 `Err`，即 panic 而非返回错误。`session_reads.rs:239` 的 `fail_read` 覆盖全部 7 个 trait 方法（11 个调用点），`tools_client.rs:333/342` 的 `fail_loud`/`fail_finish` 6 个调用点。另用 `/tmp/fr-review/m08/abort.rs` 确认 `extern "C"` 逃逸是 exit 134（`SIGABRT`），从而把爆炸半径界定为「driver 线程 + 该会话」而非整个进程。dsh 的对位是 `kick()` 的 try/catch 把错误 contain 成 `turn/end {reason: error}` 并让 agent 回 idle——会话存活、错误可见、下次 send 仍能工作。
+- **P2 五条**：`dispatch_routed` 的 realm 缺失 fail-closed 差异（仅记录，不存在「已 live 但查不到」窗口）；`run_maintenance` 生产零调用者（结构差异，建议契约卡注明）；`NO_ADAPTER` 回退丢 retryPolicy（与 dsh `agent.ts:596-603` 同形，忠实移植但运营上易误判为「重试策略没生效」）；`SessionReads` trait 注释需随 P1-3 同步改；`ChannelError::Closed` 是无构造点的死变体。
+- **质量亮点**：`inbox.rs` 的 `plan_splice`/`fold_inbox` 与 dsh `inbox.ts` 逐行同构（JS `Array.prototype.splice` 负索引/钳位、跨队列 id 唯一性、no-op 不落盘、`canceled` 只在丢弃时标记）；`runtime_context.rs` 用 `Retention` 枚举精确表达 dsh 的 `undefined|null|{seq,text}` 三态，连 `nodeText` 的「空内容读空串 / 多块读 None」都保住；`assistant_stream.rs` 的帧序列与 wire 形状逐字段对齐；`json_text.rs` 的 `code_point_bytes` 六条成本分支与 `js_number_string` 的 ES2024 `(-6,21]` 窗口逐字段对齐；`ledger.rs` 的 `limit` 算术与 `output-ledger.ts` 逐字节一致；`config.rs` 的 `validate` 字段序与 dsh 一致。
+- **查过并驳回**：`execute_tool_calls` 用 `Vec<index>` + `wait_step` + 扫 settled 队列替代 dsh 的 `Promise.race`（语义等价，且 `tools/settled` 扇出的裁决已有注释）；`step_recovery` 只观察 driver 自身 commit（全仓只有它写 `tool/result`，compaction 在 maintenance 期写而此时不在 step 内——当前无缺陷，已记入 findings 的不变量风险）；`json_text.rs` 用 `chars()` 走码点（与 dsh `codePointAt` 一致，与 M07 的 `text.length` 是两回事）；`decode_marker_children` 的 object 臂检查顺序（`as_array()` 已保证 dense，等价）；`FrameParser` 每次 `vec![0; length]` 分配（dsh `Buffer.allocUnsafe` 同形）。
+- 生产树未改：`git status --porcelain crates/` 为空；两个临时集成测试与 `crates/fr-agent-loop/tests/` 目录在验证后删除；探针只在 `/tmp/fr-review/m08/`。
+- 两 crate `cargo build` + `cargo clippy --all-targets -D warnings` 均 EXIT=0（`/tmp/fr-review/m08/clippy.log`）；`cargo test -p fr-agent-loop -p fr-ptc` = 163 + 86 passed、0 failed（`/tmp/fr-review/m08/tests.log`）。
+
+## 2026-11-16 — M09 工具子系统监管回执（fr-tools / fr-tools-builtin）
+
+- 产出 `doc/review/tools.md`（评分表 7 维 + 7 条分级清单 + 审核方法说明含覆盖声明）；P0 0、P1 1、P2 3、P3 3。
+- **本轮仍为内联单遍**（M06-M08 已确立的补救形状）。
+- **规模与覆盖**：两 crate 合计约 77 000 行，未逐行通读全部。`fr-tools` 全覆盖（registry 管线四阶段/guard/listener 链/catch_unwind 四处、json_schema 子集与显式帧栈、service 全部方法臂与 in_flight 生命周期、mount_* 跨插件桥）；`fr-tools-builtin` 按风险域覆盖 fs（fence 102 行 + observation 216 行全文 + fsio.resolve_local_target）、search（head_text/preview_line）、web（validate_fetch_url/parse_fetch_url/重定向/content-type）、shell（三个 quote/wrap 函数 + build_request）、terminal、schedule（时间解析 + latest_due_occurrence + local_clock_time 正则）、plugin_shell（teardown/open_schedule_domain/监听器注册）。**未逐行通读**：`skill_*`（~5k）、`goal_*`（~3.1k）、`session_query*`（~4.3k）、`job/sre/wsd/plugin_manager_tools`（~4k）、`catalog_gen`（生成物）。已在文档中如实声明。
+- **P1 已双探针实证**：`crates/fr-tools-builtin/src/fence.rs:36` 的 `format!("{root}/")` 在 `workspace_root == "/"` 时得到 `"//"`，`is_path_under` 对任何非根路径返回 false；dsh `containment.ts:26-31` 用 `root.endsWith(sep) ? root : root + sep`。`/tmp/fr-review/m09/fence_root.rs` 五档用例仅 root=/ 一档分歧；`fence_root_impact.rs` 用 `writable_roots` 实际三元组 `[workspace_root, "/tmp", tempdir]` 验证 `/home/...`、`/srv/...` 在 fr 被拒而 dsh 允许。**方向是误拒不是逃逸**（`is_path_under` 的 true 才放行），故定 P1。`workspace_root` 可来自 session cwd（`fr-sandbox/src/policy.rs:31-38` 只要求绝对路径），所以「cwd 为 /」即触发。
+- **P2 三条**：`serve_prepare` 把记录插入 `in_flight` 而移除点只有 finalize/finish（当前装配下不泄漏，依赖跨 crate 消费契约但无类型/测试强制）；`METHOD_LOAD_ALL` 对 `hasGlobal:false` 域整条 `missing-key`（**全仓零生产调用方**，M05 的 P1 据此下调为 P2，更正已写入 findings）；`catalog_gen` 与注册序列的漂移由 `verify.rs` 冻结测试捕获（裸跑 1 failed 是 `FR_DSH_SOURCE` 硬依赖的既定设计）。
+- **主动撤回两条初读误判（关键）**：
+  - `prepare_scheduled` 缺 dsh `prepareExecution` 的 catch——跨插件 pre-execute 监听器全经 `mount_pre_execute` 折成 `Deny`（`endpoint_denial`），生产装配的 `fr-guard-timeout` 注册的是 Execute 阶段远程端点，本地 Rust 监听器只在测试里。fr 无 catch 是正确结构差异。
+  - `web_fetch` 不做 SSRF 拦截——私网拦截在 `fr-net/src/pinned.rs`，`web_fetch_http.rs:20-22` 明确引用；`pinned.rs` 覆盖 ipaddr.js 2.2.0 SpecialRanges 全集（v4 19 段、v6 22 段）、NAT64 六种 RFC 6052 前缀 + RFC 7050 发现、`PinnedResolver` 只服务已验证集合（DNS rebinding 免疫）。完整实现。
+- **移植保真度本轮最高**：`json_schema.rs` 子集逐条一致（`additionalProperties` 布尔门、`oneOf` 兄弟互斥、诊断文本逐字）且用显式 `ValueFrame` 栈（深度有界）；`registry.rs` 五阶段与 dsh `ToolRuntime` 的 `prepare/dispatch/finalize/finish` 同构，`PostResult`/`FinalResult` 二分与 dsh `ScheduledToolPreparation` 三臂一致；`quote_for_bash`/`quote_for_pwsh`/`wrap_command` 与 dsh 逐字；`head_text` 正确切 UTF-8 边界；`web_fetch` 重定向同源限制 + 重新校验；`fr-shell` 的 `prepare_command` 直传 `spec.argv` 无 shell 拼接（注入面为零），命令解释在 `bash -c`。
+- **查过并驳回**：`json_schema` 的 `additionalProperties` 默认值（两边都只在显式 false 时拒绝）；`head_text` 的边界回退；`quote_for_bash` 用 `$'...'`（与 dsh 一致，四条替换覆盖全部转义需求）；`fr-shell` argv 直传；search 的符号链接语义（交给外部 rg，dsh 同样 spawn rg）；`time_parts` 的 `unwrap_or(0)`（正则已限定范围，不可达，记 P3）。
+- 生产树未改：`git status --porcelain crates/` 为空；探针只在 `/tmp/fr-review/m09/`。
+- 两 crate `cargo build` + `cargo clippy --all-targets -D warnings` 均 EXIT=0（`/tmp/fr-review/m09/clippy.log`）；`cargo test -p fr-tools -p fr-tools-builtin` 裸环境 101 + 408 passed / 1 failed（`verify::generated_catalog_matches_the_dsh_sources`，`FR_DSH_SOURCE` 缺失按设计）；带 `FR_DSH_SOURCE` 复跑 **409 passed / 0 failed**（`/tmp/fr-review/m09/tests_with_source.log`）。
+
+## 2026-11-16 — M10 权限与沙箱子系统监管回执（fr-approval / fr-sandbox / fr-permission-presets / fr-guard-* ）
+
+- 产出 `doc/review/permissions-sandbox.md`（评分表 7 维 + 14 条分级清单 + 审核方法说明含覆盖声明与撤回记录）；P0 1、P1 4、P2 6、P3 3。
+- **本轮仍为内联单遍**（M06-M09 已确立的补救形状）。
+- **规模与覆盖**：约 16.5k 行按风险聚焦通读。`fr-approval` 三文件全文；`fr-sandbox` 的 `escalation/policy/roots/path_boundary/seam/service/plugin_shell/provider/diagnostics/profiles` + `bin/fr-landlock-run.rs` 全文（`win/*` 2.6k 行仅核调用面，`#[cfg(windows)]` 门后不可达）；`fr-permission-presets` 三文件全文；`fr-guard-timeout` 全文；`fr-guard-repeat-reminder` 的 `lib.rs` 前 320 行 + `plugin_shell.rs` 全文（其余为测试与提醒文本构造）。已在文档中如实声明。
+- **P0 已用真实 FFI 探针实证**：dougong ABI v7 起 `setup` 确实收到 loader 行 config（`dougong-dylib/src/lib.rs:2820-2827`，另有 `activation_config_reaches_setup_verbatim` 回归测），但 `fr-sandbox`/`fr-approval`/`fr-permission-presets` 校验后丢弃、改读 `FR_PERMISSION_MODE` 烘焙。探针走 `DOUGONG_PLUGIN_EXPORTS.setup(&host, br#"{"mode":"read-only"}"#)` + `call(METHOD_SANDBOX_MODE)` 得 `{"mode":"workspace-write"}`——**行配置 `read-only` 被接受但未生效**。后果是安全方向的：用户 patch 写 `mode: read-only` 收窄权限后，实际仍以 `workspace-write` 运行。失败面还包括 `workspace-root` 行键恒被忽略、`presets` 表恒为内置三项（`/permission` 与 TUI 菜单的唯一数据源）。
+- **P0 的测试盲区（关键教训）**：`fr-sandbox` 的 9 条壳钉测全部经 `ShellState::try_new(link, internals)` 直接构造（`plugin_shell.rs:597-609` 的 `linked_state`），**没有一条执行 `extern "C" fn setup`**，因此非默认 config 字节从未被喂入。这是 CLAUDE.md 装配完备性纪律第 3/4 条（真实 setup + 真机探点）在「配置投递面」的复现。
+- **P1 四条**：(2) `Approval::request` 无取消通道——dsh 用 `req.signal` 竞速，fr 把取消委托给 tools 的 worker-vs-abort，但 `registry.rs:867-886` 是「`service_ask` 同步返回后才检查 abort」，而 `service_ask` 内部是阻塞跨界 require，TUI/ACP 的 answerer 都是无超时 `rx.recv()`；后果是 `approval/asked` 落盘而 `approval/decided` 永不落盘（dsh 注释称之为 crash-tail garbage 形态）。(3) `PinLane` worker 的 `shutdown` 依赖「teardown 期间 require 必失败」这一内核未承诺的行为；worker 失败只进 stderr；通道无界。(4) `guard-timeout` 的 `budgets` 表：泄漏点是 `fr-tools/src/service.rs:1128-1136` 的 `ExecReply::Final`（enter 腿终局、不发 exit 帧），而 enter 腿已 insert；当前 guard-timeout 是最外层所以不可达，但 register-listener 是公开扩展点，晚注册的 authored-final 插件必触发。(5) `classify_runner_failure` 对 bwrap/seatbelt 用签名-only 规则（与 dsh 一致），命令自己打印 `bwrap: ` 并非零退出会被升级为 `sandbox_unavailable`，而该文案的补救建议是「放宽到 danger-full-access」——误分类方向在安全上是坏的。
+- **P2/P3**：`workspace-root` 行键无效、`baked_default_mode_from(None)=WorkspaceWrite` 与 schema 默认 `read-only` 的两层并存需注释讲清、`fr-approval` 四处 FFI 栈内 `expect` 应换 `recover`、`catalog()` 忽略 `self.default_preset`、`context_text` 的 agent 键回退、`argumentsPreviewChars`（camelCase）与 schema kebab 键不一致、`projection_state` 每次全量读日志、`writable_roots` 去重注释、`fr-landlock-run --probe` 冲突文案。
+- **本轮撤回的初读误判**：answerer token 漂移（实为单调 id + 按 id 删除）、`escalation_hint_marker` 破折号（与 dsh 逐字）、`CUSTOM_PRESET` 可作 switch target（`names()` 不含它）、`runner_command` 断言 full enforcement 是 fail-open（dsh 同形且 `validated()` 强制签名非空）。
+- **生产树未改**：探针是 `crates/fr-sandbox/examples/config_dropped.rs` 临时文件，运行后删除；`git status --porcelain crates/` 为空。
+- **验证**：`cargo test -p fr-approval -p fr-permission-presets` = 25 passed / 0 failed。未跑全量四关（本轮无生产改动，性质同 M06-M09）。
+- **跨模块记录（不属于 M10，供后续切片）**：`fr-llm-deepseek` 的 `base-url`/`api-key-env` 行键同样无效（只读 `$DEEPSEEK_BASE_URL` 与 `DEEPSEEK_API_KEY`，`plugin_shell.rs:327`、`auth.rs:19`），但 `provider`/`model`/`reasoning-effort` 经入口 facts 面生效，失效面窄于 P0 三插件，未计入 P0。
+
+## 2026-11-16 — M11 上下文装配子系统监管回执（fr-system-prompt / fr-attachment / fr-compaction）
+
+- 产出 `doc/review/context-assembly.md`（评分表 7 维 + 13 条分级清单 + 审核方法说明含覆盖声明与五条撤回）；P0 1、P1 4、P2 5、P3 3。
+- **本轮仍为内联单遍**（M06-M10 已确立的补救形状）。约 26.7k 行按风险聚焦通读，`fr-compaction` 的预算/清理/引擎算术面按 M09 交叉覆盖处理。
+- **P1-2 已实证（生产默认死锁）**：`crates/fr-attachment/src/local.rs:76-96` 的 `CompressionLimiter::run` 在持有 `state` 守卫时 `wait_turn` 阻塞，而 `release_next` 需同一把锁才能唤醒下一个。`DEFAULT_IMAGE_COMPRESSION_CONCURRENCY = 2` + 三线程并发 → 临时测试 2.0s 通道超时 panic。触发面是「一条消息三张图」，生产默认可达。dsh 侧无此结构（JS 单线程）。
+- **P0 已用真实 FFI 探针实证**：`fr-system-prompt` 的 `setup` 校验行 config 后丢弃，`RegistryConfig::default()` / `InstructionConfig::base_patch()` 不变；探针喂 `{"include-harness-identity":false,"include-runtime-context":false}` 后 `harness:identity` 仍组装、身份句仍在。`fr-attachment` 同构（`ShellState::new()` 恒 `AttachmentConfig::with_defaults()`）。**M10 的 P0 由此扩到五个 crate**（sandbox/approval/permission-presets/system-prompt/attachment），已在 findings 里列全名单（含 `fr-llm-deepseek` 半丢弃）。
+- **P1 四条**：(2) `CompressionLimiter` 死锁（已实证）；(3) 三处 per-session 表只增不减——`fr-compaction` 的 `overflow_retries`/`overflow_sessions` 与 `fr-system-prompt` 的 `sessions`，dsh 对应物全是 `WeakMap<Session, _>`；`overflow_sessions` 全仓只 `insert` 一次、零 `remove`，且两个 crate 的 descriptor 都没订阅 `session/disposed`。(4) `compact-now` 的 `MaintenanceWindow` 无 `Drop`，事务链 panic 会永久占住空闲准入且**无任何错误可见**（内核 `catch_unwind` 吞掉）；dsh 用 `agent.runMaintenance` 的 `try/finally`，调用方无从遗漏。(5) `pending_spill` 与 M10 的 `budgets` 同构（enter 插入、仅 exit 移除、`ExecReply::Final` 必泄漏），且泄漏的是完整 `Vec<ContentBlock>` 而非一个小整数。
+- **P2/P3**：`maintenance_end` 失败用 `?` 上抛（窗口语义要求无条件关闭）、`format_section` 的位置替换在模板出现字面大括号时错位（生成器未校验）、`fr-attachment::resolve_home` 忽略 `FR_HOME` 与 `fr-system-prompt::resolve_root` 分叉、`CompressionLimiter` 的 `concurrency == 0` 死分支、`overflow_sessions` 插入点早于可能失败的 `open_session`、`RegistryConfig`/`InstructionConfig` 的 serde 是 camelCase 而 schema 是 kebab（**P0 修法必做项**）。
+- **本轮撤回五条初读误判**：`truncate_utf8` 索引越界（`end < len` 恒成立）、`escape_instruction_frame_body` 大小写漏判（dsh 同样精确串匹配）、`ensure_durable_directory` 的权限时序（dsh 自己也后置 chmod，非偏差）、`file_store` 的 `root.join(name)` 路径穿越（`file_leaf_name` + 严格比对已阻断）、`compact-now` 的 POLL 失败漏 END（用 `unwrap_or` 容错）。
+- **生产树未改**：两个探针（`crates/fr-system-prompt/examples/config_dropped.rs` 与 `crates/fr-attachment/src/local.rs` 末尾的 `mod limiter_probe`）验证后删除；`git status --porcelain crates/` 为空。
+- **验证**：`cargo test -p fr-attachment limiter_probe` 实证失败（2.0s 超时），删除探针后未再跑全量四关（本轮无生产改动，性质同 M06-M10）。
+- **跨模块累积（供清账切片）**：「dsh WeakMap → fr 显式回收」已累积到第四处（M06 prepared / M10 budgets / M11 overflow_retries+overflow_sessions+sessions），建议做一次全仓 `HashMap<String, _>` per-session 表扫描。
+
+## 2026-11-16 — M12 fr-shell 监管回执（命令/子进程子系统）
+
+- 产出 `doc/review/shell.md`（评分表 7 维 + 15 条分级清单 + 覆盖声明 + 四条撤回）；P0 1、P1 5、P2 6、P3 3。
+- **本轮仍为内联单遍**。16 056 行按风险聚焦通读，未逐行约 2 100 行（13%）。
+- **P0 已用两个独立探针实证（符号反转）**：`crates/fr-shell/src/subprocess.rs:559` 的 `linux_group_has_live_members` 拿 `/proc/<pid>/stat` 的正值 `pgrp` 比较，但两个调用点（`:766` 的 `range_alive`、`:1209` 的 `spawn_waiter`）传的是 `-group_pid`，因此**恒返回 false**。`/tmp/fr-review/m12/pgrp_probe.rs`（裸 rustc）：同一进程组同一时刻 `(-pid) -> false` 而 `(+pid) -> true`，`kill(-pid,0)==0`。后果链三条互相加固：waiter 置 `range_gone` → `wait_for_exit` 立即答「已结算」 → `terminate()` 首行短路因此**阶梯线程根本不启动**。`crates/fr-shell/tests/m12_chain.rs` 两条断言均 FAIL（「terminate() must reap survivor … even though the direct child already exited」、「the managed range still holds survivor …, so wait_for_exit must not answer settled」）。方向是**逃逸**（后台子进程永久孤儿，`dispose()` 的 `terminate+wait` 循环空转），故定 P0。dsh `process-inspector.ts:207` 返回三态 `boolean | undefined` 且**传正值**（`spawn.ts:228`）。
+- **P1 五条**：(1) `classify_runner_failure` 签名-only 且无门控 → 命令自己打印 `bwrap:` 即升级为 `sandbox_unavailable`，而其修复建议是「放宽到 danger-full-access」（安全方向坏；与 M09/M10 同族）；(2) `terminate_for_host_exit` 零生产调用者（`rg` 只命中两处定义）——dsh 在 `process.prependListener('exit')` 里调它，fr 的 `shutdown_tree` 看门狗 5s 后直接 `process::exit`，与 M03 的 `final_drain` 完全同形；(3) `TerminalRegistry::dispose_owned` 零生产调用者（M04 的 `detach` 同族的第三次），`disposed_owners` 恒空 + `owner_live` 闭包恒 true ⇒ 死会话的 PTY 活到服务 dispose；(4) spill 文件与私有目录全生命周期零清理（`rg remove_file` 零命中），dsh 有 `unlinkSync` + `process.once('exit')` 的 `rmdirSync` 两条腿；(5) 行配置整体丢弃（与 M10/M11 P0 同源，现为第六个 crate），探针 `resolved timeout=60000 (baseline 60000)`；**定向 P1 而非 P0** 因失效面是「配置不生效」而非安全语义，且四份 bundle 的 `fr-shell` 行都无 `config:` 段。
+- **P2/P3**：`dispose_all` 清空 `backends` 无重建路径（两个 baked 开关关闭时不可达）、`SearchCaps.timeout_ms` 与 `grace_ms` 的语义分工易误读、`backends` 顺序语义、terminal 面 53 处 FFI 栈内 `expect`（与 M05/M09 同族，已有 `recover()` 未统一采用）、`SendSlot` 死类型别名、`js_number`/`ms`/`ms_u64` 三份数值转换。
+- **撤回四条**：`wait_for_exit` 15ms 轮询浪费 CPU（dsh `sleepTick` 同）、`reader_idle` 的 5ms 窗口漏尾（dsh `pipeDrainTimer` 同构的同步代理）、`OutputCollector::push` 持锁同步 IO（dsh `writeSync` 同）、`dispose_all` 的 30s 硬编码（dougong 实例锁要求有界，注释已解释）。
+- **生产树未改**：四个探针（`/tmp/fr-review/m12/pgrp_probe.rs`、`crates/fr-shell/tests/m12_{probe,chain,config_probe}.rs`）验证后全部删除；探针残留 `sleep` 已 pkill；`git status --porcelain crates/` 为空。
+- **验证**：`cargo build -p fr-shell` EXIT=0；`cargo clippy -p fr-shell --all-targets -D warnings` EXIT=0；`cargo test -p fr-shell` = 93 + 1 + 1 passed / 0 failed。
+
+## 2026-11-16 — M13 subagent 监管回执（fr-subagent / fr-subagent-acp）
+
+- 产出 `doc/review/subagent.md`（评分表 7 维 + 13 条分级清单 + 覆盖声明 + 两条撤回 + 一次条目降级）；P0 0、P1 3、P2 6、P3 3。
+- **移植精密度本轮最高**：`depth.rs` 与 dsh `depth.ts` 逐函数同构（含「持久 header 是单调下限」用两个独立函数保住）；`manager.rs` 的 `Materialization`/`ActivationPool` CAS/`DeliveryInFlight` RAII/`finish_settlement` 的「投递先于 settled」顺序是全 M1 注释质量最高的一档；`resolve_child_route` 把 dsh 的 route-changed-clears-effort 折成一个布尔。
+- **P1 三条**：(1) **两处表格只增不减**（「WeakMap → 显式回收」家族第五、六处）：`manager.rs:464` 的 `roots`（`:2222` 的注释明说「settled roots release with their map entry」但全仓零 `remove`，dsh 是 `WeakMap<Agent, ActivationPool>` 且注释写明「without retaining dead roots」）；`fr-subagent-acp/src/plugin_shell.rs:217` 的 `runs`（worker 正常结束后不删，只有 `stop`/`dispose_all` 删，而 `stop` 是取消路径）。(2) `depth.rs:57` 的 `assert_max_depth` **恒等函数且零调用者**，真正的校验点 `runtime.rs:86`/`RowConfig::parse` 用 `Value::as_u64`，于是 `maxDepth: 1.5` 静默变 `None` ⇒ **不限深度**（dsh 抛 TypeError；dsh 有 5 个调用点）——M04「`version: 5.5` 被 `as_u64` 放行」的**第二次**出现。(3) `is_delegated_child`（`manager.rs:629`）用 resident 成员资格判定，dsh 用 child realm 创建时无条件注册 context（`child-agent.ts:204-209`）+ `setup` 回调同时传给 `resume` 与 `create`（`manager.ts:905-910`），故冷恢复后的子会话在 fr 丢失委派身份指令（持久 header 的 `origin:"subagent"` 仍在，`fr-session/src/persist/v4_checks.rs:172` 已校验该字段）。
+- **降级一条**：原 P1-4（`tool:subagent` 段文本是常量）经核对**可达面比 dsh 测试矩阵窄**（fr 恒注册 `subagent`+`subagent_fork`，`outbound.rs:604` 无条件遍历；`tool-name` 不生效使多实例被 duplicate-name fail-closed 拒绝），故降为 P2-6（现状正确，是结构性脆弱点）。
+- **P2 六条**：`max-active-subagents` 与 `tool-name` 两 schema 键不生效（半读，`provider`/`max-depth`/`model-selection` 真读）、`DepthPolicy` 与 `ConfiguredDepth` 同义两套、`max-depth: null` 与 schema 不一致、catalog chunked list 无块数预算、ACP `engine.rs` 无整体运行超时（与 `runs` 表不同步耦合）、段文本常量（由上降级）。
+- **撤回两条**：`resolve_child_depth` 缺 `RangeError` 臂（`saturating_add` 是更保守的替代）、`assert_max_depth` 是死代码应删除（方向反了：缺的是接线点而非函数）。
+- **生产树未改**：`git status --porcelain crates/` 为空；本轮无探针。
+- **验证**：`cargo build`/`clippy --all-targets -D warnings` 两 crate EXIT=0；`cargo test` = 71 + 10 passed / 0 failed。
+
+## 2026-11-16 — M14 入口监管回执（fr-acp / fr-sdk / fr-tui）
+
+- 产出 `doc/review/entries.md`（评分表 7 维 + 12 条分级清单 + 覆盖声明 + 撤回/自我纠错两条）；P0 0、P1 2、P2 6、P3 4。
+- **协议层移植质量高且各自对位各自上游**：`fr-acp/src/codec.rs` 与 dsh `codec.ts` 逐分支一致（`aborted`/`blocked`/`error` → `end_turn`，`cancelled` 只留显式取消/处置）；`fr-acp` 审批桥与 `acp/src/index.ts:164-176` 逐字节一致（两 option、三 outcome 映射）；`close_once` 与 `session.ts:447-479` 的 try/catch 链逐条对齐（含 `drainDescendants` 的「warn + failures 双记」不对称）；`fr-sdk/src/engine.rs` 的帧分类与 `transport.ts:206-236` 一致，且**正确的没有**把 ACP 的 `-32700 继续读` 与 SDK 的 `malformed 忽略` 统一。
+- **P1 两条**：(1) TUI 的 AI 流帧无会话过滤——`plugin_shell.rs:374-380` 的 `decode_event` 对 1/2/4/7 号事件都抽 `sessionId`，**唯独 3 号（`agent/assistant-stream`）不抽**，`model.rs:977` 的 `apply_frames` 无条件折进当前 `stream`；同进程子代理的 reasoning/text 会串进父 TUI（M03 P1-3 在 TUI 侧的落点，判据 `attempt_id` 的 `{session}:{attempt}` 前缀已在数据里但未被使用）。(2) `tui-interaction` 端点 `rx.recv()` 无超时无取消（`plugin_shell.rs:452-478`/`:479-508`），三种悬挂窗（UI 线程已退出、UI 卡渲染、`ask_tx` 无界堆积）；fail-closed 方向对（send/recv 失败答 `"delegate"`）但缺「主动退出阻塞」能力；与 M10 P1-2 同一根因的两端，应合成「审批应答链取消通道」切片。
+- **P2 六条**：TUI 五个无界通道（`bus_tx` 最危险，`on_event` 丢弃 send 返回值）、ACP `setttle_cancelled` 的内层循环用 `&|| false`（不响应后续取消，与 dsh 同形但结合 M04 无后备）、ACP 无创建去重而 SDK 有 `CreationSlot`、TUI 渲染层未逐行（属 shadow-tui 保真度）、`session/list` 对每 header 调一次 `agent::METHOD_LIVE`（500 会话 = 500 次跨插件 require）、SDK `initialize` 校验 route 而 ACP 不校验（与 dsh 一致但需注明）。
+- **自我纠错（重要）**：我最初想撤回 M03 的 P1-5（TUI `show-reasoning` 被 facts 覆盖），理由是「`show_reasoning` 在 `setup` 里从 config 解析」。核对完整链路后**该条成立、我的撤回判断是错的**：`fr/src/assembly.rs:403` 的 `bake_entry_facts` 把入口行 `config` **整体替换**成 facts 文档，TUI 的 `resolve_show_reasoning(Some(&value))`（`plugin_shell.rs:594`）从根文档找 `show-reasoning` 键而 facts 里没有；ACP/SDK 用 `config::row_section`（`fr-acp/src/config.rs:45`）正确地读 `entryConfig` 子键，TUI 没有等价函数。修法=TUI 也走 `entryConfig`。
+- **生产树未改**：`git status --porcelain crates/` 为空；本轮无探针。
+- **验证**：三个 crate `build` + `clippy --all-targets -D warnings` EXIT=0；`cargo test` = 59 + 47 + 113 + 66 = **285 passed / 0 failed**（`/tmp/fr-review/m12/entries_tests.log`）。
+
+## 2026-11-16 — M15 title/credentials/commands 监管回执
+
+- 产出 `doc/review/title-credentials-commands.md`（评分表 7 维 + 9 条分级清单 + 覆盖声明）；P0 0、P1 1、P2 5、P3 3。
+- **唯一的「回收做对了」正例**：`fr-session-title` 是全仓唯一同时做到 (1) 订阅 `session/disposed`（descriptor `"session/disposed":3`）、(2) 在 `on_session_disposed`（`service.rs:484-500`）清 `state.live` + `state.work`、(3) 先取待取消 generation 再释放锁、锁外调 `cancel_generation` 的三段齐备插件——dsh `WeakMap<Session, _>` 语义的完整显式复现。`fr-session-title-first-prompt-llm` 的 `WorkFlags::retire`（`plugin_shell.rs:327`）在成功与失败两路径都无条件执行，插入点（`:310-317`）在所有 `?` 之后。**这两处应作为「WeakMap 回收清账」切片的参考实现。**
+- **P1 一条（当前生产不可达）**：`fr-commands/src/registry.rs:75` 的 `scoped` 表零 `remove`/零 `Drop`（家族第七处）；dsh 的 `ScopedLayers`（`packages/core/scope/src/store.ts:159`）在 effect yield 臂里 `if (layer.isEmpty()) this.scoped.delete(scope)`。可达性：`fr-commands` 自己的 `register_scoped` 只有三个测试调用者，`setup` 只走 `register_global`。仍定 P1 因正确形状已在仓内（照抄 `fr-session-title` 即可），且一旦接通 per-agent 注册即同形泄漏。
+- **P2 五条**：`fr-session-title` 的 `work` 表依赖 M04 的 `detach` 接线（resume 旧会话无 disposed ⇒ 每历史会话留一条；M04 P0 的下游依赖）、`Executor`/`Registry` 分居两文件而 `service.rs` 仅 93 行（命名与职责落差）、`fr-credentials-local` 的 `Snapshot` 是进程级（与 dsh 一致，注明多会话共享）、first-prompt provider 只支持首条人类消息（命名即契约）、`resolve_session_title_llm_config` 把「都没给」与「只给一个」合成一句错误文案（**待核** dsh 是否也合并）。
+- **生产树未改**；本轮无探针。
+- **验证**：六个 crate `build`/`clippy --all-targets -D warnings` EXIT=0；`cargo test` = 12 个测试二进制合计 **81 passed / 0 failed**（`/tmp/fr-review/m12/m15_tests.log`）。
+
+## 2026-11-16 — 模块级审核全景收口（M01-M15，49/49 crate）
+
+- **16 份文档，49 个 crate 全覆盖，零 UNREVIEWED**（`rg` 逐 crate 反查归属确认）。`doc/review/` 现有：foundation / config / host-headless / session / storage-working-directory / llm-core / llm-providers / agent-loop-ptc / tools / permissions-sandbox / context-assembly / shell / subagent / entries / title-credentials-commands / lsp / mcp。
+- **分级汇总**：P0 共 **10 条**（config 1 / host-headless 1 / session 1 / storage 1 / permissions-sandbox 1 / context-assembly 1 / shell 1 / mcp 3；foundation / llm-core / llm-providers / agent-loop-ptc / tools / subagent / entries / title-credentials-commands / lsp 均 0），P1 约 47 条，P2 约 60 条，P3 约 40 条。
+- **三个系统性类别已确立，建议按类别而非按模块修**：
+  1. **dylib 配置投递缺口**（M10/M11/M12 的 P0）：**六个 crate 完全丢弃**（sandbox / approval / permission-presets / system-prompt / attachment / shell），**一个半读**（`fr-llm-deepseek` 的 `base-url`/`api-key-env` 无效但 provider/model/effort 生效），**一个半读**（`fr-subagent` 的 `max-active-subagents`/`tool-name` 无效），**十二个真读**。根因是 dougong ABI v7（D34）已投递 config 但前半批插件的注释仍写「dougong delivers no config to dylib artifacts」。现成模板：`fr-session`/`fr-subagent` 的 `RowConfig::parse`。
+  2. **`WeakMap` → 显式回收缺口**：已累积**七处**（M06 `prepared` / M10 `budgets` / M11 `overflow_retries`+`overflow_sessions`+`sessions` / M13 `roots`+ACP `runs` / M15 `fr-commands.scoped`），另有 M12 的 `subprocesses`。**参考实现已存在**：`fr-session-title` 的三段式。建议做一次全仓扫描（判据：`HashMap<String, _>` 有 insert 无 remove，且 dsh 对应物是 `WeakMap`/`ScopedLayers`/`ctx.effect`）。
+  3. **`enter-leg-final` 补偿帧缺口**（M10 `budgets` + M11 `pending_spill`）：根因在 `fr-tools/src/service.rs:1128-1136` 的 `ExecReply::Final`（enter 腿终局不发 exit 帧）。**修在 `fr-tools` 一处即可同时消解两条 P1。**
+- **另两个跨模块家族**：(a) **宿主机退出钩子零接线**（M03 `final_drain` + M12 `terminate_for_host_exit`）——dsh 有 `process.once('exit')`/`prependListener('exit')` 而 fr 的 `shutdown_tree` 看门狗直接 `process::exit`；(b) **生命周期删除面零接线**（M04 `detach`/`teardown` + M12 `dispose_owned`），dsh 靠 scope/effect 自动回收。
+- **两项跨模块更正**：(1) M03 P1-5 在 TUI 侧的后果**成立且已实证**（`bake_entry_facts` 整体替换 config，TUI 未读 `entryConfig`）；(2) M05 的 `METHOD_LOAD_ALL` 已按 M09 记录下调为 P2（零生产调用者）。
+
+## 2026-11-16 — M14 复审：用户指出的四条 TUI 人机功效缺陷（已实现修复）
+
+**用户裁定**：「如果 dsh 没有的话，你也要实现这些功能，否则 TUI 的人机功效会大打折扣」——即这四条不因 dsh 缺席而豁免。**首稿的覆盖判断是错的**：我把 TUI 的渲染/补全/命令路由按「shadow-tui 保真度」跳过逐行读，缺陷恰恰全在那一面。
+
+**四条核实与修复**：
+
+1. **`@` 不能模糊匹配文件（成立，根因在形状谓词）**。`complete.rs` 的 `MentionToken::looks_like_a_path` 原用 `path.contains('/') || path.contains('.')`，而 `model.rs::current_completion_query` 用它当「是否开菜单」的门 ⇒ 输入 `@sr` 菜单不开、只有 `@src/` 才开。修：谓词改为「非空即开」（`looks_like_a_path`），把形状判定拆成 `has_path_shape` 供提交面的静默臂。原 `test_bare_at_word_is_not_a_path` 断言的是缺陷行为，已改写并新增 `test_every_typed_prefix_opens_the_file_menu`。
+2. **`@` 提交时从不解析（比补全更深一层，首稿未发现）**。`submit_prompt` 原只发 `[{type:"text"}]`。修：新增 `user_content_blocks` 用同一 `mentions_in` 语法读文件 → 经新增 `attachments::METHOD_SAVE_FILE`（wire 7，转发既有 `fr-attachment::save_file_verbatim`）落 `FileAttachmentRef` → 以 `{type:"file"}` 块随消息发出；不存在的路径静默不产生块。
+3. **无 `/clear`**。修：`details.rs` 新增 `DetailsOutcome::Effect(LocalEffect)`；`settle_command_line` 返回 `(CommandDisposition, Option<LocalEffect>)`；UI 循环调新增 `clear_session`（create 新会话 + 重建 `Model` + 换 `session_id`），route（provider/model/effort）随参数传入。
+4. **无 `/exit`**。同一机制返回 `LocalEffect::Exit(0)`；帮助行同步改为 `/details reasoning · /clear new chat · /exit quit`。
+5. **`/` 不能调 skill（成立，但缺的只是目录）**。核实：pre-step 的 `SKILL_GESTURE`（`skill_tools.rs:554`）**已经**识别 leading `/name` 并注入 body。修：`skills` 服务面新增 `METHOD_LIST`（1501，只列 user-invocable）→ TUI 的 `/` 补全合并 `LOCAL_COMMANDS` 与 skill 行；descriptor inject 增 `skills`。
+6. **同时修正一处我写错的诊断**：首稿把 `complete.rs` 头注释「candidate universe (commands, skills, project files)」当作已实现证据，实际 `CompletionKind` 只有 `Command`/`File`，skill 从未接入——注释描述的是意图。
+
+**途中自纠**：`run_local` 首版把 `tokens.next()` 提到 match 之前，导致 `/details reasoning off` 少读一个 token（3 条测试 FAIL）；改为在 `/clear`/`/exit` 分支内取。第二个自纠：脚本因 descriptor 转义断言失败中途 abort，`LOCAL_COMMANDS`/`skill_completion_rows` 未落盘，改用工具 edit 逐段重做。
+
+**验证回执**：`cargo build --workspace` EXIT=0；`clippy -p fr-tui -p fr-wire -p fr-attachment -p fr-tools-builtin --all-targets -D warnings` 全绿；`cargo test` = 36 + 118（fr-tui）+ 66 + 47（fr-wire/fr-attachment）+ 410（fr-tools-builtin，带 `FR_DSH_SOURCE`）全 passed；e2e `tui_entry`(3) / `acp_entry`(3) / `sdk_flow`(4) 全绿；`fr-wire`+`fr-schema` 86 + 47 全绿。生产树仅含本次修复改动。
+
+## 2026-11-16 — M14 复审追加：`/export`（用户裁定「补上」）
+
+- **dsh 形态核实**：`packages/session-query/session-log-export/src/index.ts` 的 `/export` 是 **Web-only** —— `ctx.commands.register({name:'export'})` 的 handler 只回一句「Session log download requested.」，真正的下载靠 `connectionOf(ctx).fetch.register({path: SESSION_LOG_EXPORT_PATH, methods:['GET','HEAD']})` 注册的 HTTP 路由，由 `archive.ts`（616 行）用 fflate 流式产出 ZIP（根日志 + `subagents/<id>/` + `media/` + `files/`）。TUI 无 HTTP 面，故 fr 的等效形态是**写盘**而非下载。
+- **实现**：`details.rs` 新增 `LocalEffect::Export`（与 `Clear`/`Exit` 同族，无参数；带参报 `/export takes no arguments; got "…".`）→ UI 循环调 `export_session`：经 `session-persistence::METHOD_PERSISTED_COLD_READ`（1003）取 `{log:{header, inheritedEventCount, events}}`，逐行 `serde_json::to_string` 成 canonical JSONL（header 首行 + seq 序事件行 + 尾换行），写 `<tmp>/<sessionId>.session.v4.jsonl`。文件名严格对位 dsh `sessionFormatLogFilename(4)`。
+- **不做 ZIP**：dsh 的 ZIP 包装服务于 HTTP 单文件下载与附件去重；本地写盘时文件名与既有内容寻址 attachment 目录已承担区分。若将来需要「连同附件一起导出」，应作独立切片复用 `fr-attachment::stored_file_path`。
+- **测试**：`export_writes_the_header_then_one_line_per_event`（假 link 供 cold-read 回复；断言 3 行、header 为 version 4 + id、事件保序 turn/start→turn/end、尾换行、可解析）；`export_keeps_the_session_when_the_persistence_face_refuses`（失败 ⇒ `!ok`、notice 含 `Export failed`、**不残留半成品**）。另把 `help_panel_carries_the_details_hint` 改名并断言四命令都在帮助行。
+- **途中自纠两次**：(1) `Ok(line)` 与外层 `link` 触发 `clippy::similar_names`，改 `Ok(encoded)`；(2) 测试模块 `use super::{…}` 漏 `export_session`。
+- **验证回执**：`clippy --workspace --all-targets -D warnings` EXIT=0（零警告）；`cargo test -p fr-tui` = 120 + 66 passed；`-p fr-wire -p fr-attachment` = 36 + 47 passed；e2e `tui_entry`(3)/`acp_entry`(3)/`sdk_flow`(4) 全绿。
+
+## 2026-11-16 — M14 复审：`/export` 完整收口缺口登记（用户裁定「先别实现，登记」）
+
+用户要求把 `/export` 相关问题全部登记到 `doc/review/entries.md`，不实现。已登记两条新发现：
+
+**P1-4（新发现，未修）：`/export` 写出的文件不是合法会话日志。** 我实现时把冷读回复的 `header` 直接 `to_string` 写出，但核实后确认它错在三点：冷读回复的 `header` 是 **`SessionHeader` 结构体**（`fr-session/src/persist/read.rs:61-63` 的 `ReadOutcome.meta`），而物理 header 行必须由 `header_line::to_header_line`（`persist/header_line.rs:34-73`）重建——它插入 `type:"session"`（缺则 `parse_header_record` 在 `:148` 直接拒绝）、用常量覆盖 `version`、把 `delegationDepth` 补成 `unwrap_or(0)`（缺则子会话丢深度）。dsh 的 `serializeSessionLog`（`archive.ts:110-135`）同样显式重建并同样有 `delegationDepth ?? 0`，注释写明「mirrors the JSONL backend's toHeaderLine」。修法推荐 (a)：`session-persistence` 新增「导出 canonical JSONL」选择子，内部调 `to_header_line`，TUI 只拿最终文本（避免 TUI 依赖 `fr-session` 撞 `DOUGONG_PLUGIN_EXPORTS` 符号）。
+
+**P2-7（新发现，未修）：`/export` 不导出子代理与附件，与 dsh 差三处。** dsh 的 ZIP 含四类条目，fr 只有根日志。能力盘点结论是**三处里两处已有能力、一处真缺**：
+- 子代理血缘：`subagents::METHOD_LIST_DESCENDANTS`（wire 6）已存在，走持久化 catalog 的 DFS（`manager.rs:1480-1500`），返回 `id/label/status/parent/depth`，够用。
+- 图片：`attachments::METHOD_READ_IMAGE`（wire 6）已存在，带完整性校验。
+- 普通文件：**真缺**——`fr-attachment::LocalFileStore::read_file`（`local.rs:421-425`）与 `file_store::read_file_verbatim`（`:222`）都实现了，但 `attachments` 服务面没有对应选择子（七个方法里无 `readFile`）。补 `METHOD_READ_FILE: u32 = 8` 即可。
+- 另记 dsh 两条防注入规则需照做：`safeSessionIdSegment`（`archive.ts:302-306`）与 `fileEntryPath` 文件名清洗（`:186-192`）；fr 的 `file_leaf_name` 有等价逻辑但走的是存储路径，导出侧需独立清洗。
+- 收口建议：单一切片，顺序为 P1-4 的 (a) → `METHOD_READ_FILE` → descendant DFS 导出 → 图片/文件按 `attachmentId` 去重；输出形态建议**目录**（`<tmp>/fr-session-<id>/`）而非 ZIP，布局与 dsh ZIP 内路径一一对应；真做 ZIP 需引入压缩依赖，需重新评估。
+
+**未改动生产代码**（本轮仅文档）。`doc/review/entries.md` 的结论行已更新为「P0 0，P1 四条，P2 七条，P3 四条」。

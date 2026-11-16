@@ -232,6 +232,14 @@ pub mod skills {
     /// judgment; the 2026-11-02 ruling keeps the single-method shape of
     /// the pre-step seam while dodging the artifact-local `0` slot).
     pub const METHOD_PRE_STEP: u32 = 1500;
+    /// `{"session"}` → `{"skills": [{name, description, whenToUse?, userInvocable}]}`
+    /// — the invocation-neutral catalog the client faces list so an operator
+    /// can pick a skill by name (the TUI `/` menu).
+    ///
+    /// The body a skill would inject is resolved later by the pre-step
+    /// gesture pass, which recognizes the leading `/name` in the submitted
+    /// text; this selector only answers WHAT can be named.
+    pub const METHOD_LIST: u32 = 1501;
 }
 
 /// The `'user-questions'` service face (owner crate `fr-tools-builtin`;
@@ -838,6 +846,13 @@ pub mod attachments {
     /// integrity-verify one stored image (the dsh `readImage`; the M3 ACP
     /// assistant-image replay).
     pub const METHOD_READ_IMAGE: u32 = 6;
+    /// `{data: base64, name?}` → the durable file reference
+    /// (`FileAttachmentRef` wire form; the dsh `saveFile`).
+    ///
+    /// The TUI's `@path` mention resolves through this selector: the shell
+    /// reads the referenced file and commits it verbatim, so the turn carries
+    /// a `file` content block instead of a bare path string.
+    pub const METHOD_SAVE_FILE: u32 = 7;
 }
 
 /// The `'storage-domain'` service face (the Q16c-3B fr-storage seam).

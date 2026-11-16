@@ -22,8 +22,24 @@ pub enum DetailsOutcome {
     /// payload is the dsh verbatim unknown-argument error; the input line
     /// stays for editing.
     Failed(String),
-    /// Not a `/details` line: fall through to the commands service.
+    /// A local command that the UI loop must carry out itself (`/clear`
+    /// starts a fresh session, `/exit` ends the process): the line is
+    /// consumed here and the loop reacts to the returned effect.
+    Effect(LocalEffect),
+    /// Not a local command: fall through to the commands service.
     NotLocal,
+}
+
+/// The loop-owned action one local command requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalEffect {
+    /// Start a fresh session and reset the view (`/clear`).
+    Clear,
+    /// Write the session's canonical JSONL log and report the path
+    /// (`/export`).
+    Export,
+    /// Exit the process with this code (`/exit`).
+    Exit(u32),
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -44,7 +60,7 @@ pub enum CommandDisposition {
 /// match keeps `Failed` out of the commands-service branch.
 pub fn command_disposition(model: &mut Model, line: &str) -> CommandDisposition {
     match run_local(model, line) {
-        DetailsOutcome::Applied => CommandDisposition::Consumed,
+        DetailsOutcome::Applied | DetailsOutcome::Effect(_) => CommandDisposition::Consumed,
         DetailsOutcome::Failed(_) => CommandDisposition::Rejected,
         DetailsOutcome::NotLocal => CommandDisposition::Forward,
     }
@@ -52,11 +68,24 @@ pub fn command_disposition(model: &mut Model, line: &str) -> CommandDisposition 
 
 /// Settles one command line: the local pass runs first and `forward`
 /// (the commands-service bridge) runs only for a `NotLocal` line.
-pub fn settle_command_line<F>(model: &mut Model, line: &str, forward: F) -> CommandDisposition
+///
+/// Returns the disposition plus the effect the loop must carry out (the
+/// `/clear` and `/exit` arms need the session/service faces this pure module
+/// does not hold).
+pub fn settle_command_line<F>(
+    model: &mut Model,
+    line: &str,
+    forward: F,
+) -> (CommandDisposition, Option<LocalEffect>)
 where
     F: FnOnce(&str),
 {
-    let disposition = command_disposition(model, line);
+    let outcome = run_local(model, line);
+    let disposition = match &outcome {
+        DetailsOutcome::Applied | DetailsOutcome::Effect(_) => CommandDisposition::Consumed,
+        DetailsOutcome::Failed(_) => CommandDisposition::Rejected,
+        DetailsOutcome::NotLocal => CommandDisposition::Forward,
+    };
     match disposition {
         CommandDisposition::Consumed => {
             model.input.clear();
@@ -67,15 +96,42 @@ where
         CommandDisposition::Rejected => {}
         CommandDisposition::Forward => forward(line),
     }
-    disposition
+    let effect = match outcome {
+        DetailsOutcome::Effect(effect) => Some(effect),
+        _ => None,
+    };
+    (disposition, effect)
 }
 
-/// Applies one `/details` line to the model. The command word must be the
-/// whole first token (`/details` exactly, like every other slash command).
+/// Applies one local command line to the model.
+///
+/// `/details` is applied in place. `/clear` and `/exit` are pure UI commands
+/// whose work belongs to the loop (a fresh session, a process exit), so they
+/// return [`DetailsOutcome::Effect`] and the loop carries it out. Anything
+/// else is [`DetailsOutcome::NotLocal`] and reaches the commands service.
 pub fn run_local(model: &mut Model, line: &str) -> DetailsOutcome {
     let mut tokens = line.split_whitespace();
-    if tokens.next() != Some("/details") {
+    let Some(word) = tokens.next() else {
         return DetailsOutcome::NotLocal;
+    };
+    match word {
+        "/clear" | "/export" | "/exit" => {
+            // These take no arguments, so the argument check must not consume
+            // a token the `/details` arm still has to read.
+            if let Some(token) = tokens.next() {
+                let command = word.trim_start_matches('/');
+                let text = format!("/{command} takes no arguments; got \"{token}\".");
+                model.notice(text.clone(), Level::Error);
+                return DetailsOutcome::Failed(text);
+            }
+            return match word {
+                "/clear" => DetailsOutcome::Effect(LocalEffect::Clear),
+                "/export" => DetailsOutcome::Effect(LocalEffect::Export),
+                _ => DetailsOutcome::Effect(LocalEffect::Exit(0)),
+            };
+        }
+        "/details" => {}
+        _ => return DetailsOutcome::NotLocal,
     }
     let unknown = |model: &mut Model, token: &str| {
         let text = format!("Unknown /details argument \"{token}\". {USAGE}");
@@ -205,16 +261,55 @@ mod tests {
     fn failed_details_stay_local() {
         let mut model = model();
         let mut forwarded = 0;
-        let disposition = settle_command_line(&mut model, "/details bogus", |_| forwarded += 1);
+        let (disposition, effect) =
+            settle_command_line(&mut model, "/details bogus", |_| forwarded += 1);
         assert_eq!(disposition, CommandDisposition::Rejected);
+        assert_eq!(effect, None);
         assert_eq!(forwarded, 0);
-        let disposition =
+        let (disposition, effect) =
             settle_command_line(&mut model, "/details reasoning off", |_| forwarded += 1);
         assert_eq!(disposition, CommandDisposition::Consumed);
+        assert_eq!(effect, None);
         assert_eq!(forwarded, 0);
-        let disposition = settle_command_line(&mut model, "/compact", |_| forwarded += 1);
+        let (disposition, effect) = settle_command_line(&mut model, "/compact", |_| forwarded += 1);
         assert_eq!(disposition, CommandDisposition::Forward);
+        assert_eq!(effect, None);
         assert_eq!(forwarded, 1);
+    }
+
+    #[test]
+    fn clear_and_exit_are_local_effects() {
+        let mut model = model();
+        let mut forwarded = 0;
+        let (disposition, effect) = settle_command_line(&mut model, "/clear", |_| forwarded += 1);
+        assert_eq!(disposition, CommandDisposition::Consumed);
+        assert_eq!(effect, Some(LocalEffect::Clear));
+        let (disposition, effect) = settle_command_line(&mut model, "/export", |_| forwarded += 1);
+        assert_eq!(disposition, CommandDisposition::Consumed);
+        assert_eq!(effect, Some(LocalEffect::Export));
+        let (disposition, effect) = settle_command_line(&mut model, "/exit", |_| forwarded += 1);
+        assert_eq!(disposition, CommandDisposition::Consumed);
+        assert_eq!(effect, Some(LocalEffect::Exit(0)));
+        // Neither reached the commands service.
+        assert_eq!(forwarded, 0);
+    }
+
+    #[test]
+    fn clear_and_exit_reject_arguments_verbatim() {
+        let mut model = model();
+        for (line, command, token) in [
+            ("/clear now", "clear", "now"),
+            ("/export out.zip", "export", "out.zip"),
+            ("/exit 1", "exit", "1"),
+        ] {
+            let DetailsOutcome::Failed(text) = run_local(&mut model, line) else {
+                panic!("{line} must fail locally");
+            };
+            assert_eq!(
+                text,
+                format!("/{command} takes no arguments; got \"{token}\".")
+            );
+        }
     }
 
     #[test]
@@ -226,6 +321,9 @@ mod tests {
             "/detailsx",
             "plain text",
             "/details-on",
+            "/clearx",
+            "/exiting",
+            "/exports",
         ] {
             assert!(matches!(
                 run_local(&mut model, line),

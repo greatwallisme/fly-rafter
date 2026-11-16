@@ -205,6 +205,26 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             }))
             .map_err(|error| format!("image-host-path reply encode failed: {error}"))?)
         }
+        face::METHOD_SAVE_FILE => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
+            let data_text = request
+                .get("data")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "save-file payload requires data".to_owned())?;
+            let data = fr_wire::base64::decode_base64(data_text)
+                .map_err(|error| format!("save-file data must be base64: {error:?}"))?;
+            let name = request
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let reference = state
+                .store
+                .save_file(&data, name.as_deref())
+                .map_err(|error| attachment_error_document(&error))?;
+            Ok(serde_json::to_vec(&reference)
+                .map_err(|error| format!("save-file reply encode failed: {error}"))?)
+        }
         _ => Err(format!("unknown fr-attachment method {method}")),
     }
 }
