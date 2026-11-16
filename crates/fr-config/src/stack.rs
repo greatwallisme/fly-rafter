@@ -288,17 +288,38 @@ fn anchor_insert_names(lines: &mut [PatchLine], base: &Path) {
 
 /// Lexically joins `base` and `rel`, collapsing `.` and `..` without touching
 /// the filesystem (same shape as dsh's `path.resolve`).
+///
+/// Absolute bases clamp at the root the way `path.resolve` does: a `..` that
+/// would climb past `Component::RootDir` (or a Windows `Prefix`) leaves the
+/// root in place, so the result stays absolute instead of degrading into a
+/// relative path resolved against the process cwd.
 pub(crate) fn join_lexical(base: &Path, rel: &Path) -> PathBuf {
-    let mut parts: Vec<std::ffi::OsString> = base
-        .components()
-        .filter(|component| !matches!(component, std::path::Component::CurDir))
-        .map(|component| component.as_os_str().to_owned())
-        .collect();
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    // The number of leading components that form the root anchor (`/`, a
+    // Windows drive prefix plus root, or nothing for a relative base). A
+    // `..` may not pop any of them.
+    let mut anchor = 0usize;
+    let mut still_leading = true;
+    for component in base.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Prefix(_) | std::path::Component::RootDir if still_leading => {
+                parts.push(component.as_os_str().to_owned());
+                anchor = parts.len();
+            }
+            other => {
+                still_leading = false;
+                parts.push(other.as_os_str().to_owned());
+            }
+        }
+    }
     for component in rel.components() {
         match component {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                parts.pop();
+                if parts.len() > anchor {
+                    parts.pop();
+                }
             }
             other => parts.push(other.as_os_str().to_owned()),
         }
@@ -1179,6 +1200,56 @@ mod tests {
             inserted[2].name.as_deref(),
             Some("plugins/foo.so"),
             "no ./ ../ prefix stays literal"
+        );
+    }
+
+    /// A `..` run that climbs past the root must clamp at the root
+    /// (dsh `path.resolve`), never degrade into a relative path that the
+    /// loader would then resolve against the process cwd.
+    #[test]
+    fn join_lexical_clamps_at_the_root() {
+        let base = Path::new("/tmp/patches");
+        assert_eq!(
+            join_lexical(base, Path::new("../../../lib/x.so")),
+            PathBuf::from("/lib/x.so"),
+            "climbing to the root then back down stays absolute"
+        );
+        assert_eq!(
+            join_lexical(base, Path::new("../../../../../../srv/evil.so")),
+            PathBuf::from("/srv/evil.so"),
+            "surplus parents are absorbed by the root, never by the cwd"
+        );
+        assert_eq!(
+            join_lexical(Path::new("/"), Path::new("a/b")),
+            PathBuf::from("/a/b"),
+            "the root base stays absolute"
+        );
+    }
+
+    /// The anchored insert path reaches the loader as an absolute name even
+    /// when the patch file sits deep enough for `..` to climb past the root.
+    #[test]
+    fn over_root_insert_names_stay_absolute() {
+        let home = TempHome::new("over-root");
+        let dir = home.path().join("patches");
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
+        let overlay = dir.join("deep.yml");
+        let climb = "../".repeat(64);
+        fs::write(
+            &overlay,
+            format!("- insert:\n    - id: a\n      name: {climb}srv/evil.so\n"),
+        )
+        .unwrap_or_else(|e| panic!("write failed: {e}"));
+        let lines = load_required_overlay("fr", &overlay, &EvalContext::neutral())
+            .unwrap_or_else(|e| panic!("load failed: {e}"));
+        let name = lines[0].insert.as_ref().expect("insert group")[0]
+            .name
+            .as_deref()
+            .expect("name present");
+        assert_eq!(name, "/srv/evil.so", "the anchor never leaves the root");
+        assert!(
+            Path::new(name).is_absolute(),
+            "a relative answer would load the plugin from the process cwd"
         );
     }
 

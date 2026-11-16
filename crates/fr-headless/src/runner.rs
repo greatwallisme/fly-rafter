@@ -30,7 +30,7 @@
 //! containment is the driver's own contract.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{IsTerminal, Write as _};
+use std::io::{IsTerminal, Read as _, Write as _};
 use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
@@ -1118,7 +1118,6 @@ pub fn run<O: JsonSink + Clone, E: JsonSink>(
 /// The stdio entry the runner thread calls.
 pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) {
     let read_stdin = || -> Result<String, String> {
-        use std::io::Read as _;
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
@@ -1129,11 +1128,15 @@ pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) 
         out: StdoutSink,
         err: StderrSink,
     };
+    // `run`'s parameter is named `stdin_is_tty`: it gates the dsh rule
+    // "no TASK and stdin is a TTY -> usage error". Negating this probe
+    // inverted the whole rule, so piped tasks were refused and a real TTY
+    // hung on the stdin read.
     run(
         argv,
         facts,
         deps,
-        !std::io::stdin().is_terminal(),
+        std::io::stdin().is_terminal(),
         &mut io,
         read_stdin,
     );

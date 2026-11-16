@@ -198,6 +198,12 @@ Scenario: 独占发布与回滚
   当 观察发布路径时
   那么 首发走临时文件加 link 独占发布且逐级目录 fsync，append 失败时文件 truncate 回滚无半行
 
+Scenario: 单元文件原子写的目录 fsync 失败向上传播
+  Test: fsync_directory_refuses_a_missing_directory
+  假设 JSON 单元后端完成 temp 写入与 rename 后要 fsync 父目录
+  当 该目录无法打开时
+  那么 返回错误而非静默跳过（「文件系统不支持目录 fsync」不是吞掉失败的借口，dsh fsyncDirectory 同样让 open 与 sync 抛错）
+
 Scenario: 文件名世代与头版本不一致报错
   Test: filename_header_version_mismatch_refuses
   假设 磁盘文件名为 v4 但头内 version 为 5

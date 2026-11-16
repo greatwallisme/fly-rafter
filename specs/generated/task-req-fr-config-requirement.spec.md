@@ -187,6 +187,12 @@ Scenario: 覆盖行 name 与无前缀相对 name 不锚定
   当 装载该补丁层时
   那么 两处 name 保持原样（匹配器不锚定；无前缀含分隔符 name 保持字面路径）
 
+Scenario: 越根的相对 name 在根处封顶
+  Test: over_root_insert_names_stay_absolute
+  假设 insert 行 name 的 ../ 次数超过锚定目录到根的深度（如 64 级 ../srv/evil.so）
+  当 装载该补丁层时
+  那么 结果在根处封顶并保持绝对（/srv/evil.so，dsh path.resolve 语义），绝不退化为相对 CWD 路径
+
 Scenario: 单行 config 校验失败不阻塞其余槽位
   Test: schema_violation_fails_row_without_blocking
   假设 某插件行的 config 违反其 ConfigSchema

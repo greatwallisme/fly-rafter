@@ -1622,7 +1622,6 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-schema",
- "libc",
  "serde",
  "serde_json",
  "uuid",

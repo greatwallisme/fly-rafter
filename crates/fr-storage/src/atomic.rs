@@ -38,7 +38,7 @@ pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
             file.sync_all()?;
         }
         std::fs::rename(&tmp, path)?;
-        fsync_directory(directory);
+        fsync_directory(directory)?;
         Ok(())
     };
     match publish() {
@@ -64,28 +64,27 @@ fn set_owner_only(file: &File) {
 
 /// Fsyncs a POSIX directory so a just-renamed entry is crash-durable.
 /// Windows rejects directory opens, so it keeps the rename-level
-/// durability.
-fn fsync_directory(path: &Path) {
+/// durability, and dsh returns early there too.
+///
+/// # Errors
+///
+/// Propagates the directory open and the fsync failure: a directory that
+/// cannot be opened is a durability failure, not a filesystem that opted
+/// out (the dsh `fsyncDirectory`, which lets both `open` and `sync` throw).
+fn fsync_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
-        // SAFETY: `open` with these flags returns a directory fd or -1;
-        // `fsync` and `close` consume it per POSIX.
-        let fd = unsafe { libc::open(path.as_os_str().as_encoded_bytes().as_ptr().cast(), flags) };
-        if fd < 0 {
-            // Some filesystems refuse directory fsync; the rename itself
-            // already ordered the entry.
-            return;
-        }
-        // SAFETY: `fd` is a valid open descriptor from the `open` above.
-        let _synced = unsafe { libc::fsync(fd) };
-        // SAFETY: `fd` is still owned by this call.
-        unsafe { libc::close(fd) };
+        // `File::open` builds the C string the syscall needs; handing
+        // `OsStr::as_encoded_bytes()` to `libc::open` directly would read
+        // past the slice, since those bytes carry no terminator.
+        let directory = File::open(path)?;
+        directory.sync_all()?;
     }
     #[cfg(not(unix))]
     {
         let _ = path;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -122,5 +121,15 @@ mod tests {
         let error = write_atomic(&dir.join("unit.json"), "{}\n").unwrap_err();
         assert_ne!(error.to_string(), "");
         std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A directory that cannot be opened is a durability failure, not a
+    /// filesystem that opted out of directory fsync.
+    #[cfg(unix)]
+    #[test]
+    fn fsync_directory_refuses_a_missing_directory() {
+        let dir = std::env::temp_dir().join(format!("fr-storage-gone-{}", Uuid::new_v4()));
+        let error = fsync_directory(&dir).unwrap_err();
+        assert_ne!(error.to_string(), "");
     }
 }

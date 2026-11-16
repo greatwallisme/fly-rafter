@@ -337,6 +337,45 @@ fn json_run_completes_with_the_first_and_last_frames_pinned() {
     assert!(!stderr.contains("fr: reasoning:"), "json mode carries none");
 }
 
+/// The primary documented invocation (`echo "..." | fr headless`): a task
+/// arrives on a piped stdin with no TASK operand and no bare `-`. The TTY
+/// probe used to be negated, so this shape was refused as a missing task
+/// while a real TTY hung on the stdin read.
+#[test]
+fn piped_stdin_supplies_the_task_without_an_operand() {
+    require_artifacts();
+    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let mock = MockMessages::spawn(SSE_BODY);
+    let home = TempHome::new("piped-task");
+    let mut child = boot_command(&home, &mock.base_url())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the fr binary spawns");
+    {
+        let mut stdin = child.stdin.take().expect("the piped stdin");
+        stdin
+            .write_all(b"please run the tests")
+            .expect("the task is written");
+    }
+    let output = child.wait_with_output().expect("the run finishes");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "mocked answer\n", "the piped task drives the run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("a task is required"),
+        "a piped task must not be read as an absent one: {stderr:?}"
+    );
+}
+
 #[test]
 fn default_mode_prints_the_answer_and_streams_reasoning_to_stderr() {
     require_artifacts();
@@ -593,6 +632,38 @@ fn provider_retry_retries_within_the_policy_and_throws_past_the_limit() {
     assert_eq!(count_type(&log, "llm/retry-started"), 5, "each wait lands");
     assert_eq!(count_type(&log, "assistant/attempt"), 6, "six failures");
     assert_eq!(count_type(&log, "assistant/message"), 0, "no commit");
+}
+
+/// A real TTY with no TASK is the dsh usage error, not a stdin read.
+#[test]
+fn a_real_tty_without_a_task_reports_the_usage_error() {
+    require_artifacts();
+    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let home = TempHome::new("tty-usage");
+    // `script` gives the child a controlling terminal on its stdin. A
+    // negated TTY probe made this shape hang on the stdin read instead of
+    // answering the usage error.
+    let output = Command::new("script")
+        .args(["-qec", "exec \"$FR_BIN\" headless --json", "/dev/null"])
+        .env("FR_BIN", env!("CARGO_BIN_EXE_fr"))
+        .env("FR_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("script runs");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a TTY without a task is a usage error, never a hang"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("a task is required"),
+        "the usage error names the missing task: {combined:?}"
+    );
 }
 
 /// The profile selection face: `--profile <name>` and the positional

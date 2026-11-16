@@ -2532,6 +2532,18 @@ Scenario: watch 登记被拒绝即拒绝激活
   当 setup 时
   那么 拒绝整个激活（fail-closed），不进入跨插件注册
 
+Scenario: 受管范围在直接子进程退出后仍存活于后台成员
+  Test: a_survivor_outliving_the_direct_child_keeps_the_range_observable
+  假设 一次 spawn 的直接子进程在组内留下仍存活的后台成员后退出
+  当 查询 wait_for_exit 时
+  那么 不返回已结算，且 terminate 的终止阶梯杀掉该后台成员（组存活探针按正值 pgrp 判定，范围空以 `kill(-pid, 0)` 的 ESRCH 为准）
+
+Scenario: workspace-write 围栏在根目录 root 下不误拒
+  Test: the_root_separator_is_not_doubled
+  假设 workspace-write 模式且 workspaceRoot 为 /
+  当 判定 /home/... 或 /srv/... 是否位于可写根之下时
+  那么 判为包含（root 已以分隔符结尾时不得再补一个分隔符，否则 "//" 前缀匹配任何路径都失败，dsh isLexicallyUnder 语义）
+
 Scenario: 成功 teardown 关闭 schedule 存储域
   Test: a_failed_setup_watches_the_release_targets_and_retries
   假设 激活成功且调度 worker 已 join

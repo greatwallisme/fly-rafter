@@ -556,12 +556,20 @@ fn taskkill_process_tree(pid: u32) {
 
 /// Whether any live process still belongs to the POSIX process group
 /// (the dsh `/proc` member probe, Linux only).
+///
+/// Returns `None` when the process table cannot prove either outcome
+/// (unreadable `/proc`, or no entry carries this group id), matching dsh's
+/// `boolean | undefined`. Callers compare against `Some(false)`; treating
+/// "unobservable" as "empty" is exactly what released the managed range
+/// before its survivors were gone. `process_group_id` is the positive POSIX
+/// group id (`/proc/<pid>/stat` field 5 is always positive).
 #[cfg(target_os = "linux")]
 #[must_use]
-pub fn linux_group_has_live_members(process_group_id: i32) -> bool {
+pub fn linux_group_has_live_members(process_group_id: i32) -> Option<bool> {
     let Ok(proc_dir) = std::fs::read_dir("/proc") else {
-        return true;
+        return None;
     };
+    let mut matched = false;
     for entry in proc_dir.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -580,14 +588,20 @@ pub fn linux_group_has_live_members(process_group_id: i32) -> bool {
         };
         let fields: Vec<&str> = rest.split_whitespace().collect();
         // fields[0] = state (field 3), fields[2] = pgrp (field 5).
-        if let Some(pgrp) = fields.get(2)
-            && let Ok(pgrp) = pgrp.parse::<i32>()
-            && pgrp == process_group_id
-        {
-            return true;
+        let Some(pgrp) = fields.get(2).and_then(|value| value.parse::<i32>().ok()) else {
+            continue;
+        };
+        if pgrp != process_group_id {
+            continue;
+        }
+        matched = true;
+        // A zombie or dead member still holds the group id but is not an
+        // executing one (the dsh `/^[ZXx]$/` exclusion).
+        if !matches!(fields.first(), Some(&("Z" | "X" | "x"))) {
+            return Some(true);
         }
     }
-    false
+    matched.then_some(false)
 }
 
 /// The settled exit facts of one spawn (guarded publication).
@@ -750,10 +764,19 @@ impl SubprocessHandle {
 
     #[cfg(unix)]
     fn posix_range_alive(&self) -> bool {
-        // SAFETY: a raw liveness probe (`kill(-pid, 0)`) with the group
-        // pid recorded at spawn.
-        let probe = unsafe { libc::kill(self.state.group_pid, 0) };
+        // SAFETY: a raw group liveness probe (`kill(-pid, 0)`) with the
+        // group pid recorded at spawn; the negative pid is what makes the
+        // probe ask about the whole managed range (the dsh
+        // `process.kill(-pid, 0)`), not just the direct child.
+        let probe = unsafe { libc::kill(-self.state.group_pid, 0) };
         if probe != 0 {
+            // Only ESRCH proves the range empty. Any other errno (EPERM
+            // and friends) keeps the range reported alive, so a transient
+            // failure cannot make survivors look reaped (the dsh
+            // `ESRCH`-only split).
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+                return true;
+            }
             // The direct child is reaped, but the wait thread still owes
             // the bounded pipe drain and the exit-fact publication: the
             // range is only empty once those facts are on the slot
@@ -763,7 +786,7 @@ impl SubprocessHandle {
             return slot.outcome.is_none() && slot.failed.is_none();
         }
         if self.state.direct_settled.load(Ordering::Acquire)
-            && !linux_group_has_live_members(-self.state.group_pid)
+            && linux_group_has_live_members(self.state.group_pid) == Some(false)
         {
             return false;
         }
@@ -1206,7 +1229,7 @@ fn spawn_waiter(
             // shared-timer-clears-on-exit judgment); the Windows tier
             // keeps the outcome-slot liveness check.
             #[cfg(target_os = "linux")]
-            if !linux_group_has_live_members(-wait_state.group_pid) {
+            if linux_group_has_live_members(wait_state.group_pid) == Some(false) {
                 wait_state.range_gone.store(true, Ordering::Release);
             }
         })
