@@ -336,6 +336,12 @@ Scenario: 行配置缺键回落部署默认
   当 解析行配置时
   那么 取部署默认（身份与 runtime-context 开、64 KiB 指令预算）；非布尔开关与非数字预算拒绝激活，重复 rest 标记的 tool-order 在构造期被注册表拒绝
 
+Scenario: 会话销毁回收组装状态
+  Test: session_disposed_reclaims_the_compose_state
+  假设 某会话已经过一次 compose（其 per-session 组装状态落一行）
+  当 该会话收到 session/disposed 时
+  那么 该行被删除，服务跟踪的会话数回到零（dsh 的 WeakMap 语义）
+
 ## Questions
 
 - Source trace: doc/prd.md#10: 提示词组装全部要点；SECTION_ORDERS 与 CONTEXT_ORDERS 全集以 dsh 源文件 :131/:149 为权威, doc/prd.md#22: 提示词全部以脚本从 dsh 源文件抽取生成常量，禁止手抄, confidence: high（PRD 第 10 节）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）

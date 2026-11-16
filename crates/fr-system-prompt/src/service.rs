@@ -427,6 +427,21 @@ impl PromptService {
     pub const fn registry_mut(&mut self) -> &mut SystemPromptRegistry {
         &mut self.registry
     }
+
+    /// Drops one session's compose state (the `session/disposed`
+    /// reclamation: the dsh reference keeps `instructionVersions` and
+    /// `baselinePreparations` in `WeakMap`s that die with the session
+    /// object, so the fr tables must be told explicitly).
+    pub fn forget_session(&mut self, session: &str) {
+        self.sessions.remove(session);
+    }
+
+    /// The number of sessions the compose state still remembers (the
+    /// reclamation probe).
+    #[must_use]
+    pub fn tracked_session_count(&self) -> usize {
+        self.sessions.len()
+    }
 }
 
 fn default_home() -> String {

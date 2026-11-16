@@ -194,6 +194,12 @@ Scenario: /compact 空闲限定与文案
   当 结算时
   那么 报 manual compaction requires an idle agent with no waking queued work；空闲成功时回 Compacted N history items (~M tokens).，无历史回 No compactable history yet.
 
+Scenario: 会话销毁回收每会话溢出行
+  Test: session_disposed_reclaims_the_overflow_rows
+  假设 某会话发生过一次上下文溢出恢复（计数器与溢出标记各落一行）
+  当 该会话收到 session/disposed 时
+  那么 两行都被删除；同名会话再次溢出时按首次溢出裁决重试而不是读到陈旧预算
+
 ## Questions
 
 - Source trace: doc/prd.md#12: 契约与默认后端对齐 compaction/compaction-basic；summarizer.ts:33 逐字；剪枝参数；图片卸载；spill max-inline-tokens 12500；/compact 触发, confidence: high

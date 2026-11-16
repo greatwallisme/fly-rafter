@@ -86,6 +86,10 @@ pub const EV_STATUS: u32 = 2;
 pub const EV_SESSION_EVENT: u32 = 3;
 /// The listened event ids the descriptor's listen map binds.
 pub const EV_REQUEST_ERROR: u32 = 4;
+/// The session lifecycle's terminal edge (the per-session table
+/// reclamation; the dsh reference's `WeakMap` dies with the session
+/// object).
+pub const EV_DISPOSED: u32 = 5;
 
 /// The descriptor the loader consumes: provides the `'compaction'` and
 /// `'spill-store'` services (the fr-sandbox two-service precedent), injects
@@ -100,7 +104,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"compaction\",\"spill-store\"],\"inject\":[\"llm\",",
     "\"token-meter\",\"session-persistence\",\"agent\",\"tools\"],",
     "\"listen\":{\"agent/pre-step\":1,\"agent/status\":2,\"session/event\":3,",
-    "\"agent/request-error\":4}}"
+    "\"agent/request-error\":4,\"session/disposed\":5}}"
 )
 .as_bytes();
 
@@ -127,6 +131,14 @@ struct StatusMirror {
 struct SessionEventMirror {
     session_id: String,
     event: serde_json::Value,
+}
+
+/// The consumer-side wire mirror of the `session/disposed` payload: the
+/// terminal edge names the session only.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DisposedMirror {
+    session_id: String,
 }
 
 /// The consumer-side wire mirror of the `agent/request-error` payload's
@@ -1303,6 +1315,21 @@ pub fn handle_session_event(state: &mut ShellState, payload: &[u8]) -> Result<()
     Ok(())
 }
 
+/// Handles one `session/disposed` crossing: the session's per-session
+/// rows leave with it (the dsh `WeakMap` reclamation — `overflowRetries`
+/// and `overflowAgents` both die with the session object there).
+///
+/// # Errors
+///
+/// Returns the failure text for a malformed payload.
+pub fn handle_session_disposed(state: &mut ShellState, payload: &[u8]) -> Result<(), String> {
+    let event: DisposedMirror = serde_json::from_slice(payload)
+        .map_err(|error| format!("session/disposed payload is invalid: {error}"))?;
+    state.overflow_retries.remove(&event.session_id);
+    state.overflow_sessions.remove(&event.session_id);
+    Ok(())
+}
+
 /// Runs the request-error image-offload arm: the durable surface
 /// repair (the dsh listener's offload-and-retry ruling).
 ///
@@ -2162,6 +2189,7 @@ unsafe extern "C" fn on_event(
         EV_PRE_STEP => handle_pre_step(state, payload).map(|()| None),
         EV_STATUS => handle_status(state, payload).map(|()| None),
         EV_SESSION_EVENT => handle_session_event(state, payload).map(|()| None),
+        EV_DISPOSED => handle_session_disposed(state, payload).map(|()| None),
         EV_REQUEST_ERROR => handle_request_error(state, payload).map(|retry| {
             retry.then(|| {
                 // The short-circuit chain value (the dsh
@@ -2299,7 +2327,8 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 #[cfg(test)]
 mod tests {
     use super::{
-        EV_PRE_STEP, EV_REQUEST_ERROR, EV_SESSION_EVENT, EV_STATUS, MODE_WATERFALL, ShellState,
+        EV_DISPOSED, EV_PRE_STEP, EV_REQUEST_ERROR, EV_SESSION_EVENT, EV_STATUS, MODE_WATERFALL,
+        ShellState,
     };
     use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     use crate::config::resolve_config;
@@ -3187,6 +3216,56 @@ mod tests {
         assert_eq!(
             reply, RETRY_CHAIN_VALUE,
             "the reset sequence rules a retry again"
+        );
+        state.join_relay();
+    }
+
+    /// The session's terminal edge reclaims both per-session rows: a
+    /// disposed session leaves no overflow counter and no overflow mark,
+    /// so an id reuse starts from a clean sequence (the dsh `WeakMap`
+    /// reclamation).
+    #[test]
+    fn session_disposed_reclaims_the_overflow_rows() {
+        let (_sessions_root, mut state, _host) = harness(
+            "disposed",
+            vec![
+                checkpoint_batch("first checkpoint"),
+                checkpoint_batch("second checkpoint"),
+            ],
+            true,
+        );
+        let failure =
+            br#"{"sessionId":"s1","failure":{"message":"window","code":"CONTEXT_WINDOW_EXCEEDED"}}"#;
+        let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(reply, RETRY_CHAIN_VALUE, "the overflow marks the session");
+        assert!(
+            state.overflow_sessions.contains("s1"),
+            "the overflow mark lands on the session row"
+        );
+        assert!(
+            state.overflow_retries.contains_key("s1"),
+            "the retry counter lands on the session row"
+        );
+
+        let (status, _reply) = drive(&mut state, EV_DISPOSED, br#"{"sessionId":"s1"}"#);
+        assert_eq!(status, STATUS_OK);
+        assert!(
+            !state.overflow_sessions.contains("s1"),
+            "the disposed session leaves no overflow mark"
+        );
+        assert!(
+            !state.overflow_retries.contains_key("s1"),
+            "the disposed session leaves no retry counter"
+        );
+
+        // A same-id session starts from a clean sequence: the first
+        // overflow rules a retry again instead of reading a stale budget.
+        let (status, reply) = drive(&mut state, EV_REQUEST_ERROR, failure);
+        assert_eq!(status, STATUS_OK);
+        assert_eq!(
+            reply, RETRY_CHAIN_VALUE,
+            "the fresh session rules a retry on its first overflow"
         );
         state.join_relay();
     }
@@ -4134,6 +4213,7 @@ mod tests {
                 "agent/status": 2,
                 "session/event": 3,
                 "agent/request-error": 4,
+                "session/disposed": 5,
             })
         );
     }

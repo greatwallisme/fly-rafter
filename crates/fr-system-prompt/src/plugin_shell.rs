@@ -27,8 +27,16 @@ pub use crate::service::{
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-system-prompt";
 
+/// The listened event id the descriptor's listen map binds.
+///
+/// The session lifecycle's terminal edge, which reclaims the per-session
+/// compose state (the dsh reference keeps those rows in `WeakMap`s that
+/// die with the session object).
+pub const EV_DISPOSED: u32 = 1;
+
 /// The descriptor the loader consumes: the `system-prompt` service over
-/// the dynamic channel, no injected dependencies or listeners. The
+/// the dynamic channel, no injected dependencies, one listener on the
+/// session lifecycle's terminal edge. The
 /// registered sections' textProvider endpoints ride runtime grants (the
 /// D31 lane the providers' own setups take — the approval section's
 /// identical judgment), not inject declarations: declaring them here
@@ -39,7 +47,8 @@ pub const PLUGIN_NAME: &str = "fr-system-prompt";
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-system-prompt\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"system-prompt\"],\"inject\":[],\"listen\":{}}"
+    "\",\"provide\":[\"system-prompt\"],\"inject\":[],\"listen\":",
+    "{\"session/disposed\":1}}"
 )
 .as_bytes();
 
@@ -339,20 +348,63 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared; the descriptor's listen map stays empty,
-    // so the host never routes events here.
-    STATUS_FAILED
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
+        // for `in_len` readable bytes per the host contract.
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+    };
+    // SAFETY: the handle was produced by `setup` and is valid until the
+    // matching `teardown`; the host serializes events against calls.
+    let state = unsafe { &mut *(handle.cast::<ShellState>()) };
+    let outcome = match event {
+        EV_DISPOSED => handle_session_disposed(state, payload),
+        other => Err(format!("unknown system-prompt event {other}")),
+    };
+    let (status, body) = match outcome {
+        Ok(()) => (STATUS_OK, b"{}".to_vec()),
+        Err(message) => (
+            STATUS_FAILED,
+            serde_json::json!({ "error": message })
+                .to_string()
+                .into_bytes(),
+        ),
+    };
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(&body, out, cap, out_len) } {
+        status
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+/// Handles one `session/disposed` crossing: the session's compose state
+/// leaves with it (the dsh `WeakMap` reclamation, `instructionVersions`
+/// and `baselinePreparations` both).
+fn handle_session_disposed(state: &mut ShellState, payload: &[u8]) -> Result<(), String> {
+    let session = serde_json::from_slice::<serde_json::Value>(payload)
+        .map_err(|error| format!("session/disposed payload is invalid: {error}"))?
+        .get("sessionId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "session/disposed payload requires sessionId".to_owned())?
+        .to_owned();
+    state.service.forget_session(&session);
+    Ok(())
 }
 
 const unsafe extern "C" fn on_next(
@@ -417,7 +469,51 @@ mod tests {
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["provide"][0], "system-prompt");
         assert_eq!(parsed["inject"], serde_json::json!([]));
-        assert_eq!(parsed["listen"], serde_json::json!({}));
+        assert_eq!(
+            parsed["listen"],
+            serde_json::json!({ "session/disposed": 1 })
+        );
+    }
+
+    /// The session's terminal edge reclaims the per-session compose state:
+    /// the dsh reference keeps `instructionVersions` /
+    /// `baselinePreparations` in `WeakMap`s, so nothing there can outlive
+    /// the session object; the fr table must be told.
+    #[test]
+    fn session_disposed_reclaims_the_compose_state() {
+        let mut state =
+            ShellState::try_new(None, &RowConfig::default()).expect("default configuration");
+        let compose = br#"{"sessionId":"s1","cwd":"/tmp"}"#;
+        dispatch(&mut state, super::METHOD_COMPOSE_INSTRUCTIONS, compose)
+            .expect("compose creates the session row");
+        assert_eq!(state.service.tracked_session_count(), 1);
+
+        let disposed = br#"{"sessionId":"s1"}"#;
+        let mut reply = [0u8; 16];
+        let mut written = 0usize;
+        // SAFETY: the state was built by `try_new` in this test and is
+        // live for the call; the payload, reply buffer, and length slot
+        // are local stack values valid for their stated lengths.
+        let outcome = unsafe {
+            super::on_event(
+                (&raw mut state).cast::<std::os::raw::c_void>(),
+                super::EV_DISPOSED,
+                0,
+                disposed.as_ptr(),
+                disposed.len(),
+                0,
+                reply.as_mut_ptr(),
+                reply.len(),
+                &raw mut written,
+            )
+        };
+        assert_eq!(outcome, dougong_abi::STATUS_OK);
+        assert_eq!(&reply[..written], b"{}");
+        assert_eq!(
+            state.service.tracked_session_count(),
+            0,
+            "the disposed session leaves no compose row"
+        );
     }
 
     #[test]
