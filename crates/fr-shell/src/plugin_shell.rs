@@ -268,12 +268,271 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// One activation row's config (dsh `dsh-shell` Config): the jobs-local
+/// registry bounds, the foreground bash executor budgets, and the
+/// persistent-terminal backend bounds.
+///
+/// Absent keys keep the baked bundle values, so an unpatched row behaves
+/// exactly as before the channel existed. A row that names a key
+/// outranks the bake (PRD 6.1/6.3). Resolvers still validate: a row the
+/// rail accepts but a resolver refuses declines the activation.
+#[derive(Debug, Clone)]
+pub struct RowConfig {
+    pub(crate) registry: crate::jobs_local::RegistryConfig,
+    pub(crate) executor: crate::executors::ExecutorConfig,
+    pub(crate) backend: crate::terminal_bash::RawBackendConfig,
+}
+
+impl Default for RowConfig {
+    fn default() -> Self {
+        Self {
+            registry: crate::jobs_local::RegistryConfig::default(),
+            executor: crate::executors::ExecutorConfigs::bundle().bash,
+            backend: crate::terminal_bash::RawBackendConfig::default(),
+        }
+    }
+}
+
+/// The three typed readers the row parser shares: a kebab-case wire key
+/// maps to one domain field, and a wrong shape refuses the activation
+/// rather than silently falling back.
+struct RowReader<'a> {
+    value: &'a serde_json::Value,
+}
+
+impl RowReader<'_> {
+    fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.value.get(key).filter(|item| !item.is_null())
+    }
+
+    fn integer(&self, key: &str) -> Result<Option<i64>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::Number(number)) => number
+                .as_i64()
+                .map(Some)
+                .ok_or_else(|| format!("fr-shell config: {key} must be an integer")),
+            Some(_) => Err(format!("fr-shell config: {key} must be an integer")),
+        }
+    }
+
+    fn number(&self, key: &str) -> Result<Option<f64>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::Number(number)) => number
+                .as_f64()
+                .map(Some)
+                .ok_or_else(|| format!("fr-shell config: {key} must be a finite number")),
+            Some(_) => Err(format!("fr-shell config: {key} must be a number")),
+        }
+    }
+
+    fn string(&self, key: &str) -> Result<Option<String>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("fr-shell config: {key} must be a string")),
+        }
+    }
+
+    fn strings(&self, key: &str) -> Result<Option<Vec<String>>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    item.as_str().map(str::to_owned).ok_or_else(|| {
+                        format!("fr-shell config: {key} must be an array of strings")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(format!(
+                "fr-shell config: {key} must be an array of strings"
+            )),
+        }
+    }
+}
+
+/// Converts one non-negative row integer to the field's width; a
+/// negative or overflowing value refuses the activation.
+fn row_unsigned<T>(key: &str, parsed: i64) -> Result<T, String>
+where
+    T: TryFrom<u64>,
+{
+    let unsigned = u64::try_from(parsed)
+        .map_err(|error| format!("fr-shell config: {key} must be non-negative: {error}"))?;
+    T::try_from(unsigned)
+        .map_err(|_ignored| format!("fr-shell config: {key} exceeds the platform integer width"))
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
+    /// yields the baked values. Unknown keys are ignored (the assembly
+    /// rail owns the closed-object gate).
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes).map_err(|error| format!("fr-shell config: {error}"))?
+        };
+        if value.is_null() {
+            return Ok(Self::default());
+        }
+        let mut config = Self::default();
+        let row = RowReader { value: &value };
+        // The jobs-local group.
+        if let Some(parsed) = row.integer("max-concurrent-jobs-per-owner")? {
+            config.registry.max_concurrent_jobs_per_owner =
+                row_unsigned("max-concurrent-jobs-per-owner", parsed)?;
+        }
+        if let Some(parsed) = row.integer("retain-bytes")? {
+            config.registry.retain_bytes = row_unsigned("retain-bytes", parsed)?;
+        }
+        if let Some(parsed) = row.integer("settled-retain-bytes")? {
+            config.registry.settled_retain_bytes = row_unsigned("settled-retain-bytes", parsed)?;
+        }
+        if let Some(parsed) = row.integer("pump-poll-ms")? {
+            config.registry.pump_poll_ms = row_unsigned("pump-poll-ms", parsed)?;
+        }
+        // The foreground bash executor group.
+        if let Some(group) = row.get("bash-local") {
+            if !group.is_object() {
+                return Err("fr-shell config: bash-local must be an object".to_owned());
+            }
+            let group_row = RowReader { value: group };
+            if let Some(cwd) = group_row.string("cwd")? {
+                config.executor.cwd = Some(cwd);
+            }
+            if let Some(parsed) = group_row.number("timeout-ms")? {
+                config.executor.timeout_ms = parsed;
+            }
+            if let Some(parsed) = group_row.number("max-timeout-ms")? {
+                config.executor.max_timeout_ms = parsed;
+            }
+            if let Some(parsed) = group_row.number("max-output-bytes")? {
+                config.executor.max_output_bytes = parsed;
+            }
+        }
+        // The persistent-terminal backend group.
+        config.backend.backend_type = row.string("backend-type")?;
+        if let Some(word) = row.string("shell-dialect")? {
+            config.backend.shell_dialect = Some(match word.as_str() {
+                "bash" => crate::terminal_session::ShellDialect::Bash,
+                "pwsh" => crate::terminal_session::ShellDialect::Pwsh,
+                other => {
+                    return Err(format!(
+                        "fr-shell config: unknown shell-dialect {other:?} (known: `bash`, `pwsh`)"
+                    ));
+                }
+            });
+        }
+        config.backend.shell_path = row.string("shell-path")?;
+        config.backend.shell_args = row.strings("shell-args")?;
+        if let Some(parsed) = row.number("rows")? {
+            config.backend.rows = Some(row_number_u16("rows", parsed)?);
+        }
+        if let Some(parsed) = row.number("cols")? {
+            config.backend.cols = Some(row_number_u16("cols", parsed)?);
+        }
+        if let Some(parsed) = row.number("scrollback-lines")? {
+            config.backend.scrollback_lines = Some(row_number_usize("scrollback-lines", parsed)?);
+        }
+        if let Some(parsed) = row.number("scrollback-max-bytes")? {
+            config.backend.scrollback_max_bytes =
+                Some(row_number_usize("scrollback-max-bytes", parsed)?);
+        }
+        if let Some(parsed) = row.number("max-read-bytes")? {
+            config.backend.max_read_bytes = Some(row_number_usize("max-read-bytes", parsed)?);
+        }
+        for (key, slot) in [
+            ("poll-interval-ms", &mut config.backend.poll_interval_ms),
+            (
+                "exact-probe-after-ms",
+                &mut config.backend.exact_probe_after_ms,
+            ),
+            ("idle-silence-ms", &mut config.backend.idle_silence_ms),
+            ("handoff-grace-ms", &mut config.backend.handoff_grace_ms),
+            (
+                "prompt-tail-grace-ms",
+                &mut config.backend.prompt_tail_grace_ms,
+            ),
+            ("timeout-ms", &mut config.backend.timeout_ms),
+            ("dispose-grace-ms", &mut config.backend.dispose_grace_ms),
+        ] {
+            if let Some(parsed) = row.number(key)? {
+                *slot = Some(row_number_u64(key, parsed)?);
+            }
+        }
+        Ok(config)
+    }
+}
+
+/// Converts one rail-typed number to a terminal dimension; negative,
+/// fractional, or out-of-range values refuse the activation.
+fn row_number_u16(key: &str, value: f64) -> Result<u16, String> {
+    let truncated = value.trunc();
+    if !truncated.is_finite() || truncated < 0.0 || truncated > f64::from(u16::MAX) {
+        return Err(format!(
+            "fr-shell config: {key} must fit a terminal dimension"
+        ));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the guard above bounds the value to 0..=u16::MAX"
+    )]
+    Ok(truncated as u16)
+}
+
+/// Converts one rail-typed number to a byte or line count.
+fn row_number_usize(key: &str, value: f64) -> Result<usize, String> {
+    let truncated = value.trunc();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the comparison only bounds the value; the accepted range stays far below 2^53"
+    )]
+    let ceiling = usize::MAX as f64;
+    if !truncated.is_finite() || truncated < 0.0 || truncated > ceiling {
+        return Err(format!(
+            "fr-shell config: {key} must be a non-negative count"
+        ));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the guard above bounds the value to 0..=usize::MAX"
+    )]
+    Ok(truncated as usize)
+}
+
+/// Converts one rail-typed number to an unsigned millisecond duration.
+fn row_number_u64(key: &str, value: f64) -> Result<u64, String> {
+    let truncated = value.trunc();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the comparison only bounds the value; the accepted range stays far below 2^53"
+    )]
+    let ceiling = u64::MAX as f64;
+    if !truncated.is_finite() || truncated < 0.0 || truncated > ceiling {
+        return Err(format!(
+            "fr-shell config: {key} must be a non-negative millisecond duration"
+        ));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the guard above bounds the value to 0..=u64::MAX"
+    )]
+    Ok(truncated as u64)
+}
+
 impl ShellState {
     /// Assembles the state over one copied vtable, wiring the whole
     /// registration sequence; `None` declines the activation
     /// fail-closed.
     #[must_use]
-    pub fn try_new(link: Option<HostLink>) -> Option<Self> {
+    pub fn try_new(link: Option<HostLink>, config: &RowConfig) -> Option<Self> {
         let link = link?;
         // The durable lifecycle vocabulary (duplicates fail closed at
         // the session service).
@@ -306,7 +565,7 @@ impl ShellState {
 
         let sessions = Arc::new(WireSessionLog { link });
         let announce = Arc::new(WireJobAnnounce { link });
-        let registry = LocalJobRegistry::new(sessions, announce);
+        let registry = LocalJobRegistry::with_config(sessions, announce, config.registry.clone());
         let confine = Arc::new(WireConfine { link });
         let policy = Arc::new(WirePolicy { link });
         // The owner-liveness closure (the dsh ctx.agents.get(id)===owner
@@ -321,8 +580,12 @@ impl ShellState {
             registry,
             confine,
             policy,
-            ExecutorConfigs::bundle(),
+            ExecutorConfigs {
+                bash: config.executor.clone(),
+                pwsh: ExecutorConfigs::bundle().pwsh,
+            },
             Arc::clone(&terminals),
+            &config.backend,
         )
         .ok()?;
         Some(Self { service })
@@ -368,21 +631,25 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-shell", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable
+        // for this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-shell", &config_value).is_err() {
+        return std::ptr::null_mut();
     }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row the rail accepts but the reader cannot honour declines
+        // the activation fail-closed.
+        return std::ptr::null_mut();
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -390,7 +657,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(link) else {
+    let Some(state) = ShellState::try_new(link, &row) else {
         // Decline activation (null handle): a half-wired shell seam
         // must not exist.
         return std::ptr::null_mut();
@@ -493,3 +760,167 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     on_next,
     teardown,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::RowConfig;
+    use dougong_abi::{HostExports, STATUS_OK};
+
+    /// The require face answers the sandbox reads with a danger policy and
+    /// every other call with an empty object; the grant face succeeds.
+    unsafe extern "C" fn accepting_require(
+        _host: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the name buffer is valid for `service_len` per the
+        // vtable contract.
+        let service = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+        };
+        let reply: &[u8] = match service.as_str() {
+            fr_wire::services::sandbox_policy::SERVICE_NAME => {
+                br#"{"mode":"danger-full-access","workspace_root":"/tmp"}"#
+            }
+            _ => b"{}",
+        };
+        // SAFETY: caller-owned out-buffer contract (the export-table
+        // contract every fake vtable follows).
+        if unsafe { dougong_abi::write_out(reply, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn accepting_grant(
+        _host: *mut std::ffi::c_void,
+        _target: *const u8,
+        _target_len: usize,
+        _granted: *const u8,
+        _granted_len: usize,
+    ) -> i32 {
+        STATUS_OK
+    }
+
+    /// A host whose require and grant faces always succeed; the rest stay
+    /// inert (this shell drives no other arm during activation).
+    fn accepting_host() -> HostExports {
+        HostExports {
+            require: accepting_require,
+            grant: accepting_grant,
+            ..fr_wire::vtable::inert_host_exports()
+        }
+    }
+
+    /// The activation row outranks the baked bundle values the shell
+    /// resolves from. The regression this pins: the shell validated the
+    /// row and then assembled every config from the baked defaults, so
+    /// the 26 declared keys had no effect.
+    #[test]
+    fn the_row_config_reaches_every_group() {
+        let row = RowConfig::parse(
+            br#"{
+                "max-concurrent-jobs-per-owner": 2,
+                "retain-bytes": 4096,
+                "pump-poll-ms": 25,
+                "backend-type": "pty-other",
+                "shell-dialect": "bash",
+                "shell-args": ["-NoLogo"],
+                "rows": 24,
+                "cols": 80,
+                "scrollback-lines": 512,
+                "timeout-ms": 4321,
+                "bash-local": {"timeout-ms": 1234, "max-output-bytes": 8192}
+            }"#,
+        )
+        .expect("row config");
+        assert_eq!(row.registry.max_concurrent_jobs_per_owner, 2);
+        assert_eq!(row.registry.retain_bytes, 4096);
+        assert_eq!(row.registry.pump_poll_ms, 25);
+        assert_eq!(row.backend.backend_type.as_deref(), Some("pty-other"));
+        assert_eq!(
+            row.backend.shell_dialect,
+            Some(crate::terminal_session::ShellDialect::Bash)
+        );
+        assert_eq!(
+            row.backend.shell_args.as_deref(),
+            Some(&["-NoLogo".to_owned()][..])
+        );
+        assert_eq!(row.backend.rows, Some(24));
+        assert_eq!(row.backend.cols, Some(80));
+        assert_eq!(row.backend.scrollback_lines, Some(512));
+        assert_eq!(row.backend.timeout_ms, Some(4321));
+        assert_eq!(row.executor.timeout_ms, 1234.0);
+        assert_eq!(row.executor.max_output_bytes, 8192.0);
+        // The row lands on the resolved backend configuration the
+        // terminal family consumes.
+        let resolved = crate::terminal_bash::resolve_config(&row.backend).expect("resolved");
+        assert_eq!(resolved.session.rows, 24);
+        assert_eq!(resolved.session.timeout_ms, 4321);
+        assert_eq!(resolved.backend_type, "pty-other");
+    }
+
+    /// The wired service carries the row's executor budget: a shorter
+    /// row timeout reaches the resolved exec spec. This is the assertion
+    /// that actually fails when the row is parsed but not threaded.
+    #[test]
+    fn the_row_config_reaches_the_wired_service() {
+        let row = RowConfig::parse(br#"{"bash-local":{"timeout-ms":1234}}"#).expect("row config");
+        let host = accepting_host();
+        let link = super::HostLink::new(host);
+        let state = super::ShellState::try_new(Some(link), &row).expect("activation");
+        let executor = state
+            .service()
+            .executor(crate::executors::ShellKind::Bash)
+            .expect("the bash executor mounts");
+        let spec = executor
+            .resolve(crate::executors::ShellExecRequest {
+                command: "echo hi".to_owned(),
+                workdir: None,
+                timeout_ms: None,
+                on_expiry: None,
+                stdout_max_bytes: None,
+                stdin: None,
+                env: None,
+                fr_env: None,
+                sandbox_policy: None,
+            })
+            .expect("resolve");
+        assert_eq!(spec.timeout_ms, 1234.0, "the row's bash-local timeout wins");
+    }
+
+    /// An absent key keeps the baked value; a malformed value refuses
+    /// instead of silently falling back.
+    #[test]
+    fn an_absent_row_key_keeps_the_baked_values() {
+        assert_eq!(
+            RowConfig::parse(b"null")
+                .expect("absent row")
+                .registry
+                .retain_bytes,
+            RowConfig::default().registry.retain_bytes
+        );
+        let defaults = RowConfig::parse(b"{}").expect("empty row");
+        assert_eq!(defaults.registry.max_concurrent_jobs_per_owner, 10);
+        assert_eq!(defaults.executor.timeout_ms, 60_000.0);
+        assert_eq!(defaults.backend.backend_type, None);
+        for bytes in [
+            br#"{"max-concurrent-jobs-per-owner":-1}"#.as_slice(),
+            br#"{"max-concurrent-jobs-per-owner":"many"}"#.as_slice(),
+            br#"{"shell-dialect":"fish"}"#.as_slice(),
+            br#"{"rows":-4}"#.as_slice(),
+            br#"{"bash-local":{"timeout-ms":"soon"}}"#.as_slice(),
+            br#"{"bash-local":7}"#.as_slice(),
+            br#"{"shell-args":[7]}"#.as_slice(),
+        ] {
+            assert!(RowConfig::parse(bytes).is_err(), "{bytes:?}");
+        }
+    }
+}

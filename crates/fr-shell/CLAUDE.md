@@ -11,7 +11,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — 激活：声明两个 durable job 生命周期事件、装配 registry 与 executor；任一拒绝 fail-closed。
+- `src/plugin_shell.rs` — 激活：声明两个 durable job 生命周期事件、装配 registry 与 executor；任一拒绝 fail-closed。激活行三组键（jobs-local / `bash-local` / 终端后端）经 `RowConfig` 落到对应结构，键缺席回落烘焙值。
 - `src/service.rs` — 四分带 wire 服务面（subprocess/jobs/shell/terminals）。
 - `src/executors.rs` — 四种 dsh executor 变体合一执行模型。
 - `src/subprocess.rs` — 进程 plumbing：完整 spawn、per-stream stdio、tail-keep 与私有 spill 文件。

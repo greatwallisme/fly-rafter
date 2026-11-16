@@ -395,10 +395,13 @@ impl ShellService {
         policy: Arc<dyn PolicyResolve>,
         configs: executors::ExecutorConfigs,
         terminals: Arc<TerminalRegistry>,
+        backend: &crate::terminal_bash::RawBackendConfig,
     ) -> Result<Self, String> {
+        // The backend row reaches the resolver here; the baked opt-in
+        // still decides whether the terminal family mounts at all (the
+        // dsh base bundle assembles no terminal rows).
         if crate::terminal_bash::BAKED_TERMINAL_BACKEND {
-            let raw = crate::terminal_bash::RawBackendConfig::default();
-            let resolved = crate::terminal_bash::resolve_config(&raw)?;
+            let resolved = crate::terminal_bash::resolve_config(backend)?;
             let backend = crate::terminal_bash::BashTerminalBackend::new(
                 resolved,
                 Arc::clone(&confine),
@@ -1630,6 +1633,7 @@ mod tests {
             Arc::new(DangerPolicy),
             executors::ExecutorConfigs::default_configs(),
             test_terminals(),
+            &crate::terminal_bash::RawBackendConfig::default(),
         )
         .expect("service")
     }
@@ -1841,6 +1845,7 @@ mod tests {
             }),
             executors::ExecutorConfigs::default_configs(),
             test_terminals(),
+            &crate::terminal_bash::RawBackendConfig::default(),
         )
         .expect("service");
         let resolve: Value = serde_json::from_slice(
@@ -2384,6 +2389,7 @@ mod tests {
             Arc::new(DangerPolicy),
             executors::ExecutorConfigs::bundle(),
             test_terminals(),
+            &crate::terminal_bash::RawBackendConfig::default(),
         )
         .expect("service");
         let base =
@@ -2458,6 +2464,7 @@ mod tests {
             Arc::new(DangerPolicy),
             executors::ExecutorConfigs::default_configs(),
             terminals,
+            &crate::terminal_bash::RawBackendConfig::default(),
         )
         .expect("service")
     }

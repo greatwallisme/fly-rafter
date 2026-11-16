@@ -2562,6 +2562,18 @@ Scenario: 附件行配置缺键回落部署默认
   当 解析行配置时
   那么 取部署默认；非整数限额与非字符串 home 拒绝解析，零限额在存储校验期被拒
 
+场景: shell 行配置驱动执行器预算
+  测试: the_row_config_reaches_the_wired_service
+  假设 激活行写 bash-local.timeout-ms=1234
+  当 setup 解析行配置并装配 shell 服务时
+  那么 bash 执行器解析出的 timeout 为 1234ms，而不是 bundle 烘焙的 60000ms
+
+场景: shell 行配置缺键回落烘焙值
+  测试: an_absent_row_key_keeps_the_baked_values
+  假设 激活行 config 为空对象
+  当 解析行配置时
+  那么 取烘焙值（每 owner 并发 10、bash timeout 60s、无 backend-type 覆盖）；负数/非整数/词表外 shell-dialect 与错误的 bash-local 形状拒绝激活，且 jobs-local 与终端后端两组键均可经行值覆盖
+
 ## Questions
 
 - Source trace: doc/prd.md#17: 内置工具清单与关键语义；参数级 schema 权威来源 docs/tool-catalog.md, doc/prd.md#22: ripgrep 分发对策, confidence: high（清单级；参数级以 catalog 为权威）
