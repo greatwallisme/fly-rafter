@@ -619,6 +619,14 @@ pub struct SubprocessHandle {
     collected: Option<(Arc<OutputCollector>, Arc<OutputCollector>)>,
 }
 
+/// The host-exit face of one managed range (the `atexit` registry's
+/// target): the synchronous SIGKILL leg, with no timers and no awaits.
+impl crate::host_exit::HostExitTarget for SubprocessHandle {
+    fn terminate_for_host_exit(&self) {
+        Self::terminate_for_host_exit(self);
+    }
+}
+
 struct HandleState {
     /// The direct child's exit facts once settled.
     outcome: Mutex<OutcomeSlot>,
@@ -739,6 +747,12 @@ impl SubprocessHandle {
         }
     }
 
+    /// The managed range's process group id (the host-exit registry key).
+    #[must_use]
+    pub fn group_pid_for_test(&self) -> i32 {
+        self.state.group_pid
+    }
+
     /// Whether the managed range still holds a live member.
     #[must_use]
     fn range_alive(&self) -> bool {
@@ -799,6 +813,10 @@ impl SubprocessHandle {
     pub fn wait_for_exit(&self, deadline: Option<Instant>) -> bool {
         loop {
             if !self.range_alive() {
+                // The range is observed empty: drop the host-exit
+                // registration so the registry neither pins this handle nor
+                // lets a later spawn reuse the group id.
+                crate::host_exit::retire(self.state.group_pid);
                 return true;
             }
             if let Some(deadline) = deadline
@@ -1066,13 +1084,23 @@ pub fn spawn_detailed(
     let pid = child.id();
     let collected = drain_stdin_and_wire_collectors(spec, &mut child);
     let state = Arc::new(new_handle_state(pid, spec.grace_ms));
+    // The host-exit registration: the process-exit handler SIGKILLs this
+    // range if the graceful teardown outlives the shutdown grace (the dsh
+    // `process 'exit'` listener). The wait thread retires it once the range
+    // is observed gone.
+    let registered: Arc<dyn crate::host_exit::HostExitTarget> = Arc::new(SubprocessHandle {
+        pid,
+        state: Arc::clone(&state),
+        collected: collected.clone(),
+    });
+    crate::host_exit::register(group_pid_of(pid), Arc::clone(&registered));
     if matches!(spec.stdio.stdin, StdinMode::Stream) {
         *recover(&state.stream_stdin) = child.stdin.take();
     }
 
     // The direct-outcome thread: waits the child, then the bounded pipe
     // drain (the dsh `pipeDrainTimer`), then publishes the outcome.
-    let waiter = spawn_waiter(&state, child, collected.clone());
+    let waiter = spawn_waiter(&state, child, collected.clone(), Arc::clone(&registered));
     if let Some(waiter) = waiter {
         *recover(&state.waiter) = Some(waiter);
     }
@@ -1185,6 +1213,7 @@ fn spawn_waiter(
     state: &Arc<HandleState>,
     mut child: std::process::Child,
     collected: Option<(Arc<OutputCollector>, Arc<OutputCollector>)>,
+    registered: Arc<dyn crate::host_exit::HostExitTarget>,
 ) -> Option<std::thread::JoinHandle<()>> {
     let wait_state = Arc::clone(state);
     std::thread::Builder::new()
@@ -1231,6 +1260,17 @@ fn spawn_waiter(
             #[cfg(target_os = "linux")]
             if linux_group_has_live_members(wait_state.group_pid) == Some(false) {
                 wait_state.range_gone.store(true, Ordering::Release);
+            }
+            // The range is gone: drop the host-exit registration so the
+            // registry neither pins this handle nor lets a later spawn reuse
+            // the group id. The observation can also land later through
+            // `wait_for_exit` (the survivor case), which retires then.
+            if wait_state.range_gone.load(Ordering::Acquire) {
+                // `registered` keeps this handle alive for the exit handler
+                // until the range is observed gone; dropping the entry here
+                // releases that reference.
+                let _held = &registered;
+                crate::host_exit::retire(wait_state.group_pid);
             }
         })
         .expect("spawning the child wait thread never fails under the plugin contract")

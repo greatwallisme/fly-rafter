@@ -25,6 +25,7 @@
 //! [`shell_types`], [`executors`], [`service`], [`plugin_shell`]).
 
 pub mod executors;
+pub mod host_exit;
 pub mod inspect;
 pub mod jobs_local;
 pub mod jobs_types;

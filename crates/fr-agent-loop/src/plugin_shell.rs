@@ -1921,20 +1921,58 @@ fn shutdown_and_join(
     for mailbox in &mailboxes {
         mailbox.request_shutdown();
     }
-    let drained: Vec<std::thread::JoinHandle<()>> = drivers
+    let drained: Vec<(String, std::thread::JoinHandle<()>)> = drivers
         .lock()
         .expect("driver registry lock poisoned")
         .drain()
-        .map(|(_session, handle)| handle)
         .collect();
-    for driver in drained {
-        let _ = driver.join();
+    let mut session_ids: Vec<String> = Vec::with_capacity(drained.len());
+    for (session_id, driver) in drained {
+        let _joined = driver.join();
+        session_ids.push(session_id);
     }
+    // Teardown runs the same disposal tail per session as the dispose arm:
+    // the drivers are joined, so the store entries can retire and their
+    // write leases release. A failure has no live consumer left; the
+    // plugin's own warn face is the only sink.
+    for session_id in &session_ids {
+        if let Err(error) = dispose_session_record(map.outbound, session_id) {
+            eprintln!("fr: agent-loop: teardown: {error}");
+        }
+    }
+}
+
+/// Runs the session-log disposal tail for one session (the dsh
+/// `detachSession` step of the agent disposal sequence).
+///
+/// The dsh agent loop yields its `detachSession` disposer inside the
+/// session scope, so the store entry and its write lease outlive the loop
+/// only as long as the scope does. fr has no scope-owned disposer across
+/// the plugin boundary: `session-persistence` keeps each session's detach
+/// capability itself and exposes it as the dispose method, which this
+/// helper drives after the driver has joined (a live driver would append
+/// into a removed entry).
+///
+/// A failure is returned rather than swallowed: the disposal sequence's
+/// other legs already aggregate their failures into the caller's reply
+/// text, and a session left announced keeps its write lease, which is
+/// exactly the `AlreadyOwned` refusal a later resume hits.
+fn dispose_session_record(outbound: Outbound, session_id: &str) -> Result<(), String> {
+    let body = serde_json::to_vec(&serde_json::json!({ "id": session_id }))
+        .map_err(|error| format!("session dispose payload encode failed: {error}"))?;
+    outbound
+        .require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE,
+            &body,
+        )
+        .map(|_reply| ())
+        .map_err(|error| format!("session dispose failed: {error}"))
 }
 
 /// The child-role dispose: join one local session's driver after its
 /// mailbox asks for shutdown (the M3 ACP `session/close` inside the
-/// session realm).
+/// session realm), then run the session-log disposal tail.
 fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: SessionRequest = parse(payload, "dispose")?;
     let mailbox = state
@@ -1960,6 +1998,8 @@ fn dispose_local_session(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, 
             .join()
             .map_err(|_join_error| "session driver join panicked".to_owned())?;
     }
+    // The driver is joined, so no append can race the store removal.
+    dispose_session_record(state.sessions.outbound, &request.session_id)?;
     Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
 }
 
@@ -1987,7 +2027,13 @@ fn parent_dispose_arm(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Str
     let retired =
         std::thread::scope(|scope| scope.spawn(move || outbound.realm_retire(child)).join());
     match retired {
-        Ok(Ok(())) => Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default()),
+        Ok(Ok(())) => {
+            // The realm teardown joined the child driver, so the session log
+            // is quiet and the disposal tail can retire the store entry
+            // (without it the write lease survives and a resume refuses).
+            dispose_session_record(state.sessions.outbound, &request.session_id)?;
+            Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
+        }
         Ok(Err(error)) => Err(format!("session realm dispose failed: {error}")),
         Err(_) => Err("session realm dispose panicked".to_owned()),
     }

@@ -56,7 +56,7 @@ use fr_wire::ids::SessionId;
 use crate::persist::tracker::lock;
 use crate::persist::{JsonlBackend, JsonlSessionHandle, PersistError, SessionAccess};
 use crate::session::SurfaceIntent;
-use crate::store::{ListenerError, SessionMeta, SessionStore};
+use crate::store::{DetachHandle, ListenerError, SessionMeta, SessionStore};
 use crate::vocabulary::EventVocabulary;
 
 /// The provided-service name consumers inject.
@@ -91,6 +91,19 @@ pub const METHOD_SESSION_FORK: u32 = 5;
 pub const METHOD_SESSION_RESUME: u32 = 6;
 /// Method selector: rebuild a session in memory from a seed payload.
 pub const METHOD_SESSION_RESTORE: u32 = 7;
+/// Method selector: dispose one live session (`{id}` -> `{}`).
+///
+/// The dsh disposal tail (`detachSession`) has no wire twin in a
+/// JS in-process kernel; fr owns the capability across the boundary, so
+/// the service keeps each session's one-shot [`DetachHandle`] and consumes
+/// it here. Consumption removes the store entry, publishes the paired
+/// `session/disposed` edge (which closes the write handle and mirrors the
+/// disposal), and therefore releases the write lease a later
+/// `session/resume` of the same id needs. Idempotent for an unknown id:
+/// the agent-side dispose runs on the realm-retire tail, which may follow
+/// a failed create.
+pub const METHOD_SESSION_DISPOSE: u32 = 12;
+
 /// Method selector: drain the outbound mirror lane.
 pub const METHOD_SESSION_DRAIN: u32 = 8;
 /// Method selector: read one live session's log slice (`{id, from?, to?}`).
@@ -238,6 +251,10 @@ pub struct SessionService {
     /// retain them here (the mirror machinery routes through the tracker
     /// entries an adopted handle keeps), and the disposal edge removes them.
     handles: Shared<HashMap<SessionId, JsonlSessionHandle>>,
+    /// Each live session's one-shot detach capability (the dsh
+    /// `detachSession` disposal tail this boundary must carry explicitly:
+    /// a dropped capability cannot release the entry).
+    detaches: Shared<HashMap<SessionId, DetachHandle>>,
 }
 
 impl std::fmt::Debug for SessionService {
@@ -247,6 +264,7 @@ impl std::fmt::Debug for SessionService {
             .field("announced", &lock(&self.announced).len())
             .field("outbound", &lock(&self.outbound).records.len())
             .field("handles", &lock(&self.handles).len())
+            .field("detaches", &lock(&self.detaches).len())
             .finish_non_exhaustive()
     }
 }
@@ -275,6 +293,8 @@ impl SessionService {
         let announced: Shared<HashSet<SessionId>> = Arc::new(Mutex::new(HashSet::new()));
         let outbound: Shared<OutboundLog> = Arc::new(Mutex::new(OutboundLog::default()));
         let handles: Shared<HashMap<SessionId, JsonlSessionHandle>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let detaches: Shared<HashMap<SessionId, DetachHandle>> =
             Arc::new(Mutex::new(HashMap::new()));
 
         // session/event: live routing (gated on publication) + mirror.
@@ -354,6 +374,7 @@ impl SessionService {
             announced,
             outbound,
             handles,
+            detaches,
         })
     }
 
@@ -383,6 +404,56 @@ impl SessionService {
     /// Returns the `<name> dispose failed` aggregate.
     pub fn teardown(&self) -> Result<(), PersistError> {
         self.backend.close_all()
+    }
+
+    /// Disposes one live session by consuming its detach capability.
+    ///
+    /// This is the boundary carrier for the dsh disposal tail
+    /// (`detachSession`): the capability removes the store entry and
+    /// publishes the paired `session/disposed` edge, whose listener closes
+    /// the write handle and mirrors the disposal. Without the consumption
+    /// the write lease survives until the process exits, so a later
+    /// `resume` of the same id refuses with `AlreadyOwned`.
+    ///
+    /// An id with no retained capability is a no-op (`false`): the agent
+    /// side disposes on the realm-retire tail, which can follow a failed
+    /// create that never entered the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the disposal listener's failure text (a close failure the
+    /// store contains as the listener error).
+    pub fn dispose(&mut self, id: &SessionId) -> Result<bool, String> {
+        let Some(mut detach) = lock(&self.detaches).remove(id) else {
+            return Ok(false);
+        };
+        self.store.detach(&mut detach);
+        Ok(true)
+    }
+
+    /// The plugin-teardown arm: dispose every live session, then close the
+    /// remaining handles so the persistence workers terminate.
+    ///
+    /// # Errors
+    ///
+    /// Returns the aggregated disposal failure text (a `session/disposed`
+    /// listener failure or the backend close failure).
+    pub fn dispose_all(&mut self) -> Result<(), String> {
+        let ids: Vec<SessionId> = lock(&self.detaches).keys().cloned().collect();
+        let mut failures: Vec<String> = Vec::new();
+        for id in ids {
+            if let Err(error) = self.dispose(&id) {
+                failures.push(format!("session \"{id}\" dispose failed: {error}"));
+            }
+        }
+        if let Err(error) = self.teardown() {
+            failures.push(format!("session teardown failed: {error}"));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
     }
 
     /// Stores the seed a session replayed into the store through its write
@@ -551,7 +622,7 @@ fn service_create(
     let inherited = optional_u64(request, "inheritedEventCount")?.unwrap_or(0);
     let backend = Arc::clone(&service.backend);
     let handles = Arc::clone(&service.handles);
-    let session_id = service
+    let (session_id, detach) = service
         .store
         .create_with(id, &meta, seed, inherited, |session, inherited| {
             backend
@@ -563,6 +634,7 @@ fn service_create(
         })
         .map_err(|error| error.to_string())?;
     service.sync_unstored_suffix(&session_id)?;
+    lock(&service.detaches).insert(session_id.clone(), detach);
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
 }
 
@@ -656,7 +728,7 @@ fn service_fork(
     };
     let backend = Arc::clone(&service.backend);
     let handles = Arc::clone(&service.handles);
-    let session_id = service
+    let (session_id, detach) = service
         .store
         .fork_with(&source, child_id, boundary, |session, inherited| {
             backend
@@ -668,6 +740,7 @@ fn service_fork(
         })
         .map_err(|error| error.to_string())?;
     service.sync_unstored_suffix(&session_id)?;
+    lock(&service.detaches).insert(session_id.clone(), detach);
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
 }
 
@@ -713,11 +786,12 @@ fn service_resume(
             delegation_depth: header.delegation_depth,
             agent_preset: header.agent_preset.clone(),
         };
-        service
+        let (session_id, detach) = service
             .store
             .create_with(Some(id.clone()), &meta, seed, inherited, |_, _| Ok(()))
-            .map(|session_id| (session_id, cwd))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        lock(&service.detaches).insert(session_id.clone(), detach);
+        Ok((session_id, cwd))
     })();
     // Rollback swallows the close failure: the setup failure is primary
     // (the veto path already closed the handle through the disposal edge).
@@ -743,11 +817,21 @@ fn service_restore(
     let meta = decode_meta(request)?;
     let seed = decode_seed(request)?;
     let inherited = optional_u64(request, "inheritedEventCount")?.unwrap_or(0);
-    let session_id = service
+    let (session_id, detach) = service
         .store
         .create_with(id, &meta, seed, inherited, |_, _| Ok(()))
         .map_err(|error| error.to_string())?;
+    lock(&service.detaches).insert(session_id.clone(), detach);
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
+}
+
+fn service_dispose(
+    service: &mut SessionService,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let id = require_id(request, "id")?;
+    let disposed = service.dispose(&id)?;
+    Ok(serde_json::json!({ "disposed": disposed }))
 }
 
 fn service_drain(
@@ -1069,6 +1153,7 @@ pub fn dispatch(
         METHOD_SESSION_FORK => service_fork(service, &request)?,
         METHOD_SESSION_RESUME => service_resume(service, &request)?,
         METHOD_SESSION_RESTORE => service_restore(service, &request)?,
+        METHOD_SESSION_DISPOSE => service_dispose(service, &request)?,
         METHOD_SESSION_DRAIN => service_drain(service, &request)?,
         METHOD_SESSION_READ => service_read(service, &request)?,
         METHOD_REQUEST_HEADER => service_request_header(service, &request)?,
@@ -1462,6 +1547,82 @@ mod tests {
         assert!(error.contains("user/message"));
     }
 
+    /// The dsh disposal tail: dispose releases the store entry and the
+    /// write lease, so the same service can resume the same id afterwards.
+    ///
+    /// The old shape kept every `DetachHandle` nowhere, so `dispose` could
+    /// not run and a resume hit `AlreadyOwned` until process exit (the ACP
+    /// `session/close` -> `session/resume` combination, P0).
+    #[test]
+    fn dispose_releases_the_lease_so_resume_reopens_in_process() {
+        let root = temp_root("dispose");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "s1", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": "s1", "type": "turn/start", "data": { "turn": 1 } }),
+        )
+        .expect("append");
+        call(
+            &mut service,
+            METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("flush");
+
+        // The defect this pins: without the disposal tail the write lease
+        // outlives the close, so a resume of the same id refuses.
+        let refusal = call(
+            &mut service,
+            METHOD_SESSION_RESUME,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect_err("a live session still owns the write lease");
+        assert!(
+            refusal.contains("already owned"),
+            "the refusal names the write lease: {refusal}"
+        );
+
+        let disposed = call(
+            &mut service,
+            METHOD_SESSION_DISPOSE,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("dispose");
+        assert_eq!(disposed["disposed"], true);
+        assert!(
+            service.store().get(&SessionId::new("s1")).is_none(),
+            "the disposal removed the store entry"
+        );
+
+        // The disposal edge is on the mirror lane (the pump relays it), and
+        // the write lease is gone, so the same service reopens the id.
+        let resumed = call(
+            &mut service,
+            METHOD_SESSION_RESUME,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("resume after dispose");
+        assert_eq!(resumed["sessionId"], "s1");
+        assert!(service.store().get(&SessionId::new("s1")).is_some());
+
+        // A second dispose of the unknown id is a no-op, not an error: the
+        // agent-side tail can follow a failed create.
+        let again = call(
+            &mut service,
+            METHOD_SESSION_DISPOSE,
+            &serde_json::json!({ "id": "nope" }),
+        )
+        .expect("unknown id is a no-op");
+        assert_eq!(again["disposed"], false);
+    }
+
     #[test]
     fn plugin_record_round_trip() {
         let root = temp_root("plugin-record");
@@ -1780,6 +1941,7 @@ mod tests {
         assert_eq!(METHOD_SESSION_FORK, wire::METHOD_SESSION_FORK);
         assert_eq!(METHOD_SESSION_RESUME, wire::METHOD_SESSION_RESUME);
         assert_eq!(METHOD_SESSION_RESTORE, wire::METHOD_SESSION_RESTORE);
+        assert_eq!(METHOD_SESSION_DISPOSE, wire::METHOD_SESSION_DISPOSE);
         assert_eq!(METHOD_SESSION_DRAIN, wire::METHOD_SESSION_DRAIN);
         assert_eq!(METHOD_SESSION_READ, wire::METHOD_SESSION_READ);
         assert_eq!(super::METHOD_PERSISTED_LIST, wire::METHOD_PERSISTED_LIST);

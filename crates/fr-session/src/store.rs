@@ -297,6 +297,7 @@ impl SessionStore {
         inherited_event_count: u64,
     ) -> Result<SessionId, SessionError> {
         self.create_with(id, meta, seed, inherited_event_count, |_, _| Ok(()))
+            .map(|(session_id, _detach)| session_id)
     }
 
     /// Like [`Self::create`], with one persistence hook invoked between the
@@ -304,6 +305,14 @@ impl SessionStore {
     /// write ownership is taken BEFORE the publication edge, so a vetoing
     /// `announce` still unwinds through the paired disposal (the hook
     /// failing leaves the prepared session unentered and nothing behind).
+    ///
+    /// Returns the entered session id and its one-shot detach capability.
+    /// The caller owns the capability for the session's lifetime: it is the
+    /// only way to remove the entry and publish the paired
+    /// `session/disposed` edge (the dsh `detachSession` disposal tail).
+    /// A capability dropped un-consumed leaves the entry live until the
+    /// store goes away, so a caller that means to release the session must
+    /// keep the handle and consume it.
     ///
     /// # Errors
     ///
@@ -316,7 +325,7 @@ impl SessionStore {
         seed: Vec<SessionEvent>,
         inherited_event_count: u64,
         persist: impl FnOnce(&Session, u64) -> Result<(), ListenerError>,
-    ) -> Result<SessionId, SessionError> {
+    ) -> Result<(SessionId, DetachHandle), SessionError> {
         let session = self.prepare(id, meta, seed, inherited_event_count)?;
         persist(&session, inherited_event_count).map_err(SessionError::Other)?;
         let mut detach = self.enter(session)?;
@@ -325,7 +334,7 @@ impl SessionStore {
             self.detach(&mut detach);
             return Err(SessionError::Other(err.to_string()));
         }
-        Ok(session_id)
+        Ok((session_id, detach))
     }
 
     /// Emits `session/created` exactly once: the mark-before-emit guard, the
@@ -615,11 +624,14 @@ impl SessionStore {
         boundary: Option<u64>,
     ) -> Result<SessionId, SessionError> {
         self.fork_with(source, Some(child_id), boundary, |_, _| Ok(()))
+            .map(|(child, _detach)| child)
     }
 
     /// Like [`Self::fork`], with an optional child id (absent = the store
     /// counter mints, dsh `create(undefined)` mint) and the same
-    /// prepare-to-enter persistence hook as [`Self::create_with`].
+    /// prepare-to-enter persistence hook as [`Self::create_with`]. Returns
+    /// the child id with its one-shot detach capability, exactly as
+    /// [`Self::create_with`] does.
     ///
     /// # Errors
     ///
@@ -631,7 +643,7 @@ impl SessionStore {
         child_id: Option<SessionId>,
         boundary: Option<u64>,
         persist: impl FnOnce(&Session, u64) -> Result<(), ListenerError>,
-    ) -> Result<SessionId, SessionError> {
+    ) -> Result<(SessionId, DetachHandle), SessionError> {
         if let Some(child) = &child_id
             && self.entries.contains_key(child)
         {
@@ -1039,7 +1051,7 @@ mod tests {
             .expect_err("hook refuses");
         assert_eq!(err.to_string(), "storage down");
         assert!(store.get(&SessionId::new("c1")).is_none());
-        let child = store
+        let (child, _detach) = store
             .fork_with(&parent, None, None, |_, _| Ok(()))
             .expect("mint child");
         assert!(child.as_str().starts_with("session-"));

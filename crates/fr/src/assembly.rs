@@ -817,6 +817,24 @@ pub async fn serve_until_shutdown(live: &mut LiveTree) -> RunningBoot {
 /// Never in practice; the retire task spawn panics only without a
 /// runtime.
 pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
+    // Quiesce the host pump first: its 50ms drain requires race the
+    // retire's dispose chain on the target plugins' instance locks, and a
+    // tick landing mid-dispose can stall the retire (2026-11-04
+    // shutdown-hang finding). The kernel's teardown quiescence fails a
+    // queued require with `provider_gone` instead of parking, so the join
+    // converges. The join also has to finish before the final drain: the
+    // mirror lane is single-consumer, so a tail tick racing the drain
+    // would consume the last records out of the shutdown path's reach.
+    live.pump.1.stop();
+    let pump_thread = std::mem::replace(&mut live.pump.0, std::thread::spawn(|| {}));
+    let _ = pump_thread.join();
+    // Drain the mirror lane one last time and dispatch every remaining
+    // record to completion, so the final turn/end or disposed edge reaches
+    // its listeners. This runs *before* the checkpoint flush: the
+    // projection cache's durable checkpoint is one of those listeners, and
+    // flushing first would checkpoint a fold that never saw the edge
+    // (REQ-FR-SESSION-23).
+    pump::final_drain(&live.ctx).await;
     // Flush every observed session's projection checkpoint while the
     // tree is still active: the fold endpoints a checkpoint materializes
     // (token-meter/subagents/etc.) are unavailable once retirement starts
@@ -824,19 +842,6 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
     if let Ok(invoker) = live.ctx.require::<Invoker>("session-projection-cache") {
         let _ = invoker.call(6, b"{}".to_vec()).await;
     }
-    // Drain the mirror lane one last time with a synchronous dispatch so
-    // the final turn/end or disposed edge reaches its listeners before the
-    // pump lane stops (the projection cache's durable checkpoint).
-    pump::final_drain(&tokio::runtime::Handle::current(), &live.ctx);
-    // Quiesce the host pump first: its 50ms drain requires race the
-    // retire's dispose chain on the target plugins' instance locks, and a
-    // tick landing mid-dispose can stall the retire (2026-11-04
-    // shutdown-hang finding). The kernel's teardown quiescence fails a
-    // queued require with `provider_gone` instead of parking, so the join
-    // converges.
-    live.pump.1.stop();
-    let pump_thread = std::mem::replace(&mut live.pump.0, std::thread::spawn(|| {}));
-    let _ = pump_thread.join();
     let ctx = live.ctx.clone();
     let mut reconciler = std::mem::replace(
         &mut live.reconciler,

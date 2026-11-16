@@ -736,6 +736,8 @@ mod tests {
     /// shape, minimized for the fence's activity criterion).
     struct QuietSession;
 
+    impl crate::host_exit::HostExitTarget for QuietSession {}
+
     impl crate::terminal_registry::BackendSession for QuietSession {
         fn pid(&self) -> Option<u32> {
             None

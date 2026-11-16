@@ -213,7 +213,11 @@ pub trait TerminalBackend: Send + Sync {
 }
 
 /// One backend-owned live session (the dsh `TerminalBackendSession`).
-pub trait BackendSession: Send + Sync {
+///
+/// The host-exit supertrait is the dsh `terminateForHostExit` obligation:
+/// the process-exit handler needs a synchronous force-stop for every live
+/// session, independent of the graceful close ladder.
+pub trait BackendSession: Send + Sync + crate::host_exit::HostExitTarget {
     /// The provider process id, when the backend reports one.
     #[must_use]
     fn pid(&self) -> Option<u32>;
@@ -568,7 +572,22 @@ impl TerminalRegistry {
             cwd: request.cwd.clone(),
         });
         match spawned {
-            Ok(session) => self.publish_spawn(owner, request, &prepared, session),
+            Ok(session) => {
+                // The host-exit registration: if the graceful shutdown grace
+                // expires before this PTY closes, the process-exit handler
+                // SIGKILLs the session's tree (the dsh terminal
+                // `terminateForHostExit`). The close sweep retires it.
+                let target: Arc<dyn crate::host_exit::HostExitTarget> =
+                    Arc::<dyn BackendSession>::clone(&session);
+                if let Some(pid) = session.pid() {
+                    #[expect(
+                        clippy::cast_possible_wrap,
+                        reason = "the shell pid fits i32 on every kernel that hands out pids"
+                    )]
+                    crate::host_exit::register(pid as i32, target);
+                }
+                self.publish_spawn(owner, request, &prepared, session)
+            }
             Err(error) => Err(self.fail_spawn(owner, request, &prepared, &error)),
         }
     }
@@ -826,9 +845,7 @@ impl TerminalRegistry {
         };
         match wait_close(&slot) {
             Ok(()) => {
-                self.lock()
-                    .sessions
-                    .retain(|record| record.id != session_id);
+                self.retire_closed_session(session_id);
                 Ok(true)
             }
             Err(error) => {
@@ -939,6 +956,33 @@ impl TerminalRegistry {
         }
     }
 
+    /// Drops one closed session's row, and with it the session's
+    /// process-exit registration.
+    ///
+    /// Retirement is the session's last-known use: once the row is gone no
+    /// registry caller can address the session again, so a still-registered
+    /// group id could only ever be force-stopped in place of an unrelated
+    /// later spawn that reused it.
+    fn retire_closed_session(&self, session_id: &str) {
+        let pid = {
+            let mut state = self.lock();
+            let pid = state
+                .sessions
+                .iter()
+                .find(|record| record.id == session_id)
+                .and_then(|record| record.session.pid());
+            state.sessions.retain(|record| record.id != session_id);
+            pid
+        };
+        if let Some(pid) = pid {
+            #[expect(
+                clippy::cast_possible_wrap,
+                reason = "the shell pid fits i32 on every kernel that hands out pids"
+            )]
+            crate::host_exit::retire(pid as i32);
+        }
+    }
+
     /// Aborts the pending spawns and waits for their settlement, collecting
     /// the retained cleanup failures (the dsh `abortPendingSpawns`).
     fn abort_pending_spawns(
@@ -1026,7 +1070,7 @@ impl TerminalRegistry {
         let mut failures = Vec::new();
         for (session_id, session, existing) in targets {
             let slot = existing.unwrap_or_else(|| {
-                let slot = session.close(reason);
+                let slot = Arc::clone(&session).close(reason);
                 {
                     if let Some(record) = self
                         .lock()
@@ -1040,11 +1084,7 @@ impl TerminalRegistry {
                 slot
             });
             match wait_close(&slot) {
-                Ok(()) => {
-                    self.lock()
-                        .sessions
-                        .retain(|record| record.id != session_id);
-                }
+                Ok(()) => self.retire_closed_session(&session_id),
                 Err(error) => {
                     {
                         let mut state = self.lock();
@@ -1212,6 +1252,8 @@ mod tests {
         send_error: Option<String>,
         read_text: String,
     }
+
+    impl crate::host_exit::HostExitTarget for FakeSession {}
 
     impl BackendSession for FakeSession {
         fn pid(&self) -> Option<u32> {
@@ -1816,6 +1858,43 @@ mod tests {
             .kill("a1", &spawned.session_id, "done")
             .expect("the close settles");
         assert!(!registry.has_owner_activity("a1"));
+    }
+
+    /// A published PTY session registers its shell group for the
+    /// process-exit force-stop, and closing it retires that registration.
+    ///
+    /// The defect this pins: the host-exit leg had no caller, so a the
+    /// shutdown grace expiring mid-teardown orphaned every PTY descendant.
+    #[test]
+    fn a_published_terminal_registers_and_retires_its_host_exit_group() {
+        let flag = live_flag();
+        let registry = registry_with(&flag);
+        let baseline = crate::host_exit::registered();
+        registered(
+            &registry,
+            FakeBackend {
+                backend_type: "bash".to_owned(),
+                hold: None,
+                live_flag: None,
+                result: FakeSpawnResult::Session(fake_session(None, None, None)),
+            },
+        );
+        let spawned = registry
+            .spawn("a1", &request("bash", Some("main")))
+            .expect("the spawn publishes");
+        assert_eq!(
+            crate::host_exit::registered(),
+            baseline + 1,
+            "the spawned PTY group is registered for the host-exit force-stop"
+        );
+        registry
+            .kill("a1", &spawned.session_id, "test close")
+            .expect("the session closes");
+        assert_eq!(
+            crate::host_exit::registered(),
+            baseline,
+            "a closed PTY session leaves no host-exit registration behind"
+        );
     }
 
     #[test]

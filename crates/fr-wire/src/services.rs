@@ -130,6 +130,14 @@ pub mod session_persistence {
     pub const METHOD_SESSION_RESUME: u32 = 6;
     /// Rebuild a session in memory from a seed payload.
     pub const METHOD_SESSION_RESTORE: u32 = 7;
+    /// Dispose one live session (`{id}` -> `{disposed}`).
+    ///
+    /// The boundary carrier for the dsh `detachSession` disposal tail:
+    /// consuming the retained capability removes the store entry, publishes
+    /// the paired `session/disposed` edge, and releases the write lease so
+    /// a later `session/resume` of the same id succeeds. Unknown ids are a
+    /// no-op with `disposed: false`.
+    pub const METHOD_SESSION_DISPOSE: u32 = 12;
     /// Drain the outbound mirror lane.
     pub const METHOD_SESSION_DRAIN: u32 = 8;
     /// Read one live session's log slice (Q107-A).
@@ -701,6 +709,13 @@ pub mod subprocess {
     /// last use rather than a side effect of the wait. Unknown handles
     /// are a no-op.
     pub const METHOD_DISPOSE: u32 = 9;
+    /// `{}` -> `{}` — synchronous force-stop of every live managed range.
+    ///
+    /// The host-exit leg (the dsh `process.prependListener('exit')` arm):
+    /// the shutdown grace has expired, so the TERM ladder cannot run and
+    /// each range's tree is `SIGKILLed` directly. Idempotent; never blocks on
+    /// a child.
+    pub const METHOD_HOST_EXIT: u32 = 10;
 }
 
 /// The `'jobs'` service face (owner crate `fr-shell`).

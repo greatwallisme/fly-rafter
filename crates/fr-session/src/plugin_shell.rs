@@ -43,9 +43,9 @@ pub use crate::service::{
     METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DERIVE_MESSAGES,
     METHOD_DESCRIBE, METHOD_PERSISTED_COLD_READ, METHOD_PERSISTED_LIST,
     METHOD_PERSISTED_REQUEST_HEADER, METHOD_REQUEST_HEADER, METHOD_SESSION_APPEND,
-    METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH, METHOD_SESSION_FORK,
-    METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, METHOD_SURFACE_GENERATION,
-    METHOD_TOOL_HISTORY, SERVICE_NAME,
+    METHOD_SESSION_CREATE, METHOD_SESSION_DISPOSE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH,
+    METHOD_SESSION_FORK, METHOD_SESSION_READ, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
+    METHOD_SURFACE_GENERATION, METHOD_TOOL_HISTORY, SERVICE_NAME,
 };
 
 /// The descriptor the loader consumes: both provided services over the
@@ -163,6 +163,12 @@ impl ShellState {
             service,
         }
     }
+
+    /// The service face behind the shell state (the teardown arm's
+    /// aggregate dispose entry).
+    pub const fn service_mut(&mut self) -> &mut crate::service::SessionService {
+        &mut self.service
+    }
 }
 
 /// Resolves the sessions root: an explicit row value wins, otherwise the
@@ -279,14 +285,18 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
         }))
         .unwrap_or_default()),
         // The session-persistence band (create/append/flush/fork/resume/
-        // restore/drain/read/request-header + the persisted list/cold
-        // read faces) routes to the assembled service runtime.
+        // restore/dispose/drain/read/request-header + the persisted
+        // list/cold read faces) routes to the assembled service runtime.
+        // This list is the dylib's own admission gate: a selector absent
+        // here never reaches the service dispatch, however the service
+        // implements it.
         METHOD_SESSION_CREATE
         | METHOD_SESSION_APPEND
         | METHOD_SESSION_FLUSH
         | METHOD_SESSION_FORK
         | METHOD_SESSION_RESUME
         | METHOD_SESSION_RESTORE
+        | METHOD_SESSION_DISPOSE
         | METHOD_SESSION_DRAIN
         | METHOD_SESSION_READ
         | METHOD_REQUEST_HEADER
@@ -432,7 +442,16 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
-    drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    let mut state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Retire every live session before the state drops: the store entries
+    // and their write leases otherwise die with the process, and a close
+    // failure would lose the aggregate report the dsh install teardown
+    // collects. A failure has no live consumer left at this point; the
+    // warn sink carries it.
+    if let Err(error) = state.service_mut().dispose_all() {
+        let _ = writeln!(std::io::stderr(), "fr: session: teardown: {error}");
+    }
+    drop(state);
 }
 
 /// Export table for the fr-session dylib artifact; the host resolves this
@@ -453,8 +472,8 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 mod tests {
     use super::{
         DESCRIPTOR, METHOD_DECLARE_EVENT_TYPES, METHOD_DECLARE_EVENT_TYPES_ENSURE, METHOD_DESCRIBE,
-        METHOD_PERSISTED_REQUEST_HEADER, RowConfig, ShellState, baked_sessions_root_from, dispatch,
-        resolve_sessions_root_from,
+        METHOD_PERSISTED_REQUEST_HEADER, METHOD_SESSION_DISPOSE, RowConfig, ShellState,
+        baked_sessions_root_from, dispatch, resolve_sessions_root_from,
     };
     use crate::vocabulary::EventVocabulary;
     use serde_json::Value;
@@ -593,6 +612,24 @@ mod tests {
         .expect("the resume route face routes");
         let reply: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(reply, serde_json::json!({}));
+    }
+
+    /// The dispose face routes through the dylib shell: the selector sits
+    /// in the persistence band and must reach the assembled service
+    /// runtime. The dylib keeps its own admission list, so a selector the
+    /// service implements but the shell omits never becomes reachable — the
+    /// 2026-11-16 ACP `session/close` finding.
+    #[test]
+    fn the_dispose_face_routes_through_the_shell() {
+        let (_root, mut state) = shell_state();
+        let reply = dispatch(METHOD_SESSION_DISPOSE, br#"{"id":"absent"}"#, &mut state)
+            .expect("the dispose route face routes");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply,
+            serde_json::json!({ "disposed": false }),
+            "an unknown id answers the no-op shape instead of the unknown-method refusal"
+        );
     }
 
     #[test]

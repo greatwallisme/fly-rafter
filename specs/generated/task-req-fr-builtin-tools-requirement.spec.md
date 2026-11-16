@@ -54,6 +54,18 @@ Scenario: 注册表含第 17 节全部工具
   当 列举 ToolRegistry 时
   那么 含 shell、文件、web、任务状态、交互、会话查询、PTY、技能、lsp、working_directory 与内省管理的全部工具名
 
+Scenario: session/disposed 关闭该 owner 的 PTY
+  Test: session_disposed_closes_the_owners_ptys
+  假设 一个 owner 拥有已发布 PTY 会话
+  当 收到该会话的 session/disposed
+  那么 owner 进入已处置集合、其 PTY 会话被关闭，且后续 spawn 在 liveness 栅栏处以 not the registered PTY owner 拒绝
+
+Scenario: 崩溃兜底注册受管进程组并在结束时注销
+  Test: a_published_terminal_registers_and_retires_its_host_exit_group
+  假设 一个 PTY 会话被发布
+  当 观察宿主退出注册表
+  那么 会话的 shell 进程组被登记为进程退出时的强制终止目标，会话关闭后该登记被注销（不留可被后续 spawn 复用的组 id）
+
 Scenario: persistent shell 需 opt-in
   Test: baked_bundle_leaves_the_terminal_family_unregistered
   假设 未启用 persistent shell 配置

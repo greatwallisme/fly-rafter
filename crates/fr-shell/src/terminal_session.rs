@@ -819,6 +819,15 @@ impl BackendSession for LocalPtySession {
     }
 }
 
+/// The host-exit face of one PTY session (the `atexit` registry's target):
+/// the synchronous kill of every tracked descendant plus the shell itself,
+/// with no timers and no awaits.
+impl crate::host_exit::HostExitTarget for LocalPtySession {
+    fn terminate_for_host_exit(&self) {
+        self.handle.terminate_for_host_exit();
+    }
+}
+
 /// One bounded scrollback page (the dsh `TerminalReadResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadPage {

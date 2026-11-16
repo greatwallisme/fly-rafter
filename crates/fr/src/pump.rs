@@ -29,6 +29,12 @@ use crate::lane::drive_on_lane;
 /// agent loop's own notifications wake the loop side, not the pump.
 const PUMP_TICK: Duration = Duration::from_millis(50);
 
+/// `session-persistence` method 8: the outbound mirror drain
+/// (`fr_session::service::METHOD_SESSION_DRAIN`). The host binary links no
+/// plugin crate, so the selector is pinned here by value; the provider's
+/// own test pins it against `fr_wire::services::session_persistence`.
+const METHOD_SESSION_DRAIN: u32 = 8;
+
 /// The pump lane's stop flag: shutdown flips it and joins the thread.
 #[derive(Clone, Debug, Default)]
 pub struct PumpStop(Arc<AtomicBool>);
@@ -69,17 +75,32 @@ pub fn spawn(rt: tokio::runtime::Handle, ctx: Context) -> (std::thread::JoinHand
     (handle, stop)
 }
 
-/// The final drain at shutdown.
+/// The final drain at shutdown: consume the mirror lane and dispatch every
+/// record to completion.
 ///
-/// The mirror lane's remaining records are dispatched with `serial`, which
-/// awaits every listener; a fire-and-forget tick can lose the last
-/// turn/end or disposed edge to process exit, and the projection cache's
-/// durable checkpoint must observe it (REQ-FR-SESSION-23). The drain runs
-/// synchronously on the caller's kernel-lane thread (the shutdown sequence
-/// is lane-resident).
-pub fn final_drain(rt: &tokio::runtime::Handle, ctx: &Context) {
-    for (name, payload) in drain_records(rt, ctx) {
-        drop(ctx.serial(&name, payload));
+/// Both legs are awaited. The drain is destructive (fr-session's
+/// `OutboundLog::drain` pops the rows and replies only the next cursors),
+/// so dropping an unpolled dispatch future loses the record permanently
+/// instead of deferring it; a fire-and-forget tail tick can lose the last
+/// turn/end or disposed edge to process exit. The projection cache's
+/// durable checkpoint must observe that edge (REQ-FR-SESSION-23), which is
+/// why the caller runs this before the checkpoint flush.
+///
+/// The caller must have quiesced the pump lane first: the drain is
+/// single-consumer by contract (Q43-A), and a concurrent tail tick would
+/// take the records out of this drain's reach.
+pub async fn final_drain(ctx: &Context) {
+    let Ok(invoker) = ctx.require::<Invoker>("session-persistence") else {
+        return;
+    };
+    // A shutdown-time drain failure has no live consumer to report to; the
+    // lane is advisory and the in-crate synchronous path owns persistence
+    // correctness.
+    let Ok(reply) = invoker.call(METHOD_SESSION_DRAIN, b"{}".to_vec()).await else {
+        return;
+    };
+    for (name, payload) in decode_records(&reply) {
+        let _dispatched = ctx.serial(&name, payload).await;
     }
 }
 
@@ -107,10 +128,16 @@ fn drain_records(rt: &tokio::runtime::Handle, ctx: &Context) -> Vec<(String, ser
     let Ok(invoker) = ctx.require::<Invoker>("session-persistence") else {
         return Vec::new();
     };
-    let Ok(reply) = drive_on_lane(rt, invoker.call(8, b"{}".to_vec())) else {
+    let Ok(reply) = drive_on_lane(rt, invoker.call(METHOD_SESSION_DRAIN, b"{}".to_vec())) else {
         return Vec::new();
     };
-    let Ok(envelopes) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+    decode_records(&reply)
+}
+
+/// Decodes one drain reply into `(event name, payload)` pairs: the record
+/// kind names the `session/*` bus event, and the payload crosses verbatim.
+fn decode_records(reply: &[u8]) -> Vec<(String, serde_json::Value)> {
+    let Ok(envelopes) = serde_json::from_slice::<serde_json::Value>(reply) else {
         return Vec::new();
     };
     envelopes
@@ -137,9 +164,78 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use dougong::{BoxFuture, Listener, Next};
+    use dougong::{BoxFuture, Invoker, Listener, Next};
 
-    use super::relay;
+    use super::{final_drain, relay};
+
+    /// A provider serving one fixed drain reply; the selector is the
+    /// session-persistence drain method (8).
+    struct DrainReply(Vec<u8>);
+
+    impl dougong::Invoke for DrainReply {
+        fn call(&self, method: u32, _payload: Vec<u8>) -> BoxFuture<dougong::Result<Vec<u8>>> {
+            assert_eq!(method, 8, "the final drain calls the mirror drain face");
+            let reply = self.0.clone();
+            Box::pin(async move { Ok(reply) })
+        }
+    }
+
+    /// The shutdown drain delivers instead of discarding: the lane's reply
+    /// is destructive, so an unawaited dispatch future would lose the last
+    /// `turn/end` or `disposed` edge permanently (REQ-FR-SESSION-23).
+    #[test]
+    fn final_drain_dispatches_the_last_records_to_completion() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        let ctx = dougong::Context::new();
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let listener: Listener = Arc::new(move |_ctx, payload: serde_json::Value, _next: Next| {
+            let sink = Arc::clone(&sink);
+            Box::pin(async move {
+                let kind = payload
+                    .get("sessionId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                sink.lock().expect("the probe sink").push(kind);
+                Ok(serde_json::Value::Null)
+            }) as BoxFuture<dougong::Result<serde_json::Value>>
+        });
+        let reply = serde_json::to_vec(&serde_json::json!({
+            "records": [
+                {"kind": "disposed", "payload": {"sessionId": "s1"}},
+                {"kind": "event", "payload": {"sessionId": "s2"}},
+            ],
+        }))
+        .expect("the drain reply encodes");
+        rt.block_on(async {
+            let _listeners = ctx
+                .on("session/disposed", Arc::clone(&listener))
+                .await
+                .expect("the disposed probe registers");
+            let _event_listeners = ctx
+                .on("session/event", listener)
+                .await
+                .expect("the event probe registers");
+            ctx.provide(
+                "session-persistence",
+                Invoker::new(Arc::new(DrainReply(reply))),
+            )
+            .await
+            .expect("the drain provider mounts");
+        });
+        rt.block_on(final_drain(&ctx));
+        let mut seen = seen.lock().expect("the probe sink");
+        seen.sort();
+        assert_eq!(
+            *seen,
+            vec!["s1".to_owned(), "s2".to_owned()],
+            "both drained records reached their listeners before shutdown returned"
+        );
+    }
 
     /// The relay is the pump lane's emit leg: a lane thread carries no tokio
     /// reactor of its own, and the kernel event queue spawns its workers

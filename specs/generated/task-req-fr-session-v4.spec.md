@@ -50,12 +50,14 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - crates/fr-session-title-llm/**（REQ-FR-SESSION-24 纯库，决策 50）
 - crates/fr-session-title-first-prompt-llm/**（REQ-FR-SESSION-24 provider 插件，决策 50）
 - crates/fr-storage/**（per-record 布局）
-- crates/fr-wire/**（缓存/投影方法常量；session-title 服务缝与事件词表常量）
+- crates/fr-wire/**
 - crates/fr-tools-builtin/**（per-session push 协议迁移）
 - crates/fr-config/**（默认 bundle 缓存行；标题双 bundle 行 headless/tui 启用与 sdk/acp disabled）
 - crates/fr-schema/**（缓存配置 rail；标题服务与 first-prompt 两 rail）
-- crates/fr/**（装配清单与 e2e；冻结名单测试 20 行+golden 含标题行升级）
+- crates/fr/**
 - scripts/**（标题提示抽取脚本与 golden 物化脚本升级）
+- crates/fr-shell/**
+- crates/fr-agent-loop/**
 
 ### Forbidden
 - Do not weaken or remove the source requirement clauses.
@@ -203,6 +205,24 @@ Scenario: 单元文件原子写的目录 fsync 失败向上传播
   假设 JSON 单元后端完成 temp 写入与 rename 后要 fsync 父目录
   当 该目录无法打开时
   那么 返回错误而非静默跳过（「文件系统不支持目录 fsync」不是吞掉失败的借口，dsh fsyncDirectory 同样让 open 与 sync 抛错）
+
+Scenario: 处置选择子在 dylib 入口可达
+  Test: the_dispose_face_routes_through_the_shell
+  假设 session-persistence 的 dylib 壳维护自己的方法准入白名单
+  当 客户端发送 dispose 选择子
+  那么 该选择子进入装配的服务 dispatch（未知 id 答 disposed:false），而非被壳的未知方法分支拒绝——服务层实现了但壳未列入的选择子永不可达
+
+Scenario: 关机末次排水把尾记录派发到监听器
+  Test: final_drain_dispatches_the_last_records_to_completion
+  假设 镜像 lane 尾部仍有一条 turn/end 或 session/disposed 记录
+  当 宿主关机执行末次排水
+  那么 记录被真正派发到监听器（未 poll 的 future 丢弃等于永久丢记录，因为 drain 是破坏性的）；排水在投影 checkpoint flush 之前运行，且先停泵避免尾 tick 抢走记录
+
+Scenario: 会话销毁释放写租约并配对处置边
+  Test: dispose_releases_the_lease_so_resume_reopens_in_process
+  假设 同一 session-persistence 服务内创建并 flush 一个会话
+  当 对该会话调用 dispose 后再次 resume 同一 id
+  那么 dispose 移除 store 条目并发布配对的 session/disposed（关闭写句柄、释放写租约），resume 成功重开；dispose 之前 resume 必然以 already owned 拒绝；未知 id 的 dispose 是无操作的 disposed:false
 
 Scenario: 文件名世代与头版本不一致报错
   Test: filename_header_version_mismatch_refuses

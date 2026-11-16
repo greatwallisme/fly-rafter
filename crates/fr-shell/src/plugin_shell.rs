@@ -42,7 +42,11 @@ pub const PLUGIN_NAME: &str = "fr-shell";
 /// agent declaration cycle once skills became a declared inject.
 const DESCRIPTOR: &str = "{\"name\":\"fr-shell\",\"provide\":[\"shell\",\"subprocess\",\"jobs\
 \",\"terminals\"],\"inject\":[\"session-persistence\",\"sandbox\",\"sandbox-policy\",\"tools\"\
-],\"listen\":{}}";
+],\"listen\":{\"session/disposed\":1}}";
+
+/// The descriptor listen id for `session/disposed` (the per-owner PTY
+/// cleanup edge).
+pub const EV_SESSION_DISPOSED: u32 = 1;
 
 /// The maximum host reply the require loop grows its buffer toward (the
 /// approval judgment).
@@ -707,19 +711,57 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut c_void,
+    event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared; the host never routes events here.
-    STATUS_FAILED
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
+        // for `in_len` readable bytes per the host contract.
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+    };
+    if event != EV_SESSION_DISPOSED {
+        return STATUS_FAILED;
+    }
+    // The dsh per-owner cleanup effect (`owner.ctx.effect(() =>
+    // disposeOwned(owner))`): the session's PTY sessions and unpublished
+    // spawns die with the owner, and the owner enters the disposed set the
+    // liveness fence reads.
+    let Some(owner) = serde_json::from_slice::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("sessionId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+    else {
+        return STATUS_FAILED;
+    };
+    // The notify-only dispatch: this listener never bails, so it advances
+    // no chain continuation and answers the empty object every
+    // non-deferring listener returns.
+    let _outcome = state.service().terminals().dispose_owned(&owner);
+    // SAFETY: host buffer contract; an empty JSON object reply.
+    if unsafe { write_out(b"{}", out, cap, out_len) } {
+        STATUS_OK
+    } else {
+        STATUS_CAPACITY
+    }
 }
 
 const unsafe extern "C" fn on_next(
@@ -763,7 +805,7 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::RowConfig;
+    use super::{HostLink, RowConfig, ShellState};
     use dougong_abi::{HostExports, STATUS_OK};
 
     /// The require face answers the sandbox reads with a danger policy and
@@ -817,6 +859,71 @@ mod tests {
             grant: accepting_grant,
             ..fr_wire::vtable::inert_host_exports()
         }
+    }
+
+    /// `session/disposed` drives the per-owner PTY cleanup: the event's
+    /// session id enters the disposed-owner set, so the owner's later
+    /// spawn refuses as not-live instead of reaching the backend lookup.
+    ///
+    /// The defect this pins: `dispose_owned` had no production caller, so
+    /// `disposed_owners` stayed empty forever and `owner_is_live`
+    /// collapsed to the always-true closure.
+    #[test]
+    fn session_disposed_closes_the_owners_ptys() {
+        let config = RowConfig::parse(b"{}").expect("the empty row parses");
+        let state = ShellState::try_new(Some(HostLink::new(accepting_host())), &config)
+            .expect("the shell state assembles");
+        let owner = "disposed-owner";
+        let spawn = serde_json::json!({ "owner": owner, "type": "bash", "name": "main" });
+        // Before the disposed edge the owner is live, so the spawn reaches
+        // the backend lookup and refuses there.
+        let before = super::dispatch(
+            &state,
+            fr_wire::services::terminals::METHOD_SPAWN,
+            spawn.to_string().as_bytes(),
+        )
+        .expect_err("no backend is registered in this composition");
+        assert!(
+            before.contains("no PTY backend registered"),
+            "the live owner reaches the backend lookup: {before}"
+        );
+
+        let payload = br#"{"sessionId":"disposed-owner"}"#;
+        let mut out = vec![0_u8; 256];
+        let mut out_len = 0_usize;
+        let handle = Box::into_raw(Box::new(state));
+        // SAFETY: `handle` is the live shell state this test owns, and the
+        // buffers follow the export-table contract.
+        let status = unsafe {
+            super::on_event(
+                handle.cast::<std::os::raw::c_void>(),
+                super::EV_SESSION_DISPOSED,
+                0,
+                payload.as_ptr(),
+                payload.len(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut out_len,
+            )
+        };
+        assert_eq!(status, dougong_abi::STATUS_OK, "the disposed edge serves");
+        // SAFETY: the test reclaims the box it published above, exactly
+        // once, after the call returned.
+        let state = unsafe { Box::from_raw(handle) };
+
+        // The disposed owner now refuses at the liveness fence, before any
+        // backend lookup can answer.
+        let after = super::dispatch(
+            &state,
+            fr_wire::services::terminals::METHOD_SPAWN,
+            spawn.to_string().as_bytes(),
+        )
+        .expect_err("a disposed owner cannot spawn");
+        assert!(
+            after.contains("is not the registered PTY owner"),
+            "the disposed owner refuses at the liveness fence: {after}"
+        );
     }
 
     /// The activation row outranks the baked bundle values the shell

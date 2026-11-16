@@ -80,6 +80,48 @@ fn a_survivor_outliving_the_direct_child_keeps_the_range_observable() {
     );
 }
 
+/// A spawned range registers itself for the process-exit force-stop and
+/// leaves the registry once its range is observed gone.
+///
+/// The defect this pins: `terminate_for_host_exit` had no caller, so a
+/// graceful teardown that outlived the shutdown grace let every managed
+/// descendant orphan when the process exited.
+#[test]
+fn a_spawned_range_registers_and_retires_its_host_exit_target() {
+    let spec = SpawnSpec {
+        argv: vec!["/bin/true".to_owned()],
+        cwd: "/".to_owned(),
+        stdio: Stdio {
+            stdin: StdinMode::Ignore,
+            stdout: OutputMode::Collect(SubprocessCollect {
+                max_bytes: 4096,
+                spill: None,
+            }),
+            stderr: OutputMode::Collect(SubprocessCollect {
+                max_bytes: 4096,
+                spill: None,
+            }),
+        },
+        grace_ms: 200.0,
+        env: None,
+    };
+    let handle = spawn(&spec, None).expect("the range spawns");
+    // The registry is process-wide, so the assertion names this range's own
+    // group id instead of a global count.
+    assert!(
+        fr_shell::host_exit::contains(handle.group_pid_for_test()),
+        "the spawned range is registered for the host-exit force-stop"
+    );
+    assert!(
+        handle.wait_for_exit(Some(Instant::now() + Duration::from_secs(10))),
+        "the short-lived range settles"
+    );
+    assert!(
+        !fr_shell::host_exit::contains(handle.group_pid_for_test()),
+        "a settled range leaves no host-exit registration behind"
+    );
+}
+
 /// Reads `/proc/<pid>/stat` field 5 (pgrp) — always a positive group id.
 fn linux_process_group_of(pid: u32) -> i32 {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("own stat");
