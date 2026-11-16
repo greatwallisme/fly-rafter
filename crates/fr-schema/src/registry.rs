@@ -1355,6 +1355,18 @@ fn system_prompt_row() -> Schema {
             true,
             "Include optional runtime-context snapshots in model history; required context remains.",
         ),
+        optional_string_property(
+            "persona-prefix",
+            "Deployment-wide persona prefix rendered before first-party guidance; omitted renders nothing.",
+        ),
+        optional_string_property(
+            "persona-suffix",
+            "Deployment-wide persona suffix rendered after first-party guidance; omitted renders nothing.",
+        ),
+        optional_string_array_property(
+            "tool-order",
+            "Model-facing tool names in order with the rest marker exactly once; omitted orders lexicographically.",
+        ),
         optional_string_array_property(
             "project-root-markers",
             "Directory entries that identify the project root while walking upward from the current working directory.",
@@ -1394,8 +1406,8 @@ fn tools_row() -> Schema {
 }
 
 /// The `fr-attachment` row (dsh `dsh-attachment-local` Config): the local
-/// backend home and the image admission limits (the normalized-image
-/// keys stay undeclared until their consumer lands).
+/// backend home, the image admission limits, and the normalized-image
+/// store bounds the compression pipeline consumes.
 fn attachment_row() -> Schema {
     object(vec![
         optional_string_property(
@@ -1436,6 +1448,34 @@ fn attachment_row() -> Schema {
             Some(MAX_SAFE_INTEGER),
             8_192,
             "Maximum intrinsic width and maximum intrinsic height accepted for one submitted image.",
+        ),
+        integer_property(
+            "normalized-image-max-pixels",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            4_194_304,
+            "Total-pixel budget of the stored normalized image.",
+        ),
+        integer_property(
+            "normalized-image-max-dimension",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            8_192,
+            "Long-edge cap of the stored normalized image.",
+        ),
+        integer_property(
+            "normalized-image-max-bytes",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            4_194_304,
+            "Encoded-byte target of the stored normalized image.",
+        ),
+        integer_property(
+            "image-compression-concurrency",
+            1,
+            Some(8),
+            2,
+            "Maximum simultaneous native image transformations per store.",
         ),
     ])
 }
@@ -4106,10 +4146,25 @@ mod rail_defaults_tests {
             vec![
                 "include-harness-identity",
                 "include-runtime-context",
+                "persona-prefix",
+                "persona-suffix",
+                "tool-order",
                 "project-root-markers",
                 "max-bytes",
                 "max-source-bytes",
             ]
+        );
+        assert_eq!(
+            violations(
+                schema,
+                &serde_json::json!({
+                    "persona-prefix": "P: ",
+                    "persona-suffix": " :S",
+                    "tool-order": ["read_file", "<unlisted-tools>"],
+                })
+            ),
+            0,
+            "the presentation keys validate"
         );
         assert_eq!(
             default_of(schema, "include-harness-identity"),
@@ -4178,6 +4233,10 @@ mod rail_defaults_tests {
                 "max-message-image-bytes",
                 "max-image-pixels",
                 "max-image-dimension",
+                "normalized-image-max-pixels",
+                "normalized-image-max-dimension",
+                "normalized-image-max-bytes",
+                "image-compression-concurrency",
             ]
         );
         for (key, expected) in [
@@ -4186,6 +4245,10 @@ mod rail_defaults_tests {
             ("max-message-image-bytes", 209_715_200),
             ("max-image-pixels", 64_000_000),
             ("max-image-dimension", 8_192),
+            ("normalized-image-max-pixels", 4_194_304),
+            ("normalized-image-max-dimension", 8_192),
+            ("normalized-image-max-bytes", 4_194_304),
+            ("image-compression-concurrency", 2),
         ] {
             assert_eq!(
                 default_of(schema, key),

@@ -56,21 +56,148 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
+/// One activation row's config (dsh `static Config`): the presentation
+/// switches plus the workspace-instruction loader bounds.
+///
+/// Absent keys keep the deployment defaults (identity and runtime
+/// context on, 64 KiB instruction budget), so an unpatched row behaves
+/// exactly as before the channel existed. A row that names a key
+/// outranks the defaults (PRD 6.1/6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowConfig {
+    registry: RegistryConfig,
+    instructions: InstructionConfig,
+}
+
+impl Default for RowConfig {
+    fn default() -> Self {
+        Self {
+            registry: RegistryConfig::default(),
+            instructions: InstructionConfig::base_patch(),
+        }
+    }
+}
+
+impl RowConfig {
+    /// Parses the ABI v7 config bytes; absent, empty, or JSON `null`
+    /// yields the deployment defaults. The wire keys are kebab-case
+    /// (schema spelling), the domain structs camelCase, so the mapping
+    /// is explicit. Unknown keys are ignored (the assembly rail owns
+    /// the closed-object gate).
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(bytes)
+                .map_err(|error| format!("fr-system-prompt config: {error}"))?
+        };
+        if value.is_null() {
+            return Ok(Self::default());
+        }
+        let boolean = |key: &str| -> Result<Option<bool>, String> {
+            match value.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::Bool(flag)) => Ok(Some(*flag)),
+                Some(_) => Err(format!("fr-system-prompt config: {key} must be a boolean")),
+            }
+        };
+        let string = |key: &str| -> Result<Option<String>, String> {
+            match value.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+                Some(_) => Err(format!("fr-system-prompt config: {key} must be a string")),
+            }
+        };
+        let strings = |key: &str| -> Result<Option<Vec<String>>, String> {
+            match value.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|item| {
+                        item.as_str().map(str::to_owned).ok_or_else(|| {
+                            format!("fr-system-prompt config: {key} must be an array of strings")
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Some),
+                Some(_) => Err(format!(
+                    "fr-system-prompt config: {key} must be an array of strings"
+                )),
+            }
+        };
+        let number = |key: &str| -> Result<Option<f64>, String> {
+            match value.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::Number(number)) => {
+                    number.as_f64().map(Some).ok_or_else(|| {
+                        format!("fr-system-prompt config: {key} must be a finite number")
+                    })
+                }
+                Some(_) => Err(format!("fr-system-prompt config: {key} must be a number")),
+            }
+        };
+        let defaults = InstructionConfig::base_patch();
+        let registry = RegistryConfig {
+            include_harness_identity: boolean("include-harness-identity")?,
+            include_runtime_context: boolean("include-runtime-context")?,
+            persona_prefix: string("persona-prefix")?,
+            persona_suffix: string("persona-suffix")?,
+            tool_order: strings("tool-order")?,
+        };
+        // The rail types both budgets as numbers, the domain as integers.
+        // Truncation toward zero mirrors the dsh JS expression on a
+        // fractional byte cap; both budgets stay far below 2^53.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the rail bounds the budget far below 2^53; a fractional cap truncates toward zero exactly as the dsh JS expression does"
+        )]
+        let max_bytes = match number("max-bytes")? {
+            None => defaults.max_bytes,
+            Some(value) if value.is_finite() => value as i64,
+            Some(_) => {
+                return Err("fr-system-prompt config: max-bytes must be a finite number".to_owned());
+            }
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the guard rejects negatives and non-finite values; the byte cap stays far below 2^53"
+        )]
+        let max_source_bytes = match number("max-source-bytes")? {
+            None => None,
+            Some(value) if value.is_finite() && value >= 0.0 => Some(value as u64),
+            Some(_) => {
+                return Err(
+                    "fr-system-prompt config: max-source-bytes must be a non-negative number"
+                        .to_owned(),
+                );
+            }
+        };
+        let instructions = InstructionConfig {
+            project_root_markers: strings("project-root-markers")?,
+            max_bytes,
+            max_source_bytes,
+            ..defaults
+        };
+        Ok(Self {
+            registry,
+            instructions,
+        })
+    }
+}
+
 impl ShellState {
     /// Assembles the state over one copied vtable (a null host keeps the
     /// unattached resolver: endpoint providers then fail assembly).
     ///
-    /// Returns `None` only when the default registry configuration fails
-    /// (no `toolOrder`, so a build inconsistency); `setup` then declines
-    /// activation with a null handle (the fr-session judgment).
+    /// Returns `None` when the registry configuration fails (an
+    /// ambiguous tool order, so a build inconsistency or a refused row);
+    /// `setup` then declines activation with a null handle (the
+    /// fr-session judgment).
     #[must_use]
-    pub fn try_new(host: Option<RequireSeam>) -> Option<Self> {
-        let mut service = PromptService::new(
-            &RegistryConfig::default(),
-            &InstructionConfig::base_patch(),
-            Box::new(StdFs),
-        )
-        .ok()?;
+    pub fn try_new(host: Option<RequireSeam>, config: &RowConfig) -> Option<Self> {
+        let mut service =
+            PromptService::new(&config.registry, &config.instructions, Box::new(StdFs)).ok()?;
         if let Some(seam) = host {
             service.attach_require_seam(seam);
         }
@@ -133,21 +260,25 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-system-prompt", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable
+        // for this call; absent config arrives as null.
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-system-prompt", &config_value).is_err() {
+        return std::ptr::null_mut();
     }
+    let Ok(row) = RowConfig::parse(config_bytes) else {
+        // A row the rail accepts but the reader cannot honour declines
+        // the activation fail-closed.
+        return std::ptr::null_mut();
+    };
     let seam = if host.is_null() {
         None
     } else {
@@ -155,7 +286,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(RequireSeam::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(seam) else {
+    let Some(state) = ShellState::try_new(seam, &row) else {
         // Decline activation (null handle); the default configuration
         // failing is a build inconsistency, never a runtime input.
         return std::ptr::null_mut();
@@ -263,12 +394,15 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{METHOD_ASSEMBLE, METHOD_REGISTER_SECTION, PLUGIN_NAME, ShellState, dispatch};
+    use super::{
+        METHOD_ASSEMBLE, METHOD_REGISTER_SECTION, PLUGIN_NAME, RowConfig, ShellState, dispatch,
+    };
     use crate::service::METHOD_DESCRIBE;
 
     #[test]
     fn describe_reports_the_shell_metadata() {
-        let mut state = ShellState::try_new(None).expect("default configuration");
+        let mut state =
+            ShellState::try_new(None, &RowConfig::default()).expect("default configuration");
         let reply = dispatch(&mut state, METHOD_DESCRIBE, b"{}").expect("describe");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["name"], "fr-system-prompt");
@@ -288,7 +422,8 @@ mod tests {
 
     #[test]
     fn shell_assembles_and_fails_through_the_error_shape() {
-        let mut state = ShellState::try_new(None).expect("default configuration");
+        let mut state =
+            ShellState::try_new(None, &RowConfig::default()).expect("default configuration");
         let reply = dispatch(&mut state, METHOD_ASSEMBLE, b"{}").expect("assemble");
         let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
         assert!(
@@ -306,9 +441,56 @@ mod tests {
         );
     }
 
+    /// The activation row outranks the deployment defaults. The
+    /// regression this pins: the shell validated the row and then built
+    /// every config from defaults, so `include-harness-identity: false`
+    /// left the identity sentence in the assembled prompt.
+    #[test]
+    fn the_row_config_reaches_the_registry() {
+        let row = RowConfig::parse(br#"{"include-harness-identity":false}"#).expect("row config");
+        assert_eq!(row.registry.include_harness_identity, Some(false));
+        let mut state = ShellState::try_new(None, &row).expect("assembled configuration");
+        let reply = dispatch(&mut state, METHOD_ASSEMBLE, b"{}").expect("assemble");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        let sections = parsed["sections"].as_array().expect("sections");
+        assert!(
+            sections
+                .iter()
+                .all(|section| section.get("name").and_then(|name| name.as_str())
+                    != Some("harness:identity")),
+            "the identity section is suppressed: {sections:?}"
+        );
+    }
+
+    /// An absent key keeps the deployment default; a malformed value or
+    /// a refused tool order declines the activation.
+    #[test]
+    fn an_absent_row_key_keeps_the_deployment_defaults() {
+        let row = RowConfig::parse(b"{}").expect("empty row");
+        let defaults = RowConfig::default();
+        assert_eq!(row, defaults);
+        assert!(
+            RowConfig::parse(br#"{"include-harness-identity":"no"}"#).is_err(),
+            "a non-boolean switch refuses"
+        );
+        assert!(
+            RowConfig::parse(br#"{"max-bytes":"big"}"#).is_err(),
+            "a non-number budget refuses"
+        );
+        // The domain refuses an order carrying the rest marker twice.
+        let refused =
+            RowConfig::parse(br#"{"tool-order":["<unlisted-tools>","<unlisted-tools>"]}"#)
+                .expect("the row parses");
+        assert!(
+            ShellState::try_new(None, &refused).is_none(),
+            "the registry refuses an ambiguous tool order at construction"
+        );
+    }
+
     #[test]
     fn unknown_methods_fail_with_text() {
-        let mut state = ShellState::try_new(None).expect("default configuration");
+        let mut state =
+            ShellState::try_new(None, &RowConfig::default()).expect("default configuration");
         let failure = dispatch(&mut state, 42, b"{}").expect_err("unknown");
         assert!(
             matches!(failure, super::ShellFailure::Text(ref text) if text.contains("unknown fr-system-prompt method 42")),

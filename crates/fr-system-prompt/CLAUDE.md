@@ -19,7 +19,7 @@ system-prompt 服务工件：有序 section/context 组装、严格插值、工�
 - `src/instructions/` — AGENTS.md 工作区指令域。
 - `src/prompts.rs` / `src/orders.rs` — 生成的提示词与 order 常量（禁止手改）。
 - `src/verify.rs` — 再生成漂移与品牌身份句校验。
-- `src/plugin_shell.rs` — dylib 壳；与 `src/service.rs` 一同消费 dougong-abi。
+- `src/plugin_shell.rs` — dylib 壳（`RowConfig::parse` 把激活行的呈现开关与指令预算交给注册表）；与 `src/service.rs` 一同消费 dougong-abi。
 
 ## 数据流与状态机
 

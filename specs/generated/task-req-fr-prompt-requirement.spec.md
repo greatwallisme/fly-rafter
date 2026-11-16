@@ -324,6 +324,18 @@ Scenario: section 注册按 owner 释放
   当 内核在 teardown 或失败回滚时投递 {owner}
   那么 该 owner 的 section 全部注销、同名可再注册；未知 owner 与重复投递均为幂等 no-op；显式 section 注销（fr-mcp-mount 连接 dispose 路径）同步清理 owner 记录
 
+Scenario: 激活行配置驱动注册表
+  Test: the_row_config_reaches_the_registry
+  假设 激活行配置为 include-harness-identity=false
+  当 setup 解析行配置并组装提示词时
+  那么 身份句 section 不出现（行值压过部署默认 true）
+
+Scenario: 行配置缺键回落部署默认
+  Test: an_absent_row_key_keeps_the_deployment_defaults
+  假设 激活行 config 为空对象
+  当 解析行配置时
+  那么 取部署默认（身份与 runtime-context 开、64 KiB 指令预算）；非布尔开关与非数字预算拒绝激活，重复 rest 标记的 tool-order 在构造期被注册表拒绝
+
 ## Questions
 
 - Source trace: doc/prd.md#10: 提示词组装全部要点；SECTION_ORDERS 与 CONTEXT_ORDERS 全集以 dsh 源文件 :131/:149 为权威, doc/prd.md#22: 提示词全部以脚本从 dsh 源文件抽取生成常量，禁止手抄, confidence: high（PRD 第 10 节）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）

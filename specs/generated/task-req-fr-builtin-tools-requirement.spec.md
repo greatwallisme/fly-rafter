@@ -2550,6 +2550,18 @@ Scenario: 成功 teardown 关闭 schedule 存储域
   当 teardown 时
   那么 向 storage-domain 发送 METHOD_CLOSE {domain: schedule 域名}；存储域 on_close 释放域名，同进程再激活可重新 open
 
+Scenario: 附件存储行配置驱动准入限额
+  Test: the_row_config_reaches_the_store_limits
+  假设 激活行配置为 home=<scratch>、max-image-bytes=1048576、max-images-per-message=2
+  当 setup 解析行配置并装配本地附件存储时
+  那么 存储的准入限额为 1 MiB 与 2 张，而不是部署默认的 20 MiB 与 20 张
+
+Scenario: 附件行配置缺键回落部署默认
+  Test: an_absent_row_key_keeps_the_deployment_defaults
+  假设 激活行 config 为空对象
+  当 解析行配置时
+  那么 取部署默认；非整数限额与非字符串 home 拒绝解析，零限额在存储校验期被拒
+
 ## Questions
 
 - Source trace: doc/prd.md#17: 内置工具清单与关键语义；参数级 schema 权威来源 docs/tool-catalog.md, doc/prd.md#22: ripgrep 分发对策, confidence: high（清单级；参数级以 catalog 为权威）

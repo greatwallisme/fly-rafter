@@ -20,7 +20,7 @@
 - `src/admission.rs` / `limits.rs` — 准入光栅检查与限制/配置。
 - `src/file_store.rs` — 逐字内容寻址文件存储。
 - `src/error.rs` — 失败码族。
-- `src/plugin_shell.rs` — dylib 壳与存储装配（`FR_HOME` → `~/.fly-rafter`）。
+- `src/plugin_shell.rs` — dylib 壳与存储装配：激活行 `home`/限额键优先，键缺席时 `FR_HOME` → `~/.fly-rafter`。
 
 ## 数据流与状态机
 

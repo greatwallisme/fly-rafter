@@ -8,7 +8,8 @@
 //! The shell provides the `attachments` service (2026-10-27 Q78-A; the
 //! Q16b-1A durable-store face): the limits snapshot and the image
 //! save the `read_image` tool consumes over the wire, over a store assembled
-//! from the deployment defaults (`FR_HOME`, then `~/.fly-rafter`). The binary
+//! from the activation row (dsh `static Config`); an absent key falls back to
+//! the deployment defaults (`FR_HOME`, then `~/.fly-rafter`). The binary
 //! payload rides the shared base64 codec.
 
 use crate::limits::AttachmentConfig;
@@ -238,6 +239,89 @@ fn attachment_error_document(error: &crate::AttachmentError) -> String {
     .to_string()
 }
 
+/// One activation row's config (dsh `static Config`): the store home and
+/// the five admission limits.
+///
+/// Absent keys keep the deployment defaults, so an unpatched row behaves
+/// exactly as before the channel existed. A row that names a key
+/// outranks the defaults (PRD 6.1/6.3); the domain validation still
+/// runs, so a row the rail accepts but the store refuses declines the
+/// activation.
+fn parse_row_config(bytes: &[u8]) -> Result<AttachmentConfig, String> {
+    let value: serde_json::Value = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(bytes).map_err(|error| format!("fr-attachment config: {error}"))?
+    };
+    let mut config = AttachmentConfig::with_defaults();
+    if value.is_null() {
+        return Ok(config);
+    }
+    // A declared key with the wrong shape refuses; an undeclared key is
+    // the assembly rail's business (the closed-object gate).
+    let integer = |key: &str| -> Result<Option<i64>, String> {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::Number(number)) => number
+                .as_i64()
+                .map(Some)
+                .ok_or_else(|| format!("fr-attachment config: {key} must be an integer")),
+            Some(_) => Err(format!("fr-attachment config: {key} must be an integer")),
+        }
+    };
+    let home = match value.get("home") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(_) => return Err("fr-attachment config: home must be a string".to_owned()),
+    };
+    let unsigned = |key: &str, current: u64| -> Result<u64, String> {
+        match integer(key)? {
+            None => Ok(current),
+            Some(value) if value >= 0 => Ok(u64::try_from(value).unwrap_or(u64::MAX)),
+            Some(_) => Err(format!("fr-attachment config: {key} must be non-negative")),
+        }
+    };
+    config.home = home;
+    config.max_image_bytes = unsigned("max-image-bytes", config.max_image_bytes)?;
+    config.max_images_per_message =
+        unsigned("max-images-per-message", config.max_images_per_message)?;
+    config.max_message_image_bytes =
+        unsigned("max-message-image-bytes", config.max_message_image_bytes)?;
+    config.max_image_pixels = unsigned("max-image-pixels", config.max_image_pixels)?;
+    let dimension = unsigned("max-image-dimension", u64::from(config.max_image_dimension))?;
+    config.max_image_dimension = u32::try_from(dimension).map_err(|error| {
+        format!("fr-attachment config: max-image-dimension exceeds 32 bits: {error}")
+    })?;
+    let pixels = unsigned(
+        "normalized-image-max-pixels",
+        u64::from(config.normalized_image_max_pixels),
+    )?;
+    config.normalized_image_max_pixels = u32::try_from(pixels).map_err(|error| {
+        format!("fr-attachment config: normalized-image-max-pixels exceeds 32 bits: {error}")
+    })?;
+    let long_edge = unsigned(
+        "normalized-image-max-dimension",
+        u64::from(config.normalized_image_max_dimension),
+    )?;
+    config.normalized_image_max_dimension = u32::try_from(long_edge).map_err(|error| {
+        format!("fr-attachment config: normalized-image-max-dimension exceeds 32 bits: {error}")
+    })?;
+    config.normalized_image_max_bytes = unsigned(
+        "normalized-image-max-bytes",
+        config.normalized_image_max_bytes,
+    )?;
+    let concurrency = unsigned(
+        "image-compression-concurrency",
+        u64::try_from(config.image_compression_concurrency).unwrap_or(u64::MAX),
+    )?;
+    config.image_compression_concurrency = usize::try_from(concurrency).map_err(|error| {
+        format!(
+            "fr-attachment config: image-compression-concurrency exceeds the platform integer width: {error}"
+        )
+    })?;
+    Ok(config)
+}
+
 /// The shell state: the durable store assembled at activation.
 pub struct ShellState {
     store: LocalAttachmentStore,
@@ -325,7 +409,12 @@ unsafe extern "C" fn setup(
     if fr_schema::validate_plugin_config("fr-attachment", &config_value).is_err() {
         return std::ptr::null_mut();
     }
-    let Ok(state) = ShellState::new() else {
+    let Ok(config) = parse_row_config(config_bytes) else {
+        // A row the rail accepts but the reader cannot honour declines
+        // the activation fail-closed.
+        return std::ptr::null_mut();
+    };
+    let Ok(state) = ShellState::with_config(&config) else {
         // Decline activation: a store that cannot validate its
         // configuration must not exist half-wired.
         return std::ptr::null_mut();
@@ -452,6 +541,56 @@ mod tests {
             ..super::AttachmentConfig::with_defaults()
         };
         (ShellState::with_config(&config).expect("builds"), scratch)
+    }
+
+    /// The activation row outranks the deployment defaults. The
+    /// regression this pins: the shell validated the row and then built
+    /// the store from `AttachmentConfig::with_defaults()`, so a user's
+    /// `max-image-bytes: 1048576` left the 20 MiB gate in force.
+    #[test]
+    fn the_row_config_reaches_the_store_limits() {
+        let scratch = Scratch::new("row-limits");
+        let payload = serde_json::json!({
+            "home": scratch.0.to_string_lossy(),
+            "max-image-bytes": 1_048_576_i64,
+            "max-images-per-message": 2_i64,
+        });
+        let bytes = serde_json::to_vec(&payload).expect("config bytes");
+        // SAFETY: setup reads only the config bytes for this call; the
+        // scratch home is the only side effect it derives.
+        let handle = unsafe { super::setup(std::ptr::null(), bytes.as_ptr(), bytes.len()) };
+        assert!(!handle.is_null(), "the row activates");
+        // SAFETY: the handle came from the setup call above and is torn
+        // down exactly once.
+        let state = unsafe { &*(handle.cast::<ShellState>()) };
+        let limits = state.store().image_limits.clone();
+        // SAFETY: same handle, torn down once, after the read above.
+        unsafe { super::teardown(handle) };
+        assert_eq!(limits.max_image_bytes, 1_048_576);
+        assert_eq!(limits.max_images_per_message, 2);
+    }
+
+    /// An absent key keeps the deployment default; a malformed value
+    /// refuses instead of silently falling back.
+    #[test]
+    fn an_absent_row_key_keeps_the_deployment_defaults() {
+        let row = super::parse_row_config(b"{}").expect("empty row");
+        assert_eq!(row, super::AttachmentConfig::with_defaults());
+        assert!(
+            super::parse_row_config(br#"{"max-image-bytes":"big"}"#).is_err(),
+            "a non-integer limit refuses"
+        );
+        assert!(
+            super::parse_row_config(br#"{"home":7}"#).is_err(),
+            "a non-string home refuses"
+        );
+        // The domain validation still gates the activation: zero is
+        // schema-legal (>=1 is the rail bound) but store-illegal.
+        let zero = super::parse_row_config(br#"{"max-image-bytes":0}"#).expect("parses");
+        assert!(
+            ShellState::with_config(&zero).is_err(),
+            "the store refuses a zero limit"
+        );
     }
 
     /// The isolation pin: the injected home owns every write — the

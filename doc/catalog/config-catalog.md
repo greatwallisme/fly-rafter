@@ -326,6 +326,9 @@ Plugins: 27.
 |---|---|---|---|---|---|
 | `include-harness-identity` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Include the fixed harness identity before the deployment persona. |
 | `include-runtime-context` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Include optional runtime-context snapshots in model history; required context remains. |
+| `persona-prefix` | string 或 null 或 表达式（!!js） | 否 | — | — | Deployment-wide persona prefix rendered before first-party guidance; omitted renders nothing. |
+| `persona-suffix` | string 或 null 或 表达式（!!js） | 否 | — | — | Deployment-wide persona suffix rendered after first-party guidance; omitted renders nothing. |
+| `tool-order` | array 或 null 或 表达式（!!js） | 否 | — | — | Model-facing tool names in order with the rest marker exactly once; omitted orders lexicographically. |
 | `project-root-markers` | array 或 null 或 表达式（!!js） | 否 | — | — | Directory entries that identify the project root while walking upward from the current working directory. |
 | `max-bytes` | number 或 null 或 表达式（!!js） | 否 | 65536.0 | — | UTF-8 byte cap for one rendered baseline or dynamic batch; non-positive or non-finite disables loading. |
 | `max-source-bytes` | number 或 null 或 表达式（!!js） | 否 | — | — | Maximum UTF-8 bytes read from one instruction file; larger files are ignored. |
