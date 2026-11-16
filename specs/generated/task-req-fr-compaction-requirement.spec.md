@@ -170,6 +170,12 @@ Scenario: spill 失败保留内联
   当 结算时
   那么 警告 spill-policy: ...; keeping the inline content 并保留内联原文
 
+Scenario: spill 两臂并发会话按臂配对
+  Test: spill_arms_pair_their_own_conversations_on_a_shared_token
+  假设 post-execute 与 dispatch-log 两臂各有一个 enter 腿在飞且持有相同 continue token（fr-tools 为每个注册端点独立编号，两个计数都从 1 起）
+  当 两臂的 exit 腿分别到达时
+  那么 各臂取回自己 enter 腿的会话事实，落盘工件分别归属各自 agent 的 session 目录，任一侧都不报 no enter leg
+
 Scenario: 溢出卸载恢复重试
   Test: request_error_offload_arm_rules_retry
   假设 provider 以 IMAGE_OFFLOAD_REQUIRED 拒绝且 failure.offloadImages 为 2

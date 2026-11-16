@@ -28,6 +28,7 @@
 - 自动触发（pre-step / request-error）：给最新请求 envelope 定价 → 决定是否压缩 → 选区 → 摘要 → 记录 compaction 事务与 shadow 事件。
 - compact-now（`/compact`）：在调用者 frame 内、经 agent 服务的 maintenance 窗口（BEGIN/POLL/END）执行；禁止在 job 回调内重入 require（`STATUS_REENTRANCY`）。
 - summary-error 恢复：经插件自有 relay 线程 dispatch `compaction/summary-error`，等待方阻塞在 relay 回包上。
+- 两个 spill 端点（post-execute / dispatch-log）是**独立注册的 tools 监听器**，各自占一条 continue-token 序列；`pending_spill` 的键因此必须是 `(SpillArm, token)` 而非裸 token，否则两臂同 token 在飞时 exit 腿会取到对方的会话事实。
 
 ## 失败路径与不变量
 
@@ -36,6 +37,7 @@
 - 提示词常量只由脚本抽取；drift 由 extractor `--check` 捕获。
 - teardown 前 join relay 与 startup sweep 两个插件自有线程。
 - 失败压缩至多一次 close；close 失败故意留下未匹配的 `compaction/start` 作为可检测残留。手动压缩错误按分类返回。
+- 每个 spill enter 腿都必须有配对的 exit 腿取走其 `(arm, token)` 记录；两侧都不可跨臂复用。
 
 ## 测试与合约
 

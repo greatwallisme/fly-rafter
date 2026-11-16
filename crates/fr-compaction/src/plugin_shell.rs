@@ -470,8 +470,13 @@ pub struct ShellState {
     /// teardown). `None` when cleanup is disabled (`0` days).
     sweep: Option<std::thread::JoinHandle<()>>,
     /// The spill conversations awaiting their exit legs, keyed by the
-    /// continue token (the enter facts the compose step reads).
-    pending_spill: Mutex<HashMap<u64, SpillEnterFacts>>,
+    /// arm and the continue token (the enter facts the compose step
+    /// reads). The key carries the arm because fr-tools numbers its
+    /// listeners independently: each registered endpoint starts its
+    /// token counter at 1, so the same token is normally in flight on
+    /// both arms and a token-only key would make one arm's exit consume
+    /// the other arm's facts.
+    pending_spill: Mutex<HashMap<(SpillArm, u64), SpillEnterFacts>>,
 }
 
 /// The enter-leg facts one spill conversation composes against (the dsh
@@ -869,7 +874,7 @@ pub fn dispatch(method: u32, payload: &[u8], state: &mut ShellState) -> Result<V
 }
 
 /// The spill endpoint arm a frame belongs to (the Q101′A segment).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SpillArm {
     /// The `tools/post-execute` callback.
     PostExecute,
@@ -908,13 +913,13 @@ fn serve_spill_endpoint(
                 .pending_spill
                 .lock()
                 .expect("pending spill lock")
-                .insert(enter.token, facts);
+                .insert((arm, enter.token), facts);
             serde_json::to_vec(&serde_json::json!({ "kind": "delegate" }))
                 .map_err(|error| format!("spill reply encode failed: {error}"))
         }
         Some("exit") => match arm {
-            SpillArm::PostExecute => serve_spill_post_execute_exit(state, &frame),
-            SpillArm::DispatchLog => serve_spill_dispatch_log_exit(state, &frame),
+            SpillArm::PostExecute => serve_spill_post_execute_exit(state, arm, &frame),
+            SpillArm::DispatchLog => serve_spill_dispatch_log_exit(state, arm, &frame),
         },
         other => Err(format!("spill frame leg is invalid: {other:?}")),
     }
@@ -924,14 +929,18 @@ fn serve_spill_endpoint(
 /// body): the gate skips non-accept decisions, value replacements, and
 /// the read tool; the PTC-parent text-only arm rides the dispatch-log
 /// path; everything else bounds and composes the replacement.
-fn serve_spill_post_execute_exit(state: &ShellState, frame: &Value) -> Result<Vec<u8>, String> {
+fn serve_spill_post_execute_exit(
+    state: &ShellState,
+    arm: SpillArm,
+    frame: &Value,
+) -> Result<Vec<u8>, String> {
     let exit: SpillExitMirror = serde_json::from_value(frame.clone())
         .map_err(|error| format!("spill exit frame is invalid: {error}"))?;
     let facts = state
         .pending_spill
         .lock()
         .expect("pending spill lock")
-        .remove(&exit.token);
+        .remove(&(arm, exit.token));
     let Some(facts) = facts else {
         return Err(format!(
             "spill conversation {} has no enter leg (state bug)",
@@ -995,14 +1004,18 @@ fn serve_spill_post_execute_exit(state: &ShellState, frame: &Value) -> Result<Ve
 /// The `tools/ptc-dispatch-log` exit leg (the dsh dispatch-log listener
 /// body): the bounded log copy replaces the settled content when the
 /// bound reshapes it.
-fn serve_spill_dispatch_log_exit(state: &ShellState, frame: &Value) -> Result<Vec<u8>, String> {
+fn serve_spill_dispatch_log_exit(
+    state: &ShellState,
+    arm: SpillArm,
+    frame: &Value,
+) -> Result<Vec<u8>, String> {
     let exit: SpillLogExitMirror = serde_json::from_value(frame.clone())
         .map_err(|error| format!("spill exit frame is invalid: {error}"))?;
     let facts = state
         .pending_spill
         .lock()
         .expect("pending spill lock")
-        .remove(&exit.token);
+        .remove(&(arm, exit.token));
     let Some(facts) = facts else {
         return Err(format!(
             "spill conversation {} has no enter leg (state bug)",
@@ -4125,6 +4138,78 @@ mod tests {
             serde_json::json!([{ "type": "reasoning", "text": "why" }]),
             "the flatten declines"
         );
+    }
+
+    /// The two spill arms are separate `tools` listeners, so fr-tools'
+    /// per-endpoint token counters both start at 1: the same token can be
+    /// in flight on both arms at once. The parked facts must stay paired
+    /// per arm — otherwise one arm's exit consumes the other arm's facts
+    /// (misattributed spill artifact + a refused exit on the loser).
+    #[test]
+    fn spill_arms_pair_their_own_conversations_on_a_shared_token() {
+        let (root, _sessions_root, mut state, _host) = spill_harness("spill-arm-pairing");
+        // Both arms' first conversation: token 1 on each counter.
+        let post_enter = serde_json::json!({
+            "stage": "post-execute",
+            "leg": "enter",
+            "token": 1,
+            "call": { "callId": "post-call", "name": "huge_read", "agent": "post-session" },
+            "result": oversized_result(),
+        });
+        let log_enter = serde_json::json!({
+            "stage": "dispatch-log",
+            "leg": "enter",
+            "token": 1,
+            "call": { "callId": "log-call", "name": "huge_read", "agent": "log-session", "parent": "t1" },
+            "result": oversized_result(),
+        });
+        let reply = spill_frame(
+            &mut state,
+            fr_wire::services::compaction::METHOD_SPILL_POST_EXECUTE,
+            &post_enter,
+        );
+        assert_eq!(reply["kind"], "delegate");
+        let reply = spill_frame(
+            &mut state,
+            fr_wire::services::compaction::METHOD_SPILL_DISPATCH_LOG,
+            &log_enter,
+        );
+        assert_eq!(reply["kind"], "delegate");
+
+        // Both exits must find their own enter leg.
+        let reply = spill_frame(
+            &mut state,
+            fr_wire::services::compaction::METHOD_SPILL_POST_EXECUTE,
+            &serde_json::json!({
+                "stage": "post-execute",
+                "leg": "exit",
+                "token": 1,
+                "decision": { "kind": "accept", "additionalContexts": [] },
+            }),
+        );
+        assert_eq!(reply["kind"], "final");
+        let reply = spill_frame(
+            &mut state,
+            fr_wire::services::compaction::METHOD_SPILL_DISPATCH_LOG,
+            &serde_json::json!({
+                "stage": "dispatch-log",
+                "leg": "exit",
+                "token": 1,
+                "content": [{ "type": "text", "text": "a".repeat(400) }],
+            }),
+        );
+        assert_eq!(reply["kind"], "final");
+
+        // Each artifact landed under its own arm's session directory.
+        let dirs: Vec<_> = std::fs::read_dir(&root)
+            .expect("root reads")
+            .filter_map(std::result::Result::ok)
+            .collect();
+        assert_eq!(dirs.len(), 2, "one directory per owning session");
+        let post_dir = crate::spill_local::session_dir(&root, "post-session");
+        let log_dir = crate::spill_local::session_dir(&root, "log-session");
+        assert!(post_dir.is_dir(), "the post-execute artifact owner");
+        assert!(log_dir.is_dir(), "the dispatch-log artifact owner");
     }
 
     /// The spill-store face persists through the local backend and
