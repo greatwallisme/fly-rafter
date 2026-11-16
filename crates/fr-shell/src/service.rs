@@ -706,7 +706,7 @@ impl ShellService {
             0 => Ok(json!({
                 "plugin": crate::plugin_shell::PLUGIN_NAME,
                 "service": "subprocess",
-                "methods": ["describe", "spawn", "read", "wait", "terminate", "resolveExecutable", "write", "closeStdin", "waitOutput"],
+                "methods": ["describe", "spawn", "read", "wait", "terminate", "resolveExecutable", "write", "closeStdin", "waitOutput", "dispose"],
             })),
             1 => {
                 let mut spec: WireSpawnSpec = serde_json::from_value(request.clone())
@@ -789,6 +789,11 @@ impl ShellService {
                 Ok(json!({}))
             }
             8 => self.wait_output(request),
+            9 => {
+                let handle = require_str(request, "handle", "subprocess dispose")?;
+                self.retire_subprocess(&handle);
+                Ok(json!({}))
+            }
             other => Err(format!("unknown subprocess method {other}")),
         }
     }
@@ -819,6 +824,17 @@ impl ShellService {
         let _data = collector.wait_for_growth(from, Duration::from_millis(ms(timeout_ms)));
         let read = collector.read_from(from);
         Ok(json!({ "read": read, "sealed": collector.is_sealed() }))
+    }
+
+    /// Retires one subprocess row whose owner is done with it (the dsh
+    /// `live.delete` after `waitForExit`): the collected streams stay
+    /// readable until this call, because the consumer owns the handle
+    /// for as long as it may still read them.
+    fn retire_subprocess(&self, handle: &str) {
+        self.subprocesses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(handle);
     }
 
     /// Looks up one live subprocess handle by id (the low-band arms'
@@ -2147,6 +2163,87 @@ mod tests {
             )
             .expect_err("write refuses");
         assert!(error.contains("no streamed stdin"), "got {error}");
+    }
+
+    /// A settled subprocess retires its own handle row: the managed range
+    /// is gone once the wait observes it, so a long session keeps no
+    /// settled process entries (the dsh `live.delete` after
+    /// `waitForExit`).
+    #[test]
+    fn a_settled_subprocess_retires_its_handle_row() {
+        let service = danger_service();
+        let spawned: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    1,
+                    &serde_json::to_vec(&json!({
+                        "argv": ["/bin/sh", "-c", "true"],
+                        "cwd": std::env::temp_dir().to_string_lossy(),
+                        "stdio": {
+                            "stdin": "ignore",
+                            "stdout": { "max_bytes": 4096 },
+                            "stderr": { "max_bytes": 4096 },
+                        },
+                        "grace_ms": 1000.0,
+                    }))
+                    .expect("encode"),
+                )
+                .expect("spawn"),
+        )
+        .expect("decode");
+        let handle = spawned["handle"].as_str().expect("handle").to_owned();
+        assert_eq!(
+            service
+                .subprocesses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1,
+            "the spawn lands one row"
+        );
+        let waited: Value = serde_json::from_slice(
+            &service
+                .serve(
+                    3,
+                    &serde_json::to_vec(&json!({ "handle": handle, "timeout_ms": 5000.0 }))
+                        .expect("encode"),
+                )
+                .expect("wait settles"),
+        )
+        .expect("decode");
+        assert_eq!(waited["settled"], json!(true));
+        // The wait leaves the row in place: the collected streams are
+        // still readable after settlement (the dsh handle contract).
+        assert_eq!(
+            service
+                .subprocesses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1,
+            "settlement alone does not retire the row"
+        );
+        service
+            .serve(
+                9,
+                &serde_json::to_vec(&json!({ "handle": handle })).expect("encode"),
+            )
+            .expect("dispose retires the row");
+        assert!(
+            service
+                .subprocesses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty(),
+            "dispose retires the handle row"
+        );
+        let error = service
+            .serve(
+                4,
+                &serde_json::to_vec(&json!({ "handle": handle })).expect("encode"),
+            )
+            .expect_err("the retired handle is gone");
+        assert!(error.contains("unknown subprocess handle"), "got {error}");
     }
 
     /// The kill carrier's subprocess leg (the Q16b-3A ruling): a spawn

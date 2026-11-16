@@ -168,6 +168,18 @@ Scenario: /plan 控制器的 pending 与 narration
   当 执行 /plan on/off
   那么 set 返回 committed/queued/cancelled/noop 并映射四文案；queued 在下一 pre-step 提交；narration 两句逐字；off 带附件拒绝
 
+Scenario: 空的作用域层被回收
+  Test: an_emptied_scoped_layer_is_reclaimed
+  假设 某 agent 注册了两条 scoped 命令
+  当 逐条注销至空
+  那么 该 agent 的图层从 scoped 表消失（dsh ScopedLayers 的空层回收），重复注销为 false
+
+Scenario: 整层注销一次撤回
+  Test: deregistering_an_agent_withdraws_its_whole_layer
+  假设 agent-a 与 agent-b 各有 scoped 命令
+  当 整层注销 agent-a 时
+  那么 返回其命令数、agent-a 图层消失、agent-b 不受影响
+
 ## Questions
 
 - Source trace: doc/prd.md#16: commands 服务、内置命令 3 件、headless 不适用, confidence: high

@@ -2574,6 +2574,12 @@ Scenario: 附件行配置缺键回落部署默认
   当 解析行配置时
   那么 取烘焙值（每 owner 并发 10、bash timeout 60s、无 backend-type 覆盖）；负数/非整数/词表外 shell-dialect 与错误的 bash-local 形状拒绝激活，且 jobs-local 与终端后端两组键均可经行值覆盖
 
+Scenario: 子进程句柄随调用方最后一次使用退休
+  Test: a_settled_subprocess_retires_its_handle_row
+  假设 一条前台搜索子进程已结算且其输出已被读取
+  当 调用方显式 dispose 该句柄时
+  那么 子进程表删除该行、后续对该句柄的调用报未知句柄；仅结算而不 dispose 时该行保留以便继续读取
+
 ## Questions
 
 - Source trace: doc/prd.md#17: 内置工具清单与关键语义；参数级 schema 权威来源 docs/tool-catalog.md, doc/prd.md#22: ripgrep 分发对策, confidence: high（清单级；参数级以 catalog 为权威）

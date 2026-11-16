@@ -111,6 +111,8 @@ pub trait SubprocessFace: Send + Sync {
     fn wait(&self, handle: &str, timeout_ms: u64) -> Result<bool, String>;
     /// Begin the managed-range termination.
     fn terminate(&self, handle: &str);
+    /// Retire one settled handle row (the caller is done with it).
+    fn dispose(&self, handle: &str);
     /// Resolve a bare PATH name or absolute path to an executable.
     ///
     /// # Errors
@@ -471,6 +473,9 @@ impl Connection {
             .state
             .subprocess
             .wait(&self.state.handle, self.state.kill_grace_ms);
+        // The connection is over: retire its handle row (dsh releases its
+        // live entry with the connection; nothing else observes the end).
+        self.state.subprocess.dispose(&self.state.handle);
         let reader = self.reader.lock().expect("reader lock").take();
         if let Some(reader) = reader {
             let _ = reader.join();
@@ -1022,6 +1027,8 @@ mod tests {
             let index = self.handle_index(handle);
             self.handles.lock().expect("handles lock")[index].terminated = true;
         }
+
+        fn dispose(&self, _handle: &str) {}
 
         fn resolve_executable(&self, command: &str) -> Result<String, String> {
             Ok(command.to_owned())

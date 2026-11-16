@@ -334,6 +334,10 @@ mod tests {
             Err("unused".to_owned())
         }
 
+        fn subprocess_dispose(&self, _handle: &str) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+
         fn subprocess_resolve_executable(&self, _command: &str) -> Result<String, String> {
             Err("unused".to_owned())
         }

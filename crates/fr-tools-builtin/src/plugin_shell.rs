@@ -584,6 +584,18 @@ impl Seams for WireSeams {
         serde_json::from_slice(&reply).map_err(|error| format!("wait decode failed: {error}"))
     }
 
+    fn subprocess_dispose(&self, handle: &str) -> Result<(), String> {
+        let payload = json!({ "handle": handle });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("dispose encode failed: {error}"))?;
+        self.link.require(
+            fr_wire::services::subprocess::SERVICE_NAME,
+            fr_wire::services::subprocess::METHOD_DISPOSE,
+            &bytes,
+        )?;
+        Ok(())
+    }
+
     fn subprocess_resolve_executable(&self, command: &str) -> Result<String, String> {
         let payload = json!({ "command": command });
         let bytes = serde_json::to_vec(&payload)

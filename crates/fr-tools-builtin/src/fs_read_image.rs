@@ -820,6 +820,10 @@ mod tests {
         fn subprocess_wait(&self, _handle: &str, _timeout_ms: f64) -> Result<Value, String> {
             unreachable!()
         }
+
+        fn subprocess_dispose(&self, _handle: &str) -> Result<(), String> {
+            unreachable!()
+        }
         fn subprocess_resolve_executable(&self, _command: &str) -> Result<String, String> {
             unreachable!()
         }

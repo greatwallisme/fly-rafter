@@ -117,6 +117,40 @@ impl Registry {
         Ok(())
     }
 
+    /// Removes one agent-scoped command and reclaims the layer once it is
+    /// empty.
+    ///
+    /// The aggregate-layer reclamation is the dsh `ScopedLayers` undo
+    /// arm: a layer whose last registration is withdrawn disappears from
+    /// the scoped map instead of leaving an empty entry behind.
+    ///
+    /// Returns whether a command was removed.
+    pub fn unregister_scoped(&mut self, agent: &str, name: &str) -> bool {
+        let Some(layer) = self.scoped.get_mut(agent) else {
+            return false;
+        };
+        let removed = layer.remove(name).is_some();
+        if layer.is_empty() {
+            self.scoped.remove(agent);
+        }
+        removed
+    }
+
+    /// Withdraws every command one agent registered, reclaiming its layer
+    /// (the dsh registration-effect disposal face).
+    ///
+    /// Returns the number of commands removed.
+    pub fn unregister_agent(&mut self, agent: &str) -> usize {
+        self.scoped.remove(agent).map_or(0, |layer| layer.len())
+    }
+
+    /// The number of agent layers the registry currently holds (the
+    /// reclamation probe).
+    #[must_use]
+    pub fn scoped_layer_count(&self) -> usize {
+        self.scoped.len()
+    }
+
     /// The effective definition for one agent (the scoped layer wins).
     #[must_use]
     pub fn find(&self, agent: &str, name: &str) -> Option<Arc<CommandDefinition>> {
@@ -194,6 +228,49 @@ mod tests {
         assert_eq!(names, vec!["alpha", "zeta"]);
         assert!(registry.find("agent-a", "alpha").is_some());
         assert!(registry.find("agent-b", "alpha").is_some());
+    }
+
+    /// The scoped table is reclaimed like the dsh `ScopedLayers` undo
+    /// arm: a layer disappears with its last command, so per-agent
+    /// registrations cannot accumulate empty entries.
+    #[test]
+    fn an_emptied_scoped_layer_is_reclaimed() {
+        let mut registry = Registry::new();
+        registry
+            .register_scoped("agent-a", definition("alpha"))
+            .expect("scoped");
+        registry
+            .register_scoped("agent-a", definition("beta"))
+            .expect("scoped");
+        assert_eq!(registry.scoped_layer_count(), 1);
+
+        assert!(registry.unregister_scoped("agent-a", "alpha"));
+        assert_eq!(registry.scoped_layer_count(), 1, "one command remains");
+        assert!(registry.unregister_scoped("agent-a", "beta"));
+        assert_eq!(
+            registry.scoped_layer_count(),
+            0,
+            "the emptied layer leaves the table"
+        );
+        assert!(!registry.unregister_scoped("agent-a", "alpha"));
+        assert_eq!(registry.list("agent-a").len(), 0);
+    }
+
+    /// The whole agent layer withdraws in one call (the registration
+    /// effect's disposal face) and reports how many commands it held.
+    #[test]
+    fn deregistering_an_agent_withdraws_its_whole_layer() {
+        let mut registry = Registry::new();
+        registry
+            .register_scoped("agent-a", definition("alpha"))
+            .expect("scoped");
+        registry
+            .register_scoped("agent-b", definition("beta"))
+            .expect("scoped");
+        assert_eq!(registry.unregister_agent("agent-a"), 1);
+        assert_eq!(registry.scoped_layer_count(), 1);
+        assert_eq!(registry.unregister_agent("agent-a"), 0);
+        assert!(registry.find("agent-b", "beta").is_some());
     }
 
     #[test]

@@ -395,6 +395,14 @@ impl SubprocessFace for SubprocessSeam {
         );
     }
 
+    fn dispose(&self, handle: &str) {
+        let _ = subprocess_call(
+            &self.host,
+            fr_wire::services::subprocess::METHOD_DISPOSE,
+            &json!({ "handle": handle }),
+        );
+    }
+
     fn resolve_executable(&self, command: &str) -> Result<String, String> {
         let reply = subprocess_call(
             &self.host,

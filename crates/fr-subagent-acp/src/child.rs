@@ -177,6 +177,14 @@ impl Child for SubprocessChild {
             fr_wire::services::subprocess::METHOD_TERMINATE,
             &json!({ "handle": self.handle }),
         );
+        // The dispose ladder is this bridge's last touch of the handle:
+        // retire the row so a long delegating session keeps no settled
+        // process entries.
+        let _ = self.link.require(
+            fr_wire::services::subprocess::SERVICE_NAME,
+            fr_wire::services::subprocess::METHOD_DISPOSE,
+            &json!({ "handle": self.handle }),
+        );
     }
 }
 

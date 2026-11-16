@@ -693,6 +693,14 @@ pub mod subprocess {
     /// (process exit), then answers the read and the sealed flag. This is
     /// the M3 ACP client's line pump (no polling).
     pub const METHOD_WAIT_OUTPUT: u32 = 8;
+    /// `{handle}` → `{}` — retires one settled handle row.
+    ///
+    /// The fr carrier for the dsh reference's row release after
+    /// `waitForExit`: the consumer owns the handle as long as it may
+    /// still read the collected streams, so retirement is an explicit
+    /// last use rather than a side effect of the wait. Unknown handles
+    /// are a no-op.
+    pub const METHOD_DISPOSE: u32 = 9;
 }
 
 /// The `'jobs'` service face (owner crate `fr-shell`).

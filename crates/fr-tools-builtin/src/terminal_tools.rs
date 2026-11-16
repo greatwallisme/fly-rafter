@@ -912,6 +912,10 @@ mod exec_tests {
             Err("not reached".to_owned())
         }
 
+        fn subprocess_dispose(&self, _handle: &str) -> Result<(), String> {
+            Err("not reached".to_owned())
+        }
+
         fn subprocess_resolve_executable(&self, _command: &str) -> Result<String, String> {
             Err("not reached".to_owned())
         }

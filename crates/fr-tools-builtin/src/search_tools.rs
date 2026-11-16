@@ -1562,6 +1562,14 @@ mod tests {
             }
         }
 
+        fn subprocess_dispose(&self, handle: &str) -> Result<(), String> {
+            self.children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(handle);
+            Ok(())
+        }
+
         fn subprocess_resolve_executable(&self, command: &str) -> Result<String, String> {
             self.resolved
                 .lock()

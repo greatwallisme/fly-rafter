@@ -240,6 +240,14 @@ pub trait Seams: Send + Sync {
     ///
     /// The wait refusal family.
     fn subprocess_wait(&self, handle: &str, timeout_ms: f64) -> Result<Value, String>;
+    /// Retires one settled handle row once the caller is done reading it
+    /// (the dsh reference's row release: the fr table must be told, since
+    /// nothing else knows the consumer has finished).
+    ///
+    /// # Errors
+    ///
+    /// The retire refusal family.
+    fn subprocess_dispose(&self, handle: &str) -> Result<(), String>;
     /// Resolves a bare PATH name or absolute path to an executable (dsh
     /// has no analog: the packaged binary; the fr `FR_RIPGREP`/PATH
     /// resolution rides this face).
@@ -1577,6 +1585,10 @@ mod tests {
         }
 
         fn subprocess_wait(&self, _handle: &str, _timeout_ms: f64) -> Result<Value, String> {
+            Err("unused".to_owned())
+        }
+
+        fn subprocess_dispose(&self, _handle: &str) -> Result<(), String> {
             Err("unused".to_owned())
         }
 

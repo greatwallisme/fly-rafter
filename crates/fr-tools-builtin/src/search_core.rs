@@ -361,6 +361,11 @@ pub fn run_ripgrep(
     };
     let stdout = read_stream("stdout")?;
     let stderr = read_stream("stderr")?;
+    // The collected streams are the last thing this run reads: retire the
+    // handle row now (dsh releases its live entry once the run is over;
+    // the fr table has no other observer of that moment). A failed read
+    // above keeps the row, which the caller's kill carrier still owns.
+    let _ = seams.subprocess_dispose(&handle);
     // The kill cause first: the carrier's TERM lands as a signal
     // settlement, but the cause (not the signal word) distinguishes the
     // dsh abort re-check from an external kill.
