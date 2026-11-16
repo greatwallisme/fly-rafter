@@ -51,7 +51,7 @@ satisfies: [REQ-FR-LLM]
 - crates/fr-llm-openai/**
 - crates/fr-llm-anthropic/**
 - crates/fr-wire/src/stream.rs
-- crates/fr-wire/src/services.rs（2026-11-04 18b Q7A：注册协议 wire 常量单文件，Q61A 判例同形）
+- crates/fr-wire/src/services.rs（2026-11-04 18b Q7A：注册协议 wire 常量单文件，Q61A 判例同形；2026-11-16 M06：`llm` 面 release 常量）
 - crates/fr-timeout/**
 - crates/fr-config/src/bundles/headless/**
 - crates/fr-schema/src/registry.rs
@@ -352,6 +352,26 @@ satisfies: [REQ-FR-LLM]
   假设 provider 流终结前发 Other('fr-error') 记录（Q73-A）
   当 runtime 消费该流时
   那么 以 LlmError 抛出语义结算
+
+### Rule: generation-retirement — 生成期显式回收（2026-11-16 doc/review M06）
+
+场景: prepared 绑定随 generation 退休
+  测试: prepared_bindings_retire_with_their_generations
+  假设 同一服务连续两次 prepare_call 并各自派发到终局
+  当 每次 generation 以终局 drain 退休时
+  那么 prepared 表在派发窗口内为 1、退休后回到 0，长会话不累积绑定
+
+场景: 消费者放弃的 generation 被丢弃
+  测试: release_discards_a_generation_the_consumer_abandoned
+  假设 一个 generation 已交付部分前缀而消费者不再拉取
+  当 调用 release 时
+  那么 该条目与缓冲连同 prepared 绑定一起消失，后续 drain 报未知 id；重复 release 为 no-op
+
+场景: 终局 drain 就地收割已退出的 worker 句柄
+  测试: a_terminal_drain_reaps_the_finished_worker_record
+  假设 一条 generation 以终局结算结束
+  当 终局 drain 观察到 done 时
+  那么 已退出的 worker 句柄被就地 join，retired 列表不随步数累积
 
 ### Rule: provider-production-wiring — 三 provider 生产装配接线（2026-11-09 22h 用户裁选项1）
 

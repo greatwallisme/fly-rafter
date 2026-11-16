@@ -86,6 +86,14 @@ pub const METHOD_LIST_PROVIDERS: u32 = 10;
 /// `llm.listModels`; `{provider}` → `{"models": [WireModelSummary]}`).
 pub const METHOD_LIST_MODELS: u32 = 11;
 
+/// Method selector: discard one generation's buffer and retire it
+/// (`{generationId}` → `{}`).
+///
+/// The fr carrier for the dsh reference's garbage collection: a consumer
+/// that gives up on a stream must say so, because the hub owns the buffer
+/// rather than the caller.
+pub const METHOD_RELEASE: u32 = 12;
+
 /// The notification event every buffer append emits (decision 46); the
 /// payload is `{sessionId?, generationId}` — tiny by contract.
 pub const CHUNK_READY_EVENT: &str = "llm/chunk-ready";
@@ -404,7 +412,7 @@ pub struct ResolveModelInfoRequest {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AbortRequest {
-    /// The generation to flag cancelled.
+    /// The generation to flag cancelled (or, on the release arm, discard).
     pub generation_id: String,
 }
 
@@ -1117,6 +1125,12 @@ struct Generation {
     signal: AbortSignal,
     fifo: Arc<Fifo>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// The prepared binding this generation was dispatched through, keyed
+    /// in the service's table. The binding's one-shot gate must survive
+    /// until the dispatch decision is final, so the hub drops the table
+    /// entry when this generation retires (dsh: the prepared closure and
+    /// the stream share one lifetime).
+    prepared: Option<String>,
 }
 
 /// The B2 generation hub: per-generation FIFO buffers behind memory-level
@@ -1125,6 +1139,12 @@ struct GenerationHub {
     state: Mutex<HubState>,
     notify: Notify,
     counter: AtomicU64,
+    /// The prepared bindings this hub's generations were dispatched
+    /// through (shared with the hosting service). A binding must outlive
+    /// its dispatch decision so the dsh one-shot gate keeps answering
+    /// verbatim, but it must not outlive the generation: retiring one
+    /// (terminal drain, release, shutdown) drops its binding here.
+    prepared: Arc<Mutex<HashMap<String, Arc<PreparedBinding>>>>,
 }
 
 #[derive(Default)]
@@ -1135,11 +1155,12 @@ struct HubState {
 }
 
 impl GenerationHub {
-    fn new(notify: Notify) -> Self {
+    fn new(notify: Notify, prepared: Arc<Mutex<HashMap<String, Arc<PreparedBinding>>>>) -> Self {
         Self {
             state: Mutex::new(HubState::default()),
             notify,
             counter: AtomicU64::new(0),
+            prepared,
         }
     }
 
@@ -1150,6 +1171,7 @@ impl GenerationHub {
         &self,
         session: Option<String>,
         signal: AbortSignal,
+        prepared: Option<String>,
         stream: Pin<Box<dyn Stream<Item = StreamChunk> + Send>>,
     ) -> String {
         let generation_id = format!(
@@ -1208,6 +1230,7 @@ impl GenerationHub {
                         signal,
                         fifo,
                         worker: Some(worker),
+                        prepared,
                     },
                 );
             }
@@ -1227,6 +1250,7 @@ impl GenerationHub {
                         signal,
                         fifo,
                         worker: None,
+                        prepared,
                     },
                 );
             }
@@ -1235,8 +1259,10 @@ impl GenerationHub {
     }
 
     /// Pulls one buffered batch. A batch that observes `done` retires the
-    /// generation (the worker already finished; the handle joins at
-    /// shutdown).
+    /// generation: its worker is joined right here when the thread has
+    /// already exited (the normal case — the terminal append happens
+    /// before this drain), so the hub never accumulates finished handle
+    /// records; a worker still unwinding joins at `shutdown`.
     fn drain(&self, generation_id: &str) -> Result<DrainReply, ServiceError> {
         let mut state = lock(&self.state);
         let Some(generation) = state.generations.get_mut(generation_id) else {
@@ -1246,13 +1272,16 @@ impl GenerationHub {
         };
         let (chunks, done) = generation.fifo.take();
         let session = generation.session.clone();
-        if done
-            && let Some(generation) = state.generations.remove(generation_id)
-            && let Some(worker) = generation.worker
-        {
-            state.retired.push(worker);
+        let mut released = None;
+        if done && let Some(generation) = state.generations.remove(generation_id) {
+            released = generation.prepared;
+            if let Some(worker) = generation.worker {
+                state.retired.push(worker);
+            }
         }
         drop(state);
+        self.forget_binding(released.as_deref());
+        self.reap_finished();
         Ok(DrainReply {
             session_id: session,
             generation_id: generation_id.to_owned(),
@@ -1268,6 +1297,68 @@ impl GenerationHub {
         if let Some(generation) = state.generations.get(generation_id) {
             generation.signal.abort();
         }
+    }
+
+    /// Discards one generation without a terminal drain: the consumer has
+    /// given up on the stream, so the buffered chunks and the session
+    /// marker go with the entry (the dsh reference's garbage collection —
+    /// a caller that drops the stream leaves nothing behind).
+    ///
+    /// The worker is flagged cancelled first (it may still be pushing) and
+    /// joined outside the lock, so a worker parked mid-append converges.
+    /// Unknown and already-retired ids are no-ops.
+    fn release(&self, generation_id: &str) {
+        let (worker, prepared) = {
+            let mut state = lock(&self.state);
+            match state.generations.remove(generation_id) {
+                Some(generation) => {
+                    generation.signal.abort();
+                    (generation.worker, generation.prepared)
+                }
+                None => (None, None),
+            }
+        };
+        self.forget_binding(prepared.as_deref());
+        if let Some(worker) = worker {
+            lock(&self.state).retired.push(worker);
+        }
+        self.reap_finished();
+    }
+
+    /// Joins the retired workers that have already exited, keeping the
+    /// handle list bounded by genuinely running threads. The join runs
+    /// outside the hub lock; a handle that is still running stays parked
+    /// for `shutdown` (the unbounded join by adjudication).
+    fn reap_finished(&self) {
+        let finished: Vec<std::thread::JoinHandle<()>> = {
+            let mut state = lock(&self.state);
+            let mut running = Vec::with_capacity(state.retired.len());
+            let mut finished = Vec::new();
+            for worker in state.retired.drain(..) {
+                if worker.is_finished() {
+                    finished.push(worker);
+                } else {
+                    running.push(worker);
+                }
+            }
+            state.retired = running;
+            finished
+        };
+        for worker in finished {
+            // A worker that panicked already finished its accounting; the
+            // join result is diagnostic only.
+            drop(worker.join());
+        }
+    }
+
+    /// Drops one retired generation's prepared binding (the one-shot gate
+    /// has served its purpose once the generation is gone; the dsh
+    /// reference drops the prepared closure with the stream).
+    fn forget_binding(&self, prepared: Option<&str>) {
+        let Some(prepared) = prepared else {
+            return;
+        };
+        lock(&self.prepared).remove(prepared);
     }
 
     /// Flags every live generation cancelled without joining anything:
@@ -1290,13 +1381,21 @@ impl GenerationHub {
         let mut state = lock(&self.state);
         state.stopping = true;
         let mut handles = std::mem::take(&mut state.retired);
+        let mut bindings: Vec<String> = Vec::new();
         for (_, generation) in state.generations.drain() {
             generation.signal.abort();
+            bindings.extend(generation.prepared);
             if let Some(worker) = generation.worker {
                 handles.push(worker);
             }
         }
         drop(state);
+        if !bindings.is_empty() {
+            let mut prepared = lock(&self.prepared);
+            for binding in bindings {
+                prepared.remove(&binding);
+            }
+        }
         for handle in handles {
             // A worker that panicked already finished its accounting; the
             // join result is diagnostic only.
@@ -1401,7 +1500,7 @@ struct PreparedBinding {
 /// the prepared bindings, and the generation hub.
 pub struct GenerationService {
     sources: Mutex<HashMap<String, Arc<dyn GenerationSource>>>,
-    prepared: Mutex<HashMap<String, Arc<PreparedBinding>>>,
+    prepared: Arc<Mutex<HashMap<String, Arc<PreparedBinding>>>>,
     prepared_counter: AtomicU64,
     hub: GenerationHub,
 }
@@ -1425,11 +1524,12 @@ impl GenerationService {
     /// fires.
     #[must_use]
     pub fn new(notify: Notify) -> Self {
+        let prepared = Arc::new(Mutex::new(HashMap::new()));
         Self {
             sources: Mutex::new(HashMap::new()),
-            prepared: Mutex::new(HashMap::new()),
+            prepared: Arc::clone(&prepared),
             prepared_counter: AtomicU64::new(0),
-            hub: GenerationHub::new(notify),
+            hub: GenerationHub::new(notify, prepared),
         }
     }
 
@@ -1594,6 +1694,7 @@ impl GenerationService {
         let session = request.session_id.as_ref().map(|id| id.as_str().to_owned());
         let signal = AbortSignal::new();
         request.signal = Some(signal.clone());
+        let mut consumed = None;
         let stream = if let Some(prepared_id) = prepared_id {
             let binding = lock(&self.prepared)
                 .get(prepared_id)
@@ -1616,6 +1717,7 @@ impl GenerationService {
                     "prepared LLM call config changed before adapter dispatch",
                 )));
             }
+            consumed = Some(prepared_id.to_owned());
             binding.source.stream(request)
         } else {
             let source = self
@@ -1623,7 +1725,7 @@ impl GenerationService {
                 .map_err(ServiceError::Llm)?;
             source.stream(request)
         };
-        Ok(self.hub.spawn(session, signal, stream))
+        Ok(self.hub.spawn(session, signal, consumed, stream))
     }
 
     /// Pulls one buffered batch.
@@ -1639,6 +1741,13 @@ impl GenerationService {
     /// asynchronously per the dsh caller-abort semantics).
     pub fn abort(&self, generation_id: &str) {
         self.hub.abort(generation_id);
+    }
+
+    /// Discards one generation the caller has given up on (the fr carrier
+    /// for the dsh reference's garbage collection; unknown ids are
+    /// no-ops).
+    pub fn release(&self, generation_id: &str) {
+        self.hub.release(generation_id);
     }
 
     /// Flags every live generation cancelled without joining anything
@@ -1760,6 +1869,11 @@ pub fn serve(
         METHOD_ABORT => {
             let request: AbortRequest = decode_payload(method, payload)?;
             service.abort(&request.generation_id);
+            encode_reply(&serde_json::json!({}))
+        }
+        METHOD_RELEASE => {
+            let request: AbortRequest = decode_payload(method, payload)?;
+            service.release(&request.generation_id);
             encode_reply(&serde_json::json!({}))
         }
         METHOD_RESOLVE_MODEL_INFO => {
@@ -2364,6 +2478,114 @@ mod tests {
         );
     }
 
+    /// The prepared table is bounded by the dispatch window: a binding is
+    /// dropped when its generation retires, so a long session never grows
+    /// the table (the dsh reference drops the prepared closure with the
+    /// stream).
+    #[test]
+    fn prepared_bindings_retire_with_their_generations() {
+        let (notify, _log) = recording_notify();
+        let service = GenerationService::new(notify);
+        let source = ScriptSource::new();
+        source.push(loaded(vec![finish()]));
+        source.push(loaded(vec![finish()]));
+        service.register_source("p", source);
+
+        let config = LlmCallConfig {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            controls: CallControls::default(),
+            agent_loop: false,
+        };
+        for _ in 0..2 {
+            let (prepared_id, _record, _resolved) = service.prepare_call(&config).expect("prepare");
+            assert_eq!(prepared_table_len(&service), 1, "one in-flight binding");
+            let id = service
+                .begin(request(), Some(&prepared_id))
+                .expect("dispatch");
+            let batch = drain_until_done(&service, &id);
+            assert!(batch.done);
+            assert_eq!(
+                prepared_table_len(&service),
+                0,
+                "the settled generation releases its binding"
+            );
+        }
+    }
+
+    /// A consumer that gives up on a stream discards it: the entry, its
+    /// buffered chunks, and its prepared binding all go, so nothing waits
+    /// for a drain that never comes.
+    #[test]
+    fn release_discards_a_generation_the_consumer_abandoned() {
+        let (notify, _log) = recording_notify();
+        let service = GenerationService::new(notify);
+        let source = ScriptSource::new();
+        let (sender, stream) = channel_stream();
+        source.push(stream);
+        service.register_source("p", source);
+
+        let config = LlmCallConfig {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            controls: CallControls::default(),
+            agent_loop: false,
+        };
+        let (prepared_id, _record, _resolved) = service.prepare_call(&config).expect("prepare");
+        let id = service
+            .begin(request(), Some(&prepared_id))
+            .expect("dispatch");
+        sender.send(text("partial"));
+        sleep(Duration::from_millis(20));
+        let first = service.drain(&id).expect("drain the prefix");
+        assert_eq!(first.chunks, vec![text("partial")]);
+        assert!(!first.done);
+
+        service.release(&id);
+        service.release(&id);
+        let error = service.drain(&id).expect_err("released generation");
+        assert!(
+            matches!(error, ServiceError::Text(ref text) if text.contains("unknown generation"))
+        );
+        assert_eq!(prepared_table_len(&service), 0, "release drops the binding");
+    }
+
+    /// A terminal drain joins the worker record instead of parking the
+    /// handle until shutdown, so a long session keeps no finished handle.
+    #[test]
+    fn a_terminal_drain_reaps_the_finished_worker_record() {
+        let (notify, _log) = recording_notify();
+        let service = GenerationService::new(notify);
+        let source = ScriptSource::new();
+        source.push(loaded(vec![finish()]));
+        service.register_source("p", source);
+
+        let id = service.begin(request(), None).expect("begin");
+        let batch = drain_until_done(&service, &id);
+        assert!(batch.done);
+        // The worker appended the terminal before this drain observed it,
+        // so the handle is already reapable; allow the short unwind window
+        // for the thread to reach its exit.
+        for _ in 0..100 {
+            if retired_worker_count(&service) == 0 {
+                return;
+            }
+            sleep(Duration::from_millis(2));
+        }
+        panic!("the finished worker record never left the retired list");
+    }
+
+    /// The hub's prepared table length (the white-box probe the three
+    /// retirement tests share).
+    fn prepared_table_len(service: &GenerationService) -> usize {
+        super::lock(&service.prepared).len()
+    }
+
+    /// The hub's parked worker-handle count.
+    fn retired_worker_count(service: &GenerationService) -> usize {
+        super::lock(&service.hub.state).retired.len()
+    }
+
     /// The prepared-call gates verbatim: second dispatch refuses, a
     /// config drift refuses and leaves the binding consumable for a
     /// matching request.
@@ -2399,9 +2621,10 @@ mod tests {
         let id = service
             .begin(request(), Some(&prepared_id))
             .expect("matching dispatch");
-        let batch = drain_until_done(&service, &id);
-        assert!(batch.done);
 
+        // The one-shot gate belongs to the dispatch window: while the
+        // generation runs, the caller still holds the handle and a second
+        // dispatch answers the dsh message verbatim.
         let error = service
             .begin(request(), Some(&prepared_id))
             .expect_err("second dispatch");
@@ -2409,6 +2632,9 @@ mod tests {
             matches!(error, ServiceError::Llm(ref failure) if failure.message()
                 == "a prepared LLM call can only be dispatched once")
         );
+
+        let batch = drain_until_done(&service, &id);
+        assert!(batch.done);
 
         let error = service
             .begin(request(), Some("prep-unknown"))
@@ -3029,6 +3255,7 @@ mod tests {
         let id = service.hub.spawn(
             Some("s-panic".to_owned()),
             AbortSignal::new(),
+            None,
             Box::pin(PanicStream),
         );
         let reply = drain_until_done(&service, &id);

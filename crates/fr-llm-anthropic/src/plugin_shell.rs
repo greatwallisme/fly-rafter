@@ -38,7 +38,7 @@ pub const METHOD_DESCRIBE: u32 = 1;
 
 pub use fr_llm::generation::{
     METHOD_ABORT, METHOD_BEGIN, METHOD_DRAIN, METHOD_IMAGE_REQUEST_PRICING, METHOD_LIST_MODELS,
-    METHOD_LIST_PROVIDERS, METHOD_PREPARE_CALL, METHOD_RESOLVE_MODEL_INFO,
+    METHOD_LIST_PROVIDERS, METHOD_PREPARE_CALL, METHOD_RELEASE, METHOD_RESOLVE_MODEL_INFO,
 };
 
 /// The descriptor the loader consumes: the `llm-anthropic` generation
@@ -77,6 +77,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         | METHOD_BEGIN
         | METHOD_DRAIN
         | METHOD_ABORT
+        | METHOD_RELEASE
         | METHOD_RESOLVE_MODEL_INFO
         | METHOD_IMAGE_REQUEST_PRICING
         | METHOD_LIST_PROVIDERS

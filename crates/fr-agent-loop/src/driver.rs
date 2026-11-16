@@ -271,6 +271,16 @@ pub trait LlmFace: Send {
     ///
     /// Returns the abort-flag failure.
     fn abort(&mut self, generation: &str) -> Result<(), LlmError>;
+    /// Discards one generation the driver has given up on: the settlement
+    /// below already derives from the delivered prefix, so no terminal
+    /// batch is coming. The dsh reference needs no such verb — its stream
+    /// dies with the caller's reference — while the fr hub owns the buffer
+    /// and must be told.
+    ///
+    /// # Errors
+    ///
+    /// Returns the release failure.
+    fn release(&mut self, generation: &str) -> Result<(), LlmError>;
 }
 
 /// One scheduled tool call as the tools face sees it (dsh
@@ -2232,9 +2242,12 @@ impl LoopDriver {
             .map_err(DriverError::Llm)?;
         let result = self.pump_generation(&generation, live, started);
         if result.is_err() {
-            // Best effort: the worker settles its own accounting; the
-            // caller-abort settlement semantics own the durable record.
+            // Best effort: flag the worker cancelled, then discard the
+            // buffered tail — the interrupted settlement below already
+            // derives from the delivered prefix, so nothing will drain
+            // again and the buffer would otherwise outlive the attempt.
             drop(self.llm.abort(&generation));
+            drop(self.llm.release(&generation));
         }
         result
     }
@@ -3592,6 +3605,10 @@ mod tests {
         fn abort(&mut self, _generation: &str) -> Result<(), LlmError> {
             Ok(())
         }
+
+        fn release(&mut self, _generation: &str) -> Result<(), LlmError> {
+            Ok(())
+        }
     }
 
     /// One scheduler-order observation: a dispatch with the in-flight
@@ -3745,6 +3762,10 @@ mod tests {
 
         fn abort(&mut self, generation: &str) -> Result<(), LlmError> {
             self.0.lock().expect("llm double lock").abort(generation)
+        }
+
+        fn release(&mut self, generation: &str) -> Result<(), LlmError> {
+            self.0.lock().expect("llm double lock").release(generation)
         }
     }
 

@@ -21,8 +21,8 @@ use fr_llm::error::LlmError;
 use fr_llm::error::TRANSPORT_CODE;
 use fr_llm::generation::{
     AbortRequest, BeginReply, BeginRequest, DrainReply, DrainRequest, METHOD_ABORT, METHOD_BEGIN,
-    METHOD_DRAIN, METHOD_PREPARE_CALL, PrepareCallReply, PrepareCallRequest, SERVICE_NAME,
-    WireGenerateOptions, from_wire_retry_policy, to_wire_call_config,
+    METHOD_DRAIN, METHOD_PREPARE_CALL, METHOD_RELEASE, PrepareCallReply, PrepareCallRequest,
+    SERVICE_NAME, WireGenerateOptions, from_wire_retry_policy, to_wire_call_config,
 };
 
 use crate::driver::{DrainedGeneration, LlmFace, PreparedCall};
@@ -129,6 +129,14 @@ impl LlmFace for LlmClient {
             generation_id: generation.to_owned(),
         };
         self.require(METHOD_ABORT, &request)?;
+        Ok(())
+    }
+
+    fn release(&mut self, generation: &str) -> Result<(), LlmError> {
+        let request = AbortRequest {
+            generation_id: generation.to_owned(),
+        };
+        self.require(METHOD_RELEASE, &request)?;
         Ok(())
     }
 }

@@ -45,6 +45,7 @@ use crate::generation::METHOD_IMAGE_REQUEST_PRICING;
 use crate::generation::METHOD_LIST_MODELS;
 use crate::generation::METHOD_LIST_PROVIDERS;
 use crate::generation::METHOD_PREPARE_CALL;
+use crate::generation::METHOD_RELEASE;
 use crate::generation::PrepareCallReply;
 use crate::generation::PrepareCallRequest;
 use crate::generation::from_wire_call_config;
@@ -412,6 +413,17 @@ impl ChannelSource {
         self.registry.require(&self.service, METHOD_ABORT, &bytes)?;
         Ok(())
     }
+
+    fn release(&self, generation_id: &str) -> Result<(), LlmError> {
+        let payload = AbortRequest {
+            generation_id: generation_id.to_owned(),
+        };
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| transport_text_error(&format!("channel release encode: {error}")))?;
+        self.registry
+            .require(&self.service, METHOD_RELEASE, &bytes)?;
+        Ok(())
+    }
 }
 
 fn transport_text_error(message: &str) -> LlmError {
@@ -775,6 +787,11 @@ fn proxy_run(
         }
     }
     registry.remove_wake(service, &generation_id);
+    // The proxy owns the face generation for as long as it pulls and then
+    // walks away: a settled run already retired it (a no-op here), while a
+    // consumer-gone or drain-failure exit would otherwise strand the
+    // provider-side buffer and its worker record.
+    let _ = source.release(&generation_id);
     // A parked consumer must observe the disconnect.
     forwarder.finish();
 }

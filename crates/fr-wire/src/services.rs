@@ -948,6 +948,17 @@ pub mod llm {
     /// adapter's advisory catalog for one provider (the dsh
     /// `llm.listModels`; an unavailable catalog answers an empty list).
     pub const METHOD_LIST_MODELS: u32 = 11;
+    /// `{generationId}` → `{}` — discard one generation's buffer and
+    /// retire it without a terminal drain.
+    ///
+    /// The fr carrier for the dsh reference's garbage collection: dsh
+    /// hands the caller a closure and the stream dies with the caller's
+    /// reference, while the fr hub must be told explicitly that nobody
+    /// will drain again. `abort` keeps meaning "cancel, the settlement
+    /// still drains through" (the compaction and title paths classify
+    /// that terminal), so release stays a separate verb. Unknown and
+    /// already-retired ids are no-ops (best effort, like `abort`).
+    pub const METHOD_RELEASE: u32 = 12;
 }
 
 /// The `'llm-deepseek'` generation-face service (owner crate
