@@ -281,7 +281,7 @@ Scenario: grant 破除声明环
 
 Scenario: 技能目录到达首个请求
   Test: skill_catalog_reaches_the_first_request
-  假设 真实装配含一个项目 .fr/skills 技能，用户发起 turn
+  假设 真实装配含一个项目 .fly-rafter/skills 技能，用户发起 turn
   当 预步运行并冻结首个请求时
   那么 request messages 含 available_skills system-reminder 且技能名出现
 

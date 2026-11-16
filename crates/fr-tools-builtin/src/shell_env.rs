@@ -310,7 +310,7 @@ pub(crate) fn resolve_home(override_home: Option<&str>) -> Result<String, String
     }
     std::env::var("HOME")
         .map_err(|error| format!("shell env: no harness home available (set FR_HOME): {error}"))
-        .map(|user_home| format!("{user_home}/.fr"))
+        .map(|user_home| format!("{user_home}/.fly-rafter"))
 }
 
 #[cfg(test)]

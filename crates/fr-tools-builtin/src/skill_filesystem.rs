@@ -13,8 +13,8 @@
 //! `watch-stability-threshold-ms`. The owner bookkeeping
 //! (`shared:`/`project:` owners, `watch-max-projects` insertion-order
 //! eviction) is 1:1. Brand mappings ride 19.2 entry 33: project roots
-//! are `.fr/skills` and user root `<FR_HOME>/skills`; `.agents/skills`
-//! and the agents home stay verbatim.
+//! are `.fly-rafter/skills` and user root `<FR_HOME>/skills`;
+//! `.agents/skills` and the agents home stay verbatim.
 
 #![forbid(unsafe_code)]
 
@@ -32,7 +32,7 @@ use crate::skill_runtime::{
     SkillLookupOptions, SkillProvider, SkillProviderOutput, SkillResourceBase, is_skill_name,
 };
 
-/// The project `.fr/skills` root rank (dsh `PROJECT_DSH_RANK`).
+/// The project `.fly-rafter/skills` root rank (dsh `PROJECT_DSH_RANK`).
 pub const PROJECT_FR_RANK: i64 = 100;
 
 /// The project `.agents/skills` root rank (dsh `PROJECT_AGENTS_RANK`).
@@ -267,7 +267,7 @@ fn resolve_roots(resolved: &ResolvedProviderConfig, cwd: Option<&str>) -> Vec<Sk
         if let Some(cwd) = project_cwd {
             let project_root = find_project_root(Path::new(cwd));
             roots.push(SkillRoot {
-                path: project_root.join(".fr/skills"),
+                path: project_root.join(".fly-rafter/skills"),
                 source: "project-fr",
                 rank: PROJECT_FR_RANK,
                 skip_system: false,
@@ -1386,7 +1386,7 @@ mod tests {
         );
         assert_eq!(
             roots[0].path,
-            project.0.join(".fr/skills"),
+            project.0.join(".fly-rafter/skills"),
             "the project root carries the fr-brand directory"
         );
         assert_eq!(
@@ -1395,6 +1395,30 @@ mod tests {
             "the agents directory stays verbatim"
         );
         assert_eq!(roots[0].project_root, Some(project.0.clone()));
+    }
+
+    #[test]
+    fn roots_never_use_the_legacy_fr_directory() {
+        let home = TempDir::new("legacy-home");
+        let project = TempDir::new("legacy-project");
+        std::fs::create_dir(project.0.join(".git")).expect("git anchor");
+        let config = FileSystemProviderConfig {
+            fr_home: Some(home.0.display().to_string()),
+            agents_home: Some(home.0.join("agents").display().to_string()),
+            ..FileSystemProviderConfig::default()
+        };
+        let resolved = resolve_config(&config, &env_of(&[])).expect("resolved");
+        let roots = resolve_roots(&resolved, Some(project.0.display().to_string()).as_deref());
+        let legacy = project.0.join(".fr/skills");
+        assert!(
+            roots.iter().all(|root| root.path != legacy),
+            "the retired .fr/skills root must not be discovered"
+        );
+        assert_eq!(
+            roots[0].path,
+            project.0.join(".fly-rafter/skills"),
+            "the project root carries the unified brand directory"
+        );
     }
 
     #[test]
@@ -1507,7 +1531,7 @@ mod tests {
     /// flat skill, one ignored entry, one hollow bundle, and one user
     /// agents-home skill.
     fn plant_workspace(project: &Path, agents_home: &Path, bundled: &Path) {
-        let skills = project.join(".fr/skills");
+        let skills = project.join(".fly-rafter/skills");
         std::fs::create_dir_all(skills.join("alpha")).expect("alpha");
         std::fs::write(
             skills.join("alpha/SKILL.md"),
@@ -1585,7 +1609,11 @@ mod tests {
         assert_eq!(
             alpha.resource_base,
             Some(SkillResourceBase::Directory {
-                path: project.0.join(".fr/skills/alpha").display().to_string(),
+                path: project
+                    .0
+                    .join(".fly-rafter/skills/alpha")
+                    .display()
+                    .to_string(),
             })
         );
         assert_eq!(alpha.metadata, None);
@@ -1634,7 +1662,11 @@ mod tests {
         assert_eq!(
             definition.resource_base,
             Some(SkillResourceBase::Directory {
-                path: project.0.join(".fr/skills/alpha").display().to_string(),
+                path: project
+                    .0
+                    .join(".fly-rafter/skills/alpha")
+                    .display()
+                    .to_string(),
             })
         );
         let gamma = candidates
