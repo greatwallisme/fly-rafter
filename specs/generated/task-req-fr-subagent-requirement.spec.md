@@ -238,6 +238,18 @@ Scenario: 子代理行配置的 max-depth null 与缺键同义
   当 解析行配置时
   那么 取 host 默认深度（与键缺席一致），而不是拒绝激活
 
+Scenario: 结算的根池随最后一个子代理释放
+  Test: settled_roots_release_their_retained_pool
+  假设 某顶层会话已通过委派产生一个子代理（其根池条目被保留）
+  当 该子代理结算时
+  那么 根池表不再保留该会话的条目（dsh 的 WeakMap 语义，长驻宿主不按顶层会话 id 累积）
+
+Scenario: ACP 运行结算自回收其表项
+  Test: a_settled_run_retires_its_own_row
+  假设 一条外部 ACP 运行已登记在运行表并完成引擎调用
+  当 worker 发出结算事件时
+  那么 该运行自己的表项先被删除，运行表只保留在跑项
+
 ## Questions
 
 - Source trace: doc/prd.md#15: 进程内 spawn/fork、配套工具、ACP 委派桥、不做 claude-code/codex, doc/prd.md#18.3: ACP 方法面与委派桥共享客户端代码（fr-subagent-acp 行）, confidence: high, dsh `packages/subagent/subagent-acp/src/{index,run}.ts`：外部 provider 能力矩阵、stopReason 映射、permission 策略、dispose 阶梯（REQ-FR-SUBAGENT-10）, dsh `packages/subagent/subagent/src`：registerProvider 外部槽（REQ-FR-SUBAGENT-11）

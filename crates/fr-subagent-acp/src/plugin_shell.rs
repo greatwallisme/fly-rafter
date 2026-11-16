@@ -42,7 +42,12 @@ struct ShellState {
     /// The configured spawn facts.
     config: Config,
     /// The live runs by run id.
-    runs: Mutex<HashMap<String, RunEntry>>,
+    ///
+    /// Shared with each worker rather than owned by the shell: a run
+    /// removes its own row once it settles, so the table holds live runs
+    /// only (the dsh reference's `run` map is keyed by an object that the
+    /// settlement path drops).
+    runs: Arc<Mutex<HashMap<String, RunEntry>>>,
     /// Every worker thread (joined at teardown).
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -222,41 +227,84 @@ fn start(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
         },
     );
     let worker_link = Arc::clone(&state.link);
+    let worker_runs = Arc::clone(&state.runs);
     let worker_config = config;
     let worker_run_id = run_id.clone();
     let worker_cwd = cwd.to_owned();
     let handle = std::thread::Builder::new()
         .name("fr-subagent-acp-run".to_owned())
         .spawn(move || {
-            let engine = Engine::new(Arc::clone(&child), worker_config.permission, cancelled);
-            let outcome = engine.run(&worker_cwd, &prompt);
-            let mut result = json!({
-                "output": if outcome.output.is_empty() {
-                    Vec::<Value>::new()
-                } else {
-                    vec![json!({ "type": "text", "text": outcome.output })]
+            run_worker(
+                WorkerJob {
+                    runs: &worker_runs,
+                    child: &child,
+                    config: &worker_config,
+                    run_id: &worker_run_id,
+                    cwd: &worker_cwd,
+                    prompt: &prompt,
+                    cancelled,
                 },
-                "stopReason": outcome.stop_reason,
-            });
-            if let Some(diagnostic) = outcome.diagnostic {
-                result["diagnostic"] = json!(diagnostic);
-            }
-            worker_link.emit(
-                EVENT_SETTLED,
-                &json!({ "runId": worker_run_id, "result": result }),
+                &|event, payload| worker_link.emit(event, payload),
             );
-            // The dsh dispose ladder: stdin EOF, the EOF grace window,
-            // then the managed-range termination.
-            child.close_stdin();
-            if !child.wait_exit(worker_config.dispose_eof_grace_ms) {
-                child.terminate();
-                let _ = child.wait_exit(worker_config.dispose_grace_ms);
-            }
         })
         .map_err(|error| format!("subagent-acp worker spawn failed: {error}"))?;
     state.workers.lock().expect("workers lock").push(handle);
     serde_json::to_vec(&json!({ "runId": run_id }))
         .map_err(|error| format!("reply encode failed: {error}"))
+}
+
+/// One worker run's inputs (the shell hands each worker one of these and
+/// then owns nothing else about it).
+struct WorkerJob<'a> {
+    runs: &'a Arc<Mutex<HashMap<String, RunEntry>>>,
+    child: &'a Arc<dyn Child>,
+    config: &'a Config,
+    run_id: &'a str,
+    cwd: &'a str,
+    prompt: &'a [Value],
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Runs one bridge worker to completion: the engine call, the settlement
+/// emit, the row retirement, and the dispose ladder.
+///
+/// The row retirement is the run's own responsibility: the entry is only
+/// authoritative while the worker is live, so it leaves the table the
+/// moment the run settles (the dsh reference keys its run map by the
+/// object the settlement path drops). Teardown's `dispose_all` then only
+/// reaps stragglers.
+fn run_worker(job: WorkerJob<'_>, emit: &dyn Fn(&str, &Value)) {
+    let WorkerJob {
+        runs,
+        child,
+        config,
+        run_id,
+        cwd,
+        prompt,
+        cancelled,
+    } = job;
+    let engine = Engine::new(Arc::clone(child), config.permission, cancelled);
+    let outcome = engine.run(cwd, prompt);
+    let mut result = json!({
+        "output": if outcome.output.is_empty() {
+            Vec::<Value>::new()
+        } else {
+            vec![json!({ "type": "text", "text": outcome.output })]
+        },
+        "stopReason": outcome.stop_reason,
+    });
+    if let Some(diagnostic) = outcome.diagnostic {
+        result["diagnostic"] = json!(diagnostic);
+    }
+    runs.lock().expect("runs lock").remove(run_id);
+    emit(EVENT_SETTLED, &json!({ "runId": run_id, "result": result }));
+    // The dsh dispose ladder: stdin EOF, the EOF grace window, then the
+    // managed-range termination.
+    child.close_stdin();
+    if !child.wait_exit(config.dispose_eof_grace_ms) {
+        child.terminate();
+        let _ = child.wait_exit(config.dispose_grace_ms);
+    }
 }
 
 /// Stops one live run: the engine sends the session cancel, and the stdin
@@ -388,7 +436,7 @@ pub(crate) unsafe extern "C" fn setup(
     Box::into_raw(Box::new(ShellState {
         link,
         config,
-        runs: Mutex::new(HashMap::new()),
+        runs: Arc::new(Mutex::new(HashMap::new())),
         workers: Mutex::new(Vec::new()),
     }))
     .cast::<std::ffi::c_void>()
@@ -497,9 +545,16 @@ pub const fn descriptor_bytes() -> &'static [u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::descriptor_bytes;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::{RunEntry, WorkerJob, descriptor_bytes, run_worker};
+    use crate::child::{Child, ChildRead};
+    use crate::config::{Config, PermissionPolicy};
     use crate::wire::PLUGIN_NAME;
-    use serde_json::Value;
 
     #[test]
     fn descriptor_pins_the_provider_face_and_injections() {
@@ -510,5 +565,133 @@ mod tests {
             parsed["inject"],
             serde_json::json!(["subagents", "subprocess"])
         );
+    }
+
+    /// One scripted child: `initialize` / `session/new` /
+    /// `session/prompt` are answered inline, reads drain the queued
+    /// output lines.
+    struct ScriptedChild {
+        inbound: Mutex<VecDeque<String>>,
+        written: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedChild {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                inbound: Mutex::new(VecDeque::new()),
+                written: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn queue(&self, line: impl Into<String>) {
+            self.inbound
+                .lock()
+                .expect("inbound lock")
+                .push_back(format!("{}\n", line.into()));
+        }
+    }
+
+    impl Child for ScriptedChild {
+        fn write(&self, text: &str) -> Result<(), String> {
+            self.written
+                .lock()
+                .expect("written lock")
+                .push(text.trim().to_owned());
+            let frame: Value = serde_json::from_str(text.trim()).expect("engine frame");
+            let method = frame
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let id = frame.get("id").cloned().unwrap_or(Value::Null);
+            let response =
+                |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+            match method {
+                "initialize" => self.queue(response(json!({}))),
+                "session/new" => self.queue(response(json!({ "sessionId": "s-1" }))),
+                "session/prompt" => {
+                    self.queue(response(json!({ "stopReason": "end_turn" })));
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn read(&self, _from: u64, _timeout_ms: f64) -> Result<ChildRead, String> {
+            Ok(ChildRead {
+                text: self
+                    .inbound
+                    .lock()
+                    .expect("inbound lock")
+                    .pop_front()
+                    .unwrap_or_default(),
+                next_offset: 0,
+                sealed: false,
+            })
+        }
+
+        fn close_stdin(&self) {}
+        fn wait_exit(&self, _timeout_ms: f64) -> bool {
+            true
+        }
+        fn terminate(&self) {}
+    }
+
+    fn config() -> Config {
+        Config {
+            provider_name: "acp".to_owned(),
+            command: "agent".to_owned(),
+            args: Vec::new(),
+            permission: PermissionPolicy::Reject,
+            env: std::collections::BTreeMap::default(),
+            dispose_eof_grace_ms: 1.0,
+            dispose_grace_ms: 1.0,
+        }
+    }
+
+    /// A settled run retires its own row and emits the settlement: the
+    /// table holds live runs only, so a long ACP session cannot
+    /// accumulate one entry per delegation (the dsh run map dies with
+    /// the settlement path).
+    #[test]
+    fn a_settled_run_retires_its_own_row() {
+        let child = ScriptedChild::new();
+        let runs: Arc<Mutex<HashMap<String, RunEntry>>> = Arc::new(Mutex::new(HashMap::new()));
+        runs.lock().expect("runs lock").insert(
+            "run-1".to_owned(),
+            RunEntry {
+                cancelled: Arc::new(AtomicBool::new(false)),
+                child: Arc::clone(&child) as Arc<dyn Child>,
+            },
+        );
+        let emitted: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+        let scripted = Arc::clone(&child) as Arc<dyn Child>;
+        run_worker(
+            WorkerJob {
+                runs: &runs,
+                child: &scripted,
+                config: &config(),
+                run_id: "run-1",
+                cwd: "/repo",
+                prompt: &[json!({ "type": "text", "text": "do it" })],
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
+            &|event, payload| {
+                emitted
+                    .lock()
+                    .expect("emitted lock")
+                    .push((event.to_owned(), payload.clone()));
+            },
+        );
+
+        assert!(
+            runs.lock().expect("runs lock").is_empty(),
+            "the settled run leaves no row behind"
+        );
+        let emitted = emitted.lock().expect("emitted lock");
+        assert_eq!(emitted.len(), 1, "one settlement emit");
+        assert_eq!(emitted[0].0, crate::wire::EVENT_SETTLED);
+        assert_eq!(emitted[0].1["runId"], json!("run-1"));
+        assert!(!child.written.lock().expect("written lock").is_empty());
     }
 }

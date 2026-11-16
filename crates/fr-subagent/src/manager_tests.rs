@@ -492,6 +492,39 @@ fn duplicate_child_ids_refuse_with_the_dsh_code() {
     assert_eq!(error.message, "subagent \"dup-child\" already exists");
 }
 
+/// The root pool table is a `WeakMap` twin: a root's pool is retained
+/// exactly while a root child holds a reservation, so a top-level session
+/// id leaves nothing behind once its children settle.
+#[test]
+fn settled_roots_release_their_retained_pool() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    let receipt = start(&seams, &manager, &spawn_request("research"));
+    assert_eq!(
+        retained_root_count(&manager),
+        1,
+        "the spawn retains its root"
+    );
+    script_child_epoch(
+        &seams,
+        &receipt.child_id,
+        vec![json!({ "type": "turn/end", "data": { "reason": { "kind": "completed" } } })],
+    );
+    manager.settle_child(&receipt.child_id);
+    assert_eq!(
+        retained_root_count(&manager),
+        0,
+        "the settled root releases its retained pool"
+    );
+}
+
+/// The root-pool table length (the reclamation probe).
+fn retained_root_count(manager: &Manager) -> usize {
+    manager.retained_root_count()
+}
+
 #[test]
 fn settlement_notices_carry_the_verbatim_wording_family() {
     let (seams, manager) = harness(Config {

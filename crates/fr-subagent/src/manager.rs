@@ -323,6 +323,11 @@ impl ActivationPool {
     fn release(&self) {
         self.slots.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
+
+    /// The live slot count (the root-pool reclamation probe).
+    fn live_slots(&self) -> u64 {
+        self.slots.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// The execution resources of one resident activation.
@@ -730,8 +735,7 @@ impl Manager {
         if request.child_id.is_some() && self.seams.persisted_exists(&child_id).unwrap_or(false) {
             return Err(SubagentError::duplicate_child(&child_id));
         }
-        let pool = self.pool_for(&request.parent_id);
-        pool.reserve(self.config.max_active)?;
+        let pool = self.reserve_slot(&request.parent_id)?;
         let activation = Activation {
             child_id: child_id.clone(),
             provider: provider.name.clone(),
@@ -865,8 +869,7 @@ impl Manager {
         let run_id = run.run_id.clone();
         let result_cell = Arc::clone(&run.result);
         let child_id = uuid::Uuid::new_v4().to_string();
-        let pool = self.pool_for(&request.parent_id);
-        pool.reserve(self.config.max_active)?;
+        let pool = self.reserve_slot(&request.parent_id)?;
         let activation = Activation {
             child_id: child_id.clone(),
             provider: provider.name.clone(),
@@ -1167,6 +1170,7 @@ impl Manager {
             let mut resident = self.resident.lock().expect("resident lock");
             resident.remove(&child_id);
         }
+        self.release_unused_root_pools();
         if failures.is_empty() {
             Ok(())
         } else {
@@ -1242,6 +1246,7 @@ impl Manager {
             let mut resident = self.resident.lock().expect("resident lock");
             resident.remove(&activation.child_id);
         }
+        self.release_unused_root_pools();
         let local = matches!(activation.resource, Resource::Local { .. });
         self.seams.emit_lifecycle(
             crate::wire::EVENT_END,
@@ -1598,8 +1603,7 @@ impl Manager {
         // re-checks admission, not identity availability; a live-driver
         // collision fails closed at the agent resume's registry guard
         // instead).
-        let pool = self.pool_for(parent_id);
-        pool.reserve(self.config.max_active)?;
+        let pool = self.reserve_slot(parent_id)?;
         let cwd = observation
             .header
             .get("cwd")
@@ -2206,21 +2210,71 @@ impl Manager {
         })
     }
 
-    /// The capacity pool one child shares: the resident parent's pool
-    /// directly, otherwise the root's retained pool (dsh `rootPool`).
-    fn pool_for(&self, parent_id: &str) -> Arc<ActivationPool> {
-        {
+    /// The capacity pool one child shares, with one slot reserved (dsh
+    /// `rootPool` + `reserve`).
+    ///
+    /// The lookup and the reservation are one critical section: a root
+    /// entry is reclaimed once its reservations drop to zero, so a slot
+    /// reserved outside the map's lock could be swept between the lookup
+    /// and the reservation.
+    ///
+    /// # Errors
+    ///
+    /// The verbatim activation-limit refusal at capacity.
+    fn reserve_slot(&self, parent_id: &str) -> Result<Arc<ActivationPool>, SubagentError> {
+        let resident_pool = {
             let resident = self.resident.lock().expect("resident lock");
-            for activation in resident.values() {
-                if activation.child_id == parent_id {
-                    return Arc::clone(&activation.pool);
-                }
-            }
+            resident
+                .values()
+                .find(|activation| activation.child_id == parent_id)
+                .map(|activation| Arc::clone(&activation.pool))
+        };
+        if let Some(pool) = resident_pool {
+            pool.reserve(self.config.max_active)?;
+            return Ok(pool);
         }
+        // Children of a non-resident root share the root's pool while any
+        // of them holds a reservation; the last settlement releases the
+        // entry (the dsh `WeakMap` — a dead root retains nothing).
+        let (pool, refusal) = {
+            let mut roots = self.roots.lock().expect("roots lock");
+            let pool = Arc::clone(roots.entry(parent_id.to_owned()).or_default());
+            let refusal = pool.reserve(self.config.max_active);
+            drop(roots);
+            (pool, refusal)
+        };
+        refusal?;
+        Ok(pool)
+    }
+
+    /// The number of retained root pools (the reclamation probe).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the roots lock is poisoned (a prior holder panicked).
+    #[must_use]
+    pub fn retained_root_count(&self) -> usize {
+        self.roots.lock().expect("roots lock").len()
+    }
+
+    /// Drops every retained root pool that no live activation shares.
+    ///
+    /// A pool is retained exactly while it carries reservations or a
+    /// resident child points at it, which is the fr carrier for the dsh
+    /// `rootPools` `WeakMap`: the entry dies with the last root child
+    /// instead of accumulating one pool per top-level session id.
+    fn release_unused_root_pools(&self) {
+        let shared: Vec<Arc<ActivationPool>> = {
+            let resident = self.resident.lock().expect("resident lock");
+            resident
+                .values()
+                .map(|activation| Arc::clone(&activation.pool))
+                .collect()
+        };
         let mut roots = self.roots.lock().expect("roots lock");
-        // Children of a non-resident root share the root's pool for the
-        // manager's lifetime; settled roots release with their map entry.
-        Arc::clone(roots.entry(parent_id.to_owned()).or_default())
+        roots.retain(|_, pool| {
+            pool.live_slots() > 0 || shared.iter().any(|candidate| Arc::ptr_eq(candidate, pool))
+        });
     }
 
     /// Rejects the first requested capability the provider lacks (dsh
