@@ -8,8 +8,9 @@
 //! instructions, and answers the resource requests its ownership of the
 //! `mcp-resources/request` waterfall event routes here.
 //!
-//! The crate lands in slices within Phase 20; this root documents the
-//! final module layout.
+//! The plugin injects five faces (`tools`, `system-prompt`,
+//! `mcp-resources`, `attachments`, `llm`) and provides none; the
+//! descriptor in [`plugin_shell`] is the authoritative list.
 
 pub mod plugin_shell;
 

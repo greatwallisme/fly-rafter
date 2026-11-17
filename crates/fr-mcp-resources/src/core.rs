@@ -16,7 +16,9 @@ use fr_wire::content::{ContentBlock, KnownContentBlock};
 use serde_json::{Value, json};
 
 use crate::outbound::Outbound;
-use crate::wire::{self, ReplyEnvelope, duplicate_server_error, unavailable_server_error};
+use crate::wire::{
+    self, McpRouteKind, ReplyEnvelope, duplicate_server_error, unavailable_server_error,
+};
 
 /// The ambient realm key (M1 carries global MCP servers only; the
 /// agent-scoped extension adds realm selection without reshaping the
@@ -423,6 +425,28 @@ impl ResourceHub {
     /// Whether one server is announced in one (realm, session) scope.
     #[must_use]
     pub fn has_server_scoped(&self, realm: RealmKey, session: Option<&str>, server: &str) -> bool {
+        self.owner_scope(realm, session, server).is_some()
+    }
+
+    /// The scope that owns one server for a caller scope, when visible.
+    ///
+    /// The session layer shadows the global one (the dsh
+    /// `ScopedLayers.merge` precedence: the nearest layer wins a name), so
+    /// a session-scoped mount answers for its own namespace before the
+    /// shared global registration does.
+    ///
+    /// Routing frames carry this owner scope rather than the caller's
+    /// session: a session calling a globally configured server must reach
+    /// the global connection, whose owner scope is `None` (the static
+    /// connection shell ignores every session-framed request, and the
+    /// runtime mount manager owns only frames naming one of its sessions).
+    #[must_use]
+    pub fn owner_scope(
+        &self,
+        realm: RealmKey,
+        session: Option<&str>,
+        server: &str,
+    ) -> Option<RouteOwner> {
         let servers = self
             .servers
             .lock()
@@ -430,10 +454,13 @@ impl ResourceHub {
         let scoped = session
             .and_then(|session| servers.get(&(realm, Some(session.to_owned()))))
             .is_some_and(|names| names.contains(server));
-        scoped
-            || servers
-                .get(&(realm, None))
-                .is_some_and(|names| names.contains(server))
+        if scoped {
+            return Some((server.to_owned(), session.map(str::to_owned)));
+        }
+        servers
+            .get(&(realm, None))
+            .is_some_and(|names| names.contains(server))
+            .then(|| (server.to_owned(), None))
     }
 
     /// The sorted server names of one realm (the section text source).
@@ -471,6 +498,10 @@ impl ResourceHub {
     ///
     /// The reply is the `WireBodyReply` union the fr-tools body face
     /// decodes: `{"value": ...}` or `{"error": {"message": ...}}`.
+    ///
+    /// The routing frame carries the **owner scope** rather than the
+    /// caller's session: a session calling a globally configured server
+    /// must reach the global connection (see [`Self::owner_scope`]).
     #[must_use]
     pub fn request(&self, call: &Value) -> Value {
         let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
@@ -480,16 +511,16 @@ impl ResourceHub {
             .unwrap_or_default()
             .to_owned();
         let session = call.get("agent").and_then(Value::as_str);
-        if !self.has_server_scoped(GLOBAL_REALM, session, &server) {
+        let Some((server, owner_session)) = self.owner_scope(GLOBAL_REALM, session, &server) else {
             return body_error(&unavailable_server_error(&server));
-        }
+        };
         let Some(op) = operation_of(call.get("name").and_then(Value::as_str), &arguments) else {
             return body_error("mcp-resources: unknown resource operation");
         };
         let payload = serde_json::to_vec(&json!({
             "server": server,
             "op": op,
-            "session": session,
+            "session": owner_session,
         }))
         .unwrap_or_default();
         let raw = self.dispatcher.round_trip(&payload, false);
@@ -521,21 +552,28 @@ impl ResourceHub {
     /// call: the method locates the owning server, the waterfall event
     /// carries the frame, and the owner's final bytes pass through
     /// verbatim (the untouched identity continuation fails closed).
+    ///
+    /// The method is a caller-supplied selector on a `pub` face: a value
+    /// below [`crate::wire::METHOD_TOOL_ROUTE_BASE`] cannot name a route
+    /// and is refused inside the lookup rather than underflowing.
     #[must_use]
     pub fn route_tool(&self, method: u32, frame: &Value) -> Value {
-        let Some((server, session)) = self.route_owner_scoped(method) else {
+        let Some((server, owner_session)) = self.route_owner_scoped(method) else {
             return body_error("mcp-resources: no connection owns this tool route");
         };
-        let kind = match (method - crate::wire::METHOD_TOOL_ROUTE_BASE) % 3 {
-            0 => "execute",
-            1 => "render",
-            _ => "project-content",
+        let Some(offset) = method.checked_sub(crate::wire::METHOD_TOOL_ROUTE_BASE) else {
+            return body_error("mcp-resources: the method names no tool route");
+        };
+        let kind = match offset % 3 {
+            0 => McpRouteKind::Execute,
+            1 => McpRouteKind::Render,
+            _ => McpRouteKind::ProjectContent,
         };
         let payload = serde_json::to_vec(&json!({
             "server": server,
-            "kind": kind,
+            "kind": kind.label(),
             "frame": frame,
-            "session": session,
+            "session": owner_session,
         }))
         .unwrap_or_default();
         let raw = self.dispatcher.round_trip(&payload, true);

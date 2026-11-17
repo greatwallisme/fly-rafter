@@ -19,6 +19,8 @@ struct FakeSeams {
     registered: Mutex<Vec<String>>,
     /// The unregistered tool names, in order.
     unregistered: Mutex<Vec<String>>,
+    /// Every resource-request payload the hub broadcast, in order.
+    resource_frames: Mutex<Vec<Value>>,
     /// The scripted resource responder: `(server, op) -> reply bytes`.
     responder: Mutex<Responder>,
 }
@@ -32,10 +34,21 @@ impl FakeSeams {
         Arc::new(Self {
             registered: Mutex::new(Vec::new()),
             unregistered: Mutex::new(Vec::new()),
+            resource_frames: Mutex::new(Vec::new()),
             responder: Mutex::new(Box::new(|_, _| {
                 Ok(ReplyEnvelope::success(json!({ "resources": [] })))
             })),
         })
+    }
+
+    /// The `session` field of every broadcast resource frame, in order.
+    fn framed_sessions(&self) -> Vec<Value> {
+        self.resource_frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|frame| frame.get("session").cloned().unwrap_or(Value::Null))
+            .collect()
     }
 
     /// Installs one responder script.
@@ -91,6 +104,10 @@ impl HubSeams for FakeSeams {
     fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let parsed: Value =
             serde_json::from_slice(payload).map_err(|error| format!("payload decode: {error}"))?;
+        self.resource_frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(parsed.clone());
         let server = parsed
             .get("server")
             .and_then(Value::as_str)
@@ -855,5 +872,54 @@ fn scoped_names_are_independent_across_sessions() {
     assert!(
         !seams.registered_names().is_empty(),
         "the shared tools stay attached while any server remains"
+    );
+}
+
+/// The routing frame carries the **owner scope**, not the caller's
+/// session: only the owner's shell accepts the frame, so a session
+/// calling a globally configured server must address the global
+/// connection (whose scope is `null`), and a session-scoped name shadows
+/// the global one of the same name.
+#[test]
+fn resource_frames_carry_the_owner_scope_not_the_caller_session() {
+    let seams = FakeSeams::new();
+    let hub = hub(&seams);
+    hub.register(GLOBAL_REALM, "shared")
+        .expect("the global server registers");
+    hub.register_scoped(GLOBAL_REALM, Some("s1"), "scoped-a")
+        .expect("the session server registers");
+    hub.register(GLOBAL_REALM, "dup")
+        .expect("the global duplicate registers");
+    hub.register_scoped(GLOBAL_REALM, Some("s2"), "dup")
+        .expect("the session shadow registers");
+
+    for (session, server) in [("s1", "shared"), ("s3", "shared")] {
+        let reply = hub.request(&json!({
+            "name": "list_mcp_resources",
+            "arguments": { "server": server },
+            "agent": session,
+        }));
+        assert!(reply.get("value").is_some(), "{server}: {reply}");
+    }
+    for (session, server) in [("s1", "scoped-a"), ("s2", "dup"), ("s3", "dup")] {
+        let reply = hub.request(&json!({
+            "name": "list_mcp_resources",
+            "arguments": { "server": server },
+            "agent": session,
+        }));
+        assert!(reply.get("value").is_some(), "{server}/{session}: {reply}");
+    }
+
+    let framed = seams.framed_sessions();
+    assert_eq!(
+        framed,
+        vec![
+            Value::Null,
+            Value::Null,
+            json!("s1"),
+            json!("s2"),
+            Value::Null,
+        ],
+        "a global owner frames null; a session mount frames its own id"
     );
 }

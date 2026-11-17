@@ -32,6 +32,10 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - 能力门 MUST：initialize 应答的 `capabilities.tools` 缺席时不得发 `tools/list`（dsh tools.ts:119-121 直接答空集）——连接照常就绪、零工具注册、资源路由可用；`tools/list_changed` 重同步同样重新读该能力而非强发列举。
 - 服务器反向请求 MUST：带 `method` + `id` 的帧（sampling/roots/elicitation 等）一律以 `{"code":-32601,"message":"Method not found"}` 应答且 `id` 原样回传（stdio 走上游写入，Streamable HTTP 走独立 POST）；带 `method` 无 `id` 的帧仍是通知，交给监听器。静默丢弃会让服务器永久等待。应答写入不得阻塞读线程（stdio 的应答各起线程、并发上限 16，HTTP 的应答 POST 同样离线执行）：读线程一旦停在 stdin 锁上，子进程又停在写满的 stdout 上，双方互等。
 - 资源读取入参 MUST：`resources/read` 缺 `uri` 时在发帧之前拒绝（framing 失败 `resources/read requires uri`），不得以 `{"uri":""}` 上 wire。
+- 路由归属 MUST：hub 广播的路由帧（`mcp-tools/route`、`mcp-resources/request`）的 `session` 承载**归属作用域**（会话层遮蔽全局层；全局归属为 `null`），不是调用方会话。连接插件以「会话字段为空才认全局名」判定归属，故帧若携带调用方会话，会话调用全局服务器时会静默无人应答（模型侧 no connection answered，而提示词仍列出该 server）。
+- 工具路由 kind MUST：帧的 `kind` 只接受三值词表 `execute` / `render` / `project-content`；缺席或未知一律以 `{"error":{"message":"mcp-client: unknown tool route kind"}}` 拒绝，不得回落到工具执行（回落会把损坏帧或未来第四端点当作一次调用上 wire）。未知资源操作同样以回复信封 `{"ok":false,"error":"mcp-client: unknown resource operation"}` 拒绝。
+- 挂载入口 MUST：`mcp` 面 mount 与 loader 行执行同一 `server-name` 模式校验（`[A-Za-z0-9_-]{1,32}`，拒绝文案逐字 `mcp-client: serverName "X" must match [A-Za-z0-9_-]{1,32}`），两条入口的校验面必须对称。
+- 失败可见性 MUST：`fail-on-startup-error` 默认 false 时连接保持挂载并持续重连，故每次失败尝试 MUST 向诊断汇（stderr）写一行 `fr: mcp-client(<server>): connection attempt failed: <reason>`；激活期 config / 重连策略拒绝在返回 null 之前同样先写拒绝原因（loader 只能报 setup returned null，原因否则永久丢失）。
 - 内容投影 MUST 逐字：text 块 '\n' 连接；resource_link → `Resource link: <name> (<uri>)`（缺名或 uri → `[resource link unavailable: the MCP block is missing its name or URI]`）；audio → `[audio result unsupported: <mime>; raw audio data remains available to programmatic callers]`；embedded → `[embedded resource unsupported; raw resource data remains available to programmatic callers]`；未知类型 → `[unsupported MCP content type: <type>]`；非对象块 → `[unsupported MCP content block: expected an object]`；空内容 → `(<toolName> returned no model-visible content)`；图片仅 PNG/JPEG/WebP/GIF canonical base64 且模型路由声明 image input 才准入，拒绝投影 `[image unavailable: <mime>; <reason>; raw image data remains available to programmatic callers]` 且 canonical 值保留原始数据。
 
 ## Boundaries
@@ -219,6 +223,76 @@ Scenario: 缺 uri 的资源读取被拒
   假设 调用 resources/read 但未提供 uri
   当 发起请求时
   那么 以 framing 失败 resources/read requires uri 拒绝，零帧上 wire
+
+Scenario: 资源请求帧携带归属作用域
+  Test:
+    Package: fr-mcp-resources
+    Filter: resource_frames_carry_the_owner_scope_not_the_caller_session
+  层级: unit
+  替身: 记录型假 hub seams
+  假设 全局注册了 shared 且会话 s1 注册了 scoped-a，s2 与全局同名注册了 dup
+  当 s1/s3 调用 shared、s1 调用 scoped-a、s2 与 s3 分别调用 dup 时
+  那么 广播帧的 session 依次为 null/null/"s1"/"s2"/null（全局归属帧 null，会话层遮蔽全局层）
+
+Scenario: 未知工具路由 kind 被拒
+  Test:
+    Package: fr-mcp-core
+    Filter: routing_frames_classify_by_kind_and_refuse_unrecognized_ones
+  层级: unit
+  替身: 脚本化假 transport
+  假设 路由帧的 kind 分别为 execute、render、project-content、缺席、"dispatch"、"Execute"、空串
+  当 连接按帧分派时
+  那么 三值词表各达自己的端点，其余一律回 unknown tool route kind 且不产生任何 tools/call
+
+Scenario: 未知资源操作以回复信封拒绝
+  Test:
+    Package: fr-mcp-core
+    Filter: resource_frames_refuse_unknown_operations_in_the_envelope_shape
+  层级: unit
+  替身: 脚本化假 transport
+  假设 资源路由帧的 op.method 不在三操作词表内
+  当 连接处理该帧时
+  那么 回 {"ok":false,"error":"mcp-client: unknown resource operation"}，不落到任何资源请求
+
+Scenario: 挂载入口拒绝非法服务器名
+  Test:
+    Package: fr-mcp-mount
+    Filter: mount_refuses_names_the_loader_row_would_refuse
+  层级: unit
+  替身: inert vtable（不建连接）
+  假设 mount 载荷的 server-name 分别为 "a b"、"dot.name"、"slash/name" 与 33 字符
+  当 逐条挂载时
+  那么 每条均以 must match [A-Za-z0-9_-]{1,32} 拒绝且不启动任何连接
+
+Scenario: fail-soft 挂载报告失败尝试
+  Test:
+    Package: fr-mcp-mount
+    Filter: a_fail_soft_mount_reports_every_failed_attempt
+  层级: unit
+  替身: inert vtable（spawn 一个不存在的可执行文件）
+  假设 fail-on-startup-error 默认 false 且服务器启动失败
+  当 mount 结算时
+  那么 挂载仍成功、连接保持，且诊断汇出现 connection attempt failed 行
+
+Scenario: 连接失败尝试逐次报告原因
+  Test:
+    Package: fr-mcp-core
+    Filter: every_failed_attempt_reports_its_reason
+  层级: unit
+  替身: 脚本化假 transport（initialize 恒失败）
+  假设 首连失败且 fail-on-startup-error 为 false
+  当 监督线程重试时
+  那么 每次失败向诊断汇写 connection attempt failed 并带上失败原因
+
+Scenario: 激活配置拒绝带原因
+  Test:
+    Package: fr-mcp
+    Filter: a_refused_config_reaches_the_operator_with_its_reason
+  层级: unit
+  替身: inert vtable
+  假设 行配置的 server-name 非法或重连阶梯倒置
+  当 setup 解析时
+  那么 返回 null 之前先写拒绝原因（模式拒绝 / initial-delay-ms 必须不大于 max-delay-ms）
 
 Scenario: 脚本应答按整帧读取
   Test:

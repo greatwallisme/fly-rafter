@@ -17,6 +17,7 @@
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
+use std::io::Write as _;
 
 use crate::core::ResourceHub;
 use crate::outbound::{self, Outbound};
@@ -113,6 +114,13 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
     serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
 }
 
+/// The activation-failure diagnostic sink (one stderr line, the
+/// fr-subagent `report_setup_failure` judgment): the loader reports only
+/// "setup returned null", so the refusal reason is written here first.
+fn report_setup_failure(message: &str) {
+    let _ = writeln!(std::io::stderr(), "fr: mcp-resources: {message}");
+}
+
 /// Reads one required string field (the wire request contract).
 fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
     request
@@ -180,15 +188,24 @@ pub(crate) unsafe extern "C" fn setup(
     // endpoints. Declaring them in the descriptor instead closes the
     // declaration cycle the kernel can never order.
     for target in ["system-prompt", "tools"] {
-        if outbound::grant(&outbound, target, SERVICE_NAME).is_err() {
+        if let Err(reason) = outbound::grant(&outbound, target, SERVICE_NAME) {
+            // The loader reports only "setup returned null"; the reason
+            // would be lost without this line.
+            report_setup_failure(&format!("grant to {target} was refused: {reason}"));
             return std::ptr::null_mut();
         }
     }
     let section_registered = match outbound::register_section(&outbound) {
         Ok(()) => true,
-        // The refusal text reaches the operator through the host's
-        // activation-failure diagnostic (no stderr face in the ABI).
-        Err(_) => return std::ptr::null_mut(),
+        // The loader reports only "setup returned null"; the refusal
+        // text (a decoder error, a scope refusal) would be lost without
+        // this line.
+        Err(reason) => {
+            report_setup_failure(&format!(
+                "prompt section registration was refused: {reason}"
+            ));
+            return std::ptr::null_mut();
+        }
     };
     Box::into_raw(Box::new(ShellState {
         hub: ResourceHub::over(outbound),

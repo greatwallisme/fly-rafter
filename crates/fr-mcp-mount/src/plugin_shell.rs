@@ -14,9 +14,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
-use fr_mcp_core::config::{ServerConfig, resolve_reconnect_policy};
+use fr_mcp_core::config::{ServerConfig, resolve_reconnect_policy, validate_server_name};
 use fr_mcp_core::connection::{ConnSeams, Connection};
-use fr_mcp_core::protocol::ResourceOp;
 use fr_mcp_core::wire_seams::WireSeams;
 use serde_json::{Value, json};
 
@@ -113,6 +112,12 @@ fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
     for entry in servers {
         let config: ServerConfig = serde_json::from_value(entry.clone())
             .map_err(|error| format!("mcp mount server config is invalid: {error}"))?;
+        // The loader rows run this pattern check inside
+        // `parse_server_config`; the mount face is a second entry point
+        // into the same connections, so a name that would poison the
+        // `mcp:<server>` section and the hub keyspace is refused here too
+        // (the two entries must validate identically).
+        validate_server_name(config.server_name())?;
         let name = config.server_name().to_owned();
         let fail_on_startup_error = config.fail_on_startup_error();
         let policy = resolve_reconnect_policy(config.reconnect(), &name)?;
@@ -122,6 +127,11 @@ fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
             Arc::new(state.seams),
             Some(session.to_owned()),
         );
+        // A refused first attempt fails the mount only under
+        // fail-on-startup-error; otherwise the connection is kept so the
+        // reconnect supervisor keeps trying, and it reports every failed
+        // attempt on the diagnostic sink (so a fail-soft mount is never a
+        // silent zero-tool session).
         let outcome = connection.startup();
         if outcome.error.is_some() && fail_on_startup_error {
             connection.dispose();
@@ -201,41 +211,22 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
     };
     let reply = match event {
         LISTEN_ID_TOOLS_ROUTE => {
+            // The hub forwards the endpoint payload verbatim: the body
+            // endpoint receives `{"call": WireExecution}`, the render
+            // endpoint `{"args", "value"}`, and the projection endpoint
+            // `{"call", "result"}`. Classification lives in the shared
+            // core so both connection shells refuse an unrecognized kind
+            // identically.
             let inner = frame.get("frame").cloned().unwrap_or(Value::Null);
-            if frame.get("kind").and_then(Value::as_str) == Some("render") {
-                connection.render_tool(&inner)
-            } else if frame.get("kind").and_then(Value::as_str) == Some("project-content") {
-                connection.project_content_route(&inner)
-            } else {
-                let call = inner.get("call").cloned().unwrap_or(inner);
-                connection.execute_tool(&call)
-            }
+            connection.route_tool_frame(frame.get("kind").and_then(Value::as_str), &inner)
         }
         LISTEN_ID_RESOURCES_REQUEST => {
             let op = frame.get("op").cloned().unwrap_or(Value::Null);
-            let operation = match op.get("method").and_then(Value::as_str) {
-                Some("resources/list") => ResourceOp::List,
-                Some("resources/templates/list") => ResourceOp::Templates,
-                Some("resources/read") => ResourceOp::Read,
-                _ => {
-                    return serde_json::to_vec(&mcp_body_error(
-                        "mcp-client: unknown resource operation",
-                    ))
-                    .unwrap_or_else(|_| payload.to_vec());
-                }
-            };
-            let cursor = op.get("cursor").and_then(Value::as_str);
-            let uri = op.get("uri").and_then(Value::as_str);
-            connection.resource_answer(operation, cursor, uri)
+            connection.route_resources_frame(&op)
         }
         _ => return payload.to_vec(),
     };
     serde_json::to_vec(&reply).unwrap_or_else(|_| payload.to_vec())
-}
-
-/// The wire body error arm the resource-route refusal reuses.
-fn mcp_body_error(message: &str) -> Value {
-    json!({ "error": { "message": message } })
 }
 
 // ---- The C-ABI export implementations (the PluginExports contract) ----
@@ -541,5 +532,80 @@ mod tests {
         assert!(error.contains("requires sessionId"), "{error}");
         serve(&state, METHOD_UNMOUNT, br#"{"sessionId":"ghost"}"#)
             .expect("unknown sessions are no-ops");
+    }
+
+    #[test]
+    fn mount_refuses_names_the_loader_row_would_refuse() {
+        // The loader rows run the same pattern check inside
+        // `parse_server_config`; the mount face is the second entry point
+        // into the same connections, so a poisoned name must be refused
+        // before any connection starts (otherwise `mcp:<server>` section
+        // keys and hub namespaces would carry it).
+        let state = state();
+        for name in ["a b", "dot.name", "slash/name"] {
+            let payload = json!({
+                "sessionId": "s1",
+                "servers": [{
+                    "transport": "stdio",
+                    "server-name": name,
+                    "command": "/bin/true",
+                }],
+            })
+            .to_string();
+            let error = serve(&state, METHOD_MOUNT, payload.as_bytes())
+                .expect_err("a poisoned name refuses the mount");
+            assert!(
+                error.contains("must match [A-Za-z0-9_-]{1,32}"),
+                "{name}: {error}"
+            );
+        }
+        let long = "x".repeat(33);
+        let payload = json!({
+            "sessionId": "s1",
+            "servers": [{
+                "transport": "stdio",
+                "server-name": long,
+                "command": "/bin/true",
+            }],
+        })
+        .to_string();
+        let error = serve(&state, METHOD_MOUNT, payload.as_bytes())
+            .expect_err("an over-long name refuses the mount");
+        assert!(error.contains("must match [A-Za-z0-9_-]{1,32}"), "{error}");
+    }
+
+    #[test]
+    fn a_fail_soft_mount_reports_every_failed_attempt() {
+        // fail-on-startup-error default false: the connection stays
+        // mounted and keeps retrying, so the reason for a zero-tool
+        // session must reach the diagnostic sink (the ACP caller only
+        // sees a successful mount).
+        let state = state();
+        fr_mcp_core::diagnostics::capture::start();
+        let payload = json!({
+            "sessionId": "s1",
+            "servers": [{
+                "transport": "stdio",
+                "server-name": "failsoft",
+                "command": "/nonexistent/fr-mcp-mount-probe",
+                "reconnect": { "max-attempts": 1 },
+            }],
+        })
+        .to_string();
+        let reply = serve(&state, METHOD_MOUNT, payload.as_bytes())
+            .expect("a fail-soft mount still succeeds");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("the reply is JSON"),
+            json!({})
+        );
+        let lines = fr_mcp_core::diagnostics::capture::lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line
+                    .starts_with("fr: mcp-client(failsoft): connection attempt failed: ")),
+            "the failed attempt must be reported: {lines:?}"
+        );
+        state.dispose_all();
     }
 }

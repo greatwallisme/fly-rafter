@@ -21,6 +21,7 @@ use crate::protocol::{
     ProtocolError, ResourceOp, Transport, handshake, list_tools, resource_request,
 };
 use crate::wire;
+use fr_wire::services::McpRouteKind;
 
 /// The `tools/list_changed` refresh rides this cache mode (dsh
 /// `tools.ts:123` — every list is a full fetch, never cached).
@@ -435,6 +436,49 @@ impl Connection {
                 self.config.server_name()
             )),
         }
+    }
+
+    /// Serves one tool-routing frame of the hub's allocated triple: the
+    /// `kind` label selects the endpoint and an absent or unrecognized
+    /// one is refused (the frame never carried a call to execute, so
+    /// classifying it as one would run a call of the wrong shape).
+    ///
+    /// Shared by both connection shells so the two entries classify
+    /// identically against the same [`fr_wire::services::McpRouteKind`]
+    /// vocabulary.
+    #[must_use]
+    pub fn route_tool_frame(self: &Arc<Self>, kind: Option<&str>, frame: &Value) -> Value {
+        match McpRouteKind::from_label(kind) {
+            Some(McpRouteKind::Execute) => {
+                let call = frame.get("call").cloned().unwrap_or_else(|| frame.clone());
+                self.execute_tool(&call)
+            }
+            Some(McpRouteKind::Render) => self.render_tool(frame),
+            Some(McpRouteKind::ProjectContent) => self.project_content_route(frame),
+            None => wire::body_error("mcp-client: unknown tool route kind"),
+        }
+    }
+
+    /// Serves one resource-routing frame: the `op.method` selects the
+    /// resource operation and an unknown one is refused in the reply
+    /// envelope shape the hub decodes (the tool-body error shape would
+    /// decode as an undecodable envelope and lose the real text).
+    #[must_use]
+    pub fn route_resources_frame(self: &Arc<Self>, op: &Value) -> Value {
+        let operation = match op.get("method").and_then(Value::as_str) {
+            Some("resources/list") => ResourceOp::List,
+            Some("resources/templates/list") => ResourceOp::Templates,
+            Some("resources/read") => ResourceOp::Read,
+            _ => {
+                return json!({
+                    "ok": false,
+                    "error": "mcp-client: unknown resource operation",
+                });
+            }
+        };
+        let cursor = op.get("cursor").and_then(Value::as_str);
+        let uri = op.get("uri").and_then(Value::as_str);
+        self.resource_answer(operation, cursor, uri)
     }
 
     /// Serves one render route (`{"args", "value"}`).
@@ -918,7 +962,23 @@ impl Connection {
                     self.wakeup.notify_all();
                     self.wait_until_down();
                 }
-                AttemptOutcome::Failed => {
+                AttemptOutcome::Failed { reason } => {
+                    // The dsh `connection attempt failed` warn
+                    // (`connection.ts:328`): every failed attempt under a live
+                    // supervisor reports its reason, so a default (fail-soft)
+                    // activation that keeps retrying is never silent and an
+                    // operator can tell why zero tools are registered.
+                    if !self
+                        .control
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .stopping
+                    {
+                        crate::diagnostics::line(format!(
+                            "fr: mcp-client({}): connection attempt failed: {reason}",
+                            self.config.server_name()
+                        ));
+                    }
                     self.wakeup.notify_all();
                     if !self.schedule_or_stop(&mut failed_attempts, &mut connected_at) {
                         break;
@@ -946,8 +1006,8 @@ impl Connection {
         let transport = match self.open_transport() {
             Ok(transport) => transport,
             Err(error) => {
-                self.note_first_error(error);
-                return AttemptOutcome::Failed;
+                self.note_first_error(error.clone());
+                return AttemptOutcome::Failed { reason: error };
             }
         };
         let handshake_result = handshake(transport.as_ref());
@@ -955,8 +1015,9 @@ impl Connection {
             Ok(handshake) => handshake,
             Err(error) => {
                 transport.close();
-                self.note_first_error(error.to_string());
-                return AttemptOutcome::Failed;
+                let reason = error.to_string();
+                self.note_first_error(reason.clone());
+                return AttemptOutcome::Failed { reason };
             }
         };
         let instructions = match &handshake.instructions {
@@ -971,20 +1032,21 @@ impl Connection {
         };
         if instructions.len() > self.config.max_instruction_bytes() {
             transport.close();
-            self.note_first_error(format!(
+            let reason = format!(
                 "mcp-client({}): server instructions exceed maxInstructionBytes ({})",
                 self.config.server_name(),
                 self.config.max_instruction_bytes()
-            ));
-            return AttemptOutcome::Failed;
+            );
+            self.note_first_error(reason.clone());
+            return AttemptOutcome::Failed { reason };
         }
         let transport_for_sync = Arc::clone(&transport);
         let tools = match self.sync_build(&transport_for_sync, &handshake.capabilities) {
             Ok(tools) => tools,
             Err(error) => {
                 transport.close();
-                self.note_first_error(error);
-                return AttemptOutcome::Failed;
+                self.note_first_error(error.clone());
+                return AttemptOutcome::Failed { reason: error };
             }
         };
         // Publish the built generation (the supervisor commits it into
@@ -1427,8 +1489,12 @@ impl Connection {
 enum AttemptOutcome {
     /// The generation went live.
     Live(Arc<LiveGeneration>),
-    /// The attempt failed (the reconnect policy decides next).
-    Failed,
+    /// The attempt failed (the reconnect policy decides next); the
+    /// reason feeds the per-attempt diagnostic the loop emits.
+    Failed {
+        /// The attempt's failure text (the dsh `String(error)`).
+        reason: String,
+    },
 }
 
 /// Converts one non-negative millisecond span into the `u64` Duration

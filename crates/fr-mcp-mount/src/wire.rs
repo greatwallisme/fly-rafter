@@ -2,6 +2,9 @@
 //! The mount manager's wire vocabulary: the plugin identity, the two
 //! routing listen ids, and the shared `mcp` service face.
 
+/// The endpoint kind labels the routing frame carries (the vocabulary the
+/// per-server connection shell classifies against as well).
+pub use fr_wire::services::McpRouteKind;
 pub use fr_wire::services::mcp::{METHOD_DESCRIBE, METHOD_MOUNT, METHOD_UNMOUNT, SERVICE_NAME};
 
 /// The plugin name the loader diagnostics carry.

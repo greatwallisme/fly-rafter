@@ -7,8 +7,10 @@
 //! judgment: same-artifact connection slots cannot offer per-instance
 //! services in one realm, so the hub owns the single `mcp-resources`
 //! service and routes each request to the owning connection over the
-//! documented waterfall continuation). It injects `tools`,
-//! `system-prompt`, and `mcp-resources`, and listens to the two routing
+//! documented waterfall continuation). It injects the five faces its
+//! activation and routing legs consume — `tools`, `system-prompt`,
+//! `mcp-resources`, `attachments` (the image admission loop) and `llm`
+//! (the model input-modality gate) — and listens to the two routing
 //! events.
 //!
 //! The activation parses the loader row config (ABI v7 config channel,
@@ -29,7 +31,6 @@ use serde_json::Value;
 
 use fr_mcp_core::config::{parse_server_config, resolve_reconnect_policy};
 use fr_mcp_core::connection::{ConnSeams, Connection, StartupOutcome};
-use fr_mcp_core::protocol::ResourceOp;
 use fr_mcp_core::wire_seams::WireSeams;
 
 /// The plugin name the loader diagnostics carry.
@@ -39,7 +40,7 @@ const LISTEN_ID_TOOLS_ROUTE: u32 = 1;
 /// The resource-routing event listen id.
 const LISTEN_ID_RESOURCES_REQUEST: u32 = 2;
 
-/// The descriptor the loader consumes: no provides, three injected
+/// The descriptor the loader consumes: no provides, five injected
 /// faces, the two routing events (ids pinned to [`crate::wire`].
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-mcp\",\"version\":\"",
@@ -82,36 +83,20 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
     let reply = match event {
         LISTEN_ID_TOOLS_ROUTE => {
             // The hub forwards the endpoint payload verbatim: the body
-            // endpoint receives `{"call": WireExecution}` and the render
+            // endpoint receives `{"call": WireExecution}`, the render
             // endpoint `{"args", "value"}` (the fr-tools call_body /
-            // call_render wire shapes); the projection endpoint receives
-            // `{"call", "result"}`.
+            // call_render wire shapes), and the projection endpoint
+            // `{"call", "result"}`. Classification lives in the shared
+            // core so both connection shells refuse an unrecognized kind
+            // identically.
             let inner = frame.get("frame").cloned().unwrap_or(Value::Null);
-            if frame.get("kind").and_then(Value::as_str) == Some("render") {
-                state.connection.render_tool(&inner)
-            } else if frame.get("kind").and_then(Value::as_str) == Some("project-content") {
-                state.connection.project_content_route(&inner)
-            } else {
-                let call = inner.get("call").cloned().unwrap_or(inner);
-                state.connection.execute_tool(&call)
-            }
+            state
+                .connection
+                .route_tool_frame(frame.get("kind").and_then(Value::as_str), &inner)
         }
         LISTEN_ID_RESOURCES_REQUEST => {
             let op = frame.get("op").cloned().unwrap_or(Value::Null);
-            let operation = match op.get("method").and_then(Value::as_str) {
-                Some("resources/list") => ResourceOp::List,
-                Some("resources/templates/list") => ResourceOp::Templates,
-                Some("resources/read") => ResourceOp::Read,
-                _ => {
-                    return serde_json::to_vec(&crate::wire::body_error(
-                        "mcp-client: unknown resource operation",
-                    ))
-                    .unwrap_or_else(|_| payload.to_vec());
-                }
-            };
-            let cursor = op.get("cursor").and_then(Value::as_str);
-            let uri = op.get("uri").and_then(Value::as_str);
-            state.connection.resource_answer(operation, cursor, uri)
+            state.connection.route_resources_frame(&op)
         }
         _ => return payload.to_vec(),
     };
@@ -179,23 +164,32 @@ pub(crate) unsafe extern "C" fn setup(
         // duration of the call.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
-    // The refusal text reaches the operator through the host's
-    // activation-failure diagnostic (no stderr face in the ABI).
-    let Ok(config) = parse_server_config(config_bytes) else {
-        return std::ptr::null_mut();
+    // The activation failure reaches the operator only as the loader's
+    // own "setup returned null" text, which carries no reason — so the
+    // refusal text is written to the stderr sink first (the dsh
+    // schemastery refusal names the offending key in its message; the
+    // loader cannot forward it).
+    let config = match parse_server_config(config_bytes) {
+        Ok(config) => config,
+        Err(reason) => {
+            fr_mcp_core::diagnostics::line(format!("fr: {reason}"));
+            return std::ptr::null_mut();
+        }
     };
-    let Ok(policy) = resolve_reconnect_policy(config.reconnect(), config.server_name()) else {
-        return std::ptr::null_mut();
+    let policy = match resolve_reconnect_policy(config.reconnect(), config.server_name()) {
+        Ok(policy) => policy,
+        Err(reason) => {
+            fr_mcp_core::diagnostics::line(format!("fr: {reason}"));
+            return std::ptr::null_mut();
+        }
     };
     let server = config.server_name().to_owned();
     let fail_on_startup_error = config.fail_on_startup_error();
     let connection = Connection::start(config, policy, Arc::new(WireSeams::new(vtable)));
     // dsh `apply` blocks on `connection.ready`; a refused first attempt
-    // fails the activation only when fail-on-startup-error is set (the
-    // default), otherwise the reconnect policy keeps running. The
-    // verbatim refusal reaches the operator through the diagnostic
-    // line; the null handle signals the activation failure (the ABI
-    // carries no refusal-text channel).
+    // fails the activation only when fail-on-startup-error is set
+    // (default false, dsh `index.ts:128`), otherwise the supervisor logs
+    // each failed attempt and keeps retrying.
     let StartupOutcome { error } = connection.startup();
     if error.is_some() && fail_on_startup_error {
         fr_mcp_core::diagnostics::line(format!(
@@ -359,6 +353,46 @@ mod tests {
         assert_eq!(
             listen.get("mcp-resources/request").and_then(Value::as_u64),
             Some(u64::from(LISTEN_ID_RESOURCES_REQUEST))
+        );
+    }
+
+    #[test]
+    fn a_refused_config_reaches_the_operator_with_its_reason() {
+        // The loader can only report "setup returned null"; the reason
+        // (a misspelled key, a bad reconnect ladder) would be lost, so
+        // setup writes it to the diagnostic sink before refusing.
+        let host = fr_wire::vtable::inert_host_exports();
+        fr_mcp_core::diagnostics::capture::start();
+        let poisoned_name =
+            br#"{"transport":"stdio","server-name":"bad name","command":"/bin/true"}"#;
+        // SAFETY: the inert vtable lives for the call and the bytes are
+        // readable for their stated length.
+        let refused =
+            unsafe { setup(&raw const host, poisoned_name.as_ptr(), poisoned_name.len()) };
+        assert!(refused.is_null(), "a poisoned server name refuses setup");
+        let lines = fr_mcp_core::diagnostics::capture::lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("serverName \"bad name\" must match")),
+            "the pattern refusal must reach the sink: {lines:?}"
+        );
+
+        fr_mcp_core::diagnostics::capture::start();
+        let bad_policy = br#"{"transport":"stdio","server-name":"ladder","command":"/bin/true","reconnect":{"initial-delay-ms":9000,"max-delay-ms":10}}"#;
+        // SAFETY: the inert vtable lives for the call and the bytes are
+        // readable for their stated length.
+        let refused = unsafe { setup(&raw const host, bad_policy.as_ptr(), bad_policy.len()) };
+        assert!(
+            refused.is_null(),
+            "an inverted backoff ladder refuses setup"
+        );
+        let lines = fr_mcp_core::diagnostics::capture::lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("initial-delay-ms must be less than or equal to")),
+            "the reconnect refusal must reach the sink: {lines:?}"
         );
     }
 }

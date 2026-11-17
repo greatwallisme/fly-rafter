@@ -660,6 +660,55 @@ fn startup_failure_dual_modes() {
 }
 
 #[test]
+fn every_failed_attempt_reports_its_reason() {
+    // The dsh `connection attempt failed` warn (`connection.ts:328`): a
+    // fail-soft activation (the default) keeps retrying with zero tools,
+    // so each failed attempt must name its reason or the operator sees a
+    // silent no-tools session.
+    let seams = FakeSeams::new();
+    for _ in 0..3 {
+        let _transport = seams.queue_transport(|method: &str, _params: &Value| {
+            if method == "initialize" {
+                Err((-32_000, "boom".to_owned()))
+            } else {
+                Err((-32_601, "method not found".to_owned()))
+            }
+        });
+    }
+    let transport = seams.queue_transport(|method: &str, _params: &Value| {
+        if method == "initialize" {
+            Err((-32_000, "boom".to_owned()))
+        } else {
+            Err((-32_601, "method not found".to_owned()))
+        }
+    });
+    crate::diagnostics::capture::start();
+    let connection = Connection::start(
+        stdio_config("attemptwarn", false, 60_000.0),
+        policy(true, 0.0, 10),
+        seams,
+    );
+    let outcome = connection.startup();
+    wait_for(Duration::from_secs(2), || {
+        transport.initialize_counter().load(Ordering::SeqCst) >= 1
+    });
+    connection.dispose();
+    let lines = crate::diagnostics::capture::lines();
+
+    assert!(
+        outcome.error.is_some(),
+        "the refused first attempt still reaches startup"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with("fr: mcp-client(attemptwarn): connection attempt failed: ")
+                && line.contains("boom")
+        }),
+        "the per-attempt diagnostic must name the reason: {lines:?}"
+    );
+}
+
+#[test]
 fn reconnect_reuses_the_hub_routing_triple() {
     // The hub rejects a second announcement of the same server name. A
     // reconnect that re-announced would fail every attempt after the
@@ -1453,6 +1502,94 @@ fn non_object_arguments_collapse_to_empty() {
         captured["arguments"],
         json!({}),
         "non-object model arguments collapse to {{}} on the wire: {captured}"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn routing_frames_classify_by_kind_and_refuse_unrecognized_ones() {
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams,
+    );
+    assert!(connection.startup().error.is_none());
+    let call_frame = json!({
+        "call": { "name": "mcp__demo__alpha", "arguments": { "x": "1" }, "token": 7 },
+    });
+
+    // Execute is the only label that reaches `tools/call`.
+    let reply = connection.route_tool_frame(Some("execute"), &call_frame);
+    assert!(reply.get("value").is_some(), "the call settles: {reply}");
+    assert!(
+        transport
+            .requested()
+            .iter()
+            .any(|method| method == "tools/call"),
+        "the execute label must reach the server"
+    );
+
+    // An absent or unknown label is refused, and — the defect this test
+    // pins — it never falls through to a tool call.
+    let before = transport
+        .requested()
+        .iter()
+        .filter(|method| *method == "tools/call")
+        .count();
+    for kind in [None, Some("dispatch"), Some("Execute"), Some("")] {
+        let reply = connection.route_tool_frame(kind, &call_frame);
+        assert_eq!(
+            reply,
+            crate::wire::body_error("mcp-client: unknown tool route kind"),
+            "kind {kind:?} must be refused"
+        );
+    }
+    let after = transport
+        .requested()
+        .iter()
+        .filter(|method| *method == "tools/call")
+        .count();
+    assert_eq!(
+        before, after,
+        "a refused kind must not execute the frame's call"
+    );
+
+    // The other two labels reach their own endpoints.
+    let render = connection.route_tool_frame(
+        Some("render"),
+        &json!({ "args": { "server": "demo" }, "value": { "content": [{ "type": "text", "text": "rendered" }] } }),
+    );
+    assert_eq!(
+        render,
+        json!([{ "type": "text", "text": "rendered" }]),
+        "the render label projects the result text"
+    );
+    let projection = connection.route_tool_frame(Some("project-content"), &call_frame);
+    assert_eq!(
+        projection,
+        Value::Null,
+        "a token-less projection answers the unprojected result"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn resource_frames_refuse_unknown_operations_in_the_envelope_shape() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams,
+    );
+    assert!(connection.startup().error.is_none());
+    let reply = connection.route_resources_frame(&json!({ "method": "resources/subscribe" }));
+    assert_eq!(
+        reply,
+        json!({ "ok": false, "error": "mcp-client: unknown resource operation" }),
+        "the refusal rides the reply envelope the hub decodes"
     );
     connection.dispose();
 }

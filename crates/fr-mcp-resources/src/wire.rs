@@ -35,6 +35,9 @@ pub const EVENT_RESOURCES_REQUEST: &str = face::EVENT_RESOURCES_REQUEST;
 pub const EVENT_TOOLS_ROUTE: &str = face::EVENT_TOOLS_ROUTE;
 /// The first dynamically allocated tool-routing method.
 pub const METHOD_TOOL_ROUTE_BASE: u32 = face::METHOD_TOOL_ROUTE_BASE;
+/// The endpoint kind labels the routing frame carries (re-exported so
+/// both connection shells classify against the same vocabulary).
+pub use fr_wire::services::McpRouteKind;
 
 /// The verbatim duplicate-server refusal (dsh index.ts:170-172).
 #[must_use]

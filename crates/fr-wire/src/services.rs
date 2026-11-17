@@ -1375,22 +1375,102 @@ pub mod mcp_resources {
     /// The waterfall bus event carrying one resource request to the
     /// owning connection.
     ///
-    /// Payload `{server, op}`; the owner rewrites the
-    /// chain value to the `{ok, value|error}` reply envelope while
-    /// non-owners pass the payload through untouched.
-    pub const EVENT_RESOURCES_REQUEST: &str = "mcp-resources/request";
-    /// The waterfall bus event carrying one MCP tool body or render
-    /// projection to the owning connection.
-    ///
-    /// Payload `{server, kind: "execute" | "render", call | args, value?}`;
-    /// the owner rewrites the chain value to the final
-    /// `WireBodyReply` / `ContentBlock[]` bytes, non-owners pass the
+    /// Payload `{server, op, session}`: `session` is the owner scope the
+    /// hub resolved (the session layer shadows the global registration, so
+    /// a global owner frames `null`); the owner rewrites the chain value
+    /// to the `{ok, value|error}` reply envelope while non-owners pass the
     /// payload through untouched.
+    pub const EVENT_RESOURCES_REQUEST: &str = "mcp-resources/request";
+    /// The waterfall bus event carrying one MCP tool body, render, or
+    /// projection call to the owning connection.
+    ///
+    /// Payload `{server, kind, frame, session}`: `kind` is one
+    /// [`McpRouteKind`](super::McpRouteKind) label and `session` is the
+    /// hub's allocated route owner (`null` for the global registration);
+    /// the owner rewrites the chain value to the final `WireBodyReply` /
+    /// `ContentBlock[]` bytes, non-owners pass the payload through
+    /// untouched.
     pub const EVENT_TOOLS_ROUTE: &str = "mcp-tools/route";
     /// The first dynamically allocated tool-routing method (each
-    /// registered server receives one execute/render method pair from
-    /// the hub; the fixed verbs stay below this base).
+    /// registered server receives an execute/render/projection method
+    /// triple from the hub; the fixed verbs stay below this base).
     pub const METHOD_TOOL_ROUTE_BASE: u32 = 100;
+}
+
+/// One endpoint kind of the hub's allocated tool-routing triple (the
+/// `kind` label on [`mcp_resources::EVENT_TOOLS_ROUTE`]).
+///
+/// The hub frames one label per dispatch and every connection shell
+/// classifies it: an absent or unrecognized label is refused instead of
+/// falling through to a tool call, so a damaged frame — or a future fourth
+/// endpoint a peer sends first — can never execute a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpRouteKind {
+    /// The tool body call (the frame's `{"call": WireExecution}`).
+    Execute,
+    /// The result render (`{"args", "value"}` into content blocks).
+    Render,
+    /// The admission projection (`{"call", "result"}`).
+    ProjectContent,
+}
+
+impl McpRouteKind {
+    /// The label the hub writes into the routing frame.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Execute => "execute",
+            Self::Render => "render",
+            Self::ProjectContent => "project-content",
+        }
+    }
+
+    /// Classifies one framed label; `None` for an absent or unknown one.
+    #[must_use]
+    pub fn from_label(label: Option<&str>) -> Option<Self> {
+        match label {
+            Some("execute") => Some(Self::Execute),
+            Some("render") => Some(Self::Render),
+            Some("project-content") => Some(Self::ProjectContent),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::McpRouteKind;
+
+    #[test]
+    fn only_the_three_registered_kinds_classify() {
+        assert_eq!(
+            McpRouteKind::from_label(Some("execute")),
+            Some(McpRouteKind::Execute)
+        );
+        assert_eq!(
+            McpRouteKind::from_label(Some("render")),
+            Some(McpRouteKind::Render)
+        );
+        assert_eq!(
+            McpRouteKind::from_label(Some("project-content")),
+            Some(McpRouteKind::ProjectContent)
+        );
+        assert_eq!(McpRouteKind::from_label(None), None);
+        for unknown in ["", "Execute", "dispatch", "projection"] {
+            assert_eq!(McpRouteKind::from_label(Some(unknown)), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn labels_round_trip() {
+        for kind in [
+            McpRouteKind::Execute,
+            McpRouteKind::Render,
+            McpRouteKind::ProjectContent,
+        ] {
+            assert_eq!(McpRouteKind::from_label(Some(kind.label())), Some(kind));
+        }
+    }
 }
 
 // Rust guideline compliant 2026-11-07
