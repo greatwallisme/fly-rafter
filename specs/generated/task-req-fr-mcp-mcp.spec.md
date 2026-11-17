@@ -5,7 +5,7 @@ satisfies: [REQ-FR-MCP]
 ---
 
 <!-- lint-ack: output-mode-coverage — 文件输出面由「headless 装配 MCP 全链」场景的 v4 会话日志文件断言覆盖（落盘+内容），linter 未识别该场景键 -->
-<!-- lint-ack: bdd-rule-grouping — 25 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
+<!-- lint-ack: bdd-rule-grouping — 27 场景按需求条款平铺即需求 Rule 分组的镜像（REQ-FR-MCP-1..9 各成组），不再二次分组 -->
 
 ## Intent
 
@@ -233,6 +233,26 @@ Scenario: 非对象参数坍缩
   假设 模型对某 MCP 工具提交非对象参数
   当 调用时
   那么 参数坍缩为 {} 上 wire
+
+Scenario: 调用方取消透传
+  Test:
+    Package: fr-mcp-core
+    Filter: cancellation_reaches_an_in_flight_mcp_call
+  层级: unit
+  替身: 脚本化假 transport（可控延迟）与假 abort-state 探针
+  假设 调用方已取消某在飞 MCP 工具调用（tools abort-state 探针答已取消）
+  当 该调用仍在等待服务器应答时
+  那么 在飞请求按取消臂结束（the tool call was canceled）而非等到超时，且结算后回收该 token 的取消表项
+
+Scenario: 无 token 调用不共享取消槽
+  Test:
+    Package: fr-mcp-core
+    Filter: token_less_calls_do_not_share_a_cancellation_slot
+  层级: unit
+  替身: 脚本化假 transport 与恒答已取消的探针
+  假设 一个不带 token 的工具调用帧（无执行身份）
+  当 调用时
+  那么 该调用不被任何探针代表（仍正常结算），且不铸造共享零号取消槽、不暂存无人可寻址的图片投影
 
 Scenario: 特殊内容块逐字投影
   Test:

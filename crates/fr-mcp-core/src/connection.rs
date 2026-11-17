@@ -8,7 +8,7 @@
 //! event listeners) read the live generation snapshot.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -28,6 +28,16 @@ pub const SYNC_CACHE_MODE_REFRESH: &str = "refresh";
 
 /// The generation-close barrier (dsh `GENERATION_CLOSE_TIMEOUT_MS`).
 pub const GENERATION_CLOSE_TIMEOUT_MS: u64 = 5_000;
+
+/// The abort watcher's poll interval. A cancellation reaches the
+/// in-flight request within one interval (the fr-tools `AbortWatcher`
+/// cadence, so both carriers react on the same clock).
+const ABORT_WATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The staged image projection ceiling. A row is normally consumed by
+/// its own project-content route; the bound keeps abandoned executions
+/// from growing the table without limit.
+const MAX_STAGED_PROJECTIONS: usize = 64;
 
 /// The seams the connection consumes (the fr-subagent `FakeSeams`
 /// judgment: unit tests script every seam).
@@ -105,6 +115,14 @@ pub trait ConnSeams: Send + Sync + 'static {
     /// The store refusal: the detail text carries the
     /// `{"attachmentError": {"message", "code"}}` document.
     fn save_image(&self, input: &Value) -> Result<Value, String>;
+    /// Reads one in-flight call's cancellation state through the tools
+    /// `abort-state` read (`(aborted, timeout_code)`).
+    ///
+    /// A wire tool body cannot inspect the caller's signal in process
+    /// (the dsh body reads `exec.signal` directly), so the connection
+    /// polls this probe instead. An unknown or settled token answers
+    /// `(false, None)` — the registry's no-op arm.
+    fn abort_state(&self, token: u64) -> (bool, Option<String>);
     /// Resolves one model route's metadata (the dsh
     /// `llm.resolveModelInfo` arm the admission gate consumes).
     ///
@@ -207,7 +225,11 @@ pub struct Connection {
     /// second announcement of the same server, so re-registering per
     /// generation would fail every reconnect after the first.
     routes: Mutex<Option<(u32, u32, u32)>>,
-    /// The per-request cancellation flags by tool call token.
+    /// The per-request cancellation flags by tool call token. A call
+    /// without a token carries no cancellation identity (a wire tool
+    /// always has one; the absent case is a hand-built frame), so the
+    /// map is keyed only by real tokens instead of collapsing them onto
+    /// a shared zero slot.
     canceled: Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>,
     /// The staged image projections by execution token (the dsh
     /// `projections` `WeakMap` twin, served once by the project-content
@@ -226,6 +248,29 @@ impl std::fmt::Debug for Connection {
 pub struct StartupOutcome {
     /// The first-attempt error, when the initial connect+sync failed.
     pub error: Option<String>,
+}
+
+/// The per-call cancellation watcher (the fr-tools `AbortWatcher` twin
+/// for the MCP side): one plugin-owned thread per in-flight tool call,
+/// polling the caller's signal through the tools `abort-state` read.
+///
+/// The thread never outlives its call — `disarm` joins it before the
+/// execute route returns — so teardown needs no extra join.
+struct AbortWatcher {
+    /// The stop request the watcher polls.
+    stop: Arc<AtomicBool>,
+    /// The watcher thread (absent when the call carries no token).
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AbortWatcher {
+    /// Stops and joins the watcher.
+    fn disarm(self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle {
+            let () = handle.join().unwrap_or(());
+        }
+    }
 }
 
 impl Connection {
@@ -351,13 +396,20 @@ impl Connection {
             _ => json!({}),
         };
         let cancel = self.cancel_flag_for(call);
-        match crate::protocol::timed_request(
+        let watcher = self.arm_abort_watcher(
+            call.get("token").and_then(Value::as_u64),
+            Arc::clone(&cancel),
+        );
+        let outcome = crate::protocol::timed_request(
             generation.transport.as_ref(),
             "tools/call",
             json!({ "name": tool.raw_name, "arguments": args }),
             self.config.tool_call_timeout_ms(),
             &cancel,
-        ) {
+        );
+        watcher.disarm();
+        self.release_cancel_flag(call);
+        match outcome {
             Ok(result) => {
                 let reply = validate_call_result(&result, &tool.raw_name, tool.structured);
                 if reply.get("value").is_some()
@@ -402,12 +454,23 @@ impl Connection {
     #[must_use]
     pub fn project_content_route(self: &Arc<Self>, frame: &Value) -> Value {
         let call = frame.get("call").cloned().unwrap_or(Value::Null);
-        let token = call
-            .get("token")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
+        // A frame without a token has no execution identity: every
+        // token-less call would share one slot and could collect another
+        // call's projection. Answer the unprojected result instead.
+        let Some(token) = call.get("token").and_then(Value::as_u64) else {
+            return Value::Null;
+        };
         let result = frame.get("result").cloned().unwrap_or(Value::Null);
         if result.get("kind").and_then(Value::as_str) != Some("success") {
+            // A failed settlement still consumes the staged row: the
+            // projection can never answer for it, and leaving it behind
+            // leaks one entry per failed image-bearing call.
+            let () = self
+                .projections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&token)
+                .map_or((), |_| ());
             return Value::Null;
         }
         let staged = self
@@ -532,21 +595,34 @@ impl Connection {
             "type": "text",
             "text": crate::bridge_text::extract_text(content, ""),
         }]);
-        let token = call
-            .get("token")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        self.projections
+        // Only a token-bearing call can be served by the project-content
+        // route; staging a token-less one would land in a slot nobody
+        // reads (and, before the key fix, collide on zero).
+        let Some(token) = call.get("token").and_then(Value::as_u64) else {
+            return;
+        };
+        let mut projections = self
+            .projections
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                token,
-                StagedProjection {
-                    value,
-                    fallback,
-                    content: projected,
-                },
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Bound the table: an entry is normally consumed by its own
+        // project-content route, so a large table means abandoned
+        // executions. Evicting the oldest insertion keeps memory bounded
+        // without ever dropping the row being staged.
+        if projections.len() >= MAX_STAGED_PROJECTIONS {
+            let oldest = projections.keys().min().copied();
+            let () = oldest.map_or((), |oldest| {
+                let () = projections.remove(&oldest).map_or((), |_| ());
+            });
+        }
+        projections.insert(
+            token,
+            StagedProjection {
+                value,
+                fallback,
+                content: projected,
+            },
+        );
     }
 
     /// Projects every image as its refusal text with one shared reason
@@ -745,11 +821,15 @@ impl Connection {
     }
 
     /// The cancellation flag for one call token (minted on first use).
+    ///
+    /// A frame without a token has no cancellation identity: it gets a
+    /// detached flag no probe can ever set, so the call rides its own
+    /// deadline instead of sharing a zero slot with every other
+    /// token-less frame.
     fn cancel_flag_for(&self, call: &Value) -> Arc<AtomicBool> {
-        let token = call
-            .get("token")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
+        let Some(token) = call.get("token").and_then(Value::as_u64) else {
+            return Arc::new(AtomicBool::new(false));
+        };
         Arc::clone(
             self.canceled
                 .lock()
@@ -757,6 +837,55 @@ impl Connection {
                 .entry(token)
                 .or_default(),
         )
+    }
+
+    /// Drops one settled call's cancellation flag (the entry exists only
+    /// for the call's flight; leaving it behind leaks one map row per
+    /// invocation forever).
+    fn release_cancel_flag(&self, call: &Value) {
+        let Some(token) = call.get("token").and_then(Value::as_u64) else {
+            return;
+        };
+        let () = self
+            .canceled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&token)
+            .map_or((), |_| ());
+    }
+
+    /// Arms one watcher that polls the caller's signal through the tools
+    /// `abort-state` read and flips `flag` when the caller canceled.
+    ///
+    /// A wire tool body cannot inspect the caller's signal in process
+    /// (the dsh body reads `exec.signal` directly), so the cancellation
+    /// arrives through the read-only probe. The watcher is scoped to the
+    /// one call and joins before the call returns; the transport's own
+    /// `canceled` predicate then ends the in-flight request immediately
+    /// instead of at its deadline.
+    fn arm_abort_watcher(
+        self: &Arc<Self>,
+        token: Option<u64>,
+        flag: Arc<AtomicBool>,
+    ) -> AbortWatcher {
+        let seams = Arc::clone(&self.seams);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let handle = token.and_then(|token| {
+            std::thread::Builder::new()
+                .name("fr-mcp-abort-watcher".to_owned())
+                .spawn(move || {
+                    while !thread_stop.load(Ordering::Acquire) {
+                        if seams.abort_state(token).0 {
+                            flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        std::thread::sleep(ABORT_WATCH_INTERVAL);
+                    }
+                })
+                .ok()
+        });
+        AbortWatcher { stop, handle }
     }
 
     /// The supervisor thread body: the full generation state machine.

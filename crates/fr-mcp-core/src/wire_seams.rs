@@ -237,6 +237,25 @@ impl ConnSeams for WireSeams {
         serde_json::from_slice(&reply).map_err(|error| format!("save-image decode failed: {error}"))
     }
 
+    fn abort_state(&self, token: u64) -> (bool, Option<String>) {
+        let body = serde_json::to_vec(&json!({ "token": token })).unwrap_or_default();
+        let Ok(reply) = self.require(tools::SERVICE_NAME, tools::METHOD_ABORT_STATE, &body) else {
+            // An unreachable probe is the "not canceled" arm: the request
+            // still has its own deadline, so a missing tools face degrades
+            // to the timeout semantics rather than failing the call.
+            return (false, None);
+        };
+        let Ok(doc) = serde_json::from_slice::<Value>(&reply) else {
+            return (false, None);
+        };
+        (
+            doc.get("aborted").and_then(Value::as_bool).unwrap_or(false),
+            doc.get("timeout_code")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )
+    }
+
     fn resolve_model_info(&self, provider: &str, model: &str) -> Result<Value, String> {
         let body = serde_json::to_vec(&json!({ "provider": provider, "model": model }))
             .map_err(|error| format!("resolve-model-info encode failed: {error}"))?;
@@ -352,7 +371,7 @@ mod tests {
         let seams = WireSeams::new(vtable);
         seams
             .unregister_section("demo", Some("session-1"))
-            .expect("the stub answers");
+            .expect("the recording seam answers");
         let recorded = log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

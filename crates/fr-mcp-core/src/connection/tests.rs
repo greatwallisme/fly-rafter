@@ -200,6 +200,10 @@ struct FakeSeams {
     save_image_handler: Mutex<SaveImageHandler>,
     /// The scripted resolve-model-info handler.
     model_info_handler: Mutex<ModelInfoHandler>,
+    /// The abort-state probe's answer (the caller-signal script).
+    abort_state: Arc<AtomicBool>,
+    /// The tokens the abort probe was asked about.
+    abort_tokens: Mutex<Vec<u64>>,
 }
 
 impl FakeSeams {
@@ -218,6 +222,8 @@ impl FakeSeams {
             model_info_handler: Mutex::new(Box::new(|_, _| {
                 Err("resolve-model-info not scripted".to_owned())
             })),
+            abort_state: Arc::new(AtomicBool::new(false)),
+            abort_tokens: Mutex::new(Vec::new()),
         })
     }
 
@@ -370,6 +376,14 @@ impl ConnSeams for FakeSeams {
             .model_info_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner))(provider, model)
+    }
+
+    fn abort_state(&self, token: u64) -> (bool, Option<String>) {
+        self.abort_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(token);
+        (self.abort_state.load(Ordering::SeqCst), None)
     }
 }
 
@@ -1117,6 +1131,113 @@ fn list_changed_triggers_serial_resync() {
         names,
         ["mcp__demo__alpha", "mcp__demo__gamma"],
         "the live generation serves exactly the refreshed set"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn cancellation_reaches_an_in_flight_mcp_call() {
+    // The caller's signal lives in the tools registry, not in this
+    // process: the connection can only learn about it through the
+    // `abort-state` probe. Script the probe as already canceled and
+    // prove the in-flight request ends on the cancellation arm instead
+    // of running to its deadline.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    seams.abort_state.store(true, Ordering::SeqCst);
+    let connection = Connection::start(
+        stdio_config("demo", false, 5_000.0),
+        policy(true, 60_000.0, 10),
+        Arc::<FakeSeams>::clone(&seams),
+    );
+    assert!(connection.startup().error.is_none());
+    transport.set_delay(Duration::from_millis(400));
+    let call = json!({ "name": "mcp__demo__alpha", "arguments": {}, "token": 11 });
+    let reply = connection.execute_tool(&call);
+    assert_eq!(
+        reply["error"]["message"],
+        json!("the tool call was canceled"),
+        "the caller's cancellation surfaces as the canceled arm: {reply}"
+    );
+    let probed = seams
+        .abort_tokens
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(
+        probed.contains(&11),
+        "the probe is consulted with this call's token: {probed:?}"
+    );
+    assert!(
+        connection
+            .canceled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "the settled call's cancellation row is reclaimed"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn token_less_calls_do_not_share_a_cancellation_slot() {
+    // A frame without a token carries no execution identity: it must not
+    // land on a shared zero slot (where one caller's cancellation would
+    // cancel every other token-less call), and it must not stage a
+    // projection nobody can address.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport({
+        let image_result = json!({
+            "content": [
+                { "type": "text", "text": "shot follows" },
+                { "type": "image", "mimeType": "image/png", "data": "QUJD" },
+            ],
+        });
+        move |method, params| {
+            if method == "tools/call" {
+                return Ok(image_result.clone());
+            }
+            happy_responder(
+                vec![json!({
+                    "name": "shot",
+                    "description": "",
+                    "inputSchema": { "type": "object" },
+                })],
+                None,
+            )(method, params)
+        }
+    });
+    // The probe answers "canceled" for every token: a token-less call
+    // must still settle, because no probe can speak for it.
+    seams.abort_state.store(true, Ordering::SeqCst);
+    let connection = Connection::start(
+        stdio_config("demo", false, 5_000.0),
+        policy(true, 60_000.0, 10),
+        Arc::<FakeSeams>::clone(&seams),
+    );
+    assert!(connection.startup().error.is_none());
+    transport.set_delay(Duration::from_millis(100));
+    let call = json!({ "name": "mcp__demo__shot", "arguments": {} });
+    let reply = connection.execute_tool(&call);
+    assert!(
+        reply.get("value").is_some(),
+        "a token-less call has no cancellation identity: {reply}"
+    );
+    assert!(
+        connection
+            .projections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "a token-less image call stages no unaddressable projection"
+    );
+    assert!(
+        connection
+            .canceled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "no shared zero slot is minted"
     );
     connection.dispose();
 }
