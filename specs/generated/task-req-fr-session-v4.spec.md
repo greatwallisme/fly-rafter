@@ -266,6 +266,18 @@ Scenario: 有界并发门不丢唤醒
   当 归还许可时
   那么 计数变更全部在等待方 check-and-park 所持同一把锁内完成，通知不会被「判定 available==0 之后、park 之前」的归还消耗，list() 永不永久阻塞
 
+Scenario: 单帧解压输出受限
+  Test: a_frame_expanding_past_the_ceiling_is_refused
+  假设 一条会话日志的 Zstandard 帧解压后超过 MAX_FRAME_PLAINTEXT_BYTES
+  当 冷读或头帧扫描解压该帧时
+  那么 在解码过程中即拒绝（帧解压后超过上限），不一次分配全文；上限内的帧照常完整解压（本项偏离 dsh 的无界解压，见 PRD 19.2 条 56）
+
+Scenario: resume 追加普通 end-seed 标记
+  Test: resume_appends_the_ordinary_end_seed_marker
+  假设 一份已落盘、末尾不是 session/end-seed 的会话日志
+  当 以 resume 重开它（构造器 restore 模式）
+  那么 日志末尾追加一条 untagged session/end-seed（不带 inherited），供压缩锁陈旧属主判定与权限预设 seeded 判定消费；已有标记时不重复追加（resume_does_not_duplicate_an_existing_end_seed）
+
 Scenario: tool/result 替换越权
   Test: tool_result_rewrite_may_change_only_content
   假设 对某 tool/result 的 replace 同时改动 content 以外字段

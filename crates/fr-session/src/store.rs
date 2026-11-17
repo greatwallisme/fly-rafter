@@ -25,7 +25,7 @@ use fr_wire::event::{Origin, SessionEvent, SessionEventData, SessionHeader};
 use fr_wire::ids::SessionId;
 
 use crate::error::SessionError;
-use crate::session::{Session, SurfaceIntent};
+use crate::session::{SeedMode, Session, SurfaceIntent};
 
 /// Errors from one listener invocation (the listener-authored message,
 /// carried verbatim through containment).
@@ -213,6 +213,24 @@ impl SessionStore {
         seed: Vec<SessionEvent>,
         inherited_event_count: u64,
     ) -> Result<Session, SessionError> {
+        self.prepare_with_mode(id, meta, seed, inherited_event_count, SeedMode::Snapshot)
+    }
+
+    /// [`Self::prepare`] with an explicit seed mode: `Restore` marks the seed
+    /// as read back from storage, which makes the constructor append the dsh
+    /// ordinary end-seed marker when the log does not already end in one.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`Self::prepare`].
+    pub fn prepare_with_mode(
+        &mut self,
+        id: Option<SessionId>,
+        meta: &SessionMeta,
+        seed: Vec<SessionEvent>,
+        inherited_event_count: u64,
+        mode: SeedMode,
+    ) -> Result<Session, SessionError> {
         let session_id = match id {
             Some(id) => {
                 if self.entries.contains_key(&id) {
@@ -245,7 +263,7 @@ impl SessionStore {
             delegation_depth: meta.delegation_depth,
             agent_preset: meta.agent_preset.clone(),
         };
-        Session::from_seed_parts(header, seed, inherited_event_count)
+        Session::from_seed_mode(header, seed, inherited_event_count, mode)
     }
 
     /// Enters a prepared session: the authoritative duplicate collision
@@ -326,7 +344,32 @@ impl SessionStore {
         inherited_event_count: u64,
         persist: impl FnOnce(&Session, u64) -> Result<(), ListenerError>,
     ) -> Result<(SessionId, DetachHandle), SessionError> {
-        let session = self.prepare(id, meta, seed, inherited_event_count)?;
+        self.create_with_mode(
+            id,
+            meta,
+            seed,
+            inherited_event_count,
+            SeedMode::Snapshot,
+            persist,
+        )
+    }
+
+    /// [`Self::create_with`] with an explicit seed mode (see
+    /// [`Self::prepare_with_mode`]).
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`Self::create_with`].
+    pub fn create_with_mode(
+        &mut self,
+        id: Option<SessionId>,
+        meta: &SessionMeta,
+        seed: Vec<SessionEvent>,
+        inherited_event_count: u64,
+        mode: SeedMode,
+        persist: impl FnOnce(&Session, u64) -> Result<(), ListenerError>,
+    ) -> Result<(SessionId, DetachHandle), SessionError> {
+        let session = self.prepare_with_mode(id, meta, seed, inherited_event_count, mode)?;
         persist(&session, inherited_event_count).map_err(SessionError::Other)?;
         let mut detach = self.enter(session)?;
         let session_id = detach.id.clone();

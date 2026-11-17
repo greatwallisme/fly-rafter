@@ -14,9 +14,23 @@ use crate::error::SessionError;
 use crate::message_projection::built_in_projections;
 use crate::surface::{SurfaceFoldResult, apply_plan, plan_event};
 use fr_wire::content::TrueOnly;
-use fr_wire::event::{EpochHeader, SessionEvent, SessionEventData, SurfaceOp, UnknownEventData};
+use fr_wire::event::{
+    EndSeedData, EpochHeader, SessionEvent, SessionEventData, SurfaceOp, UnknownEventData,
+};
 use fr_wire::ids::SessionSeq;
 use fr_wire::message::Message;
+
+/// How a constructor seed relates to the caller's intent (the dsh constructor
+/// `mode` parameter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedMode {
+    /// The seed is the complete intended log (fresh creation, fork, replay):
+    /// no lifecycle marker is synthesized.
+    Snapshot,
+    /// The seed came back from storage (resume/cold read): dsh appends an
+    /// ordinary end-seed marker when the log does not already end in one.
+    Restore,
+}
 
 /// How a surface-eligible event joins the ordered surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +101,9 @@ impl Session {
     /// length (dsh `inheritedEventCount`: the tagged end-seed seq of a fork
     /// seed; zero for fresh or fully-restored sessions).
     ///
+    /// This is the dsh constructor's `snapshot` mode: the seed is the
+    /// caller's complete intent, so no marker is synthesized.
+    ///
     /// # Errors
     ///
     /// Same contract as [`Self::from_seed`].
@@ -94,6 +111,29 @@ impl Session {
         header: fr_wire::event::SessionHeader,
         seed: Vec<SessionEvent>,
         inherited_event_count: u64,
+    ) -> Result<Self, SessionError> {
+        Self::from_seed_mode(header, seed, inherited_event_count, SeedMode::Snapshot)
+    }
+
+    /// The dsh constructor with an explicit seed mode.
+    ///
+    /// `seed` non-empty in [`SeedMode::Restore`] is the dsh `fromRestore`
+    /// shape (a log read back from storage): unless the log already ends in a
+    /// `session/end-seed`, the constructor appends the ordinary
+    /// newline-then-`{}` marker (index.ts:696-697). That marker is what the
+    /// compaction stale-owner check reads — `latest_end_seed_seq >
+    /// unmatched_start_seq` proves a later constructor boundary owns the
+    /// unfinished region — and what the permission-preset fold reads to stop
+    /// treating a resumed session as brand new.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`Self::from_seed`].
+    pub fn from_seed_mode(
+        header: fr_wire::event::SessionHeader,
+        seed: Vec<SessionEvent>,
+        inherited_event_count: u64,
+        mode: SeedMode,
     ) -> Result<Self, SessionError> {
         let mut session = Self::new(header);
         for event in seed {
@@ -143,6 +183,28 @@ impl Session {
             }
         }
         session.inherited_event_count = inherited_event_count;
+        // dsh's resume marker (index.ts:696-697): a restored log that does not
+        // already end in an end-seed marker gets the ordinary untagged one, so
+        // a later lifecycle boundary is observable to consumers that look for
+        // it. The snapshot/fork shapes never take this branch: their seed is
+        // the caller's complete intent, and a fork seed already carries its
+        // own tagged cut marker.
+        if mode == SeedMode::Restore && !session.log.is_empty() {
+            let ends_with_marker = session
+                .log
+                .last()
+                .is_some_and(|event| matches!(event.data, SessionEventData::SessionEndSeed(_)));
+            if !ends_with_marker {
+                // fr's synthetic-event convention (repair.rs): reuse the last
+                // real event's time so a replay stays byte-reproducible,
+                // where dsh stamps `Date.now()`.
+                let time = session.log.last().map_or(0, |event| event.time);
+                session.append_log_only(
+                    time,
+                    SessionEventData::SessionEndSeed(EndSeedData { inherited: None }),
+                )?;
+            }
+        }
         Ok(session)
     }
 
@@ -936,9 +998,9 @@ mod tests {
     }
 
     use fr_wire::event::{
-        AssistantAttemptData, AssistantMessageData, DeveloperMessageData, EndSeedData,
-        RequestContextData, StepBoundsData, SystemMessageData, ToolCallData, ToolResultData,
-        TurnEndData, TurnEndReason, TurnEndReasonKind,
+        AssistantAttemptData, AssistantMessageData, DeveloperMessageData, RequestContextData,
+        StepBoundsData, SystemMessageData, ToolCallData, ToolResultData, TurnEndData,
+        TurnEndReason, TurnEndReasonKind,
     };
     use fr_wire::ids::ToolCallId;
 

@@ -60,6 +60,8 @@ PAIRS = [
     ("头部帧扫描不读完整日志", "the_header_scan_returns_before_the_writer_closes"),
     ("目录以原子模式创建", "directories_are_created_at_the_requested_mode_in_one_step"),
     ("有界并发门不丢唤醒", "the_permit_gate_never_loses_a_wakeup_across_a_release_race"),
+    ("单帧解压输出受限", "a_frame_expanding_past_the_ceiling_is_refused"),
+    ("resume 追加普通 end-seed 标记", "resume_appends_the_ordinary_end_seed_marker"),
     ("tool/result 替换越权", "tool_result_rewrite_may_change_only_content"),
     ("折叠编码回环", "decode_seq_ranges_expands_and_rejects"),
     ("继承切点取最后一个 tagged end-seed", "fork_seed_round_trips_with_the_inherited_cut"),

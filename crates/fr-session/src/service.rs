@@ -55,7 +55,7 @@ use fr_wire::ids::SessionId;
 
 use crate::persist::tracker::lock;
 use crate::persist::{JsonlBackend, JsonlSessionHandle, PersistError, SessionAccess};
-use crate::session::SurfaceIntent;
+use crate::session::{SeedMode, SurfaceIntent};
 use crate::store::{DetachHandle, ListenerError, SessionMeta, SessionStore};
 use crate::vocabulary::EventVocabulary;
 
@@ -771,6 +771,10 @@ fn service_resume(
         }
         let mut seed = read.events;
         seed.extend(closers);
+        // Everything the handle already stores: the resume's constructor may
+        // append one marker on top of the seed, and only that suffix is
+        // unstored, so the write below must start past this watermark.
+        let stored_prefix = seed.len();
         let inherited = handle.inherited_event_count();
         let header = handle.header();
         // The resume reply carries the cwd additively: the agent loop's
@@ -786,10 +790,41 @@ fn service_resume(
             delegation_depth: header.delegation_depth,
             agent_preset: header.agent_preset.clone(),
         };
+        // Resume is the dsh `fromRestore` shape: the seed was read back from
+        // storage, so the constructor owns the ordinary end-seed marker when
+        // the log does not already end in one.
         let (session_id, detach) = service
             .store
-            .create_with(Some(id.clone()), &meta, seed, inherited, |_, _| Ok(()))
+            .create_with_mode(
+                Some(id.clone()),
+                &meta,
+                seed,
+                inherited,
+                SeedMode::Restore,
+                |_, _| Ok(()),
+            )
             .map_err(|error| error.to_string())?;
+        // Persist only the constructor's own suffix (the marker, if it
+        // appended one). The seed itself is what the handle just read back, so
+        // replaying it would re-emit stored event seqs and fail the contiguous
+        // append check with `expected N at index 0, got N+1`.
+        let appendable = service
+            .store
+            .get(&session_id)
+            .map(|session| {
+                let events = session.events();
+                // The constructor only ever appends, so the stored prefix is
+                // still a valid start; clamp defensively so a shorter log can
+                // never panic here.
+                let start = stored_prefix.min(events.len());
+                events[start..].to_vec()
+            })
+            .unwrap_or_default();
+        if !appendable.is_empty() {
+            handle
+                .append(&appendable)
+                .map_err(|error| persistence_text(&error))?;
+        }
         lock(&service.detaches).insert(session_id.clone(), detach);
         Ok((session_id, cwd))
     })();
@@ -817,9 +852,11 @@ fn service_restore(
     let meta = decode_meta(request)?;
     let seed = decode_seed(request)?;
     let inherited = optional_u64(request, "inheritedEventCount")?.unwrap_or(0);
+    // The restore face is the other `fromRestore` caller: the caller hands
+    // back events it read itself, so the same marker rule applies.
     let (session_id, detach) = service
         .store
-        .create_with(id, &meta, seed, inherited, |_, _| Ok(()))
+        .create_with_mode(id, &meta, seed, inherited, SeedMode::Restore, |_, _| Ok(()))
         .map_err(|error| error.to_string())?;
     lock(&service.detaches).insert(session_id.clone(), detach);
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
@@ -1655,6 +1692,211 @@ mod tests {
         assert_eq!(read.events[0].event_type(), "plugin:alpha/beta");
     }
 
+    /// P1-8: a resumed session must carry the ordinary constructor end-seed
+    /// marker. Two consumers depend on it — the compaction stale-owner check
+    /// (`latest_end_seed_seq > unmatched_start_seq`) and the permission-preset
+    /// fold (`seeded`) — so a resume that omits it leaves a crashed compaction
+    /// permanently busy and lets a resumed session be treated as brand new.
+    #[test]
+    fn resume_appends_the_ordinary_end_seed_marker() {
+        let root = temp_root("resume-marker");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "m1", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({
+                "id": "m1", "type": "turn/start", "data": { "turn": 1 }
+            }),
+        )
+        .expect("turn start");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({
+                "id": "m1", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+        )
+        .expect("turn end");
+        call(
+            &mut service,
+            METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "m1" }),
+        )
+        .expect("flush");
+        service.teardown().expect("teardown");
+        drop(service);
+
+        let mut resumed = make_service_at(root.path());
+        call(
+            &mut resumed,
+            METHOD_SESSION_RESUME,
+            &serde_json::json!({ "id": "m1" }),
+        )
+        .expect("resume");
+        let live = resumed.store().get(&SessionId::new("m1")).expect("live");
+        let types: Vec<&str> = live.events().iter().map(SessionEvent::event_type).collect();
+        assert_eq!(
+            types.last().copied(),
+            Some("session/end-seed"),
+            "resume must close the log with the ordinary marker, got {types:?}"
+        );
+        // The marker is untagged: an `inherited` flag here would claim a fork
+        // cut this session never had, and the reader refuses an unseeded log
+        // carrying a tagged marker.
+        let last = live.events().last().expect("marker");
+        let SessionEventData::SessionEndSeed(data) = &last.data else {
+            panic!("last event must be the end-seed marker");
+        };
+        assert!(
+            data.inherited.is_none(),
+            "the resume marker is untagged, not an inherited cut"
+        );
+        // A second resume of the same stored log is refused by the write
+        // claim, so the marker is appended exactly once per lifecycle.
+        let error = call(
+            &mut resumed,
+            METHOD_SESSION_RESUME,
+            &serde_json::json!({ "id": "m1" }),
+        )
+        .expect_err("second resume");
+        assert!(error.contains("already owned"), "{error}");
+    }
+
+    /// The resume write must start past what the handle already stores: the
+    /// seed itself was just read back from disk, so replaying it re-emits
+    /// stored seqs and the contiguous append check refuses with
+    /// `expected N at index 0, got N+1`. This pins the fix that keeps only the
+    /// constructor's own suffix on the wire.
+    #[test]
+    fn resume_persists_only_the_constructor_suffix() {
+        let root = temp_root("resume-suffix");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "sf1", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({
+                "id": "sf1", "type": "turn/start", "data": { "turn": 1 }
+            }),
+        )
+        .expect("turn start");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({
+                "id": "sf1", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+        )
+        .expect("turn end");
+        call(
+            &mut service,
+            METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "sf1" }),
+        )
+        .expect("flush");
+        service.teardown().expect("teardown");
+        drop(service);
+
+        let mut resumed = make_service_at(root.path());
+        call(
+            &mut resumed,
+            METHOD_SESSION_RESUME,
+            &serde_json::json!({ "id": "sf1" }),
+        )
+        .expect("resume with an existing stored log");
+        // Flushing the resumed session must succeed: a full-seed replay would
+        // fail the contiguous append check here instead.
+        call(
+            &mut resumed,
+            METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "sf1" }),
+        )
+        .expect("flush after resume");
+        service = resumed;
+        service.teardown().expect("teardown twice");
+        drop(service);
+
+        // Reopen and confirm the on-disk log is dense and ends in the marker.
+        let mut reopened = make_service_at(root.path());
+        call(
+            &mut reopened,
+            METHOD_SESSION_RESUME,
+            &serde_json::json!({ "id": "sf1" }),
+        )
+        .expect("reopen");
+        let live = reopened.store().get(&SessionId::new("sf1")).expect("live");
+        let seqs: Vec<u64> = live.events().iter().map(|event| event.seq.get()).collect();
+        assert_eq!(
+            seqs,
+            (0..seqs.len() as u64).collect::<Vec<_>>(),
+            "the stored log stays dense across resume+flush cycles"
+        );
+        assert_eq!(
+            live.events().last().map(SessionEvent::event_type),
+            Some("session/end-seed"),
+            "the marker survives the round trip"
+        );
+    }
+
+    /// The marker is not re-appended when the stored log already ends in one,
+    /// which is what makes a resume of a resumed-and-flushed session stable.
+    #[test]
+    fn resume_does_not_duplicate_an_existing_end_seed() {
+        let root = temp_root("resume-marker-once");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "m2", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({
+                "id": "m2", "type": "session/end-seed", "data": {}
+            }),
+        )
+        .expect("marker");
+        for _ in 0..2 {
+            call(
+                &mut service,
+                METHOD_SESSION_FLUSH,
+                &serde_json::json!({ "id": "m2" }),
+            )
+            .expect("flush");
+            service.teardown().expect("teardown");
+            drop(service);
+            service = make_service_at(root.path());
+            call(
+                &mut service,
+                METHOD_SESSION_RESUME,
+                &serde_json::json!({ "id": "m2" }),
+            )
+            .expect("resume");
+        }
+        let live = service.store().get(&SessionId::new("m2")).expect("live");
+        let markers = live
+            .events()
+            .iter()
+            .filter(|event| event.event_type() == "session/end-seed")
+            .count();
+        assert_eq!(markers, 1, "a resume must not stack markers: {markers}");
+    }
+
     #[test]
     fn resume_repairs_interrupted_turn() {
         let root = temp_root("resume");
@@ -1688,10 +1930,17 @@ mod tests {
         )
         .expect("resume");
         let live = resumed.store().get(&SessionId::new("s1")).expect("live");
-        assert_eq!(live.seq(), 2);
+        // turn/start + the synthetic turn/end closer + the ordinary end-seed
+        // marker the dsh restore constructor appends (the log did not end in
+        // one), in that order.
+        assert_eq!(live.seq(), 3);
         assert_eq!(
             live.event_at(1).map(SessionEvent::event_type),
             Some("turn/end")
+        );
+        assert_eq!(
+            live.event_at(2).map(SessionEvent::event_type),
+            Some("session/end-seed")
         );
 
         // A live session refuses a second resume; another claimant refuses

@@ -10,6 +10,20 @@ use crate::persist::PersistError;
 /// The Zstandard frame magic, little-endian.
 const ZSTD_MAGIC: u32 = 0xFD2F_B528;
 
+/// Upper bound on the plaintext one stored frame may decode to.
+///
+/// dsh's `decompressZstdFrame` (`zstdDecompressAsync`) has no bound, so this is
+/// a deliberate deviation (PRD 19.2 条 56): a session log under a shared or
+/// writable sessions root is untrusted input, and a few hundred KiB of
+/// Zstandard can expand to gigabytes. Without a cap, a cold read or a
+/// `list()`/`stat()` header scan aborts the process on allocation instead of
+/// refusing the artifact.
+///
+/// The value sits far above any real frame: the writer builds one frame per
+/// header or per durable append batch, so a frame larger than this already
+/// means a hostile or corrupt artifact rather than a long conversation.
+pub const MAX_FRAME_PLAINTEXT_BYTES: usize = 256 * 1024 * 1024;
+
 /// Byte range occupied by one structurally complete Zstandard frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZstdFrameRange {
@@ -187,13 +201,46 @@ pub fn compress_zstd_frame(input: &[u8]) -> Result<Vec<u8>, crate::persist::Pers
 }
 
 /// Decompresses one complete frame and validates its checksum (dsh
-/// `decompressZstdFrame`).
+/// `decompressZstdFrame`, plus the [`MAX_FRAME_PLAINTEXT_BYTES`] ceiling).
+///
+/// The plaintext is accumulated incrementally and the ceiling is enforced
+/// while decoding, so an expansion bomb is refused after one bounded chunk
+/// rather than after `decode_all` has already materialized the whole output.
 ///
 /// # Errors
 ///
-/// Returns `Io` when the frame is corrupt.
+/// Returns `Io` when the frame is corrupt, and `Corruption` when the frame
+/// decodes to more than [`MAX_FRAME_PLAINTEXT_BYTES`].
 pub fn decompress_zstd_frame(input: &[u8]) -> Result<Vec<u8>, crate::persist::PersistError> {
-    Ok(zstd::stream::decode_all(input)?)
+    decompress_zstd_frame_with_limit(input, MAX_FRAME_PLAINTEXT_BYTES)
+}
+
+/// [`decompress_zstd_frame`] with an explicit ceiling (the tests drive the
+/// refusal through a small limit instead of allocating the production cap).
+///
+/// # Errors
+///
+/// Same contract as [`decompress_zstd_frame`].
+pub fn decompress_zstd_frame_with_limit(
+    input: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, crate::persist::PersistError> {
+    let mut decoder = zstd::stream::Decoder::new(input)?;
+    let mut plaintext = Vec::new();
+    let mut chunk = vec![0_u8; 64 * 1024];
+    loop {
+        let read = std::io::Read::read(&mut decoder, &mut chunk)?;
+        if read == 0 {
+            return Ok(plaintext);
+        }
+        if plaintext.len() + read > max_plaintext_bytes {
+            return Err(PersistError::Corruption(format!(
+                "corrupt Zstandard session log: frame decodes to more than \
+{max_plaintext_bytes} bytes"
+            )));
+        }
+        plaintext.extend_from_slice(&chunk[..read]);
+    }
 }
 
 /// Recovers available plaintext from a structurally incomplete final frame:
@@ -241,7 +288,8 @@ pub fn decompress_zstd_prefix(input: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compress_zstd_frame, decompress_zstd_frame, decompress_zstd_prefix, scan_zstd_frames,
+        compress_zstd_frame, decompress_zstd_frame, decompress_zstd_frame_with_limit,
+        decompress_zstd_prefix, scan_zstd_frames,
     };
 
     #[test]
@@ -255,6 +303,36 @@ mod tests {
         assert_eq!(scan.frames[0].end, frame.len());
         let plaintext = decompress_zstd_frame(&frame).expect("decompress");
         assert_eq!(plaintext, payload);
+    }
+
+    /// A frame that expands past the ceiling must be refused, not materialized.
+    /// The check runs while decoding, so a small limit proves the refusal path
+    /// without allocating the production cap.
+    #[test]
+    fn a_frame_expanding_past_the_ceiling_is_refused() {
+        let payload = vec![b'a'; 512 * 1024];
+        let frame = compress_zstd_frame(&payload).expect("compress");
+        // An expansion bomb: the compressed frame is tiny, the plaintext is not.
+        assert!(
+            frame.len() < payload.len() / 8,
+            "the fixture is compressible"
+        );
+        let error =
+            decompress_zstd_frame_with_limit(&frame, 1024).expect_err("over-ceiling frame refuses");
+        assert!(
+            error
+                .message()
+                .contains("frame decodes to more than 1024 bytes"),
+            "{error}"
+        );
+        // The same frame decodes fully under a ceiling that admits it, so the
+        // refusal is about the cap and not about a corrupt fixture.
+        let plaintext =
+            decompress_zstd_frame_with_limit(&frame, payload.len()).expect("within ceiling");
+        assert_eq!(plaintext, payload);
+        // The production cap admits it too (the ceiling is far above real
+        // frames; this fixture is a bomb only against the tiny limit).
+        assert!(payload.len() < super::MAX_FRAME_PLAINTEXT_BYTES);
     }
 
     #[test]

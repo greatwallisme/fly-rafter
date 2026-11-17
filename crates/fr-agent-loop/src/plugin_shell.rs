@@ -3284,9 +3284,14 @@ mod tests {
             .expect("the adopted session is live in the store")
         };
         let read: serde_json::Value = serde_json::from_slice(&read).expect("read json");
-        assert_eq!(read["total"], 1);
+        // The seeded user message plus the ordinary end-seed marker the dsh
+        // restore constructor appends to a resumed log whose tail is not
+        // already a marker (PRD REQ-FR-SESSION: the marker is what the
+        // compaction stale-owner and permission-preset folds consume).
+        assert_eq!(read["total"], 2);
         assert_eq!(read["header"]["cwd"], "/repo");
         assert_eq!(read["events"][0]["data"]["id"], "usr-1");
+        assert_eq!(read["events"][1]["type"], "session/end-seed");
 
         // A second RESUME refuses before any I/O (the registry guard's
         // dsh verbatim replacement text).
