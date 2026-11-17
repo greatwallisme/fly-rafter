@@ -91,20 +91,38 @@ pub fn assert_no_retired_header_fields(value: &Value) -> Result<(), PersistError
     Ok(())
 }
 
+/// The current format version as the JSON number a header carries.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "format versions are small whole numbers, far inside the \
+              exactly representable f64 range"
+)]
+const fn current_format_version_as_number() -> f64 {
+    super::SESSION_FORMAT_VERSION as f64
+}
+
 /// Refuses a header carrying a format version this build does not read
 /// BEFORE validating the current header shape or decoding any event row
 ///
 /// (dsh `refuseForeignFormatVersion`): a future format need not satisfy
-/// this build's structural checks at all.
+/// this build's structural checks at all. The version must be a JSON number
+/// (`typeof version === 'number'`), so a fractional `5.5` is a foreign
+/// version and refuses rather than deferring to the shape guard, which
+/// accepts any `f64`.
 ///
 /// # Errors
 ///
 /// Returns `Unsupported` with the dsh `sessionFormatVersionRefusal` text.
 pub fn refuse_foreign_format_version(parsed: &Value) -> Result<(), PersistError> {
-    let Some(version) = parsed.get("version").and_then(Value::as_u64) else {
+    let Some(version) = parsed.get("version").and_then(Value::as_f64) else {
         return Ok(());
     };
-    if version == super::SESSION_FORMAT_VERSION {
+    // dsh compares with `version === SESSION_FORMAT_VERSION`, which accepts
+    // both `4` and `4.0` and rejects every other number including `4.5`. The
+    // comparison is exact by construction (both sides are small whole
+    // numbers), so it runs on the bit patterns rather than through a float
+    // tolerance.
+    if version.to_bits() == current_format_version_as_number().to_bits() {
         return Ok(());
     }
     let id = match parsed.get("id") {
@@ -388,6 +406,40 @@ mod tests {
         // A non-number version defers to the shape guard.
         refuse_foreign_format_version(&json!({"version": "x"})).expect("deferred");
         let _ = SessionSeqRangeError(0);
+    }
+
+    #[test]
+    fn fractional_versions_refuse_instead_of_decoding_as_the_current_format() {
+        // `Value::as_u64` answers None for 5.5 and 4.5 alike, so the old gate
+        // let both through while `is_header_line` (as_f64) accepted the shape:
+        // a future format then decoded as v4 and its errors surfaced as
+        // "corrupt session log" instead of "upgrade the harness".
+        let future = json!({"type": "session", "version": 5.5, "id": "s"});
+        let error = refuse_foreign_format_version(&future).expect_err("fractional future");
+        assert!(
+            error
+                .message()
+                .contains("uses log format v5.5, but this harness reads only v4")
+        );
+        let older = json!({"type": "session", "version": 3.5, "id": "s"});
+        let error = refuse_foreign_format_version(&older).expect_err("fractional older");
+        assert!(
+            error
+                .message()
+                .contains("older than the supported v4, and this build ships no upgrade path")
+        );
+        // 4.5 is numerically newer than v4, so direction follows the same
+        // `version > SESSION_FORMAT_VERSION` comparison as dsh.
+        let future_fractional = json!({"type": "session", "version": 4.5, "id": "s"});
+        let error =
+            refuse_foreign_format_version(&future_fractional).expect_err("fractional newer");
+        assert!(
+            error
+                .message()
+                .contains("uses log format v4.5, but this harness reads only v4")
+        );
+        refuse_foreign_format_version(&json!({"version": 4})).expect("current version");
+        refuse_foreign_format_version(&json!({"version": 4.0})).expect("integral f64 form");
     }
 
     #[test]

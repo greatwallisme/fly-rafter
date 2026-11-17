@@ -9,7 +9,6 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -35,6 +34,31 @@ pub(crate) const DEFAULT_COMPRESSION: JsonlCompression = JsonlCompression::Zstd;
 /// Maximum listing operations in flight per backend (dsh
 /// `DEFAULT_LIST_CONCURRENCY`).
 pub const DEFAULT_LIST_CONCURRENCY: usize = 3;
+
+/// Chunk size for the header-only Zstandard scan (dsh `readFirstZstdLine`
+/// reads 8 KiB at a time and rescans, so the cost stays O(first frame)).
+const ZSTD_HEADER_SCAN_CHUNK_BYTES: usize = 8 * 1024;
+
+/// Presents a resolved generation's filename version as the `f64` the refusal
+/// text formats (the refusal vocabulary is shared with the decoded-header
+/// path, which sees a JSON number).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "generation versions are small whole numbers, far inside the \
+              exactly representable f64 range"
+)]
+const fn version_as_f64(version: u64) -> f64 {
+    version as f64
+}
+
+/// Builds the corruption error for one undecodable Zstandard header frame
+/// (dsh `readFirstZstdLine` failure text with its raw-log location).
+fn header_frame_corruption(path: &Path, detail: &str) -> PersistError {
+    PersistError::Corruption(format!(
+        "corrupt Zstandard session log: header frame failed validation: {detail} (raw log: {})",
+        path.display()
+    ))
+}
 
 /// One stored-session observation (dsh `SessionPersistenceSnapshot`; the
 /// dsh `formatStatus` field is constant for the v4-only backend and the
@@ -727,28 +751,17 @@ where
     T: Send,
     F: Fn(&I) -> Result<T, PersistError> + Sync,
 {
-    let available = AtomicUsize::new(permits.max(1));
-    let gate = Mutex::new(());
-    let signal = Condvar::new();
+    let gate = PermitGate::new(permits);
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for item in items {
-            let mut gate_guard = super::handle::lock(&gate);
-            while available.load(Ordering::Acquire) == 0 {
-                gate_guard = signal
-                    .wait(gate_guard)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            available.fetch_sub(1, Ordering::AcqRel);
-            drop(gate_guard);
+            gate.acquire();
             handles.push(scope.spawn({
                 let task = &task;
-                let available = &available;
-                let signal = &signal;
+                let gate = &gate;
                 move || {
                     let outcome = task(item);
-                    available.fetch_add(1, Ordering::AcqRel);
-                    signal.notify_one();
+                    gate.release();
                     outcome
                 }
             }));
@@ -764,6 +777,47 @@ where
             })
             .collect()
     })
+}
+
+/// The bounded-concurrency gate behind [`run_bounded`]: `acquire` parks until
+/// a permit is available and `release` returns one.
+///
+/// Every counter mutation happens inside the mutex, so a release cannot land
+/// between a waiter's zero check and its `wait`: that interleaving would
+/// consume the notification before anyone parked and leave the caller blocked
+/// forever once the last worker retired. A bare counter beside the mutex (the
+/// earlier shape) has exactly that hole, because the release path never takes
+/// the lock the check-and-park pair relies on.
+struct PermitGate {
+    available: Mutex<usize>,
+    signal: Condvar,
+}
+
+impl PermitGate {
+    fn new(permits: usize) -> Self {
+        Self {
+            available: Mutex::new(permits.max(1)),
+            signal: Condvar::new(),
+        }
+    }
+
+    /// Takes one permit, blocking while none is available.
+    fn acquire(&self) {
+        let mut available = super::handle::lock(&self.available);
+        while *available == 0 {
+            available = self
+                .signal
+                .wait(available)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *available -= 1;
+    }
+
+    /// Returns one permit and wakes one waiter.
+    fn release(&self) {
+        *super::handle::lock(&self.available) += 1;
+        self.signal.notify_one();
+    }
 }
 
 impl JsonlBackend {
@@ -978,7 +1032,7 @@ impl JsonlBackend {
         }
         Err(PersistError::Unsupported(format!(
             "{} (raw log: {})",
-            session_format_version_refusal(id.as_str(), selected.source_version),
+            session_format_version_refusal(id.as_str(), version_as_f64(selected.source_version)),
             selected.source_path.display()
         )))
     }
@@ -1034,6 +1088,11 @@ impl JsonlBackend {
 
     /// Reads only the first header frame; compression failures reject as
     /// corruption (dsh `readFirstZstdLine`).
+    ///
+    /// The file is read in 8 KiB chunks and rescanned after each one, so the
+    /// cost is O(first frame) rather than O(log): `list()`/`stat()` reach this
+    /// path for every session, and several 400 MiB logs listing concurrently
+    /// would otherwise each materialize in full.
     fn read_first_zstd_line(path: &Path) -> Result<Option<String>, PersistError> {
         let mut content = Vec::new();
         let mut file = match std::fs::File::open(path) {
@@ -1041,36 +1100,45 @@ impl JsonlBackend {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        std::io::Read::read_to_end(&mut file, &mut content).map_err(PersistError::Io)?;
-        let frames = super::zstd::scan_zstd_frames(&content, Some(1))?;
-        let Some(first) = frames.frames.first() else {
-            return Ok(None);
-        };
-        let plaintext = super::zstd::decompress_zstd_frame(&content[first.start..first.end])
-            .map_err(|error| {
-                PersistError::Corruption(format!(
-                    "corrupt Zstandard session log: header frame failed validation: \
-{error} (raw log: {})",
-                    path.display()
-                ))
-            })?;
-        // The header frame is exactly one newline-terminated record (dsh
-        // `assertZstdHeaderFrame`).
+        let mut chunk = vec![0_u8; ZSTD_HEADER_SCAN_CHUNK_BYTES];
+        loop {
+            let read = std::io::Read::read(&mut file, &mut chunk).map_err(PersistError::Io)?;
+            if read == 0 {
+                return Ok(None);
+            }
+            content.extend_from_slice(&chunk[..read]);
+            let frames = match super::zstd::scan_zstd_frames(&content, Some(1)) {
+                Ok(frames) => frames,
+                Err(error) => return Err(header_frame_corruption(path, &error.to_string())),
+            };
+            let Some(first) = frames.frames.first() else {
+                continue;
+            };
+            let plaintext = super::zstd::decompress_zstd_frame(&content[first.start..first.end])
+                .map_err(|error| header_frame_corruption(path, &error.to_string()))?;
+            return Self::header_record_from_frame(path, &plaintext);
+        }
+    }
+
+    /// Extracts the single newline-terminated header record from one decoded
+    /// first frame (dsh `assertZstdHeaderFrame`).
+    fn header_record_from_frame(
+        path: &Path,
+        plaintext: &[u8],
+    ) -> Result<Option<String>, PersistError> {
         let Some(newline) = plaintext.iter().position(|byte| *byte == 0x0A_u8) else {
-            return Err(PersistError::Corruption(format!(
-                "corrupt Zstandard session log: header frame failed validation: \
-the first frame holds no complete header record (raw log: {})",
-                path.display()
-            )));
+            return Err(header_frame_corruption(
+                path,
+                "the first frame holds no complete header record",
+            ));
         };
         let (line, tail) = plaintext.split_at(newline);
         let tail = &tail[1..];
-        if tail.contains(&0x0A_u8) || !tail.is_empty() {
-            return Err(PersistError::Corruption(format!(
-                "corrupt Zstandard session log: header frame failed validation: \
-the first frame holds more than one record (raw log: {})",
-                path.display()
-            )));
+        if !tail.is_empty() {
+            return Err(header_frame_corruption(
+                path,
+                "the first frame holds more than one record",
+            ));
         }
         Ok(Some(String::from_utf8_lossy(line).into_owned()))
     }
@@ -1394,6 +1462,48 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
         format!("{nanos:x}")
+    }
+
+    #[test]
+    fn the_permit_gate_never_loses_a_wakeup_across_a_release_race() {
+        // The pinned property is the one the old shape violated: every counter
+        // mutation happens under the mutex the waiter's check-and-park pair
+        // relies on. A worker that released without the lock could consume the
+        // notification before the waiter parked; the gate then blocked forever.
+        // Saturated acquire/release rounds make a lost wakeup show up as a
+        // round that never completes rather than as a timing assertion.
+        let gate = std::sync::Arc::new(PermitGate::new(2));
+        for _round in 0..200 {
+            let (done, wait) = std::sync::mpsc::channel();
+            for _ in 0..4 {
+                let gate = std::sync::Arc::clone(&gate);
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    gate.acquire();
+                    gate.release();
+                    let _ = done.send(());
+                });
+            }
+            drop(done);
+            for _ in 0..4 {
+                wait.recv_timeout(Duration::from_secs(10))
+                    .expect("every permit round settles: a lost wakeup would hang here");
+            }
+        }
+    }
+
+    #[test]
+    fn run_bounded_keeps_every_outcome_in_input_order() {
+        let items: Vec<u64> = (0..12).collect();
+        let outcomes = run_bounded(3, &items, |item| Ok(*item * 2));
+        let values: Vec<u64> = outcomes
+            .into_iter()
+            .map(|outcome| outcome.expect("bounded outcome"))
+            .collect();
+        assert_eq!(
+            values,
+            items.iter().map(|item| item * 2).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1915,6 +2025,60 @@ root or move it into a project/session directory before loading",
             }
             handle.close().expect("close");
         }
+    }
+
+    /// The header scan must not read past the first frame. A FIFO makes the
+    /// difference observable: the writer publishes one complete header frame
+    /// and then keeps the pipe open, so `read_to_end` blocks until the writer
+    /// retires while an incremental scan returns as soon as the frame parses.
+    #[test]
+    fn the_header_scan_returns_before_the_writer_closes() {
+        let root = TempRoot::new("header-fifo");
+        fs::create_dir_all(root.path()).expect("dir");
+        let path = root.path().join("fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo must succeed");
+        let frame = crate::persist::zstd::compress_zstd_frame(
+            format!(
+                "{}\n",
+                serde_json::to_string(&header("s-fifo")).expect("json")
+            )
+            .as_bytes(),
+        )
+        .expect("frame");
+        assert!(
+            frame.len() < ZSTD_HEADER_SCAN_CHUNK_BYTES,
+            "frame fits one chunk"
+        );
+        let (finish, wait_for_finish) = std::sync::mpsc::channel::<()>();
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write as _;
+            let mut pipe = fs::OpenOptions::new()
+                .write(true)
+                .open(&writer_path)
+                .expect("open write end");
+            pipe.write_all(&frame).expect("write header frame");
+            pipe.flush().expect("flush header frame");
+            // Hold the pipe open until the reader has answered; a reader
+            // that waits for EOF would never return.
+            let _ = wait_for_finish.recv_timeout(Duration::from_secs(10));
+        });
+        let (answer, wait_for_answer) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let _ = answer.send(JsonlBackend::read_first_zstd_line(&path));
+        });
+        let outcome = wait_for_answer
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the header scan must answer while the writer still holds the pipe");
+        finish.send(()).expect("release the writer");
+        writer.join().expect("writer");
+        reader.join().expect("reader");
+        let line = outcome.expect("scan").expect("header line");
+        assert!(line.contains("\"s-fifo\""), "{line}");
     }
 
     #[test]

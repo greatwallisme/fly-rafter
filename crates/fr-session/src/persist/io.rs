@@ -16,8 +16,14 @@ use fr_wire::event::{SessionEvent, SessionHeader};
 
 /// `mkdir -p` with the dsh recursive-mode semantics: every directory the
 /// call creates gets `mode`; existing entries are left alone.
+///
+/// The mode is handed to `mkdir` itself (`DirBuilder::mode`), so the directory
+/// never passes through a wider mode than the request: `create_dir` would have
+/// published `0777 & ~umask` first and only narrowed it on the next line. No
+/// post-hoc `chmod` follows, because the only outcome a follow-up `chmod`
+/// could add is retargeting an unrelated file through a symlink swapped in
+/// between the two calls — and `mkdir` already applied the mode atomically.
 pub(super) fn create_dir_all_mode(dir: &Path, mode: u32) -> Result<(), PersistError> {
-    use std::os::unix::fs::PermissionsExt as _;
     let mut current = PathBuf::from(dir);
     let mut missing: Vec<PathBuf> = Vec::new();
     while !current.exists() {
@@ -30,13 +36,13 @@ pub(super) fn create_dir_all_mode(dir: &Path, mode: u32) -> Result<(), PersistEr
         // Two racers can pass the `!current.exists()` probe together; the
         // mkdir loser eats `EEXIST`, which the dsh recursive-mkdir
         // semantics (`mkdir -p`) already tolerate.
-        match std::fs::create_dir(&component) {
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
+        match builder.create(&component) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(PersistError::Io(error)),
         }
-        std::fs::set_permissions(&component, std::fs::Permissions::from_mode(mode))
-            .map_err(PersistError::Io)?;
     }
     Ok(())
 }
@@ -363,3 +369,90 @@ pub fn file_identity(path: &Path) -> Result<FileIdentity, PersistError> {
 }
 
 // Rust guideline compliant 2026-10-23
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "fr-io-mode-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |duration| duration.as_nanos())
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            // The mode under test is 0700, so the tree stays removable.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The mode must come from `mkdir` itself. The old shape created the
+    /// directory with `0777 & ~umask` and narrowed it on the next line, which
+    /// leaves a window at a permissive umask; a `chmod` that follows the
+    /// creation is also what makes a swapped-in symlink retargetable.
+    #[test]
+    fn directories_are_created_at_the_requested_mode_in_one_step() {
+        let root = TempDir::new("single-step");
+        let nested = root.0.join("a").join("b").join("c");
+        create_dir_all_mode(&nested, 0o700).expect("create");
+        for component in [root.0.join("a"), root.0.join("a/b"), nested] {
+            let metadata = std::fs::metadata(&component).expect("metadata");
+            assert!(
+                metadata.is_dir(),
+                "{} must be a real directory",
+                component.display()
+            );
+            let mode = metadata.permissions().mode() & 0o777;
+            // `mkdir` applies the mode subject to the umask, so the result can
+            // only be equal to or narrower than the request — never wider.
+            assert_eq!(
+                mode & !0o700,
+                0,
+                "{} must not expose group/other bits, got {mode:o}",
+                component.display()
+            );
+        }
+    }
+
+    /// An existing ancestor is left alone: the dsh `mkdir -p` contract only
+    /// constrains the entries the call creates.
+    #[test]
+    fn an_existing_ancestor_keeps_its_mode() {
+        let root = TempDir::new("existing");
+        std::fs::create_dir_all(&root.0).expect("root");
+        std::fs::set_permissions(&root.0, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let nested = root.0.join("child");
+        create_dir_all_mode(&nested, 0o700).expect("create");
+        assert_eq!(
+            std::fs::metadata(&root.0)
+                .expect("root")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "the pre-existing ancestor must not be rewritten"
+        );
+        assert_eq!(
+            std::fs::metadata(&nested)
+                .expect("child")
+                .permissions()
+                .mode()
+                & 0o777
+                & !0o700,
+            0,
+            "the created child is owner-only"
+        );
+    }
+}

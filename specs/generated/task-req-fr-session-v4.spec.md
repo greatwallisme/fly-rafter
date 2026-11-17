@@ -236,6 +236,36 @@ Scenario: 非法 replace 被拒
   当 提交时
   那么 校验失败拒绝落盘
 
+Scenario: 小数版本号按外来格式拒绝
+  Test: fractional_versions_refuse_instead_of_decoding_as_the_current_format
+  假设 会话文件首行头携带非整数的 version（5.5 或 3.5）
+  当 加载该文件时
+  那么 按 dsh `typeof version !== 'number'` 之外的判据即「是数字但不等于 4」拒绝，报升级/无升级路径两类明确错误，绝不作 v4 解码（旧实现把非 u64 当作字段缺失放行，随后形状检查用 as_f64 接受）
+
+Scenario: 非 developer 消息禁带 tool-change 块
+  Test: tool_change_blocks_outside_a_developer_message_are_rejected_at_write_time
+  假设 活会话将追加一条 content 含 tool-addition 或 tool-removal 块的 user/message（含未知块形状但 type 判别式相同的形态）
+  当 写入侧 admission 校验该事件时
+  那么 拒绝（session event user/message tool-change blocks require developer role），事件不入日志——读侧 assert_tool_change 本就拒该形状，写入侧放行等于落一条本构建打不开的日志
+
+Scenario: 头部帧扫描不读完整日志
+  Test: the_header_scan_returns_before_the_writer_closes
+  假设 会话日志首帧之后仍有事件帧，且写入方保持文件打开
+  当 list/stat 路径读取首帧头时
+  那么 读到首个完整帧即返回（成本 O(帧) 而非 O(日志)），不等待 EOF；旧实现 read_to_end 会把整份日志读进内存并在管道上永久阻塞
+
+Scenario: 目录以原子模式创建
+  Test: directories_are_created_at_the_requested_mode_in_one_step
+  假设 会话根目录链需要创建
+  当 创建目录时
+  那么 模式交给 mkdir 原子生效（绝无 0777&~umask 中间态），不再事后 chmod——事后 chmod 既留窗口又会穿过被换入的符号链接；既有祖先目录保持原模式
+
+Scenario: 有界并发门不丢唤醒
+  Test: the_permit_gate_never_loses_a_wakeup_across_a_release_race
+  假设 多个 worker 在 permits 上限处并发排空与归还
+  当 归还许可时
+  那么 计数变更全部在等待方 check-and-park 所持同一把锁内完成，通知不会被「判定 available==0 之后、park 之前」的归还消耗，list() 永不永久阻塞
+
 Scenario: tool/result 替换越权
   Test: tool_result_rewrite_may_change_only_content
   假设 对某 tool/result 的 replace 同时改动 content 以外字段

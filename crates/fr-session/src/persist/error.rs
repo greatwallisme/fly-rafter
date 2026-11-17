@@ -102,19 +102,27 @@ impl PersistError {
 
 /// Builds the dsh `sessionFormatVersionRefusal` text for a foreign or older
 /// log format (dsh session-persistence errors.ts:133-137).
+///
+/// The version is the JSON number as decoded, so a fractional `5.5` renders
+/// `v5.5` exactly like the dsh `v${version}` interpolation (`f64` `Display`
+/// drops the `.0` of an integral value, matching JS `String(5)`).
 #[must_use]
-pub fn session_format_version_refusal(id: &str, version: u64) -> String {
-    if version > crate::persist::SESSION_FORMAT_VERSION {
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "format versions are small whole numbers, far inside the exactly \
+              representable f64 range; the cast mirrors the dsh double comparison"
+)]
+pub fn session_format_version_refusal(id: &str, version: f64) -> String {
+    let current = crate::persist::SESSION_FORMAT_VERSION;
+    if version > current as f64 {
         format!(
-            "session \"{id}\" uses log format v{version}, but this harness reads only v{}: \
-the log was written by a newer harness — upgrade the harness to open it",
-            crate::persist::SESSION_FORMAT_VERSION
+            "session \"{id}\" uses log format v{version}, but this harness reads only v{current}: \
+the log was written by a newer harness — upgrade the harness to open it"
         )
     } else {
         format!(
-            "session \"{id}\" uses log format v{version}, older than the supported v{}, \
-and this build ships no upgrade path for it",
-            crate::persist::SESSION_FORMAT_VERSION
+            "session \"{id}\" uses log format v{version}, older than the supported v{current}, \
+and this build ships no upgrade path for it"
         )
     }
 }

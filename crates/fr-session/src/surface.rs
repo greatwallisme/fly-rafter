@@ -872,6 +872,71 @@ mod tests {
     }
 
     #[test]
+    fn tool_change_blocks_outside_a_developer_message_are_rejected_at_write_time() {
+        // The reader refuses this shape (`assert_tool_change`), so admitting
+        // it live would land a log that this very build cannot reopen.
+        let event = SessionEvent {
+            seq: seq(0),
+            time: 1,
+            data: SessionEventData::UserMessage(user_with_block(ContentBlock::Known(
+                KnownContentBlock::ToolAddition {
+                    tool_name: "bash".to_owned(),
+                },
+            ))),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        let err = crate::admission::validate_event_data(&event).expect_err("user tool-addition");
+        assert_eq!(
+            err.message,
+            "session event user/message tool-change blocks require developer role"
+        );
+        // The merge-extensible shape carries the same discriminator text and
+        // must be refused identically.
+        let unknown = SessionEvent {
+            seq: seq(0),
+            time: 1,
+            data: SessionEventData::UserMessage(user_with_block(ContentBlock::Other(
+                RawObject::from_iter([(
+                    "type".to_owned(),
+                    serde_json::Value::String("tool-removal".to_owned()),
+                )]),
+            ))),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        let err =
+            crate::admission::validate_event_data(&unknown).expect_err("unknown tool-removal");
+        assert!(
+            err.message
+                .contains("tool-change blocks require developer role")
+        );
+        // A plain user block stays admissible.
+        let plain = SessionEvent {
+            seq: seq(0),
+            time: 1,
+            data: SessionEventData::UserMessage(user_text("m-0", "hello")),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        crate::admission::validate_event_data(&plain).expect("plain user message");
+    }
+
+    fn user_with_block(block: ContentBlock) -> Message {
+        Message::Known(Box::new(KnownMessage::User {
+            id: MessageId::new("m-0"),
+            content: vec![block],
+            source: MessageSource::Known(KnownMessageSource::User {
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        }))
+    }
+
+    #[test]
     fn eligible_event_without_marker_is_rejected() {
         let events = vec![append_user(0, "a"), {
             let mut bare = tool_result(1, "c-1", "x");

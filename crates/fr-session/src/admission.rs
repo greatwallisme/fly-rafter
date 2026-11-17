@@ -123,6 +123,15 @@ fn validate_message_shape(event_type: &str, message: &Message) -> Result<(), Adm
             "session event {event_type} message must have role \"{expected}\""
         )));
     }
+    // The write-side mirror of the stored-check `assert_tool_change`: a
+    // tool-change block outside a developer message is admitted live and then
+    // refused by the reader on the next open, which would make the log
+    // self-unreadable.
+    if role != "developer" && has_tool_change_block(known.content()) {
+        return Err(AdmissionError::new(format!(
+            "session event {event_type} tool-change blocks require developer role"
+        )));
+    }
     if known.id().as_str().is_empty() {
         return Err(AdmissionError::new(format!(
             "session event {event_type} lacks an identified message"
@@ -177,6 +186,22 @@ fn validate_message_shape(event_type: &str, message: &Message) -> Result<(), Adm
         KnownMessage::User { .. } | KnownMessage::Developer { .. } => {}
     }
     Ok(())
+}
+
+fn has_tool_change_block(blocks: &[ContentBlock]) -> bool {
+    blocks.iter().any(|block| match block {
+        ContentBlock::Known(
+            KnownContentBlock::ToolAddition { .. } | KnownContentBlock::ToolRemoval { .. },
+        ) => true,
+        // A merge-extensible block whose known shape this build does not
+        // recognize still carries its `type` discriminator verbatim, and the
+        // stored check reads that same text.
+        ContentBlock::Other(raw) => matches!(
+            raw.get("type").and_then(serde_json::Value::as_str),
+            Some("tool-addition" | "tool-removal")
+        ),
+        ContentBlock::Known(_) => false,
+    })
 }
 
 const fn source_kind(source: &MessageSource) -> Option<&str> {
