@@ -9,8 +9,8 @@ use dougong_abi::{HostExports, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
 use super::{
-    Config, HostSeam, METHOD_EXECUTE, METHOD_PRESENT_CALL, METHOD_RENDER, Shared, ShellState,
-    dispatch, tool_registration,
+    Config, HostSeam, METHOD_EXECUTE, METHOD_PRESENT_CALL, METHOD_RENDER, PLUGIN_NAME, Shared,
+    ShellState, call, dispatch, setup, teardown, tool_registration,
 };
 
 /// One scripted host: records requires and answers per service.
@@ -270,19 +270,215 @@ fn render_and_present_serve_the_fabric_shapes() {
     assert_eq!(card["title"], json!("LSP hover a.rs:2:3"));
 }
 
-/// A disposed state refuses every endpoint.
+/// A disposed state refuses through the export entry: the `closed` flag is
+/// only reachable through `call`, so the assertion runs the real boundary
+/// instead of reading back the flag it just wrote.
 #[test]
 fn disposed_state_refuses() {
     let fake = fake_host();
-    let shared = shared_for(fake);
-    shared
+    let state = ShellState {
+        shared: shared_for(fake),
+    };
+    // SAFETY: the state outlives the call and `call` borrows it read-only.
+    let status = unsafe {
+        call_out(
+            &state,
+            METHOD_EXECUTE,
+            &execute_frame(&json!({}), Some("a")),
+        )
+    };
+    assert_eq!(status.0, STATUS_OK, "a live shell answers");
+    state
+        .shared
         .closed
         .store(true, std::sync::atomic::Ordering::Release);
-    let state = ShellState { shared };
-    assert!(
-        state
-            .shared
-            .closed
-            .load(std::sync::atomic::Ordering::Acquire)
+    // SAFETY: as above; the closed flag only short-circuits the dispatch.
+    let status = unsafe {
+        call_out(
+            &state,
+            METHOD_EXECUTE,
+            &execute_frame(&json!({}), Some("a")),
+        )
+    };
+    assert_eq!(status.0, STATUS_FAILED);
+    let body = String::from_utf8_lossy(&status.1);
+    assert!(body.contains("LSP_DISPOSED"), "{body}");
+}
+
+/// Runs one `call` through the export boundary over a borrowed state.
+///
+/// # Safety
+///
+/// `state` must stay alive for the whole call.
+unsafe fn call_out(state: &ShellState, method: u32, payload: &[u8]) -> (i32, Vec<u8>) {
+    let mut out = vec![0_u8; 64 * 1024];
+    let mut len = 0_usize;
+    // SAFETY: the caller guarantees the state's lifetime; the buffers are
+    // caller-owned.
+    let status = unsafe {
+        call(
+            std::ptr::from_ref(state).cast_mut().cast(),
+            method,
+            payload.as_ptr(),
+            payload.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &raw mut len,
+        )
+    };
+    out.truncate(len);
+    (status, out)
+}
+
+/// The setup/teardown sequence over a scripted host: section, tool row, then
+/// grant on the way up; tool row, then section on the way down.
+#[test]
+fn lsp_setup_and_teardown_pin_the_sequence() {
+    let fake = fake_host();
+    let vtable = HostExports {
+        host_handle: std::ptr::from_ref(fake).cast_mut().cast(),
+        require: fake_require,
+        grant: fake_grant,
+        ..fr_wire::vtable::inert_host_exports()
+    };
+    // SAFETY: the vtable lives for the call and the config bytes are
+    // readable for their stated length.
+    let handle = unsafe { setup(std::ptr::from_ref(&vtable), std::ptr::null(), 0) };
+    assert!(!handle.is_null(), "setup succeeds over a scripted host");
+    let registered: Vec<(String, u32)> = fake
+        .calls
+        .lock()
+        .expect("calls lock")
+        .iter()
+        .filter(|(_, method, _)| {
+            *method == fr_wire::services::system_prompt::METHOD_REGISTER_SECTION
+                || *method == fr_wire::services::tools::METHOD_REGISTER
+        })
+        .map(|(service, method, _)| (service.clone(), *method))
+        .collect();
+    assert_eq!(
+        registered,
+        [
+            (
+                "system-prompt".to_owned(),
+                fr_wire::services::system_prompt::METHOD_REGISTER_SECTION
+            ),
+            (
+                "tools".to_owned(),
+                fr_wire::services::tools::METHOD_REGISTER
+            ),
+        ],
+        "the section is registered before the tool row"
     );
+    // SAFETY: the handle came from `setup` and is torn down exactly here.
+    unsafe { teardown(handle) };
+    let retired: Vec<(String, u32)> = fake
+        .calls
+        .lock()
+        .expect("calls lock")
+        .iter()
+        .filter(|(_, method, _)| {
+            *method == fr_wire::services::tools::METHOD_UNREGISTER
+                || *method == fr_wire::services::system_prompt::METHOD_UNREGISTER
+        })
+        .map(|(service, method, _)| (service.clone(), *method))
+        .collect();
+    assert_eq!(
+        retired,
+        [
+            (
+                "tools".to_owned(),
+                fr_wire::services::tools::METHOD_UNREGISTER
+            ),
+            (
+                "system-prompt".to_owned(),
+                fr_wire::services::system_prompt::METHOD_UNREGISTER
+            ),
+        ],
+        "teardown retires the tool row before the section"
+    );
+}
+
+/// A tool-row registration failure rolls the section back and reports the
+/// refusal through `register_face`'s error (the loader's only channel is a
+/// null handle, so the reason must exist where `setup` can write it).
+#[test]
+fn lsp_setup_rolls_the_section_back_and_reports_the_reason() {
+    let fake = fake_host();
+    let vtable = HostExports {
+        host_handle: std::ptr::from_ref(fake).cast_mut().cast(),
+        require: refuse_tool_require,
+        grant: fake_grant,
+        ..fr_wire::vtable::inert_host_exports()
+    };
+    // SAFETY: the vtable lives for the call; the config is absent.
+    let handle = unsafe { setup(std::ptr::from_ref(&vtable), std::ptr::null(), 0) };
+    assert!(handle.is_null(), "a refused tool row fails the setup");
+    let calls = fake.calls.lock().expect("calls lock").clone();
+    assert!(
+        calls.iter().any(|(service, method, _)| {
+            service == "system-prompt"
+                && *method == fr_wire::services::system_prompt::METHOD_UNREGISTER
+        }),
+        "the section is rolled back: {calls:?}"
+    );
+    let host = super::HostSeam { host: vtable };
+    let failure = super::register_face(
+        &host,
+        Config {
+            max_locations: 100,
+            max_result_chars: 16_000,
+            timeout_ms: 60_000,
+        },
+        &Mutex::new(None),
+    )
+    .expect_err("the tool row is refused");
+    assert!(
+        failure.contains(PLUGIN_NAME) && failure.contains("tool registration failed"),
+        "the refusal names the plugin and the step: {failure}"
+    );
+}
+
+/// The host arm that refuses the tool row (the rollback trigger).
+unsafe extern "C" fn refuse_tool_require(
+    host: *mut c_void,
+    service: *const u8,
+    service_len: usize,
+    method: u32,
+    in_data: *const u8,
+    in_len: usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if method == fr_wire::services::tools::METHOD_REGISTER {
+        // SAFETY: the test-owned host lives for the whole test.
+        let fake = unsafe { &*host.cast::<FakeHost>() };
+        // SAFETY: vtable input contract (null pairs with length 0).
+        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        // SAFETY: same input contract for the payload.
+        let payload = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        fake.calls.lock().expect("calls lock").push((
+            String::from_utf8_lossy(service).into_owned(),
+            method,
+            serde_json::from_slice(payload).unwrap_or(Value::Null),
+        ));
+        // SAFETY: caller-owned buffer contract.
+        let _ = unsafe { write_out(br#"{"error":"scripted refusal"}"#, out, cap, out_len) };
+        return STATUS_FAILED;
+    }
+    // SAFETY: the same scripted host and buffer contracts as `fake_require`.
+    unsafe {
+        fake_require(
+            host,
+            service,
+            service_len,
+            method,
+            in_data,
+            in_len,
+            out,
+            cap,
+            out_len,
+        )
+    }
 }

@@ -15,13 +15,14 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use fr_wire::services::lsp::LspOperation;
 use serde_json::{Value, json};
 
 use crate::config::ServerConfig;
 use crate::framing::{MessageDecoder, encode_message};
 use crate::translate::{
-    negotiate_position_encoding, normalize_hover, normalize_locations, request_method,
-    supports_operation, supports_transient_open,
+    negotiate_position_encoding, normalize_hover, normalize_locations, supports_operation,
+    supports_transient_open,
 };
 
 /// One canonical workspace in the execution world (the fs face identity).
@@ -123,15 +124,67 @@ pub trait SubprocessFace: Send + Sync {
 
 /// The cancellation probe (the tools `abort-state` read) for one call.
 pub trait AbortProbe: Send + Sync {
-    /// `(aborted, timeout_code)`.
-    fn state(&self, token: u64) -> (bool, Option<String>);
+    /// `(aborted, timeout_code)`, or the refusal text when the probe cannot
+    /// reach the tools face.
+    ///
+    /// Unreachable is deliberately distinct from "not cancelled": cancellation
+    /// is an optimization, and the body deadline is the bound that guarantees
+    /// a query ends. Folding both into "not cancelled" hides the outage; folding
+    /// both into a query failure turns a *different* plugin's outage into an
+    /// LSP outage. The caller latches the probe off on the first refusal and
+    /// lets the deadline be the sole bound.
+    ///
+    /// # Errors
+    ///
+    /// The refusal text when the probe cannot reach the tools face.
+    fn state(&self, token: u64) -> Result<(bool, Option<String>), String>;
+}
+
+/// One call's cancellation watch over the probe.
+///
+/// The first unreachable answer latches the probe off, so an absent tools
+/// service costs one cross-plugin call and one diagnostic instead of a poll
+/// per wait slice for the rest of the query.
+struct AbortWatch<'a> {
+    probe: Option<(&'a dyn AbortProbe, u64)>,
+    unavailable: bool,
+}
+
+impl<'a> AbortWatch<'a> {
+    const fn new(probe: Option<(&'a dyn AbortProbe, u64)>) -> Self {
+        Self {
+            probe,
+            unavailable: false,
+        }
+    }
+
+    /// Whether the call was cancelled (or was cancelled with a timeout code,
+    /// reported separately). `false` also covers "the probe cannot answer":
+    /// the body deadline then owns the bound.
+    fn cancelled(&mut self) -> Option<(bool, Option<String>)> {
+        let (probe, token) = self.probe?;
+        if self.unavailable {
+            return None;
+        }
+        match probe.state(token) {
+            Ok(verdict) => Some(verdict),
+            Err(reason) => {
+                self.unavailable = true;
+                crate::diagnostics::line(format!(
+                    "abort probe unavailable ({reason}); \
+                     the query budget is the only cancellation bound for this call"
+                ));
+                None
+            }
+        }
+    }
 }
 
 /// One query as the provider receives it.
 #[derive(Debug, Clone)]
 pub struct QueryRequest {
     /// Which semantic query to run.
-    pub operation: String,
+    pub operation: LspOperation,
     /// The source file to query.
     pub file_path: String,
     /// The zero-based line.
@@ -144,8 +197,9 @@ pub struct QueryRequest {
     pub language_id: String,
     /// The budget for the whole lifecycle (ms).
     pub timeout_ms: u64,
-    /// The execution token the abort probe reads.
-    pub abort_token: u64,
+    /// The execution token the abort probe reads (`None`: no probe; the
+    /// caller did not run under a tool dispatch).
+    pub abort_token: Option<u64>,
 }
 
 /// One provider failure (the dsh `LspError` codes).
@@ -227,11 +281,23 @@ struct ConnectionState {
     subprocess: Arc<dyn SubprocessFace>,
     configuration: Value,
     kill_grace_ms: u64,
+    shutdown_timeout_ms: u64,
 }
 
 impl ConnectionState {
+    /// The pending table (poison-tolerant: plain data keyed by request id,
+    /// and a panic must not escape the `extern "C"` entries that reach it).
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Arc<Pending>>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn close_reason(&self) -> Option<String> {
-        self.close_reason.lock().expect("close lock").clone()
+        self.close_reason
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn mark_closed(&self, reason: String) {
@@ -241,13 +307,8 @@ impl ConnectionState {
                 *slot = Some(reason);
             }
         }
-        let pending: Vec<Arc<Pending>> = self
-            .pending
-            .lock()
-            .expect("pending lock")
-            .drain()
-            .map(|(_, pending)| pending)
-            .collect();
+        let pending: Vec<Arc<Pending>> =
+            self.pending().drain().map(|(_, pending)| pending).collect();
         for pending in pending {
             pending.complete(Err("language server exited".to_owned()));
         }
@@ -271,7 +332,7 @@ impl ConnectionState {
                 let Some(id) = id.as_i64() else {
                     return;
                 };
-                let pending = self.pending.lock().expect("pending lock").remove(&id);
+                let pending = self.pending().remove(&id);
                 let Some(pending) = pending else {
                     return;
                 };
@@ -356,6 +417,7 @@ impl Connection {
             subprocess,
             configuration: config.configuration.clone(),
             kill_grace_ms: config.kill_grace_ms,
+            shutdown_timeout_ms: config.shutdown_timeout_ms,
         });
         let reader_state = Arc::clone(&state);
         let stop = Arc::clone(&state.stop);
@@ -378,11 +440,28 @@ impl Connection {
     ) -> Result<Value, ProviderError> {
         let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let pending = Arc::new(Pending::default());
-        self.state
-            .pending
-            .lock()
-            .expect("pending lock")
-            .insert(id, Arc::clone(&pending));
+        self.state.pending().insert(id, Arc::clone(&pending));
+        // Every return path retires its own row. A response removes it in
+        // `dispatch`; a write failure, an expired budget, and the cancel
+        // grace all leave the entry behind, which used to leak one
+        // Mutex+Condvar per failed call for the lifetime of the instance.
+        let outcome = self.await_reply(id, &pending, method, params, timeout, abort);
+        self.state.pending().remove(&id);
+        outcome
+    }
+
+    /// Sends one request and waits for its reply (see [`Connection::request`]
+    /// for the row lifetime).
+    fn await_reply(
+        &self,
+        id: i64,
+        pending: &Arc<Pending>,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+        abort: Option<(&dyn AbortProbe, u64)>,
+    ) -> Result<Value, ProviderError> {
+        let mut watch = AbortWatch::new(abort);
         self.state
             .write(&json!({
                 "jsonrpc": "2.0",
@@ -420,32 +499,29 @@ impl Connection {
             if let Some(outcome) = pending.wait(slice) {
                 return outcome.map_err(ProviderError::transport);
             }
-            if let Some((probe, token)) = abort {
-                let (aborted, timeout_code) = probe.state(token);
-                if aborted {
-                    let _ = self.state.write(&json!({
-                        "jsonrpc": "2.0",
-                        "method": "$/cancelRequest",
-                        "params": { "id": id },
-                    }));
-                    // A bounded grace for the server to honor the cancel;
-                    // an unacknowledged request tears the instance down.
-                    let grace = Duration::from_millis(self.state.kill_grace_ms);
-                    if pending.wait(grace).is_none() {
-                        self.state.subprocess.terminate(&self.state.handle);
-                        self.state
-                            .mark_closed("request cancelled past the grace".to_owned());
-                    }
-                    return Err(timeout_code.map_or_else(
-                        || ProviderError::new("LSP_ABORTED", format!("{method} aborted")),
-                        |code| {
-                            ProviderError::new(
-                                "LSP_CANCEL_GRACE",
-                                format!("{method} aborted by timeout {code}"),
-                            )
-                        },
-                    ));
+            if let Some((true, timeout_code)) = watch.cancelled() {
+                let _ = self.state.write(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/cancelRequest",
+                    "params": { "id": id },
+                }));
+                // A bounded grace for the server to honor the cancel; an
+                // unacknowledged request tears the instance down.
+                let grace = Duration::from_millis(self.state.kill_grace_ms);
+                if pending.wait(grace).is_none() {
+                    self.state.subprocess.terminate(&self.state.handle);
+                    self.state
+                        .mark_closed("request cancelled past the grace".to_owned());
                 }
+                return Err(timeout_code.map_or_else(
+                    || ProviderError::new("LSP_ABORTED", format!("{method} aborted")),
+                    |code| {
+                        ProviderError::new(
+                            "LSP_CANCEL_GRACE",
+                            format!("{method} aborted by timeout {code}"),
+                        )
+                    },
+                ));
             }
         }
     }
@@ -460,7 +536,12 @@ impl Connection {
         // A best-effort bounded graceful shutdown, then termination. The
         // reader keeps running through the handshake (it delivers the
         // shutdown response) and stops right before the kill.
-        let timeout = Duration::from_millis(self.state.kill_grace_ms);
+        //
+        // The graceful leg carries its own budget (dsh `tearDown` arms
+        // `shutdownTimeoutMs` for `shutdown`/`exit`/close and only then falls
+        // through to `killGraceMs`); sharing one timer made the configured
+        // graceful budget dead and shortened the ladder for large servers.
+        let timeout = Duration::from_millis(self.state.shutdown_timeout_ms);
         let _ = self.request("shutdown", &Value::Null, timeout, None);
         let _ = self.notify("exit", &Value::Null);
         self.state.stop.store(true, Ordering::Release);
@@ -587,7 +668,7 @@ impl Instance {
         request: &QueryRequest,
         source: &Source,
         timeout: Duration,
-        abort: (&dyn AbortProbe, u64),
+        abort: Option<(&dyn AbortProbe, u64)>,
     ) -> Result<Value, ProviderError> {
         if self.disposed.load(Ordering::Acquire) {
             return Err(ProviderError::new(
@@ -595,10 +676,10 @@ impl Instance {
                 "LSP instance was disposed",
             ));
         }
-        if !supports_operation(&self.capabilities, &request.operation) {
+        if !supports_operation(&self.capabilities, request.operation) {
             return Err(ProviderError::new(
                 "LSP_UNSUPPORTED_OPERATION",
-                format!("server does not support {}", request.operation),
+                format!("server does not support {}", request.operation.label()),
             ));
         }
         if !supports_transient_open(self.capabilities.get("textDocumentSync")) {
@@ -626,22 +707,19 @@ impl Instance {
             "textDocument": { "uri": source.file_url },
             "position": { "line": request.line, "character": request.character },
         });
-        if request.operation == "findReferences" {
+        if request.operation == LspOperation::FindReferences {
             params["context"] = json!({ "includeDeclaration": true });
         }
-        let outcome = self.connection.request(
-            request_method(&request.operation),
-            &params,
-            timeout,
-            Some(abort),
-        );
+        let outcome =
+            self.connection
+                .request(request.operation.request_method(), &params, timeout, abort);
         // The close notification does not replace the settled outcome.
         let _ = self.connection.notify(
             "textDocument/didClose",
             &json!({ "textDocument": { "uri": source.file_url } }),
         );
         let payload = outcome?;
-        if request.operation == "hover" {
+        if request.operation == LspOperation::Hover {
             let hover = normalize_hover(&payload)
                 .map_err(|error| ProviderError::new("LSP_MALFORMED_RESPONSE", error))?;
             Ok(json!({ "kind": "hover", "hover": hover }))
@@ -661,6 +739,25 @@ impl Instance {
             return;
         }
         self.connection.dispose();
+    }
+}
+
+/// The pre-I/O cancellation check: a cancelled call never starts I/O, and an
+/// unreachable probe is not a cancellation (the deadline still bounds the
+/// query).
+fn cancelled_before_io(probe: &dyn AbortProbe, token: Option<u64>) -> bool {
+    let Some(token) = token else {
+        return false;
+    };
+    match probe.state(token) {
+        Ok((aborted, _)) => aborted,
+        Err(reason) => {
+            crate::diagnostics::line(format!(
+                "abort probe unavailable ({reason}); \
+                 the query budget is the only cancellation bound for this call"
+            ));
+            false
+        }
     }
 }
 
@@ -724,7 +821,7 @@ impl Provider {
                 "lsp-stdio provider is disposed",
             ));
         }
-        if abort.state(request.abort_token).0 {
+        if cancelled_before_io(abort, request.abort_token) {
             return Err(ProviderError::new(
                 "LSP_ABORTED",
                 "query aborted before I/O",
@@ -750,7 +847,7 @@ impl Provider {
                 "lsp-stdio provider is disposed",
             ));
         }
-        if abort.state(request.abort_token).0 {
+        if cancelled_before_io(abort, request.abort_token) {
             return Err(ProviderError::new(
                 "LSP_ABORTED",
                 "query aborted before I/O",
@@ -777,7 +874,14 @@ impl Provider {
                 }
                 Err(error) => return Err(error),
             };
-            let outcome = instance.query(request, &source, timeout, (abort, request.abort_token));
+            let outcome = instance.query(
+                request,
+                &source,
+                timeout,
+                request
+                    .abort_token
+                    .map(|token| (abort as &dyn AbortProbe, token)),
+            );
             if instance.disposed.load(Ordering::Acquire) {
                 instance.dispose();
                 self.evict_if_current(&workspace.target_key, &instance);
@@ -914,6 +1018,9 @@ mod tests {
         pub aborted: Arc<Mutex<Vec<(u64, bool)>>>,
         pub spawns: Arc<Mutex<usize>>,
         pub fail_reads: Arc<Mutex<usize>>,
+        pub fail_writes: Arc<Mutex<usize>>,
+        /// Whether the scripted abort probe reports an outage.
+        pub probe_unavailable: Arc<Mutex<bool>>,
     }
 
     impl FakeFaces {
@@ -925,6 +1032,8 @@ mod tests {
                 aborted: Arc::new(Mutex::new(Vec::new())),
                 spawns: Arc::new(Mutex::new(0)),
                 fail_reads: Arc::new(Mutex::new(0)),
+                fail_writes: Arc::new(Mutex::new(0)),
+                probe_unavailable: Arc::new(Mutex::new(false)),
             })
         }
 
@@ -960,6 +1069,18 @@ mod tests {
         }
 
         fn write_stdin(&self, handle: &str, data: &[u8]) -> Result<(), String> {
+            let failing = {
+                let mut remaining = self.fail_writes.lock().expect("fail writes lock");
+                if *remaining > 0 {
+                    *remaining -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            if failing {
+                return Err("scripted write failure".to_owned());
+            }
             let index = self.handle_index(handle);
             let frames = self
                 .decoder
@@ -1058,12 +1179,17 @@ mod tests {
     }
 
     impl AbortProbe for FakeFaces {
-        fn state(&self, token: u64) -> (bool, Option<String>) {
+        fn state(&self, token: u64) -> Result<(bool, Option<String>), String> {
+            // The scripted probe also carries its own outage switch (the
+            // `unavailable` flag models an absent tools service).
+            if *self.probe_unavailable.lock().expect("probe lock") {
+                return Err("scripted probe outage".to_owned());
+            }
             let entries = self.aborted.lock().expect("abort lock");
-            entries
+            Ok(entries
                 .iter()
                 .find(|(id, _)| *id == token)
-                .map_or((false, None), |(_, aborted)| (*aborted, None))
+                .map_or((false, None), |(_, aborted)| (*aborted, None)))
         }
     }
 
@@ -1085,14 +1211,14 @@ mod tests {
 
     fn request() -> QueryRequest {
         QueryRequest {
-            operation: "goToDefinition".to_owned(),
+            operation: LspOperation::GoToDefinition,
             file_path: "src/main.rs".to_owned(),
             line: 2,
             character: 4,
             workspace_root: "/ws".to_owned(),
             language_id: "rust".to_owned(),
             timeout_ms: 2_000,
-            abort_token: 7,
+            abort_token: Some(7),
         }
     }
 
@@ -1188,7 +1314,7 @@ mod tests {
         ])));
         let provider = build_provider(&faces);
         let mut request = request();
-        request.operation = "findReferences".to_owned();
+        request.operation = LspOperation::FindReferences;
         let result = provider.query(&request, faces.as_ref()).expect("query");
         assert_eq!(result["kind"], json!("locations"));
         assert_eq!(result["resolvedWorkspaceUri"], json!("file:///ws"));
@@ -1234,7 +1360,7 @@ mod tests {
         });
         let provider = build_provider(&faces);
         let mut request = request();
-        request.operation = "hover".to_owned();
+        request.operation = LspOperation::Hover;
         let error = provider
             .query(&request, faces.as_ref())
             .expect_err("unsupported");
@@ -1321,6 +1447,61 @@ mod tests {
         provider.dispose_all();
     }
 
+    /// An unreachable abort probe is not a cancellation and does not fail
+    /// the query: the body deadline stays the sole bound, and the outage is
+    /// reported once per call instead of once per wait slice.
+    #[test]
+    fn lsp_stdio_probe_outage_keeps_the_body_deadline() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            let result = match method {
+                "initialize" => json!({
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }),
+                "textDocument/definition" => json!([{"uri": "file:///ws/a.rs", "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 1},
+                }}]),
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        });
+        *faces.probe_unavailable.lock().expect("probe lock") = true;
+        let provider = build_provider(&faces);
+        // The query completes normally: the outage is not a cancellation.
+        let result = provider
+            .query(&request(), faces.as_ref())
+            .expect("the query is bounded by its deadline, not by the probe");
+        assert_eq!(result["kind"], json!("locations"));
+        provider.dispose_all();
+    }
+
+    /// A pre-I/O probe outage also lets the query proceed (and its
+    /// cancellation cannot be honoured: nobody can answer).
+    #[test]
+    fn lsp_stdio_probe_outage_does_not_block_the_pre_io_check() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            let result = match method {
+                "initialize" => json!({
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }),
+                "textDocument/definition" => json!(null),
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        });
+        *faces.probe_unavailable.lock().expect("probe lock") = true;
+        let provider = build_provider(&faces);
+        provider
+            .query(&request(), faces.as_ref())
+            .expect("an unreachable probe is not a cancellation");
+        assert_eq!(*faces.spawns.lock().expect("spawns"), 1);
+        provider.dispose_all();
+    }
+
     /// The body deadline: an unanswered request is cancelled, the grace
     /// expires, and the error is the non-transport cancel code (no retry
     /// doubling a spent budget).
@@ -1379,6 +1560,84 @@ mod tests {
             .query(&request(), faces.as_ref())
             .expect_err("disposed");
         assert_eq!(error.code, "LSP_DISPOSED");
+    }
+
+    /// A failed write retires its pending row: the entry used to stay in the
+    /// table for the lifetime of the instance, leaking one Mutex+Condvar per
+    /// failed call.
+    #[test]
+    fn lsp_stdio_a_failed_write_retires_its_pending_row() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let connection = Connection::spawn(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        )
+        .expect("spawn");
+        *faces.fail_writes.lock().expect("fail writes lock") = usize::MAX;
+        let error = connection
+            .request(
+                "textDocument/hover",
+                &json!({}),
+                Duration::from_millis(200),
+                None,
+            )
+            .expect_err("the write fails");
+        assert!(error.transport);
+        assert!(
+            connection.state.pending().is_empty(),
+            "the failed call must not leave a pending row behind"
+        );
+        connection.dispose();
+    }
+
+    /// The graceful shutdown leg uses `shutdown-timeout-ms`, not the kill
+    /// grace: a server that never answers `shutdown` must hold disposal for
+    /// the configured graceful budget before the kill ladder.
+    #[test]
+    fn lsp_stdio_dispose_honours_the_shutdown_timeout() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            let result = match method {
+                "initialize" => json!({
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }),
+                "textDocument/definition" => json!([{"uri": "file:///ws/a.rs", "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 1},
+                }}]),
+                // `shutdown` is never answered: only the graceful budget can
+                // end the wait.
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        });
+        let mut config = server_config();
+        config.shutdown_timeout_ms = 400;
+        config.kill_grace_ms = 50;
+        let provider = Provider::new(
+            config,
+            "fake-ls".to_owned(),
+            Arc::clone(&faces) as Arc<dyn FsFace>,
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        );
+        // One query installs the workspace instance the disposal must drain.
+        provider.query(&request(), faces.as_ref()).expect("query");
+        let started = Instant::now();
+        provider.dispose_all();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(300),
+            "disposal waited {} ms; the graceful budget is 400 ms and the kill grace 50 ms",
+            elapsed.as_millis()
+        );
+        assert!(faces.handles.lock().expect("handles lock")[0].terminated);
     }
 
     /// The server-request arms answer without terminating the server.

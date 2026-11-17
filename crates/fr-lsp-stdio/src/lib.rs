@@ -9,6 +9,7 @@
 //! `subprocess` face.
 
 pub mod config;
+pub mod diagnostics;
 pub mod framing;
 pub mod plugin_shell;
 pub mod provider;

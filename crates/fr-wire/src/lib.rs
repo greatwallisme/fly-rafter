@@ -1,12 +1,19 @@
 //! Shared wire shapes for the Fly Rafter plugin boundary (PRD 4.4/4.5).
 //!
-//! `fr-wire` is a host-independent pure-serde shape library: every plugin
-//! artifact links its own copy, payloads cross the dylib boundary as JSON
-//! bytes, and no pointer or state crosses with them. Wire field names and
-//! values are protocol-wire-verbatim to dsh and therefore exempt from the
-//! project naming rule (`snake_case` identifiers, verbatim camelCase keys).
-//! Merge-extensible dsh unions carry an `Other` fallback that retains unknown
-//! variants verbatim so a log written by a newer writer round-trips.
+//! `fr-wire` is a host-independent shape library: every plugin artifact links
+//! its own copy, payloads cross the dylib boundary as JSON bytes, and no
+//! pointer or state crosses with them. Wire field names and values are
+//! protocol-wire-verbatim to dsh and therefore exempt from the project naming
+//! rule (`snake_case` identifiers, verbatim camelCase keys). Merge-extensible
+//! dsh unions carry an `Other` fallback that retains unknown variants verbatim
+//! so a log written by a newer writer round-trips.
+//!
+//! The crate is stateless by construction: shape definitions, the
+//! service/event vocabulary, pure helpers (naming, decoding, the growable
+//! reply-buffer constants in [`outbound`]), and the inert vtable used by
+//! tests. State belongs to a plugin — every artifact links its own copy, so a
+//! "shared" static here would be one copy per artifact and would silently
+//! disagree with its siblings.
 
 #![forbid(unsafe_code)]
 

@@ -391,6 +391,10 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 /// Registers the section, the tool row, and the face grant; any failure
 /// fails the activation (fail-closed).
+///
+/// A failure after the section registration rolls that section back: the
+/// activation will never tear down (setup returns null), so a leftover
+/// section would keep telling the model about a tool that does not exist.
 fn register_face(
     host: &HostSeam,
     config: Config,
@@ -412,6 +416,22 @@ fn register_face(
             String::from_utf8_lossy(&body)
         )
     })?;
+    match register_tool_and_grant(host, config, tool_id) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            unregister_section(host);
+            Err(error)
+        }
+    }
+}
+
+/// The tool row registration and the face grant (see [`register_face`] for
+/// the rollback).
+fn register_tool_and_grant(
+    host: &HostSeam,
+    config: Config,
+    tool_id: &Mutex<Option<String>>,
+) -> Result<(), String> {
     let mut registration = tool_registration(config);
     crate::dialect::standardize_required(&mut registration);
     let reply = host
@@ -429,19 +449,48 @@ fn register_face(
     let id = serde_json::from_slice::<Value>(&reply)
         .ok()
         .and_then(|doc| doc.get("id").and_then(Value::as_str).map(str::to_owned));
-    if id.is_none() {
+    let Some(id) = id else {
         return Err(format!(
             "{PLUGIN_NAME}: tool registration reply carries no id"
         ));
-    }
-    *tool_id.lock().expect("tool id lock poisoned") = id;
+    };
+    *lock_tool_id(tool_id) = Some(id.clone());
     let granted = host.grant(TOOLS_SERVICE, SERVICE_NAME);
     if granted != STATUS_OK {
+        // The row exists but the fabric cannot reach this face; retire it so
+        // the refusal does not leave a callable tool pointing at nothing.
+        let payload = json!({ "id": id }).to_string();
+        let _ = host.require(TOOLS_SERVICE, METHOD_UNREGISTER_TOOL, payload.as_bytes());
         return Err(format!(
             "{PLUGIN_NAME}: grant {SERVICE_NAME} to {TOOLS_SERVICE} failed with status {granted}"
         ));
     }
     Ok(())
+}
+
+/// Takes the tool-id lock, tolerating a poisoned holder (plain `Option`
+/// state; a panic must not escape an `extern "C"` entry and abort the host).
+fn lock_tool_id(tool_id: &Mutex<Option<String>>) -> std::sync::MutexGuard<'_, Option<String>> {
+    tool_id
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Unregisters the `tool:lsp` prompt section (the setup rollback).
+fn unregister_section(host: &HostSeam) {
+    let section = json!({ "kind": "section", "name": SECTION_NAME }).to_string();
+    let _ = host.require(
+        PROMPT_SERVICE,
+        METHOD_UNREGISTER_SECTION,
+        section.as_bytes(),
+    );
+}
+
+/// Writes one activation refusal where an operator can read it (the loader's
+/// own message carries no reason).
+fn report_setup_failure(message: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "fr: {PLUGIN_NAME}: {message}");
 }
 
 unsafe extern "C" fn setup(
@@ -459,14 +508,26 @@ unsafe extern "C" fn setup(
         // call; absent config arrives as null.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
-    let Ok(config_value) = serde_json::from_slice::<Value>(config_bytes) else {
-        return std::ptr::null_mut();
+    // The loader can only report "setup returned null", which carries no
+    // reason, so every refusal writes its text to the diagnostic sink —
+    // `Config::parse` in particular names the exact field and bound.
+    let config_value = match serde_json::from_slice::<Value>(config_bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            report_setup_failure(&format!("config decode failed: {error}"));
+            return std::ptr::null_mut();
+        }
     };
-    if fr_schema::validate_plugin_config(PLUGIN_NAME, &config_value).is_err() {
+    if let Err(reason) = fr_schema::validate_plugin_config(PLUGIN_NAME, &config_value) {
+        report_setup_failure(&reason);
         return std::ptr::null_mut();
     }
-    let Ok(config) = Config::parse(&config_value) else {
-        return std::ptr::null_mut();
+    let config = match Config::parse(&config_value) {
+        Ok(config) => config,
+        Err(reason) => {
+            report_setup_failure(&reason);
+            return std::ptr::null_mut();
+        }
     };
     let host = HostSeam {
         // SAFETY: the host exports pointer is valid for the duration of
@@ -474,7 +535,8 @@ unsafe extern "C" fn setup(
         host: unsafe { *host },
     };
     let tool_id = Mutex::new(None);
-    if register_face(&host, config, &tool_id).is_err() {
+    if let Err(reason) = register_face(&host, config, &tool_id) {
+        report_setup_failure(&reason);
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(ShellState {
@@ -539,12 +601,7 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.shared.closed.store(true, Ordering::Release);
-    let tool_id = state
-        .shared
-        .tool_id
-        .lock()
-        .expect("tool id lock poisoned")
-        .take();
+    let tool_id = lock_tool_id(&state.shared.tool_id).take();
     if let Some(id) = tool_id {
         let payload = json!({ "id": id }).to_string();
         let _ =

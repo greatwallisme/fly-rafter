@@ -19,7 +19,7 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_KILL_GRACE_MS: u64 = 2_000;
 /// The ABI timer bound (the fr-timeout constant is the single source; the
 /// value is exactly representable as an integer).
-const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
+pub(crate) const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
 
 /// One configured local language server and its host bounds.
 #[derive(Debug, Clone, PartialEq)]

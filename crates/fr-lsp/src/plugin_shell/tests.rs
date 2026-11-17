@@ -19,6 +19,8 @@ use super::{
 struct FakeHost {
     caller: Option<u64>,
     alive: Vec<u64>,
+    /// The liveness probe's status override (the host-error shapes).
+    alive_status: Option<i32>,
     calls: Mutex<Vec<(String, u32, Value)>>,
     reply: Mutex<(i32, Vec<u8>)>,
 }
@@ -27,6 +29,18 @@ fn fake_host(caller: Option<u64>, alive: Vec<u64>) -> &'static FakeHost {
     Box::leak(Box::new(FakeHost {
         caller,
         alive,
+        alive_status: None,
+        calls: Mutex::new(Vec::new()),
+        reply: Mutex::new((STATUS_OK, br#"{"kind":"hover","hover":null}"#.to_vec())),
+    }))
+}
+
+/// A host whose liveness probe answers a host error instead of a verdict.
+fn fake_host_with_probe_status(status: i32) -> &'static FakeHost {
+    Box::leak(Box::new(FakeHost {
+        caller: Some(1),
+        alive: Vec::new(),
+        alive_status: Some(status),
         calls: Mutex::new(Vec::new()),
         reply: Mutex::new((STATUS_OK, br#"{"kind":"hover","hover":null}"#.to_vec())),
     }))
@@ -62,6 +76,9 @@ unsafe extern "C" fn fake_caller_activation(
 unsafe extern "C" fn fake_activation_alive(host: *mut c_void, id: u64) -> i32 {
     // SAFETY: the test-owned host lives for the whole test.
     let fake = unsafe { &*host.cast::<FakeHost>() };
+    if let Some(status) = fake.alive_status {
+        return status;
+    }
     if fake.alive.contains(&id) {
         STATUS_OK
     } else {
@@ -234,4 +251,59 @@ fn lsp_query_forwards_to_the_routed_provider() {
 
 fn shared_registry_calls(fake: &'static FakeHost) -> Vec<(String, u32, Value)> {
     fake.calls.lock().expect("calls lock").clone()
+}
+
+/// A live owner's routes survive a host error from the liveness probe: only
+/// a definite inactive verdict prunes (a transient error used to delete the
+/// whole registration with no way back).
+#[test]
+fn lsp_registry_keeps_routes_the_probe_cannot_rule_dead() {
+    let fake = fake_host_with_probe_status(dougong_abi::STATUS_HOST_ERROR);
+    let shared = shared_for(fake);
+    register(&shared, "ts", &json!({".ts": "typescript"}), "lsp-stdio").expect("register");
+    query(&shared, "a.ts").expect("the route survives an unanswered probe");
+    assert_eq!(shared.registry.lock().expect("registry").len(), 1);
+}
+
+/// Query fields are validated at the service face: a missing or unknown
+/// operation, a negative coordinate, and an empty workspace all refuse
+/// instead of forwarding defaults that end in a `0:0` hover.
+#[test]
+fn lsp_query_refuses_incomplete_requests() {
+    let fake = fake_host(Some(1), vec![1]);
+    let shared = shared_for(fake);
+    register(&shared, "ts", &json!({".ts": "typescript"}), "lsp-stdio").expect("register");
+    let cases: [(&str, Value); 4] = [
+        (
+            "operation",
+            json!({"file_path": "a.ts", "position": {"line": 0, "character": 0}, "workspace_root": "/ws"}),
+        ),
+        (
+            "unknown operation",
+            json!({"operation": "definition", "file_path": "a.ts", "position": {"line": 0, "character": 0}, "workspace_root": "/ws"}),
+        ),
+        (
+            "negative coordinate",
+            json!({"operation": "hover", "file_path": "a.ts", "position": {"line": -1, "character": 0}, "workspace_root": "/ws"}),
+        ),
+        (
+            "empty workspace",
+            json!({"operation": "hover", "file_path": "a.ts", "position": {"line": 0, "character": 0}, "workspace_root": "  "}),
+        ),
+    ];
+    for (label, request) in cases {
+        let failure = dispatch(
+            &shared,
+            METHOD_QUERY,
+            serde_json::to_vec(&request).expect("encode").as_slice(),
+        )
+        .expect_err(label);
+        let doc: Value = serde_json::from_slice(&failure.body).expect("error body");
+        assert_eq!(doc["code"], json!("LSP_BAD_REQUEST"), "{label}");
+    }
+    // No provider call may have happened for a refused request.
+    assert!(
+        fake.calls.lock().expect("calls lock").is_empty(),
+        "a refused request never reaches the provider"
+    );
 }

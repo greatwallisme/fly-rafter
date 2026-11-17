@@ -3,48 +3,15 @@
 //! server's capabilities allow and how `Location`/`LocationLink`/`Hover`
 //! payloads normalize into the seam's closed result unions.
 
+use fr_wire::services::lsp::LspOperation;
 use serde_json::{Value, json};
 
-/// The protocol request method for each operation.
+/// Whether the server advertises the requested operation (the capability
+/// vocabulary lives with the operation enum, so an unknown operation cannot
+/// fall through to `hover` any more).
 #[must_use]
-pub fn request_method(operation: &str) -> &'static str {
-    match operation {
-        "goToDefinition" => "textDocument/definition",
-        "findReferences" => "textDocument/references",
-        "goToImplementation" => "textDocument/implementation",
-        _ => "textDocument/hover",
-    }
-}
-
-/// The `ServerCapabilities` field backing each operation.
-fn capability_value<'a>(capabilities: &'a Value, operation: &str) -> Option<&'a Value> {
-    let key = match operation {
-        "goToDefinition" => "definitionProvider",
-        "findReferences" => "referencesProvider",
-        "goToImplementation" => "implementationProvider",
-        _ => "hoverProvider",
-    };
-    capabilities.get(key)
-}
-
-/// A provider capability is present when the server sent `true` or an
-/// options object (not `false`/absent).
-#[expect(
-    clippy::missing_const_for_fn,
-    reason = "serde_json::Value matching is not const-stable"
-)]
-fn supports_capability(value: Option<&Value>) -> bool {
-    match value {
-        None => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => true,
-    }
-}
-
-/// Whether the server advertises the requested operation.
-#[must_use]
-pub fn supports_operation(capabilities: &Value, operation: &str) -> bool {
-    supports_capability(capability_value(capabilities, operation))
+pub fn supports_operation(capabilities: &Value, operation: LspOperation) -> bool {
+    operation.supports(capabilities)
 }
 
 /// Whether a `textDocumentSync` value permits the transient open/close this
@@ -251,10 +218,19 @@ mod tests {
             "implementationProvider": false,
             "textDocumentSync": 2,
         });
-        assert!(supports_operation(&capabilities, "goToDefinition"));
-        assert!(supports_operation(&capabilities, "findReferences"));
-        assert!(!supports_operation(&capabilities, "goToImplementation"));
-        assert!(!supports_operation(&capabilities, "hover"));
+        assert!(supports_operation(
+            &capabilities,
+            LspOperation::GoToDefinition
+        ));
+        assert!(supports_operation(
+            &capabilities,
+            LspOperation::FindReferences
+        ));
+        assert!(!supports_operation(
+            &capabilities,
+            LspOperation::GoToImplementation
+        ));
+        assert!(!supports_operation(&capabilities, LspOperation::Hover));
         assert!(supports_transient_open(
             capabilities.get("textDocumentSync")
         ));

@@ -23,16 +23,20 @@ use fr_wire::services::lsp_stdio::{METHOD_DESCRIBE, METHOD_QUERY, SERVICE_NAME};
 use fr_wire::services::tools::{METHOD_ABORT_STATE, SERVICE_NAME as TOOLS_SERVICE};
 use serde_json::{Value, json};
 
-use crate::config::{ServerConfig, parse_config};
+use crate::config::{MAX_TIMER_DELAY_MS, ServerConfig, parse_config};
 use crate::provider::{
     AbortProbe, FsFace, OutputSlice, Provider, QueryRequest, Source, SubprocessFace, Workspace,
 };
 
 /// The plugin name (the loader row's `name` field).
-const PLUGIN_NAME: &str = "fr-lsp-stdio";
+pub(crate) const PLUGIN_NAME: &str = "fr-lsp-stdio";
 
 /// Upper bound for one endpoint round trip on the growable buffer protocol.
 const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
+
+/// The query budget when the caller omits `timeout_ms` (the tool always
+/// sends one; a direct service caller may not).
+const DEFAULT_QUERY_TIMEOUT_MS: u64 = 60_000;
 
 /// The descriptor: provide the provider face, consume fs/lsp/subprocess/tools
 /// (tools supplies the read-only abort probe; the dsh inject face carries no
@@ -337,7 +341,12 @@ impl SubprocessFace for SubprocessSeam {
     }
 
     fn write_stdin(&self, handle: &str, data: &[u8]) -> Result<(), String> {
-        let text = String::from_utf8_lossy(data).into_owned();
+        // The wire carries the frame as JSON text, so the bytes must be valid
+        // UTF-8 anyway. A lossy conversion would replace invalid bytes with
+        // U+FFFD, silently changing the payload length that the already
+        // written `Content-Length` promised; refuse instead.
+        let text = std::str::from_utf8(data)
+            .map_err(|error| format!("outbound LSP frame is not UTF-8: {error}"))?;
         subprocess_call(
             &self.host,
             fr_wire::services::subprocess::METHOD_WRITE,
@@ -423,23 +432,25 @@ struct ToolsProbe {
 }
 
 impl AbortProbe for ToolsProbe {
-    fn state(&self, token: u64) -> (bool, Option<String>) {
+    fn state(&self, token: u64) -> Result<(bool, Option<String>), String> {
         let payload = json!({ "token": token }).to_string();
-        let Ok(reply) = self
+        let reply = self
             .host
             .require(TOOLS_SERVICE, METHOD_ABORT_STATE, payload.as_bytes())
-        else {
-            return (false, None);
-        };
-        let Ok(doc) = serde_json::from_slice::<Value>(&reply) else {
-            return (false, None);
-        };
-        (
+            .map_err(|(status, body)| {
+                format!(
+                    "tools abort-state failed with status {status}: {}",
+                    String::from_utf8_lossy(&body)
+                )
+            })?;
+        let doc: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("tools abort-state reply decode: {error}"))?;
+        Ok((
             doc.get("aborted").and_then(Value::as_bool).unwrap_or(false),
             doc.get("timeout_code")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-        )
+        ))
     }
 }
 
@@ -453,6 +464,16 @@ struct Shared {
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     probe: ToolsProbe,
     closed: AtomicBool,
+}
+
+impl Shared {
+    /// Takes the entries lock, tolerating a poisoned holder (plain data; a
+    /// panic must not escape an `extern "C"` entry and abort the host).
+    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Entry>>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// One failed call: the status and the body.
@@ -500,6 +521,13 @@ fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure>
             &format!("query decode failed: {error}"),
         )
     })?;
+    // The provider face is reachable directly by any holder of a grant, so
+    // the required fields are validated here (the shared shape checks keep
+    // this face identical to the registry face). A missing operation used to
+    // default to `""`, which the protocol translator turned into a `0:0`
+    // hover — a well-formed answer to a question nobody asked.
+    let fields = fr_wire::services::lsp::validate_query(&request)
+        .map_err(|refusal| ShellFailure::coded(STATUS_FAILED, refusal.code, &refusal.message))?;
     let provider_id = request
         .get("provider")
         .and_then(Value::as_str)
@@ -510,8 +538,25 @@ fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure>
                 "provider must be a string",
             )
         })?;
+    let language_id = request
+        .get("language_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ShellFailure::coded(
+                STATUS_FAILED,
+                "LSP_BAD_REQUEST",
+                "language_id must be a string",
+            )
+        })?;
+    if language_id.trim().is_empty() {
+        return Err(ShellFailure::coded(
+            STATUS_FAILED,
+            "LSP_BAD_REQUEST",
+            "language_id must be a non-empty string",
+        ));
+    }
     let entry = {
-        let entries = shared.entries.lock().expect("entries lock");
+        let entries = shared.entries();
         entries.get(provider_id).map(Arc::clone)
     };
     let Some(entry) = entry else {
@@ -522,34 +567,12 @@ fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure>
         ));
     };
     let query = QueryRequest {
-        operation: request
-            .get("operation")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        file_path: request
-            .get("file_path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        line: request
-            .pointer("/position/line")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-        character: request
-            .pointer("/position/character")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-        workspace_root: request
-            .get("workspace_root")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        language_id: request
-            .get("language_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        operation: fields.operation,
+        file_path: fields.file_path,
+        line: fields.line,
+        character: fields.character,
+        workspace_root: fields.workspace_root,
+        language_id: language_id.to_owned(),
         timeout_ms: request
             .get("timeout_ms")
             .and_then(|raw| {
@@ -559,11 +582,13 @@ fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure>
                         .and_then(|value| value.to_string().parse::<u64>().ok())
                 })
             })
-            .unwrap_or(60_000),
-        abort_token: request
-            .get("abort_token")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+            .unwrap_or(DEFAULT_QUERY_TIMEOUT_MS)
+            // The face is directly reachable, so the timer ceiling is
+            // enforced here instead of trusting the tool's schema bound.
+            .min(MAX_TIMER_DELAY_MS),
+        // A token-less call has no dispatch to consult, so it must not
+        // probe slot 0 (which some other call could own).
+        abort_token: request.get("abort_token").and_then(Value::as_u64),
     };
     entry
         .provider
@@ -605,6 +630,13 @@ fn build_entries(
 /// Registers every provider with the `lsp` service (the caller activation is
 /// the owner), grants the registry access to this face, and registers the
 /// teardown delivery that releases the owner.
+///
+/// A failure part-way leaves the registry holding routes that point at this
+/// activation's face. The activation will never tear down (setup returns
+/// null), so those routes would stay until the lazy liveness prune noticed
+/// — meanwhile every routed query fails against a face that never answers.
+/// The failure arm therefore releases the owner first: the same call the
+/// kernel's teardown delivery would make.
 fn register_with_registry(
     host: &HostSeam,
     entries: &BTreeMap<String, Arc<Entry>>,
@@ -612,6 +644,26 @@ fn register_with_registry(
     let owner = host
         .self_activation()
         .ok_or_else(|| format!("{PLUGIN_NAME}: no self activation"))?;
+    match register_owned(host, entries) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            release_owner(host, owner);
+            Err(error)
+        }
+    }
+}
+
+/// Releases one owner's provider reservations (`lsp` release-by-owner).
+fn release_owner(host: &HostSeam, owner: u64) {
+    let payload = json!({ "owner": owner }).to_string();
+    // A failed rollback is not recoverable here; the activation refuses
+    // either way and the liveness prune is the remaining backstop.
+    let _ = host.require(LSP_SERVICE, METHOD_RELEASE_BY_OWNER, payload.as_bytes());
+}
+
+/// The registration sequence proper (see [`register_with_registry`] for the
+/// rollback).
+fn register_owned(host: &HostSeam, entries: &BTreeMap<String, Arc<Entry>>) -> Result<(), String> {
     for (id, entry) in entries {
         let extensions: BTreeMap<String, String> = entry
             .provider
@@ -655,8 +707,17 @@ fn register_with_registry(
             "{PLUGIN_NAME}: watch {LSP_SERVICE} failed with status {watched}"
         ));
     }
-    let _ = owner;
     Ok(())
+}
+
+/// One activation refusal: the reason the loader cannot report.
+#[derive(Debug)]
+struct ActivationFailure(String);
+
+impl std::fmt::Display for ActivationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
@@ -692,15 +753,10 @@ unsafe extern "C" fn setup(
         // call; absent config arrives as null.
         unsafe { std::slice::from_raw_parts(config, config_len) }
     };
-    let Ok(config_value) = serde_json::from_slice::<Value>(config_bytes) else {
-        return std::ptr::null_mut();
-    };
-    if fr_schema::validate_plugin_config(PLUGIN_NAME, &config_value).is_err() {
-        return std::ptr::null_mut();
-    }
-    let Ok(servers) = parse_config(&config_value) else {
-        return std::ptr::null_mut();
-    };
+    // The loader can only report "setup returned null", which carries no
+    // reason (the ABI has no refusal-text channel), so the refusal text is
+    // written here — dsh's load-time messages name the offending field and
+    // are the only actionable part of a failed activation.
     // SAFETY: the host exports pointer is valid for the duration of
     // `setup`; the vtable is copied by value.
     let host = HostSeam {
@@ -708,20 +764,33 @@ unsafe extern "C" fn setup(
         // `setup`; the vtable is copied by value.
         host: unsafe { *host },
     };
-    let Ok(entries) = build_entries(&host, &servers) else {
-        return std::ptr::null_mut();
-    };
-    if register_with_registry(&host, &entries).is_err() {
-        return std::ptr::null_mut();
+    match activate(&host, config_bytes) {
+        Ok(state) => Box::into_raw(Box::new(state)).cast::<std::os::raw::c_void>(),
+        Err(failure) => {
+            crate::diagnostics::line(&failure.0);
+            std::ptr::null_mut()
+        }
     }
-    Box::into_raw(Box::new(ShellState {
+}
+
+/// The activation proper (parse → resolve → register → build the state).
+///
+/// Split out of `setup` so the refusal reasons are assertable directly
+/// instead of through a process-global diagnostic buffer.
+fn activate(host: &HostSeam, config_bytes: &[u8]) -> Result<ShellState, ActivationFailure> {
+    let config_value: Value = serde_json::from_slice(config_bytes)
+        .map_err(|error| ActivationFailure(format!("config decode failed: {error}")))?;
+    fr_schema::validate_plugin_config(PLUGIN_NAME, &config_value).map_err(ActivationFailure)?;
+    let servers = parse_config(&config_value).map_err(|error| ActivationFailure(error.message))?;
+    let entries = build_entries(host, &servers).map_err(ActivationFailure)?;
+    register_with_registry(host, &entries).map_err(ActivationFailure)?;
+    Ok(ShellState {
         shared: Shared {
             entries: Mutex::new(entries),
-            probe: ToolsProbe { host },
+            probe: ToolsProbe { host: *host },
             closed: AtomicBool::new(false),
         },
-    }))
-    .cast::<std::os::raw::c_void>()
+    })
 }
 
 /// The per-activation shell state.

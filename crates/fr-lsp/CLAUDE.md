@@ -18,7 +18,8 @@
 ## 数据流与状态机
 
 - 注册：provider → validate → 一次性预约 id + 扩展名集合。
-- 查询：按路径最终扩展名选 provider → 转发到 provider 自有面；死 owner 经 `activation_alive` 惰性剪除。
+- 查询：按路径最终扩展名选 provider → 转发到 provider 自有面；死 owner 经 `activation_alive` 惰性剪除（只有确定 `STATUS_INACTIVE` 才算死，host error 保守保留）。
+- 入参：QUERY 的必填字段由 `fr_wire::services::lsp::validate_query` 校验（与 provider 面同一份），缺失即 `LSP_BAD_REQUEST`。
 - 释放：teardown watch → 释放该 owner 全部预约。
 
 ## 失败路径与不变量

@@ -14,7 +14,7 @@ satisfies: [REQ-FR-LSP]
 - 契约形态（2026-11-14 36g 用户六裁）：新需求 REQ-FR-LSP 覆盖服务（fr-lsp）与提供者（fr-lsp-stdio）；`lsp` 工具行为留守 REQ-FR-BUILTIN-TOOLS spec，工具插件由 fr-tool-lsp 独立承载（Q93-A「fr-tools-builtin 单插件 provide 全部域服务+注册全部工具」在 lsp 域随新裁变更——PRD 19.2 登记）。
 - wire 面（fr-wire `services` 模块）：`lsp` = SERVICE_NAME "lsp"（DESCRIBE=0、REGISTER_PROVIDER=1、QUERY=2、RELEASE_BY_OWNER=3）；`lsp-stdio` = SERVICE_NAME "lsp-stdio"（DESCRIBE=0、QUERY=1，请求携 provider id 与 languageId）。方法号 fr 自有判例（dsh 无 wire 面）。
 - 所有权接线（dougong ABI v8，0.10.0）：REGISTER 分发内以 `caller_activation` 取 owner（内核执法，非请求体字段）；fr-lsp-stdio setup 登记 `watch("lsp", RELEASE_BY_OWNER)`；处置时内核投递 `{"owner": id}` → fr-lsp 按 owner 批量摘除；注册/查询前以 `activation_alive` 摘除死 owner 残留（惰性兜底）。fr-lsp-stdio 的 descriptor inject = [fs, lsp, subprocess, tools]（tools 供 abort 探针；dsh inject 为 [fs,lsp,subprocess]——fr 增设面记此）。
-- 取消载体（Q2c 两者都做）：tools 面增只读探针 `METHOD_ABORT_STATE = 20`（`{token}` → `{aborted, timeoutCode?}`；0-19 已占用，20 为 fr-wire 下一次可用号）；fr-tool-lsp 把 timeoutMs 预算与 token 随 QUERY 下传；fr-lsp-stdio 在队列等待与 subprocess 等待切片间轮询探针，命中走 abort 阶梯；探针失败/缺席时 body 截止（deadline）独立生效。调用方中止对 wire-body 的既有平台缺口（findings 2026-10 既录）本片不改。
+- 取消载体（Q2c 两者都做）：tools 面增只读探针 `METHOD_ABORT_STATE = 20`（`{token}` → `{aborted, timeoutCode?}`；0-19 已占用，20 为 fr-wire 下一次可用号）；fr-tool-lsp 把 timeoutMs 预算与 token 随 QUERY 下传；fr-lsp-stdio 在队列等待与 subprocess 等待切片间轮询探针，命中走 abort 阶梯。探针不可达（tools 服务缺席或应答不可解码）必须与「未取消」区分但不升级为查询失败（2026-11-17 用户裁决「按容错性取舍」）：首次故障即熔断该次调用的轮询、写一行诊断，此后由 body 截止（deadline）单独兜底——取消是优化，deadline 才是保证查询必定结束的界。无 token 的调用不探测 0 号槽（没有调度代表它）。调用方中止对 wire-body 的既有平台缺口（findings 2026-10 既录）本片不改。
 - 配置面：fr-schema 增 `lsp-stdio` rail 组（servers 必填非空、逐键默认值见 REQ-FR-LSP-2、未知键拒、timer 上限与正整数约束）；插件 setup 激活期再校验（002/22d 判例）。`tool-lsp` rail 组沿用（maxLocations/maxResultChars/timeoutMs）。
 - 挂载（Q4a）：headless/tui/acp/sdk 四 bundle 零 lsp 行（servers 必填非空与 dsh shipped 面同态）；e2e 以测试 patch 真装三工件 + Python fixture stdio 服务器（`scripts/lsp-fixture-server.py`）。
 - catalog 常量随工具迁移：`scripts/generate-tool-catalog.py` 的 lsp 输出改投 `crates/fr-tool-lsp/src/catalog_gen.rs`（每插件自持冻结行）；fr-tools-builtin 删除 lsp 面。
@@ -150,7 +150,55 @@ Scenario: 取消探针与 body 截止
     Filter: lsp_query_abort_
   假设 工具调用超预算或调用方中止
   当 查询等待切片轮询 tools abort 探针时
-  那么 命中中止即走 abort 阶梯并以取消性错误结算；探针服务缺席时 body 截止独立生效
+  那么 命中中止即走 abort 阶梯并以取消性错误结算；探针不可达不计为取消、打一行诊断后熔断轮询，body 截止独立生效
+
+Scenario: 探针不可达的容错
+  Test: lsp_stdio_probe_outage_keeps_the_body_deadline
+  假设 tools 服务缺席或 abort-state 应答不可解码
+  当 一次查询在等待切片与 I/O 之前轮询探针时
+  那么 查询照常执行并由自身 deadline 结算（不因别的插件故障失败），故障只记一次诊断
+
+Scenario: 探针故障不阻塞 I/O 前检查
+  Test: lsp_stdio_probe_outage_does_not_block_the_pre_io_check
+  假设 tools 服务不可达（abort-state 探测故障）
+  当 查询在 I/O 之前做取消检查时
+  那么 不视为已取消：进程照常启动、查询照常执行，仅记一行诊断
+
+Scenario: 服务面入参 fail-closed
+  Test: lsp_query_refuses_incomplete_requests
+  假设 QUERY 缺 operation、operation 不在四值词表、position 任一坐标为负、file_path 或 workspace_root 为空
+  当 服务面（fr-lsp）或提供者面（fr-lsp-stdio）收到请求时
+  那么 一律 `LSP_BAD_REQUEST` 且不产生任何 I/O（不得把缺省字段降级为 `0:0` 的 hover）
+
+Scenario: 装配序列与失败回滚
+  Test: lsp_stdio_setup_registers_grants_and_watches
+  假设 lsp-stdio 行配置两个 provider，且第二次 provider/login 注册被拒
+  当 插件 setup 时
+  那么 成功路径按「逐 provider 注册 → grant lsp→lsp-stdio → watch 释放」顺序执行；任一注册失败即按 owner 释放已注册路由并返回 null
+
+Scenario: 激活拒绝的诊断出口
+  Test: lsp_stdio_setup_refusals_reach_the_operator
+  假设 lsp-stdio 或 tool-lsp 的 row config 解码、schema 校验或领域解析失败
+  当 插件 setup 时
+  那么 拒绝文本先写入诊断汇（stderr）再返回 null（加载器只能报 setup returned null，不带原因）
+
+Scenario: 工具行与 section 的注册顺序与回滚
+  Test: lsp_setup_and_teardown_pin_the_sequence
+  假设 tool-lsp 在脚本宿主上激活并随后处置
+  当 setup 与 teardown 执行时
+  那么 setup 先注册 section 再注册工具行再 grant，teardown 先注销工具行再注销 section；工具行注册失败时 section 被回滚且拒绝文本进诊断汇
+
+Scenario: 处置状态经导出边界拒绝
+  Test: disposed_state_refuses
+  假设 shell 已置 closed
+  当 经导出 call 进入 execute 端点时
+  那么 返回 STATUS_FAILED 且 body 含 `LSP_DISPOSED`
+
+Scenario: 优雅关闭预算与 pending 回收
+  Test: lsp_stdio_dispose_honours_the_shutdown_timeout
+  假设 服务器不应答 shutdown，且配置 shutdown-timeout-ms 大于 kill-grace-ms
+  当 处置时
+  那么 优雅腿按 shutdown-timeout-ms 等待后再走终止阶梯；写失败或预算耗尽的请求必须回收自己的 pending 行
 
 Scenario: lsp-stdio rail 默认与约束
   Test: lsp_stdio_rail_pins_the_servers

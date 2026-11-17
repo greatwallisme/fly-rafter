@@ -213,15 +213,19 @@ impl LspRegistry {
         removed
     }
 
-    /// Releases every owner for which `alive` answers false (the lazy
-    /// backstop for teardowns orphaned past the kernel's release
-    /// delivery); returns the number of providers removed.
-    pub fn prune_dead(&mut self, mut alive: impl FnMut(u64) -> bool) -> usize {
+    /// Releases every owner the probe proves dead (the lazy backstop for
+    /// teardowns orphaned past the kernel's release delivery); returns the
+    /// number of providers removed.
+    ///
+    /// `alive` answers `None` when the probe could not reach a verdict: only
+    /// a definite `Some(false)` prunes, because a transient host error must
+    /// not permanently delete a live owner's routes.
+    pub fn prune_dead(&mut self, mut alive: impl FnMut(u64) -> Option<bool>) -> usize {
         let dead: Vec<u64> = self
             .owners
             .keys()
             .copied()
-            .filter(|owner| !alive(*owner))
+            .filter(|owner| alive(*owner) == Some(false))
             .collect();
         dead.into_iter()
             .map(|owner| self.release_owner(owner))
@@ -358,7 +362,7 @@ mod tests {
         registry
             .register_provider(3, "ts", &map(&json!({".ts": "typescript"})), "lsp-stdio")
             .expect("register");
-        let pruned = registry.prune_dead(|owner| owner != 3);
+        let pruned = registry.prune_dead(|owner| Some(owner != 3));
         assert_eq!(pruned, 1);
         assert!(registry.select("a.ts").is_none());
         assert!(registry.is_empty());

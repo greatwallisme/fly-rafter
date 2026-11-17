@@ -418,6 +418,8 @@ pub mod tools {
 /// (ABI v8 `watch`): the kernel posts `{"owner": <activation id>}` at the
 /// registering activation's teardown.
 pub mod lsp {
+    use serde_json::Value;
+
     /// The provided service name consumers inject.
     pub const SERVICE_NAME: &str = "lsp";
     /// Face metadata echo.
@@ -433,6 +435,181 @@ pub mod lsp {
     pub const METHOD_QUERY: u32 = 2;
     /// `{owner}` → `{}` — release every reservation of one owner activation.
     pub const METHOD_RELEASE_BY_OWNER: u32 = 3;
+
+    /// One of the four semantic queries the `lsp` face carries.
+    ///
+    /// The operation name crosses three plugin boundaries (the tool parses it
+    /// from model arguments, the registry forwards it, the provider turns it
+    /// into a protocol request), so the vocabulary lives here — the shared
+    /// contract file — rather than being re-spelled in each crate. Every
+    /// consumer matches on the enum, which means an unknown operation is
+    /// refused at the boundary instead of silently degrading to `hover`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum LspOperation {
+        /// Go to the definition of the symbol at the position.
+        GoToDefinition,
+        /// Find every reference (the declaration always included).
+        FindReferences,
+        /// Go to the implementation of the symbol at the position.
+        GoToImplementation,
+        /// Show the hover documentation at the position.
+        Hover,
+    }
+
+    impl LspOperation {
+        /// Every operation, in the order the tool schema lists them.
+        pub const ALL: [Self; 4] = [
+            Self::GoToDefinition,
+            Self::FindReferences,
+            Self::GoToImplementation,
+            Self::Hover,
+        ];
+
+        /// The wire label (the model-facing operation name).
+        #[must_use]
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::GoToDefinition => "goToDefinition",
+                Self::FindReferences => "findReferences",
+                Self::GoToImplementation => "goToImplementation",
+                Self::Hover => "hover",
+            }
+        }
+
+        /// Parses one wire label; `None` for an unrecognized one.
+        #[must_use]
+        pub fn from_label(label: &str) -> Option<Self> {
+            Self::ALL
+                .into_iter()
+                .find(|operation| operation.label() == label)
+        }
+
+        /// The LSP protocol request method backing this operation.
+        #[must_use]
+        pub const fn request_method(self) -> &'static str {
+            match self {
+                Self::GoToDefinition => "textDocument/definition",
+                Self::FindReferences => "textDocument/references",
+                Self::GoToImplementation => "textDocument/implementation",
+                Self::Hover => "textDocument/hover",
+            }
+        }
+
+        /// The `ServerCapabilities` field that advertises this operation.
+        #[must_use]
+        pub const fn capability_key(self) -> &'static str {
+            match self {
+                Self::GoToDefinition => "definitionProvider",
+                Self::FindReferences => "referencesProvider",
+                Self::GoToImplementation => "implementationProvider",
+                Self::Hover => "hoverProvider",
+            }
+        }
+
+        /// Whether one `ServerCapabilities` document advertises this
+        /// operation (a present `true` or options object; `false` and absent
+        /// both refuse).
+        #[must_use]
+        pub fn supports(self, capabilities: &Value) -> bool {
+            match capabilities.get(self.capability_key()) {
+                None => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => true,
+            }
+        }
+    }
+
+    /// The refusals of one query request (dsh `LspQueryRequest`).
+    ///
+    /// Both the registry face and the provider face are reachable directly
+    /// by any holder of a grant, so each validates the same required fields
+    /// before any I/O. The checks live beside the vocabulary they accept so
+    /// the two faces cannot drift apart.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct QueryRefusal {
+        /// Stable refusal code (`LSP_BAD_REQUEST`).
+        pub code: &'static str,
+        /// The refusal text.
+        pub message: String,
+    }
+
+    impl QueryRefusal {
+        fn bad_request(message: impl Into<String>) -> Self {
+            Self {
+                code: "LSP_BAD_REQUEST",
+                message: message.into(),
+            }
+        }
+    }
+
+    /// A validated query request: the operation, the path, and the
+    /// zero-based position.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct QueryFields {
+        /// The selected operation.
+        pub operation: LspOperation,
+        /// The source file to query.
+        pub file_path: String,
+        /// The zero-based line.
+        pub line: i64,
+        /// The zero-based UTF-16 character.
+        pub character: i64,
+        /// The caller-supplied workspace root.
+        pub workspace_root: String,
+    }
+
+    /// Validates the fields every LSP query needs.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryRefusal`] `LSP_BAD_REQUEST` naming the first offending field.
+    pub fn validate_query(request: &Value) -> Result<QueryFields, QueryRefusal> {
+        let operation = request
+            .get("operation")
+            .and_then(Value::as_str)
+            .ok_or_else(|| QueryRefusal::bad_request("operation must be a string"))?;
+        let operation = LspOperation::from_label(operation).ok_or_else(|| {
+            QueryRefusal::bad_request(format!(
+                "operation must be one of {}",
+                LspOperation::ALL.map(LspOperation::label).join(", ")
+            ))
+        })?;
+        let file_path = non_empty_string(request.get("file_path"), "file_path")?;
+        let position = request
+            .get("position")
+            .ok_or_else(|| QueryRefusal::bad_request("position must be an object"))?;
+        let line = non_negative(position.get("line"), "position.line")?;
+        let character = non_negative(position.get("character"), "position.character")?;
+        let workspace_root = non_empty_string(request.get("workspace_root"), "workspace_root")?;
+        Ok(QueryFields {
+            operation,
+            file_path,
+            line,
+            character,
+            workspace_root,
+        })
+    }
+
+    fn non_empty_string(value: Option<&Value>, field: &str) -> Result<String, QueryRefusal> {
+        let text = value
+            .and_then(Value::as_str)
+            .ok_or_else(|| QueryRefusal::bad_request(format!("{field} must be a string")))?;
+        if text.trim().is_empty() {
+            return Err(QueryRefusal::bad_request(format!(
+                "{field} must be a non-empty string"
+            )));
+        }
+        Ok(text.to_owned())
+    }
+
+    fn non_negative(value: Option<&Value>, field: &str) -> Result<i64, QueryRefusal> {
+        match value.and_then(Value::as_i64) {
+            Some(number) if number >= 0 => Ok(number),
+            _ => Err(QueryRefusal::bad_request(format!(
+                "{field} must be a non-negative integer"
+            ))),
+        }
+    }
 }
 
 /// The `'lsp-stdio'` provider face (owner crate `fr-lsp-stdio`).
@@ -1440,6 +1617,8 @@ impl McpRouteKind {
 #[cfg(test)]
 mod tests {
     use super::McpRouteKind;
+    use super::lsp::LspOperation;
+    use serde_json::json;
 
     #[test]
     fn only_the_three_registered_kinds_classify() {
@@ -1470,6 +1649,64 @@ mod tests {
         ] {
             assert_eq!(McpRouteKind::from_label(Some(kind.label())), Some(kind));
         }
+    }
+
+    #[test]
+    fn only_the_four_lsp_operations_classify() {
+        for operation in LspOperation::ALL {
+            assert_eq!(
+                LspOperation::from_label(operation.label()),
+                Some(operation),
+                "{}",
+                operation.label()
+            );
+        }
+        for unknown in ["", "definition", "HOVER", "gotoDefinition", "references"] {
+            assert_eq!(LspOperation::from_label(unknown), None, "{unknown}");
+        }
+        assert_eq!(
+            LspOperation::ALL.map(LspOperation::label),
+            [
+                "goToDefinition",
+                "findReferences",
+                "goToImplementation",
+                "hover",
+            ]
+        );
+        assert_eq!(
+            LspOperation::ALL.map(LspOperation::request_method),
+            [
+                "textDocument/definition",
+                "textDocument/references",
+                "textDocument/implementation",
+                "textDocument/hover",
+            ]
+        );
+        assert_eq!(
+            LspOperation::ALL.map(LspOperation::capability_key),
+            [
+                "definitionProvider",
+                "referencesProvider",
+                "implementationProvider",
+                "hoverProvider",
+            ]
+        );
+    }
+
+    #[test]
+    fn lsp_capability_gate_reads_the_three_present_forms() {
+        let capabilities = json!({
+            "definitionProvider": true,
+            "referencesProvider": {"workDoneProgress": true},
+            "implementationProvider": false,
+        });
+        assert!(LspOperation::GoToDefinition.supports(&capabilities));
+        assert!(LspOperation::FindReferences.supports(&capabilities));
+        assert!(!LspOperation::GoToImplementation.supports(&capabilities));
+        assert!(
+            !LspOperation::Hover.supports(&capabilities),
+            "an absent capability is not advertised"
+        );
     }
 }
 

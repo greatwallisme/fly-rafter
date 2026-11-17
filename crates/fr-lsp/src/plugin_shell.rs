@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dougong_abi::{
-    ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_INVALID_PAYLOAD, STATUS_OK,
-    write_out,
+    ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_INACTIVE,
+    STATUS_INVALID_PAYLOAD, STATUS_OK, write_out,
 };
 use fr_wire::services::lsp::{
     METHOD_DESCRIBE, METHOD_QUERY, METHOD_REGISTER_PROVIDER, METHOD_RELEASE_BY_OWNER, SERVICE_NAME,
@@ -111,9 +111,18 @@ impl HostSeam {
     }
 
     /// Whether one activation id is live (the pruning probe).
-    fn activation_alive(&self, id: u64) -> bool {
+    ///
+    /// `None` means the probe could not answer (the kernel reported a host
+    /// error rather than a liveness verdict). Pruning must never treat that
+    /// as death: a transient host error would otherwise delete a live
+    /// owner's routes permanently, with no path back.
+    fn activation_alive(&self, id: u64) -> Option<bool> {
         // SAFETY: the vtable is live; the probe is read-only.
-        unsafe { (self.host.activation_alive)(self.host.host_handle, id) == STATUS_OK }
+        match unsafe { (self.host.activation_alive)(self.host.host_handle, id) } {
+            STATUS_OK => Some(true),
+            STATUS_INACTIVE => Some(false),
+            _ => None,
+        }
     }
 }
 
@@ -129,6 +138,21 @@ struct Shared {
     host: HostSeam,
     registry: Mutex<LspRegistry>,
     closed: AtomicBool,
+}
+
+impl Shared {
+    /// Takes the registry lock, tolerating a poisoned holder.
+    ///
+    /// The registry is plain data (ids, routes, owner lists), so a panicked
+    /// holder cannot leave it half-published: every mutation is a single
+    /// all-or-nothing call. Tolerating the poison keeps a panic from
+    /// escaping a `extern "C"` entry — an unwind there aborts the whole
+    /// host, not just this call.
+    fn registry(&self) -> std::sync::MutexGuard<'_, LspRegistry> {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// One failed call: the status and the body the caller receives verbatim.
@@ -215,9 +239,7 @@ fn serve_register(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailu
         )
     })?;
     shared
-        .registry
-        .lock()
-        .expect("registry lock poisoned")
+        .registry()
         .register_provider(owner, id, extensions, service)
         .map_err(|failure| ShellFailure::from_lsp(STATUS_FAILED, &failure))?;
     Ok(b"{}".to_vec())
@@ -226,42 +248,37 @@ fn serve_register(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailu
 /// `{operation, file_path, position, workspace_root, timeout_ms?, abort_token?}`.
 fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
     let request = decode(payload)?;
-    let file_path = request
-        .get("file_path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            ShellFailure::coded(
-                STATUS_FAILED,
-                "LSP_BAD_REQUEST",
-                "file_path must be a string",
-            )
-        })?;
+    // The service face is reachable directly by any holder of a grant, so
+    // the required fields are validated before any I/O (the shared shape
+    // checks keep this face and the provider face identical).
+    let fields = fr_wire::services::lsp::validate_query(&request)
+        .map_err(|refusal| ShellFailure::coded(STATUS_FAILED, refusal.code, &refusal.message))?;
     // The lazy backstop: prune owners whose teardown was orphaned past the
     // kernel's release delivery before selecting.
     let route: Option<Route> = {
-        let mut registry = shared.registry.lock().expect("registry lock poisoned");
+        let mut registry = shared.registry();
         registry.prune_dead(|owner| shared.host.activation_alive(owner));
-        registry.select(file_path).cloned()
+        registry.select(&fields.file_path).cloned()
     };
     let Some(route) = route else {
         return Err(ShellFailure::coded(
             STATUS_FAILED,
             "LSP_UNAVAILABLE",
-            &format!("no LSP provider handles \"{file_path}\""),
+            &format!("no LSP provider handles \"{}\"", fields.file_path),
         ));
     };
     let mut forward = json!({
         "provider": route.provider,
-        "operation": request.get("operation").cloned().unwrap_or(Value::Null),
-        "file_path": file_path,
-        "position": request.get("position").cloned().unwrap_or(Value::Null),
-        "workspace_root": request.get("workspace_root").cloned().unwrap_or(Value::Null),
+        "operation": fields.operation.label(),
+        "file_path": fields.file_path,
+        "position": { "line": fields.line, "character": fields.character },
+        "workspace_root": fields.workspace_root,
         "language_id": route.language_id,
     });
-    if let Some(fields) = forward.as_object_mut() {
+    if let Some(frame) = forward.as_object_mut() {
         for key in ["timeout_ms", "abort_token"] {
             if let Some(value) = request.get(key) {
-                fields.insert(key.to_owned(), value.clone());
+                frame.insert(key.to_owned(), value.clone());
             }
         }
     }
@@ -291,11 +308,7 @@ fn serve_release(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailur
         .ok_or_else(|| {
             ShellFailure::coded(STATUS_FAILED, "LSP_BAD_REQUEST", "owner must be an integer")
         })?;
-    shared
-        .registry
-        .lock()
-        .expect("registry lock poisoned")
-        .release_owner(owner);
+    shared.registry().release_owner(owner);
     Ok(b"{}".to_vec())
 }
 
