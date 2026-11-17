@@ -196,7 +196,11 @@ impl ConnSeams for WireSeams {
     }
 
     fn unregister_section(&self, server: &str, scope: Option<&str>) -> Result<(), String> {
-        let mut body = json!({ "name": section_name(server) });
+        // `kind` is a required field of the system-prompt unregister
+        // request (fr-system-prompt/src/service.rs `UnregisterRequest`):
+        // omitting it fails the decode and the `mcp:<server>` section
+        // outlives its connection.
+        let mut body = json!({ "kind": "section", "name": section_name(server) });
         if let Some(scope) = scope {
             body["sessionId"] = json!(scope);
         }
@@ -278,4 +282,90 @@ fn message_of(detail: &[u8]) -> String {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| String::from_utf8_lossy(detail).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::raw::c_void;
+    use std::sync::Mutex;
+
+    use dougong_abi::{HostExports, STATUS_OK};
+    use serde_json::{Value, json};
+
+    use super::WireSeams;
+    use crate::connection::ConnSeams;
+
+    /// One recorded `require` call: `(service, method, body)`.
+    type RequireLog = Mutex<Vec<(String, u32, Value)>>;
+
+    unsafe extern "C" fn recording_require(
+        host: *mut c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the vtable was built with this log's address.
+        let log = unsafe { &*(host.cast::<RequireLog>()) };
+        // SAFETY: the host passes `service_len` live bytes at `service`.
+        let service = unsafe { std::slice::from_raw_parts(service, service_len) };
+        // SAFETY: the host passes `in_len` live bytes at `in_data`.
+        let body = unsafe { std::slice::from_raw_parts(in_data, in_len) };
+        log.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                String::from_utf8_lossy(service).into_owned(),
+                method,
+                serde_json::from_slice(body).unwrap_or(Value::Null),
+            ));
+        let reply = b"{}";
+        // SAFETY: the host out-buffer contract provides `cap` writable
+        // bytes and a writable length slot.
+        unsafe {
+            std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+            *out_len = reply.len();
+        }
+        let _ = cap;
+        STATUS_OK
+    }
+
+    #[test]
+    fn section_unregister_carries_the_required_kind_field() {
+        // fr-system-prompt's `UnregisterRequest.kind` has no serde
+        // default: a request without it fails the decode and the
+        // `mcp:<server>` section outlives its connection. The seam must
+        // send the section kind, and must scope it for a runtime mount.
+        static LOG: std::sync::OnceLock<RequireLog> = std::sync::OnceLock::new();
+        let log = LOG.get_or_init(|| Mutex::new(Vec::new()));
+        log.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let vtable = HostExports {
+            host_handle: std::ptr::from_ref(log).cast_mut().cast::<c_void>(),
+            require: recording_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let seams = WireSeams::new(vtable);
+        seams
+            .unregister_section("demo", Some("session-1"))
+            .expect("the stub answers");
+        let recorded = log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let (service, method, body) = recorded.first().expect("one call").clone();
+        assert_eq!(service, fr_wire::services::system_prompt::SERVICE_NAME);
+        assert_eq!(method, fr_wire::services::system_prompt::METHOD_UNREGISTER);
+        assert_eq!(
+            body.get("kind"),
+            Some(&json!("section")),
+            "the unregister request carries the required kind: {body}"
+        );
+        assert_eq!(body.get("name"), Some(&json!("mcp:demo")));
+        assert_eq!(body.get("sessionId"), Some(&json!("session-1")));
+    }
 }

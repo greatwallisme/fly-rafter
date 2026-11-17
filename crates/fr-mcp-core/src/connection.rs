@@ -118,8 +118,10 @@ pub trait ConnSeams: Send + Sync + 'static {
 struct LiveGeneration {
     /// The bound transport (one per generation, dsh SDK contract).
     transport: Arc<dyn Transport>,
-    /// The registered public tool names (rollback/unregister set).
-    tools: Vec<McpTool>,
+    /// The registered public tool names (rollback/unregister set). The
+    /// set is swapped in place by a resync, so the generation identity
+    /// (and the routing listener's guard) survives a tool refresh.
+    tools: Mutex<Vec<McpTool>>,
     /// The attributed instructions (`### MCP server: ...`, or empty).
     instructions: String,
     /// When the generation finished connect + sync.
@@ -172,6 +174,13 @@ struct Control {
     stopping: bool,
     /// The generation-down wakeup (the transport close signal).
     down: bool,
+    /// The supervisor thread reached its end (the dispose barrier's
+    /// signal — a join is then immediate).
+    done: bool,
+    /// A `tools/list_changed` notification is pending (the reader only
+    /// sets the flag; the supervisor owns the resync so the request it
+    /// issues can never wait on its own carrier thread).
+    resync_pending: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The connection supervisor.
@@ -193,6 +202,11 @@ pub struct Connection {
     wakeup: Condvar,
     /// The dispose barrier (joins the supervisor thread).
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The hub routing triple, allocated once on the first successful
+    /// sync and reused across reconnects and resyncs. The hub refuses a
+    /// second announcement of the same server, so re-registering per
+    /// generation would fail every reconnect after the first.
+    routes: Mutex<Option<(u32, u32, u32)>>,
     /// The per-request cancellation flags by tool call token.
     canceled: Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>,
     /// The staged image projections by execution token (the dsh
@@ -248,9 +262,12 @@ impl Connection {
             control: Mutex::new(Control {
                 stopping: false,
                 down: false,
+                done: false,
+                resync_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }),
             wakeup: Condvar::new(),
             thread: Mutex::new(None),
+            routes: Mutex::new(None),
             canceled: Mutex::new(std::collections::HashMap::new()),
             projections: Mutex::new(std::collections::HashMap::new()),
         });
@@ -312,11 +329,14 @@ impl Connection {
                 self.config.server_name()
             ));
         };
-        let Some(tool) = generation
+        let tool = generation
             .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|tool| tool.public_name == name)
-        else {
+            .cloned();
+        let Some(tool) = tool else {
             return wire::body_error(&format!("mcp-client: unknown tool \"{name}\""));
         };
         if tool.task_required {
@@ -620,7 +640,11 @@ impl Connection {
 
     /// Stops reconnection, closes the live generation, detaches the
     /// tools, withdraws the hub announcement, and joins the thread (the
-    /// dsh `dispose` semantics, close barrier included).
+    /// dsh `dispose` semantics, close barrier included). The join is
+    /// bounded by [`GENERATION_CLOSE_TIMEOUT_MS`]: a supervisor parked in
+    /// a handshake or `tools/list` must never wedge host teardown, so an
+    /// expired barrier detaches the thread and reports the dsh
+    /// incomplete-disposal line instead.
     pub fn dispose(self: &Arc<Self>) {
         {
             let mut control = self
@@ -645,24 +669,70 @@ impl Connection {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(thread) = thread {
-            let () = thread.join().unwrap_or(());
-        }
-        if let Some(generation) = generation {
-            for tool in &generation.tools {
-                let () = self
-                    .seams
-                    .unregister_tool(&tool.registration_id)
-                    .unwrap_or(());
+            if self.await_supervisor() {
+                let () = thread.join().unwrap_or(());
+            } else {
+                crate::diagnostics::line(format!(
+                    "fr: mcp-client({}): transport closure could not be confirmed during disposal — server shutdown may be incomplete",
+                    self.config.server_name()
+                ));
             }
         }
-        let () = self
-            .seams
-            .hub_unregister(self.config.server_name(), self.scope.as_deref())
-            .unwrap_or(());
+        if let Some(generation) = &generation {
+            self.unregister_generation_tools(generation);
+        }
+        self.withdraw_hub();
         let () = self
             .seams
             .unregister_section(self.config.server_name(), self.scope.as_deref())
             .unwrap_or(());
+    }
+
+    /// Waits up to the generation-close barrier for the supervisor thread
+    /// to reach its end; answers whether it did.
+    fn await_supervisor(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(GENERATION_CLOSE_TIMEOUT_MS);
+        loop {
+            {
+                let control = self
+                    .control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if control.done {
+                    return true;
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            // The waited guard unlocks immediately; the predicate is
+            // re-checked under a fresh lock on the next iteration.
+            let control = self
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(
+                self.wakeup
+                    .wait_timeout(control, deadline - now)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    }
+
+    /// Withdraws every tool the generation still owns (the dispose,
+    /// give-up, and rollback arms share this).
+    fn unregister_generation_tools(&self, generation: &LiveGeneration) {
+        let tools = generation
+            .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for tool in tools.iter() {
+            let () = self
+                .seams
+                .unregister_tool(&tool.registration_id)
+                .unwrap_or(());
+        }
     }
 
     /// The live generation snapshot, when connected.
@@ -723,6 +793,14 @@ impl Connection {
                 }
             }
         }
+        {
+            let mut control = self
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            control.done = true;
+        }
+        self.wakeup.notify_all();
         let _ = connected_at;
     }
 
@@ -780,7 +858,7 @@ impl Connection {
         // the snapshot on the `Live` arm).
         let generation = Arc::new(LiveGeneration {
             transport,
-            tools,
+            tools: Mutex::new(tools),
             instructions,
             connected_at: Instant::now(),
         });
@@ -794,26 +872,44 @@ impl Connection {
             ));
         }
         *failed_attempts = 0;
-        // The list-changed subscription routes through the listener.
+        self.arm_transport_signals(&generation);
+        AttemptOutcome::Live(generation)
+    }
+
+    /// Arms the generation's transport signals: the `tools/list_changed`
+    /// listener raises the resync flag (it runs on the transport reader,
+    /// which can never answer its own request), and the death hook wakes
+    /// the supervisor. Both arms only act while this exact generation
+    /// stays live, so a stale transport's late signal can never park or
+    /// refresh a fresh generation.
+    fn arm_transport_signals(self: &Arc<Self>, generation: &Arc<LiveGeneration>) {
         let connection = Arc::downgrade(self);
-        let generation_key = Arc::as_ptr(&generation) as usize;
+        let generation_key = Arc::as_ptr(generation) as usize;
+        let resync_pending = Arc::clone(
+            &self
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .resync_pending,
+        );
         generation
             .transport
             .set_listener(Arc::new(move |method, _params| {
-                if method == crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED
-                    && let Some(connection) = connection.upgrade()
-                    && let Some(generation) = connection.live_generation()
-                    && Arc::as_ptr(&generation) as usize == generation_key
-                {
-                    let transport = Arc::clone(&generation.transport);
-                    let instructions = generation.instructions.clone();
-                    let () = connection.resync(&transport, &instructions).unwrap_or(());
+                if method != crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED {
+                    return;
                 }
+                let Some(connection) = connection.upgrade() else {
+                    return;
+                };
+                let still_current = connection
+                    .live_generation()
+                    .is_some_and(|live| Arc::as_ptr(&live) as usize == generation_key);
+                if !still_current {
+                    return;
+                }
+                resync_pending.store(true, std::sync::atomic::Ordering::SeqCst);
+                connection.wakeup.notify_all();
             }));
-        // The transport's death signal wakes the supervisor (the dsh
-        // client `onclose` twin): the hook arms only while this exact
-        // generation remains live, so a stale transport's EOF after a
-        // swap or a withdrawal can never park the fresh generation.
         let connection = Arc::downgrade(self);
         generation.transport.set_down_hook(Box::new(move || {
             let Some(connection) = connection.upgrade() else {
@@ -833,7 +929,6 @@ impl Connection {
             drop(control);
             connection.wakeup.notify_all();
         }));
-        AttemptOutcome::Live(generation)
     }
 
     /// Opens one transport from the resolved config.
@@ -912,12 +1007,12 @@ impl Connection {
                 raw_name,
             ));
         }
-        // Phase 2: swap — register the new set (the previous set is
-        // disposed by the caller's generation replacement).
-        let (execute_method, render_method, project_method) = self
-            .seams
-            .hub_register(self.config.server_name(), self.scope.as_deref())
-            .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?;
+        // Phase 2: swap — register the new set. The hub routing triple is
+        // allocated once per connection and reused across reconnect and
+        // resync syncs: the hub rejects a second announcement of the same
+        // server (`duplicate_server_error`), so re-announcing per
+        // generation would make every reconnect fail.
+        let (execute_method, render_method, project_method) = self.ensure_routes()?;
         let mut registered: Vec<McpTool> = Vec::new();
         for (public_name, description, input_schema, structured, task_required, raw_name) in
             definitions
@@ -949,10 +1044,7 @@ impl Connection {
                             .unregister_tool(&name.registration_id)
                             .unwrap_or(());
                     }
-                    let () = self
-                        .seams
-                        .hub_unregister(self.config.server_name(), self.scope.as_deref())
-                        .unwrap_or(());
+                    self.withdraw_hub();
                     return Err(format!(
                         "mcp-client({}): tool registration failed, no tools registered: {error}",
                         self.config.server_name()
@@ -963,35 +1055,85 @@ impl Connection {
         Ok(registered)
     }
 
-    /// The list-changed resync: rebuilds the tool set on the live
-    /// transport and swaps the snapshot's generation (a failed resync
-    /// leaves the previous set live, the dsh two-phase judgment).
-    fn resync(
-        self: &Arc<Self>,
-        transport: &Arc<dyn Transport>,
-        instructions: &str,
-    ) -> Result<(), String> {
-        let tools = self.sync_build(transport)?;
-        let connected_at = self
-            .live_generation()
-            .map_or_else(Instant::now, |generation| generation.connected_at);
-        let fresh = Arc::new(LiveGeneration {
-            transport: Arc::clone(transport),
-            tools,
-            instructions: instructions.to_owned(),
-            connected_at,
-        });
-        let mut snapshot = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        snapshot.generation = Some(fresh);
-        drop(snapshot);
+    /// The list-changed resync (dsh `syncTools` phase 2, `tools.ts:141-162`):
+    /// builds the next set off-registry, then swaps it into the live
+    /// generation — the previous set is unregistered only after the new
+    /// one registered, so a failed fetch or conflict leaves the previous
+    /// set live. The generation identity survives, so the routing
+    /// listener's guard keeps matching.
+    fn resync(self: &Arc<Self>, live: &Arc<LiveGeneration>) -> Result<(), String> {
+        let fresh = self.sync_build(&live.transport)?;
+        let previous = std::mem::replace(
+            &mut *live
+                .tools
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            fresh,
+        );
+        // The registry now serves the new set; withdrawing the previous
+        // registrations cannot interrupt an in-flight call (each call
+        // resolves its tool by name before the swap).
+        for tool in previous {
+            let () = self
+                .seams
+                .unregister_tool(&tool.registration_id)
+                .unwrap_or(());
+        }
         Ok(())
     }
 
+    /// The hub announcement, allocated once per connection: the first
+    /// call announces the server and caches the routing triple; later
+    /// calls answer the cached triple so a reconnect or resync never
+    /// trips the hub's duplicate-server refusal.
+    ///
+    /// # Errors
+    ///
+    /// The duplicate-server refusal or the transport refusal from the
+    /// first announcement.
+    fn ensure_routes(&self) -> Result<(u32, u32, u32), String> {
+        {
+            let routes = self
+                .routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(triple) = *routes {
+                return Ok(triple);
+            }
+        }
+        // The announcement runs outside the lock: it is a cross-plugin
+        // call, and holding the routing lock across it would serialize
+        // every tool registration behind the hub.
+        let triple = self
+            .seams
+            .hub_register(self.config.server_name(), self.scope.as_deref())
+            .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?;
+        *self
+            .routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(triple);
+        Ok(triple)
+    }
+
+    /// Withdraws the hub announcement when one is outstanding (the
+    /// give-up and dispose arms); an absent announcement is a no-op.
+    fn withdraw_hub(&self) {
+        let outstanding = self
+            .routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .is_some();
+        if outstanding {
+            let () = self
+                .seams
+                .hub_unregister(self.config.server_name(), self.scope.as_deref())
+                .unwrap_or(());
+        }
+    }
+
     /// Waits until the live generation goes down or dispose arrives.
-    fn wait_until_down(&self) {
+    fn wait_until_down(self: &Arc<Self>) {
         loop {
             let mut control = self
                 .control
@@ -999,8 +1141,15 @@ impl Connection {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if control.stopping || control.down {
                 control.down = false;
-                drop(control);
                 return;
+            }
+            if control
+                .resync_pending
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                drop(control);
+                self.run_pending_resync();
+                continue;
             }
             // The waited guard unlocks immediately; the predicate is
             // re-checked under a fresh lock on the next iteration.
@@ -1009,6 +1158,21 @@ impl Connection {
                     .wait(control)
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
+        }
+    }
+
+    /// Runs one queued `tools/list_changed` resync on the supervisor
+    /// thread (never the transport reader): a failed refresh keeps the
+    /// previous tool set live and surfaces one diagnostic.
+    fn run_pending_resync(self: &Arc<Self>) {
+        let Some(live) = self.live_generation() else {
+            return;
+        };
+        if let Err(error) = self.resync(&live) {
+            crate::diagnostics::line(format!(
+                "fr: mcp-client({}): tool re-sync failed: {error}",
+                self.config.server_name()
+            ));
         }
     }
 
@@ -1088,12 +1252,7 @@ impl Connection {
             .take();
         if let Some(generation) = &generation {
             generation.transport.close();
-            for tool in &generation.tools {
-                let () = self
-                    .seams
-                    .unregister_tool(&tool.registration_id)
-                    .unwrap_or(());
-            }
+            self.unregister_generation_tools(generation);
         }
         let mut snapshot = self
             .snapshot
@@ -1102,10 +1261,7 @@ impl Connection {
         snapshot.generation = None;
         snapshot.instructions = String::new();
         drop(snapshot);
-        let () = self
-            .seams
-            .hub_unregister(self.config.server_name(), self.scope.as_deref())
-            .unwrap_or(());
+        self.withdraw_hub();
         let () = self
             .seams
             .unregister_section(self.config.server_name(), self.scope.as_deref())

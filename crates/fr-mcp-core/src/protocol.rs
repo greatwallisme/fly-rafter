@@ -277,6 +277,9 @@ pub struct StdioTransport {
     listener: Mutex<Option<NotificationListener>>,
     /// The generation-down hook (fired once at the reader's EOF).
     down_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether the death signal already fired (a hook installed later
+    /// still runs: an EOF can outrun `set_down_hook`).
+    down_fired: AtomicBool,
     /// The observed close signal.
     closed: AtomicBool,
     /// The request id counter (per generation).
@@ -330,6 +333,7 @@ impl StdioTransport {
             pending: Mutex::new(HashMap::new()),
             listener: Mutex::new(None),
             down_hook: Mutex::new(None),
+            down_fired: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             stdin: Mutex::new(stdin),
@@ -426,8 +430,11 @@ impl StdioTransport {
 }
 
 impl StdioTransport {
-    /// Fires the generation-down hook at most once.
+    /// Fires the generation-down hook at most once; a death observed
+    /// before the hook was installed is replayed so the signal is never
+    /// lost (an EOF can outrun `set_down_hook`).
     fn fire_down_hook(&self) {
+        self.down_fired.store(true, Ordering::SeqCst);
         let hook = self
             .down_hook
             .lock()
@@ -441,6 +448,13 @@ impl StdioTransport {
 
 impl Transport for StdioTransport {
     fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        // Install-then-check: when the death signal already fired (the
+        // reader hit EOF before this hook existed), run it immediately
+        // rather than park the supervisor forever.
+        if self.down_fired.load(Ordering::SeqCst) {
+            hook();
+            return;
+        }
         *self
             .down_hook
             .lock()
@@ -470,22 +484,30 @@ impl Transport for StdioTransport {
         let mut encoded = serde_json::to_vec(&frame)
             .map_err(|error| ProtocolError::Framing(format!("request encode: {error}")))?;
         encoded.push(b'\n');
-        {
-            let mut stdin = self
-                .stdin
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stdin
-                .write_all(&encoded)
-                .and_then(|()| stdin.flush())
-                .map_err(|error| ProtocolError::Transport(format!("stdin write: {error}")))?;
-        }
         let (tx, rx) = std::sync::mpsc::channel();
+        // Insert before the write: a server that answers immediately can
+        // be read off stdout before `write_all` returns, and a reply for
+        // an absent id is dropped — the request would then sit out its
+        // whole deadline. Every early return removes the row.
         let _ = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, tx);
+        {
+            let mut stdin = self
+                .stdin
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) = stdin.write_all(&encoded).and_then(|()| stdin.flush()) {
+                let _ = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
+                return Err(ProtocolError::Transport(format!("stdin write: {error}")));
+            }
+        }
         let deadline = Instant::now() + timeout;
         loop {
             if canceled.load(Ordering::SeqCst) {
@@ -624,6 +646,10 @@ pub struct HttpTransport {
     /// The generation-down hook (fired once at a connection-level
     /// failure or an explicit close).
     down_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether the death signal already fired (a hook installed later
+    /// still runs: a connection-level failure can outrun
+    /// `set_down_hook`).
+    down_fired: AtomicBool,
 }
 
 impl std::fmt::Debug for HttpTransport {
@@ -648,11 +674,14 @@ impl HttpTransport {
             listener: Mutex::new(None),
             next_id: AtomicU64::new(1),
             down_hook: Mutex::new(None),
+            down_fired: AtomicBool::new(false),
         })
     }
 
-    /// Fires the generation-down hook at most once.
+    /// Fires the generation-down hook at most once; a death observed
+    /// before the hook was installed is replayed.
     fn fire_down_hook(&self) {
+        self.down_fired.store(true, Ordering::SeqCst);
         let hook = self
             .down_hook
             .lock()
@@ -741,6 +770,13 @@ fn frame_outcome(frame: &Value) -> Result<Value, ProtocolError> {
 
 impl Transport for HttpTransport {
     fn set_down_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        // Install-then-check, exactly as the stdio leg: an HTTP
+        // connection-level failure that outran the installation must
+        // still wake the supervisor instead of parking it.
+        if self.down_fired.load(Ordering::SeqCst) {
+            hook();
+            return;
+        }
         *self
             .down_hook
             .lock()

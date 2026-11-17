@@ -36,6 +36,10 @@ struct ConnTransport {
     delay: Mutex<Duration>,
     /// The initialize calls observed (the retry accounting).
     initialize_calls: Arc<AtomicUsize>,
+    /// The thread each `tools/list` request ran on (the resync-thread
+    /// judgment: the refresh must never run on the notifying thread,
+    /// which in production is the transport reader itself).
+    list_threads: Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl ConnTransport {
@@ -50,6 +54,7 @@ impl ConnTransport {
             closed: AtomicBool::new(false),
             delay: Mutex::new(Duration::ZERO),
             initialize_calls: Arc::new(AtomicUsize::new(0)),
+            list_threads: Mutex::new(Vec::new()),
         })
     }
 
@@ -114,6 +119,12 @@ impl Transport for ConnTransport {
         }
         if method == "initialize" {
             self.initialize_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        if method == "tools/list" {
+            self.list_threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(std::thread::current().id());
         }
         let delay = *self
             .delay
@@ -570,6 +581,105 @@ fn startup_failure_dual_modes() {
 }
 
 #[test]
+fn reconnect_reuses_the_hub_routing_triple() {
+    // The hub rejects a second announcement of the same server name. A
+    // reconnect that re-announced would fail every attempt after the
+    // first and never come back up; the triple is allocated once.
+    let seams = FakeSeams::new();
+    let first = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    let generation = connection.live_generation().expect("live after startup");
+    assert!(generation.tools.lock().is_ok_and(|tools| tools.len() == 1));
+
+    // The first generation dies; a fresh one is scripted for the retry.
+    seams.queue_transport(happy_responder(single_tool_list(), None));
+    first.close();
+    wait_for(Duration::from_secs(5), || {
+        seams
+            .registered_names()
+            .iter()
+            .filter(|name| name.as_str() == "mcp__demo__alpha")
+            .count()
+            >= 2
+    });
+    let generation = connection
+        .live_generation()
+        .expect("the reconnect came back up");
+    assert!(
+        generation.tools.lock().is_ok_and(|tools| tools.len() == 1),
+        "the reconnected generation serves the tool set"
+    );
+    assert_eq!(
+        seams
+            .hub_registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"],
+        "the reconnect reuses the first announcement"
+    );
+    assert!(
+        seams
+            .hub_unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "a live reconnect never withdraws the announcement"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn dispose_is_bounded_when_the_supervisor_is_parked() {
+    // The close barrier: a supervisor stuck in a transport handshake must
+    // never wedge host teardown. Script one transport whose every request
+    // outlives the barrier, then require dispose to return inside the
+    // bound and still unregister the generation's tools.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(|method, _params| {
+        if method == "initialize" {
+            Ok(json!({
+                "protocolVersion": crate::protocol::PROTOCOL_VERSION,
+                "capabilities": {},
+                "serverInfo": { "name": "fake", "version": "1.0.0" },
+            }))
+        } else {
+            Ok(json!({ "tools": [] }))
+        }
+    });
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(false, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    // Stall `tools/list` far past the close barrier so the supervisor is
+    // provably inside a request when dispose runs.
+    transport.set_delay(Duration::from_secs(30));
+    transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    // Give the supervisor a moment to enter the stalled request.
+    wait_for(Duration::from_secs(2), || {
+        transport
+            .list_threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+            >= 2
+    });
+    let started = Instant::now();
+    connection.dispose();
+    assert!(
+        started.elapsed() < Duration::from_millis(super::GENERATION_CLOSE_TIMEOUT_MS + 2_000),
+        "dispose returns inside the close barrier instead of joining a parked supervisor"
+    );
+}
+
+#[test]
 fn dispose_quiesces_and_unregisters() {
     let seams = FakeSeams::new();
     let _transport = seams.queue_transport(happy_responder(single_tool_list(), None));
@@ -867,12 +977,9 @@ fn fetch_failure_keeps_old_and_conflict_rolls_back() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .generation
-        .clone();
-    let transport = live
-        .as_ref()
-        .map(|generation| Arc::clone(&generation.transport))
+        .clone()
         .expect("a generation is live");
-    let resync = connection.resync(&transport, "### MCP server: demo\n\nx");
+    let resync = connection.resync(&live);
     assert!(resync.is_err(), "the conflicted resync refuses: {resync:?}");
     assert!(
         resync
@@ -934,9 +1041,12 @@ fn list_changed_triggers_serial_resync() {
         seams.erased(),
     );
     assert!(connection.startup().error.is_none());
+    assert_eq!(seams.registered_names(), ["mcp__demo__alpha"]);
 
-    // The refreshed list carries a second tool; the notification runs
-    // the resync synchronously on the pushing thread.
+    // The refreshed list carries a second tool. The notification only
+    // raises the resync flag (it runs on the transport reader, which
+    // could never answer its own request); the supervisor thread
+    // consumes it and swaps the set.
     let mut responder = transport
         .responder
         .lock()
@@ -952,10 +1062,61 @@ fn list_changed_triggers_serial_resync() {
     });
     drop(responder);
     transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    wait_for(Duration::from_secs(5), || {
+        seams
+            .registered_names()
+            .contains(&"mcp__demo__gamma".to_owned())
+    });
+    // The refresh must run on the supervisor thread, never on the thread
+    // that delivered the notification: in production that thread is the
+    // transport reader, and the reader is the only carrier that could
+    // answer the `tools/list` it would be waiting on.
+    let pusher = std::thread::current().id();
+    assert!(
+        !transport
+            .list_threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&pusher),
+        "the resync never runs on the notifying thread"
+    );
     assert_eq!(
         seams.registered_names(),
         ["mcp__demo__alpha", "mcp__demo__alpha", "mcp__demo__gamma"],
-        "the resync registers the refreshed set alongside the initial one"
+        "the resync registers the refreshed generation"
+    );
+    assert_eq!(
+        seams
+            .unregistered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["mcp__demo__alpha"],
+        "the swap withdraws the previous generation before the new one serves"
+    );
+    // The resync must NOT re-announce the server: the hub rejects a
+    // duplicate name, so a second announcement would fail every refresh.
+    assert_eq!(
+        seams
+            .hub_registered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        ["demo"],
+        "the routing triple is allocated once per connection"
+    );
+    let live = connection.live_generation().expect("a generation is live");
+    let names: Vec<String> = live
+        .tools
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|tool| tool.public_name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        ["mcp__demo__alpha", "mcp__demo__gamma"],
+        "the live generation serves exactly the refreshed set"
     );
     connection.dispose();
 }
@@ -1256,9 +1417,12 @@ fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -
         control: Mutex::new(Control {
             stopping: false,
             down: false,
+            done: false,
+            resync_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }),
         wakeup: Condvar::new(),
         thread: Mutex::new(None),
+        routes: Mutex::new(None),
         canceled: Mutex::new(HashMap::new()),
         projections: Mutex::new(HashMap::new()),
     })

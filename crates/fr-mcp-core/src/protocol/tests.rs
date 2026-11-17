@@ -161,9 +161,49 @@ fn server_responder() -> impl Fn(&str, &Value) -> Result<Value, (i64, String)> +
     }
 }
 
+/// The fake stdio MCP server fed to `sh` (a newline-delimited JSON-RPC
+/// responder): the process exercises the real `StdioTransport` spawn,
+/// stdin write, and stdout reader thread, not a mocked seam.
+const FAKE_STDIO_SERVER: &str = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method"'*) ;;
+    *) continue ;;
+  esac
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"sh-fake","version":"1"},"instructions":"  Keep things tidy.\\n"}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"tool-a","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id" ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// One real `StdioTransport` over the scripted shell server.
+fn spawn_scripted_stdio() -> Arc<super::StdioTransport> {
+    let env = std::collections::HashMap::new();
+    super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), FAKE_STDIO_SERVER.to_owned()],
+        &env,
+        None,
+    )
+    .unwrap_or_else(|error| panic!("the scripted server must spawn: {error}"))
+}
+
 #[test]
 fn stdio_transport_handshakes_and_lists_tools() {
-    let transport = MockTransport::new(server_responder());
+    // The real transport: a child process, a stdin writer, and a reader
+    // thread that routes responses by id. The scripted shell server
+    // echoes the negotiated protocol version, lists one tool, and
+    // answers `tools/call`.
+    let transport = spawn_scripted_stdio();
+    assert!(!transport.is_closed());
     let handshake_result: Handshake = handshake(transport.as_ref())
         .unwrap_or_else(|error| panic!("handshake must succeed: {error}"));
     assert_eq!(handshake_result.protocol_version, PROTOCOL_VERSION);
@@ -171,35 +211,365 @@ fn stdio_transport_handshakes_and_lists_tools() {
         handshake_result.instructions.as_deref(),
         Some("  Keep things tidy.\n")
     );
-    // The negotiation accepts the server's chosen revision verbatim.
-    let transport = MockTransport::new(|method, _| match method {
-        "initialize" => Ok(json!({ "protocolVersion": "2025-06-18", "capabilities": {} })),
-        _ => Ok(Value::Null),
-    });
-    let negotiated = handshake(transport.as_ref())
-        .unwrap_or_else(|error| panic!("handshake must succeed: {error}"));
-    assert_eq!(negotiated.protocol_version, "2025-06-18");
-}
-
-#[test]
-fn http_transport_handshakes_and_lists_tools() {
-    // The HTTP transport shares the same handshake/list flow over the
-    // fetch backend; the scripted transport proves the client protocol
-    // half, and the fr e2e covers the real fetch leg.
-    let transport = MockTransport::new(server_responder());
-    let tools = list_tools(
-        transport.as_ref(),
-        1_000.0,
-        &Arc::new(AtomicBool::new(false)),
-    )
-    .unwrap_or_else(|error| panic!("list must succeed: {error}"));
+    let canceled = Arc::new(AtomicBool::new(false));
+    let tools = list_tools(transport.as_ref(), 5_000.0, &canceled)
+        .unwrap_or_else(|error| panic!("list must succeed: {error}"));
     assert_eq!(
         tools
             .first()
             .and_then(|tool| tool.get("name"))
             .and_then(Value::as_str),
-        Some("tool-a"),
-        "the first page must aggregate"
+        Some("tool-a")
+    );
+    let result = super::timed_request(
+        transport.as_ref(),
+        "tools/call",
+        json!({ "name": "tool-a", "arguments": {} }),
+        5_000.0,
+        &canceled,
+    )
+    .unwrap_or_else(|error| panic!("call must succeed: {error}"));
+    assert_eq!(result["content"][0]["text"], json!("done"));
+    transport.close();
+    assert!(transport.is_closed());
+}
+
+#[test]
+fn stdio_transport_delivers_the_close_signal_and_fails_in_flight_requests() {
+    // Every pending request must observe the transport death, and the
+    // generation-down hook must fire exactly once at close.
+    let transport = spawn_scripted_stdio();
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_in_hook = Arc::clone(&fired);
+    transport.set_down_hook(Box::new(move || {
+        fired_in_hook.store(true, Ordering::SeqCst);
+    }));
+    transport.close();
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "close fires the generation-down hook"
+    );
+    let canceled = Arc::new(AtomicBool::new(false));
+    let error = super::timed_request(
+        transport.as_ref(),
+        "tools/list",
+        json!({}),
+        200.0,
+        &canceled,
+    )
+    .expect_err("a closed transport refuses in-flight work");
+    assert!(
+        matches!(error, ProtocolError::Transport(_)),
+        "the refusal is the transport arm: {error:?}"
+    );
+}
+
+/// A server that answers from a short prefix, then stalls before
+/// draining the rest: the reply necessarily lands while the client is
+/// still inside `write_all` (the pipe fills behind it).
+const EARLY_REPLY_SERVER: &str = r#"
+prefix=$(dd bs=64 count=1 2>/dev/null)
+id=$(printf '%s' "$prefix" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"early"}]}}\n' "$id"
+sleep 1
+cat > /dev/null
+"#;
+
+#[test]
+fn stdio_transport_routes_a_reply_produced_mid_write() {
+    // The write-before-insert regression: the pipe fills behind a large
+    // request while the server has already answered. A pending row that
+    // is inserted only after `write_all` returns misses that reply and
+    // the call times out; inserting first resolves it.
+    let env = std::collections::HashMap::new();
+    let transport = super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), EARLY_REPLY_SERVER.to_owned()],
+        &env,
+        None,
+    )
+    .unwrap_or_else(|error| panic!("the early-reply server must spawn: {error}"));
+    let started = std::time::Instant::now();
+    let result = super::timed_request(
+        transport.as_ref(),
+        "tools/list",
+        // One body far past any pipe buffer, so the writer cannot finish
+        // before the server's reply is on the wire.
+        json!({ "pad": "x".repeat(1 << 20) }),
+        5_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("the early reply must resolve the call: {error:?}"));
+    assert_eq!(result["tools"][0]["name"], json!("early"));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the reply resolved the call instead of the deadline"
+    );
+    transport.close();
+}
+
+#[test]
+fn stdio_transport_replays_a_death_that_outran_the_down_hook() {
+    // The reader may hit EOF before the supervisor installs the hook
+    // (the connect-then-arm ordering). The transport must remember the
+    // death and replay it on installation instead of parking the
+    // supervisor forever.
+    let transport = spawn_scripted_stdio();
+    transport.close();
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_in_hook = Arc::clone(&fired);
+    transport.set_down_hook(Box::new(move || {
+        fired_in_hook.store(true, Ordering::SeqCst);
+    }));
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "a late hook still observes the already-fired death signal"
+    );
+}
+
+/// Reads one HTTP request off an accepted socket: the head text and the
+/// body text (body length from `Content-Length`).
+fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
+    use std::io::Read as _;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    while let Ok(read) = stream.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&request).into_owned();
+        let Some(head_end) = text.find("\r\n\r\n") else {
+            continue;
+        };
+        let length = text[..head_end]
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        if request.len() >= head_end + 4 + length {
+            return (text[..head_end].to_owned(), text[head_end + 4..].to_owned());
+        }
+    }
+    let text = String::from_utf8_lossy(&request).into_owned();
+    (text.clone(), text)
+}
+
+/// One local HTTP server: reads each request, records its head and body,
+/// and answers with whatever `respond` renders from the body. Answers the
+/// port, the stop flag, the recording slot, and the thread handle.
+fn spawn_http_server(respond: impl Fn(&str) -> String + Send + 'static) -> FakeHttpServer {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the fake binds");
+    let port = listener.local_addr().expect("the fake addr").port();
+    // Nonblocking accept: the only exit is the stop flag, so a blocking
+    // accept would park the thread and the join would never return.
+    listener
+        .set_nonblocking(true)
+        .expect("the fake goes nonblocking");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_in_server = Arc::clone(&seen);
+    let handle = std::thread::spawn(move || {
+        while !stop_thread.load(Ordering::Acquire) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream
+                .set_nonblocking(false)
+                .expect("the accepted socket goes blocking");
+            let (head, body) = read_http_request(&mut stream);
+            seen_in_server
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(format!("{head}\r\n\r\n{body}"));
+            let _ = stream.write_all(respond(&body).as_bytes());
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    FakeHttpServer {
+        port,
+        stop,
+        seen,
+        thread: handle,
+    }
+}
+
+/// One spawned fake HTTP server's handle bundle.
+struct FakeHttpServer {
+    /// The bound port.
+    port: u16,
+    /// The exit flag the test raises.
+    stop: Arc<AtomicBool>,
+    /// The request texts the server observed (head plus body).
+    seen: Arc<Mutex<Vec<String>>>,
+    /// The server thread.
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// Renders one `application/json` JSON-RPC response for the request body.
+fn json_reply(body: &str, result: &Value) -> String {
+    let id = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|frame| frame.get("id").cloned())
+        .unwrap_or(Value::Null);
+    let payload = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+}
+
+#[test]
+fn http_transport_handshakes_and_lists_tools() {
+    // The real transport over the production fetch backend (ureq) and a
+    // local server: handshake, `tools/list`, and one `tools/call`, all
+    // over plain `application/json` responses.
+    let server = spawn_http_server(|body| {
+        let result = if body.contains(r#""method":"initialize""#) {
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "http-fake", "version": "1" },
+                "instructions": "  Keep things tidy.\n",
+            })
+        } else if body.contains(r#""method":"tools/list""#) {
+            json!({ "tools": [{ "name": "tool-a", "inputSchema": { "type": "object" } }] })
+        } else {
+            json!({ "content": [{ "type": "text", "text": "done" }] })
+        };
+        json_reply(body, &result)
+    });
+    let transport = super::HttpTransport::new(
+        format!("http://127.0.0.1:{}/mcp", server.port),
+        vec![("x-test-header".to_owned(), "sentinel".to_owned())],
+        Arc::new(fr_net::http::UreqFetch::new()),
+    );
+    let handshake_result = handshake(transport.as_ref())
+        .unwrap_or_else(|error| panic!("handshake must succeed: {error}"));
+    assert_eq!(handshake_result.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(
+        handshake_result.instructions.as_deref(),
+        Some("  Keep things tidy.\n")
+    );
+    let canceled = Arc::new(AtomicBool::new(false));
+    let tools = list_tools(transport.as_ref(), 5_000.0, &canceled)
+        .unwrap_or_else(|error| panic!("list must succeed: {error}"));
+    assert_eq!(
+        tools
+            .first()
+            .and_then(|tool| tool.get("name"))
+            .and_then(Value::as_str),
+        Some("tool-a")
+    );
+    let result = super::timed_request(
+        transport.as_ref(),
+        "tools/call",
+        json!({ "name": "tool-a", "arguments": {} }),
+        5_000.0,
+        &canceled,
+    )
+    .unwrap_or_else(|error| panic!("call must succeed: {error}"));
+    assert_eq!(result["content"][0]["text"], json!("done"));
+    // The configured header and both content types reached the wire.
+    let requests = server
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.to_lowercase().contains("x-test-header: sentinel")),
+        "the configured headers ride every request: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.contains("text/event-stream")),
+        "the accept header advertises the event-stream face: {requests:?}"
+    );
+    server.stop.store(true, Ordering::Release);
+    let _ = server.thread.join();
+}
+
+#[test]
+fn http_transport_parses_a_fragmented_event_stream() {
+    // The SSE face: the reply arrives on `text/event-stream` split across
+    // two `data:` lines, and the request must still resolve. The scripted
+    // transport cannot prove this; only the real SSE drain can.
+    let server = spawn_http_server(|body| {
+        let result = json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "sse-fake", "version": "1" },
+            "instructions": "  Keep things tidy.\n",
+        });
+        let id = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|frame| frame.get("id").cloned())
+            .unwrap_or(Value::Null);
+        let encoded = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+        let mid = encoded.len() / 2;
+        let stream = format!(
+            "event: message\ndata: {}\ndata: {}\n\n",
+            &encoded[..mid],
+            &encoded[mid..]
+        );
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{stream}",
+            stream.len()
+        )
+    });
+    let transport = super::HttpTransport::new(
+        format!("http://127.0.0.1:{}/mcp", server.port),
+        Vec::new(),
+        Arc::new(fr_net::http::UreqFetch::new()),
+    );
+    let handshake_result = handshake(transport.as_ref())
+        .unwrap_or_else(|error| panic!("the fragmented SSE handshake must succeed: {error}"));
+    assert_eq!(handshake_result.protocol_version, PROTOCOL_VERSION);
+    server.stop.store(true, Ordering::Release);
+    let _ = server.thread.join();
+}
+
+#[test]
+fn http_transport_surfaces_a_connection_level_failure_as_the_down_signal() {
+    // A refused connection is the HTTP generation's death signal.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the probe binds");
+    let port = listener.local_addr().expect("the probe addr").port();
+    drop(listener);
+    let transport = super::HttpTransport::new(
+        format!("http://127.0.0.1:{port}/mcp"),
+        Vec::new(),
+        Arc::new(fr_net::http::UreqFetch::new()),
+    );
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_in_hook = Arc::clone(&fired);
+    transport.set_down_hook(Box::new(move || {
+        fired_in_hook.store(true, Ordering::SeqCst);
+    }));
+    let error = super::timed_request(
+        transport.as_ref(),
+        "tools/list",
+        json!({}),
+        2_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .expect_err("a refused endpoint fails the request");
+    assert!(
+        matches!(error, ProtocolError::Transport(_)),
+        "the refusal is the transport arm: {error:?}"
+    );
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "a connection-level failure fires the generation-down hook"
     );
 }
 
