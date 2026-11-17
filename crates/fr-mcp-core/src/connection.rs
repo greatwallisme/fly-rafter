@@ -140,6 +140,10 @@ struct LiveGeneration {
     /// set is swapped in place by a resync, so the generation identity
     /// (and the routing listener's guard) survives a tool refresh.
     tools: Mutex<Vec<McpTool>>,
+    /// The server capabilities document from the initialize reply (the
+    /// resync re-reads it so a server without the `tools` capability
+    /// keeps its zero-tool generation).
+    capabilities: Value,
     /// The attributed instructions (`### MCP server: ...`, or empty).
     instructions: String,
     /// When the generation finished connect + sync.
@@ -411,7 +415,7 @@ impl Connection {
         self.release_cancel_flag(call);
         match outcome {
             Ok(result) => {
-                let reply = validate_call_result(&result, &tool.raw_name, tool.structured);
+                let reply = validate_call_result(&result, &tool.raw_name);
                 if reply.get("value").is_some()
                     && let Some(content) = result.get("content").and_then(Value::as_array)
                     && crate::admission::contains_image(content)
@@ -975,7 +979,7 @@ impl Connection {
             return AttemptOutcome::Failed;
         }
         let transport_for_sync = Arc::clone(&transport);
-        let tools = match self.sync_build(&transport_for_sync) {
+        let tools = match self.sync_build(&transport_for_sync, &handshake.capabilities) {
             Ok(tools) => tools,
             Err(error) => {
                 transport.close();
@@ -988,6 +992,7 @@ impl Connection {
         let generation = Arc::new(LiveGeneration {
             transport,
             tools: Mutex::new(tools),
+            capabilities: handshake.capabilities,
             instructions,
             connected_at: Instant::now(),
         });
@@ -1089,17 +1094,26 @@ impl Connection {
     /// The two-phase tool synchronization (dsh `tools.ts:113-162`):
     /// fetches the complete next generation off-registry, then swaps it
     /// in (registration conflict rolls the partial set back).
+    ///
+    /// A server that did not declare the `tools` capability is never
+    /// asked to list tools (dsh `tools.ts:119-121`): the generation
+    /// stays live with zero tools, so its resource routing still works.
     fn sync_build(
         self: &Arc<Self>,
         transport: &Arc<dyn Transport>,
+        capabilities: &Value,
     ) -> Result<Vec<McpTool>, String> {
         // Phase 1: the complete next generation, built off-registry.
-        let listed = list_tools(
-            transport.as_ref(),
-            self.config.tool_call_timeout_ms(),
-            &Arc::new(AtomicBool::new(false)),
-        )
-        .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?;
+        let listed = if capabilities.get("tools").is_some() {
+            list_tools(
+                transport.as_ref(),
+                self.config.tool_call_timeout_ms(),
+                &Arc::new(AtomicBool::new(false)),
+            )
+            .map_err(|error| format!("mcp-client({}): {error}", self.config.server_name()))?
+        } else {
+            Vec::new()
+        };
         let mut definitions = Vec::new();
         let mut seen = BTreeSet::new();
         for tool in listed {
@@ -1191,7 +1205,7 @@ impl Connection {
     /// set live. The generation identity survives, so the routing
     /// listener's guard keeps matching.
     fn resync(self: &Arc<Self>, live: &Arc<LiveGeneration>) -> Result<(), String> {
-        let fresh = self.sync_build(&live.transport)?;
+        let fresh = self.sync_build(&live.transport, &live.capabilities)?;
         let previous = std::mem::replace(
             &mut *live
                 .tools
@@ -1454,8 +1468,9 @@ fn save_refusal_reason(detail: &str) -> String {
 }
 
 /// Validates one `CallToolResult` (the dsh `specTypeSchemas.CallToolResult`
-/// twin) and maps it onto the body reply.
-fn validate_call_result(result: &Value, raw_name: &str, _structured: bool) -> Value {
+/// twin) and maps it onto the body reply. The advertised `outputSchema`
+/// arm is enforced downstream by the tool registry's output validation.
+fn validate_call_result(result: &Value, raw_name: &str) -> Value {
     let mut issues = Vec::new();
     let content = match result.get("content") {
         Some(Value::Array(items)) => {

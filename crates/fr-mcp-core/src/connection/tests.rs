@@ -40,6 +40,9 @@ struct ConnTransport {
     /// judgment: the refresh must never run on the notifying thread,
     /// which in production is the transport reader itself).
     list_threads: Mutex<Vec<std::thread::ThreadId>>,
+    /// Every request method in call order (the capability gate and
+    /// resync judgments read this).
+    requested_methods: Mutex<Vec<String>>,
 }
 
 impl ConnTransport {
@@ -55,7 +58,16 @@ impl ConnTransport {
             delay: Mutex::new(Duration::ZERO),
             initialize_calls: Arc::new(AtomicUsize::new(0)),
             list_threads: Mutex::new(Vec::new()),
+            requested_methods: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The request methods this transport observed, in order.
+    fn requested(&self) -> Vec<String> {
+        self.requested_methods
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The initialize calls this transport observed.
@@ -120,6 +132,10 @@ impl Transport for ConnTransport {
         if method == "initialize" {
             self.initialize_calls.fetch_add(1, Ordering::SeqCst);
         }
+        self.requested_methods
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(method.to_owned());
         if method == "tools/list" {
             self.list_threads
                 .lock()
@@ -422,7 +438,7 @@ fn happy_responder(
         "initialize" => {
             let mut reply = json!({
                 "protocolVersion": crate::protocol::PROTOCOL_VERSION,
-                "capabilities": {},
+                "capabilities": { "tools": {} },
                 "serverInfo": { "name": "fake", "version": "1.0.0" },
             });
             if let Some(text) = instructions {
@@ -513,6 +529,55 @@ fn sync_registers_namespaced_tools() {
     assert_eq!(
         connection.instructions(),
         "### MCP server: demo\n\nFake MCP server instructions."
+    );
+    connection.dispose();
+}
+
+#[test]
+fn tools_capability_gates_the_list_request() {
+    // A server that never declares the `tools` capability must not be
+    // asked to list tools (dsh tools.ts:119-121 answers `{tools: []}`
+    // without a request): the connection still goes live, and a later
+    // `tools/list_changed` resync re-reads the same capability instead
+    // of issuing `tools/list` the server never advertised.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(|method, _params| match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": crate::protocol::PROTOCOL_VERSION,
+            "capabilities": { "resources": {} },
+            "serverInfo": { "name": "fake", "version": "1.0.0" },
+        })),
+        "tools/list" => Err((-32_601, "method not found: tools/list".to_owned())),
+        _ => Err((-32_601, format!("method not found: {method}"))),
+    });
+    let connection = Connection::start(
+        stdio_config("resources-only", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    let outcome = connection.startup();
+    assert!(
+        outcome.error.is_none(),
+        "a tools-less server still connects: {outcome:?}"
+    );
+    assert!(
+        seams.registered_names().is_empty(),
+        "no tool is registered without the tools capability"
+    );
+    assert_eq!(
+        transport.requested(),
+        ["initialize"],
+        "the tools/list request never rides a tools-less handshake"
+    );
+    transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    wait_for(Duration::from_secs(2), || {
+        connection.live_generation().is_some()
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        transport.requested(),
+        ["initialize"],
+        "the resync re-reads the capability instead of listing"
     );
     connection.dispose();
 }
@@ -659,7 +724,7 @@ fn dispose_is_bounded_when_the_supervisor_is_parked() {
         if method == "initialize" {
             Ok(json!({
                 "protocolVersion": crate::protocol::PROTOCOL_VERSION,
-                "capabilities": {},
+                "capabilities": { "tools": {} },
                 "serverInfo": { "name": "fake", "version": "1.0.0" },
             }))
         } else {

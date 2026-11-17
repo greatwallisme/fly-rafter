@@ -29,6 +29,9 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - 重连 MUST：默认 enabled、initialDelayMs 500、maxDelayMs 30000、maxAttempts 10；延迟 = min(maxDelayMs, initialDelayMs × 2^(失败次数−1))；预算仅在连接存活 ≥ maxDelayMs（稳定窗）后掉线才重置；超限 → 注销全部工具、清指令、日志 `giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect`，仅插件重载可再连；enabled=false → 工具持续失败或永不注册；失败尝试 5s 内无法确认 transport 关闭 → 停止重连；断连期间工具保持注册、资源请求抛 `mcp-client(<server>): server is disconnected`、死代在途调用作废；重连成功日志 `reconnected and re-synced tools (attempt N/M)`。
 - 工具同步 MUST 两段式：先取完整新代（失败旧代不动）；raw 重名 → `server listed tool "X" more than once — invalid tool list`；换装先 dispose 旧代再注册新代；注册表冲突回滚该服务器全部工具并 contain（启动时 throw）；tools/list_changed 触发串行重同步（cacheMode 'refresh'）。
 - 工具调用 MUST：toolCallTimeoutMs 默认 60000 并随执行信号；超时 → isError 结果；MCP isError 结果抛出提取文本；非法 CallToolResult → `Tool "<raw>" returned an invalid MCP result: <issues>`；task-required 工具 → `Tool "<raw>" requires task-based execution, which this bridge does not support`；非对象模型参数坍缩为 {}。
+- 能力门 MUST：initialize 应答的 `capabilities.tools` 缺席时不得发 `tools/list`（dsh tools.ts:119-121 直接答空集）——连接照常就绪、零工具注册、资源路由可用；`tools/list_changed` 重同步同样重新读该能力而非强发列举。
+- 服务器反向请求 MUST：带 `method` + `id` 的帧（sampling/roots/elicitation 等）一律以 `{"code":-32601,"message":"Method not found"}` 应答且 `id` 原样回传（stdio 走上游写入，Streamable HTTP 走独立 POST）；带 `method` 无 `id` 的帧仍是通知，交给监听器。静默丢弃会让服务器永久等待。应答写入不得阻塞读线程（stdio 的应答各起线程、并发上限 16，HTTP 的应答 POST 同样离线执行）：读线程一旦停在 stdin 锁上，子进程又停在写满的 stdout 上，双方互等。
+- 资源读取入参 MUST：`resources/read` 缺 `uri` 时在发帧之前拒绝（framing 失败 `resources/read requires uri`），不得以 `{"uri":""}` 上 wire。
 - 内容投影 MUST 逐字：text 块 '\n' 连接；resource_link → `Resource link: <name> (<uri>)`（缺名或 uri → `[resource link unavailable: the MCP block is missing its name or URI]`）；audio → `[audio result unsupported: <mime>; raw audio data remains available to programmatic callers]`；embedded → `[embedded resource unsupported; raw resource data remains available to programmatic callers]`；未知类型 → `[unsupported MCP content type: <type>]`；非对象块 → `[unsupported MCP content block: expected an object]`；空内容 → `(<toolName> returned no model-visible content)`；图片仅 PNG/JPEG/WebP/GIF canonical base64 且模型路由声明 image input 才准入，拒绝投影 `[image unavailable: <mime>; <reason>; raw image data remains available to programmatic callers]` 且 canonical 值保留原始数据。
 
 ## Boundaries
@@ -53,6 +56,7 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - crates/fr/tests/host_boot.rs
 - crates/fr/tests/headless_run.rs
 - crates/fr/tests/mcp_run.rs
+- crates/fr/tests/ptc_run.rs
 - doc/prd.md
 - specs/generated/task-req-fr-mcp-mcp.spec.md
 
@@ -175,6 +179,66 @@ Scenario: 重连耗尽
   假设 连续失败超过 10 次
   当 结算时
   那么 注销全部工具并清指令，日志 giving up after 10 consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect
+
+Scenario: 能力门缺席时不列举工具
+  Test:
+    Package: fr-mcp-core
+    Filter: tools_capability_gates_the_list_request
+  层级: unit
+  替身: 脚本化假 transport（initialize 只声明 resources 能力）
+  假设 服务器 initialize 应答未声明 tools 能力
+  当 连接就绪且随后收到 tools/list_changed 时
+  那么 全程不发 tools/list，零工具注册，连接保持就绪
+
+Scenario: stdio 服务器反向请求答 method-not-found
+  Test:
+    Package: fr-mcp-core
+    Filter: stdio_transport_answers_a_server_request_with_method_not_found
+  层级: unit
+  替身: 真 StdioTransport（sh 脚本子进程，主动发 sampling/createMessage 请求）
+  假设 服务器向客户端发起带 id 的请求
+  当 读线程收到该帧时
+  那么 回 -32601 Method not found 且 id 原样回传，服务器观测到应答
+
+Scenario: HTTP 服务器反向请求答 method-not-found
+  Test:
+    Package: fr-mcp-core
+    Filter: http_transport_answers_a_server_request_with_method_not_found
+  层级: unit
+  替身: 本地 TcpListener 假 HTTP 服务器（SSE 流内插入服务器请求）
+  假设 SSE 流里在应答之前插入一个带字符串 id 的服务器请求
+  当 客户端排空该流时
+  那么 以独立 POST 回 -32601 且 id 逐字回传，同时等待的响应照常返回
+
+Scenario: 缺 uri 的资源读取被拒
+  Test:
+    Package: fr-mcp-core
+    Filter: a_uri_less_read_is_rejected_before_the_wire
+  层级: unit
+  替身: 记录型假 transport
+  假设 调用 resources/read 但未提供 uri
+  当 发起请求时
+  那么 以 framing 失败 resources/read requires uri 拒绝，零帧上 wire
+
+Scenario: 脚本应答按整帧读取
+  Test:
+    Package: fr
+    Filter: persistent_state_survives
+  层级: e2e
+  替身: 真进程（脚本 LLM SSE 服务器）
+  假设 脚本 LLM 的辅助 title 请求体分片到达
+  当 mock 服务器读取该连接时
+  那么 读满 Content-Length 再判 title 标记，脚本应答不因分片错位（同一会话两次求值各自拿到自己的脚本）
+
+Scenario: 读线程不被应答写入阻塞
+  Test:
+    Package: fr-mcp-core
+    Filter: the_reader_never_waits_on_an_answer_write
+  层级: unit
+  替身: 真 StdioTransport（sh 脚本子进程，先灌 2000 条服务器请求再读 stdin）
+  假设 服务器在读取任何客户端帧之前先发出超出管道容量的反向请求
+  当 客户端读线程必须在应答写入与继续排空 stdout 之间取舍时
+  那么 握手与后续请求仍在期限内完成（应答写入不在读线程上同步执行）
 
 Scenario: 断连期间调用
   Test:

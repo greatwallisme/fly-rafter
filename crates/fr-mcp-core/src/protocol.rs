@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,14 @@ pub const CLIENT_NAME: &str = "dsh-mcp-client";
 pub const CLIENT_VERSION: &str = "0.0.1";
 /// The list-changed notification method (dsh `connection.ts:263-268`).
 pub const NOTIFICATION_TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
+/// The JSON-RPC `Method not found` code (the MCP SDK's answer to every
+/// server-initiated request the client does not implement).
+pub const METHOD_NOT_FOUND: i64 = -32_601;
+/// The verbatim `Method not found` message (the MCP SDK text).
+pub const METHOD_NOT_FOUND_MESSAGE: &str = "Method not found";
+/// The ceiling on concurrently queued server-request answers (a flooding
+/// server must not spawn threads without bound).
+pub const MAX_CONCURRENT_ANSWERS: usize = 16;
 
 /// One protocol failure (mapped onto the bridge's error vocabulary).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,7 +242,10 @@ pub enum ResourceOp {
 ///
 /// # Errors
 ///
-/// Any transport/RPC refusal (the disconnected check is the caller's).
+/// Any transport/RPC refusal (the disconnected check is the caller's),
+/// and a `resources/read` without a URI — the request would otherwise
+/// ride the wire as `{"uri": ""}` and reach the server as a malformed
+/// read instead of a rejected call.
 pub fn resource_request(
     transport: &dyn Transport,
     op: ResourceOp,
@@ -258,7 +269,11 @@ pub fn resource_request(
             }
             ("resources/templates/list", params)
         }
-        ResourceOp::Read => ("resources/read", json!({ "uri": uri.unwrap_or_default() })),
+        ResourceOp::Read => {
+            let uri = uri
+                .ok_or_else(|| ProtocolError::Framing("resources/read requires uri".to_owned()))?;
+            ("resources/read", json!({ "uri": uri }))
+        }
     };
     timed_request(transport, method, params, timeout_ms, canceled)
 }
@@ -286,6 +301,15 @@ pub struct StdioTransport {
     next_id: AtomicU64,
     /// The stdin writer.
     stdin: Mutex<std::process::ChildStdin>,
+    /// The in-flight server-request answers. Each answer runs on its own
+    /// thread so the reader never waits on the stdin lock: a request write
+    /// blocked on a full stdin pipe would otherwise park the reader, and a
+    /// server blocked on its own full stdout would then never drain its
+    /// stdin — a cycle neither side can break.
+    pending_answers: AtomicUsize,
+    /// Whether the answer-queue overflow was already reported (a flooding
+    /// server would otherwise emit one diagnostic per dropped answer).
+    answer_drop_reported: AtomicBool,
 }
 
 impl std::fmt::Debug for StdioTransport {
@@ -337,6 +361,8 @@ impl StdioTransport {
             closed: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             stdin: Mutex::new(stdin),
+            pending_answers: AtomicUsize::new(0),
+            answer_drop_reported: AtomicBool::new(false),
         });
         let reader = Arc::clone(&transport);
         let () = std::thread::spawn(move || reader.read_loop(stdout)).join_handle_discard();
@@ -344,20 +370,22 @@ impl StdioTransport {
     }
 
     /// The reader thread body: frame responses by id, notify the listener.
-    fn read_loop(&self, stdout: std::process::ChildStdout) {
+    fn read_loop(self: &Arc<Self>, stdout: std::process::ChildStdout) {
         // The reader's exit doubles as the generation-down signal (the
         // dsh client `onclose` twin): whichever path winds the loop
         // down, the supervisor must wake to run the reconnect policy.
-        struct FireOnExit<'a> {
+        struct FireOnExit {
             /// The owning transport.
-            transport: &'a StdioTransport,
+            transport: Arc<StdioTransport>,
         }
-        impl Drop for FireOnExit<'_> {
+        impl Drop for FireOnExit {
             fn drop(&mut self) {
                 self.transport.fire_down_hook();
             }
         }
-        let _exit = FireOnExit { transport: self };
+        let _exit = FireOnExit {
+            transport: Arc::clone(self),
+        };
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
             let Ok(line) = line else {
@@ -370,41 +398,29 @@ impl StdioTransport {
             let Ok(frame) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            // A frame carrying a method is never a response to us: with an
+            // id it is a server-initiated request (sampling, roots,
+            // elicitation — answered method-not-found so the server never
+            // parks on it), without one it is a notification for the
+            // listener. Routing it through the pending table instead would
+            // drop it silently and leave the server waiting.
+            if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                if let Some(request_id) = frame.get("id") {
+                    self.answer_server_request(request_id);
+                } else {
+                    let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                    deliver_notification(&self.listener, method, &params);
+                }
+                continue;
+            }
             if let Some(id) = frame.get("id").and_then(Value::as_u64) {
-                let outcome = frame.get("error").map_or_else(
-                    || Ok(frame.get("result").cloned().unwrap_or(Value::Null)),
-                    |error| {
-                        Err(ProtocolError::Rpc {
-                            code: error
-                                .get("code")
-                                .and_then(Value::as_i64)
-                                .unwrap_or_default(),
-                            message: error
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                        })
-                    },
-                );
+                let outcome = frame_outcome(&frame);
                 let sender = self
                     .pending
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&id);
                 let () = sender.map_or((), |sender| sender.send(outcome).unwrap_or(()));
-                continue;
-            }
-            if let Some(method) = frame.get("method").and_then(Value::as_str) {
-                let params = frame.get("params").cloned().unwrap_or(Value::Null);
-                let listener = self
-                    .listener
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(listener) = listener {
-                    listener(method, &params);
-                }
             }
         }
         self.closed.store(true, Ordering::SeqCst);
@@ -426,6 +442,43 @@ impl StdioTransport {
     /// Allocates one request id.
     fn alloc_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Answers one server-initiated request with method-not-found: this
+    /// client implements no server-to-client method, and JSON-RPC requires
+    /// an error frame rather than silence.
+    ///
+    /// The write runs on its own short-lived thread. Writing inline would
+    /// take the stdin lock on the reader thread; a caller's request write
+    /// blocked on a full stdin pipe holds that lock, while the child
+    /// blocked on its own full stdout cannot drain its stdin until this
+    /// reader drains stdout — so an inline answer closes a cycle neither
+    /// side can break. A failure is best-effort (the reader's EOF reports
+    /// the death anyway); more than [`MAX_CONCURRENT_ANSWERS`] queued
+    /// answers are dropped with one diagnostic, which bounds the thread
+    /// count against a flooding server.
+    fn answer_server_request(self: &Arc<Self>, id: &Value) {
+        let Ok(mut encoded) = serde_json::to_vec(&method_not_found_reply(id)) else {
+            return;
+        };
+        encoded.push(b'\n');
+        if !reserve_answer_slot(&self.pending_answers, &self.answer_drop_reported) {
+            return;
+        }
+        let transport = Arc::clone(self);
+        std::thread::spawn(move || {
+            {
+                let mut stdin = transport
+                    .stdin
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let () = stdin
+                    .write_all(&encoded)
+                    .and_then(|()| stdin.flush())
+                    .unwrap_or(());
+            }
+            let _ = transport.pending_answers.fetch_sub(1, Ordering::SeqCst);
+        });
     }
 }
 
@@ -650,6 +703,10 @@ pub struct HttpTransport {
     /// still runs: a connection-level failure can outrun
     /// `set_down_hook`).
     down_fired: AtomicBool,
+    /// The in-flight server-request answers (bounded like the stdio leg).
+    pending_answers: Arc<AtomicUsize>,
+    /// Whether the answer-queue overflow was already reported.
+    answer_drop_reported: AtomicBool,
 }
 
 impl std::fmt::Debug for HttpTransport {
@@ -675,6 +732,8 @@ impl HttpTransport {
             next_id: AtomicU64::new(1),
             down_hook: Mutex::new(None),
             down_fired: AtomicBool::new(false),
+            pending_answers: Arc::new(AtomicUsize::new(0)),
+            answer_drop_reported: AtomicBool::new(false),
         })
     }
 
@@ -690,6 +749,45 @@ impl HttpTransport {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    /// Posts one JSON-RPC frame to the endpoint (the shared leg of
+    /// requests, notifications, and server-request answers).
+    fn post_frame(&self, frame: &Value) -> Result<fr_net::http::HttpResponse, ProtocolError> {
+        post_frame_with(&self.url, &self.headers, self.fetch.as_ref(), frame)
+    }
+
+    /// Posts one frame whose reply is only a status check (the notify
+    /// arm).
+    fn post_frame_checked(&self, frame: &Value) -> Result<(), ProtocolError> {
+        post_frame_checked_with(&self.url, &self.headers, self.fetch.as_ref(), frame)
+    }
+
+    /// Answers one server-initiated request with method-not-found: this
+    /// client implements no server-to-client method, and the error frame
+    /// rides a fresh POST (the Streamable HTTP client-to-server leg).
+    ///
+    /// The POST runs on its own thread so a slow or hung endpoint can
+    /// never delay the response this stream is awaiting; a failed post
+    /// leaves the server waiting, which is worth one diagnostic. Queued
+    /// answers are bounded exactly like the stdio leg.
+    fn answer_server_request(&self, id: &Value) {
+        if !reserve_answer_slot(&self.pending_answers, &self.answer_drop_reported) {
+            return;
+        }
+        let reply = method_not_found_reply(id);
+        let url = self.url.clone();
+        let headers = self.headers.clone();
+        let fetch = Arc::clone(&self.fetch);
+        let pending = Arc::clone(&self.pending_answers);
+        std::thread::spawn(move || {
+            if let Err(error) = post_frame_checked_with(&url, &headers, fetch.as_ref(), &reply) {
+                crate::diagnostics::line(format!(
+                    "fr: mcp-client: the server-request answer did not reach the endpoint: {error}"
+                ));
+            }
+            let _ = pending.fetch_sub(1, Ordering::SeqCst);
+        });
     }
 
     /// Parses one SSE body for the frame with one request id, routing
@@ -723,19 +821,23 @@ impl HttpTransport {
                     data.push_str(payload.trim_start());
                     if let Ok(frame) = serde_json::from_str::<Value>(&data) {
                         data.clear();
+                        // A method-bearing frame is a server request or a
+                        // notification, never the response we await: an id
+                        // makes it a request (answered method-not-found
+                        // over a fresh POST, the Streamable HTTP
+                        // client-to-server leg), no id leaves it a
+                        // notification for the listener.
+                        if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                            if let Some(request_id) = frame.get("id") {
+                                self.answer_server_request(request_id);
+                            } else {
+                                let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                                deliver_notification(&self.listener, method, &params);
+                            }
+                            continue;
+                        }
                         if frame.get("id").and_then(Value::as_u64) == Some(id) {
                             return frame_outcome(&frame);
-                        }
-                        if let Some(method) = frame.get("method").and_then(Value::as_str) {
-                            let params = frame.get("params").cloned().unwrap_or(Value::Null);
-                            let listener = self
-                                .listener
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .clone();
-                            if let Some(listener) = listener {
-                                listener(method, &params);
-                            }
                         }
                     }
                 }
@@ -747,6 +849,84 @@ impl HttpTransport {
                 return Err(ProtocolError::Timeout);
             }
         }
+    }
+}
+
+/// Posts one JSON-RPC frame with the Streamable HTTP headers, answering
+/// the raw response (the shared body of requests and notifications).
+fn post_frame_with(
+    url: &str,
+    headers: &[(String, String)],
+    fetch: &dyn fr_net::http::Fetch,
+    frame: &Value,
+) -> Result<fr_net::http::HttpResponse, ProtocolError> {
+    let mut request_headers = vec![
+        ("content-type".to_owned(), "application/json".to_owned()),
+        (
+            "accept".to_owned(),
+            "application/json, text/event-stream".to_owned(),
+        ),
+    ];
+    request_headers.extend(headers.iter().cloned());
+    let body = serde_json::to_vec(frame)
+        .map_err(|error| ProtocolError::Framing(format!("frame encode: {error}")))?;
+    fetch
+        .fetch(fr_net::http::HttpRequest {
+            method: fr_net::http::HttpMethod::Post,
+            url: url.to_owned(),
+            headers: request_headers,
+            body: Some(body),
+        })
+        .map_err(|error| ProtocolError::Transport(error.message().to_owned()))
+}
+
+/// Posts one frame whose reply only needs a status check (the notify and
+/// server-request-answer arms).
+fn post_frame_checked_with(
+    url: &str,
+    headers: &[(String, String)],
+    fetch: &dyn fr_net::http::Fetch,
+    frame: &Value,
+) -> Result<(), ProtocolError> {
+    let response = post_frame_with(url, headers, fetch, frame)?;
+    if response.status < 200 || response.status >= 300 {
+        return Err(ProtocolError::Transport(format!(
+            "the endpoint answered HTTP {}",
+            response.status
+        )));
+    }
+    Ok(())
+}
+
+/// Reserves one answer thread slot; answers the false arm when the queue
+/// is full (reported at most once per transport).
+fn reserve_answer_slot(pending: &AtomicUsize, reported: &AtomicBool) -> bool {
+    if pending.fetch_add(1, Ordering::SeqCst) < MAX_CONCURRENT_ANSWERS {
+        return true;
+    }
+    let _ = pending.fetch_sub(1, Ordering::SeqCst);
+    if !reported.swap(true, Ordering::SeqCst) {
+        crate::diagnostics::line(format!(
+            "fr: mcp-client: dropped server-request answers (more than \
+             {MAX_CONCURRENT_ANSWERS} queued; further drops are silent)"
+        ));
+    }
+    false
+}
+
+/// Delivers one notification frame to the installed listener (the
+/// notification face both transports share).
+fn deliver_notification(
+    listener: &Mutex<Option<NotificationListener>>,
+    method: &str,
+    params: &Value,
+) {
+    let listener = listener
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(listener) = listener {
+        listener(method, params);
     }
 }
 
@@ -766,6 +946,16 @@ fn frame_outcome(frame: &Value) -> Result<Value, ProtocolError> {
         });
     }
     Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+}
+
+/// Renders the method-not-found reply for one server-initiated request,
+/// echoing its id verbatim (the id may be a string or a number).
+fn method_not_found_reply(id: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": METHOD_NOT_FOUND, "message": METHOD_NOT_FOUND_MESSAGE },
+    })
 }
 
 impl Transport for HttpTransport {
@@ -806,33 +996,17 @@ impl Transport for HttpTransport {
             "method": method,
             "params": params,
         });
-        let mut headers = vec![
-            ("content-type".to_owned(), "application/json".to_owned()),
-            (
-                "accept".to_owned(),
-                "application/json, text/event-stream".to_owned(),
-            ),
-        ];
-        headers.extend(self.headers.iter().cloned());
-        let response = self.fetch.fetch(fr_net::http::HttpRequest {
-            method: fr_net::http::HttpMethod::Post,
-            url: self.url.clone(),
-            headers,
-            body: Some(
-                serde_json::to_vec(&frame)
-                    .map_err(|error| ProtocolError::Framing(format!("request encode: {error}")))?,
-            ),
-        });
-        let response = match response {
+        let response = match self.post_frame(&frame) {
             Ok(response) => response,
-            Err(error) => {
+            Err(error @ ProtocolError::Transport(_)) => {
                 // A connection-level refusal (refused, unreachable,
                 // reset) is the HTTP generation's death signal (no
                 // standing SSE stream exists to watch); an HTTP status
                 // answer keeps the generation alive by contrast.
                 self.fire_down_hook();
-                return Err(ProtocolError::Transport(error.message().to_owned()));
+                return Err(error);
             }
+            Err(error) => return Err(error),
         };
         if canceled.load(Ordering::SeqCst) {
             return Err(ProtocolError::Canceled);
@@ -867,37 +1041,11 @@ impl Transport for HttpTransport {
                 "the server is disconnected".to_owned(),
             ));
         }
-        let frame = json!({
+        self.post_frame_checked(&json!({
             "jsonrpc": "2.0",
             "method": method,
             "params": params,
-        });
-        let mut headers = vec![
-            ("content-type".to_owned(), "application/json".to_owned()),
-            (
-                "accept".to_owned(),
-                "application/json, text/event-stream".to_owned(),
-            ),
-        ];
-        headers.extend(self.headers.iter().cloned());
-        let response =
-            self.fetch
-                .fetch(fr_net::http::HttpRequest {
-                    method: fr_net::http::HttpMethod::Post,
-                    url: self.url.clone(),
-                    headers,
-                    body: Some(serde_json::to_vec(&frame).map_err(|error| {
-                        ProtocolError::Framing(format!("notify encode: {error}"))
-                    })?),
-                })
-                .map_err(|error| ProtocolError::Transport(error.message().to_owned()))?;
-        if response.status < 200 || response.status >= 300 {
-            return Err(ProtocolError::Transport(format!(
-                "the endpoint answered HTTP {}",
-                response.status
-            )));
-        }
-        Ok(())
+        }))
     }
 
     fn set_listener(&self, listener: NotificationListener) {

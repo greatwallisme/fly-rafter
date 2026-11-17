@@ -127,13 +127,12 @@ impl MockMessages {
             let mut served = 0_usize;
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = vec![0_u8; 64 * 1024];
-                    let _ = stream.read(&mut buf);
+                    let _ = stream.set_nonblocking(false);
+                    let request = read_http_request(&mut stream);
                     // The auxiliary title request errors: its record stays
                     // logged, the provider work cancels, and no scripted
                     // body is consumed (the default assembly carries the
                     // title face on every session).
-                    let request = String::from_utf8_lossy(&buf).into_owned();
                     if request.contains("\"purpose\":\"session-title\"")
                         || request
                             .contains("Create a concise title for an AI coding-assistant session")
@@ -275,6 +274,41 @@ fn run_ptc(home: &TempHome, base_url: &str, patch: &Path, prompt: &str) -> std::
         .env("DEEPSEEK_BASE_URL", base_url)
         .output()
         .expect("the fr binary runs")
+}
+
+/// Reads one HTTP request off an accepted socket: the head plus exactly
+/// `Content-Length` bytes of body.
+///
+/// A single `read` is not enough: the body can arrive in several TCP
+/// segments, and a truncated request would miss the title marker below,
+/// so the scripted title request would consume a scripted body and shift
+/// every later turn by one (a load-dependent false failure).
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    while let Ok(read) = stream.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&request).into_owned();
+        let Some(head_end) = text.find("\r\n\r\n") else {
+            continue;
+        };
+        let length = text[..head_end]
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        if request.len() >= head_end + 4 + length {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&request).into_owned()
 }
 
 /// The last boot's child stderr (the failure triage surface).

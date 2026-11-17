@@ -3,15 +3,16 @@
 //! handshake negotiation, the paginated tool list, the list-changed
 //! notification, the cancellation predicate, and the timeout arm.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::{
-    Handshake, NOTIFICATION_TOOLS_LIST_CHANGED, PROTOCOL_VERSION, ProtocolError, ResourceOp,
-    Transport, handshake, list_tools, resource_request,
+    Handshake, METHOD_NOT_FOUND, METHOD_NOT_FOUND_MESSAGE, NOTIFICATION_TOOLS_LIST_CHANGED,
+    PROTOCOL_VERSION, ProtocolError, ResourceOp, Transport, handshake, list_tools,
+    resource_request,
 };
 
 /// The scripted responder: `(method, params) -> result or rpc error`.
@@ -163,10 +164,21 @@ fn server_responder() -> impl Fn(&str, &Value) -> Result<Value, (i64, String)> +
 
 /// The fake stdio MCP server fed to `sh` (a newline-delimited JSON-RPC
 /// responder): the process exercises the real `StdioTransport` spawn,
-/// stdin write, and stdout reader thread, not a mocked seam.
+/// stdin write, and stdout reader thread, not a mocked seam. A frame
+/// carrying an id it does not recognize as its own request is a
+/// server-initiated request or the client's answer to one; the script
+/// echoes every such frame to stdout as `Echoed: <text>` so the test can
+/// read what came back.
 const FAKE_STDIO_SERVER: &str = r#"
+answered=false
+emitted=false
 while IFS= read -r line; do
   case "$line" in
+    *'"error"'*)
+      case "$line" in
+        *'"code":-32601'*) answered=true ;;
+      esac
+      continue ;;
     *'"method"'*) ;;
     *) continue ;;
   esac
@@ -175,7 +187,11 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"sh-fake","version":"1"},"instructions":"  Keep things tidy.\\n"}}\n' "$id" ;;
     *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"tool-a","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+      if [ "$emitted" = false ]; then
+        emitted=true
+        printf '{"jsonrpc":"2.0","id":"srv-1","method":"sampling/createMessage","params":{}}\n'
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"tool-a","inputSchema":{"type":"object"}}],"sawMethodNotFound":%s}}\n' "$id" "$answered" ;;
     *'"method":"tools/call"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id" ;;
     *)
@@ -183,6 +199,60 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// A server that floods the client with server-initiated requests before
+/// it serves any client request: enough answers to overrun the stdin pipe
+/// (64 KiB) while the child is still writing its own stdout.
+const FLOODING_SERVER: &str = r#"
+i=0
+while [ "$i" -lt 2000 ]; do
+  printf '{"jsonrpc":"2.0","id":"srv-%s","method":"sampling/createMessage","params":{}}\n' "$i"
+  i=$((i+1))
+done
+while IFS= read -r line; do
+  case "$line" in
+    *'"method"'*) ;;
+    *) continue ;;
+  esac
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"flood","version":"1"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+    *) ;;
+  esac
+done
+"#;
+
+#[test]
+fn the_reader_never_waits_on_an_answer_write() {
+    // The server emits 2000 requests before reading anything, so the
+    // answers overrun the stdin pipe. Answering inline on the reader
+    // thread would block that thread on the stdin lock while the child
+    // blocks writing stdout: neither side can move, and the handshake
+    // below times out. The reader must keep draining stdout, which lets
+    // the child finish and start reading its stdin.
+    let env = std::collections::HashMap::new();
+    let transport = super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), FLOODING_SERVER.to_owned()],
+        &env,
+        None,
+    )
+    .unwrap_or_else(|error| panic!("the flooding server must spawn: {error}"));
+    let handshake_result = handshake(transport.as_ref())
+        .unwrap_or_else(|error| panic!("the flood must not deadlock the reader: {error}"));
+    assert_eq!(handshake_result.protocol_version, PROTOCOL_VERSION);
+    let tools = list_tools(
+        transport.as_ref(),
+        10_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("the post-flood request must land: {error}"));
+    assert_eq!(tools.len(), 0, "the flooding server lists no tools");
+    transport.close();
+}
 
 /// One real `StdioTransport` over the scripted shell server.
 fn spawn_scripted_stdio() -> Arc<super::StdioTransport> {
@@ -194,6 +264,47 @@ fn spawn_scripted_stdio() -> Arc<super::StdioTransport> {
         None,
     )
     .unwrap_or_else(|error| panic!("the scripted server must spawn: {error}"))
+}
+
+/// One raw `tools/list` reply (the aggregated `list_tools` keeps only the
+/// tool array; this preserves the scripted server's report fields).
+fn raw_tools_list(transport: &dyn Transport, canceled: &Arc<AtomicBool>) -> Value {
+    super::timed_request(transport, "tools/list", json!({}), 5_000.0, canceled)
+        .unwrap_or_else(|error| panic!("list must succeed: {error}"))
+}
+
+#[test]
+fn stdio_transport_answers_a_server_request_with_method_not_found() {
+    // A server-initiated request (sampling/roots/elicitation) carries an
+    // id and a method. Dropping it leaves the server waiting forever, so
+    // the reader must answer `-32601` with the id echoed. The scripted
+    // server emits one `sampling/createMessage` request, and reports on
+    // the next `tools/list` whether it observed the answer.
+    let transport = spawn_scripted_stdio();
+    let () = handshake(transport.as_ref())
+        .map_or_else(|error| panic!("handshake must succeed: {error}"), |_| ());
+    let canceled = Arc::new(AtomicBool::new(false));
+    let first = raw_tools_list(transport.as_ref(), &canceled);
+    assert_eq!(
+        first.get("sawMethodNotFound").and_then(Value::as_bool),
+        Some(false),
+        "the answer cannot have landed before the request was emitted: {first}"
+    );
+    // The reader answers on its own thread; the second round trip
+    // observes the write once it lands.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = raw_tools_list(transport.as_ref(), &canceled);
+        if reply.get("sawMethodNotFound").and_then(Value::as_bool) == Some(true) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never observed a method-not-found answer: {reply}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    transport.close();
 }
 
 #[test]
@@ -424,6 +535,87 @@ fn json_reply(body: &str, result: &Value) -> String {
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     )
+}
+
+#[test]
+fn http_transport_answers_a_server_request_with_method_not_found() {
+    // The SSE body interleaves a server-initiated request with the
+    // awaited response. The client must POST a `-32601` error frame for
+    // it (echoing the string id) instead of dropping the request.
+    let server = spawn_http_server(|body| {
+        if body.contains(r#""method":"tools/list""#) {
+            let id = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|frame| frame.get("id").cloned())
+                .unwrap_or(Value::Null);
+            let request =
+                json!({ "jsonrpc": "2.0", "id": "srv-9", "method": "roots/list", "params": {} })
+                    .to_string();
+            let response =
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }).to_string();
+            let stream =
+                format!("event: message\ndata: {request}\n\nevent: message\ndata: {response}\n\n");
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{stream}",
+                stream.len()
+            )
+        } else if body.contains(r#""method":"initialize""#) {
+            json_reply(
+                body,
+                &json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "sse-fake", "version": "1" },
+                }),
+            )
+        } else {
+            json_reply(body, &json!({}))
+        }
+    });
+    let transport = super::HttpTransport::new(
+        format!("http://127.0.0.1:{}/mcp", server.port),
+        Vec::new(),
+        Arc::new(fr_net::http::UreqFetch::new()),
+    );
+    let () = handshake(transport.as_ref())
+        .map_or_else(|error| panic!("handshake must succeed: {error}"), |_| ());
+    let tools = list_tools(
+        transport.as_ref(),
+        5_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("list must succeed: {error}"));
+    assert_eq!(tools.len(), 0, "the fake lists no tools: {tools:?}");
+    // The answer rides its own POST; wait for the recorded request.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let requests = server
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(answer) = requests
+            .iter()
+            .find(|request| request.contains(&format!(r#""code":{METHOD_NOT_FOUND}"#)))
+        {
+            assert!(
+                answer.contains(r#""id":"srv-9""#),
+                "the answer echoes the server's id verbatim: {answer}"
+            );
+            assert!(
+                answer.contains(METHOD_NOT_FOUND_MESSAGE),
+                "the answer carries the verbatim message: {answer}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no method-not-found answer was posted: {requests:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    server.stop.store(true, Ordering::Release);
+    let _ = server.thread.join();
 }
 
 #[test]
@@ -708,6 +900,39 @@ fn resource_operations_carry_server_owned_parameters() {
         .unwrap_or_else(|error| panic!("read must succeed: {error}"))
         .get("contents")
         .is_some()
+    );
+}
+
+#[test]
+fn a_uri_less_read_is_rejected_before_the_wire() {
+    // A model can omit `uri` (nothing in the tool argument shapes stops
+    // it): sending `{"uri": ""}` would reach the server as a malformed
+    // read instead of a rejected call. The rejection happens before any
+    // frame is written.
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&requests);
+    let transport = MockTransport::new(move |_method, _| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({}))
+    });
+    let outcome = resource_request(
+        transport.as_ref(),
+        ResourceOp::Read,
+        None,
+        None,
+        1_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    );
+    assert_eq!(
+        outcome,
+        Err(ProtocolError::Framing(
+            "resources/read requires uri".to_owned()
+        ))
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "a malformed read never rides the wire"
     );
 }
 
