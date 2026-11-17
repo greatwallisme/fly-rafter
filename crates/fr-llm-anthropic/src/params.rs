@@ -20,6 +20,7 @@ use crate::config::{CacheRetention, ThinkingBudgets};
 use crate::estimate::clamp_max_tokens_to_context;
 use crate::models::{LevelMapping, ModelDescriptor, ThinkingLevel};
 use fr_llm::adapter::GenerateOptions;
+use fr_llm::js_string::trim_ecmascript;
 
 /// The OAuth identity beta (pi-ai `getBetaFeatures`,
 /// anthropic-messages.ts:1106).
@@ -223,7 +224,7 @@ pub fn resolve_betas(
     if let Some(explicit) = explicit_beta {
         let mut betas = Vec::new();
         for part in explicit.split(',') {
-            let part = part.trim();
+            let part = trim_ecmascript(part);
             if !part.is_empty() {
                 push(&mut betas, part);
             }

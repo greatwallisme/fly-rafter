@@ -14,6 +14,7 @@ pub mod assistant_stream;
 pub mod attribution;
 pub mod error;
 pub mod generation;
+pub mod js_string;
 pub mod plugin_shell;
 pub mod projection;
 pub mod retry_policy;

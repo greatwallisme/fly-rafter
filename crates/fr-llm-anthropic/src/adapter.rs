@@ -55,6 +55,7 @@ use fr_llm::error::{
     ABORTED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, INVALID_CREDENTIAL_CODE, LlmError,
     MISSING_CREDENTIAL_CODE, TIMEOUT_CODE, TRANSPORT_CODE,
 };
+use fr_llm::js_string::trim_ecmascript;
 use fr_llm::projection::{
     ImageRepresentation, ImageRequestBudget, content_has_image, offloaded_image_text,
     project_offloaded_images, request_image_dimensions, required_image_offload,
@@ -1115,7 +1116,7 @@ fn has_auth_header(headers: &[(String, String)]) -> bool {
         (name.eq_ignore_ascii_case("authorization")
             || name.eq_ignore_ascii_case("x-api-key")
             || name.eq_ignore_ascii_case("cf-aig-authorization"))
-            && !value.trim().is_empty()
+            && !trim_ecmascript(value).is_empty()
     })
 }
 
@@ -1471,7 +1472,7 @@ fn error_event_of_response(status: u16, body: Box<dyn Read + Send>) -> RequestFa
     if fr_net::http::is_refused_redirect(status) {
         return RequestFailure::event(CONNECTION_ERROR_MESSAGE);
     }
-    let message = if text.trim().is_empty() {
+    let message = if trim_ecmascript(&text).is_empty() {
         format!("{status} status code (no body)")
     } else {
         match serde_json::from_str::<Value>(&text) {

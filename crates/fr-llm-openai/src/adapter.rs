@@ -57,6 +57,7 @@ use fr_llm::error::{
     ABORTED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, INVALID_CREDENTIAL_CODE, LlmError,
     MISSING_CREDENTIAL_CODE, TIMEOUT_CODE, TRANSPORT_CODE,
 };
+use fr_llm::js_string::trim_ecmascript;
 use fr_llm::projection::{
     ImageRepresentation, ImageRequestBudget, content_has_image, offloaded_image_text,
     project_offloaded_images, request_image_dimensions, required_image_offload,
@@ -1118,7 +1119,7 @@ fn has_auth_header(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(name, value)| {
         (name.eq_ignore_ascii_case("authorization")
             || name.eq_ignore_ascii_case("cf-aig-authorization"))
-            && !value.trim().is_empty()
+            && !trim_ecmascript(value).is_empty()
     })
 }
 

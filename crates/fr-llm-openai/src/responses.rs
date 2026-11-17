@@ -22,6 +22,8 @@ use fr_wire::message::{KnownMessageSource, MessageSource};
 use fr_wire::{ContentBlock, KnownContentBlock};
 use serde_json::{Map, Value};
 
+use fr_llm::js_string::utf16_len;
+
 use crate::compat::ResolvedResponsesCompat;
 use crate::config::CacheRetention;
 use crate::convert::{ImageResolver, image_data_url, sanitize_surrogates, tool_arguments};
@@ -332,8 +334,10 @@ fn assistant_items(
                 ));
                 let msg_id = match &parsed {
                     Some(signature) if !signature.id.is_empty() => {
-                        // OpenAI requires ids of at most 64 characters.
-                        if signature.id.chars().count() > 64 {
+                        // OpenAI requires ids of at most 64 characters; the
+                        // reference measures with `id.length`, so the limit
+                        // is 64 UTF-16 code units.
+                        if utf16_len(&signature.id) > 64 {
                             format!("msg_{}", crate::hash::short_hash(&signature.id))
                         } else {
                             signature.id.clone()
@@ -1232,7 +1236,7 @@ mod tests {
         let normalized =
             normalize_tool_call_id_responses(&format!("{long_call}|fc_i"), "openai", "openai");
         let (call_part, item_part) = normalized.split_once('|').expect("pipe kept");
-        assert_eq!(call_part.chars().count(), 64, "parts cap at 64");
+        assert_eq!(utf16_len(call_part), 64, "parts cap at 64 code units");
         assert_eq!(call_part.trim_end_matches('_'), call_part);
         assert_eq!(item_part, "fc_i");
     }

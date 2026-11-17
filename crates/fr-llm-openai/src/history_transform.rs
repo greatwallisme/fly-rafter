@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 
 use fr_llm::adapter::RequestMessage;
+use fr_llm::js_string::{sanitize_ascii_id, slice_to_utf16_len, trim_ecmascript, utf16_len};
 use fr_wire::ids::{MessageId, ToolCallId};
 use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
 use fr_wire::{ContentBlock, KnownContentBlock, RawObject};
@@ -85,46 +86,35 @@ fn replace_images_with_placeholder(
     result
 }
 
-/// The tool-call id normalizer for Responses-pipeline ids
-/// (`normalizeToolCallId`, openai-completions.ts:1202-1226).
+/// The tool-call id normalizer for Chat-Completions ids
+/// (`normalizeToolCallId`, openai-completions.ts:872-893).
 ///
 /// Pipe-separated `{call_id}|{item_id}` ids are sanitized, joined, and
 /// hash-shortened over the 40-character `OpenAI` limit; plain ids truncate
-/// only for the `openai` provider.
+/// only for the `openai` provider. Every limit and cut is JavaScript string
+/// semantics — UTF-16 code units — so an astral-plane id occupies two units
+/// against the provider's own count.
 #[must_use]
 pub fn normalize_tool_call_id(id: &str, provider: &str) -> String {
     if let Some(separator) = id.find('|') {
-        let sanitize = |text: &str| -> String {
-            text.chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect()
-        };
-        let call_id = sanitize(&id[..separator]);
-        let item_id = sanitize(&id[separator + 1..]);
+        let call_id = sanitize_ascii_id(&id[..separator]);
+        let item_id = sanitize_ascii_id(&id[separator + 1..]);
         let combined = if item_id.is_empty() {
             call_id.clone()
         } else {
             format!("{call_id}_{item_id}")
         };
-        if combined.chars().count() <= 40 {
+        if utf16_len(&combined) <= 40 {
             return combined;
         }
         let hash = short_hash(id)[..8].to_owned();
-        let keep = 40usize
-            .saturating_sub(hash.chars().count())
-            .saturating_sub(1);
+        let keep = 40usize.saturating_sub(utf16_len(&hash)).saturating_sub(1);
         let prefix_len = keep.max(1);
-        let prefix: String = call_id.chars().take(prefix_len).collect();
+        let prefix = slice_to_utf16_len(&call_id, prefix_len);
         return format!("{prefix}_{hash}");
     }
     if provider == "openai" {
-        return id.chars().take(40).collect();
+        return slice_to_utf16_len(id, 40).to_owned();
     }
     id.to_owned()
 }
@@ -146,22 +136,13 @@ pub enum IdNormalization {
 /// openai-responses.ts:31, verbatim).
 const RESPONSES_TOOL_CALL_PROVIDERS: [&str; 3] = ["openai", "openai-codex", "opencode"];
 
-/// One Responses id part (`normalizeIdPart`, responses-shared.ts:154-158):
+/// One Responses id part (`normalizeIdPart`, responses-shared.ts:66-70):
 /// every character outside `[a-zA-Z0-9_-]` becomes `_`, the part caps at
-/// 64 characters, and trailing underscores strip.
+/// 64 UTF-16 code units, and trailing underscores strip.
 #[must_use]
 fn normalize_id_part(part: &str) -> String {
-    let sanitized: String = part
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let capped: String = sanitized.chars().take(64).collect();
+    let sanitized = sanitize_ascii_id(part);
+    let capped = slice_to_utf16_len(&sanitized, 64);
     capped.trim_end_matches('_').to_owned()
 }
 
@@ -171,7 +152,7 @@ fn normalize_id_part(part: &str) -> String {
 #[must_use]
 fn build_foreign_responses_item_id(item_id: &str) -> String {
     let normalized = format!("fc_{}", short_hash(item_id));
-    normalized.chars().take(64).collect()
+    slice_to_utf16_len(&normalized, 64).to_owned()
 }
 
 /// The Responses pipeline's tool-call id normalizer
@@ -286,7 +267,7 @@ fn transform_assistant_content(
             ContentBlock::Known(KnownContentBlock::Reasoning { text }) => {
                 if same_model {
                     Some(block.clone())
-                } else if text.trim().is_empty() {
+                } else if trim_ecmascript(text).is_empty() {
                     None
                 } else {
                     Some(ContentBlock::Known(KnownContentBlock::Text {
@@ -551,7 +532,7 @@ mod tests {
         let long_call = "c".repeat(50);
         let long = format!("{long_call}|item");
         let normalized = normalize_tool_call_id(&long, "github-copilot");
-        assert!(normalized.chars().count() <= 40);
+        assert!(utf16_len(&normalized) <= 40);
         // `prefix_hash` shape: prefix = 40 - 8 - 1 chars, then the hash.
         let hash = short_hash(&long);
         let sliced = &hash[..8];
@@ -560,16 +541,60 @@ mod tests {
         assert_eq!(&normalized[separator + 1..], sliced);
         assert_eq!(normalize_tool_call_id("plain_id", "openrouter"), "plain_id");
         assert_eq!(
-            normalize_tool_call_id(&"x".repeat(45), "openai")
-                .chars()
-                .count(),
+            utf16_len(&normalize_tool_call_id(&"x".repeat(45), "openai")),
             40
         );
         assert_eq!(
-            normalize_tool_call_id(&"x".repeat(45), "deepseek")
-                .chars()
-                .count(),
+            utf16_len(&normalize_tool_call_id(&"x".repeat(45), "deepseek")),
             45
+        );
+    }
+
+    /// The limits count UTF-16 code units, and the sanitizer matches per
+    /// code unit (the pattern carries no `u` flag): an astral character is
+    /// two units and becomes two underscores. Scalar counting accepted a
+    /// 40-emoji id as "40 characters" (80 units, over the provider limit)
+    /// and emitted one underscore where the reference emits two.
+    #[test]
+    fn normalizes_astral_ids_by_code_units() {
+        let astral = "\u{1F600}";
+        // A plain `openai` id of 40 emoji is 80 units -> cut to 20 emoji.
+        let twenty = astral.repeat(20);
+        assert_eq!(normalize_tool_call_id(&astral.repeat(40), "openai"), twenty);
+        assert_eq!(
+            utf16_len(&normalize_tool_call_id(&astral.repeat(40), "openai")),
+            40
+        );
+        // Non-`openai` long ids still pass through untouched.
+        assert_eq!(
+            normalize_tool_call_id(&astral.repeat(40), "deepseek"),
+            astral.repeat(40)
+        );
+        // The sanitizer turns one astral character into two underscores.
+        assert_eq!(
+            normalize_tool_call_id(&format!("call{astral}id|x"), "github-copilot"),
+            "call__id_x"
+        );
+        // The Responses part cap counts units too, and its trailing-underscore
+        // strip is why an all-underscore part reduces to nothing (an astral
+        // character sanitizes to two underscores that the strip then drops).
+        assert_eq!(
+            normalize_tool_call_id_responses(&astral.repeat(40), "deepseek", "deepseek"),
+            "",
+            "80 units sanitize to 80 underscores, cap to 64, strip them all"
+        );
+        assert_eq!(
+            normalize_tool_call_id_responses(&format!("a{astral}"), "deepseek", "deepseek"),
+            "a",
+            "the astral pair's two underscores strip from the tail"
+        );
+        // A 33-astral-char part (66 units) caps at 64 units = 32 pairs, i.e.
+        // 64 underscores that strip; the scalar count would have stopped at
+        // 64 characters and kept 64 underscores too — both agree only here,
+        // so the discriminating case is the leading-text one above.
+        assert_eq!(
+            normalize_tool_call_id_responses(&format!("lead{astral}"), "deepseek", "deepseek"),
+            "lead"
         );
     }
 

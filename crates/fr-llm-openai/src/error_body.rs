@@ -8,6 +8,8 @@
 //! `$metadata`/`$response` chains, plain-object sniffing, stream-like
 //! bodies) are unreachable — noted where the dsh source carries them.
 
+use fr_llm::js_string::{slice_to_utf16_len, trim_ecmascript, utf16_len};
+
 /// The display cap shared by every extracted body (error-body.ts:16).
 pub const MAX_PROVIDER_ERROR_BODY_CHARS: usize = 4000;
 
@@ -49,7 +51,9 @@ pub fn normalize(status: Option<u16>, body_text: &str) -> NormalizedProviderErro
 /// on the fr face because the raw body arrives directly).
 #[must_use]
 fn extract_body(body_text: &str) -> Option<String> {
-    let trimmed = body_text.trim();
+    // ECMAScript trim: a body padded with U+FEFF is blank in the reference
+    // and would otherwise survive here as a non-empty body.
+    let trimmed = trim_ecmascript(body_text);
     if trimmed.is_empty() {
         return None;
     }
@@ -85,14 +89,20 @@ pub fn format_provider_error(norm: &NormalizedProviderError, prefix: Option<&str
     )
 }
 
-/// Cap one error text (error-body.ts `truncateErrorText` verbatim).
+/// Cap one error text (error-body.ts `truncateErrorText`).
+///
+/// The reference measures and slices with JavaScript string semantics —
+/// UTF-16 code units — so this does too: a 4000-unit cap keeps 2000
+/// astral-plane characters, and the `[truncated N chars]` count reports
+/// code units. Counting Rust scalar values kept twice the text and halved
+/// the reported count, a visibly different display string.
 #[must_use]
 pub fn truncate_error_text(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+    let total = utf16_len(text);
+    if total <= max_chars {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(max_chars).collect();
-    let total = text.chars().count();
+    let kept = slice_to_utf16_len(text, max_chars);
     format!("{kept}... [truncated {} chars]", total - max_chars)
 }
 
@@ -134,10 +144,30 @@ mod tests {
     }
 
     #[test]
+    fn truncate_counts_utf16_code_units() {
+        let astral = "\u{1F600}";
+        let text = format!("{}TAIL", astral.repeat(4000));
+        assert_eq!(utf16_len(&text), 8004);
+        assert_eq!(text.chars().count(), 4004);
+        let truncated = truncate_error_text(&text, MAX_PROVIDER_ERROR_BODY_CHARS);
+        assert!(truncated.starts_with(&astral.repeat(2000)));
+        assert!(truncated.ends_with("... [truncated 4004 chars]"));
+        // Exactly at the cap nothing truncates; one unit over does.
+        let at_cap = astral.repeat(2000);
+        assert_eq!(truncate_error_text(&at_cap, 4000), at_cap);
+        let over = format!("{at_cap}a");
+        assert!(truncate_error_text(&over, 4000).ends_with("... [truncated 1 chars]"));
+    }
+
+    #[test]
     fn normalize_drops_blank_bodies_and_pins_the_no_status_text() {
         let norm = normalize(None, "");
         assert_eq!(norm.status, None);
         assert_eq!(norm.body, None);
         assert_eq!(norm.message, "(no status code or body)");
+        // A body of only U+FEFF is blank in ECMAScript and drops too.
+        let zw = normalize(Some(500), "\u{FEFF}");
+        assert_eq!(zw.body, None);
+        assert_eq!(zw.message, "500 status code (no body)");
     }
 }

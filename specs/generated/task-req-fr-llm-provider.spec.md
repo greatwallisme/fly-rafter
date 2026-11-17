@@ -239,6 +239,57 @@ satisfies: [REQ-FR-LLM]
   当 规范化时
   那么 首者去空白返回原值、次者报 empty、末者报 illegalCharacters
 
+### Rule: js-string-semantics — JavaScript 字符串语义（2026-11-17 doc/review M06 P2-5 / M07 P1-1·P1-2）
+
+参考实现是 TypeScript，凡长度检查、切片、trim 都在 JavaScript 字符串语义上：
+`String.prototype.length`/`slice` 按 UTF-16 code unit 计（星平面字符占两位），
+`String.prototype.trim` 裁 ECMAScript `WhiteSpace ∪ LineTerminator`（含 U+FEFF、
+不含 U+0085 与 U+180E）；无 `u` flag 的正则按 code unit 匹配（一个星平面字符
+变两个下划线）。Rust 的 `chars()` 与 `str::trim()` 在三点上都不同，凡与其对位的
+判断必须经 `fr_llm::js_string` 的共享助手。
+
+场景: UTF-16 计数与切片
+  测试: slice_stops_at_the_code_unit_budget
+  假设 文本含星平面字符，上限为 UTF-16 code unit 数
+  当 按参考实现的 slice 语义截断时
+  那么 计数按 code unit（一个星平面字符记 2），截断结果不超过上限；跨在代理对中间的切割停在该字符之前（孤立代理无 Rust 编码，from_utf16_lossy 会把未丢失的字符换成 U+FFFD）
+
+场景: ECMAScript trim 集
+  测试: trim_uses_the_ecmascript_set
+  假设 文本两端分别为空白、U+FEFF、U+0085、U+180E、U+3000、U+2028
+  当 按参考实现的 trim 语义裁剪时
+  那么 空白与 U+FEFF 裁剪、U+0085 与 U+180E 保留——与 Rust `str::trim` 在两个方向上相反
+
+场景: 无 u flag 正则逐 code unit 替换
+  测试: sanitize_replaces_per_code_unit
+  假设 id 含星平面字符与 `[A-Za-z0-9_-]` 之外字符
+  当 执行参考实现的 `replace(/[^a-zA-Z0-9_-]/g, "_")` 时
+  那么 一个星平面字符产出两个下划线（按字符计数会产出一个，与参考实现不同）
+
+场景: 错误体截断按 code unit 计数
+  测试: truncate_counts_utf16_code_units
+  假设 错误体含 4000 个星平面字符后接 TAIL（8004 code unit）
+  当 按 4000 上限截断时
+  那么 保留 2000 个星平面字符，摘要报 truncated 4004 chars；按标量计数会保留 4000 个并报 4，展示文本与计数均错
+
+场景: tool-call id 归一并按 code unit 限额
+  测试: normalizes_astral_ids_by_code_units
+  假设 tool-call id 含星平面字符，路由分别为 openai（40）与 anthropic（64）
+  当 归一化 id 时
+  那么 40/64 限额按 code unit 计（40 个星平面字符 = 80 unit，openai 臂裁到 20 个），sanitize 每 code unit 产出一个下划线，Responses 部件的尾部下划线裁剪随后生效
+
+场景: API key 的 U+FEFF 静默裁剪
+  测试: normalize_api_key_strips_the_zero_width_pad
+  假设 从网页复制的 key 两端带不可见 U+FEFF
+  当 规范化时
+  那么 U+FEFF 被静默修剪并接受（dsh 同语义）；Rust `str::trim` 会保留它，可打印 ASCII 判定随即拒绝一个肉眼完全正常的 key
+
+场景: 空白判定用 ECMAScript 集
+  测试: zero_width_padding_counts_as_blank
+  假设 消息文本块仅由 U+FEFF 组成，或 U+FEFF 后接真实正文
+  当 构造协议请求时
+  那么 前者按空白丢弃（Rust `str::trim` 会保留它并发出参考实现不发的文本块），后者原样携带
+
 ### Rule: attribution — 产品归因头
 
 场景: attribution 头格式与不可抑制

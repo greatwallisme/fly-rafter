@@ -13,6 +13,8 @@ use fr_wire::message::{KnownMessageSource, MessageSource};
 use fr_wire::{ContentBlock, KnownContentBlock};
 use serde_json::{Map, Value};
 
+use fr_llm::js_string::trim_ecmascript;
+
 use crate::compat::ResolvedCompletionsCompat;
 use crate::history_transform::{RouteIdentity, Turn};
 use crate::text::content_text;
@@ -268,7 +270,9 @@ fn convert_assistant(
     let text_parts: Vec<&str> = content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Known(KnownContentBlock::Text { text }) if !text.trim().is_empty() => {
+            ContentBlock::Known(KnownContentBlock::Text { text })
+                if !trim_ecmascript(text).is_empty() =>
+            {
                 Some(sanitize_surrogates(text))
             }
             _ => None,
@@ -279,7 +283,7 @@ fn convert_assistant(
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Known(KnownContentBlock::Reasoning { text })
-                if !text.trim().is_empty() =>
+                if !trim_ecmascript(text).is_empty() =>
             {
                 Some(sanitize_surrogates(text))
             }

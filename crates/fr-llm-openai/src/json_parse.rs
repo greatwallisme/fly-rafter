@@ -21,6 +21,7 @@
 //! content-equivalent (see the differential tests, pinned against node runs
 //! of the vendored source).
 
+use fr_llm::js_string::trim_ecmascript;
 use serde_json::Value;
 
 /// JS `String.prototype.substring` clamping and swap semantics, needed by the
@@ -568,7 +569,7 @@ fn normalize_js_numbers(value: Value) -> Value {
 /// npm `parseJSON` entry: trims, rejects blank input (the pi-ai wrapper
 /// already guards), and parses at `Allow.ALL`.
 fn parse_partial(input: &str) -> Result<Raw, LenientError> {
-    let trimmed = input.trim();
+    let trimmed = trim_ecmascript(input);
     if trimmed.is_empty() {
         return Err(LenientError);
     }
@@ -588,7 +589,7 @@ pub fn parse_streaming_json(partial_json: Option<&str>) -> Value {
     let Some(text) = partial_json else {
         return Value::Object(serde_json::Map::new());
     };
-    if text.trim().is_empty() {
+    if trim_ecmascript(text).is_empty() {
         return Value::Object(serde_json::Map::new());
     }
     // parseJsonWithRepair: strict, then repaired-strict only when the

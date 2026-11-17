@@ -24,6 +24,8 @@ use fr_wire::message::{KnownMessageSource, MessageSource};
 use fr_wire::{ContentBlock, KnownContentBlock};
 use serde_json::{Map, Value};
 
+use fr_llm::js_string::trim_ecmascript;
+
 use crate::compat::AnthropicCompat;
 use crate::history_transform::{RouteIdentity, Turn};
 
@@ -318,7 +320,9 @@ fn convert_user(content: &[ContentBlock], ctx: &ConvertContext<'_>, params: &mut
     let parts: Vec<Value> = content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Known(KnownContentBlock::Text { text }) if !text.trim().is_empty() => {
+            ContentBlock::Known(KnownContentBlock::Text { text })
+                if !trim_ecmascript(text).is_empty() =>
+            {
                 Some(text_block(text))
             }
             ContentBlock::Known(KnownContentBlock::Image { attachment, .. }) => {
@@ -349,7 +353,9 @@ fn convert_assistant(
     let mut blocks: Vec<Value> = Vec::new();
     for block in content {
         match block {
-            ContentBlock::Known(KnownContentBlock::Text { text }) if !text.trim().is_empty() => {
+            ContentBlock::Known(KnownContentBlock::Text { text })
+                if !trim_ecmascript(text).is_empty() =>
+            {
                 blocks.push(text_block(text));
             }
             ContentBlock::Known(KnownContentBlock::Reasoning { text }) => {
@@ -365,7 +371,7 @@ fn convert_assistant(
                     continue;
                 }
                 let has_signature = signature.is_some();
-                if text.trim().is_empty() && !has_signature {
+                if trim_ecmascript(text).is_empty() && !has_signature {
                     continue;
                 }
                 match signature {
@@ -834,6 +840,43 @@ mod tests {
             &context,
         );
         assert_eq!(converted, [] as [Value; 0]);
+    }
+
+    /// A text block padded only with U+FEFF is blank in the reference's
+    /// ECMAScript trim, so it drops. Rust's own `trim` keeps U+FEFF and
+    /// would emit a text block the reference never sends.
+    #[test]
+    fn zero_width_padding_counts_as_blank() {
+        let zw = "\u{FEFF}";
+        let blank_user = KnownMessage::User {
+            id: MessageId::new("u"),
+            content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: zw.to_owned(),
+            })],
+            source: MessageSource::Known(KnownMessageSource::User {
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        };
+        let profile = compat();
+        let context = ctx(&profile);
+        let converted = convert_messages(&turns(vec![durable(blank_user)]), &context);
+        assert_eq!(converted, [] as [Value; 0], "ZWNBSP-only user text drops");
+        // Text with a real body keeps the ZWNBSP in place: the trim only
+        // decides blankness, it does not rewrite the content.
+        let padded = KnownMessage::User {
+            id: MessageId::new("u"),
+            content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: format!("{zw}real"),
+            })],
+            source: MessageSource::Known(KnownMessageSource::User {
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        };
+        let converted = convert_messages(&turns(vec![durable(padded)]), &context);
+        assert_eq!(converted.len(), 1);
+        assert_eq!(converted[0]["content"][0]["text"], format!("{zw}real"));
     }
 }
 // Rust guideline compliant 2026-10-27

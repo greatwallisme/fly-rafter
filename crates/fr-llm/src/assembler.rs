@@ -5,6 +5,7 @@
 //! assistant blocks from a chunk stream while logging the raw chunks for
 //! replay fidelity.
 
+use crate::js_string::trim_ecmascript;
 use fr_wire::call_config::{FinishReasonKind, TokenUsage};
 use fr_wire::{
     ContentBlock, FinishReason, KnownContentBlock, KnownStreamChunk, ReplayEnvelope, StreamChunk,
@@ -279,7 +280,7 @@ impl BlockAssembler {
             })
             .filter(|block| {
                 matches!(block, ContentBlock::Known(KnownContentBlock::Text { text } | KnownContentBlock::Reasoning { text })
-                    if !text.trim().is_empty())
+                    if !trim_ecmascript(text).is_empty())
             })
             .collect()
     }
