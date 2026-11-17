@@ -291,6 +291,19 @@ Scenario: 预步失败使 step 失败
   当 预步运行时
   那么 step 边界失败并保留 skills service call failed 诊断，不静默跳过
 
+### Rule: mailbox-wake — 入队唤醒（2026-11-17 doc/review M08 P1-2）
+
+命令由 driver 线程消费，因此任何命令在 driver 停驻 `wait_idle` 期间入队都必须唤醒该等待，
+否则命令永不消费：`status` 一直把队列折成 `running`，headless 的完成栅栏永不解除，运行挂到超时。
+不唤醒型注入（dsh `inject`）仍然只是「唤醒但不开启 turn」——driver 经 `apply_commands` 把消息
+拼进 inbox 后重新停驻，与 dsh「inject 从不发起 driver activity」的契约一致。
+
+Scenario: 不唤醒型注入唤醒已停驻的 driver
+  Test: a_non_waking_injection_wakes_a_parked_driver
+  假设 driver 线程已停驻在 `wait_idle`
+  当 以 `wakeup: false` 入队一条注入消息时
+  那么 该线程被唤醒、命令留在队列供 `apply_commands` 消费，且唤醒本身不开启 turn
+
 ### Rule: projection-registration — turnBoundary/inbox 投影注册（2026-11-12 用户裁载体 A+inbox 同片）
 
 Scenario: 激活期注册两投影并授权 relay

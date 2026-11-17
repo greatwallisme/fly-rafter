@@ -600,30 +600,29 @@ impl SessionMailbox {
         }
     }
 
-    /// Queues one inbound command and wakes the driver when the command
-    /// calls for it: waking inputs (`wakeup: true`) and cancels notify;
-    /// a non-waking injection stays quiet (dsh `inject` never initiates
-    /// driver activity). A cancel must wake the driver because the abort
-    /// latch is applied loop-side in this architecture, unlike dsh's
-    /// synchronous signal (Q79-A structural consequence).
+    /// Queues one inbound command and wakes a parked driver.
+    ///
+    /// Every command notifies: the queue is drained by the driver thread,
+    /// so a command that lands while that thread is parked inside
+    /// `wait_idle` is never consumed unless the wait ends. A waking input
+    /// additionally opens a turn (`kick_pending`); a non-waking injection
+    /// (dsh `inject`) does not — the driver consumes it through
+    /// `apply_commands` and parks again, which is the dsh `inject`
+    /// contract ("never initiates driver activity") expressed over a
+    /// queue instead of dsh's synchronous inbox write. A cancel must wake
+    /// too because the abort latch is applied loop-side in this
+    /// architecture, unlike dsh's synchronous signal (Q79-A structural
+    /// consequence).
     ///
     /// # Panics
     ///
     /// Panics if the mailbox lock is poisoned (a holder panicked).
     pub fn enqueue(&self, command: InboundCommand) {
-        let wakes = matches!(
-            &command,
-            InboundCommand::Input { wakeup: true, .. }
-                | InboundCommand::Cancel { .. }
-                | InboundCommand::MaintenanceEnd
-        );
         {
             let mut inner = self.inner.lock().expect("mailbox lock poisoned");
             inner.commands.push_back(command);
         }
-        if wakes {
-            self.wake.notify_all();
-        }
+        self.wake.notify_all();
     }
 
     /// Raises the session's one-bit pending wake (a `llm/chunk-ready`
@@ -2387,6 +2386,59 @@ mod tests {
 
     fn empty_map() -> SessionMap {
         SessionMap::new(quiet_outbound())
+    }
+
+    /// A non-waking injection (dsh `inject`) must still wake a driver that
+    /// is already parked, or the queued command is never consumed: the
+    /// status query keeps folding it into `Running`, so the headless
+    /// completion fence never resolves and the run hangs to its timeout.
+    /// The wake must not open a turn — `apply_commands` splices the inbox
+    /// and the loop parks again, which is the dsh "never initiates driver
+    /// activity" contract.
+    #[test]
+    fn a_non_waking_injection_wakes_a_parked_driver() {
+        use std::sync::Arc;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let map = empty_map();
+        let mailbox = session_mailbox(&map, "s1");
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (woke_tx, woke_rx) = mpsc::channel::<()>();
+        let waiter = Arc::clone(&mailbox);
+        let handle = std::thread::spawn(move || {
+            entered_tx.send(()).expect("entered");
+            waiter.wait_idle();
+            woke_tx.send(()).expect("woke");
+        });
+
+        // The waiter latches "about to park"; a short sleep lets it reach
+        // the condvar. Without the sleep the enqueue could land first and
+        // the predicate would return without ever parking — an arm the
+        // test must not accept as proof of the wake.
+        entered_rx.recv().expect("waiter started");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            woke_rx.try_recv().is_err(),
+            "the waiter must still be parked before the enqueue"
+        );
+
+        mailbox.enqueue(InboundCommand::Input {
+            target: InboxTarget::NextStep,
+            message: user_message("injected"),
+            wakeup: false,
+        });
+        woke_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a non-waking injection wakes the parked driver");
+        handle.join().expect("waiter joins");
+
+        let drained = mailbox.drain_commands();
+        assert_eq!(drained.len(), 1, "the command is queued for the driver");
+        assert!(matches!(
+            &drained[0],
+            InboundCommand::Input { wakeup: false, .. }
+        ));
     }
 
     fn user_message(text: &str) -> Message {

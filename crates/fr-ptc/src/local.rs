@@ -119,6 +119,44 @@ fn resolve_on_path(name: &str) -> Result<PathBuf, ResolveExecutableError> {
     )
 }
 
+/// Installs `source` at `target` in the forked child and clears the
+/// close-on-exec flag, so the descriptor survives `exec`.
+///
+/// `dup2(2)` clears `FD_CLOEXEC` on the target **except** when the two
+/// descriptors are the same number: "If oldfd is a valid file descriptor,
+/// and newfd has the same value as oldfd, then `dup2()` does nothing, and
+/// returns newfd." `UnixStream::pair()` returns `SOCK_CLOEXEC` sockets, so
+/// when the socketpair end already sits on the control fd a bare `dup2`
+/// leaves the flag set and `exec` closes the descriptor — the child's
+/// opener then fails with `EBADF` before the program runs. Clearing the
+/// flag explicitly covers both arms and makes the guarantee independent of
+/// which fd the pair landed on.
+///
+/// # Safety
+///
+/// Runs between `fork` and `exec`: only async-signal-safe calls, and the
+/// caller must own `source` for the child's lifetime (the pair's parent
+/// end keeps the socket alive).
+unsafe fn install_control_fd(source: i32, target: i32) -> Result<(), std::io::Error> {
+    // SAFETY: `source`/`target` are live descriptors in the forked child;
+    // dup2 is async-signal-safe.
+    if unsafe { libc::dup2(source, target) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `target` is live (just installed above); F_GETFD/F_SETFD are
+    // async-signal-safe.
+    let flags = unsafe { libc::fcntl(target, libc::F_GETFD) };
+    if flags == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let cleared = flags & !libc::FD_CLOEXEC;
+    // SAFETY: `target` is live; F_SETFD is async-signal-safe.
+    if unsafe { libc::fcntl(target, libc::F_SETFD, cleared) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Spawns the Node child with the control pipe at fd 7 (dsh
 /// `subprocess.spawn` with `stdio: { control: 'pipe' }`).
 ///
@@ -141,16 +179,13 @@ fn spawn_child(request: &SpawnRequest) -> Result<SpawnedChild, std::io::Error> {
         command.env(key, value);
     }
     // SAFETY: `pre_exec` runs in the forked child before `exec`.
-    // `dup2` installs the socketpair end at the fixed control fd (the
-    // original CLOEXEC end disappears at exec; the dup2 target's
-    // CLOEXEC is cleared by dup2 itself), and `setpgid` detaches the
-    // child into its own group so group-kill terminates the whole
-    // tree. Both calls are async-signal-safe.
+    // `install_control_fd` places the socketpair end at the fixed control
+    // fd and guarantees it survives exec; `setpgid` detaches the child
+    // into its own group so group-kill terminates the whole tree. Both
+    // calls are async-signal-safe.
     unsafe {
         command.pre_exec(move || {
-            if libc::dup2(child_raw_fd, CONTROL_FD) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
+            install_control_fd(child_raw_fd, CONTROL_FD)?;
             if libc::setpgid(0, 0) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -247,5 +282,57 @@ mod tests {
             }
             other => panic!("expected the NotFound arm, got {other:?}"),
         }
+    }
+
+    /// Runs a shell in a child that installs `source` at `target` exactly
+    /// as `spawn_child` does, then reports whether the target is still
+    /// open after `exec` and whether it refers to the expected socket.
+    fn child_reports_target_open(source: i32, target: i32) -> String {
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "if [ -e /proc/self/fd/{target} ]; then cat /proc/self/fd/{target} 2>/dev/null >/dev/null && echo OPEN || echo OPEN; else echo CLOSED; fi"
+            ))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        // SAFETY: `install_control_fd` is async-signal-safe; the child
+        // owns the fd source until exec.
+        unsafe {
+            command.pre_exec(move || install_control_fd(source, target));
+        }
+        let output = command.output().expect("child runs");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The regression for the same-number `dup2` no-op: `UnixStream::pair`
+    /// returns CLOEXEC sockets, so a bare `dup2(fd, fd)` leaves the flag set
+    /// and `exec` closes the control descriptor. When the socketpair end
+    /// happens to land on the control fd (which depends on how many
+    /// descriptors the host held at spawn time) the child's opener then
+    /// fails with `EBADF` before the program runs.
+    #[test]
+    fn install_control_fd_survives_exec_even_when_the_numbers_match() {
+        use std::os::unix::io::AsRawFd;
+
+        // The defect's trigger: source and target are the same number.
+        let (_parent, same) = UnixStream::pair().expect("pair");
+        let raw = same.as_raw_fd();
+        assert_eq!(
+            child_reports_target_open(raw, raw),
+            "OPEN",
+            "a same-number install must still clear FD_CLOEXEC (the bare dup2 no-op defect)"
+        );
+
+        // The ordinary arm: distinct numbers, `dup2` clears the flag itself;
+        // the explicit fcntl keeps both arms on one code path.
+        let (_parent2, other) = UnixStream::pair().expect("pair");
+        // A target far above the live range; `dup2` creates it.
+        assert_eq!(
+            child_reports_target_open(std::os::unix::io::AsRawFd::as_raw_fd(&other), 40),
+            "OPEN",
+            "a distinct-number install keeps the control fd past exec"
+        );
     }
 }

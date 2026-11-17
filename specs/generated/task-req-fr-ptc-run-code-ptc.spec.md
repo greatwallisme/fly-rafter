@@ -364,6 +364,16 @@ Scenario: 程序包装与严格求值
   当 装载执行时
   那么 前者按 async function 体求值返回结果，后者以 exception 归类（包成 __dsh_program__ 经 stripTypeScriptTypes 后以 AsyncFunction('use strict') 求值）
 
+Scenario: 控制 fd 跨 exec 存活
+  Test:
+    Package: fr-ptc
+    Filter: install_control_fd_survives_exec_even_when_the_numbers_match
+  层级: 单测（真 fork/exec 子进程）
+  替身: 真 sh 子进程检查 /proc/self/fd/7
+  假设 socketpair 的 child 端恰好落在控制 fd（7）本身，或落在其他编号
+  当 子进程完成 fd 安装并 exec 后
+  那么 控制 fd 两侧都保持打开；同号臂必须先清 FD_CLOEXEC（dup2 同值时不做任何事，裸 dup2 会让 exec 关闭该 fd，子进程 opener 以 EBADF 失败）
+
 Scenario: 程序 fs 访问按沙箱策略
   Test:
     Package: fr-ptc
