@@ -48,12 +48,17 @@ pub fn resolve_home(configured: Option<&str>) -> PathBuf {
 pub(crate) struct CompressionLimiter {
     concurrency: usize,
     state: Mutex<LimiterState>,
+    /// Signalled on every slot release; queued waiters re-check their
+    /// ticket under the state lock.
+    turn: Condvar,
 }
 
 #[derive(Debug, Default)]
 struct LimiterState {
     active: usize,
-    queue: VecDeque<Arc<(Mutex<bool>, Condvar)>>,
+    /// Queued tickets in arrival order (the dsh `waiting` array).
+    waiting: VecDeque<u64>,
+    next_ticket: u64,
 }
 
 /// Locks one mutex, recovering a poisoned guard (a panic in another
@@ -66,9 +71,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl CompressionLimiter {
     fn new(concurrency: usize) -> Self {
+        // `AttachmentConfig::validate` refuses zero, so the limiter never
+        // sees a bound that would queue forever.
+        debug_assert!(concurrency > 0, "the store validates a positive bound");
         Self {
             concurrency,
             state: Mutex::new(LimiterState::default()),
+            turn: Condvar::new(),
         }
     }
 
@@ -77,59 +86,64 @@ impl CompressionLimiter {
         &self,
         task: impl FnOnce() -> Result<T, AttachmentError>,
     ) -> Result<T, AttachmentError> {
-        let mut state = lock(&self.state);
-        if self.concurrency == 0 {
-            return task();
-        }
-        if state.active >= self.concurrency {
-            let slot = Arc::new((Mutex::new(false), Condvar::new()));
-            state.queue.push_back(Arc::clone(&slot));
-            wait_turn(&slot.0, &slot.1);
-            state = lock(&self.state);
-        }
-        state.active += 1;
-        drop(state);
+        let slot = self.acquire();
         let outcome = task();
-        release_next(&self.state);
+        drop(slot);
         outcome
     }
-}
 
-/// Blocks until the queued slot receives its turn.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the condvar-sharing protocol holds the guard across the wait by design; the tightening heuristic cannot see the wait hand-off"
-)]
-fn wait_turn(flag: &Mutex<bool>, signal: &Condvar) {
-    let mut released = lock(flag);
-    while !*released {
-        released = signal
-            .wait(released)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Blocks until one instance slot is granted and returns the guard
+    /// that hands it back on drop.
+    ///
+    /// The wait releases the state lock (a condvar wait always does). The
+    /// previous shape held it across the wait, so the releasing thread
+    /// could never take the lock and wake the waiter — three concurrent
+    /// saves against a bound of two deadlocked outright.
+    fn acquire(&self) -> SlotGuard<'_> {
+        let mut state = lock(&self.state);
+        if state.active < self.concurrency && state.waiting.is_empty() {
+            state.active += 1;
+            return SlotGuard { limiter: self };
+        }
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiting.push_back(ticket);
+        loop {
+            // Only the queue head may claim a free slot, which is what
+            // keeps the arrival order (the dsh `waiting.shift()`).
+            if state.active < self.concurrency && state.waiting.front() == Some(&ticket) {
+                state.waiting.pop_front();
+                state.active += 1;
+                return SlotGuard { limiter: self };
+            }
+            state = self
+                .turn
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Returns one finished slot and wakes the queued waiters.
+    fn release(&self) {
+        let mut state = lock(&self.state);
+        state.active -= 1;
+        drop(state);
+        self.turn.notify_all();
     }
 }
 
-/// Wakes one queued slot (the ownership hand-off keeps the Arc drop
-/// inside this scope, clear of the queue lock).
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the condvar-sharing protocol holds the guard across the wait by design; the tightening heuristic cannot see the wait hand-off"
-)]
-fn wake(slot: Arc<(Mutex<bool>, Condvar)>) {
-    let pair = Arc::clone(&slot);
-    drop(slot);
-    let mut released = lock(&pair.0);
-    *released = true;
-    pair.1.notify_one();
+/// One granted instance slot; dropping it returns the slot to the queue.
+///
+/// The release rides `Drop` so a panicking task (the native image
+/// pipeline is not panic-free) still returns its slot instead of
+/// shrinking the bound for the rest of the process.
+struct SlotGuard<'a> {
+    limiter: &'a CompressionLimiter,
 }
 
-/// Releases one finished slot and hands the turn to the next queued
-/// waiter, if any.
-fn release_next(state: &Mutex<LimiterState>) {
-    let mut state = lock(state);
-    state.active -= 1;
-    if let Some(next) = state.queue.pop_front() {
-        wake(next);
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        self.limiter.release();
     }
 }
 
@@ -638,5 +652,75 @@ mod tests {
             error,
             "fr-attachment: image-compression-concurrency must be an integer from 1 through 8"
         );
+    }
+
+    /// Three saves against a bound of two must all finish: the wait
+    /// releases the state lock, so the releasing task can grant the
+    /// queued one. The pre-fix shape held the lock across the wait and
+    /// hung here forever.
+    #[test]
+    fn three_concurrent_saves_complete_under_a_bound_of_two() {
+        use super::CompressionLimiter;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let limiter = Arc::new(CompressionLimiter::new(2));
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+        for index in 0..3_u64 {
+            let limiter = Arc::clone(&limiter);
+            let live = Arc::clone(&live);
+            let peak = Arc::clone(&peak);
+            let completed = Arc::clone(&completed);
+            handles.push(std::thread::spawn(move || {
+                let outcome = limiter.run(|| {
+                    let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    Ok(index)
+                });
+                completed
+                    .lock()
+                    .expect("completed lock")
+                    .push(outcome.expect("the task runs"));
+            }));
+        }
+        // The liveness pin: the pre-fix shape never returns from `run`.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for handle in handles {
+                handle.join().expect("worker joins");
+            }
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("three saves against a bound of two deadlocked or stalled");
+        let mut finished = completed.lock().expect("completed lock").clone();
+        finished.sort_unstable();
+        assert_eq!(finished, [0, 1, 2], "every save ran exactly once");
+        assert!(
+            peak.load(Ordering::SeqCst) <= 2,
+            "the bound holds: peak {}",
+            peak.load(Ordering::SeqCst)
+        );
+    }
+
+    /// A panicking task still returns its slot (the guard's `Drop`), so a
+    /// later save is not starved by a bound shrunk to zero.
+    #[test]
+    fn a_panicking_task_returns_its_slot() {
+        use super::CompressionLimiter;
+
+        let limiter = CompressionLimiter::new(1);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = limiter.run::<()>(|| panic!("the pipeline panicked"));
+        }));
+        assert!(panicked.is_err(), "the panic propagates to the caller");
+        let outcome = limiter.run(|| Ok(7_u8));
+        assert_eq!(outcome.expect("the slot was returned"), 7);
     }
 }

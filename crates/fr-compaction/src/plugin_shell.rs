@@ -622,6 +622,62 @@ struct MaintenanceWindow {
     token: String,
 }
 
+/// The open maintenance window with its close obligation (the dsh
+/// `runMaintenance` `finally`): dropping the guard closes the window on
+/// the loop face, so a panic inside the transaction or an early return
+/// cannot strand the session's idle admission — the loop would then
+/// answer every BEGIN with the busy refusal until the process restarts.
+///
+/// The explicit [`WindowGuard::close`] is the normal path and keeps the
+/// close refusal loud (an open window is an fr bug); the `Drop` arm is
+/// the unwind path and only reports the refusal to the warn sink.
+struct WindowGuard<'a> {
+    link: &'a HostLink,
+    window: Option<MaintenanceWindow>,
+}
+
+impl<'a> WindowGuard<'a> {
+    const fn open(link: &'a HostLink, session_id: String, token: String) -> Self {
+        Self {
+            link,
+            window: Some(MaintenanceWindow { session_id, token }),
+        }
+    }
+
+    /// The window facts the job body polls and hands to the summarizer.
+    const fn window(&self) -> &MaintenanceWindow {
+        self.window
+            .as_ref()
+            .expect("the guard owns the window until it closes")
+    }
+
+    /// Closes the window and surfaces the loop refusal (the dsh finally's
+    /// loud failure).
+    ///
+    /// # Errors
+    ///
+    /// The loop's close refusal.
+    fn close(mut self) -> Result<(), String> {
+        match self.window.take() {
+            Some(window) => maintenance_end(self.link, &window.session_id, &window.token),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for WindowGuard<'_> {
+    fn drop(&mut self) {
+        let Some(window) = self.window.take() else {
+            return;
+        };
+        if let Err(error) = maintenance_end(self.link, &window.session_id, &window.token) {
+            log_warn_global(&format!(
+                "manual compaction maintenance window close failed: {error}"
+            ));
+        }
+    }
+}
+
 /// Opens the remote maintenance window (the dsh `runMaintenance`
 /// admission): the loop face's refusal is the busy class by construction
 /// (a running turn or another open window), so the caller maps every
@@ -745,10 +801,7 @@ fn serve_compact_now(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Stri
             )));
         }
     };
-    let window = MaintenanceWindow {
-        session_id: request.session_id.clone(),
-        token: token.clone(),
-    };
+    let window = WindowGuard::open(&state.link, request.session_id.clone(), token.clone());
     // The dsh job's entry `throwIfAborted`: a cancel racing the
     // admission classifies cancelled before any work starts.
     let mut outcome = if maintenance_poll(&state.link, &request.session_id, &token).unwrap_or(false)
@@ -758,7 +811,7 @@ fn serve_compact_now(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Stri
             "manual compaction was cancelled",
         )))
     } else {
-        run_manual_compaction(state, &request, &window)
+        run_manual_compaction(state, &request, window.window())
     };
     // The dsh catch's arbitration: an agent-side abort classifies
     // cancelled ahead of the raw failure (the poll is the wire face of
@@ -774,8 +827,10 @@ fn serve_compact_now(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Stri
     }
     // The dsh `finally`: the window closes and the loop converges idle
     // regardless of the outcome; a close refusal would strand the idle
-    // admission (an fr bug) and fails loudly.
-    maintenance_end(&state.link, &request.session_id, &token)
+    // admission (an fr bug) and fails loudly. The guard's `Drop` covers
+    // the unwind paths (a panic in the transaction) with the warn sink.
+    window
+        .close()
         .map_err(|error| format!("maintenance window close failed: {error}"))?;
     match outcome {
         Ok(result) => serde_json::to_vec(&serde_json::json!({ "result": result }))
@@ -2341,7 +2396,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 mod tests {
     use super::{
         EV_DISPOSED, EV_PRE_STEP, EV_REQUEST_ERROR, EV_SESSION_EVENT, EV_STATUS, MODE_WATERFALL,
-        ShellState,
+        ShellState, WindowGuard, maintenance_begin,
     };
     use super::{quiet_realm_require, quiet_realm_retire, quiet_realm_spawn};
     use crate::config::resolve_config;
@@ -4563,6 +4618,48 @@ mod tests {
             "the null outcome never flushes"
         );
         assert!(host.window.lock().expect("window lock").is_none());
+    }
+
+    /// The window's close obligation is structural, not a call-site
+    /// ordering fact: the explicit `close` and the guard's `Drop` both
+    /// end the window on the loop face. The dsh `runMaintenance` `finally`
+    /// is the reference; the Drop leg covers any future early return or
+    /// unwind between BEGIN and the explicit close.
+    #[test]
+    fn the_window_guard_closes_on_close_and_on_drop() {
+        let (_sessions_root, _state, host) = harness("compact-now-guard", Vec::new(), false);
+        let link = super::HostLink::new(HostExports {
+            grant: host_grant,
+            dispatch: host_dispatch,
+            host_handle: Arc::into_raw(Arc::clone(&host)).cast::<c_void>().cast_mut(),
+            require: host_require,
+            emit: host_emit,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+            ..fr_wire::vtable::inert_host_exports()
+        });
+        // The explicit close (the normal path) ends the window.
+        let token = maintenance_begin(&link, "s1").expect("the window opens");
+        assert!(host.window.lock().expect("window lock").is_some());
+        WindowGuard::open(&link, "s1".to_owned(), token)
+            .close()
+            .expect("the explicit close lands");
+        assert!(
+            host.window.lock().expect("window lock").is_none(),
+            "the explicit close ends the window"
+        );
+        // The Drop leg (the unwind / early-return path) ends it too.
+        let token = maintenance_begin(&link, "s1").expect("the window reopens");
+        assert!(host.window.lock().expect("window lock").is_some());
+        drop(WindowGuard::open(&link, "s1".to_owned(), token));
+        assert!(
+            host.window.lock().expect("window lock").is_none(),
+            "dropping the guard ends the window"
+        );
+        // A fresh BEGIN succeeds afterwards, which is the actual damage
+        // the leak caused: the loop answers busy until the window closes.
+        maintenance_begin(&link, "s1").expect("the admission is free again");
     }
 
     /// A cancel landing mid-summarization aborts the generation, the

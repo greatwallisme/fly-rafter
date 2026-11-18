@@ -2574,6 +2574,12 @@ Scenario: 附件行配置缺键回落部署默认
   当 解析行配置时
   那么 取部署默认；非整数限额与非字符串 home 拒绝解析，零限额在存储校验期被拒
 
+Scenario: 图片压缩限流排队不自锁
+  Test: three_concurrent_saves_complete_under_a_bound_of_two
+  假设 实例压缩上限为 2 且三个保存任务同时到达
+  当 第三个任务排队等待空位时
+  那么 等待会释放限流状态锁，前两个任务结算后能唤醒排队者，三者都在有界时间内完成且并发峰值不超过 2；任务 panic 时其槽位仍经 Drop 归还（dsh CompressionLimiter 的 FIFO 语义）
+
 场景: shell 行配置驱动执行器预算
   测试: the_row_config_reaches_the_wired_service
   假设 激活行写 bash-local.timeout-ms=1234

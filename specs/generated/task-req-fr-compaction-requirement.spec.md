@@ -206,6 +206,12 @@ Scenario: 会话销毁回收每会话溢出行
   当 该会话收到 session/disposed 时
   那么 两行都被删除；同名会话再次溢出时按首次溢出裁决重试而不是读到陈旧预算
 
+Scenario: 手动压缩的维护窗口关闭义务是结构属性
+  Test: the_window_guard_closes_on_close_and_on_drop
+  假设 手动压缩已开启维护窗口（BEGIN 成功返回 token）
+  当 事务正常结束或守卫被丢弃（未来的提前返回或 unwind 路径）时
+  那么 显式 close 与 Drop 两条腿都会向循环面发 END 结束该窗口，随后同会话的 BEGIN 重新被接纳；关闭义务不依赖调用点的线性顺序（dsh runMaintenance 的 finally 语义）
+
 ## Questions
 
 - Source trace: doc/prd.md#12: 契约与默认后端对齐 compaction/compaction-basic；summarizer.ts:33 逐字；剪枝参数；图片卸载；spill max-inline-tokens 12500；/compact 触发, confidence: high
