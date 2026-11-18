@@ -687,6 +687,7 @@ pub(crate) const unsafe extern "C" fn quiet_realm_require(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_wire::content::RawObject;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -917,33 +918,32 @@ mod tests {
         }
     }
 
-    /// The measure face catches up through the read face incrementally
-    /// (from the consumed offset) and answers the measurement.
-    #[test]
-    fn measure_catches_up_and_answers() {
-        let step_event = |seq: u64, kind: &'static str| {
-            let data = if kind == "start" {
-                fr_wire::event::SessionEventData::StepStart(fr_wire::event::StepBoundsData {
-                    turn: 1,
-                    step: 0,
-                })
-            } else {
-                fr_wire::event::SessionEventData::StepEnd(fr_wire::event::StepBoundsData {
-                    turn: 1,
-                    step: 0,
-                })
-            };
-            fr_wire::event::SessionEvent {
-                seq: fr_wire::SessionSeq::new(seq).unwrap_or_else(|e| panic!("seq: {e}")),
-                time: 1,
-                data,
-                ignorable: None,
-                surface_op: None,
-                source_event_seqs: None,
-            }
+    /// One `step/start` or `step/end` event.
+    fn step_event(seq: u64, kind: &'static str) -> fr_wire::event::SessionEvent {
+        let bounds = fr_wire::event::StepBoundsData {
+            turn: 1,
+            step: 0,
+            extra: RawObject::new(),
         };
-        let assistant = fr_wire::event::SessionEvent {
-            seq: fr_wire::SessionSeq::new(2).unwrap_or_else(|e| panic!("seq: {e}")),
+        let data = if kind == "start" {
+            fr_wire::event::SessionEventData::StepStart(bounds)
+        } else {
+            fr_wire::event::SessionEventData::StepEnd(bounds)
+        };
+        fr_wire::event::SessionEvent {
+            seq: fr_wire::SessionSeq::new(seq).unwrap_or_else(|e| panic!("seq: {e}")),
+            time: 1,
+            data,
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        }
+    }
+
+    /// One surface assistant message carrying `text`.
+    fn assistant_event(seq: u64, text: &str) -> fr_wire::event::SessionEvent {
+        fr_wire::event::SessionEvent {
+            seq: fr_wire::SessionSeq::new(seq).unwrap_or_else(|e| panic!("seq: {e}")),
             time: 1,
             data: fr_wire::event::SessionEventData::AssistantMessage(
                 fr_wire::event::AssistantMessageData {
@@ -954,7 +954,7 @@ mod tests {
                             id: fr_wire::ids::MessageId::new("a"),
                             content: vec![fr_wire::content::ContentBlock::Known(
                                 fr_wire::content::KnownContentBlock::Text {
-                                    text: "abcdefgh".to_owned(),
+                                    text: text.to_owned(),
                                 },
                             )],
                             source: fr_wire::message::MessageSource::Known(
@@ -971,15 +971,22 @@ mod tests {
                     stream: Vec::new(),
                     usage: None,
                     interrupted: None,
+                    extra: RawObject::new(),
                 },
             ),
             ignorable: None,
             surface_op: Some(fr_wire::event::SurfaceOp::Append(fr_wire::event::AppendOp)),
             source_event_seqs: None,
-        };
+        }
+    }
+
+    /// The measure face catches up through the read face incrementally
+    /// (from the consumed offset) and answers the measurement.
+    #[test]
+    fn measure_catches_up_and_answers() {
         let events = vec![
             serde_json::to_value(step_event(1, "start")).expect("step start"),
-            serde_json::to_value(&assistant).expect("assistant"),
+            serde_json::to_value(assistant_event(2, "abcdefgh")).expect("assistant"),
             serde_json::to_value(step_event(3, "end")).expect("step end"),
         ];
         let read_reply = serde_json::to_vec(&json!({

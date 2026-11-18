@@ -34,6 +34,7 @@
 - 强制 JSON Schema 子集是跨域共享执法面：不得为单个工具放宽。
 - teardown 前 join 全部 dispatch worker；grant 只授权已提交目标激活。
 - 0-14/20/21 与 `fr_wire` 等值（21 为 `RELEASE_BY_OWNER`）；15-19 与三个事件名仅本 crate 定义。
+- render endpoint 回包按 `Vec<ContentBlock>` 解码；形状不符时保留 turn 存活但写 stderr 诊断（`tool render reply for <name> failed: …`），不得与「空结果」不可区分（2026-11-18 web 判例）。
 
 ## 测试与合约
 

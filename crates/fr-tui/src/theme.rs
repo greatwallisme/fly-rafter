@@ -22,8 +22,14 @@ pub struct Palette {
     pub user_bg: Color,
     /// Success marks.
     pub ok: Color,
-    /// Dimmed metadata.
+    /// Secondary metadata. A readable mid gray, not `DarkGray`: the latter
+    /// renders as near-black on the common dark terminal profiles, which
+    /// made the whole secondary surface (tool cards, context cards, hints)
+    /// hard to read.
     pub dim: Color,
+    /// The status line under the input box: brighter than `dim` so the
+    /// route/mode/counter row reads at a glance.
+    pub footer: Color,
     /// The bash tool family.
     pub tool_bash: Color,
     /// The read/grep/glob family.
@@ -42,7 +48,11 @@ impl Default for Palette {
             remove: Color::Red,
             user_bg: Color::Rgb(0x2b, 0x2f, 0x38),
             ok: Color::Green,
-            dim: Color::DarkGray,
+            // A mid gray with clear contrast on both dark and light
+            // backgrounds; `DarkGray` was nearly invisible on dark themes.
+            dim: Color::Rgb(0x9a, 0xa3, 0xb0),
+            // The status row sits one step brighter than secondary text.
+            footer: Color::Rgb(0xc0, 0xc8, 0xd4),
             tool_bash: Color::Rgb(0xd7, 0x87, 0x00),
             tool_read: Color::Rgb(0x5f, 0x87, 0xd7),
             tool_edit: Color::Rgb(0xd7, 0x5f, 0x87),
@@ -58,5 +68,48 @@ pub fn tool_color(palette: &Palette, name: &str) -> Color {
         "read" | "grep" | "glob" | "read_image" => palette.tool_read,
         "edit" | "write" | "str_replace_editor" => palette.tool_edit,
         _ => palette.accent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Palette;
+    use ratatui::style::Color;
+
+    /// The secondary and status colors must stay readable.
+    ///
+    /// `Color::DarkGray` renders as near-black on the common dark terminal
+    /// profiles, which made every secondary surface (tool cards, context
+    /// cards, the status row) hard to read. The palette now carries explicit
+    /// RGB grays; this pins them above the ANSI black/gray floor.
+    #[test]
+    fn secondary_and_status_colors_stay_readable() {
+        let palette = Palette::default();
+        for (name, color) in [("dim", palette.dim), ("footer", palette.footer)] {
+            let Color::Rgb(r, g, b) = color else {
+                panic!("{name} must be an explicit RGB gray, got {color:?}");
+            };
+            let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+            assert!(
+                luma >= 120,
+                "{name} ({r},{g},{b}) is too dark to read (luma {luma})"
+            );
+        }
+    }
+
+    /// The status row must out-read the secondary text.
+    #[test]
+    fn the_status_row_is_brighter_than_secondary_text() {
+        let palette = Palette::default();
+        let luma = |color: Color| {
+            let Color::Rgb(r, g, b) = color else {
+                return 0;
+            };
+            (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000
+        };
+        assert!(
+            luma(palette.footer) > luma(palette.dim),
+            "the status row must stand out from secondary text"
+        );
     }
 }

@@ -544,7 +544,10 @@ mod tests {
         SessionEvent {
             seq: seq(n),
             time: 1,
-            data: SessionEventData::TurnStart(TurnStartData { turn: n }),
+            data: SessionEventData::TurnStart(TurnStartData {
+                turn: n,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -584,6 +587,7 @@ mod tests {
                 })),
                 error: None,
                 meta: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -690,6 +694,7 @@ mod tests {
             stream: vec![],
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         });
         assistant.source_event_seqs = Some(vec![seq(0)]);
         let events = vec![assistant];
@@ -736,6 +741,7 @@ mod tests {
             turn: 0,
             step: 0,
             message: user_text("s-0", "prompt"),
+            extra: RawObject::new(),
         });
         let mut rewrite = append_user(2, "rewrite");
         rewrite.surface_op = Some(SurfaceOp::Replace(ReplaceOp {
@@ -755,6 +761,7 @@ mod tests {
             turn: 1,
             step: 1,
             message: user_text(&format!("s-{n}"), "prompt"),
+            extra: RawObject::new(),
         });
         event
     }

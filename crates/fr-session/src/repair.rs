@@ -189,6 +189,7 @@ impl ToolCallRecovery {
                         reason: None,
                     }),
                     meta: None,
+                    extra: RawObject::new(),
                 }),
                 ignorable: None,
                 surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -317,6 +318,7 @@ pub fn open_turn_closers(
             data: SessionEventData::StepEnd(StepBoundsData {
                 turn: open_turn,
                 step: open_step,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,
@@ -330,6 +332,7 @@ pub fn open_turn_closers(
         data: SessionEventData::TurnEnd(TurnEndData {
             turn: open_turn,
             reason: TurnEndReason::Known(cause.turn_end_kind()),
+            extra: RawObject::new(),
         }),
         ignorable: None,
         surface_op: None,
@@ -388,6 +391,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -405,6 +409,7 @@ mod tests {
                 call_id: ToolCallId::new(call_id),
                 name: "bash".to_owned(),
                 arguments: "{}".to_owned(),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,
@@ -416,7 +421,10 @@ mod tests {
         SessionEvent {
             seq: SessionSeq::new(seq).expect("seq"),
             time: 1_000 + i64::try_from(seq).expect("seq fits i64"),
-            data: SessionEventData::TurnStart(TurnStartData { turn }),
+            data: SessionEventData::TurnStart(TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -430,6 +438,7 @@ mod tests {
             data: SessionEventData::TurnEnd(TurnEndData {
                 turn,
                 reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,
@@ -441,7 +450,11 @@ mod tests {
         SessionEvent {
             seq: SessionSeq::new(seq).expect("seq"),
             time: 1_000 + i64::try_from(seq).expect("seq fits i64"),
-            data: SessionEventData::StepStart(StepBoundsData { turn, step }),
+            data: SessionEventData::StepStart(StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -452,7 +465,11 @@ mod tests {
         SessionEvent {
             seq: SessionSeq::new(seq).expect("seq"),
             time: 1_000 + i64::try_from(seq).expect("seq fits i64"),
-            data: SessionEventData::StepEnd(StepBoundsData { turn, step }),
+            data: SessionEventData::StepEnd(StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -636,6 +653,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -672,6 +690,7 @@ mod tests {
                     reason: None,
                 }),
                 meta: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -771,6 +790,7 @@ mod tests {
             })),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         });
         appended.surface_op = Some(SurfaceOp::Append(AppendOp));
         let balanced = vec![

@@ -1375,8 +1375,16 @@ impl LoopDriver {
         self.poll()?;
         turn_number += 1;
         let turn = turn_number;
-        self.commit(event_type::TURN_START, &TurnStartData { turn }, None, None)
-            .map_err(|error| self.throw_error(error))?;
+        self.commit(
+            event_type::TURN_START,
+            &TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            },
+            None,
+            None,
+        )
+        .map_err(|error| self.throw_error(error))?;
         if let Phase::Running { turn: current, .. } = self.machine.phase_mut() {
             *current = turn;
         }
@@ -1406,7 +1414,11 @@ impl LoopDriver {
         // turn's pinned selection (dsh `releaseTurn`).
         let end = self.commit(
             event_type::TURN_END,
-            &TurnEndData { turn, reason },
+            &TurnEndData {
+                turn,
+                reason,
+                extra: RawObject::new(),
+            },
             None,
             None,
         );
@@ -1479,7 +1491,11 @@ impl LoopDriver {
             self.poll()?;
             self.commit(
                 event_type::STEP_START,
-                &StepBoundsData { turn, step },
+                &StepBoundsData {
+                    turn,
+                    step,
+                    extra: RawObject::new(),
+                },
                 None,
                 None,
             )?;
@@ -1502,7 +1518,11 @@ impl LoopDriver {
             self.step_recovery = None;
             if let Err(end_error) = self.commit(
                 event_type::STEP_END,
-                &StepBoundsData { turn, step },
+                &StepBoundsData {
+                    turn,
+                    step,
+                    extra: RawObject::new(),
+                },
                 None,
                 None,
             ) {
@@ -1999,6 +2019,7 @@ impl LoopDriver {
                     turn,
                     step,
                     message: commit.message.clone(),
+                    extra: RawObject::new(),
                 },
                 Some(&commit.intent.surface_op),
                 commit.intent.source_event_seqs.as_deref(),
@@ -2135,6 +2156,7 @@ impl LoopDriver {
                     header: header.clone(),
                     reason,
                     starts_series: starts_series.then_some(TrueOnly),
+                    extra: RawObject::new(),
                 },
                 None,
                 None,
@@ -2149,6 +2171,7 @@ impl LoopDriver {
                     header: header.clone(),
                     reason: RequestHeaderReason::Change,
                     starts_series: starts_series.then_some(TrueOnly),
+                    extra: RawObject::new(),
                 },
                 None,
                 None,
@@ -2162,12 +2185,74 @@ impl LoopDriver {
                     header: header.clone(),
                     reason: RequestHeaderReason::Series,
                     starts_series: None,
+                    extra: RawObject::new(),
                 },
                 None,
                 None,
             )?;
         }
         Ok(None)
+    }
+
+    /// Appends the `developer/message` describing tool additions and removals
+    /// against the baseline header (dsh the tool-delta developer turn). The
+    /// `headerSeq` is carried exactly when an addition is present.
+    fn commit_tool_delta(
+        &mut self,
+        baseline: &EpochHeader,
+        tools: &[ToolSchema],
+        turn: u64,
+        step: u64,
+        header_seq: SessionSeq,
+    ) -> Result<(), DriverError> {
+        let previous: HashSet<&str> = baseline
+            .tools
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        let current: HashSet<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        let additions: Vec<ContentBlock> = tools
+            .iter()
+            .filter(|tool| !previous.contains(tool.name.as_str()))
+            .map(|tool| {
+                ContentBlock::Known(KnownContentBlock::ToolAddition {
+                    tool_name: tool.name.clone(),
+                })
+            })
+            .collect();
+        let mut content = additions.clone();
+        content.extend(
+            baseline
+                .tools
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|tool| !current.contains(tool.name.as_str()))
+                .map(|tool| {
+                    ContentBlock::Known(KnownContentBlock::ToolRemoval {
+                        tool_name: tool.name.clone(),
+                    })
+                }),
+        );
+        if content.is_empty() {
+            return Ok(());
+        }
+        let message = developer_message((self.next_id)(), content);
+        self.commit(
+            event_type::DEVELOPER_MESSAGE,
+            &DeveloperMessageData {
+                turn,
+                step,
+                message,
+                header_seq: (!additions.is_empty()).then_some(header_seq),
+                extra: RawObject::new(),
+            },
+            Some(&SurfaceOp::Append(AppendOp)),
+            None,
+        )?;
+        Ok(())
     }
 
     /// Logs the resolved envelope and derives the request from the
@@ -2196,51 +2281,7 @@ impl LoopDriver {
             starts_request_series || self.request_surface_generation != surface_generation;
         let header_seq = self.log_request_header(&header, baseline.as_ref(), starts_series)?;
         if let (Some(baseline), Some(header_seq)) = (baseline.as_ref(), header_seq) {
-            let previous: HashSet<&str> = baseline
-                .tools
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect();
-            let current: HashSet<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-            let additions: Vec<ContentBlock> = tools
-                .iter()
-                .filter(|tool| !previous.contains(tool.name.as_str()))
-                .map(|tool| {
-                    ContentBlock::Known(KnownContentBlock::ToolAddition {
-                        tool_name: tool.name.clone(),
-                    })
-                })
-                .collect();
-            let mut content = additions.clone();
-            content.extend(
-                baseline
-                    .tools
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|tool| !current.contains(tool.name.as_str()))
-                    .map(|tool| {
-                        ContentBlock::Known(KnownContentBlock::ToolRemoval {
-                            tool_name: tool.name.clone(),
-                        })
-                    }),
-            );
-            if !content.is_empty() {
-                let message = developer_message((self.next_id)(), content);
-                self.commit(
-                    event_type::DEVELOPER_MESSAGE,
-                    &DeveloperMessageData {
-                        turn,
-                        step,
-                        message,
-                        header_seq: (!additions.is_empty()).then_some(header_seq),
-                    },
-                    Some(&SurfaceOp::Append(AppendOp)),
-                    None,
-                )?;
-            }
+            self.commit_tool_delta(baseline, tools, turn, step, header_seq)?;
         }
         self.request_surface_generation = surface_generation;
 
@@ -2249,6 +2290,7 @@ impl LoopDriver {
             model: config.model.clone(),
             context_window: prepared.and_then(|p| p.model.context.map(|c| c.context_window)),
             system_prompt_update: prepared.and_then(|p| p.model.system_prompt_update),
+            extra: RawObject::new(),
         };
         if self
             .reads
@@ -2392,6 +2434,7 @@ impl LoopDriver {
                                 stream,
                                 usage,
                                 interrupted: Some(TrueOnly),
+                                extra: RawObject::new(),
                             },
                             Some(&SurfaceOp::Append(AppendOp)),
                             None,
@@ -2407,7 +2450,12 @@ impl LoopDriver {
             driver
                 .commit(
                     event_type::ASSISTANT_ATTEMPT,
-                    &AssistantAttemptData { turn, step, stream },
+                    &AssistantAttemptData {
+                        turn,
+                        step,
+                        stream,
+                        extra: RawObject::new(),
+                    },
                     None,
                     None,
                 )
@@ -2560,7 +2608,12 @@ impl LoopDriver {
                     driver
                         .commit(
                             event_type::ASSISTANT_ATTEMPT,
-                            &AssistantAttemptData { turn, step, stream },
+                            &AssistantAttemptData {
+                                turn,
+                                step,
+                                stream,
+                                extra: RawObject::new(),
+                            },
                             None,
                             None,
                         )
@@ -2614,6 +2667,7 @@ impl LoopDriver {
                             stream,
                             usage,
                             interrupted: None,
+                            extra: RawObject::new(),
                         },
                         Some(&SurfaceOp::Append(AppendOp)),
                         None,
@@ -3140,6 +3194,7 @@ impl LoopDriver {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
                 arguments: call.raw_arguments.clone(),
+                extra: RawObject::new(),
             },
             None,
             None,
@@ -3166,6 +3221,7 @@ impl LoopDriver {
                 message,
                 error: result.error.clone(),
                 meta: result.meta.clone(),
+                extra: RawObject::new(),
             },
             Some(&SurfaceOp::Append(AppendOp)),
             Some(&[call_seq]),

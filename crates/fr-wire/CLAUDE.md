@@ -11,7 +11,7 @@
 ## 关键文件
 
 - `src/services.rs` — 跨插件服务契约常量（名称 + 方法号 + 事件名）。
-- `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。
+- `src/event.rs` — 会话事件 envelope 与数据变体（手写序列化保证 type/data 同源）。已知事件的 12 个 `*Data` 各带 `#[serde(flatten)] extra: RawObject`，未知写入者字段在解码/再编码往返中原样保留（`user/message` 的 data 即消息本体，`:extra` 在 `Message` 上）。
 - `src/message.rs` / `src/content.rs` — 消息、内容块与附件引用。
 - `src/stream.rs` / `src/call_config.rs` — 模型流 chunk 与调用配置/工具 schema。
 - `src/acp.rs` — ACP v1 JSON-RPC 帧形状；`src/ids.rs` — 透明字符串新类型。

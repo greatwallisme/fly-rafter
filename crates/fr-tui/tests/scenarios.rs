@@ -18,6 +18,7 @@ use fr_tui::model::{
 };
 use fr_tui::theme::Palette;
 use fr_tui::ui;
+use fr_wire::content::RawObject;
 use fr_wire::event::{
     AssistantAttemptData, AssistantMessageData, SessionEvent, SessionEventData, ToolCallData,
     ToolResultData, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData, UnknownEventData,
@@ -227,6 +228,7 @@ fn event_fold_renders_only_from_the_event_sequence() {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         }),
     ));
     let blocks = first.blocks.clone();
@@ -317,7 +319,10 @@ fn footer_shows_the_settled_token_rate_and_cache_hit() {
     model.apply_event(&event_at(
         1,
         0,
-        SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+        SessionEventData::TurnStart(TurnStartData {
+            turn: 1,
+            extra: RawObject::new(),
+        }),
     ));
     model.apply_event(&event_at(
         2,
@@ -334,6 +339,7 @@ fn footer_shows_the_settled_token_rate_and_cache_hit() {
                 ..fr_wire::call_config::TokenUsage::default()
             }),
             interrupted: None,
+            extra: RawObject::new(),
         }),
     ));
     model.apply_event(&event_at(
@@ -342,6 +348,7 @@ fn footer_shows_the_settled_token_rate_and_cache_hit() {
         SessionEventData::TurnEnd(TurnEndData {
             turn: 1,
             reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+            extra: RawObject::new(),
         }),
     ));
     let frame = screen(&mut model, 40, 30, ColorMode::None, 10_000);
@@ -355,7 +362,10 @@ fn footer_shows_the_live_token_rate_while_running() {
     model.apply_event(&event_at(
         1,
         0,
-        SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+        SessionEventData::TurnStart(TurnStartData {
+            turn: 1,
+            extra: RawObject::new(),
+        }),
     ));
     model.apply_event(&event_at(
         2,
@@ -370,6 +380,7 @@ fn footer_shows_the_live_token_rate_while_running() {
                 ..fr_wire::call_config::TokenUsage::default()
             }),
             interrupted: None,
+            extra: RawObject::new(),
         }),
     ));
     // 100 output tokens over the turn's 2.5 elapsed seconds while it runs.
@@ -479,6 +490,7 @@ fn the_fixed_subagent_card_shows_running_delegations() {
             name: "subagent".to_owned(),
             arguments: r#"{"description":"research","prompt":"survey the crate layout"}"#
                 .to_owned(),
+            extra: RawObject::new(),
         }),
     ));
     model.apply_event(&event_at(
@@ -490,6 +502,7 @@ fn the_fixed_subagent_card_shows_running_delegations() {
             message: tool_result("call-1", "activation id", false),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         }),
     ));
     assert_eq!(model.running_delegations(), Vec::new());
@@ -1046,7 +1059,10 @@ fn the_activity_row_renders_the_idle_marker() {
     model.apply_event(&event_at(
         1,
         0,
-        SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+        SessionEventData::TurnStart(TurnStartData {
+            turn: 1,
+            extra: RawObject::new(),
+        }),
     ));
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
     assert!(frame.contains("● running"), "the running marker renders");
@@ -1280,6 +1296,7 @@ fn tool_card_renders_queued_running_and_settled_states() {
             call_id: ToolCallId("c1".to_owned()),
             name: "bash".to_owned(),
             arguments: "{\"command\":\"ls\"}".to_owned(),
+            extra: RawObject::new(),
         }),
     ));
     let queued = screen(&mut model, 60, 30, ColorMode::None, 0);
@@ -1300,6 +1317,7 @@ fn tool_card_renders_queued_running_and_settled_states() {
             message: tool_result("c1", "ok", false),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         }),
     ));
     let settled = screen(&mut model, 60, 30, ColorMode::None, 3_000);
@@ -1389,6 +1407,83 @@ fn completion_debounce_ranks_command_and_file_candidates() {
     }]);
     assert!(model.apply_completion().is_some());
     assert_eq!(model.input, "see @src/compact.rs ");
+}
+
+/// The `/` menu must stay navigable past its first page.
+///
+/// A real session's catalog is the built-in commands plus N skills, which is
+/// wider than the eight-row menu. Rendering only the first page made every
+/// skill unreachable with no indication they existed — the operator saw
+/// exactly the command list and nothing else. This pins both halves: the
+/// selection past row eight scrolls into view, and the selected label is what
+/// Tab applies.
+#[test]
+fn the_slash_menu_scrolls_past_its_first_page() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "/".to_owned();
+    model.caret = 1;
+    // Eight commands (the built-in block) followed by three skills, i.e. the
+    // real shape of a composed catalog.
+    let mut items: Vec<CompletionItem> = [
+        "clear",
+        "compact",
+        "details",
+        "exit",
+        "export",
+        "feedback",
+        "goal",
+        "permission",
+    ]
+    .into_iter()
+    .map(|name| CompletionItem {
+        label: format!("/{name}"),
+        description: format!("the {name} command"),
+    })
+    .collect();
+    items.extend(
+        [
+            "rust-concurrency",
+            "rust-design-patterns",
+            "rust-guidelines",
+        ]
+        .into_iter()
+        .map(|name| CompletionItem {
+            label: format!("/{name}"),
+            description: format!("the {name} skill"),
+        }),
+    );
+    // Drive the real query path so Tab has a replacement range to apply.
+    model.refresh_completion(1_000);
+    let _query = model
+        .poll_completion(1_120)
+        .expect("the slash query is due");
+    model.set_completion(items);
+
+    // First page: the commands, and none of the skills.
+    let frame = screen(&mut model, 100, 30, ColorMode::None, 0);
+    assert!(frame.contains("/permission"), "{frame}");
+    assert!(
+        !frame.contains("/rust-guidelines"),
+        "the first page has no skill row: {frame}"
+    );
+
+    // Walk the selection to the last item; the window must follow it.
+    for _ in 0..10 {
+        assert_eq!(handle_key(&mut model, key(KeyCode::Down)), KeyAction::None);
+    }
+    let frame = screen(&mut model, 100, 30, ColorMode::None, 0);
+    assert!(
+        frame.contains("> /rust-guidelines"),
+        "the last candidate scrolls into view: {frame}"
+    );
+    assert!(
+        !frame.contains("/clear"),
+        "the first page scrolled away: {frame}"
+    );
+
+    // Tab applies the scrolled-to row, not the first page's top row.
+    assert_eq!(handle_key(&mut model, key(KeyCode::Tab)), KeyAction::None);
+    assert_eq!(model.input, "/rust-guidelines ");
 }
 
 // ---------------------------------------------------------------------------
@@ -1576,6 +1671,7 @@ fn settled_reasoning_renders_as_a_reasoning_block() {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         }),
     ));
     let rendered = screen(&mut model, 60, 30, ColorMode::None, 0);
@@ -1600,6 +1696,7 @@ fn settled_reasoning_renders_as_a_reasoning_block() {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         }),
     ));
     let rendered = screen(&mut pure, 60, 30, ColorMode::None, 0);
@@ -1625,6 +1722,7 @@ fn discarded_attempts_never_render() {
             turn: 1,
             step: 1,
             stream: Vec::new(),
+            extra: RawObject::new(),
         }),
     ));
     assert!(
@@ -1647,6 +1745,7 @@ fn show_reasoning_false_hides_settled_and_streamed_reasoning() {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         }),
     ));
     // The gate off hides the settled block without touching the fold.

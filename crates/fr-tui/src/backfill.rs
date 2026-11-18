@@ -47,7 +47,10 @@ const GOAL_STATE_TAG_END: &str = "</goal_state>";
 /// Reads one live session's full log through the persistence read face
 /// (`{id}` → `{events, ...}`; the Q107-A read face). Every failure is
 /// fail-closed: the launch aborts instead of entering the loop.
-fn read_session_log(link: &HostLink, session_id: &str) -> Result<Vec<SessionEvent>, String> {
+pub(crate) fn read_session_log(
+    link: &HostLink,
+    session_id: &str,
+) -> Result<Vec<SessionEvent>, String> {
     let fail = |error: String| format!("session cannot be loaded: {error}");
     let reply = link
         .require(
@@ -1141,6 +1144,7 @@ mod tests {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         })
     }
 
@@ -1151,6 +1155,7 @@ mod tests {
             call_id: ToolCallId(call.to_owned()),
             name: "bash".to_owned(),
             arguments: "{}".to_owned(),
+            extra: RawObject::new(),
         })
     }
 
@@ -1171,6 +1176,7 @@ mod tests {
             })),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         })
     }
 
@@ -1317,6 +1323,7 @@ mod tests {
             },
             reason: RequestHeaderReason::Initial,
             starts_series: None,
+            extra: RawObject::new(),
         });
         assert_eq!(
             fold_route(&[event(1, header)]),

@@ -144,6 +144,7 @@ pub fn fold_surface_projection(
 mod tests {
     use super::*;
     use crate::estimate::ROLE_OVERHEAD;
+    use fr_wire::content::RawObject;
     use fr_wire::event::AppendOp;
     use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
     use serde_json::json;
@@ -208,7 +209,10 @@ mod tests {
         let turn = SessionEvent {
             seq: fr_wire::SessionSeq::new(2).unwrap_or_else(|e| panic!("seq: {e}")),
             time: 1,
-            data: SessionEventData::TurnStart(fr_wire::event::TurnStartData { turn: 1 }),
+            data: SessionEventData::TurnStart(fr_wire::event::TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,

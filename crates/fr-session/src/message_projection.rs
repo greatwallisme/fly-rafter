@@ -465,6 +465,7 @@ mod tests {
                 })),
                 error: None,
                 meta: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),

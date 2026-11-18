@@ -37,6 +37,7 @@
 - 目录常量由脚本从 dsh 抽取；参数 schema 漂移由 `verify` 冻结测试捕获。
 - 观察门（fs observation policy）与 fence 是 fs 变更的唯一策略执法点。
 - 工具名/参数/描述逐字对齐 dsh；FR_ 前缀只用于自有命名。
+- **wire render 必须回 `[{type:"text",…}]` 块数组，不是字符串**（2026-11-18 web 判例）：消费端按 `Vec<ContentBlock>` 严格解码，回裸字符串会解码失败并被静默吞成 `content: []`。web 两臂统一走 `web_tools::render_search_output`/`render_fetch_output`，形状只有一处定义。
 
 ## 测试与合约
 

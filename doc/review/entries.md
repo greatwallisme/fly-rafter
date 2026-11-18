@@ -4,7 +4,7 @@
 - 审核方式：**内联单遍**（无 subagent，理由同 M06-M13）+ 对位 dsh 逐条比对（`~/project/reference/cordis/deepseek-harness`：`packages/acp/acp/src/{index,session,codec,content,mcp,model-control,updates}.ts`、`packages/sdk/server/src/{index,server}.ts`、`packages/sdk/protocol/src/transport.ts`、`packages/bundle/headless/*`）+ 跨 crate 调用链（`fr-wire/src/acp.rs`、`fr-wire/src/services.rs`、`fr-agent-loop/src/{assistant_stream,agent_events}.rs`、`fr/src/{assembly,pump,exit_watcher}.rs`、`fr-schema/src/registry.rs`）
 - 审核日期：2026-11-16
 - 强度：`high`（7 角度，单遍；TUI 的渲染层按风险聚焦）
-- 结论：**P0 为 0，P1 四条，P2 七条，P3 四条**（P1-3 的四条人机功效缺陷已就地修复；P1-4 与 P2-7 为新发现、按用户指示仅登记不实现，见文末）
+- 结论：**P0 为 0，P1 四条，P2 七条，P3 四条**（P1-3 的四条人机功效缺陷已就地修复；P1-4 已于 2026-11-18 由 Phase 8n 修复，原登记见文末并就地标注修复回执；P2-7 仍为登记未实现）
 
   三个入口的**协议层**移植质量很高，且各自对位各自的上游属实而非套模板：`fr-acp/src/codec.rs` 的 `turn_end_to_stop_reason` 与 dsh `codec.ts` 逐分支一致（含「`aborted`/`blocked`/`error` 都归 `end_turn`，`cancelled` 只留给显式客户端取消与处置」这条最易搞错的语义）；`fr-acp` 的审批桥（`server.rs:813-860`）与 dsh `acp/src/index.ts:164-176` 逐字节一致——两个 option（`allow-once`/`reject-once`）、三种 outcome 映射（`cancelled` → `"cancelled"`、`allow-once` → `"allowed-once"`、其余 → `"rejected"`）；`session.rs:close_once`（`:857-940`）与 dsh `session.ts:447-479` 的 try/catch 链逐条对齐，连「`drainDescendants` 失败既写 warn 又入 failures 而 `flush`/`dispose` 只入 failures」这个不对称都保住了；`fr-sdk/src/engine.rs` 的帧分类（id+method 请求、仅 id 响应、仅 method 通知、其余静默丢弃）与 dsh `transport.ts:206-236` 一致，且注释明确「malformed line 忽略不答」——这与 ACP 的「-32700 且继续读」是**两条不同的上游规矩**，fr 正确地没有统一。
 
@@ -135,9 +135,11 @@ Ok(rx.recv().map_or_else(
 
 **验证**：`fr-tui`/`fr-wire`/`fr-attachment`/`fr-tools-builtin` 的 `clippy --all-targets -D warnings` 全绿；`cargo test` = 36 + 118 + 66 + 47 + 410 passed（`fr-tools-builtin` 带 `FR_DSH_SOURCE`）；`cargo build --workspace` EXIT=0；e2e `tui_entry`/`acp_entry`/`sdk_flow` 全绿。
 
-## P1-4（本轮新发现，未修）`/export` 写出的文件不是合法会话日志
+## P1-4（已于 2026-11-18 修复）`/export` 写出的文件不是合法会话日志
 
 **位置**：`crates/fr-tui/src/plugin_shell.rs` 的 `export_session`（本轮新增）
+
+> **修复回执（2026-11-18，Phase 8n / commit `5931d9f`）**：按下方修法 (a) 落地——`session-persistence` 新增 `METHOD_PERSISTED_EXPORT_TEXT`(1010)，`crates/fr-session/src/persist/export.rs` 的 `serialize_session_log` 内部调 `header_line::to_header_line` 重建物理首行并逐事件序列化；导出前还经 `repair::open_turn_closers` 补齐中断 turn 的 closer，保证导出文本是平衡日志。TUI 侧 `export_session` 只取回 `{text}` 写盘，不再自行序列化 header。钉测：`export_writes_the_canonical_log_the_persistence_owner_renders` / `export_lands_under_the_sanitized_segment` / `export_keeps_the_session_when_the_persistence_face_refuses` / `export_path_segment_neutralizes_untrusted_ids`，加 `fr-session` 侧 `the_exported_text_reads_back_as_a_canonical_log` 等三条；合约场景「/export 写出的文件是后端可读回的合法会话日志」「/export 的目标文件名不随会话 id 逃出临时目录」均 pass。以下为原登记内容，保留作缺陷溯源。
 
 我实现 `/export` 时把冷读回复里的 `header` 直接 `serde_json::to_string` 写出。但核对了写盘路径后确认这是错的：冷读回复的 `header` 是 **`SessionHeader` 结构体**（`crates/fr-session/src/persist/read.rs:61-63` 的 `ReadOutcome.meta: SessionHeader`），字段是 `id`/`createdAt`/`isSeeded`/`delegationDepth`（可缺省）等 camelCase **逻辑**字段；而磁盘上的物理 header 行必须由 `header_line::to_header_line`（`crates/fr-session/src/persist/header_line.rs:34-73`）重建，它额外做三件事：
 
@@ -151,7 +153,7 @@ dsh 的对应实现同样是显式重建而非透传（`packages/session-query/s
 
 **修法**：TUI 不能依赖 `fr-session`（两个插件 rlib 会撞 `DOUGONG_PLUGIN_EXPORTS` 符号），所以有三条路可选：(a) 由 `session-persistence` 新增一个「导出为 canonical JSONL」选择子，内部调 `to_header_line` + 逐事件序列化，TUI 只拿到最终文本——**推荐**，因为规范化逻辑只有一份，且天然支持后续的子代理/附件扩展；(b) 让冷读回复的 `header` 直接返回已重建的物理行（改 `service_persisted_cold_read` 的输出形状，风险是其它消费者）；(c) TUI 侧复制一份重建规则（违反「一份真源」，不推荐）。
 
-**本轮未修**：用户已指示「先别急于实现，把相关问题都登记」。这条与下面的 P2-7 一起构成 `/export` 的完整收口清单。
+**登记时的状态（已过期）**：用户曾指示「先别急于实现，把相关问题都登记」。该条已于 8n 落地（见上方修复回执）；下面的 P2-7 仍是 `/export` 收口的剩余项。
 
 ## P2-7（本轮新发现，未修）`/export` 不导出子代理与附件，与 dsh 差距三处
 
@@ -159,7 +161,7 @@ dsh 的 `/export` 产出 ZIP，内含四类条目（`archive.ts:341-400` 的 `se
 
 | dsh 条目 | 内容 | fr 现状 |
 | --- | --- | --- |
-| `session.v4.jsonl` | 根会话日志 | **有**（但 header 有 P1-4 的缺陷） |
+| `session.v4.jsonl` | 根会话日志 | **有**（P1-4 已修，header 现由 `to_header_line` 重建） |
 | `subagents/<id>/session.v4.jsonl` | 每个子代理的日志，按血缘序 | **无** |
 | `media/<attachmentId>.<ext>` | 被任意日志引用的图片，内容寻址去重 | **无** |
 | `files/<prefix>/<digest>/<name>` | 被引用的普通文件 | **无** |
@@ -172,7 +174,7 @@ dsh 的 `/export` 产出 ZIP，内含四类条目（`archive.ts:341-400` 的 `se
 
 另需注意 dsh 的两条防注入规则（fr 若实现应照做）：`safeSessionIdSegment`（`archive.ts:302-306`，把 session id 的非 `[A-Za-z0-9_-]` 全换成 `_`，防 `../` 穿越到归档路径）与 `fileEntryPath` 的文件名清洗（`archive.ts:186-192`，替换 `[\\/\u0000-\u001f\u007f]`、把 `.`/`..`/空名改成 `file`）。fr 的 `file_leaf_name` 已有等价逻辑，但走的是附件存储路径而非导出路径，**导出侧仍需独立清洗**。
 
-**收口建议（单一切片）**：先做 P1-4 的 (a)（`session-persistence` 出 canonical JSONL），再依次加 `attachments::METHOD_READ_FILE`、TUI 侧 `list_descendants` 的 DFS 导出、图片/文件收集（按 `attachmentId` 去重）。输出形态是**目录**（`<tmp>/fr-session-<id>/`）而非 ZIP：本地写盘不需要归档，且目录布局与 dsh 的 ZIP 内路径一一对应，便于人工核对。若要真正产出 ZIP，需引入压缩依赖并重新评估（fr 目前无压缩 crate 依赖，除了会话日志的 zstd）。
+**收口建议（单一切片）**：P1-4 的 (a) 已落地（`session-persistence` 出 canonical JSONL，见上方修复回执），剩余顺序为：加 `attachments::METHOD_READ_FILE`、TUI 侧 `list_descendants` 的 DFS 导出、图片/文件收集（按 `attachmentId` 去重）。输出形态是**目录**（`<tmp>/fr-session-<id>/`）而非 ZIP：本地写盘不需要归档，且目录布局与 dsh 的 ZIP 内路径一一对应，便于人工核对。若要真正产出 ZIP，需引入压缩依赖并重新评估（fr 目前无压缩 crate 依赖，除了会话日志的 zstd）。
 
 ## 覆盖声明（如实）
 

@@ -1307,14 +1307,17 @@ impl BuiltinTools {
             }
             METHOD_WEB_SEARCH_RENDER => {
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::web_tools::format_search_output(&value))
+                // The consumer decodes this reply as `Vec<ContentBlock>`; the
+                // wrapper lives in one place so the shape cannot drift back to
+                // a bare string.
+                crate::web_tools::render_search_output(&value)
             }
             METHOD_WEB_FETCH_RENDER => {
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::web_tools::format_fetch_output(
+                crate::web_tools::render_fetch_output(
                     &value,
-                    crate::web_tools::DEFAULT_FETCH_MAX_OUTPUT_CHARS
-                ))
+                    crate::web_tools::DEFAULT_FETCH_MAX_OUTPUT_CHARS,
+                )
             }
             METHOD_WEB_SEARCH_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);

@@ -2,7 +2,7 @@
 //! session/fork; dsh fork.ts).
 
 #![forbid(unsafe_code)]
-use fr_wire::content::TrueOnly;
+use fr_wire::content::{RawObject, TrueOnly};
 use fr_wire::event::{EndSeedData, SessionEvent, SessionEventData};
 use fr_wire::ids::SessionSeq;
 use fr_wire::ids::SessionSeqRangeError;
@@ -47,6 +47,7 @@ pub fn build_fork_seed(
         time: cut_time,
         data: SessionEventData::SessionEndSeed(EndSeedData {
             inherited: Some(TrueOnly),
+            extra: RawObject::new(),
         }),
         ignorable: None,
         surface_op: None,
@@ -73,7 +74,10 @@ mod tests {
         SessionEvent {
             seq: SessionSeq::new(seq).expect("seq"),
             time: 1_000 + i64::try_from(seq).expect("seq fits i64"),
-            data: SessionEventData::TurnStart(TurnStartData { turn }),
+            data: SessionEventData::TurnStart(TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -84,7 +88,11 @@ mod tests {
         SessionEvent {
             seq: SessionSeq::new(seq).expect("seq"),
             time: 1_000 + i64::try_from(seq).expect("seq fits i64"),
-            data: SessionEventData::StepStart(StepBoundsData { turn, step }),
+            data: SessionEventData::StepStart(StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -118,6 +126,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -195,6 +204,7 @@ mod tests {
                 data: SessionEventData::TurnEnd(TurnEndData {
                     turn: 1,
                     reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                    extra: RawObject::new(),
                 }),
                 ignorable: None,
                 surface_op: None,
@@ -223,5 +233,28 @@ mod tests {
         let source = vec![turn_start(0, 1)];
         let error = build_fork_seed(&source, 1).expect_err("boundary out of range");
         assert_eq!(error, SessionSeqRangeError(1));
+    }
+
+    #[test]
+    fn fork_seed_preserves_a_newer_writers_fields_on_inherited_events() {
+        // A prefix event decoded from a newer writer's log carries unknown
+        // `data` fields; the fork seed copies the typed events and re-encodes
+        // them, so those fields must survive into the seed (the review's
+        // `{"turn":0,"newWriterField":{...}}` repro).
+        let raw = serde_json::json!({
+            "type": "turn/start",
+            "seq": 0,
+            "time": 1_000,
+            "data": {"turn": 1, "newWriterField": {"a": 1}}
+        });
+        let source: Vec<SessionEvent> =
+            serde_json::from_value(serde_json::json!([raw])).expect("source log");
+        let seed = build_fork_seed(&source, 0).expect("seed");
+        let reencoded = serde_json::to_value(&seed[0]).expect("encode inherited event");
+        assert_eq!(
+            reencoded["data"],
+            serde_json::json!({"turn": 1, "newWriterField": {"a": 1}}),
+            "the inherited event keeps the newer writer's fields"
+        );
     }
 }

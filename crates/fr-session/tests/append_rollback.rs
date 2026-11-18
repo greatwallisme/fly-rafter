@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use fr_session::persist::filename::log_path;
 use fr_session::persist::io::{append_lines, materialize};
 use fr_session::persist::{JsonlCompression, PersistError, SESSION_FORMAT_VERSION};
+use fr_wire::content::RawObject;
 use fr_wire::event::{
     SessionEvent, SessionEventData, SessionHeader, StepBoundsData, ToolCallData, TurnStartData,
 };
@@ -52,10 +53,20 @@ fn chain() -> Vec<SessionEvent> {
         source_event_seqs: None,
     };
     vec![
-        event(0, SessionEventData::TurnStart(TurnStartData { turn: 1 })),
+        event(
+            0,
+            SessionEventData::TurnStart(TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
+        ),
         event(
             1,
-            SessionEventData::StepStart(StepBoundsData { turn: 1, step: 1 }),
+            SessionEventData::StepStart(StepBoundsData {
+                turn: 1,
+                step: 1,
+                extra: RawObject::new(),
+            }),
         ),
     ]
 }
@@ -70,6 +81,7 @@ fn oversized_batch() -> Vec<SessionEvent> {
             call_id: ToolCallId::new("c-1"),
             name: "bash".to_owned(),
             arguments: "x".repeat(64 * 1024),
+            extra: RawObject::new(),
         }),
         ignorable: None,
         surface_op: None,

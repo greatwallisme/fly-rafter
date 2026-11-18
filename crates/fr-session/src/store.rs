@@ -765,6 +765,7 @@ impl SessionStore {
 mod tests {
     use super::*;
     use crate::tests_support::seq;
+    use fr_wire::content::RawObject;
     use fr_wire::event::TurnStartData;
     use std::sync::Mutex;
 
@@ -787,7 +788,10 @@ mod tests {
     }
 
     fn turn_start_data(turn: u64) -> SessionEventData {
-        SessionEventData::TurnStart(TurnStartData { turn })
+        SessionEventData::TurnStart(TurnStartData {
+            turn,
+            extra: RawObject::new(),
+        })
     }
 
     #[test]

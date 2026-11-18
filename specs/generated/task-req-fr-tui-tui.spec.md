@@ -26,7 +26,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 运行形态（同上）：fr-tui 为 cdylib 入口插件；provide `tui-startup` 与 `tui-interaction`；inject `agent,session-persistence,session-query,session-projections,subagents,approval,user-questions,permission-presets,commands,attachments`；listen `agent/status,agent/error,agent/assistant-stream,session/event,session/created,commands/change,command/executed`。setup MUST：复制 HostExports；`grant("approval","tui-interaction")` 与 `grant("user-questions","tui-interaction")`；require 两个 register-answerer（endpoint `{service:"tui-interaction",method:1|2}`）；teardown 反向 unregister 并 join UI 线程。
 - answerer 契面（同上）：approval-ask 回 `{answer:"allowed-once"|"rejected"|"delegate"}`；question-ask 回 `{answers:[{id,selected,custom?}]}` 或 `{delegate:true}`，匿名问题 Esc 回 `{cancelled:true}`（映射 ASK_CANCELLED）。UI 线程为 current_thread tokio runtime；crossterm 轮询线程经 tokio mpsc；主循环 `tokio::select!`（键/事件/审批 ask/问题 ask/补全 debounce/重绘 ticker/shutdown watch）；answerer serve 端点 park 到 UI 线程取答案，不在 serve 内 require 自身。渲染目标 stderr，stdout 运行期零字节。
 - 审批卡（2026-11-09 用户裁 Q3A）：浮动 modal 独占键盘；标题 `"{tool} ({kind})"`；`tool:`/`kind:` 元信息 + 命令全文手动 wrap、尾部必须可见、超长 `… +N more lines`；选项逐字 `Yes, proceed (y)` / `Yes, and don't ask again this session (a)` / `No, don't run it (n)`；选中 `> ` 前缀 + user_bg；Up/Down 循环 + Enter 确认；Esc=deny；Ctrl+C=cancel request（不中断 turn）。`a` MUST 把该 ask 对应工具调用的命令/操作文本（bash/pwsh 取 `command`，edit/write 取 `file_path`，缺失回退工具名）trim 后加入会话 allowlist；后续 ask 精确或「前缀+空格」命中即直接回 allowed-once 不弹卡；allowlist 仅内存，TUI 退出清除。
-- 命令与提交（会话语义对齐 dsh）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，未命中局部渲染 `Unknown command: <line>` 且保留草稿；结果由 `command/done.text` 渲染（不重复渲染 execute 回包），`command/executed` 仅作提交方 ack。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
+- 命令与提交（会话语义对齐 dsh，2026-11-18 修根因 B）：Enter 在 idle 时 `agent.followup`、running 时 `agent.steer`；队列行显示 `N queued · latest` 并在 admission/discard 后消减。`/` 开头行交 `commands.execute {agent, rawInput}`；命中即清草稿，**未命中回落为普通消息发送**（dsh 输入机 `machine.ts:174-176` 的 `outcome === undefined` 分支：未知 `/name` 是普通文本，经 `agent.followup`/`steer` 送出，使 agent-loop pre-step 的 `/name` gesture 能识别并注入 skill body），`command/executed` 仅作提交方 ack。本地命令（`/details` `/clear` `/export` `/exit`）仍为三值结算，绝不落到回落分支。`/help` 不注册，`?` 帮助由 TUI 本地渲染。
 - 队列预览消减（2026-11-14 用户裁 Q2=b）：预览行携提交的 message id；Model 折叠有序的 `agent/inbox/spliced` session 事件并维护按 target 的 id 镜像（splice 的 removal 只给位置与计数，镜像把位置还原为 id）——`outcome:canceled`（丢弃）即时移除对应预览行，缺省 outcome（claim）把行标记 claimed；`user/message` 按 message id 消减（外来消息无对应行，不得按文本/位置猜测消减）；`turn/end` 移除仍 claimed 的行（claim 必在本 turn 内被 admission 消费或随 turn 终结）。bus `agent/inbox/discarded` 监听退役：无序 best-effort 事件由上述有序日志路径取代。
 - 非 TTY 与退出（2026-11-09 用户裁 Q4A）：stdin/stdout 非 TTY、TERM unset/dumb 或 CI 时 MUST stderr 一行 `fr: tui requires an interactive terminal` + exit 1，绝不 enable raw mode/alternate screen；`--help` 在非 TTY 下仍正常打印。idle 3 秒内双击 Ctrl+C（或本地 `/quit`/`/exit`）→ TerminalGuard 恢复 → emit `tui/exit {code:0}`；宿主同时监听 `headless/exit` 与 `tui/exit`；错误退出 1。
 - 结构说明：TUI 不提供附件输入（PRD 18.2 无附件面）；commands 服务的附件分支由服务级测试覆盖。answerer 作用域过滤在 M2 单 agent 结构下 N-A。
@@ -458,7 +458,7 @@ Scenario: 命令执行经广播事件渲染
   Test: command_results_render_once_from_the_done_event
   假设 输入 /compact 或未知命令
   当 Enter 提交
-  那么 /compact 经 commands.execute 执行并仅由 command/done.text 渲染结果；未知命令渲染 Unknown command: <line> 且草稿保留
+  那么 /compact 经 commands.execute 执行并仅由 command/done.text 渲染结果；未命中的 /name 行按 dsh enter 决策表回落为普通消息发送（不渲染 Unknown command、草稿随提交清空），使 pre-step 的 /name gesture 能识别 skill
 
 Scenario: Enter 的 followup 与 steer 语义
   Test: submit_targets_followup_when_idle_and_steer_when_running
@@ -483,6 +483,12 @@ Scenario: tmux 实机烟雾脚本
   假设 mock SSE 模型与 tmux 环境
   当 运行 scripts/tui-smoke.sh
   那么 capture-pane 断言审批 y/a/n、问题数字直选、流式 markdown/holdback、退出后终端恢复全部通过
+
+Scenario: tmux 实机验证 `/` skill 面
+  Test: tmux_smoke_covers_the_slash_skill_face
+  假设 真实 `<FR_HOME>/skills/<name>/SKILL.md` 与 mock SSE 模型、tmux 环境
+  当 运行 scripts/tui-skill-smoke.sh
+  那么 capture-pane 断言 `/` 列出该 skill、前缀模糊过滤命中、选中行与手敲 `/name` 各起一个 turn，且模型请求体携带 `<skill_content>` 注入；本地命令仍只走本地结算
 
 Scenario: 落定思考渲染为 Reasoning 块
   Test: settled_reasoning_renders_as_a_reasoning_block
@@ -532,10 +538,28 @@ Scenario: details 入补全候选
   当 候选生成时
   那么 details 以 dsh 逐字 description 与 hint 入候选
 
-Scenario: 帮助面板含 details 提示行
-  Test: help_panel_carries_the_details_hint
+Scenario: `/` 菜单超出视口时可滚动到全部候选
+  Test: the_slash_menu_scrolls_past_its_first_page
+  假设 候选为 8 条内置命令加若干 skill（真实组合目录的常态）
+  当 视口只有 8 行且选择下移到最后一项时
+  那么 窗口随选择滚动、末项可见（首屏项滚出），且 Tab 应用的是滚动到的那一行——固定首屏会让第 8 行之后的候选永久不可达且无任何提示
+
+Scenario: `/` 菜单列出可调用的 skill 并按模糊前缀排序
+  Test: skills_rank_in_the_slash_completion_through_the_fuzzy_gate
+  假设 skills 服务答出 rust-guidelines/rust-concurrency/demo 三条 user-invocable 行
+  当 输入 `/` 或部分前缀 `/ru` 触发补全时
+  那么 空查询列出全部 skill 行（与命令行同列），`ru` 只保留名字模糊命中的两条——skill 与命令共用同一个前导斜杠目录
+
+Scenario: skill 目录取不到时可见而非静默
+  Test: a_refused_skill_catalog_is_reported_not_swallowed
+  假设 skills 服务的 1501 拒绝
+  当 计算 `/` 候选时
+  那么 返回一条含 `skill catalog` 的诊断交由 UI 提示，且命令行仍然保留（一个坏的选择子不清空整个菜单）
+
+Scenario: 帮助面板含本地命令提示行
+  Test: help_panel_carries_the_local_command_hints
   当 渲染帮助面板时
-  那么 含 /details reasoning 提示行（fr 自有文案）
+  那么 帮助行同时点名 /details、/clear、/export、/exit 四条本地命令（fr 自有文案；菜单广告到的命令必须在帮助行可见，否则操作者无法从面板发现它们）
 
 Scenario: fr-tui rail 声明 show-reasoning
   Test: tui_rail_declares_show_reasoning_default_true
@@ -721,6 +745,30 @@ Scenario: 退化尺寸不 panic
   假设 终端被缩到 0x0、1x1、1x20、60x1、2x2 等退化尺寸
   当 执行一次 draw 时
   那么 帧照常完成渲染（行数等于帧高）且不 unwind：模块文档声明「draw 在退化帧上永不 panic」，而绘制跑在 UI 线程上，该线程 panic 会终止会话
+
+Scenario: 总线有界并在丢事件时报告滞后
+  Test:
+    Package: fr-tui
+    Filter: exceeding_the_bound_drops_oldest_and_reports_lagged
+  假设 有界总线容量为 N 且 UI 线程落后，入队条目超过 N
+  当 生产者继续入队时
+  那么 丢弃最旧条目、置 lagged、并在下一次弹出时先给出 Lagged 标记（生产者永不阻塞，因为它跑在持实例锁的 FFI 事件通道上）
+
+Scenario: 相邻同会话流帧合并
+  Test:
+    Package: fr-tui
+    Filter: coalesce_merges_only_adjacent_same_session_frames
+  假设 连续的 agent/assistant-stream 批携带同一 sessionId
+  当 入队时与队尾合并
+  那么 同会话相邻批合并为一个条目且保持顺序；异会话批与任何非流帧事件绝不与队尾合并（避免推迟 settlement 而保留已应丢弃的 chunk）
+
+Scenario: 总线滞后后从日志重同步而不双计
+  Test:
+    Package: fr-tui
+    Filter: resync_rebuilds_the_transcript_without_double_counting
+  假设 本地视图已折叠部分事件，其后总线报告 Lagged
+  当 以全量 durable 日志重同步时
+  那么 时间线与 token 计数由日志整体重建（不重复累加/追加），而输入、历史、滚动等 UI 局部态保留
 
 ## Questions
 

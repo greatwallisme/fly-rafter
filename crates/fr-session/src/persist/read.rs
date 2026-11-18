@@ -794,20 +794,34 @@ mod tests {
     }
 
     fn turn_start(seq: u64, turn: u64) -> SessionEvent {
-        event(seq, SessionEventData::TurnStart(TurnStartData { turn }))
+        event(
+            seq,
+            SessionEventData::TurnStart(TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
+        )
     }
 
     fn step_start(seq: u64, turn: u64, step: u64) -> SessionEvent {
         event(
             seq,
-            SessionEventData::StepStart(StepBoundsData { turn, step }),
+            SessionEventData::StepStart(StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            }),
         )
     }
 
     fn step_end(seq: u64, turn: u64, step: u64) -> SessionEvent {
         event(
             seq,
-            SessionEventData::StepEnd(StepBoundsData { turn, step }),
+            SessionEventData::StepEnd(StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            }),
         )
     }
 
@@ -817,6 +831,7 @@ mod tests {
             SessionEventData::TurnEnd(TurnEndData {
                 turn,
                 reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                extra: RawObject::new(),
             }),
         )
     }
@@ -830,6 +845,7 @@ mod tests {
                 call_id: ToolCallId::new(call_id),
                 name: "bash".to_owned(),
                 arguments: "{}".to_owned(),
+                extra: RawObject::new(),
             }),
         )
     }
@@ -856,6 +872,7 @@ mod tests {
                 })),
                 error: None,
                 meta: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -888,6 +905,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -1311,6 +1329,7 @@ mod tests {
         };
         let EndSeedData {
             inherited: Some(TrueOnly),
+            ..
         } = *data
         else {
             panic!("inherited marker");

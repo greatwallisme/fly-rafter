@@ -286,6 +286,7 @@ pub fn fold_context_pressure_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_wire::content::RawObject;
     use serde_json::json;
 
     fn usage(input: u64, output: u64) -> TokenUsage {
@@ -321,6 +322,7 @@ mod tests {
                 stream: Vec::new(),
                 usage,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(fr_wire::event::SurfaceOp::Append(fr_wire::event::AppendOp)),

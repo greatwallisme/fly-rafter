@@ -516,6 +516,7 @@ pub fn derive_turn_token_usage(events: &[SessionEvent]) -> Option<TurnTokenUsage
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_wire::content::RawObject;
     use fr_wire::event::{AppendOp, SurfaceOp};
     use serde_json::json;
 
@@ -523,7 +524,10 @@ mod tests {
         SessionEvent {
             seq: fr_wire::SessionSeq::new(seq).unwrap_or_else(|e| panic!("seq: {e}")),
             time: 1,
-            data: SessionEventData::TurnStart(fr_wire::event::TurnStartData { turn }),
+            data: SessionEventData::TurnStart(fr_wire::event::TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -539,6 +543,7 @@ mod tests {
                 reason: fr_wire::event::TurnEndReason::Known(
                     fr_wire::event::TurnEndReasonKind::Completed,
                 ),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,
@@ -548,9 +553,17 @@ mod tests {
 
     fn step(seq: u64, kind: &'static str, turn: u64, step: u64) -> SessionEvent {
         let data = if kind == "start" {
-            SessionEventData::StepStart(fr_wire::event::StepBoundsData { turn, step })
+            SessionEventData::StepStart(fr_wire::event::StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            })
         } else {
-            SessionEventData::StepEnd(fr_wire::event::StepBoundsData { turn, step })
+            SessionEventData::StepEnd(fr_wire::event::StepBoundsData {
+                turn,
+                step,
+                extra: RawObject::new(),
+            })
         };
         SessionEvent {
             seq: fr_wire::SessionSeq::new(seq).unwrap_or_else(|e| panic!("seq: {e}")),
@@ -594,6 +607,7 @@ mod tests {
                 stream: Vec::new(),
                 usage,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -699,6 +713,7 @@ mod tests {
                         },
                     ),
                 }],
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,

@@ -8,6 +8,7 @@
 //! else is the Fly Rafter rewrite PRD 18.2 specifies.
 
 pub mod backfill;
+pub(crate) mod bus;
 pub mod complete;
 pub mod details;
 pub mod diagnostics;

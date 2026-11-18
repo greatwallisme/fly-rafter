@@ -256,15 +256,20 @@ struct CatalogHistory {
     visible_digest: Option<String>,
 }
 
-/// Extracts the producer source object of one message as an owned value
-/// (the Known envelope's unknown kinds and the verbatim fallback both
-/// land here; known kinds return none — the catalog and gesture scans
-/// only ever look for unknown producer kinds).
+/// Extracts the producer source object of one message as an owned value.
+///
+/// Both envelopes are covered: a known typed source serializes back to its
+/// wire object (so `{"kind":"user"}` survives as a readable kind), and the
+/// verbatim fallback returns the raw JSON.
 fn source_value(message: &Message) -> Option<Value> {
     match message {
         Message::Known(boxed) => match boxed.source() {
             MessageSource::Other(source) => Some(Value::Object(source.clone())),
-            MessageSource::Known(_) => None,
+            // A typed source must not read as "no source": the direct user
+            // prompt — the only carrier of a `/name` gesture — decodes to
+            // `Known(User)`, and treating that as absent silently disabled
+            // the gesture pass on exactly the messages it exists to scan.
+            MessageSource::Known(source) => serde_json::to_value(source).ok(),
         },
         Message::Other(raw) => raw.get("source").cloned(),
     }
@@ -1536,6 +1541,40 @@ mod tests {
         );
     }
 
+    /// The typed user source must gesture exactly like the verbatim one.
+    ///
+    /// Session logs round-trip a direct prompt as `{"kind":"user"}`, which
+    /// deserializes into `KnownMessageSource::User`. A scan that only read
+    /// the `Other` fallback saw no source at all and skipped every real
+    /// user message — the `/name` gesture never fired outside the tests,
+    /// which hand-built `Other` messages.
+    #[test]
+    fn a_typed_user_source_still_gestures() {
+        let fix = SkillFix::new();
+        let _pdf = fix.register(&SkillSpec::default());
+        let deps = fix.deps();
+        let mut source = RawObject::new();
+        source.insert("kind".to_owned(), json!("user"));
+        let typed = Message::Known(Box::new(KnownMessage::User {
+            id: MessageId::new("typed-1"),
+            content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                text: "/pdf the report".to_owned(),
+            })],
+            // The typed variant, not the `Other` fallback the other tests use.
+            source: MessageSource::Known(fr_wire::message::KnownMessageSource::User {
+                extra: RawObject::new(),
+            }),
+            extra: RawObject::new(),
+        }));
+        let out = pre_step(&deps, "s1", vec![typed]).expect("pre-step");
+        assert_eq!(out.len(), 3, "claimed + catalog + one injection");
+        assert_eq!(
+            batch_source(&out, 2).get("kind"),
+            Some(&json!("skill-invocation"))
+        );
+        assert_eq!(batch_source(&out, 2).get("name"), Some(&json!("pdf")));
+    }
+
     #[test]
     fn gesture_pass_keeps_prose_and_foreign_sources_plain() {
         let fix = SkillFix::new();
@@ -1718,6 +1757,53 @@ mod tests {
         // Unknown selectors name the band.
         let error = serve(&deps, 42, b"{}").expect_err("refused");
         assert_eq!(error, "unknown skills method 42");
+    }
+
+    /// The `/` menu catalog: only user-invocable skills are listed, the reply
+    /// is the documented `{skills: [{name, description, whenToUse}]}` shape,
+    /// and a missing session still answers (the session only scopes the cwd).
+    #[test]
+    fn serve_lists_only_user_invocable_skills_for_the_slash_menu() {
+        let fix = SkillFix::new();
+        let _visible = fix.register(&SkillSpec {
+            name: "visible",
+            model_invocable: true,
+            user_invocable: true,
+        });
+        // A model-only skill would be a `/` candidate the gesture pass then
+        // refuses to load, so the catalog must not offer it.
+        let _model_only = fix.register(&SkillSpec {
+            name: "model-only",
+            model_invocable: true,
+            user_invocable: false,
+        });
+        let deps = fix.deps();
+        let payload = serde_json::to_vec(&json!({ "session": "s1" })).expect("encode");
+        let reply = serve(&deps, METHOD_LIST, &payload).expect("listed");
+        let reply: Value = serde_json::from_slice(&reply).expect("reply");
+        let rows = reply
+            .get("skills")
+            .and_then(Value::as_array)
+            .expect("skills array");
+        let names: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, vec!["visible"], "model-only stays out: {reply}");
+        assert_eq!(
+            rows[0].get("description").and_then(Value::as_str),
+            Some("the visible skill")
+        );
+        // The session is optional: without one the catalog still answers.
+        let reply = serve(&deps, METHOD_LIST, b"{}").expect("listed without session");
+        let reply: Value = serde_json::from_slice(&reply).expect("reply");
+        assert!(
+            reply
+                .get("skills")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| !rows.is_empty()),
+            "a missing session still answers: {reply}"
+        );
     }
 
     #[test]

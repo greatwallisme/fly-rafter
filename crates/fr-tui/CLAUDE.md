@@ -6,12 +6,13 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 - 形态：cdylib 插件（ABI v8）。
 - provide：`tui-startup`（facts 中继）、`tui-interaction`（审批/提问 answerer 端点）。
-- inject：`agent`, `session-persistence`, `session-query`, `session-projections`, `subagents`, `approval`, `user-questions`, `permission-presets`, `commands`, `attachments`, `session-title`, `llm`。
+- inject：`agent`, `session-persistence`, `session-query`, `session-projections`, `subagents`, `approval`, `user-questions`, `permission-presets`, `commands`, `attachments`, `session-title`, `llm`, `skills`（`/` 菜单的 skill 目录面，`METHOD_LIST`=1501）。
 - listen：`agent/assistant-stream`, `agent/error`, `agent/status`, `command/executed`, `commands/change`, `session/created`, `session/event`, `subagent/end`, `subagent/start`。
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳与入口循环：facts 中继、answerer 端点注册（D31 grant `tui-interaction`）、crossterm 轮询线程、持有终端的 tokio select 循环。
+- `src/bus.rs` — 有界、可合并的事件队列（`BoundedQueue` + `Notify`）：生产端永不阻塞（FFI 事件通道持实例锁），超容量丢最旧并置 `lagged`，UI 侧据此从 durable log 重同步。
+- `src/plugin_shell.rs` — dylib 壳与入口循环：facts 中继、answerer 端点注册（D31 grant `tui-interaction`）、crossterm 轮询线程、持有终端的 tokio select 循环；总线 `BUS_CAPACITY=256`，只合并同会话相邻流帧。
 - `src/model.rs` — 投影模型：`apply_event`/`apply_frames`/`apply_status` 分别折叠会话事件/流帧/agent 状态；折叠对未知事件保持全函数。
 - `src/ui.rs` — band-stack 渲染：header/timeline/任务面板/活动行/输入/queued 预览/help/footer + 审批与提问覆盖层；退化尺寸不得 panic。
 - `src/keys.rs` — 单一键路由：模态优先级（question → approval → 全局键 → readline 编辑/历史）。
@@ -28,6 +29,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 - 键输入 → `keys` 路由 → 本地状态变更（滚动/输入/模态）或服务调用（followup/steer/approval/command/cancel/preset）。
 - 审批与提问：`tui-interaction` 端点挂在 UI 线程上 park，用户决定后回包；审批服务侧对缺席/失败的 answerer fail-closed（无超时机制）。
 - 采纳会话：`--session-id` → backfill 重放 → 标题/目标/route 预检 → resume 携 route → followup 起 turn。
+- 总线滞后：`Pop::Lagged` → `UiCore::resync_from_log`（`Model::resync` 清日志派生态后重放全量 log，保留 UI 局部态与 bus 独有的子代理面板）。
 
 ## 失败路径与不变量
 

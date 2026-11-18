@@ -56,13 +56,18 @@ fn workspace_root() -> &'static Path {
 /// Runs the script with a bounded wall clock (the script's own waits are
 /// 25s each; the whole run is normally ~8s).
 fn run_smoke() -> Result<(), String> {
-    let script = workspace_root().join("scripts/tui-smoke.sh");
+    run_script("scripts/tui-smoke.sh", 180)
+}
+
+/// Runs one tmux smoke script with a bounded wall clock.
+fn run_script(name: &str, bound_secs: u64) -> Result<(), String> {
+    let script = workspace_root().join(name);
     let mut child = Command::new("bash")
         .arg(&script)
         .env("FR_BIN", env!("CARGO_BIN_EXE_fr"))
         .spawn()
         .map_err(|error| format!("the smoke script starts: {error}"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(bound_secs);
     loop {
         match child
             .try_wait()
@@ -71,13 +76,15 @@ fn run_smoke() -> Result<(), String> {
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
                 return Err(format!(
-                    "scripts/tui-smoke.sh failed with {status}; rerun it directly for the pane dump"
+                    "{name} failed with {status}; rerun it directly for the pane dump"
                 ));
             }
             None if std::time::Instant::now() >= deadline => {
                 let _ignored = child.kill();
                 let _ignored = child.wait();
-                return Err("scripts/tui-smoke.sh exceeded the 180s acceptance bound".to_owned());
+                return Err(format!(
+                    "{name} exceeded the {bound_secs}s acceptance bound"
+                ));
             }
             None => std::thread::sleep(std::time::Duration::from_millis(100)),
         }
@@ -90,4 +97,16 @@ fn tmux_smoke_covers_approvals_questions_holdback_and_exit() {
     require_tool("tmux");
     require_tool("python3");
     run_smoke().expect("the TUI tmux acceptance run");
+}
+
+/// The TUI `/` skill face (bug.md acceptance): the menu lists a real
+/// `<FR_HOME>/skills` row, a prefix narrows it, and both the picked row and
+/// the hand-typed `/name` line start a turn whose request carries the skill
+/// body.
+#[test]
+fn tmux_smoke_covers_the_slash_skill_face() {
+    require_artifacts();
+    require_tool("tmux");
+    require_tool("python3");
+    run_script("scripts/tui-skill-smoke.sh", 240).expect("the TUI skill acceptance run");
 }

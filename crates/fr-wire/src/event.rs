@@ -180,6 +180,9 @@ pub struct RequestContextData {
     /// The route's mid-conversation system prompt handling, when declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt_update: Option<SystemPromptUpdate>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// Optional failure identity on a tool result; allowed only when the message
@@ -263,11 +266,14 @@ impl<'de> Deserialize<'de> for ReplaceTag {
 }
 
 /// The `turn/start` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStartData {
     /// The turn ordinal being opened.
     pub turn: u64,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `turn/end` payload.
@@ -278,16 +284,22 @@ pub struct TurnEndData {
     pub turn: u64,
     /// Why the turn ended.
     pub reason: TurnEndReason,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `step/start` and `step/end` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepBoundsData {
     /// The owning turn ordinal.
     pub turn: u64,
     /// The step ordinal within the turn.
     pub step: u64,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `developer/message` payload.
@@ -304,6 +316,9 @@ pub struct DeveloperMessageData {
     /// when additions are present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_seq: Option<SessionSeq>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `system/message` payload.
@@ -316,6 +331,9 @@ pub struct SystemMessageData {
     pub step: u64,
     /// The rendered system-prompt message.
     pub message: Message,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `assistant/message` payload.
@@ -337,6 +355,9 @@ pub struct AssistantMessageData {
     /// prefix; undispatched tool calls are absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<TrueOnly>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `assistant/attempt` payload (no surface message was committed).
@@ -349,6 +370,9 @@ pub struct AssistantAttemptData {
     pub step: u64,
     /// The attempt's compact stream.
     pub stream: Vec<AssistantStreamRecord>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `tool/call` payload.
@@ -365,6 +389,9 @@ pub struct ToolCallData {
     pub name: String,
     /// Raw unparsed arguments JSON string exactly as the model produced it.
     pub arguments: String,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `tool/result` payload.
@@ -384,6 +411,9 @@ pub struct ToolResultData {
     /// the producing tool attaches one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<serde_json::Value>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `request/header` payload.
@@ -398,6 +428,9 @@ pub struct RequestHeaderData {
     /// independently of the header reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts_series: Option<TrueOnly>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// The `session/end-seed` payload.
@@ -408,6 +441,9 @@ pub struct EndSeedData {
     /// seed construction may create a tagged marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited: Option<TrueOnly>,
+    /// Producer-added fields, retained verbatim.
+    #[serde(flatten)]
+    pub extra: RawObject,
 }
 
 /// One session event's `data` object: a known core payload, or an unknown
@@ -779,6 +815,7 @@ mod tests {
     fn turn_start_wires_exact_key_order_and_shape() {
         let json = serde_json::to_string(&envelope(SessionEventData::TurnStart(TurnStartData {
             turn: 1,
+            extra: RawObject::new(),
         })))
         .unwrap_or_default();
         assert_eq!(
@@ -838,6 +875,7 @@ mod tests {
             step: 2,
             message: user_message(),
             header_seq: None,
+            extra: RawObject::new(),
         }));
         let json = serde_json::to_value(&developer).unwrap_or_else(|_| serde_json::Value::Null);
         let data = json.get("data").unwrap_or_else(|| panic!("data present"));
@@ -859,6 +897,7 @@ mod tests {
                 ..crate::call_config::TokenUsage::default()
             }),
             interrupted: Some(TrueOnly),
+            extra: RawObject::new(),
         }));
         let json = serde_json::to_value(&event).unwrap_or_else(|_| serde_json::Value::Null);
         let data = json.get("data").unwrap_or_else(|| panic!("data present"));
@@ -881,6 +920,7 @@ mod tests {
                 reason: None,
             }),
             meta: None,
+            extra: RawObject::new(),
         }));
         let json = serde_json::to_value(&event).unwrap_or_else(|_| serde_json::Value::Null);
         let error = json["data"]["error"].clone();
@@ -905,6 +945,7 @@ mod tests {
             },
             reason: RequestHeaderReason::Initial,
             starts_series: None,
+            extra: RawObject::new(),
         }));
         let json = serde_json::to_value(&event).unwrap_or_else(|_| serde_json::Value::Null);
         assert_eq!(json["data"]["reason"], serde_json::json!("initial"));
@@ -919,11 +960,13 @@ mod tests {
     fn end_seed_round_trips_both_marked_and_plain() {
         let plain = envelope(SessionEventData::SessionEndSeed(EndSeedData {
             inherited: None,
+            extra: RawObject::new(),
         }));
         let json = serde_json::to_value(&plain).unwrap_or_else(|_| serde_json::Value::Null);
         assert_eq!(json["data"], serde_json::json!({}));
         let marked = envelope(SessionEventData::SessionEndSeed(EndSeedData {
             inherited: Some(TrueOnly),
+            extra: RawObject::new(),
         }));
         let json = serde_json::to_value(&marked).unwrap_or_else(|_| serde_json::Value::Null);
         assert_eq!(json["data"], serde_json::json!({"inherited": true}));
@@ -937,6 +980,7 @@ mod tests {
             message: user_message(),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         }));
         let mut event = event;
         event.surface_op = Some(SurfaceOp::Replace(ReplaceOp {
@@ -987,6 +1031,7 @@ mod tests {
                     .as_object()
                     .map_or_else(|| panic!("object"), std::clone::Clone::clone),
             ),
+            extra: RawObject::new(),
         }));
         let back: SessionEvent = serde_json::to_value(&event).map_or_else(
             |_| unreachable!("serialize"),
@@ -1041,5 +1086,170 @@ mod tests {
         });
         let err = serde_json::from_value::<SessionEvent>(raw).expect_err("unknown envelope key");
         assert!(err.to_string().contains("unknown envelope keys"));
+    }
+
+    #[test]
+    fn every_known_data_struct_retains_a_newer_writers_fields() {
+        // A newer writer may add fields to a known event's `data` object; the
+        // merge-extensible log keeps them verbatim on the decode/encode
+        // round trip (the same guarantee `message.rs` and `content.rs` give).
+        // Before the `extra` passthrough these keys were silently dropped.
+        for (type_name, minimal, with_extra) in newer_writer_cases() {
+            assert_data_round_trip(type_name, &minimal, &with_extra);
+        }
+    }
+
+    /// Asserts one `data` object carrying a newer writer's fields decodes and
+    /// re-encodes unchanged, while the minimal shape stays untouched.
+    fn assert_data_round_trip(
+        type_name: &str,
+        minimal: &serde_json::Value,
+        with_extra: &serde_json::Value,
+    ) {
+        let with_extra_event = serde_json::json!({
+            "type": type_name, "seq": 0, "time": 1, "data": with_extra.clone()
+        });
+        let decoded: SessionEvent = serde_json::from_value(with_extra_event)
+            .unwrap_or_else(|error| panic!("{type_name} with extra decodes: {error}"));
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap_or_default()["data"],
+            *with_extra,
+            "{type_name} retains the newer writer's fields on re-encode"
+        );
+        let minimal_event = serde_json::json!({
+            "type": type_name, "seq": 0, "time": 1, "data": minimal.clone()
+        });
+        let minimal_decoded: SessionEvent = serde_json::from_value(minimal_event)
+            .unwrap_or_else(|error| panic!("{type_name} minimal decodes: {error}"));
+        assert_eq!(
+            serde_json::to_value(&minimal_decoded).unwrap_or_default()["data"],
+            *minimal,
+            "{type_name} minimal shape is unchanged"
+        );
+    }
+
+    /// One `(type, minimal data, data with a newer writer's fields)` per known
+    /// event so the passthrough is proven for every `*Data` struct.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table literal: the fixtures read best kept together"
+    )]
+    fn newer_writer_cases() -> [(&'static str, serde_json::Value, serde_json::Value); 13] {
+        [
+            (
+                "turn/start",
+                serde_json::json!({"turn": 1}),
+                serde_json::json!({"turn": 1, "newWriterField": {"a": 1}}),
+            ),
+            (
+                "turn/end",
+                serde_json::json!({"turn": 1, "reason": {"kind": "completed"}}),
+                serde_json::json!({"turn": 1, "reason": {"kind": "completed"}, "novel": [1, 2]}),
+            ),
+            (
+                "step/start",
+                serde_json::json!({"turn": 1, "step": 2}),
+                serde_json::json!({"turn": 1, "step": 2, "novel": true}),
+            ),
+            (
+                "step/end",
+                serde_json::json!({"turn": 1, "step": 2}),
+                serde_json::json!({"turn": 1, "step": 2, "novel": "x"}),
+            ),
+            (
+                "developer/message",
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "d1", "role": "developer", "content": [], "source": {"kind": "agent"}}
+                }),
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "d1", "role": "developer", "content": [], "source": {"kind": "agent"}},
+                    "novel": 1
+                }),
+            ),
+            (
+                "system/message",
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "s1", "role": "system", "content": [], "source": {"kind": "agent"}}
+                }),
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "s1", "role": "system", "content": [], "source": {"kind": "agent"}},
+                    "novel": 1
+                }),
+            ),
+            (
+                "assistant/message",
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "a1", "role": "assistant", "content": [], "source": {"kind": "model", "provider": "p", "model": "m"}},
+                    "stream": []
+                }),
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "a1", "role": "assistant", "content": [], "source": {"kind": "model", "provider": "p", "model": "m"}},
+                    "stream": [],
+                    "novel": 1
+                }),
+            ),
+            (
+                "assistant/attempt",
+                serde_json::json!({"turn": 1, "step": 1, "stream": []}),
+                serde_json::json!({"turn": 1, "step": 1, "stream": [], "novel": 1}),
+            ),
+            (
+                "tool/call",
+                serde_json::json!({"turn": 1, "step": 1, "callId": "c1", "name": "bash", "arguments": "{}"}),
+                serde_json::json!({"turn": 1, "step": 1, "callId": "c1", "name": "bash", "arguments": "{}", "novel": 1}),
+            ),
+            (
+                "tool/result",
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "t1", "role": "tool", "content": [], "source": {"kind": "tool", "callId": "c1"}}
+                }),
+                serde_json::json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {"id": "t1", "role": "tool", "content": [], "source": {"kind": "tool", "callId": "c1"}},
+                    "novel": 1
+                }),
+            ),
+            (
+                "request/context",
+                serde_json::json!({"provider": "p", "model": "m"}),
+                serde_json::json!({"provider": "p", "model": "m", "novel": 1}),
+            ),
+            (
+                "request/header",
+                serde_json::json!({
+                    "header": {
+                        "config": {"provider": "p", "model": "m"}
+                    },
+                    "reason": "initial"
+                }),
+                serde_json::json!({
+                    "header": {
+                        "config": {"provider": "p", "model": "m"}
+                    },
+                    "reason": "initial",
+                    "novel": 1
+                }),
+            ),
+            (
+                "session/end-seed",
+                serde_json::json!({}),
+                serde_json::json!({"novel": 1}),
+            ),
+        ]
     }
 }

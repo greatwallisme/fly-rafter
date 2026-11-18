@@ -13,7 +13,7 @@ use crate::admission::{is_plugin_record_type, validate_event_data};
 use crate::error::SessionError;
 use crate::message_projection::built_in_projections;
 use crate::surface::{SurfaceFoldResult, apply_plan, plan_event};
-use fr_wire::content::TrueOnly;
+use fr_wire::content::{RawObject, TrueOnly};
 use fr_wire::event::{
     EndSeedData, EpochHeader, SessionEvent, SessionEventData, SurfaceOp, UnknownEventData,
 };
@@ -201,7 +201,10 @@ impl Session {
                 let time = session.log.last().map_or(0, |event| event.time);
                 session.append_log_only(
                     time,
-                    SessionEventData::SessionEndSeed(EndSeedData { inherited: None }),
+                    SessionEventData::SessionEndSeed(EndSeedData {
+                        inherited: None,
+                        extra: RawObject::new(),
+                    }),
                 )?;
             }
         }
@@ -582,7 +585,7 @@ mod tests {
     use crate::{EventVocabulary, refuse_unknown_required};
     use fr_wire::call_config::CallConfig;
     use fr_wire::call_config::CallControls;
-    use fr_wire::content::{ContentBlock, KnownContentBlock, RawObject};
+    use fr_wire::content::{ContentBlock, KnownContentBlock};
     use fr_wire::event::{AppendOp, RequestHeaderData, RequestHeaderReason, TurnStartData};
     use fr_wire::ids::MessageId;
     use fr_wire::message::{KnownMessage, KnownMessageSource, MessageSource};
@@ -622,7 +625,10 @@ mod tests {
     }
 
     fn turn_start() -> SessionEventData {
-        SessionEventData::TurnStart(TurnStartData { turn: 0 })
+        SessionEventData::TurnStart(TurnStartData {
+            turn: 0,
+            extra: RawObject::new(),
+        })
     }
 
     #[test]
@@ -650,6 +656,7 @@ mod tests {
                 }),
                 extra: RawObject::new(),
             })),
+            extra: RawObject::new(),
         })
     }
 
@@ -669,6 +676,7 @@ mod tests {
                 extra: RawObject::new(),
             })),
             header_seq: None,
+            extra: RawObject::new(),
         })
     }
 
@@ -816,6 +824,7 @@ mod tests {
                 ..fr_wire::call_config::TokenUsage::default()
             }),
             interrupted: None,
+            extra: RawObject::new(),
         })
     }
 
@@ -900,6 +909,7 @@ mod tests {
                     },
                     reason: RequestHeaderReason::Initial,
                     starts_series: None,
+                    extra: RawObject::new(),
                 }),
             )
             .unwrap_or_else(|e| panic!("h1: {e}"));
@@ -1074,6 +1084,23 @@ mod tests {
         );
     }
 
+    /// The carrier's turn-1 opening payload.
+    fn carrying_turn_start() -> SessionEventData {
+        SessionEventData::TurnStart(TurnStartData {
+            turn: 1,
+            extra: RawObject::new(),
+        })
+    }
+
+    /// The carrier's step-1 opening payload (turn 1).
+    fn carrying_step_start() -> SessionEventData {
+        SessionEventData::StepStart(StepBoundsData {
+            turn: 1,
+            step: 1,
+            extra: RawObject::new(),
+        })
+    }
+
     /// The minimal legal carrier the scenario Given describes: a session
     /// containing the pinned event. Lifecycle-bound types need their
     /// turn/step brackets; the carrier selects the shape.
@@ -1093,37 +1120,17 @@ mod tests {
         match carrier {
             Carrier::Bare => events.push(event),
             Carrier::Turn | Carrier::StepOpen => {
-                push(
-                    &mut events,
-                    0,
-                    SessionEventData::TurnStart(TurnStartData { turn: 1 }),
-                );
+                push(&mut events, 0, carrying_turn_start());
                 events.push(event);
             }
             Carrier::Step => {
-                push(
-                    &mut events,
-                    0,
-                    SessionEventData::TurnStart(TurnStartData { turn: 1 }),
-                );
-                push(
-                    &mut events,
-                    1,
-                    SessionEventData::StepStart(StepBoundsData { turn: 1, step: 1 }),
-                );
+                push(&mut events, 0, carrying_turn_start());
+                push(&mut events, 1, carrying_step_start());
                 events.push(event);
             }
             Carrier::Full | Carrier::ToolCall | Carrier::ToolResult => {
-                push(
-                    &mut events,
-                    0,
-                    SessionEventData::TurnStart(TurnStartData { turn: 1 }),
-                );
-                push(
-                    &mut events,
-                    1,
-                    SessionEventData::StepStart(StepBoundsData { turn: 1, step: 1 }),
-                );
+                push(&mut events, 0, carrying_turn_start());
+                push(&mut events, 1, carrying_step_start());
                 if carrier != Carrier::Full {
                     events.push(advertised_assistant(2, 1, 1, "c-1"));
                 }
@@ -1140,7 +1147,11 @@ mod tests {
                 push(
                     &mut events,
                     step_seq,
-                    SessionEventData::StepEnd(StepBoundsData { turn: 1, step: 1 }),
+                    SessionEventData::StepEnd(StepBoundsData {
+                        turn: 1,
+                        step: 1,
+                        extra: RawObject::new(),
+                    }),
                 );
                 push(
                     &mut events,
@@ -1148,6 +1159,7 @@ mod tests {
                     SessionEventData::TurnEnd(TurnEndData {
                         turn: 1,
                         reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                        extra: RawObject::new(),
                     }),
                 );
             }
@@ -1267,6 +1279,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -1285,6 +1298,7 @@ mod tests {
                 call_id: ToolCallId::new(call_id),
                 name: "bash".to_owned(),
                 arguments: "{}".to_owned(),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,
@@ -1315,6 +1329,7 @@ mod tests {
                 })),
                 error: None,
                 meta: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -1351,7 +1366,10 @@ mod tests {
     /// exactly `{ turn }`).
     #[test]
     fn turn_start_round_trips() {
-        let data = SessionEventData::TurnStart(TurnStartData { turn: 1 });
+        let data = SessionEventData::TurnStart(TurnStartData {
+            turn: 1,
+            extra: RawObject::new(),
+        });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "turn/start");
         crate::admission::validate_event_data(&event)
@@ -1367,6 +1385,7 @@ mod tests {
         let data = SessionEventData::TurnEnd(TurnEndData {
             turn: 1,
             reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "turn/end");
@@ -1380,7 +1399,11 @@ mod tests {
     /// `step/start` (dsh: exactly `{ turn, step }`).
     #[test]
     fn step_start_round_trips() {
-        let data = SessionEventData::StepStart(StepBoundsData { turn: 1, step: 1 });
+        let data = SessionEventData::StepStart(StepBoundsData {
+            turn: 1,
+            step: 1,
+            extra: RawObject::new(),
+        });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "step/start");
         crate::admission::validate_event_data(&event)
@@ -1393,7 +1416,11 @@ mod tests {
     /// `step/end` (dsh: exactly `{ turn, step }`).
     #[test]
     fn step_end_round_trips() {
-        let data = SessionEventData::StepEnd(StepBoundsData { turn: 1, step: 1 });
+        let data = SessionEventData::StepEnd(StepBoundsData {
+            turn: 1,
+            step: 1,
+            extra: RawObject::new(),
+        });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "step/end");
         crate::admission::validate_event_data(&event)
@@ -1436,6 +1463,7 @@ mod tests {
                 extra: RawObject::new(),
             })),
             header_seq: None,
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, true);
         assert_eq!(event.event_type(), "developer/message");
@@ -1462,6 +1490,7 @@ mod tests {
                 }),
                 extra: RawObject::new(),
             })),
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, true);
         assert_eq!(event.event_type(), "system/message");
@@ -1495,6 +1524,7 @@ mod tests {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, true);
         assert_eq!(event.event_type(), "assistant/message");
@@ -1512,6 +1542,7 @@ mod tests {
             turn: 1,
             step: 1,
             stream: Vec::new(),
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "assistant/attempt");
@@ -1531,6 +1562,7 @@ mod tests {
             call_id: ToolCallId::new("c-1"),
             name: "bash".to_owned(),
             arguments: "{}".to_owned(),
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "tool/call");
@@ -1563,6 +1595,7 @@ mod tests {
             })),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, true);
         assert_eq!(event.event_type(), "tool/result");
@@ -1589,6 +1622,7 @@ mod tests {
             },
             reason: RequestHeaderReason::Initial,
             starts_series: None,
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "request/header");
@@ -1620,6 +1654,7 @@ mod tests {
                     },
                     reason,
                     starts_series: None,
+                    extra: RawObject::new(),
                 }),
                 false,
             );
@@ -1647,6 +1682,7 @@ mod tests {
             model: "deepseek-chat".to_owned(),
             context_window: None,
             system_prompt_update: None,
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "request/context");
@@ -1670,6 +1706,7 @@ mod tests {
     fn session_end_seed_round_trips() {
         let data = SessionEventData::SessionEndSeed(EndSeedData {
             inherited: Some(TrueOnly),
+            extra: RawObject::new(),
         });
         let event = pinned_event(data, false);
         assert_eq!(event.event_type(), "session/end-seed");
@@ -1746,13 +1783,20 @@ mod tests {
         };
         push(
             0,
-            SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+            SessionEventData::TurnStart(TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
             false,
         );
         push(1, header_with_bash_schema(), false);
         push(
             2,
-            SessionEventData::StepStart(StepBoundsData { turn: 1, step: 1 }),
+            SessionEventData::StepStart(StepBoundsData {
+                turn: 1,
+                step: 1,
+                extra: RawObject::new(),
+            }),
             false,
         );
         push(3, system_message_data(), true);
@@ -1767,13 +1811,18 @@ mod tests {
                 call_id: ToolCallId::new("call-x"),
                 name: "bash".to_owned(),
                 arguments: "{}".to_owned(),
+                extra: RawObject::new(),
             }),
             false,
         );
         push(8, tool_result_message_data(), true);
         push(
             9,
-            SessionEventData::StepEnd(StepBoundsData { turn: 1, step: 1 }),
+            SessionEventData::StepEnd(StepBoundsData {
+                turn: 1,
+                step: 1,
+                extra: RawObject::new(),
+            }),
             false,
         );
         push(
@@ -1781,6 +1830,7 @@ mod tests {
             SessionEventData::TurnEnd(TurnEndData {
                 turn: 1,
                 reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                extra: RawObject::new(),
             }),
             false,
         );
@@ -1815,6 +1865,7 @@ mod tests {
             },
             reason: RequestHeaderReason::Initial,
             starts_series: None,
+            extra: RawObject::new(),
         })
     }
 
@@ -1830,6 +1881,7 @@ mod tests {
                 }),
                 extra: RawObject::new(),
             })),
+            extra: RawObject::new(),
         })
     }
 
@@ -1851,6 +1903,7 @@ mod tests {
                 extra: RawObject::new(),
             })),
             header_seq: Some(seq(1)),
+            extra: RawObject::new(),
         })
     }
 
@@ -1883,6 +1936,7 @@ mod tests {
             stream: Vec::new(),
             usage: None,
             interrupted: None,
+            extra: RawObject::new(),
         })
     }
 
@@ -1903,6 +1957,7 @@ mod tests {
             })),
             error: None,
             meta: None,
+            extra: RawObject::new(),
         })
     }
 

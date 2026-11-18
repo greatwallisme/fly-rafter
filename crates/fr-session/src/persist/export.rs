@@ -47,6 +47,7 @@ mod tests {
     use crate::persist::read::scan_log;
     use crate::persist::{JsonlCompression, SESSION_FORMAT_VERSION};
     use crate::vocabulary::EventVocabulary;
+    use fr_wire::content::RawObject;
     use fr_wire::event::{SessionEventData, SessionHeader, TurnStartData};
     use fr_wire::ids::{SessionId, SessionSeq};
 
@@ -68,7 +69,10 @@ mod tests {
         fr_wire::event::SessionEvent {
             seq: SessionSeq::new(seq).expect("seq"),
             time: 1_000 + i64::try_from(seq).expect("small"),
-            data: SessionEventData::TurnStart(TurnStartData { turn }),
+            data: SessionEventData::TurnStart(TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,

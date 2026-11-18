@@ -202,6 +202,7 @@ mod tests {
                     RequestHeaderReason::Initial
                 },
                 starts_series: None,
+                extra: RawObject::new(),
             }),
         )
     }

@@ -1222,11 +1222,152 @@ fn rewrite_open_tag(
     }
 }
 
+/// The `web_search` wire render reply: one text block carrying the
+/// formatter's prose.
+///
+/// The render endpoint answers the model-facing content and the consumer
+/// decodes that reply as `Vec<ContentBlock>` (dsh `render: (_args, value) =>
+/// [{ type: 'text', text: … }]`). Returning the formatter's bare `String`
+/// decodes to an error on the consumer side, where it becomes an empty block
+/// list: the sources reach the UI card but never the model. Both web render
+/// arms share this wrapper so the shape has one source of truth.
+#[must_use]
+pub fn render_search_output(value: &Value) -> Value {
+    json!([{
+        "type": "text",
+        "text": format_search_output(value),
+    }])
+}
+
+/// The `web_fetch` wire render reply: one text block carrying the
+/// formatter's prose (the same wrapper contract as
+/// [`render_search_output`]).
+#[must_use]
+pub fn render_fetch_output(value: &Value, max_output_chars: usize) -> Value {
+    json!([{
+        "type": "text",
+        "text": format_fetch_output(value, max_output_chars),
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     const _: () = assert!(BAKED_WEB_SEARCH_ENABLED && BAKED_WEB_FETCH_ENABLED);
 
     use super::*;
+
+    /// The wire render reply must decode as the consumer's block list.
+    ///
+    /// `fr-tools` decodes a render reply as `Vec<ContentBlock>`; a bare JSON
+    /// string fails that decode and `unwrap_or_default()` turns the failure
+    /// into `content: []`, so the model saw nothing while the UI card showed a
+    /// successful fetch. Both arms are pinned here by decoding the reply
+    /// exactly as the consumer does.
+    #[test]
+    fn web_render_replies_decode_as_the_consumers_block_list() {
+        let search = json!({
+            "sources": [
+                {"url": "https://example.com/a", "title": "A"},
+                {"url": "https://example.com/b", "title": "B"},
+            ],
+            "truncated": true,
+        });
+        let reply = render_search_output(&search);
+        let blocks: Vec<fr_wire::content::ContentBlock> =
+            serde_json::from_value(reply.clone()).expect("search render decodes as blocks");
+        assert_eq!(blocks.len(), 1, "{reply}");
+        let text = serde_json::to_string(&reply).expect("json");
+        assert!(text.contains("External web content"), "{text}");
+        assert!(text.contains("- [A](https://example.com/a)"), "{text}");
+
+        let fetch = json!({
+            "url": "https://example.com",
+            "statusCode": 200,
+            "body": {"kind": "text", "content": "hello body"},
+            "truncated": false,
+        });
+        let reply = render_fetch_output(&fetch, DEFAULT_FETCH_MAX_OUTPUT_CHARS);
+        let blocks: Vec<fr_wire::content::ContentBlock> =
+            serde_json::from_value(reply.clone()).expect("fetch render decodes as blocks");
+        assert_eq!(blocks.len(), 1, "{reply}");
+        let text = serde_json::to_string(&reply).expect("json");
+        assert!(
+            text.contains("Fetched https://example.com (HTTP 200)"),
+            "{text}"
+        );
+        assert!(text.contains("hello body"), "{text}");
+    }
+
+    /// End to end inside the owning crate: execute a real scripted provider,
+    /// feed its value through the render wrapper, and decode the reply the way
+    /// `fr-tools` does. This is the chain the defect broke — the execute and
+    /// the formatter were both correct, and only the wrapper between them was
+    /// missing, which unit-testing either half could not see.
+    #[test]
+    fn a_scripted_fetch_reaches_the_model_as_a_non_empty_block() {
+        struct Stub;
+        impl crate::web_seam::WebFetchProvider for Stub {
+            fn id(&self) -> &'static str {
+                "stub"
+            }
+
+            fn available(&self) -> bool {
+                true
+            }
+
+            fn fetch(
+                &self,
+                request: &crate::web_seam::WebFetchRequest,
+            ) -> Result<crate::web_seam::WebFetchResult, crate::web_seam::WebError> {
+                Ok(crate::web_seam::WebFetchResult {
+                    url: request.url.clone(),
+                    status_code: 200,
+                    body: crate::web_seam::WebFetchBody::Text {
+                        content: "stub body text".to_owned(),
+                    },
+                    truncated: false,
+                })
+            }
+        }
+        let mut runtime = WebRuntime::new();
+        runtime
+            .register_fetch_provider(std::sync::Arc::new(Stub))
+            .expect("register");
+        let value = execute_fetch(
+            &runtime,
+            Some("stub"),
+            &json!({"url": "https://stub.example"}),
+        )
+        .expect("execute");
+        let reply = render_fetch_output(&value, DEFAULT_FETCH_MAX_OUTPUT_CHARS);
+        let blocks: Vec<fr_wire::content::ContentBlock> =
+            serde_json::from_value(reply).expect("decodes as blocks");
+        assert_eq!(blocks.len(), 1, "the model gets exactly one text block");
+        assert!(
+            matches!(
+                &blocks[0],
+                fr_wire::content::ContentBlock::Known(
+                    fr_wire::content::KnownContentBlock::Text { text }
+                ) if text.contains("stub body text")
+            ),
+            "the fetched body reaches the model: {blocks:?}"
+        );
+    }
+
+    /// The defect's shape: a bare formatter string is not a valid reply.
+    #[test]
+    fn a_bare_string_is_not_a_valid_render_reply() {
+        let value = json!({
+            "url": "https://example.com",
+            "statusCode": 200,
+            "body": {"kind": "text", "content": "x"},
+        });
+        let bare = json!(format_fetch_output(&value, DEFAULT_FETCH_MAX_OUTPUT_CHARS));
+        assert!(
+            serde_json::from_value::<Vec<fr_wire::content::ContentBlock>>(bare).is_err(),
+            "the old shape must not decode — that is exactly what made it silent"
+        );
+    }
     use crate::web_seam::WebSearchProvider;
     use std::sync::Arc;
 

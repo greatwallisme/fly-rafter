@@ -562,6 +562,53 @@ impl Model {
         }
     }
 
+    /// Rebuilds every log-derived field from the full durable log, then
+    /// replays it. Used when the bus fell behind and dropped durable events:
+    /// the local transcript may have lost an event, so the model is rebuilt
+    /// from the source of truth rather than patched.
+    ///
+    /// UI-local state is preserved (`input`, `caret`, `history`, `scroll`,
+    /// `show_reasoning`, `title`, `ctx_window`, panel toggles, dialogs). The
+    /// bus-only lifecycle state (`subagents`, `delegations`) is preserved
+    /// too: it rides the `subagent/*` bus edges, which the durable log does
+    /// not carry.
+    ///
+    /// # Errors
+    ///
+    /// A malformed goal record in the replayed log fails loudly (the boot
+    /// replay's strict goal-fold semantics); the caller keeps the stale view
+    /// and reports a notice.
+    pub fn resync(&mut self, events: &[SessionEvent]) -> Result<(), String> {
+        self.reset_log_derived();
+        for event in events {
+            self.apply_event(event);
+        }
+        Ok(())
+    }
+
+    /// Clears every field a log replay rebuilds, leaving UI-local and
+    /// bus-only state intact. The transcript and the token counters are
+    /// accumulators, so a replay without this reset would double-count.
+    fn reset_log_derived(&mut self) {
+        self.blocks.clear();
+        self.timeline_cache = TimelineCache::default();
+        self.blocks_rev = 0;
+        self.stream = None;
+        self.running = false;
+        self.turn = 0;
+        self.usage_in = 0;
+        self.usage_out = 0;
+        self.usage_cache_read = 0;
+        self.usage_cache_write = 0;
+        self.ctx_used = 0;
+        self.turn_started_ms = None;
+        self.turn_out = 0;
+        self.last_tok_per_sec = None;
+        self.failure = None;
+        self.todos.clear();
+        self.plan_active = false;
+    }
+
     /// Folds one session event.
     pub fn apply_event(&mut self, event: &SessionEvent) {
         // Replacement-surface events mutate only the model-visible surface,
@@ -1495,6 +1542,7 @@ pub fn tool_call_id_of(message: &Message) -> Option<&ToolCallId> {
 #[cfg(test)]
 mod tests {
     use super::{Block, Level, Model};
+    use fr_wire::content::RawObject;
     use fr_wire::event::{SessionEvent, SessionEventData, ToolCallData, event_type};
     use fr_wire::ids::ToolCallId;
     use serde_json::json;
@@ -1543,7 +1591,11 @@ mod tests {
     fn turn_end(seq: u64, reason: fr_wire::event::TurnEndReason) -> SessionEvent {
         event(
             seq,
-            SessionEventData::TurnEnd(fr_wire::event::TurnEndData { turn: 1, reason }),
+            SessionEventData::TurnEnd(fr_wire::event::TurnEndData {
+                turn: 1,
+                reason,
+                extra: RawObject::new(),
+            }),
         )
     }
 
@@ -1558,6 +1610,7 @@ mod tests {
                 call_id: ToolCallId("c1".to_owned()),
                 name: "bash".to_owned(),
                 arguments: "{\"command\":\"ls\"}".to_owned(),
+                extra: RawObject::new(),
             }),
         ));
         let Block::Tool(card) = &model.blocks[0] else {
@@ -1756,6 +1809,53 @@ mod tests {
     }
 
     #[test]
+    fn resync_rebuilds_the_transcript_without_double_counting() {
+        use fr_wire::event::TurnStartData;
+        let events = vec![
+            event(
+                0,
+                SessionEventData::TurnStart(TurnStartData {
+                    turn: 1,
+                    extra: RawObject::new(),
+                }),
+            ),
+            event(1, SessionEventData::UserMessage(user_message("u-1", "hi"))),
+            turn_end(
+                2,
+                fr_wire::event::TurnEndReason::Known(fr_wire::event::TurnEndReasonKind::Completed),
+            ),
+        ];
+        let mut model = Model::new("s", "/w");
+        model.input = "in-progress draft".to_owned();
+        model.history.push("earlier".to_owned());
+        // Park the view off the bottom (auto-follow disarmed) so the scroll
+        // offset must survive the replay rather than snapping to the tail.
+        model.follow = false;
+        model.scroll = 3;
+        // Fold the first two events, then resync over the whole log: the
+        // transcript must not duplicate the user block, and UI-local state
+        // (input, scroll, history) must survive.
+        model.apply_event(&events[0]);
+        model.apply_event(&events[1]);
+        assert_eq!(model.blocks, vec![Block::User("hi".to_owned())]);
+        model.resync(&events).expect("resync");
+        assert_eq!(
+            model.blocks,
+            vec![Block::User("hi".to_owned())],
+            "the user block is rebuilt once, not appended twice"
+        );
+        assert_eq!(model.input, "in-progress draft", "local input survives");
+        assert_eq!(model.scroll, 3, "scroll offset survives");
+        assert_eq!(
+            model.history,
+            vec!["earlier".to_owned()],
+            "history survives"
+        );
+        assert_eq!(model.turn, 1, "the turn counter is rebuilt from the log");
+        assert!(!model.running, "the closed turn leaves the model idle");
+    }
+
+    #[test]
     fn assistant_tool_call_blocks_stay_out_of_the_prose() {
         let mut model = Model::new("s", "/w");
         let message =
@@ -1794,6 +1894,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
         ));
         assert_eq!(

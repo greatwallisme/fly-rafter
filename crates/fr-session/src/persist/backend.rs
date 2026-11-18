@@ -1367,6 +1367,7 @@ pub(crate) fn cold_read_stored_log(
 mod tests {
     use super::*;
     use crate::persist::paths;
+    use fr_wire::content::RawObject;
     use fr_wire::event::{
         SessionEventData, TurnEndData, TurnEndReason, TurnEndReasonKind, TurnStartData,
     };
@@ -1445,13 +1446,17 @@ mod tests {
         vec![
             event(
                 seq,
-                SessionEventData::TurnStart(TurnStartData { turn: index }),
+                SessionEventData::TurnStart(TurnStartData {
+                    turn: index,
+                    extra: RawObject::new(),
+                }),
             ),
             event(
                 seq + 1,
                 SessionEventData::TurnEnd(TurnEndData {
                     turn: index,
                     reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                    extra: RawObject::new(),
                 }),
             ),
         ]
@@ -2000,13 +2005,17 @@ root or move it into a project/session directory before loading",
                         let batch = vec![
                             event(
                                 round * 2,
-                                SessionEventData::TurnStart(TurnStartData { turn: round + 1 }),
+                                SessionEventData::TurnStart(TurnStartData {
+                                    turn: round + 1,
+                                    extra: RawObject::new(),
+                                }),
                             ),
                             event(
                                 round * 2 + 1,
                                 SessionEventData::TurnEnd(TurnEndData {
                                     turn: round + 1,
                                     reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                                    extra: RawObject::new(),
                                 }),
                             ),
                         ];

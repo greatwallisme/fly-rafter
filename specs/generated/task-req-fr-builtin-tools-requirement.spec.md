@@ -763,6 +763,18 @@ Scenario: web_fetch 调度与呈现
   当 读取工具 web_fetch 的声明时
   那么 executionMode 为 parallel（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 fetch+web
 
+Scenario: web render 回包是可解码的文本块数组
+  Test: web_render_replies_decode_as_the_consumers_block_list
+  假设 web_search 与 web_fetch 各有一个成功结果值
+  当 服务层以 render 选择子回包时
+  那么 回包按 `Vec<ContentBlock>` 严格解码成功且恰为一个 text 块——回裸字符串会让消费端解码失败并被静默吞成 `content: []`，即模型看不到搜索结果与页面正文而 UI 卡片仍显示成功
+
+Scenario: scripted provider 的抓取正文能到达模型
+  Test: a_scripted_fetch_reaches_the_model_as_a_non_empty_block
+  假设 注册一个返回固定正文的 web_fetch provider
+  当 执行一次抓取并把其值送入 render 包装后再按消费者方式解码时
+  那么 解码得到的单个 text 块包含该正文（执行与纯格式函数各自正确，缺陷只在两者之间的包装层）
+
 Scenario: web_fetch 参数越界拒绝
   Test: fetch_presentation_pins_the_shapes
   假设 提交违反该工具 schema 的参数
@@ -1983,6 +1995,18 @@ Scenario: load_workspace_dependencies 调度与呈现
   假设 合约要求的行为已实现
   当 读取工具 load_workspace_dependencies 的声明时
   那么 executionMode 为 exclusive（parallel 仅 isConcurrencySafe 严格 true，否则 fail-closed exclusive）且 presentation 族为 read
+
+Scenario: skills 选择子经 artifact call 真实派发
+  Test: the_skills_selector_band_dispatches_through_the_artifact_call
+  假设 fr-tools-builtin 已完成真实 setup
+  当 内核以 method 1501（`skills::METHOD_LIST`）调用该 artifact 的 call 导出时
+  那么 返回 STATUS_OK 与 `{skills:[…]}`，而非落到 artifact 级 unknown-method 兜底——selectors 1500 与 1501 同在一张导出表，band 必须覆盖全段
+
+Scenario: skill 目录只列 user-invocable
+  Test: serve_lists_only_user_invocable_skills_for_the_slash_menu
+  假设 registry 中同时有 user-invocable 与仅模型可调用的 skill
+  当 以 1501 列出目录时
+  那么 只返回 user-invocable 行（`{name,description,whenToUse}`），model-only 不入菜单——否则菜单会给出 gesture 随后拒绝加载的候选；session 缺席时仍应答
 
 Scenario: load_workspace_dependencies 参数越界拒绝
   Test: tool_gate_and_memo_faces

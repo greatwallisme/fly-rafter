@@ -588,6 +588,7 @@ mod tests {
                     }),
                     extra: RawObject::new(),
                 })),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,

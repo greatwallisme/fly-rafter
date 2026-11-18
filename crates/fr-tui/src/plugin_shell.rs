@@ -23,6 +23,8 @@ use dougong_abi::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::bus::{BoundedQueue, Pop};
+
 use crate::complete::{CompletionItem, fuzzy_score, rank_files};
 use crate::details::{LocalEffect, settle_command_line};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
@@ -278,8 +280,7 @@ pub struct ShellState {
     /// The reasoning-display gate resolved from the activation config
     /// (`show-reasoning`, default true; read once by `adopt`).
     show_reasoning: Mutex<bool>,
-    bus_tx: UnboundedSender<BusEvent>,
-    bus_rx: Mutex<Option<UnboundedReceiver<BusEvent>>>,
+    bus: Arc<BoundedQueue<BusEvent>>,
     ask_tx: UnboundedSender<Ask>,
     ask_rx: Mutex<Option<UnboundedReceiver<Ask>>>,
     stop: Arc<AtomicBool>,
@@ -295,14 +296,12 @@ impl std::fmt::Debug for ShellState {
 
 impl ShellState {
     fn new(link: HostLink) -> Self {
-        let (bus_tx, bus_rx) = unbounded_channel();
         let (ask_tx, ask_rx) = unbounded_channel();
         Self {
             link,
             facts: Mutex::new(None),
             show_reasoning: Mutex::new(true),
-            bus_tx,
-            bus_rx: Mutex::new(Some(bus_rx)),
+            bus: Arc::new(BoundedQueue::new(BUS_CAPACITY)),
             ask_tx,
             ask_rx: Mutex::new(Some(ask_rx)),
             stop: Arc::new(AtomicBool::new(false)),
@@ -322,17 +321,17 @@ impl ShellState {
         if ui.is_some() {
             return;
         }
-        let bus_rx = self.bus_rx.lock().ok().and_then(|mut slot| slot.take());
         let ask_rx = self.ask_rx.lock().ok().and_then(|mut slot| slot.take());
-        let (Some(bus_rx), Some(ask_rx)) = (bus_rx, ask_rx) else {
+        let Some(ask_rx) = ask_rx else {
             return;
         };
+        let bus = Arc::clone(&self.bus);
         let link = self.link;
         let stop = Arc::clone(&self.stop);
         let show_reasoning = self.show_reasoning.lock().map_or(true, |slot| *slot);
         let spawned = std::thread::Builder::new()
             .name("fr-tui:ui".to_owned())
-            .spawn(move || run_ui(link, &facts, bus_rx, ask_rx, &stop, show_reasoning));
+            .spawn(move || run_ui(link, &facts, &bus, ask_rx, &stop, show_reasoning));
         match spawned {
             Ok(handle) => *ui = Some(handle),
             Err(error) => {
@@ -354,6 +353,58 @@ fn writeln_stderr(message: &str) -> std::io::Result<()> {
 
 // Host response from a `std::io::Write`-based log line; the code-quality hook
 // flags print macros, so the shell uses the explicit writer above.
+
+/// The bus queue's bound: enough to ride out a slow frame without letting a
+/// stalled UI thread grow memory without limit.
+const BUS_CAPACITY: usize = 256;
+
+/// Merges an incoming bus event into the queue tail.
+///
+/// Only consecutive `agent/assistant-stream` batches for the same session
+/// merge: they are display deltas that fold in order, so appending is exact.
+/// Merging never crosses another event kind, because a batch after the
+/// `assistant/message` settlement carries chunks the settlement already
+/// dropped; keeping that boundary preserves the drop.
+fn coalesce_bus(tail: &mut BusEvent, incoming: BusEvent) -> Option<BusEvent> {
+    match (tail, incoming) {
+        (
+            BusEvent::Frames {
+                session_id: tail_session,
+                frames: tail_frames,
+            },
+            BusEvent::Frames { session_id, frames },
+        ) if *tail_session == session_id => {
+            tail_frames.extend(frames.iter().cloned());
+            None
+        }
+        (_, incoming) => Some(incoming),
+    }
+}
+
+/// Folds one popped bus item on the UI thread.
+///
+/// Returns `Ok(false)` when the queue reported closure (the loop should
+/// break) and `Ok(true)` otherwise. A `Lagged` marker means the queue dropped
+/// durable events, so the view resyncs from the durable log before folding
+/// any further event the local copy can no longer be trusted to order.
+fn fold_bus_pop(
+    link: &HostLink,
+    core: &mut UiCore,
+    pop: Pop<BusEvent>,
+    deferred: &mut Vec<Ask>,
+) -> bool {
+    match pop {
+        Pop::Event(event) => core.apply_bus(event),
+        Pop::Lagged => core.resync_from_log(link),
+        Pop::Closed => return false,
+    }
+    let pending = std::mem::take(deferred);
+    *deferred = pending
+        .into_iter()
+        .filter_map(|ask| core.try_apply_ask(ask))
+        .collect();
+    true
+}
 
 /// Decodes one bus event payload.
 fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
@@ -724,7 +775,7 @@ unsafe extern "C" fn on_event(
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
     if let Some(event) = decode_event(event, payload) {
-        let _ = state.bus_tx.send(event);
+        state.bus.push(event, coalesce_bus);
     }
     // SAFETY: host buffer contract; an empty JSON object reply.
     if unsafe { write_out(b"{}", out, cap, out_len) } {
@@ -754,6 +805,8 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.stop.store(true, Ordering::SeqCst);
+    // Wake the select loop out of any bus wait so the join below converges.
+    state.bus.close();
     // Unregister the answerer endpoints (best effort: a dead provider
     // cannot hold the teardown).
     if let Ok(tokens) = state.answerer_tokens.lock() {
@@ -859,7 +912,7 @@ const USAGE: &str = "Usage: fr tui [TASK] [--session-id <id>] [--help]";
 fn run_ui(
     link: HostLink,
     facts: &Value,
-    mut bus_rx: UnboundedReceiver<BusEvent>,
+    bus: &BoundedQueue<BusEvent>,
     mut ask_rx: UnboundedReceiver<Ask>,
     stop: &Arc<AtomicBool>,
     show_reasoning: bool,
@@ -1024,7 +1077,7 @@ fn run_ui(
         provider.map(str::to_owned),
         effort,
         show_reasoning,
-        &mut bus_rx,
+        bus,
         &mut ask_rx,
         &mut key_rx,
         &mut terminal,
@@ -1219,6 +1272,21 @@ impl UiCore {
         }
     }
 
+    /// Rebuilds the log-derived view from the durable log after the bus
+    /// dropped events. Keeps the local UI state; a failed read leaves the
+    /// stale view and surfaces a notice instead of aborting the session.
+    fn resync_from_log(&mut self, link: &HostLink) {
+        match crate::backfill::read_session_log(link, &self.model.session_id)
+            .and_then(|events| self.model.resync(&events))
+        {
+            Ok(()) => {}
+            Err(message) => self.model.notice(
+                format!("display fell behind and could not resync: {message}"),
+                Level::Warn,
+            ),
+        }
+    }
+
     /// Folds one kernel/session bus event.
     fn apply_bus(&mut self, event: BusEvent) {
         match event {
@@ -1379,20 +1447,28 @@ impl UiCore {
         action
     }
 
-    /// Renders one command reply and clears a matched input line.
-    fn apply_command_reply(&mut self, reply: CommandReply) {
+    /// Renders one command reply.
+    ///
+    /// A matched command consumes the line. An unmatched one returns the
+    /// line to the caller so it can be submitted as an ordinary prompt:
+    /// dsh's enter decision table treats an unknown `/name` as plain text
+    /// (`machine.ts:174-176`, `outcome === undefined` falls through to
+    /// `detachedEffects`), which is what lets the agent-loop pre-step
+    /// `/name` gesture reach a skill the commands service does not own.
+    fn apply_command_reply(&mut self, reply: CommandReply) -> Option<String> {
         match reply.reply {
             Ok(value) if value.get("matched").and_then(Value::as_bool) == Some(true) => {
                 self.model.input.clear();
                 self.model.caret = 0;
                 self.model.invalidate_completion();
                 self.model.history.push(reply.line);
+                None
             }
-            Ok(_) => self.model.notice(
-                format!("Unknown command: {}", reply.line),
-                crate::model::Level::Error,
-            ),
-            Err(message) => self.model.notice(message, crate::model::Level::Error),
+            Ok(_) => Some(reply.line),
+            Err(message) => {
+                self.model.notice(message, crate::model::Level::Error);
+                None
+            }
         }
     }
 
@@ -1427,10 +1503,10 @@ fn completion_items(
     session: &str,
     cwd: &str,
     query: &CompletionQuery,
-) -> Vec<CompletionItem> {
+) -> (Vec<CompletionItem>, Option<String>) {
     match query.kind {
         CompletionKind::Command => command_completion_items(link, session, &query.query),
-        CompletionKind::File => file_completion_items(Path::new(cwd), &query.query),
+        CompletionKind::File => (file_completion_items(Path::new(cwd), &query.query), None),
     }
 }
 
@@ -1452,20 +1528,28 @@ fn resolve_show_reasoning(config: Option<&Value>) -> bool {
         .unwrap_or(true)
 }
 
-/// The commands service descriptors ranked for one `/` query.
-fn command_completion_items(link: &HostLink, session: &str, query: &str) -> Vec<CompletionItem> {
+/// The commands service descriptors ranked for one `/` query, plus the
+/// diagnostic of a skills-catalog refusal (the commands service itself stays
+/// silent exactly as before — a composition without it is a supported shape,
+/// while a `skills` selector that exists on the export table but refuses is a
+/// wiring signal worth one line).
+fn command_completion_items(
+    link: &HostLink,
+    session: &str,
+    query: &str,
+) -> (Vec<CompletionItem>, Option<String>) {
     let Ok(bytes) = serde_json::to_vec(&json!({ "agent": session })) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let Ok(reply) = link.require(
         fr_wire::services::commands::SERVICE_NAME,
         fr_wire::services::commands::METHOD_LIST,
         &bytes,
     ) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let mut scored: Vec<(i64, String, String)> = value
         .get("commands")
@@ -1494,12 +1578,14 @@ fn command_completion_items(link: &HostLink, session: &str, query: &str) -> Vec<
     // both. The pre-step gesture pass recognizes a leading `/name` and injects
     // the skill body, which means a skill row here is a real, loadable pick —
     // not a suggestion the submit face then ignores.
-    scored.extend(skill_completion_rows(link, session, query));
+    let (skill_rows, diagnostic) = skill_completion_rows(link, session, query);
+    scored.extend(skill_rows);
     scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    scored
+    let items = scored
         .into_iter()
         .map(|(_, label, description)| CompletionItem { label, description })
-        .collect()
+        .collect();
+    (items, diagnostic)
 }
 
 /// The local commands the TUI serves without the commands service, with the
@@ -1518,29 +1604,51 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("export", "Write this session's log to a file"),
 ];
 
-/// The user-invocable skills ranked for one `/` query.
+/// The user-invocable skills ranked for one `/` query, plus the diagnostic
+/// of a catalog refusal.
 ///
-/// The catalog comes from the `skills` service; a refusal yields no rows, so a
-/// composition without skills simply shows the command rows.
+/// The catalog comes from the `skills` service. A refusal still yields no
+/// rows, but it is reported rather than swallowed: the same cross-plugin
+/// wire break that kept skills out of the menu was invisible in the UI and
+/// could only be found with a live probe, so the caller surfaces the reason
+/// once instead of leaving the menu silently short.
 fn skill_completion_rows(
     link: &HostLink,
     session: &str,
     query: &str,
-) -> Vec<(i64, String, String)> {
-    let Ok(bytes) = serde_json::to_vec(&json!({ "session": session })) else {
-        return Vec::new();
+) -> (Vec<(i64, String, String)>, Option<String>) {
+    let bytes = match serde_json::to_vec(&json!({ "session": session })) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return (
+                Vec::new(),
+                Some(format!("skill catalog request encode failed: {error}")),
+            );
+        }
     };
-    let Ok(reply) = link.require(
+    let reply = match link.require(
         fr_wire::services::skills::SERVICE_NAME,
         fr_wire::services::skills::METHOD_LIST,
         &bytes,
-    ) else {
-        return Vec::new();
+    ) {
+        Ok(reply) => reply,
+        Err(error) => {
+            return (
+                Vec::new(),
+                Some(format!("skill catalog unavailable: {error}")),
+            );
+        }
     };
-    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
-        return Vec::new();
+    let value = match serde_json::from_slice::<Value>(&reply) {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                Vec::new(),
+                Some(format!("skill catalog reply decode failed: {error}")),
+            );
+        }
     };
-    value
+    let rows = value
         .get("skills")
         .and_then(Value::as_array)
         .map(|rows| {
@@ -1559,7 +1667,8 @@ fn skill_completion_rows(
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (rows, None)
 }
 
 /// The bounded project-file universe ranked for one `@` query.
@@ -1638,7 +1747,7 @@ async fn ui_loop(
     provider: Option<String>,
     effort: Option<String>,
     show_reasoning: bool,
-    bus_rx: &mut UnboundedReceiver<BusEvent>,
+    bus: &BoundedQueue<BusEvent>,
     ask_rx: &mut UnboundedReceiver<Ask>,
     key_rx: &mut UnboundedReceiver<UiEvent>,
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::fs::File>>,
@@ -1668,16 +1777,6 @@ async fn ui_loop(
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
-    let retry_deferred = |core: &mut UiCore, deferred: &mut Vec<Ask>| {
-        if deferred.is_empty() {
-            return;
-        }
-        let pending = std::mem::take(deferred);
-        *deferred = pending
-            .into_iter()
-            .filter_map(|ask| core.try_apply_ask(ask))
-            .collect();
-    };
     if let Some(task) = &args.task
         && !task.trim().is_empty()
     {
@@ -1697,9 +1796,8 @@ async fn ui_loop(
             break;
         }
         tokio::select! {
-            Some(event) = bus_rx.recv() => {
-                core.apply_bus(event);
-                retry_deferred(&mut core, &mut deferred);
+            pop = bus.recv() => {
+                fold_bus_pop(&link, &mut core, pop, &mut deferred);
                 dirty = true;
             }
             Some(ask) = ask_rx.recv() => {
@@ -1791,7 +1889,14 @@ async fn ui_loop(
                 }
             }
             Some(reply) = cmd_rx.recv() => {
-                core.apply_command_reply(reply);
+                // An unknown `/name` is plain text (the dsh enter decision
+                // table): send it so the pre-step gesture can claim it. A
+                // refused send keeps the draft visible.
+                if let Some(line) = core.apply_command_reply(reply)
+                    && let Err(message) = submit_prompt(&link, &mut core.model, &line, true)
+                {
+                    core.model.notice(message, Level::Error);
+                }
                 dirty = true;
             }
             _ = ticker.tick() => {
@@ -1799,7 +1904,13 @@ async fn ui_loop(
                 core.tick(now);
                 core.model.refresh_completion(now);
                 if let Some(query) = core.model.poll_completion(now) {
-                    let items = completion_items(&link, &session_id, &cwd, &query);
+                    let (items, diagnostic) = completion_items(&link, &session_id, &cwd, &query);
+                    if let Some(diagnostic) = diagnostic {
+                        // One line per query the operator asked for, so a
+                        // broken skill catalog is visible instead of looking
+                        // like an empty catalog.
+                        core.model.notice(diagnostic, Level::Warn);
+                    }
                     core.model.set_completion(items);
                 }
                 // Running turns advance visible clocks; an open completion
@@ -1814,10 +1925,12 @@ async fn ui_loop(
         }
         // Coalesce the burst a select wake-up may have left queued: a
         // token stream costs one frame per budget, not one per chunk.
-        while let Ok(event) = bus_rx.try_recv() {
-            core.apply_bus(event);
-            retry_deferred(&mut core, &mut deferred);
+        while let Some(pop) = bus.try_pop() {
+            let continue_folding = fold_bus_pop(&link, &mut core, pop, &mut deferred);
             dirty = true;
+            if !continue_folding {
+                break;
+            }
         }
         while let Ok(ask) = ask_rx.try_recv() {
             if let Some(pending) = core.try_apply_ask(ask) {
@@ -1826,7 +1939,11 @@ async fn ui_loop(
             dirty = true;
         }
         while let Ok(reply) = cmd_rx.try_recv() {
-            core.apply_command_reply(reply);
+            if let Some(line) = core.apply_command_reply(reply)
+                && let Err(message) = submit_prompt(&link, &mut core.model, &line, true)
+            {
+                core.model.notice(message, Level::Error);
+            }
             dirty = true;
         }
         if !dirty {
@@ -2171,15 +2288,16 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, LOCAL_COMMANDS, ShellState,
-        UiCore, adopt_session, collect_project_paths, cycle_preset, decode_event,
-        export_path_segment, export_session, local_command_row, parse_args, resolve_show_reasoning,
-        serve_interaction, setup, submit_prompt, teardown,
+        UiCore, adopt_session, coalesce_bus, collect_project_paths, command_completion_items,
+        cycle_preset, decode_event, export_path_segment, export_session, local_command_row,
+        parse_args, resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::keys::{ApprovalChoice, KeyAction};
     use crate::model::{Block, Model};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dougong_abi::HostExports;
+    use fr_wire::content::RawObject;
     use fr_wire::event::{SessionEvent, SessionEventData, ToolCallData, UnknownEventData};
     use fr_wire::ids::{SessionSeq, ToolCallId};
     use serde_json::{Value, json};
@@ -2788,18 +2906,23 @@ mod tests {
         let mut core = UiCore::new("s1", "/work", None, None);
         core.model.input = "/nope".to_owned();
         core.model.caret = 5;
-        core.apply_command_reply(CommandReply {
+        // An unmatched `/name` is plain text in dsh's enter decision table
+        // (`machine.ts:174-176`), so the reply hands the line back for a
+        // prompt submit instead of rendering an "Unknown command" notice.
+        let unmatched = core.apply_command_reply(CommandReply {
             line: "/nope".to_owned(),
             reply: Ok(json!({"matched": false})),
         });
         assert_eq!(
-            core.model.input, "/nope",
-            "an unknown command keeps the draft"
+            unmatched.as_deref(),
+            Some("/nope"),
+            "an unmatched line falls through to the prompt submit"
         );
-        assert!(matches!(
-            core.model.blocks.last(),
-            Some(Block::Notice(notice)) if notice.text == "Unknown command: /nope"
-        ));
+        assert!(
+            core.model.blocks.is_empty(),
+            "an unmatched line is not an error notice"
+        );
+        assert_eq!(core.model.input, "/nope", "the draft is untouched here");
 
         core.model.blocks.clear();
         core.apply_bus(BusEvent::CommandExecuted {
@@ -3432,6 +3555,7 @@ mod tests {
                     call_id: ToolCallId("c1".to_owned()),
                     name: "bash".to_owned(),
                     arguments: json!({"command": "echo smoke-two --more"}).to_string(),
+                    extra: RawObject::new(),
                 }),
                 ignorable: None,
                 surface_op: None,
@@ -3506,6 +3630,75 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// The `/` menu lists user-invocable skills next to the commands, and the
+    /// same fuzzy gate ranks them — so `/ru` finds `rust-guidelines` instead
+    /// of requiring the full name.
+    #[test]
+    fn skills_rank_in_the_slash_completion_through_the_fuzzy_gate() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        let script_catalog = || {
+            link.script(
+                fr_wire::services::commands::SERVICE_NAME,
+                fr_wire::services::commands::METHOD_LIST,
+                json!({"commands": [
+                    {"name": "compact", "description": "Compact older conversation history"},
+                ]}),
+            );
+            link.script(
+                fr_wire::services::skills::SERVICE_NAME,
+                fr_wire::services::skills::METHOD_LIST,
+                json!({"skills": [
+                    {"name": "rust-guidelines", "description": "Rust discipline", "whenToUse": null},
+                    {"name": "rust-concurrency", "description": "Concurrency", "whenToUse": null},
+                    {"name": "demo", "description": "demo skill", "whenToUse": null},
+                ]}),
+            );
+        };
+
+        script_catalog();
+        let (items, diagnostic) = command_completion_items(&host, "s1", "");
+        assert!(diagnostic.is_none(), "a healthy catalog reports nothing");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"/rust-guidelines"), "{labels:?}");
+        assert!(labels.contains(&"/demo"), "{labels:?}");
+        assert!(labels.contains(&"/compact"), "{labels:?}");
+
+        // A partial query must still surface the skill: this is the face the
+        // operator actually types.
+        script_catalog();
+        let (items, _) = command_completion_items(&host, "s1", "ru");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"/rust-guidelines"), "{labels:?}");
+        assert!(labels.contains(&"/rust-concurrency"), "{labels:?}");
+        assert!(!labels.contains(&"/demo"), "fuzzy gate filters: {labels:?}");
+    }
+
+    /// A refusing skills selector is reported instead of silently shrinking
+    /// the menu: the same wire break that hid every skill had no diagnostic.
+    #[test]
+    fn a_refused_skill_catalog_is_reported_not_swallowed() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::commands::SERVICE_NAME,
+            fr_wire::services::commands::METHOD_LIST,
+            json!({"commands": [{"name": "compact", "description": "Compact"}]}),
+        );
+        link.failures.lock().expect("failures").push((
+            fr_wire::services::skills::SERVICE_NAME.to_owned(),
+            fr_wire::services::skills::METHOD_LIST,
+        ));
+
+        let (items, diagnostic) = command_completion_items(&host, "s1", "");
+        let diagnostic = diagnostic.expect("the refusal is reported");
+        assert!(diagnostic.contains("skill catalog"), "{diagnostic}");
+        // The command rows survive the skills refusal: one broken selector
+        // must not empty the whole menu.
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"/compact"), "{labels:?}");
     }
 
     #[test]
@@ -3644,6 +3837,63 @@ mod tests {
 
     /// The Frames filter is keyed on the batch's session: a subagent
     /// child's stream never folds into the parent's live buffer.
+    #[test]
+    fn coalesce_merges_only_adjacent_same_session_frames() {
+        use fr_agent_loop::assistant_stream::AssistantStreamFrame;
+        use fr_wire::stream::{KnownStreamChunk, StreamChunk};
+        let chunk = |text: &str| AssistantStreamFrame::Chunk {
+            attempt_id: fr_wire::ids::LlmAttemptId::new("a"),
+            revision: 1,
+            index: 0,
+            time: 1,
+            chunk: Box::new(StreamChunk::Known(KnownStreamChunk::TextDelta {
+                index: 0,
+                text: text.to_owned(),
+            })),
+        };
+        let frames = |text: &str| BusEvent::Frames {
+            session_id: "s".to_owned(),
+            frames: Box::new(vec![chunk(text)]),
+        };
+        let frame_count = |event: &BusEvent| match event {
+            BusEvent::Frames { frames, .. } => frames.len(),
+            _ => 0,
+        };
+        // Two same-session batches merge into one entry, in order.
+        let mut tail = frames("one");
+        assert!(coalesce_bus(&mut tail, frames("two")).is_none());
+        let BusEvent::Frames { frames: merged, .. } = &tail else {
+            panic!("frames");
+        };
+        assert_eq!(merged.len(), 2, "adjacent same-session frames merge");
+        // A different session never merges.
+        let mut tail = frames("one");
+        let other = BusEvent::Frames {
+            session_id: "t".to_owned(),
+            frames: Box::new(vec![chunk("two")]),
+        };
+        assert!(
+            coalesce_bus(&mut tail, other).is_some(),
+            "foreign session stays separate"
+        );
+        assert_eq!(
+            frame_count(&tail),
+            1,
+            "the tail is untouched on a foreign session"
+        );
+        // A non-frame event never merges into a frame tail.
+        let mut tail = frames("one");
+        let status = BusEvent::Status {
+            session_id: "s".to_owned(),
+            status: "idle".to_owned(),
+        };
+        assert!(
+            coalesce_bus(&mut tail, status).is_some(),
+            "a status never merges"
+        );
+        assert_eq!(frame_count(&tail), 1, "the frame tail is untouched");
+    }
+
     #[test]
     fn frames_from_a_foreign_session_never_reach_the_parent_view() {
         use fr_agent_loop::assistant_stream::AssistantStreamFrame;

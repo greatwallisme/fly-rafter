@@ -51,6 +51,7 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - crates/fr-session-title-first-prompt-llm/**（REQ-FR-SESSION-24 provider 插件，决策 50）
 - crates/fr-storage/**（per-record 布局）
 - crates/fr-wire/**
+- crates/fr-acp/**、crates/fr-headless/**、crates/fr-tui/**、crates/fr-compaction/**（2026-11-17 已知事件 data `extra` 透传的机械级联：给 12 个 `*Data` 加 `#[serde(flatten)] extra` 后，编译器强制全部构造点补该字段；这些 crate 的改动只有构造点补 `extra`、`RawObject` 导入，以及 `fr-headless` `BusEvent::SessionEvent` 因事件体增大而必需的一处 `Box<SessionEvent>`）
 - crates/fr-tools-builtin/**（per-session push 协议迁移）
 - crates/fr-config/**（默认 bundle 缓存行；标题双 bundle 行 headless/tui 启用与 sdk/acp disabled）
 - crates/fr-schema/**（缓存配置 rail；标题服务与 first-prompt 两 rail）
@@ -91,6 +92,22 @@ Scenario: fork seed 的 forked 关闭
   假设 fork 边界落在源会话的开放 turn 内
   当 构造 fork seed 时
   那么 子会话在切点携带 tagged session/end-seed，开放 turn 以 turn/end{kind: forked} 关闭，合成 tool/result 文案取 forked CLOSER_TEXT
+
+Scenario: fork seed 保留新写入者的事件 data 字段
+  Test:
+    Package: fr-session
+    Filter: fork_seed_preserves_a_newer_writers_fields_on_inherited_events
+  假设 源日志的一条 turn/start 事件 data 携带新写入者字段 newWriterField
+  当 以该事件为边界构造 fork seed 并重新编码继承事件时
+  那么 继承事件的 data 仍含 newWriterField（未知字段不因类型化往返被削）
+
+Scenario: 已知事件 data 的新写入者字段逐类型往返保留
+  Test:
+    Package: fr-wire
+    Filter: every_known_data_struct_retains_a_newer_writers_fields
+  假设 12 个已知事件 data struct 各自的 data 对象携带一个未知字段
+  当 解码该事件再重新编码时
+  那么 未知字段原样保留，且不含未知字段的最小形态编码不变
 
 Scenario: user/message 直载形态
   Test: user_message_data_is_the_message_itself

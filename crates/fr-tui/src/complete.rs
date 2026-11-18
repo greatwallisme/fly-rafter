@@ -73,6 +73,28 @@ impl CompletionState {
             .get(self.selected)
             .map(|item| item.label.as_str())
     }
+
+    /// The visible slice bounds for a viewport of `height` rows.
+    ///
+    /// The selection is the anchor: the window scrolls just enough to keep it
+    /// on screen, so a catalog larger than the menu (eight built-in commands
+    /// plus N skills) stays reachable with the arrow keys instead of being
+    /// permanently cut off at the first page.
+    ///
+    /// Returns `(first, end)` row indexes, `end` exclusive.
+    #[must_use]
+    pub fn viewport(&self, height: usize) -> (usize, usize) {
+        let len = self.items.len();
+        if height == 0 || len == 0 {
+            return (0, 0);
+        }
+        let height = height.min(len);
+        // Keep one row of context above the selection once scrolled, then
+        // clamp so the last page is full.
+        let max_first = len - height;
+        let first = self.selected.saturating_sub(height - 1).min(max_first);
+        (first, first + height)
+    }
 }
 
 /// One live `@` mention in the buffer: the token's byte range and the path it
@@ -490,6 +512,29 @@ mod tests {
             "NBSP"
         );
         assert_eq!(at_mention_at("\u{3000}", "\u{3000}".len()), None);
+    }
+
+    #[test]
+    fn viewport_follows_the_selection_and_clamps_the_last_page() {
+        let items: Vec<CompletionItem> = (0..16)
+            .map(|index| CompletionItem {
+                label: format!("/row{index}"),
+                description: String::new(),
+            })
+            .collect();
+        let mut menu = CompletionState::new(items);
+        // The top of the list shows the first page.
+        assert_eq!(menu.viewport(8), (0, 8));
+        // Past the page height, the window scrolls to keep the selection.
+        menu.selected = 8;
+        assert_eq!(menu.viewport(8), (1, 9));
+        // The last item still shows a full page ending at the tail.
+        menu.selected = 15;
+        assert_eq!(menu.viewport(8), (8, 16));
+        // A window taller than the catalog takes the whole catalog.
+        assert_eq!(menu.viewport(32), (0, 16));
+        // An empty window (degenerate frame) renders nothing.
+        assert_eq!(menu.viewport(0), (0, 0));
     }
 
     #[test]

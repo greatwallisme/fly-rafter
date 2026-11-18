@@ -2063,11 +2063,28 @@ impl WireToolDefinition {
     fn build(seam: HostSeam, spec: WireToolRegistration, interner: Arc<CodeInterner>) -> Self {
         let render_seam = seam;
         let name = spec.name.clone();
+        // The render closure diagnoses a shape violation by tool name; the
+        // definition keeps its own copy below.
+        let render_name = name.clone();
         let render_endpoint = spec.output.render.clone();
         let render: crate::definition::RenderProjector = Arc::new(move |args, value| {
             let frame = serde_json::json!({ "args": args, "value": value });
-            call_endpoint::<Vec<fr_wire::ContentBlock>>(&render_seam, &render_endpoint, &frame)
-                .unwrap_or_default()
+            match call_endpoint::<Vec<fr_wire::ContentBlock>>(
+                &render_seam,
+                &render_endpoint,
+                &frame,
+            ) {
+                Ok(blocks) => blocks,
+                Err(error) => {
+                    // A render reply that cannot decode means the model would
+                    // silently receive nothing while the UI card still shows a
+                    // successful call (the web tools shipped exactly that way).
+                    // Keep the turn alive but make the shape violation visible
+                    // instead of indistinguishable from an empty result.
+                    eprintln!("tool render reply for {render_name} failed: {error}");
+                    Vec::new()
+                }
+            }
         });
         let presentation_meta = spec.output.presentation_meta.clone().map(|endpoint| {
             let projector: crate::definition::PresentationProjector =

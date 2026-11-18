@@ -82,8 +82,9 @@ pub enum BusEvent {
     SessionEvent {
         /// The session the event belongs to.
         session_id: String,
-        /// The full event document.
-        event: SessionEvent,
+        /// The full event document; boxed so this variant does not dominate
+        /// the enum's size (the event is 376 bytes).
+        event: Box<SessionEvent>,
     },
 }
 
@@ -570,7 +571,7 @@ struct Observer {
     /// Run-slice events that arrived out of order. The live lane projects
     /// only a contiguous prefix; the durable log supersedes this map at
     /// collection time (it also fills mid-slice gaps).
-    pending: BTreeMap<u64, SessionEvent>,
+    pending: BTreeMap<u64, Box<SessionEvent>>,
     /// An inbox splice landed whose followup turn has not committed idle
     /// yet (the dsh `whenIdle` drains scheduled work before resolving;
     /// the log mirror cannot see the driver's queued decision, so the
@@ -1237,7 +1238,7 @@ pub fn decode_session_event(payload: &[u8]) -> Result<BusEvent, String> {
         .map_err(|error| format!("session event decode: {error}"))?;
     Ok(BusEvent::SessionEvent {
         session_id: reply.session_id,
-        event: reply.event,
+        event: Box::new(reply.event),
     })
 }
 
@@ -1571,7 +1572,7 @@ mod tests {
         for item in &slice[..pre_terminal] {
             bus.push(BusEvent::SessionEvent {
                 session_id: session_id.clone(),
-                event: item.clone(),
+                event: Box::new(item.clone()),
             });
         }
         if let Some((seq, code, message)) = failure {
@@ -1592,7 +1593,7 @@ mod tests {
         for item in &slice[pre_terminal..] {
             bus.push(BusEvent::SessionEvent {
                 session_id: session_id.clone(),
-                event: item.clone(),
+                event: Box::new(item.clone()),
             });
         }
         bus.push(BusEvent::Status {
@@ -2085,11 +2086,11 @@ mod tests {
                 // seq 1 and seq 3 never arrive live.
                 followup_bus.push(BusEvent::SessionEvent {
                     session_id: session_id.clone(),
-                    event: slice[0].clone(),
+                    event: Box::new(slice[0].clone()),
                 });
                 followup_bus.push(BusEvent::SessionEvent {
                     session_id: session_id.clone(),
-                    event: slice[2].clone(),
+                    event: Box::new(slice[2].clone()),
                 });
                 followup_bus.push(BusEvent::Status {
                     session_id,
@@ -2188,7 +2189,7 @@ mod tests {
                 for item in &slice {
                     followup_bus.push(BusEvent::SessionEvent {
                         session_id: session_id.clone(),
-                        event: item.clone(),
+                        event: Box::new(item.clone()),
                     });
                 }
                 let failure = decode_failure(

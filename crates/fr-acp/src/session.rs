@@ -964,6 +964,7 @@ mod tests {
 
     use fr_wire::SessionSeq;
     use fr_wire::acp::{AcpContentBlock, Id, StopReason};
+    use fr_wire::content::RawObject;
     use fr_wire::event::{
         AssistantMessageData, SessionEvent, SessionEventData, TurnEndData, TurnEndReason,
         TurnEndReasonKind, TurnStartData,
@@ -1041,6 +1042,7 @@ mod tests {
                 stream: Vec::new(),
                 usage: None,
                 interrupted: None,
+                extra: RawObject::new(),
             }),
         )
     }
@@ -1051,6 +1053,7 @@ mod tests {
             SessionEventData::TurnEnd(TurnEndData {
                 turn: 1,
                 reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                extra: RawObject::new(),
             }),
         )
     }
@@ -1087,7 +1090,10 @@ mod tests {
         session.watch().apply_status("running");
         session.on_session_event(event(
             1,
-            SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+            SessionEventData::TurnStart(TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
         ));
         session.on_session_event(assistant(2, "hi"));
         session.on_session_event(turn_end(3));
@@ -1249,7 +1255,10 @@ mod tests {
         session.watch().apply_status("running");
         session.on_session_event(event(
             1,
-            SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+            SessionEventData::TurnStart(TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
         ));
         session.on_session_event(assistant(2, "hi"));
         session.drain_updates();
@@ -1319,7 +1328,10 @@ mod tests {
         second.watch().apply_status("running");
         second.on_session_event(event(
             1,
-            SessionEventData::TurnStart(TurnStartData { turn: 1 }),
+            SessionEventData::TurnStart(TurnStartData {
+                turn: 1,
+                extra: RawObject::new(),
+            }),
         ));
         second.on_session_event(turn_end(2));
         second.watch().apply_status("idle");

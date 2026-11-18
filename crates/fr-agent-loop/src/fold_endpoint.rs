@@ -167,6 +167,7 @@ mod tests {
     use crate::inbox;
     use crate::loop_inbox::EVENT_INBOX_SPLICED;
     use crate::turn_boundary;
+    use fr_wire::content::RawObject;
     use fr_wire::event::{
         SessionEvent, SessionEventData, TurnEndData, TurnEndReason, TurnEndReasonKind,
         TurnStartData, UnknownEventData,
@@ -182,7 +183,10 @@ mod tests {
         serde_json::to_value(SessionEvent {
             seq: seq(n),
             time,
-            data: SessionEventData::TurnStart(TurnStartData { turn }),
+            data: SessionEventData::TurnStart(TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
             ignorable: None,
             surface_op: None,
             source_event_seqs: None,
@@ -197,6 +201,7 @@ mod tests {
             data: SessionEventData::TurnEnd(TurnEndData {
                 turn,
                 reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,

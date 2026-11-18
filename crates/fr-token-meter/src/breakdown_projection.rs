@@ -294,6 +294,7 @@ pub fn fold_context_breakdown_from(
 mod tests {
     use super::*;
     use crate::estimate::ROLE_OVERHEAD;
+    use fr_wire::content::RawObject;
     use fr_wire::event::AppendOp;
     use fr_wire::message::{KnownMessage, KnownMessageSource, Message, MessageSource};
     use serde_json::json;
@@ -317,6 +318,7 @@ mod tests {
                     }),
                     extra: fr_wire::content::RawObject::new(),
                 })),
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: Some(SurfaceOp::Append(AppendOp)),
@@ -364,6 +366,7 @@ mod tests {
                 header,
                 reason: fr_wire::event::RequestHeaderReason::Initial,
                 starts_series: None,
+                extra: RawObject::new(),
             }),
             ignorable: None,
             surface_op: None,

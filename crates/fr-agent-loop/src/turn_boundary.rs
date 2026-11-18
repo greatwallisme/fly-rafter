@@ -102,6 +102,7 @@ pub const fn fold_turn_boundary(
 #[cfg(test)]
 mod tests {
     use super::{StepBoundary, StepBoundaryKind, TurnBoundaryState, fold_turn_boundary, init};
+    use fr_wire::content::RawObject;
     use fr_wire::event::{
         SessionEvent, SessionEventData, StepBoundsData, TurnEndData, TurnEndReason,
         TurnEndReasonKind, TurnStartData,
@@ -125,7 +126,13 @@ mod tests {
     }
 
     fn turn_start(seq: u64, turn: u64) -> SessionEvent {
-        event(seq, SessionEventData::TurnStart(TurnStartData { turn }))
+        event(
+            seq,
+            SessionEventData::TurnStart(TurnStartData {
+                turn,
+                extra: RawObject::new(),
+            }),
+        )
     }
 
     fn turn_end(seq: u64, turn: u64) -> SessionEvent {
@@ -134,12 +141,17 @@ mod tests {
             SessionEventData::TurnEnd(TurnEndData {
                 turn,
                 reason: TurnEndReason::Known(TurnEndReasonKind::Completed),
+                extra: RawObject::new(),
             }),
         )
     }
 
     fn step_bounds(turn: u64, step: u64) -> StepBoundsData {
-        StepBoundsData { turn, step }
+        StepBoundsData {
+            turn,
+            step,
+            extra: RawObject::new(),
+        }
     }
 
     /// Covers the four fold transitions plus the retained fields the dsh

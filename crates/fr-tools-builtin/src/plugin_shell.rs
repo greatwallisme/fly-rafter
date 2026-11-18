@@ -3787,11 +3787,16 @@ unsafe extern "C" fn call(
             advertised: state.fs().sandbox_mode().is_some(),
         };
         crate::sre_tools::serve(&deps, method, payload)
-    } else if method == fr_wire::services::skills::METHOD_PRE_STEP {
-        // The `'skills'` service's own selector band (the single
-        // pre-step method): the loop-side transform over the wire
-        // session reads (the dsh `agent/pre-step` listeners' service
-        // carrier; the per-artifact method-space judgment).
+    } else if (fr_wire::services::skills::METHOD_PRE_STEP..=fr_wire::services::skills::METHOD_LIST)
+        .contains(&method)
+    {
+        // The `'skills'` service's own selector band: the pre-step
+        // transform over the wire session reads (the dsh `agent/pre-step`
+        // listeners' service carrier) plus the invocation-neutral catalog
+        // the TUI `/` menu lists (the per-artifact method-space judgment).
+        // Both methods live on this artifact's export table, so the band
+        // must cover all of it — a gap here silently refuses the selector
+        // with the artifact-wide "unknown method" fallback.
         let reads = WireSessionQuery { link: state.link };
         let deps = crate::skill_tools::SkillServiceDeps {
             runtime: state.tools().skills(),
@@ -4617,6 +4622,12 @@ mod tests {
                     (dougong_abi::STATUS_OK, b"{\"records\":{\"tasks\":{}}}")
                 }
             }
+            // The `skills` 1501 body resolves the calling session's cwd, so
+            // the dispatch reachability test needs one answered ENSURE.
+            (
+                fr_wire::services::working_directory::SERVICE_NAME,
+                fr_wire::services::working_directory::METHOD_ENSURE,
+            ) => (dougong_abi::STATUS_OK, b"{\"cwd\":\"/work\"}"),
             _ => (dougong_abi::STATUS_FAILED, b"unscripted require"),
         };
         if body.len() > cap {
@@ -4741,6 +4752,58 @@ mod tests {
                 service == storage_domain::SERVICE_NAME && *method == storage_domain::METHOD_CLOSE
             }),
             "teardown must close the schedule domain: {requires:?}"
+        );
+    }
+
+    /// The `skills` selector band must be dispatchable through the artifact's
+    /// real `call` export — not only by calling `skill_tools::serve` directly.
+    ///
+    /// This is the layer the `/` menu actually rides: the kernel routes
+    /// `require("skills", 1501)` to this export table, and a gap in the band
+    /// falls through to the artifact-wide "unknown method" refusal. The
+    /// pre-existing tests called `serve` directly and so could not see it.
+    #[test]
+    fn the_skills_selector_band_dispatches_through_the_artifact_call() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_open: std::sync::atomic::AtomicBool::new(false),
+        }));
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!(
+                "the setup must succeed; requires: {:?}",
+                host.requires.lock().expect("requires")
+            );
+        };
+        let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
+        let payload = serde_json::to_vec(&serde_json::json!({ "session": "s1" })).expect("encode");
+        let mut out = vec![0u8; 4096];
+        let mut out_len = 0usize;
+        // SAFETY: the handle came from `try_new` and stays alive until the
+        // teardown below; the buffers follow the export-table contract.
+        let status = unsafe {
+            super::call(
+                raw,
+                fr_wire::services::skills::METHOD_LIST,
+                payload.as_ptr(),
+                payload.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut out_len,
+            )
+        };
+        // SAFETY: the same live handle; teardown runs exactly once.
+        unsafe { super::teardown(raw) };
+        assert_eq!(
+            status,
+            dougong_abi::STATUS_OK,
+            "1501 must be served by the skills band, not the artifact fallback"
+        );
+        let reply: Value =
+            serde_json::from_slice(&out[..out_len]).expect("the reply is the catalog shape");
+        assert!(
+            reply.get("skills").and_then(Value::as_array).is_some(),
+            "the reply carries a skills array: {reply}"
         );
     }
 

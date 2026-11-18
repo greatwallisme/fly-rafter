@@ -232,16 +232,20 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
     }
 
-    // Completion menu (the `/` and `@` candidates).
+    // Completion menu (the `/` and `@` candidates). The window follows the
+    // selection: the catalog can be wider than the menu (the built-in
+    // commands plus every skill), and a fixed first-page-only view would
+    // hide everything past row eight with no way to reach it.
     if completion_height > 0
         && let Some(menu) = &model.completion
     {
-        let lines: Vec<Line> = menu
-            .items
+        let height = usize::from(completion_height);
+        let (first, end) = menu.viewport(height);
+        let lines: Vec<Line> = menu.items[first..end]
             .iter()
-            .take(usize::from(completion_height))
             .enumerate()
-            .map(|(index, item)| {
+            .map(|(offset, item)| {
+                let index = first + offset;
                 let marker = if index == menu.selected { "> " } else { "  " };
                 let style = if index == menu.selected {
                     fg(palette.accent, mode).add_modifier(Modifier::BOLD)
@@ -818,14 +822,14 @@ fn footer_lines(
             format!("{current}{separator}{segment}")
         };
         if UnicodeWidthStr::width(candidate.as_str()) > usize::from(width) && !current.is_empty() {
-            rows.push(Line::from(Span::styled(current, fg(palette.dim, mode))));
+            rows.push(Line::from(Span::styled(current, fg(palette.footer, mode))));
             current = segment;
         } else {
             current = candidate;
         }
     }
     if !current.is_empty() {
-        rows.push(Line::from(Span::styled(current, fg(palette.dim, mode))));
+        rows.push(Line::from(Span::styled(current, fg(palette.footer, mode))));
     }
     rows
 }
