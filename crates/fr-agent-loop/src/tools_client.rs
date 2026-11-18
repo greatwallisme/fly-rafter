@@ -15,15 +15,14 @@
 //! `value`, and the registry's post-execute waterfall and `tools/result`
 //! observers must still see the canonical value the dispatch produced.
 //!
-//! Failure mapping follows the producer face: `prepare`/`dispatch`/
-//! `finalize` surface the scheduler failure text through their
-//! `Result` channel; the infallible faces (`execution_mode`,
-//! `settled`, `finish`) fall back conservatively or fail loud —
-//! `execution_mode` degrades to the exclusive barrier so the next
-//! fallible call reports the broken composition through its own
-//! channel, while `settled`/`finish` panic the way the session reads
-//! do: silently swallowing a settlement would park the loop forever
-//! with no error surface.
+//! Failure mapping follows the producer face: every fallible stage
+//! surfaces its failure text through the `Result` channel. `execution_mode`
+//! stays infallible by contract and degrades to the exclusive barrier, so
+//! the next fallible call reports the broken composition through its own
+//! channel. `settled`/`finish` are fallible too: silently swallowing a
+//! settlement — or an unavailable service — would park the loop with no
+//! error surface, so the failure travels to the driver's step error arm
+//! and ends that turn with a visible `agent/error`.
 
 use std::collections::HashMap;
 
@@ -225,22 +224,20 @@ impl ToolsFace for ToolsClient {
 
     /// One settle pull scoped to this client's agent (Q8A). Settlements
     /// whose token this client never minted stay unreported (the driver
-    /// filters them the same way); a transport or decode failure here
-    /// means a broken composition, so the read fails loud — silently
-    /// returning an empty pull would park the loop with no error
-    /// surface.
+    /// filters them the same way). A transport or decode failure here is
+    /// reported to the driver through the step error arm: silently
+    /// returning an empty pull would park the loop with no error surface,
+    /// so the failure travels as the scheduler failure text instead.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Always, on a require or decode failure: the panic names the
-    /// transport or decode error (the dsh throw equivalent, mirroring
-    /// the session-reads judgment).
-    fn settled(&mut self) -> Vec<(ToolCallId, ToolSettlement)> {
+    /// Returns the settle-pull transport or decode failure.
+    fn settled(&mut self) -> Result<Vec<(ToolCallId, ToolSettlement)>, String> {
         let reply = self
             .require(METHOD_SETTLED, &serde_json::json!({ "agent": self.agent }))
-            .unwrap_or_else(|error| fail_loud("pull", &error));
+            .map_err(|error| format!("tools settled pull failed: {error}"))?;
         let settles: Vec<WireSettle> = serde_json::from_slice(&reply)
-            .unwrap_or_else(|error| fail_loud("decode", &error.to_string()));
+            .map_err(|error| format!("tools settled decode failed: {error}"))?;
         let mut out = Vec::new();
         for settle in settles {
             let Some((call_id, record)) = self
@@ -258,7 +255,7 @@ impl ToolsFace for ToolsClient {
             };
             out.push((ToolCallId::new(call_id), settlement));
         }
-        out
+        Ok(out)
     }
 
     /// Drives the registry's post-execute waterfall for one post-result
@@ -294,22 +291,27 @@ impl ToolsFace for ToolsClient {
     /// Synchronously finishes one settlement; the same stored-wire
     /// round trip as [`ToolsFace::finalize`] applies.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Always, on an unknown call, a missing wire result, or a require
-    /// or decode failure (the trait face has no error channel; the
-    /// session-reads fail-loud judgment applies).
+    /// Returns the finish transport, decode, or bookkeeping failure text
+    /// (an unknown call, a missing stored wire result, or a require or
+    /// decode failure).
     fn finish(
         &mut self,
         exec: &ToolExecution,
         _result: ToolExecutionResult,
-    ) -> ToolExecutionResult {
-        let record = self
-            .calls
-            .remove(exec.call_id.as_str())
-            .unwrap_or_else(|| fail_finish(exec.call_id.as_str(), "unknown call"));
+    ) -> Result<ToolExecutionResult, String> {
+        let record = self.calls.remove(exec.call_id.as_str()).ok_or_else(|| {
+            format!(
+                "tools finish failed for call {}: unknown call",
+                exec.call_id
+            )
+        })?;
         let Some(wire_result) = record.wire_result else {
-            fail_finish(exec.call_id.as_str(), "the call has no settled wire result");
+            return Err(format!(
+                "tools finish failed for call {}: the call has no settled wire result",
+                exec.call_id
+            ));
         };
         let request = FinishRequest {
             token: record.token,
@@ -317,36 +319,19 @@ impl ToolsFace for ToolsClient {
         };
         let reply = self
             .require(METHOD_FINISH, &request)
-            .unwrap_or_else(|error| fail_loud("finish pull", &error));
+            .map_err(|error| format!("tools finish pull failed: {error}"))?;
         let wired: WireToolResult = serde_json::from_slice(&reply)
-            .unwrap_or_else(|error| fail_loud("finish decode", &error.to_string()));
-        result_from_wire(wired)
+            .map_err(|error| format!("tools finish decode failed: {error}"))?;
+        Ok(result_from_wire(wired))
     }
-}
-
-/// Fails loud on an infallible-face failure (the dsh throw equivalent).
-///
-/// # Panics
-///
-/// Always: the failure names the stage and the transport or decode
-/// error.
-fn fail_loud(stage: &str, error: &str) -> ! {
-    panic!("tools {stage} failed: {error}");
-}
-
-/// Fails loud on a finish-stage bookkeeping failure.
-///
-/// # Panics
-///
-/// Always: the failure names the call and the defect.
-fn fail_finish(call_id: &str, why: &str) -> ! {
-    panic!("tools finish failed for call {call_id}: {why}");
 }
 
 #[cfg(test)]
 mod tests {
     use super::ToolsClient;
-    use crate::driver::{ToolExecution, ToolExecutionMode, ToolPrepared, ToolsFace};
+    use crate::driver::{
+        ToolExecution, ToolExecutionMode, ToolPrepared, ToolSettlement, ToolsFace,
+    };
     use crate::outbound::{Outbound, noop_dispatch, quiet_grant};
     use dougong_abi::{HostExports, STATUS_FAILED, STATUS_OK};
     use fr_tools::definition::DefineTool;
@@ -354,6 +339,7 @@ mod tests {
     use fr_tools::service::ToolEvents;
     use fr_tools::service::{SERVICE_NAME as WIRE_SERVICE, ToolsService};
     use fr_tools::types::{ToolPresentationMode, text_content};
+    use fr_wire::ids::ToolCallId;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -482,6 +468,11 @@ mod tests {
         }
     }
 
+    /// One bounded settle pull over the live service.
+    fn pull(client: &mut ToolsClient) -> Vec<(ToolCallId, ToolSettlement)> {
+        client.settled().expect("settle pull over the wire")
+    }
+
     /// The full scheduler round trip against the real fr-tools
     /// dispatch: mode, prepare, dispatch, scoped settle pull, the wire
     /// result traveling back through finalize and finish.
@@ -501,7 +492,7 @@ mod tests {
         client.dispatch(&minted).expect("dispatch over the wire");
         let settlements = (0..2000)
             .find_map(|_| {
-                let pulled = client.settled();
+                let pulled = pull(&mut client);
                 if pulled.is_empty() {
                     std::thread::sleep(Duration::from_millis(1));
                     None
@@ -564,12 +555,12 @@ mod tests {
         };
         client_a.dispatch(&minted_a).expect("dispatch a");
         assert!(
-            client_b.settled().is_empty(),
+            pull(&mut client_b).is_empty(),
             "no settle may cross the agent scope before it exists"
         );
         let settlements = (0..2000)
             .find_map(|_| {
-                let pulled = client_a.settled();
+                let pulled = pull(&mut client_a);
                 if pulled.is_empty() {
                     std::thread::sleep(Duration::from_millis(1));
                     None
@@ -580,7 +571,7 @@ mod tests {
             .expect("no settle arrived within the bounded wait");
         assert_eq!(settlements[0].0.as_str(), "call-a");
         assert!(
-            client_b.settled().is_empty(),
+            pull(&mut client_b).is_empty(),
             "the scoped drain keeps the other agent's queue untouched"
         );
         release(state);
@@ -608,7 +599,7 @@ mod tests {
         client.dispatch(&minted).expect("dispatch over the wire");
         let settlements = (0..2000)
             .find_map(|_| {
-                let pulled = client.settled();
+                let pulled = pull(&mut client);
                 if pulled.is_empty() {
                     std::thread::sleep(Duration::from_millis(1));
                     None
@@ -634,7 +625,9 @@ mod tests {
             .as_ref()
             .expect("the failure carries its structured identity");
         assert!(!error.code.is_empty(), "the identity names a routing code");
-        let finished = client.finish(&minted, settlement.result.clone());
+        let finished = client
+            .finish(&minted, settlement.result.clone())
+            .expect("finish over the wire");
         assert!(finished.is_error);
         release(state);
     }

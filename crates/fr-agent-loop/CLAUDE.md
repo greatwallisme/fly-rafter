@@ -37,6 +37,7 @@ agent 主循环插件：每会话一个 loop driver（独占 OS 线程）驱动 
 - teardown 前必须 join 全部插件自有线程（teardown 后 vtable 调用是未定义行为）。
 - `skills` 为静态 inject（子 realm 驱动直接消费）；`agent` 能力经 D31 grant 反向授予 builtin-tools/working-directory/approval/session-projections。
 - agent 事件经 `emit` 发布，模型历史只含已提交内容。
+- 读/结算面全部可失败（2026-11-17 doc/review M08 P1-3）：`SessionReads` 七方法与 `ToolsFace::settled`/`finish` 返回 `Result`，driver 把错误映射为 `DriverError` 走 step/turn 错误臂（`agent/error` + `turn/end { reason: error }`）——服务瞬时不可用只结束一个 turn，会话与 driver 线程存活；禁止把这类失败翻成 panic（会永久杀死该会话）。
 
 ## 测试与合约
 

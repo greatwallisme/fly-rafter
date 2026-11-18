@@ -304,6 +304,26 @@ Scenario: 不唤醒型注入唤醒已停驻的 driver
   当 以 `wakeup: false` 入队一条注入消息时
   那么 该线程被唤醒、命令留在队列供 `apply_commands` 消费，且唤醒本身不开启 turn
 
+### Rule: fallible-seams — 读/结算面错误通道（2026-11-17 doc/review M08 P1-3）
+
+dsh 的 `session.get()`/`session.append()` 同步抛出，由 `kick()` 的 `try/catch` 在 driver 边界
+contained 成 `turn/end { reason: error }`：会话存活、错误可见、下一次 send 仍能工作。fr 把同一
+失败面翻成 driver 线程 panic，把「服务暂时不可用」升级成「会话永久死亡」——mailbox 还在、
+`status` 仍回答、后续 send 只入队永不执行。正确形状是 trait 方法返回 `Result`，driver 把错误
+映射为 `DriverError` 并走既有 step/turn 错误臂（`agent/error` + `turn/end { reason: error }`）。
+
+Scenario: 会话读失败只结束一个 turn 且会话存活
+  Test: a_session_read_failure_ends_the_turn_and_keeps_the_session_alive
+  假设 driver 运行中且会话读面对下一次读返回传输失败
+  当 turn 到达该读时
+  那么 该 turn 以 `turn/end { reason: error }` 收尾并发出携带该失败的 `agent/error`，driver 线程不死，紧随其后的下一 turn 正常完成
+
+Scenario: 工具结算拉取失败只结束一个 turn 且会话存活
+  Test: a_settle_pull_failure_ends_the_turn_and_keeps_the_session_alive
+  假设 一次工具轮次进行中且工具面的下一次结算拉取返回失败
+  当 driver 拉取结算时
+  那么 该 turn 以 `turn/end { reason: error }` 收尾并携带该失败文本，driver 线程不死，紧随其后的下一 turn 正常完成
+
 ### Rule: projection-registration — turnBoundary/inbox 投影注册（2026-11-12 用户裁载体 A+inbox 同片）
 
 Scenario: 激活期注册两投影并授权 relay

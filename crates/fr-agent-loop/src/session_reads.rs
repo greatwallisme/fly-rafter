@@ -108,112 +108,79 @@ impl SessionReadsClient {
 }
 
 impl SessionReads for SessionReadsClient {
-    fn restore(&mut self) -> RestoreView {
-        let (events, surface) = match self.read_log() {
-            Ok(loaded) => loaded,
-            Err(error) => fail_read("restore", &error),
-        };
-        RestoreView {
+    fn restore(&mut self) -> Result<RestoreView, SessionClientError> {
+        let (events, surface) = self.read_log()?;
+        Ok(RestoreView {
             events,
             surface: surface.into_iter().collect(),
-        }
+        })
     }
 
-    fn request_header(&mut self) -> Option<EpochHeader> {
-        let reply = self
-            .read(
-                wire::METHOD_REQUEST_HEADER,
-                &serde_json::json!({ "id": self.session_id }),
-            )
-            .unwrap_or_else(|error| fail_read("request-header", &error));
+    fn request_header(&mut self) -> Result<Option<EpochHeader>, SessionClientError> {
+        let reply = self.read(
+            wire::METHOD_REQUEST_HEADER,
+            &serde_json::json!({ "id": self.session_id }),
+        )?;
         serde_json::from_value(
             reply
                 .get("header")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
         )
-        .unwrap_or_else(|error| {
-            fail_read(
-                "request-header decode",
-                &SessionClientError::Reply(error.to_string()),
-            )
-        })
+        .map_err(|error| SessionClientError::Reply(error.to_string()))
     }
 
-    fn request_context(&mut self) -> Option<RequestContextData> {
-        let (events, _) = self
-            .read_log()
-            .unwrap_or_else(|error| fail_read("request-context", &error));
-        events.iter().rev().find_map(|event| match &event.data {
+    fn request_context(&mut self) -> Result<Option<RequestContextData>, SessionClientError> {
+        let (events, _) = self.read_log()?;
+        Ok(events.iter().rev().find_map(|event| match &event.data {
             fr_wire::event::SessionEventData::RequestContext(context) => Some(context.clone()),
             _ => None,
-        })
+        }))
     }
 
-    fn derive_messages(&mut self) -> Vec<Message> {
-        let reply = self
-            .read(
-                wire::METHOD_DERIVE_MESSAGES,
-                &serde_json::json!({ "id": self.session_id }),
-            )
-            .unwrap_or_else(|error| fail_read("derive-messages", &error));
+    fn derive_messages(&mut self) -> Result<Vec<Message>, SessionClientError> {
+        let reply = self.read(
+            wire::METHOD_DERIVE_MESSAGES,
+            &serde_json::json!({ "id": self.session_id }),
+        )?;
         serde_json::from_value(
             reply
                 .get("messages")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
         )
-        .unwrap_or_else(|error| {
-            fail_read(
-                "derive-messages decode",
-                &SessionClientError::Reply(error.to_string()),
-            )
-        })
+        .map_err(|error| SessionClientError::Reply(error.to_string()))
     }
 
-    fn tool_history(&mut self) -> ToolHistory {
-        let reply = self
-            .read(
-                wire::METHOD_TOOL_HISTORY,
-                &serde_json::json!({ "id": self.session_id }),
-            )
-            .unwrap_or_else(|error| fail_read("tool-history", &error));
+    fn tool_history(&mut self) -> Result<ToolHistory, SessionClientError> {
+        let reply = self.read(
+            wire::METHOD_TOOL_HISTORY,
+            &serde_json::json!({ "id": self.session_id }),
+        )?;
         serde_json::from_value(
             reply
                 .get("history")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
         )
-        .unwrap_or_else(|error| {
-            fail_read(
-                "tool-history decode",
-                &SessionClientError::Reply(error.to_string()),
-            )
-        })
+        .map_err(|error| SessionClientError::Reply(error.to_string()))
     }
 
-    fn surface_generation(&mut self) -> u64 {
-        let reply = self
-            .read(
-                wire::METHOD_SURFACE_GENERATION,
-                &serde_json::json!({ "id": self.session_id }),
-            )
-            .unwrap_or_else(|error| fail_read("surface-generation", &error));
+    fn surface_generation(&mut self) -> Result<u64, SessionClientError> {
+        let reply = self.read(
+            wire::METHOD_SURFACE_GENERATION,
+            &serde_json::json!({ "id": self.session_id }),
+        )?;
         reply
             .get("generation")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or_else(|| {
-                fail_read(
-                    "surface-generation decode",
-                    &SessionClientError::Reply("missing generation".to_owned()),
-                )
-            })
+            .ok_or_else(|| SessionClientError::Reply("missing generation".to_owned()))
     }
 
-    fn system_prompt_nodes(&mut self) -> Vec<crate::runtime_context::SystemPromptNode> {
-        let (events, surface) = self
-            .read_log()
-            .unwrap_or_else(|error| fail_read("system-prompt-nodes", &error));
+    fn system_prompt_nodes(
+        &mut self,
+    ) -> Result<Vec<crate::runtime_context::SystemPromptNode>, SessionClientError> {
+        let (events, surface) = self.read_log()?;
         let by_seq: std::collections::HashMap<u64, &SessionEvent> = events
             .iter()
             .map(|event| (event.seq.get(), event))
@@ -221,21 +188,6 @@ impl SessionReads for SessionReadsClient {
         let surface_pairs = surface
             .iter()
             .filter_map(|seq| by_seq.get(&seq.get()).map(|event| (*seq, *event)));
-        system_prompt_nodes(surface_pairs)
+        Ok(system_prompt_nodes(surface_pairs))
     }
-}
-
-/// Fails loudly on a read failure. The [`SessionReads`] trait is
-/// infallible by design (the dsh face throws; the fr trait face has no
-/// error channel), so the throw equivalent is the process-level failure:
-/// a transport or decode failure here means a broken composition, and
-/// carrying a stale fold forward would violate the driver.rs:103
-/// authoritative-fold contract.
-///
-/// # Panics
-///
-/// Always: the failure names the read arm and the transport or decode
-/// error.
-fn fail_read(what: &str, error: &SessionClientError) -> ! {
-    panic!("session read {what} must not fail: {error}");
 }

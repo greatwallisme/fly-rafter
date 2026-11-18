@@ -4,7 +4,7 @@
 - 审核方式：**内联单遍全文阅读**（无 subagent，理由同 M06/M07）+ 对位 dsh 逐条比对（`~/project/reference/cordis/deepseek-harness/packages/core/agent-loop/src/{agent,index,inbox,tool-calls,assistant-stream,runtime-context}.ts`、`packages/ptc-runtime/ptc-runtime-node/src/{channel,output-ledger,output-json,config,index,protocol}.ts`、`packages/llm/llm-retry/src/index.ts`）+ 跨 crate 调用链（`fr-llm/src/generation.rs`、`fr-tools/src/service.rs`、`fr-headless/src/runner.rs`、`fr-subagent/src/manager.rs`、`fr-working-directory/src/core.rs`、`fr-approval/src/lib.rs`、`fr-compaction/src/plugin_shell.rs`）+ 三个可执行探针（`/tmp/fr-review/m08/{fd7b,abort}.rs` 与两个临时集成测试，验证后删除）
 - 审核日期：2026-11-16
 - 强度：`high`（7 角度，单遍；sweep 由第二遍通读承担）
-- 结论：**P0 为 0，P1 三项，P2 五项，P3 三项**
+- 结论：**P0 为 0，P1 三项（均已修复：8i/8j/8k），P2 五项，P3 三项**
 
   行为库质量很高。`inbox.rs` 的 `plan_splice`/`fold_inbox` 与 dsh `inbox.ts` 的 `mutate`/`apply` 逐行同构（JS `Array.prototype.splice` 的负索引与钳位、跨队列 id 唯一性、no-op 不落盘、`canceled` 只在丢弃时标记）；`runtime_context.rs` 的 `project_system_prompt` 与 `RuntimeContextProjection` 把 dsh 的 `undefined | null | {seq,text}` 三态用 `Retention` 枚举精确表达，连 `nodeText` 的「空内容读作空串、多块读作 None」三态都保住了；`assistant_stream.rs` 的帧序列与 wire 形状（`attemptId` 的 `<sessionId>:<attempt>`、revision 单调、dense index、committed/abandoned 两臂）逐字段对齐；`json_text.rs` 的 `code_point_bytes` 与 dsh `serializedCharacterBytes` 的六条成本分支一致（含代理对 4 字节、`\b\t\n\f\r` 2 字节、其他控制字符 6 字节），`js_number_string` 实现了 ES2024 `Number::toString` 的 `(-6, 21]` 窗口；`config.rs` 的 `validate` 字段序与 dsh `validateConfig` 一致（positive-finite 扫 7 字段 → timer ceiling 3 字段 → 三个整数门）；`ledger.rs` 的 `limit` 与 `output-ledger.ts` 的「保留前缀 + 诊断占预算」算术逐字节一致。
 

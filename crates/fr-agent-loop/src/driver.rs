@@ -102,22 +102,58 @@ pub struct RestoreView {
 /// Every read crosses the plugin boundary because the session service
 /// owns the authoritative folds — a loop-local fold would miss other
 /// writers (compaction replacements in particular).
+///
+/// Every method is fallible: the service can be temporarily unavailable,
+/// and the dsh face (`session.requestHeader()` and friends) throws in
+/// exactly that case. The driver contains a read failure at the turn
+/// boundary (the `step`/`turn_body` error arm emits `agent/error` and
+/// appends `turn/end { reason: error }`), so an unavailable service ends
+/// one turn — never the session, and never the driver thread.
 pub trait SessionReads: Send {
     /// The committed log and surface for restore folding.
-    fn restore(&mut self) -> RestoreView;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal (the driver constructor
+    /// maps it to the create/resume arm's failure).
+    fn restore(&mut self) -> Result<RestoreView, SessionClientError>;
     /// The `request/header` fold in force (dsh `session.requestHeader()`).
-    fn request_header(&mut self) -> Option<EpochHeader>;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn request_header(&mut self) -> Result<Option<EpochHeader>, SessionClientError>;
     /// The last `request/context` data (dsh `session.requestContext()`).
-    fn request_context(&mut self) -> Option<RequestContextData>;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn request_context(&mut self) -> Result<Option<RequestContextData>, SessionClientError>;
     /// The surface message projection (dsh `session.deriveMessages()`).
-    fn derive_messages(&mut self) -> Vec<Message>;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn derive_messages(&mut self) -> Result<Vec<Message>, SessionClientError>;
     /// The session-folded tool declaration history.
-    fn tool_history(&mut self) -> ToolHistory;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn tool_history(&mut self) -> Result<ToolHistory, SessionClientError>;
     /// The surface content generation counter.
-    fn surface_generation(&mut self) -> u64;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn surface_generation(&mut self) -> Result<u64, SessionClientError>;
     /// The `system/message` surface nodes in surface order, as the
     /// system-prompt projection reads them.
-    fn system_prompt_nodes(&mut self) -> Vec<SystemPromptNode>;
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal.
+    fn system_prompt_nodes(&mut self) -> Result<Vec<SystemPromptNode>, SessionClientError>;
 }
 
 /// One system-prompt assembly (dsh `PromptAssembly` reduced to the faces
@@ -384,7 +420,14 @@ pub trait ToolsFace: Send {
     /// Returns the scheduler failure text.
     fn dispatch(&mut self, exec: &ToolExecution) -> Result<(), String>;
     /// Takes the settlements that have arrived, in settle order.
-    fn settled(&mut self) -> Vec<(ToolCallId, ToolSettlement)>;
+    ///
+    /// # Errors
+    ///
+    /// Returns the settle-pull transport or decode failure. The driver
+    /// surfaces it through the step error arm (the turn fails visibly,
+    /// the session survives) instead of parking with no error surface —
+    /// silently returning an empty pull would hang the loop.
+    fn settled(&mut self) -> Result<Vec<(ToolCallId, ToolSettlement)>, String>;
     /// Finalizes one post-result settlement (dsh
     /// `TOOL_RUNTIME_SCHEDULER.finalize`).
     ///
@@ -398,7 +441,16 @@ pub trait ToolsFace: Send {
     ) -> Result<ToolExecutionResult, String>;
     /// Synchronously finishes one settlement (dsh
     /// `TOOL_RUNTIME_SCHEDULER.finish`).
-    fn finish(&mut self, exec: &ToolExecution, result: ToolExecutionResult) -> ToolExecutionResult;
+    ///
+    /// # Errors
+    ///
+    /// Returns the finish transport, decode, or bookkeeping failure
+    /// text.
+    fn finish(
+        &mut self,
+        exec: &ToolExecution,
+        result: ToolExecutionResult,
+    ) -> Result<ToolExecutionResult, String>;
 }
 
 /// One failure traveling through the driver's control flow.
@@ -804,7 +856,7 @@ impl LoopDriver {
         events: Arc<AgentEvents>,
         mut deps: DriverDeps,
     ) -> Result<Self, DriverError> {
-        let view = deps.reads.restore();
+        let view = deps.reads.restore().map_err(DriverError::Session)?;
         let mut boundary = crate::turn_boundary::init();
         for event in &view.events {
             boundary = fold_turn_boundary(boundary, event);
@@ -821,7 +873,10 @@ impl LoopDriver {
         inbox.set_pending_sink(mailbox.pending_inbox_handle());
         let runtime_context =
             RuntimeContextProjection::restore(view.events.iter().rev(), &view.surface);
-        let request_surface_generation = deps.reads.surface_generation();
+        let request_surface_generation = deps
+            .reads
+            .surface_generation()
+            .map_err(DriverError::Session)?;
         let last_seq = view.events.last().map_or(0, |event| event.seq.get());
         let machine = PhaseMachine::new(
             session_id.as_str(),
@@ -1664,6 +1719,7 @@ impl LoopDriver {
         let surface: Vec<Message> = self
             .reads
             .derive_messages()
+            .map_err(DriverError::Session)?
             .into_iter()
             .filter(|message| message_role(message).is_some_and(|role| role == "user"))
             .collect();
@@ -1797,16 +1853,20 @@ impl LoopDriver {
     /// header's (dsh `toolsChanged`, agent.ts:294: the canonical header
     /// with the assembled tools fails `headerEquals` against the logged
     /// baseline — the schema compare is the order-sensitive wire JSON).
-    fn tools_changed(&mut self, tools: &[ToolSchema]) -> bool {
-        let Some(baseline) = self.reads.request_header() else {
-            return false;
+    ///
+    /// # Errors
+    ///
+    /// Returns the request-header read failure.
+    fn tools_changed(&mut self, tools: &[ToolSchema]) -> Result<bool, DriverError> {
+        let Some(baseline) = self.reads.request_header().map_err(DriverError::Session)? else {
+            return Ok(false);
         };
         let candidate = canonical_header(&EpochHeader {
             config: baseline.config.clone(),
             adapter_defaults: baseline.adapter_defaults,
             tools: Some(tools.to_vec()),
         });
-        !fr_session::session::header_equals(&baseline, &candidate)
+        Ok(!fr_session::session::header_equals(&baseline, &candidate))
     }
 
     /// Executes one admitted step (dsh `step`): render once, then retry
@@ -1838,11 +1898,14 @@ impl LoopDriver {
             let in_history = prepared_ref.is_some_and(|p| {
                 p.model.system_prompt_update == Some(SystemPromptUpdate::InHistory)
             });
-            let surface_generation = self.reads.surface_generation();
+            let surface_generation = self
+                .reads
+                .surface_generation()
+                .map_err(DriverError::Session)?;
             let starts_series = starts_request_series
                 || self.request_surface_generation != surface_generation
                 || (prepared_ref.is_none_or(|p| p.model.tool_update.is_none())
-                    && self.tools_changed(&enter.assembly.tools));
+                    && self.tools_changed(&enter.assembly.tools)?);
             self.admit_step_inputs(
                 enter,
                 &AdmissionInputs {
@@ -1916,7 +1979,10 @@ impl LoopDriver {
             turn,
             step,
         } = *admission;
-        let nodes = self.reads.system_prompt_nodes();
+        let nodes = self
+            .reads
+            .system_prompt_nodes()
+            .map_err(DriverError::Session)?;
         let commits = project_system_prompt(
             &nodes,
             rendered_prompt,
@@ -1989,7 +2055,7 @@ impl LoopDriver {
         turn: u64,
         step: u64,
     ) -> Result<(LlmCallConfig, Option<PreparedCall>), DriverError> {
-        let persisted = self.reads.request_header();
+        let persisted = self.reads.request_header().map_err(DriverError::Session)?;
         // The effective route: the turn-pinned selection first, then the
         // live declared options (the M3 ACP model-control face).
         let options = self
@@ -2116,13 +2182,16 @@ impl LoopDriver {
         step: u64,
         starts_request_series: bool,
     ) -> Result<GenerateOptions, DriverError> {
-        let surface_generation = self.reads.surface_generation();
+        let surface_generation = self
+            .reads
+            .surface_generation()
+            .map_err(DriverError::Session)?;
         let header = canonical_header(&EpochHeader {
             config: to_wire_config(config),
             adapter_defaults: prepared.and_then(|p| p.adapter_defaults),
             tools: (!tools.is_empty()).then(|| tools.to_vec()),
         });
-        let baseline = self.reads.request_header();
+        let baseline = self.reads.request_header().map_err(DriverError::Session)?;
         let starts_series =
             starts_request_series || self.request_surface_generation != surface_generation;
         let header_seq = self.log_request_header(&header, baseline.as_ref(), starts_series)?;
@@ -2181,13 +2250,20 @@ impl LoopDriver {
             context_window: prepared.and_then(|p| p.model.context.map(|c| c.context_window)),
             system_prompt_update: prepared.and_then(|p| p.model.system_prompt_update),
         };
-        if self.reads.request_context().as_ref() != Some(&request_context) {
+        if self
+            .reads
+            .request_context()
+            .map_err(DriverError::Session)?
+            .as_ref()
+            != Some(&request_context)
+        {
             self.commit(event_type::REQUEST_CONTEXT, &request_context, None, None)?;
         }
         self.poll()?;
         let messages = self
             .reads
             .derive_messages()
+            .map_err(DriverError::Session)?
             .into_iter()
             .map(RequestMessage::Durable)
             .collect();
@@ -2198,7 +2274,7 @@ impl LoopDriver {
             messages,
             system: None,
             tools: header.tools,
-            tool_history: Some(self.reads.tool_history()),
+            tool_history: Some(self.reads.tool_history().map_err(DriverError::Session)?),
             temperature: config.controls.temperature,
             max_tokens: config.controls.max_tokens,
             stop: config.controls.stop.clone(),
@@ -2861,7 +2937,7 @@ impl LoopDriver {
             if self.abort_cause().is_some() {
                 state.aborted = true;
             }
-            for (call_id, settlement) in self.tools.settled() {
+            for (call_id, settlement) in self.tools.settled().map_err(DriverError::Tool)? {
                 let Some(position) = state
                     .in_flight
                     .iter()
@@ -2989,7 +3065,9 @@ impl LoopDriver {
                     .finalize(&slot.exec, slot.result)
                     .map_err(DriverError::Tool)?
             } else {
-                self.tools.finish(&slot.exec, slot.result)
+                self.tools
+                    .finish(&slot.exec, slot.result)
+                    .map_err(DriverError::Tool)?
             };
             // A successful, un-aborted fs-tool touch feeds the next
             // compose (dsh the `tools/result` listener; the nested
@@ -3105,6 +3183,7 @@ mod tests {
     use crate::agent_events::{AgentEvents, ErrorPayload};
     use crate::outbound::Outbound;
     use crate::plugin_shell::{InboundCommand, SessionMap, session_mailbox};
+    use crate::session_client::SessionClientError;
     use dougong_abi::{HostExports, STATUS_OK};
     use fr_llm::adapter::{GenerateOptions, LlmCallConfig, RequestMessage, ResolvedModelInfo};
     use fr_llm::error::LlmError;
@@ -3272,48 +3351,89 @@ mod tests {
         STATUS_OK
     }
 
+    /// One injectable session-read failure (the seam-fault probe).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ReadFault {
+        /// Fail the first `request_header` read.
+        RequestHeader,
+        /// Fail the first `surface_generation` read.
+        SurfaceGeneration,
+        /// Fail the first `derive_messages` read.
+        DeriveMessages,
+        /// Fail the first `system_prompt_nodes` read.
+        SystemPromptNodes,
+    }
+
     /// The read-seam double over the same committed log.
     struct TestReads {
         session: Arc<Mutex<TestSession>>,
+        /// A one-shot shared failure cell: the named method returns a
+        /// transport refusal once, then heals (the availability probe).
+        /// Shared so a test can arm it after the driver took the seam.
+        fault: Arc<Mutex<Option<ReadFault>>>,
+    }
+
+    impl TestReads {
+        /// Consumes the armed fault when it names `which`.
+        fn injected(&self, which: ReadFault) -> Option<SessionClientError> {
+            let armed = {
+                let mut fault = self.fault.lock().expect("read fault lock");
+                if *fault == Some(which) {
+                    *fault = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            armed.then(|| SessionClientError::Reply(format!("injected {which:?} failure")))
+        }
     }
 
     impl SessionReads for TestReads {
-        fn restore(&mut self) -> RestoreView {
+        fn restore(&mut self) -> Result<RestoreView, SessionClientError> {
             let session = self.session.lock().expect("test session lock");
             let surface = surface_seqs(&session.events);
-            RestoreView {
+            Ok(RestoreView {
                 events: session.events.clone(),
                 surface,
-            }
+            })
         }
 
-        fn request_header(&mut self) -> Option<EpochHeader> {
+        fn request_header(&mut self) -> Result<Option<EpochHeader>, SessionClientError> {
+            if let Some(error) = self.injected(ReadFault::RequestHeader) {
+                return Err(error);
+            }
             let session = self.session.lock().expect("test session lock");
-            session
+            Ok(session
                 .events
                 .iter()
                 .rev()
                 .find_map(|event| match &event.data {
                     SessionEventData::RequestHeader(data) => Some(data.header.clone()),
                     _ => None,
-                })
+                }))
         }
 
-        fn request_context(&mut self) -> Option<fr_wire::event::RequestContextData> {
+        fn request_context(
+            &mut self,
+        ) -> Result<Option<fr_wire::event::RequestContextData>, SessionClientError> {
             let session = self.session.lock().expect("test session lock");
-            session
+            Ok(session
                 .events
                 .iter()
                 .rev()
                 .find_map(|event| match &event.data {
                     SessionEventData::RequestContext(data) => Some(data.clone()),
                     _ => None,
-                })
+                }))
         }
 
-        fn derive_messages(&mut self) -> Vec<Message> {
+        fn derive_messages(&mut self) -> Result<Vec<Message>, SessionClientError> {
+            if let Some(error) = self.injected(ReadFault::DeriveMessages) {
+                return Err(error);
+            }
             let session = self.session.lock().expect("test session lock");
-            session
+            Ok(session
                 .events
                 .iter()
                 .filter_map(|event| match &event.data {
@@ -3326,28 +3446,38 @@ mod tests {
                     }
                     _ => None,
                 })
-                .collect()
+                .collect())
         }
 
-        fn tool_history(&mut self) -> fr_wire::call_config::ToolHistory {
-            fr_wire::call_config::ToolHistory {
+        fn tool_history(
+            &mut self,
+        ) -> Result<fr_wire::call_config::ToolHistory, SessionClientError> {
+            Ok(fr_wire::call_config::ToolHistory {
                 tools: Vec::new(),
                 updates: Vec::new(),
-            }
+            })
         }
 
-        fn surface_generation(&mut self) -> u64 {
+        fn surface_generation(&mut self) -> Result<u64, SessionClientError> {
+            if let Some(error) = self.injected(ReadFault::SurfaceGeneration) {
+                return Err(error);
+            }
             let session = self.session.lock().expect("test session lock");
-            session
+            Ok(session
                 .events
                 .iter()
                 .filter(|event| matches!(event.surface_op, Some(SurfaceOp::Replace(_))))
-                .count() as u64
+                .count() as u64)
         }
 
-        fn system_prompt_nodes(&mut self) -> Vec<crate::runtime_context::SystemPromptNode> {
+        fn system_prompt_nodes(
+            &mut self,
+        ) -> Result<Vec<crate::runtime_context::SystemPromptNode>, SessionClientError> {
+            if let Some(error) = self.injected(ReadFault::SystemPromptNodes) {
+                return Err(error);
+            }
             let session = self.session.lock().expect("test session lock");
-            session
+            Ok(session
                 .events
                 .iter()
                 .filter_map(|event| match &event.data {
@@ -3361,7 +3491,7 @@ mod tests {
                     }
                     _ => None,
                 })
-                .collect()
+                .collect())
         }
     }
 
@@ -3643,6 +3773,9 @@ mod tests {
         /// order with in-flight counts.
         in_flight_now: Vec<String>,
         timeline: Vec<Transition>,
+        /// A one-shot settle-pull failure (the tools-availability probe):
+        /// the next `settled` reports it instead of the queue.
+        settle_fault: Option<String>,
     }
 
     impl ToolsFace for ScriptedTools {
@@ -3704,7 +3837,10 @@ mod tests {
             Ok(())
         }
 
-        fn settled(&mut self) -> Vec<(ToolCallId, ToolSettlement)> {
+        fn settled(&mut self) -> Result<Vec<(ToolCallId, ToolSettlement)>, String> {
+            if let Some(fault) = self.settle_fault.take() {
+                return Err(fault);
+            }
             let taken = std::mem::take(&mut self.settled);
             let drained: Vec<String> = taken.iter().map(|(id, _)| id.to_string()).collect();
             for id in &drained {
@@ -3716,7 +3852,7 @@ mod tests {
                 self.timeline
                     .push(Transition::Drain(drained, self.in_flight_now.len()));
             }
-            taken
+            Ok(taken)
         }
 
         fn finalize(
@@ -3731,8 +3867,8 @@ mod tests {
             &mut self,
             _exec: &ToolExecution,
             result: ToolExecutionResult,
-        ) -> ToolExecutionResult {
-            result
+        ) -> Result<ToolExecutionResult, String> {
+            Ok(result)
         }
     }
 
@@ -3787,7 +3923,7 @@ mod tests {
             self.0.lock().expect("tools double lock").dispatch(exec)
         }
 
-        fn settled(&mut self) -> Vec<(ToolCallId, ToolSettlement)> {
+        fn settled(&mut self) -> Result<Vec<(ToolCallId, ToolSettlement)>, String> {
             self.0.lock().expect("tools double lock").settled()
         }
 
@@ -3806,7 +3942,7 @@ mod tests {
             &mut self,
             exec: &ToolExecution,
             result: ToolExecutionResult,
-        ) -> ToolExecutionResult {
+        ) -> Result<ToolExecutionResult, String> {
             self.0
                 .lock()
                 .expect("tools double lock")
@@ -3845,6 +3981,7 @@ mod tests {
     ) -> (Harness, Arc<Mutex<Vec<fr_wire::call_config::ToolSchema>>>) {
         let session = Arc::new(Mutex::new(TestSession::new()));
         let admitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let read_fault: Arc<Mutex<Option<ReadFault>>> = Arc::new(Mutex::new(None));
         let session_handle = Box::into_raw(Box::new(Arc::clone(&session)));
         let outbound = Outbound::new(HostExports {
             grant: crate::outbound::quiet_grant,
@@ -3863,6 +4000,7 @@ mod tests {
         let mailbox = session_mailbox(&map, "s1");
         let reads = TestReads {
             session: Arc::clone(&session),
+            fault: Arc::clone(&read_fault),
         };
         let next_counter = Arc::new(AtomicU64::new(0));
         let next_id = Box::new(move || {
@@ -3883,6 +4021,7 @@ mod tests {
             cancel_on_dispatch: false,
             in_flight_now: Vec::new(),
             timeline: Vec::new(),
+            settle_fault: None,
         }));
         let llm = Arc::new(Mutex::new(ScriptedLlm {
             session: Arc::clone(&session),
@@ -3935,6 +4074,7 @@ mod tests {
                 tools,
                 llm,
                 admitted,
+                read_fault,
             },
             prompt_tools,
         )
@@ -3949,6 +4089,8 @@ mod tests {
         llm: Arc<Mutex<ScriptedLlm>>,
         /// The recorded `agent/user-admitted` emissions (Q102′A).
         admitted: Arc<Mutex<Vec<String>>>,
+        /// The session-read fault cell armed by the availability probes.
+        read_fault: Arc<Mutex<Option<ReadFault>>>,
     }
 
     fn user_message(id: &str, text: &str) -> Message {
@@ -3979,6 +4121,7 @@ mod tests {
         max_parallel_tool_calls: Box<dyn Fn() -> usize + Send>,
     ) -> Result<LoopDriver, DriverError> {
         let session = Arc::new(Mutex::new(TestSession::new()));
+        let read_fault: Arc<Mutex<Option<ReadFault>>> = Arc::new(Mutex::new(None));
         let session_handle = Box::into_raw(Box::new(Arc::clone(&session)));
         let outbound = Outbound::new(HostExports {
             grant: crate::outbound::quiet_grant,
@@ -3996,6 +4139,7 @@ mod tests {
         let mailbox = session_mailbox(&map, "s1");
         let reads = TestReads {
             session: Arc::clone(&session),
+            fault: Arc::clone(&read_fault),
         };
         let llm = Arc::new(Mutex::new(ScriptedLlm {
             session: Arc::clone(&session),
@@ -4016,6 +4160,7 @@ mod tests {
             cancel_on_dispatch: false,
             in_flight_now: Vec::new(),
             timeline: Vec::new(),
+            settle_fault: None,
         }));
         LoopDriver::new(
             "s1",
@@ -4094,6 +4239,7 @@ mod tests {
     ) -> Harness {
         let session = Arc::new(Mutex::new(TestSession::new()));
         let admitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let read_fault: Arc<Mutex<Option<ReadFault>>> = Arc::new(Mutex::new(None));
         let session_handle = Box::into_raw(Box::new(Arc::clone(&session)));
         let outbound = Outbound::new(HostExports {
             grant: crate::outbound::quiet_grant,
@@ -4113,6 +4259,7 @@ mod tests {
         let mailbox = session_mailbox(&map, "s1");
         let reads = TestReads {
             session: Arc::clone(&session),
+            fault: Arc::clone(&read_fault),
         };
         let next_counter = Arc::new(AtomicU64::new(0));
         let next_id = Box::new(move || {
@@ -4132,6 +4279,7 @@ mod tests {
             cancel_on_dispatch: false,
             in_flight_now: Vec::new(),
             timeline: Vec::new(),
+            settle_fault: None,
         }));
         let llm = Arc::new(Mutex::new(ScriptedLlm {
             session: Arc::clone(&session),
@@ -4180,6 +4328,7 @@ mod tests {
             tools,
             llm,
             admitted,
+            read_fault,
         }
     }
 
@@ -4358,6 +4507,129 @@ mod tests {
         let session = harness.session.lock().expect("test session lock");
         assert_eq!(session.typed("step/start").len(), 0);
         drop(session);
+        drop(thread);
+    }
+
+    /// A one-shot session-read failure ends exactly one turn with the
+    /// driver's error face (`agent/error` + `turn/end { reason: error }`)
+    /// and leaves the session alive: the next turn finishes normally.
+    /// Before the fallible trait the same failure panicked the driver
+    /// thread, killing the whole session (doc/review M08 P1-3).
+    #[test]
+    fn a_session_read_failure_ends_the_turn_and_keeps_the_session_alive() {
+        let errors: Arc<Mutex<Vec<ErrorPayload>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&errors);
+        let harness = harness_with(
+            vec![
+                ScriptedLlm::text_generation("first"),
+                ScriptedLlm::text_generation("second"),
+            ],
+            ToolExecutionMode::Parallel,
+            false,
+            Vec::new(),
+            10,
+            move |events| {
+                events.on_error(Box::new(move |payload| {
+                    recorded.lock().expect("errors lock").push(payload.clone());
+                    Ok(())
+                }));
+            },
+            None,
+        );
+        harness
+            .read_fault
+            .lock()
+            .expect("read fault lock")
+            .clone_from(&Some(ReadFault::RequestHeader));
+        let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+        harness.mailbox.enqueue(InboundCommand::Input {
+            target: crate::inbox::InboxTarget::NextTurn,
+            message: user_message("m1", "task"),
+            wakeup: true,
+        });
+        wait_for(
+            &harness.session,
+            |session| !session.typed("turn/end").is_empty(),
+            "the failed read turn ends",
+        );
+        let reason = turn_end_reason(&harness.session, 0);
+        assert_eq!(reason["turn"], serde_json::json!(1));
+        assert_eq!(reason["reason"]["kind"], serde_json::json!("error"));
+        let errors = errors.lock().expect("errors lock");
+        assert_eq!(errors.len(), 1, "one escaped read failure, one report");
+        assert!(
+            errors[0]
+                .error
+                .message
+                .contains("injected RequestHeader failure"),
+            "the failure names the unavailable read"
+        );
+        drop(errors);
+        // The session survives: the one-shot fault healed, so a second
+        // turn runs to completion on the same driver thread.
+        harness.mailbox.enqueue(InboundCommand::Input {
+            target: crate::inbox::InboxTarget::NextTurn,
+            message: user_message("m2", "again"),
+            wakeup: true,
+        });
+        wait_for(
+            &harness.session,
+            |session| session.typed("turn/end").len() >= 2,
+            "the second turn ends",
+        );
+        assert_eq!(
+            turn_end_reason(&harness.session, 1),
+            serde_json::json!({ "turn": 2, "reason": { "kind": "completed" } })
+        );
+        drop(thread);
+    }
+
+    /// A settle-pull failure travels the step error arm the same way:
+    /// the turn fails visibly, the session survives.
+    #[test]
+    fn a_settle_pull_failure_ends_the_turn_and_keeps_the_session_alive() {
+        let harness = harness(vec![
+            with_tool_calls(1),
+            ScriptedLlm::text_generation("after"),
+        ]);
+        harness.tools.lock().expect("tools lock").settle_fault =
+            Some("injected settle pull failure".to_owned());
+        let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+        harness.mailbox.enqueue(InboundCommand::Input {
+            target: crate::inbox::InboxTarget::NextTurn,
+            message: user_message("m1", "task"),
+            wakeup: true,
+        });
+        wait_for(
+            &harness.session,
+            |session| !session.typed("turn/end").is_empty(),
+            "the failed settle turn ends",
+        );
+        let reason = turn_end_reason(&harness.session, 0);
+        assert_eq!(reason["turn"], serde_json::json!(1));
+        assert_eq!(reason["reason"]["kind"], serde_json::json!("error"));
+        assert!(
+            reason["reason"]["error"]["message"]
+                .as_str()
+                .expect("failure message")
+                .contains("injected settle pull failure"),
+            "the turn ending carries the settle failure"
+        );
+        // The session survives: the next turn completes normally.
+        harness.mailbox.enqueue(InboundCommand::Input {
+            target: crate::inbox::InboxTarget::NextTurn,
+            message: user_message("m2", "again"),
+            wakeup: true,
+        });
+        wait_for(
+            &harness.session,
+            |session| session.typed("turn/end").len() >= 2,
+            "the second turn ends",
+        );
+        assert_eq!(
+            turn_end_reason(&harness.session, 1),
+            serde_json::json!({ "turn": 2, "reason": { "kind": "completed" } })
+        );
         drop(thread);
     }
 
@@ -6088,8 +6360,10 @@ mod tests {
         let events = Arc::new(AgentEvents::new(outbound, Arc::new(|_warning: &str| {})));
         let map = SessionMap::new(outbound);
         let mailbox = session_mailbox(&map, "s1");
+        let read_fault: Arc<Mutex<Option<ReadFault>>> = Arc::new(Mutex::new(None));
         let reads = TestReads {
             session: Arc::clone(&session),
+            fault: Arc::clone(&read_fault),
         };
         let next_counter = Arc::new(AtomicU64::new(0));
         let next_id = Box::new(move || {
@@ -6109,6 +6383,7 @@ mod tests {
             cancel_on_dispatch: false,
             in_flight_now: Vec::new(),
             timeline: Vec::new(),
+            settle_fault: None,
         }));
         let llm = Arc::new(Mutex::new(ScriptedLlm {
             session: Arc::clone(&session),
@@ -6149,6 +6424,7 @@ mod tests {
             llm,
             tools,
             admitted: Arc::new(Mutex::new(Vec::new())),
+            read_fault: Arc::new(Mutex::new(None)),
         };
         (harness, host)
     }
