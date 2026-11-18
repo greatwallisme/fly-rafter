@@ -24,7 +24,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 ## 数据流与状态机
 
-- 事件总线 → `UiCore::apply_bus` 分派 `apply_event`/`apply_frames`/`apply_status` → `ui.draw`；渲染不读取服务。
+- 事件总线 → `UiCore::apply_bus` 分派 `apply_event`/`apply_frames`/`apply_status` → `ui.draw`；渲染不读取服务。`apply_bus` 对每个事件按 `sessionId` 过滤（`agent/assistant-stream` 批同样携带会话名），异会话帧（如 in-process 子代理）绝不折入父视图。
 - 键输入 → `keys` 路由 → 本地状态变更（滚动/输入/模态）或服务调用（followup/steer/approval/command/cancel/preset）。
 - 审批与提问：`tui-interaction` 端点挂在 UI 线程上 park，用户决定后回包；审批服务侧对缺席/失败的 answerer fail-closed（无超时机制）。
 - 采纳会话：`--session-id` → backfill 重放 → 标题/目标/route 预检 → resume 携 route → followup 起 turn。

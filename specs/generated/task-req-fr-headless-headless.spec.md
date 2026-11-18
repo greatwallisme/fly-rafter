@@ -253,6 +253,14 @@ Scenario: abort 补偿集成（M1 验收 4 补全，2026-11-06 18f Q1A）
   当 以 --session-id 续用同一会话再次运行
   那么 resume 修复为崩溃孤儿 turn 追加合成 step/end 与 turn/end{kind: interrupted}（seq 连续、time 复用最后真实事件），续跑完成且 v4 日志重放合法
 
+Scenario: 异会话流帧不进入本次运行的推理输出
+  Test:
+    Package: fr-headless
+    Filter: foreign_session_frames_never_reach_this_runs_reasoning_feed
+  假设 同进程存在被观察会话与另一会话（如 in-process 子代理），两条助理流批分别携带各自 sessionId
+  当 headless 运行折叠总线批时
+  那么 只有与本次运行会话同名的批进入推理输出；异会话批被丢弃且不打印任何 delta
+
 ## Questions
 
 - Source trace: doc/prd.md#18.1: headless 字段级规格（CLI、输出、--json、审批、多轮）, confidence: high（PRD 18.1 字段级）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）

@@ -2291,10 +2291,12 @@ impl LoopDriver {
         let attempt = self.assistant_attempt_counter;
         let revision = Arc::clone(&self.assistant_stream_revision);
         let events = Arc::clone(&self.events);
+        let session_id = self.session_id.as_str().to_owned();
         let next_revision: RevisionAllocator =
             Box::new(move || revision.fetch_add(1, Ordering::Relaxed) + 1);
         let emit: FrameSink = Box::new(move |frame| {
             events.emit_assistant_stream(&AssistantStreamPayload {
+                session_id: session_id.clone(),
                 frame: frame.clone(),
             });
         });

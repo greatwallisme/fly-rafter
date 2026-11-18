@@ -1004,6 +1004,14 @@ Scenario: golden 对拍含标题行
   当 headless 全流程对拍时
   那么 fr 会话日志与冻结 golden 结构 diff 为空（含 session/title 与 session/title-llm-request 两行）
 
+Scenario: 导出文本是后端可读回的 canonical 会话日志
+  Test:
+    Package: fr-session
+    Filter: the_exported_text_reads_back_as_a_canonical_log
+  假设 一个已提交事件的持久会话
+  当 经 canonical-text 选择子（1010）导出该会话
+  那么 首行是由写侧 to_header_line 重建的物理 header（含 type=session、当前 format version、delegationDepth 缺省为 0），其后每事件一行、尾换行；整段文本经 strict 扫描可读回为同一会话日志
+
 ## Questions
 
 - Source trace: doc/prd.md#7.1: SessionEvent 判别联合，字段与 dsh types.ts 逐字一致；durable 事件全集表, dsh packages/core/session/src/known-event-types.ts:22-85: 64 类型词表目录（构建期生成）；REQ-FR-SESSION-18 激活期声明为其 fr 运行期等价（Q34A）, dsh packages/core/session/src/tool-history.ts: tools 投影全实现（REQ-FR-SESSION-20 真源，Q36A）, dsh packages/core/session/src/surface.ts: live fold 的保护头不对称即 REQ-FR-SESSION-22 偏差的 dsh 侧事实（2026-10-24 裁决 B）, dsh core/session 校验层 assertV4SystemMessageFields / assertV4DeveloperData positivity 族: REQ-FR-SESSION-21 的镜像范围真源（2026-10-24 裁决 B）, dsh packages/core/session/src/types.ts:202-233/310-331: turn/end 七变体与 user/message 直载（E1/E2 勘误证据）, dsh packages/core/session/src/index.ts:492-512: appendPluginRecord/pluginRecordOf（REQ-FR-SESSION-19 真源，Q33A）, doc/prd.md#7.2: 只实现 v4；世代命名，永不改名/删除已发布文件；读到非 v4 报明确错误, doc/prd.md#7.3: surface 与 replace-op；旧内容永久留在日志, doc/prd.md#7.4: deriveMessages 冻结请求必须可逐字节重现——对照测试锚点, doc/prd.md#7.5: fork 与子代理会话不可被续用, doc/prd.md#7.6: abort 补合成 tool/result, dsh packages/session/session-title/{src,tests}: 服务/归一化/types 全实现（REQ-FR-SESSION-24 真源，决策 50）, dsh packages/session/session-title-llm/src/index.ts: 辅助 LLM 执行策略全实现（REQ-FR-SESSION-24 真源）, dsh packages/session/session-title-first-prompt-llm/src/index.ts: first-prompt provider 全实现（REQ-FR-SESSION-24 真源）, dsh packages/bundle/base/cordis.patch.yml:60-77: 装配双行真源（5/40/80 + 5/10/4096/4096/60000 含注释）, dsh packages/bundle/{sdk-app,acp-app}/cordis.patch.yml:8-9: disabled:true 覆盖行真源, doc/prd.md#19.1: 会话标题生成面排除行已随 2026-11-10 决策 50 删除（原 2026-11-04 用户裁决 6A 撤销）；「会话标题生成」Rule 场景随决策 50 回归并按 dsh 三包深读全量重建（27 场景）, confidence: high（PRD 第 7 节字段级规格）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）

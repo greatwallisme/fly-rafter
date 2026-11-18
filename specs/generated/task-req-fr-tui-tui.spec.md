@@ -690,6 +690,30 @@ Scenario: 活动行空闲与运行标记不被边框带遮蔽
   当 检查活动行时
   那么 空闲帧显示 `· idle` 且运行帧显示 `● running`（新增卡片区不得挤占/覆盖活动行——2026-11-13 tmux 冒烟超时根修的回归钉）
 
+Scenario: 子代理流帧不串入父会话视图
+  Test:
+    Package: fr-tui
+    Filter: frames_from_a_foreign_session_never_reach_the_parent_view
+  假设 同进程存在父会话与子代理会话，两条 agent/assistant-stream 批分别携带各自 sessionId
+  当 UiCore 折叠两个批时
+  那么 只有与当前会话同名的那一批进入流式缓冲；异会话批（含其 Start）绝不打开或追加父缓冲
+
+Scenario: /export 写出的文件是后端可读回的合法会话日志
+  Test:
+    Package: fr-tui
+    Filter: export_writes_the_canonical_log_the_persistence_owner_renders
+  假设 会话可被持久化面冷读
+  当 执行 /export
+  那么 TUI 经 session-persistence 的 canonical-text 选择子（1010）取回完整 JSONL 文本（物理 header 行由写侧 to_header_line 重建：含 type/version/delegationDepth），原样写盘并保留尾换行
+
+Scenario: /export 的目标文件名不随会话 id 逃出临时目录
+  Test:
+    Package: fr-tui
+    Filter: export_lands_under_the_sanitized_segment
+  假设 当前会话 id 含 ../ 等非 [A-Za-z0-9_-] 字符
+  当 执行 /export
+  那么 文件名段被逐字符净化后落盘，任何路径穿越形态都不会写到临时目录之外
+
 ## Questions
 
 - Source trace: doc/prd.md#18.2: TUI 字段级规格（技术栈、布局、键位表、审批卡、问题对话框、渲染、终端生命周期、搬运清单、补全）, confidence: high（PRD 18.2 字段级）

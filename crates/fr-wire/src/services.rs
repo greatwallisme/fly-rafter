@@ -197,6 +197,20 @@ pub mod session_persistence {
     /// absent session (the cold-read absence shape); the selector sits past
     /// the projections band like the other persisted reads.
     pub const METHOD_PERSISTED_REQUEST_HEADER: u32 = 1009;
+    /// `{id}` → `{"text": "..."}` or `{}` — one stored session's log
+    /// serialized as canonical JSONL (the dsh `serializeSessionLog` /
+    /// `readSessionLogText` pair).
+    ///
+    /// The header line is rebuilt through the physical writer's
+    /// `to_header_line` (the `type` discriminant, the constant version,
+    /// and the `delegationDepth ?? 0` default all come from there), then
+    /// one line per committed event with a trailing newline — the text
+    /// the backend itself would read back. Absence answers `{}` (the
+    /// cold-read absence shape). The selector sits past the projections
+    /// band like the other persisted reads, and consumers that cannot
+    /// link `fr-session` (entry plugins) get the canonical rules from
+    /// this one owner instead of copying them.
+    pub const METHOD_PERSISTED_EXPORT_TEXT: u32 = 1010;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;

@@ -32,6 +32,7 @@ fn events() -> AgentEvents {
 /// One text-delta frame; the payload is reused across dispatches.
 fn payload() -> AssistantStreamPayload {
     AssistantStreamPayload {
+        session_id: "s1".to_owned(),
         frame: AssistantStreamFrame::Chunk {
             attempt_id: LlmAttemptId::new("s1:1"),
             revision: 1,

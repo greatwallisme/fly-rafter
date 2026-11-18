@@ -127,9 +127,17 @@ pub struct RequestErrorEventPayload {
 /// The batched `agent/assistant-stream` mirror payload: every bus
 /// crossing carries a batch (PRD 22 hot-path countermeasure — the
 /// in-process listeners stay per-frame, the boundary batches).
+///
+/// The batch names its session: one `AgentEvents` instance serves one
+/// session's driver, so every batch is single-session, and the boundary
+/// consumer filters by it (the dsh payload scopes every crossing through
+/// the agent subject; without the name an in-process subagent child's
+/// frames fold into the parent's live view).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantStreamBatchPayload {
+    /// The session whose driver emitted the batch.
+    pub session_id: String,
     /// The frames, in emission order.
     pub frames: Vec<AssistantStreamFrame>,
 }
@@ -159,6 +167,10 @@ pub struct ErrorPayload {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantStreamPayload {
+    /// The session whose driver emitted the frame (one `AgentEvents`
+    /// serves one session, so every pending frame carries the same name
+    /// and the batch inherits it).
+    pub session_id: String,
     /// The attempt frame.
     pub frame: AssistantStreamFrame,
 }
@@ -310,6 +322,29 @@ where
     }
 }
 
+/// Drains the pending frames into one bus batch, naming the session.
+///
+/// One [`AgentEvents`] instance serves exactly one session's driver
+/// (constructed per `attach_session_driver`), so every pending frame
+/// carries the same session name; the head supplies it for the batch.
+fn drain_stream_batch(
+    pending: &mut Vec<AssistantStreamPayload>,
+) -> Option<AssistantStreamBatchPayload> {
+    let head = pending.first()?;
+    let session_id = head.session_id.clone();
+    debug_assert!(
+        pending
+            .iter()
+            .all(|payload| payload.session_id == session_id),
+        "one AgentEvents instance serves one session"
+    );
+    let frames = std::mem::take(pending)
+        .into_iter()
+        .map(|payload| payload.frame)
+        .collect();
+    Some(AssistantStreamBatchPayload { session_id, frames })
+}
+
 /// The dispatch face one driver owns. Registration happens before the
 /// driver thread starts; dispatch is `&self` thereafter.
 pub struct AgentEvents {
@@ -451,8 +486,8 @@ impl AgentEvents {
     /// Publishes one assistant attempt frame.
     ///
     /// The in-process listeners receive every frame (dsh parity); the bus
-    /// mirror batches — one `{"frames": [...]}` crossing per full buffer,
-    /// attempt boundary, or explicit flush (PRD 22 hot-path
+    /// mirror batches — one `{"sessionId", "frames": [...]}` crossing per
+    /// full buffer, attempt boundary, or explicit flush (PRD 22 hot-path
     /// countermeasure; the driver flushes at its park points).
     pub fn emit_assistant_stream(&self, payload: &AssistantStreamPayload) {
         for listener in &self.assistant_stream {
@@ -470,14 +505,11 @@ impl AgentEvents {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.push(payload.clone());
         if boundary || pending.len() >= STREAM_MIRROR_BATCH {
-            let batch = AssistantStreamBatchPayload {
-                frames: std::mem::take(&mut *pending)
-                    .into_iter()
-                    .map(|p| p.frame)
-                    .collect(),
-            };
+            let batch = drain_stream_batch(&mut pending);
             drop(pending);
-            self.mirror(EVENT_ASSISTANT_STREAM, &batch);
+            if let Some(batch) = batch {
+                self.mirror(EVENT_ASSISTANT_STREAM, &batch);
+            }
         }
     }
 
@@ -488,17 +520,11 @@ impl AgentEvents {
             .pending_frames
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending.is_empty() {
-            return;
-        }
-        let batch = AssistantStreamBatchPayload {
-            frames: std::mem::take(&mut *pending)
-                .into_iter()
-                .map(|p| p.frame)
-                .collect(),
-        };
+        let batch = drain_stream_batch(&mut pending);
         drop(pending);
-        self.mirror(EVENT_ASSISTANT_STREAM, &batch);
+        if let Some(batch) = batch {
+            self.mirror(EVENT_ASSISTANT_STREAM, &batch);
+        }
     }
 
     /// Publishes one inbox claim.
@@ -985,6 +1011,7 @@ mod tests {
         let value = serde_json::to_value(&inserted).expect("serializes");
         assert_eq!(value["message"]["content"][0]["text"], "queued");
         let _stream = AssistantStreamPayload {
+            session_id: "s1".to_owned(),
             frame: crate::assistant_stream::AssistantStreamFrame::Start {
                 attempt_id: fr_wire::ids::LlmAttemptId::new("s1:1"),
                 revision: 1,
@@ -1085,6 +1112,7 @@ mod tests {
         // Fill below the ceiling, then flush explicitly.
         for index in 0..super::STREAM_MIRROR_BATCH - 1 {
             events.emit_assistant_stream(&AssistantStreamPayload {
+                session_id: "s1".to_owned(),
                 frame: frame(index as u64),
             });
         }
@@ -1098,6 +1126,10 @@ mod tests {
         let payload: serde_json::Value =
             serde_json::from_slice(&crossings[0].1).expect("batch json");
         assert_eq!(
+            payload["sessionId"], "s1",
+            "the batch names the session its frames belong to"
+        );
+        assert_eq!(
             payload["frames"].as_array().map(Vec::len),
             Some(super::STREAM_MIRROR_BATCH - 1)
         );
@@ -1110,6 +1142,7 @@ mod tests {
         // flushes the remainder immediately.
         for index in 0..super::STREAM_MIRROR_BATCH {
             events.emit_assistant_stream(&AssistantStreamPayload {
+                session_id: "s1".to_owned(),
                 frame: frame(index as u64),
             });
         }
@@ -1119,6 +1152,7 @@ mod tests {
             "the explicit batch plus the full-buffer flush"
         );
         events.emit_assistant_stream(&AssistantStreamPayload {
+            session_id: "s1".to_owned(),
             frame: AssistantStreamFrame::End {
                 attempt_id: fr_wire::ids::LlmAttemptId::new("s1:1"),
                 revision: 1,
@@ -1149,6 +1183,7 @@ mod tests {
         }));
         let chunks = 100_000_u64;
         let payload = AssistantStreamPayload {
+            session_id: "s1".to_owned(),
             frame: AssistantStreamFrame::Chunk {
                 attempt_id: fr_wire::ids::LlmAttemptId::new("s1:1"),
                 revision: 1,

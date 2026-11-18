@@ -417,6 +417,14 @@ Scenario: 启动线程随插件 teardown 汇合
   那么 teardown 返回前 join 启动线程，无孤儿线程存活
 
 
+Scenario: 助理流批载荷携带会话标识
+  Test:
+    Package: fr-agent-loop
+    Filter: stream_mirror_batches_frames_across_the_boundary
+  假设 一个 driver 的 AgentEvents 收到若干 attempt 帧
+  当 批达到边界或显式 flush 并经总线镜像
+  那么 该批载荷除 frames 外还携带 sessionId（同一 AgentEvents 实例服务单会话，队首会话名即批名），边界消费者据此按会话过滤
+
 ## Questions
 
 - Source trace: doc/prd.md#8.1: agent 主循环本身是插件；provide agent 服务（send/steer/inject/followup 入 inbox）, doc/prd.md#8.2: 控制流与 dsh agent-loop/src/agent.ts 逐步对齐（七步）, doc/prd.md#8.3: 失败恢复；provider_retry_policy, confidence: high（PRD 第 8 节流程级规格）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）

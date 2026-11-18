@@ -202,7 +202,12 @@ pub enum BusEvent {
         message: String,
     },
     /// One assistant-stream batch.
-    Frames(Box<Vec<fr_agent_loop::assistant_stream::AssistantStreamFrame>>),
+    Frames {
+        /// The session whose driver emitted the batch.
+        session_id: String,
+        /// The attempt frames, in emission order.
+        frames: Box<Vec<fr_agent_loop::assistant_stream::AssistantStreamFrame>>,
+    },
     /// One session event.
     SessionEvent {
         /// The session id.
@@ -371,7 +376,10 @@ fn decode_event(event: u32, payload: &[u8]) -> Option<BusEvent> {
                 Vec<fr_agent_loop::assistant_stream::AssistantStreamFrame>,
             >(value.get("frames")?.clone())
             .ok()?;
-            Some(BusEvent::Frames(Box::new(frames)))
+            Some(BusEvent::Frames {
+                session_id: value.get("sessionId")?.as_str()?.to_owned(),
+                frames: Box::new(frames),
+            })
         }
         4 => Some(BusEvent::SessionEvent {
             session_id: value.get("sessionId")?.as_str()?.to_owned(),
@@ -1227,7 +1235,15 @@ impl UiCore {
                     self.model.apply_error(message);
                 }
             }
-            BusEvent::Frames(frames) => self.model.apply_frames(frames.as_slice()),
+            BusEvent::Frames { session_id, frames } => {
+                // A foreign session's frames never fold into this view:
+                // one process hosts in-process subagent children whose
+                // reasoning/text deltas would otherwise stream into the
+                // parent's live buffer (the dsh per-subject filter).
+                if session_id == self.model.session_id {
+                    self.model.apply_frames(frames.as_slice());
+                }
+            }
             BusEvent::SessionEvent { session_id, event } => {
                 if session_id == self.model.session_id {
                     self.model.apply_event(&event);
@@ -1863,15 +1879,23 @@ fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
 /// Writes the session's canonical JSONL log to a file and reports where it
 /// landed (`/export`).
 ///
-/// The bytes are the same shape a backend stores: the header line, then one
-/// line per committed event, in seq order. The log is read through the
-/// persistence face, so this works for a live session as well as a cold one
-/// and never depends on the on-disk compression the backend chose.
+/// The text comes from the persistence owner's `PERSISTED_EXPORT_TEXT`
+/// selector, which rebuilds the physical header line through the writer's
+/// own `to_header_line` (the `type` discriminant, the constant format
+/// version, and the `delegationDepth ?? 0` default) before appending one
+/// line per committed event. This plugin cannot link `fr-session` (two
+/// plugin rlibs collide on `DOUGONG_PLUGIN_EXPORTS`), so the canonical
+/// rules live in their one owner and cross the wire as finished text —
+/// copying them here would make the export drift from the backend that
+/// reads it back.
 ///
-/// The destination is the OS temp directory, named for the session so two
-/// exports from different sessions never collide. A backend that cannot read
-/// the log (a corrupt artifact, or no persistence at all) reports the refusal
-/// in the returned notice instead of writing a partial file.
+/// The destination is the OS temp directory, named for the session. The
+/// filename segment is sanitized the way the dsh archive sanitizes session
+/// ids: anything outside `[A-Za-z0-9_-]` becomes `_`, so a host-minted id
+/// can never shape a path outside the temp directory. A backend that
+/// cannot read the log (a corrupt artifact, or no persistence at all)
+/// reports the refusal in the returned notice instead of writing a partial
+/// file.
 fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
     let payload = json!({ "id": model.session_id });
     let Ok(bytes) = serde_json::to_vec(&payload) else {
@@ -1879,7 +1903,7 @@ fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
     };
     let reply = match link.require(
         fr_wire::services::session_persistence::SERVICE_NAME,
-        fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
         &bytes,
     ) {
         Ok(reply) => reply,
@@ -1888,7 +1912,7 @@ fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
     let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
         return ("Export failed: read reply decode failed.".to_owned(), false);
     };
-    let Some(log) = value.get("log") else {
+    let Some(text) = value.get("text").and_then(Value::as_str) else {
         return (
             format!(
                 "Export failed: session \"{}\" has no readable log.",
@@ -1897,44 +1921,10 @@ fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
             false,
         );
     };
-    let Some(header) = log.get("header") else {
-        return (
-            "Export failed: the log carries no header.".to_owned(),
-            false,
-        );
-    };
-    let mut text = String::new();
-    // The header line first: one compact JSON object, exactly as a backend
-    // stores it.
-    match serde_json::to_string(header) {
-        Ok(encoded) => {
-            text.push_str(&encoded);
-            text.push('\n');
-        }
-        Err(error) => {
-            return (
-                format!("Export failed: header encode failed: {error}"),
-                false,
-            );
-        }
-    }
-    if let Some(events) = log.get("events").and_then(Value::as_array) {
-        for event in events {
-            match serde_json::to_string(event) {
-                Ok(encoded) => {
-                    text.push_str(&encoded);
-                    text.push('\n');
-                }
-                Err(error) => {
-                    return (
-                        format!("Export failed: event encode failed: {error}"),
-                        false,
-                    );
-                }
-            }
-        }
-    }
-    let path = std::env::temp_dir().join(format!("{}.session.v4.jsonl", model.session_id));
+    let path = std::env::temp_dir().join(format!(
+        "{}.session.v4.jsonl",
+        export_path_segment(&model.session_id)
+    ));
     if let Err(error) = std::fs::write(&path, text.as_bytes()) {
         return (
             format!("Export failed: cannot write {}: {error}", path.display()),
@@ -1949,6 +1939,21 @@ fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
         ),
         true,
     )
+}
+
+/// One filesystem-safe path segment from an untrusted session id (the dsh
+/// `safeSessionIdSegment`): every character outside `[A-Za-z0-9_-]` becomes
+/// `_`, so `../` and separator characters cannot shape the export path.
+fn export_path_segment(id: &str) -> String {
+    id.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Replaces the live session with a fresh one (`/clear`).
@@ -2166,9 +2171,9 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, LOCAL_COMMANDS, ShellState,
-        UiCore, adopt_session, collect_project_paths, cycle_preset, decode_event, export_session,
-        local_command_row, parse_args, resolve_show_reasoning, serve_interaction, setup,
-        submit_prompt, teardown,
+        UiCore, adopt_session, collect_project_paths, cycle_preset, decode_event,
+        export_path_segment, export_session, local_command_row, parse_args, resolve_show_reasoning,
+        serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::keys::{ApprovalChoice, KeyAction};
@@ -3541,21 +3546,13 @@ mod tests {
     }
 
     #[test]
-    fn export_writes_the_header_then_one_line_per_event() {
+    fn export_writes_the_canonical_log_the_persistence_owner_renders() {
         let link = FakeLink::default();
+        let canonical = "{\"type\":\"session\",\"version\":4,\"id\":\"s-export\"}TRAILING";
         link.script(
             fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
-            json!({
-                "log": {
-                    "header": { "version": 4, "id": "s-export", "createdAt": 1000, "isSeeded": false },
-                    "inheritedEventCount": 0,
-                    "events": [
-                        { "seq": 0, "time": 1001, "type": "turn/start", "data": { "turn": 1 } },
-                        { "seq": 1, "time": 1002, "type": "turn/end", "data": { "turn": 1 } }
-                    ]
-                }
-            }),
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({ "text": canonical.replace("TRAILING", "\n") }),
         );
         let exports = host_exports(&link);
         let host = HostLink::new(exports);
@@ -3565,17 +3562,48 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("the export file exists");
         let _ = std::fs::remove_file(&path);
         assert!(ok, "{notice}");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "header plus two events: {text}");
-        let header: Value = serde_json::from_str(lines[0]).expect("header is JSON");
-        assert_eq!(header["id"], json!("s-export"));
-        assert_eq!(header["version"], json!(4));
-        let first: Value = serde_json::from_str(lines[1]).expect("event is JSON");
-        assert_eq!(first["type"], json!("turn/start"));
-        assert_eq!(first["seq"], json!(0));
-        let last: Value = serde_json::from_str(lines[2]).expect("event is JSON");
-        assert_eq!(last["type"], json!("turn/end"));
-        assert!(text.ends_with('\n'), "the log ends with a newline");
+        assert_eq!(
+            text,
+            canonical.replace("TRAILING", "\n"),
+            "the written bytes are exactly the persistence owner's canonical text"
+        );
+        // The TUI never rebuilds the header itself: it must ask the
+        // persistence owner for the export selector, not the cold read.
+        assert_eq!(
+            link.calls(),
+            vec![(
+                fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+                fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+                json!({ "id": "s-export" }),
+            )],
+            "the export rides the canonical-text selector and nothing else"
+        );
+    }
+
+    /// The sanitized segment is what the file actually lands under: an id
+    /// carrying `../` never writes outside the temp directory.
+    #[test]
+    fn export_lands_under_the_sanitized_segment() {
+        let link = FakeLink::default();
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({ "text": "{\"type\":\"session\"}\n" }),
+        );
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("../../escape", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        let sanitized = std::env::temp_dir().join("______escape.session.v4.jsonl");
+        let escaped = std::env::temp_dir().join("../../escape.session.v4.jsonl");
+        let landed = std::fs::read_to_string(&sanitized).expect("the sanitized path exists");
+        let _ = std::fs::remove_file(&sanitized);
+        assert!(ok, "{notice}");
+        assert_eq!(landed, "{\"type\":\"session\"}\n");
+        assert!(
+            !escaped.exists(),
+            "an id carrying dot segments never writes outside the temp directory"
+        );
     }
 
     #[test]
@@ -3583,7 +3611,7 @@ mod tests {
         let link = FakeLink::default();
         link.failures.lock().expect("failures").push((
             fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
-            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
         ));
         let exports = host_exports(&link);
         let host = HostLink::new(exports);
@@ -3596,6 +3624,81 @@ mod tests {
                 .join("s-nolog.session.v4.jsonl")
                 .exists(),
             "a refused export must not leave a partial file"
+        );
+    }
+
+    /// A host-controlled session id cannot shape the export path: every
+    /// character outside `[A-Za-z0-9_-]` becomes `_`, so `../` and
+    /// separators stay inside the temp directory (the dsh
+    /// `safeSessionIdSegment` rule).
+    #[test]
+    fn export_path_segment_neutralizes_untrusted_ids() {
+        assert_eq!(export_path_segment("s-export"), "s-export");
+        assert_eq!(export_path_segment("abc_123-XYZ"), "abc_123-XYZ");
+        // Dots and separators are both neutralized: `..` cannot survive as
+        // a parent-directory hop.
+        assert_eq!(export_path_segment("../../etc/passwd"), "______etc_passwd");
+        assert_eq!(export_path_segment("a/b\\c"), "a_b_c");
+        assert_eq!(export_path_segment(""), "");
+    }
+
+    /// The Frames filter is keyed on the batch's session: a subagent
+    /// child's stream never folds into the parent's live buffer.
+    #[test]
+    fn frames_from_a_foreign_session_never_reach_the_parent_view() {
+        use fr_agent_loop::assistant_stream::AssistantStreamFrame;
+        use fr_wire::stream::{KnownStreamChunk, StreamChunk};
+        let mut core = UiCore::new("parent", "/work", None, None);
+        let chunk = |text: &str, attempt: &str| AssistantStreamFrame::Chunk {
+            attempt_id: fr_wire::ids::LlmAttemptId::new(attempt),
+            revision: 1,
+            index: 0,
+            time: 1_700_000_000_000,
+            chunk: Box::new(StreamChunk::Known(KnownStreamChunk::ReasoningDelta {
+                index: 0,
+                text: text.to_owned(),
+            })),
+        };
+        // A child's whole attempt lands first: no parent view exists yet,
+        // so its Start must not open one either.
+        core.apply_bus(BusEvent::Frames {
+            session_id: "child".to_owned(),
+            frames: Box::new(vec![
+                AssistantStreamFrame::Start {
+                    attempt_id: fr_wire::ids::LlmAttemptId::new("child:1"),
+                    revision: 1,
+                    turn: 1,
+                    step: 1,
+                },
+                chunk("child reasoning", "child:1"),
+            ]),
+        });
+        assert!(
+            core.model.stream.is_none(),
+            "a foreign session's Start must not open the parent's buffer"
+        );
+        // The parent's own frames still flow.
+        core.apply_bus(BusEvent::Frames {
+            session_id: "parent".to_owned(),
+            frames: Box::new(vec![
+                AssistantStreamFrame::Start {
+                    attempt_id: fr_wire::ids::LlmAttemptId::new("parent:1"),
+                    revision: 1,
+                    turn: 1,
+                    step: 1,
+                },
+                chunk("parent reasoning", "parent:1"),
+            ]),
+        });
+        let stream = core
+            .model
+            .stream
+            .as_ref()
+            .expect("the parent buffer opened");
+        assert_eq!(stream.reasoning, "parent reasoning");
+        assert!(
+            !stream.reasoning.contains("child"),
+            "the child's deltas never joined the parent buffer"
         );
     }
 

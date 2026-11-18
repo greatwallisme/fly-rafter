@@ -70,8 +70,14 @@ pub enum BusEvent {
         /// The structured failure facts.
         error: Failure,
     },
-    /// One `agent/assistant-stream` bus batch (payload `{"frames":[...]}`).
-    Frames(Vec<AssistantStreamFrame>),
+    /// One `agent/assistant-stream` bus batch (payload
+    /// `{"sessionId","frames":[...]}`).
+    Frames {
+        /// The session whose driver emitted the batch.
+        session_id: String,
+        /// The attempt frames, in emission order.
+        frames: Vec<AssistantStreamFrame>,
+    },
     /// One `session/event` pump record (payload `{"sessionId","event"}`).
     SessionEvent {
         /// The session the event belongs to.
@@ -611,7 +617,16 @@ impl Observer {
                 }
                 self.failure = Some((error, seq));
             }
-            BusEvent::Frames(frames) => {
+            BusEvent::Frames {
+                session_id: subject,
+                frames,
+            } => {
+                // A foreign session's frames never reach this run's
+                // reasoning feed: one process may host an in-process
+                // subagent child beside the observed session.
+                if subject != session_id {
+                    return;
+                }
                 let Some(reasoning) = sinks.reasoning.as_mut() else {
                     return;
                 };
@@ -1185,19 +1200,25 @@ pub fn decode_failure(payload: &[u8]) -> Result<BusEvent, String> {
     })
 }
 
-/// Decodes one `agent/assistant-stream` bus batch (`{"frames":[...]}`).
+/// Decodes one `agent/assistant-stream` bus batch
+/// (`{"sessionId","frames":[...]}`).
 ///
 /// # Errors
 ///
 /// Returns the decode refusal for a malformed payload.
 pub fn decode_frames(payload: &[u8]) -> Result<BusEvent, String> {
     #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Reply {
+        session_id: String,
         frames: Vec<AssistantStreamFrame>,
     }
     let reply: Reply =
         serde_json::from_slice(payload).map_err(|error| format!("frames decode: {error}"))?;
-    Ok(BusEvent::Frames(reply.frames))
+    Ok(BusEvent::Frames {
+        session_id: reply.session_id,
+        frames: reply.frames,
+    })
 }
 
 /// Decodes one `session/event` pump record (`{"sessionId","event"}`).
@@ -1750,8 +1771,20 @@ mod tests {
             agent::SERVICE_NAME,
             agent::METHOD_FOLLOWUP,
             move |payload| {
+                // The frames name the session the followup targets: the
+                // fresh-uuid path mints the id at run time, so the fixture
+                // reads it back rather than assuming one.
+                let session_id = serde_json::from_slice::<serde_json::Value>(payload)
+                    .ok()
+                    .and_then(|request| {
+                        request
+                            .get("sessionId")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .expect("the followup names its session");
                 let frames = decode_frames(
-                    &serde_json::to_vec(&serde_json::json!({ "frames": [
+                    &serde_json::to_vec(&serde_json::json!({ "sessionId": session_id, "frames": [
                     { "type": "chunk", "attemptId": "att-1", "revision": 1, "index": 0, "time": 0,
                       "chunk": { "type": "reasoning-delta", "index": 0, "text": "thinking" } },
                 ] }))
@@ -1782,6 +1815,58 @@ mod tests {
         assert_eq!(code, DriveEnd::Code(0));
         assert!(captured(&io.err).starts_with("fr: reasoning:\n"));
         assert!(captured(&io.err).contains("thinking"));
+    }
+
+    /// A batch naming another session never reaches this run's reasoning
+    /// feed: one process may host an in-process subagent child whose
+    /// deltas would otherwise print beside the observed session's.
+    #[test]
+    fn foreign_session_frames_never_reach_this_runs_reasoning_feed() {
+        let host = Arc::new(ScriptedHost::new());
+        let (deps, bus) = rig(&host);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        script_happy_turn(&host, &bus, &events, None, true);
+        let reasoning_bus = Arc::clone(&bus);
+        let events_for_frames = Arc::clone(&events);
+        host.on(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            move |payload| {
+                let frames = decode_frames(
+                    &serde_json::to_vec(&serde_json::json!({ "sessionId": "child", "frames": [
+                        { "type": "chunk", "attemptId": "child:1", "revision": 1, "index": 0, "time": 0,
+                          "chunk": { "type": "reasoning-delta", "index": 0, "text": "child thinking" } },
+                    ] }))
+                    .expect("frames payload"),
+                )
+                .expect("decode");
+                reasoning_bus.push(frames);
+                followup_arm(
+                    &reasoning_bus,
+                    &events_for_frames,
+                    payload,
+                    None,
+                    true,
+                    "run the tests",
+                )
+            },
+        );
+        let values = values_of(&["run the tests".to_owned()]);
+        let mut io = capture_faces();
+        let code = run_values(
+            &deps,
+            &values,
+            &ModelSelection::default(),
+            || Ok(String::new()),
+            &mut io,
+        )
+        .expect("the run completes");
+        assert_eq!(code, DriveEnd::Code(0));
+        assert!(
+            !captured(&io.err).contains("child thinking"),
+            "a foreign session's reasoning never prints: {}",
+            captured(&io.err)
+        );
     }
 
     #[test]
@@ -2628,10 +2713,18 @@ mod tests {
         assert_eq!(seq, 5);
         assert_eq!(error.message, "m");
         let frames = decode_frames(
-            br#"{"frames":[{"type":"start","attemptId":"att-1","revision":1,"turn":1,"step":1}]}"#,
+            br#"{"sessionId":"s","frames":[{"type":"start","attemptId":"att-1","revision":1,"turn":1,"step":1}]}"#,
         )
         .expect("frames");
-        assert!(matches!(frames, BusEvent::Frames(_)));
+        let BusEvent::Frames {
+            session_id,
+            frames: decoded,
+        } = frames
+        else {
+            panic!("frames shape");
+        };
+        assert_eq!(session_id, "s", "the batch names its session");
+        assert_eq!(decoded.len(), 1);
         let session_event = decode_session_event(
             br#"{"sessionId":"s","event":{"type":"turn/start","seq":0,"time":0,"data":{"turn":1}}}"#,
         )

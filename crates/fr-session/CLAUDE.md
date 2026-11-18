@@ -5,7 +5,7 @@
 ## 形态与契约
 
 - 形态：cdylib 插件（ABI v8）；纯日志插件，无 outbound vtable（null host 仍可激活）。
-- provide：`session-persistence`（selectors 0-1009）。
+- provide：`session-persistence`（selectors 0-1010）。
 - inject：无。
 - listen：无。
 - 词汇聚合：插件激活期经 declare-event-types 声明 durable 事件类型；重复声明按装配错误 fail-closed。
@@ -22,7 +22,7 @@
 - `src/tool_history.rs` — 与能力无关的工具历史投影。
 - `src/vocabulary.rs` — 核心类型 + 激活期插件声明聚合；读取路径拒绝未知必需事件。
 - `src/service.rs` — 动态通道方法面 + Q43-A outbound drain lane。
-- `src/persist/` — v4 JSONL（可选 zstd）持久化后端。
+- `src/persist/` — v4 JSONL（可选 zstd）持久化后端；`persist/export.rs` 出 canonical JSONL 导出文本（写侧 `to_header_line` + `event_lines`，供 `PERSISTED_EXPORT_TEXT` 选择子）。
 
 ## 数据流与状态机
 

@@ -18,6 +18,7 @@ compile_error!(
 
 pub mod backend;
 pub mod error;
+pub mod export;
 pub mod filename;
 pub mod framing;
 pub mod handle;

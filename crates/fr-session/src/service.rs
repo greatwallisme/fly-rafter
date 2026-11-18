@@ -145,6 +145,11 @@ pub const METHOD_PERSISTED_COLD_READ: u32 =
 /// absent session; the M3 ACP resume route preference).
 pub const METHOD_PERSISTED_REQUEST_HEADER: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_REQUEST_HEADER;
+/// Method selector: serialize one stored session's log as canonical
+/// JSONL (`{"id"}` → `{"text": "..."}` or `{}` for an absent session;
+/// the dsh `serializeSessionLog` wire form).
+pub const METHOD_PERSISTED_EXPORT_TEXT: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT;
 
 /// Which store edge one mirror record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1138,6 +1143,44 @@ fn persisted_cold_read_text(error: PersistError) -> String {
     }
 }
 
+/// Serves one stored session's log as canonical JSONL text (the dsh
+/// `serializeSessionLog` / `readSessionLogText` pair): the physical header
+/// line rebuilt by the writer's own rules plus one line per committed
+/// event. An absent session answers the empty object.
+///
+/// # Errors
+///
+/// Returns the persistence refusal (with the corruption prefix) or the
+/// export encode failure text.
+fn service_persisted_export_text(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let id = require_id(request, "id")?;
+    let loaded = service
+        .backend
+        .cold_read(&id)
+        .map_err(persisted_cold_read_text)?;
+    let Some(loaded) = loaded else {
+        return Ok(serde_json::json!({}));
+    };
+    let mut events = loaded.events;
+    // The exported log carries the same interrupted-turn closers the cold
+    // read synthesizes, so the text is a balanced log rather than one with
+    // an open turn at the tail.
+    let closers =
+        crate::repair::open_turn_closers(&events, crate::repair::OpenTurnCloseCause::Interrupted)
+            .map_err(|error| format!("export closer synthesis failed: {error}"))?;
+    events.extend(closers);
+    let text = crate::persist::export::serialize_session_log(
+        &loaded.meta,
+        loaded.inherited_event_count,
+        &events,
+    )
+    .map_err(|error| format!("export serialization failed: {error}"))?;
+    Ok(serde_json::json!({ "text": text }))
+}
+
 impl SessionService {
     /// Declares plugin-owned durable event types into the shared read-path
     /// vocabulary (the wire `declare-event-types` arm's landing; the read
@@ -1200,6 +1243,7 @@ pub fn dispatch(
         METHOD_PERSISTED_LIST => service_persisted_list(service)?,
         METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request)?,
         METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request)?,
+        METHOD_PERSISTED_EXPORT_TEXT => service_persisted_export_text(service, &request)?,
         _ => return Err(format!("unknown session-persistence method {method}")),
     };
     serde_json::to_vec(&reply)
@@ -2290,6 +2334,64 @@ mod tests {
             "the interrupted closer balances the open turn: {types:?}"
         );
         assert_eq!(types.first().copied(), Some("user/message"));
+    }
+
+    /// The export face answers the canonical JSONL text the backend
+    /// reads back: a physical header line (with `type` and the constant
+    /// version) plus one line per event, balanced by the interrupted-turn
+    /// closer, and the empty object for an absent session.
+    #[test]
+    fn persisted_export_text_answers_a_readable_log() {
+        let root = temp_root("persisted-export");
+        let mut service = make_service_at(root.path());
+        let absent = call(
+            &mut service,
+            super::METHOD_PERSISTED_EXPORT_TEXT,
+            &serde_json::json!({ "id": "gone" }),
+        )
+        .expect("absence");
+        assert_eq!(absent, serde_json::json!({}));
+
+        store_session(&mut service, "s1");
+        let reply = call(
+            &mut service,
+            super::METHOD_PERSISTED_EXPORT_TEXT,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("export");
+        let text = reply["text"]
+            .as_str()
+            .expect("the reply carries the log text");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() >= 2, "header plus events: {text}");
+        let header: serde_json::Value = serde_json::from_str(lines[0]).expect("header json");
+        assert_eq!(
+            header["type"],
+            serde_json::json!("session"),
+            "the exported header carries the physical discriminant"
+        );
+        assert_eq!(
+            header["version"],
+            serde_json::json!(crate::persist::SESSION_FORMAT_VERSION)
+        );
+        assert_eq!(header["delegationDepth"], serde_json::json!(0));
+        assert!(text.ends_with('\n'), "the log ends with a newline");
+        // The text is a log the backend reads back: strict scanning
+        // recovers the same session and every event line is typed.
+        let scan = crate::persist::read::scan_log(
+            text.as_bytes(),
+            crate::persist::read::Recovery::Strict,
+            crate::vocabulary::EventVocabulary::core(),
+        )
+        .expect("the exported text scans as a stored log");
+        assert_eq!(scan.meta.id.as_str(), "s1");
+        let last = serde_json::from_str::<serde_json::Value>(lines.last().expect("last"))
+            .expect("last line json");
+        assert_eq!(
+            last["type"],
+            serde_json::json!("turn/end"),
+            "the closer balances the open turn"
+        );
     }
 
     /// The stored request-header face folds the cold log's last snapshot
