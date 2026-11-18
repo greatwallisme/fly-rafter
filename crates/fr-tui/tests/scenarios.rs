@@ -1010,9 +1010,13 @@ fn esc_and_ctrl_c_always_close_the_approval_modal() {
     );
     assert!(model.approval.is_none());
     model.approval = Some(approval("cargo test", 0));
+    // Ctrl+C withdraws the ask (the card footer's "ctrl+c cancel request"):
+    // the answerer settles `cancelled`, which the tool pipeline turns into a
+    // cancellation rather than a denial — the audit pair must not claim a
+    // refusal the user never made.
     assert_eq!(
         handle_key(&mut model, ctrl('c')),
-        KeyAction::AnswerApproval(ApprovalChoice::Rejected)
+        KeyAction::AnswerApproval(ApprovalChoice::Cancelled)
     );
     assert!(model.approval.is_none());
     assert!(!model.running, "Ctrl+C cancels the ask, not the turn");

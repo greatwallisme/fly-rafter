@@ -145,6 +145,12 @@ Scenario: Esc 永远可退出审批 modal
   当 按 Esc 或 Ctrl+C 时
   那么 modal 关闭且键盘焦点回归主循环
 
+Scenario: Ctrl+C 撤回审批而非拒绝
+  Test: ctrl_c_withdraws_the_ask_with_the_cancelled_word
+  假设 审批 modal 打开且用户未做决定
+  当 按下 Ctrl+C 时
+  那么 answerer 回复 cancelled 而非 rejected，且不授予权限、不写入会话 allowlist
+
 Scenario: 超长命令全文标注
   Test: long_approval_command_keeps_the_tail_visible
   假设 审批对象命令超过卡高

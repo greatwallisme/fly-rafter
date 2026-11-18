@@ -19,6 +19,12 @@ pub enum ApprovalChoice {
     AllowedSession,
     /// The fail-closed refusal.
     Rejected,
+    /// Withdraw the ask without deciding it (the dsh `'cancelled'` outcome).
+    ///
+    /// The approval contract (Q3A) and the card's footer both promise
+    /// "ctrl+c cancel request": the asker settles `cancelled`, which the
+    /// tool pipeline turns into a cancellation rather than a denial.
+    Cancelled,
 }
 
 /// An action the event loop must execute.
@@ -352,8 +358,11 @@ fn handle_approval_key(model: &mut Model, key: KeyEvent) -> KeyAction {
         KeyCode::Char('y') => Some(ApprovalChoice::AllowedOnce),
         KeyCode::Char('a') => Some(ApprovalChoice::AllowedSession),
         KeyCode::Char('n') | KeyCode::Esc => Some(ApprovalChoice::Rejected),
+        // Ctrl+C withdraws the ask instead of denying it (Q3A + the card
+        // footer: "ctrl+c cancel request"); the asker answers `cancelled`
+        // so the tool pipeline records a cancellation, not a refusal.
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(ApprovalChoice::Rejected)
+            Some(ApprovalChoice::Cancelled)
         }
         KeyCode::Up => {
             if let Some(dialog) = model.approval.as_mut() {

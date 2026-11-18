@@ -1340,6 +1340,7 @@ impl UiCore {
                 if let Some(reply) = self.pending_approval.take() {
                     let answer = match choice {
                         ApprovalChoice::Rejected => "rejected",
+                        ApprovalChoice::Cancelled => "cancelled",
                         ApprovalChoice::AllowedOnce | ApprovalChoice::AllowedSession => {
                             "allowed-once"
                         }
@@ -3255,6 +3256,36 @@ mod tests {
         let _action = core.apply_key(key(KeyCode::Enter), 0);
         assert_eq!(rx.recv().expect("reply"), json!({"answer": "allowed-once"}));
         assert_eq!(core.model.allow_session, vec!["cargo test".to_owned()]);
+    }
+
+    #[test]
+    fn ctrl_c_withdraws_the_ask_with_the_cancelled_word() {
+        // The card footer promises "ctrl+c cancel request", and the tool
+        // pipeline maps the `cancelled` word to a cancellation (not a
+        // denial). Pinning the wire word — not merely the modal closing —
+        // keeps the endpoint from regressing to `rejected`, which would
+        // record a refusal the user never made.
+        let mut core = UiCore::new("s1", "/work", None, None);
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: None,
+                subject: Some("cargo test".to_owned()),
+                reason: None,
+            },
+            reply: tx,
+        });
+        assert!(core.model.approval.is_some(), "the card parks");
+        core.apply_key(ctrl('c'), 0);
+        assert!(core.model.approval.is_none(), "the card closes");
+        assert_eq!(rx.recv().expect("reply"), json!({"answer": "cancelled"}));
+        assert!(
+            core.model.allow_session.is_empty(),
+            "a withdrawal grants nothing"
+        );
     }
 
     #[test]
