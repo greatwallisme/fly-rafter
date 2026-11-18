@@ -239,6 +239,7 @@ fn the_reader_never_waits_on_an_answer_write() {
         &["-c".to_owned(), FLOODING_SERVER.to_owned()],
         &env,
         None,
+        "flooding-test",
     )
     .unwrap_or_else(|error| panic!("the flooding server must spawn: {error}"));
     let handshake_result = handshake(transport.as_ref())
@@ -262,6 +263,7 @@ fn spawn_scripted_stdio() -> Arc<super::StdioTransport> {
         &["-c".to_owned(), FAKE_STDIO_SERVER.to_owned()],
         &env,
         None,
+        "scripted-test",
     )
     .unwrap_or_else(|error| panic!("the scripted server must spawn: {error}"))
 }
@@ -398,6 +400,7 @@ fn stdio_transport_routes_a_reply_produced_mid_write() {
         &["-c".to_owned(), EARLY_REPLY_SERVER.to_owned()],
         &env,
         None,
+        "early-reply-test",
     )
     .unwrap_or_else(|error| panic!("the early-reply server must spawn: {error}"));
     let started = std::time::Instant::now();
@@ -956,4 +959,63 @@ fn rpc_errors_surface_the_code_and_message() {
             message: "nope".to_owned(),
         })
     );
+}
+
+/// A server that prints non-protocol noise between valid frames (the
+/// crash-tail shape: a half-written line, then a real reply).
+const NOISY_SERVER: &str = r#"
+noise=0
+while [ "$noise" -lt 5 ]; do
+  printf 'this is not json\n'
+  noise=$((noise+1))
+done
+printf '{"truncated":\n'
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"noisy","version":"1"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_non_json_line_is_reported_not_silently_dropped() {
+    // The reader must not swallow protocol noise: a server dying on half a
+    // frame left no trace before this (the line was dropped and its stderr
+    // went to /dev/null). The first few lines are reported with the
+    // transport label, and the generation still serves the next request.
+    crate::diagnostics::capture::start();
+    let env = std::collections::HashMap::new();
+    let transport = super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), NOISY_SERVER.to_owned()],
+        &env,
+        None,
+        "noisy-test-server",
+    )
+    .unwrap_or_else(|error| panic!("the noisy server must spawn: {error}"));
+    let canceled = Arc::new(AtomicBool::new(false));
+    let () = handshake(transport.as_ref())
+        .map_or_else(|error| panic!("handshake must succeed: {error}"), |_| ());
+    let tools = list_tools(transport.as_ref(), 5_000.0, &canceled)
+        .unwrap_or_else(|error| panic!("the noisy generation must still serve: {error}"));
+    assert!(tools.is_empty(), "the noisy server lists no tools");
+    let lines = crate::diagnostics::capture::lines();
+    let reported = lines
+        .iter()
+        .filter(|line| line.contains("noisy-test-server") && line.contains("non-JSON stdout"))
+        .count();
+    assert!(
+        reported > 0,
+        "the noise must be reported with its label: {lines:?}"
+    );
+    assert!(
+        reported <= super::MAX_UNDECODABLE_REPORTS,
+        "the report must be rate-limited, saw {reported}"
+    );
+    transport.close();
 }

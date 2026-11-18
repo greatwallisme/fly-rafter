@@ -47,6 +47,7 @@ run_code 是程序化工具调用（PTC）入口：TypeScript async 函数体（
 - crates/fr-tools/src/registry.rs（仅测试模块：保留传输可见性/坍缩钉测）
 - Cargo.toml（members 增 crates/fr-ptc）
 - crates/fr/tests/ptc_run.rs（新 e2e）
+- crates/fr/tests/common/**（共享脚本 mock 读取器；单次 read 会让脚本应答错位）
 - crates/fr/tests/host_boot.rs（fr-ptc pending 翻转）
 - crates/fr/tests/mcp_run.rs（排除注释更新）
 - specs/generated/task-req-fr-ptc-run-code-ptc.spec.md（本合约）

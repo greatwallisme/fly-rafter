@@ -253,7 +253,12 @@ impl UreqFetch {
                 return Err(TransportError::new("HTTP request failed"));
             }
         }
-        .map_err(|_error| TransportError::new("HTTP request failed"))?;
+        .map_err(|error| {
+            // The ureq detail must survive: a bare "HTTP request failed"
+            // made every reproduction unreproducible (a five-run
+            // isolation on this very test could not name the cause).
+            TransportError::new(format!("HTTP request failed: {error}"))
+        })?;
         Ok(response)
     }
 }
@@ -335,6 +340,24 @@ mod tests {
         assert_eq!(response.header("x-absent"), None);
     }
 
+    /// Reads one request head off an accepted socket (up to the blank
+    /// line). The loopback tests classify by the request line, so a
+    /// segmented head must be reassembled before matching.
+    fn read_request_head(socket: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while let Ok(read) = std::io::Read::read(socket, &mut chunk) {
+            if read == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..read]);
+            if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
     /// The production backend walks the full ureq path against a local
     /// loopback server: status, headers, body bytes, and the refused
     /// redirect mapping all hold on real sockets.
@@ -345,15 +368,23 @@ mod tests {
         std::thread::spawn(move || {
             for request in server.incoming() {
                 let mut socket = request.unwrap();
-                let mut buf = [0u8; 1024];
-                let read = std::io::Read::read(&mut socket, &mut buf).unwrap_or(0);
-                let text = String::from_utf8_lossy(&buf[..read]);
+                // Read the whole request head, not one `read`: a segmented
+                // head under load would miss the path marker below, serve
+                // the wrong response, and make the client report a
+                // truncated body — a load-dependent failure that looked
+                // like a flaky backend (the 8p mock-reader lesson).
+                let text = read_request_head(&mut socket);
+                // This fixture answers once per socket and then drops it,
+                // so every response says `Connection: close`: leaving the
+                // close implicit let a shared pool keep the connection and
+                // reuse it after the peer had gone, which surfaced as a
+                // transport error indistinguishable from a backend flake.
                 let response = if text.contains("GET /moved") {
-                    "HTTP/1.1 302 Found\r\nLocation: /there\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 302 Found\r\nLocation: /there\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else if text.contains("GET /missing") {
-                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\nnot found!!"
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\nnot found!!"
                 } else {
-                    "HTTP/1.1 200 OK\r\nRetry-After: 3\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
+                    "HTTP/1.1 200 OK\r\nRetry-After: 3\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
                 };
                 socket.write_all(response.as_bytes()).unwrap();
             }
@@ -399,6 +430,38 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(redirect.message(), "HTTP redirect refused");
+    }
+
+    /// A transport failure names its underlying reason.
+    ///
+    /// The bare "HTTP request failed" made this very test's intermittent
+    /// failure indistinguishable from a backend flake: five isolated runs
+    /// could not name the cause. A refused connection must therefore carry
+    /// the ureq detail, so the next reproduction is diagnosable in one run.
+    #[test]
+    fn a_transport_failure_keeps_the_underlying_reason() {
+        // A port with no listener: the connection is refused.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let error = UreqFetch::new()
+            .fetch(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("http://127.0.0.1:{port}/nothing"),
+                headers: Vec::new(),
+                body: None,
+            })
+            .map_or_else(|error| error, |_response| panic!("a dead port must refuse"));
+        assert!(
+            error.message().starts_with("HTTP request failed: "),
+            "the refusal keeps the ureq detail: {}",
+            error.message()
+        );
+        assert!(
+            error.message().len() > "HTTP request failed: ".len(),
+            "the message is not empty after the prefix: {}",
+            error.message()
+        );
     }
 
     /// SSE streams with real-provider inter-chunk gaps survive the

@@ -4,8 +4,8 @@
 //! child over stdio; the child's answer returns to the parent session as
 //! the settlement notice.
 
-use std::io::{Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+mod common;
+use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -139,43 +139,19 @@ impl MockMessages {
                 if let Ok((mut stream, _)) = listener.accept() {
                     // The full request must be read before answering: a
                     // single read can return mid-request (TCP segment
-                    // splits under load), which silently dropped the
-                    // `"purpose":"session-title"` marker (the 500 branch
-                    // never fired) and raced an RST against a still-open
-                    // client write once the request outgrew one read
-                    // window.
-                    let peer = stream
-                        .peer_addr()
-                        .map(|addr| addr.to_string())
-                        .unwrap_or_default();
-                    eprintln!("[mock] accepted {peer}");
-                    let Some(bytes) = read_request(&mut stream) else {
-                        eprintln!("[mock] {peer} request read failed");
-                        continue;
-                    };
-                    // The auxiliary title request errors: its record stays
-                    // logged, the provider work cancels, and no scripted
-                    // body is consumed (the default assembly carries the
-                    // title face on every session). The M1 assembly mounts
-                    // no extensions service, so the `purpose` marker never
-                    // serializes into the body — match the verbatim title
-                    // system prompt instead.
-                    let request = String::from_utf8_lossy(&bytes).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"")
-                        || request
-                            .contains("Create a concise title for an AI coding-assistant session")
-                    {
-                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    // splits under load), which silently dropped the title
+                    // marker (the 500 branch never fired) and raced an RST
+                    // against a still-open client write. The M1 assembly
+                    // mounts no extensions service, so the `purpose` marker
+                    // never serializes into the body — the shared marker
+                    // predicate matches the verbatim title system prompt.
+                    let request = common::read_http_request(&mut stream);
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
                         continue;
                     }
                     let body = bodies[served.min(bodies.len() - 1)];
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    common::answer_scripted(&mut stream, body);
                     served += 1;
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -201,50 +177,6 @@ impl Drop for MockMessages {
             handle.join().expect("the mock thread joins");
         }
     }
-}
-
-/// Reads one full HTTP request: the header block, then exactly the
-/// Content-Length body bytes. Returns none when the connection dies
-/// mid-read.
-fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    let header_end = loop {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => {
-                if std::env::var_os("FR_KERNEL_DEBUG").is_some() {
-                    eprintln!(
-                        "[mock] read {} bytes total {} (head: {:?})",
-                        n,
-                        buf.len() + n,
-                        String::from_utf8_lossy(&chunk[..n.min(64)])
-                    );
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
-                    break end + 4;
-                }
-                if buf.len() > 1024 * 1024 {
-                    return None;
-                }
-            }
-        }
-    };
-    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let content_length: usize = headers
-        .lines()
-        .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
-        .and_then(|line| line.split(':').nth(1))
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0);
-    while buf.len() < header_end + content_length {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    Some(buf)
 }
 
 /// Runs one command with a hard wall-clock cap: a lost settlement wakeup
@@ -429,7 +361,7 @@ fn settlement_closing_message(log: &str) -> Option<String> {
 #[test]
 fn the_patched_acp_provider_delegates_to_a_real_child_agent() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let parent_mock = MockMessages::spawn_scripted(vec![PARENT_TOOL_CALL_BODY, PARENT_FINAL_BODY]);
     let child_mock = MockMessages::spawn_scripted(vec![CHILD_ANSWER_BODY]);
     let parent_home = TempDir::new("parent-home");
@@ -532,7 +464,7 @@ fn the_patched_acp_provider_delegates_to_a_real_child_agent() {
 #[test]
 fn the_acp_bridge_refuses_a_numeric_depth_at_mount() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![PARENT_FINAL_BODY]);
     let parent_home = TempDir::new("depth-parent");
     let child_home = TempDir::new("depth-child");

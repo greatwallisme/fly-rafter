@@ -1688,3 +1688,28 @@ fn help_panel_carries_the_local_command_hints() {
         );
     }
 }
+
+/// `draw` never panics on a degenerate frame.
+///
+/// `CLAUDE.md` lists this as an invariant and `ui.rs` opens with it in the
+/// module doc, but no test exercised it: every existing case draws into a
+/// normal 60x20 buffer. A terminal resized to 0 columns or 1x1 must render
+/// (or render nothing) rather than unwind, since the draw runs on the UI
+/// thread and a panic there ends the session.
+#[test]
+fn draw_survives_degenerate_frames() {
+    for (width, height) in [(0_u16, 0_u16), (1, 1), (1, 20), (60, 1), (2, 2)] {
+        let mut model = Model::new("session-degenerate", "/work");
+        model.title = Some("a title that will not fit".to_owned());
+        // The assertion is that the draw completes: `screen` panics if the
+        // terminal draw or the buffer walk does.
+        let out = screen(&mut model, width, height, ColorMode::None, 0);
+        // `screen` appends one newline per buffer row, so the row count is
+        // exactly the frame height.
+        assert_eq!(
+            out.lines().count(),
+            usize::from(height),
+            "the frame is exactly {width}x{height}: {out:?}"
+        );
+    }
+}

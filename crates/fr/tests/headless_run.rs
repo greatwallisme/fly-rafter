@@ -4,7 +4,9 @@
 //! base-url at it. Zero fixture crates; missing artifacts fail loud with
 //! the build instruction (the 18a Q1A judgment).
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
+
+mod common;
 use std::net::TcpListener;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -131,30 +133,16 @@ impl MockMessages {
             let mut served = false;
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    // Drain the request head + body (the runner blocks
-                    // until the response starts; a sloppy read is fine
-                    // for one exchange).
-                    let mut buf = [0_u8; 16 * 1024];
-                    let _ = stream.read(&mut buf);
-                    // The auxiliary title request errors: its record stays
-                    // logged, the provider work cancels, and no scripted
-                    // body is consumed (the default assembly carries the
-                    // title face on every session).
-                    let request = String::from_utf8_lossy(&buf).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"")
-                        || request
-                            .contains("Create a concise title for an AI coding-assistant session")
-                    {
-                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    // A single read can stop inside the body under TCP
+                    // segmentation, which served a scripted body to the
+                    // auxiliary title request (the shared reader owns that
+                    // discipline; see `common`).
+                    let request = common::read_http_request(&mut stream);
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
                         continue;
                     }
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    common::answer_scripted(&mut stream, body);
                     served = true;
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -190,28 +178,17 @@ impl MockMessages {
             let mut served = 0_usize;
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = [0_u8; 16 * 1024];
-                    let _ = stream.read(&mut buf);
+                    let request = common::read_http_request(&mut stream);
                     // The auxiliary title request errors: its record stays
                     // logged, the provider work cancels, and no scripted
                     // body is consumed (the default assembly carries the
                     // title face on every session).
-                    let request = String::from_utf8_lossy(&buf).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"")
-                        || request
-                            .contains("Create a concise title for an AI coding-assistant session")
-                    {
-                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
                         continue;
                     }
                     let body = bodies[served.min(bodies.len() - 1)];
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    common::answer_scripted(&mut stream, body);
                     served += 1;
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -285,7 +262,7 @@ fn boot_command(home: &TempHome, base_url: &str) -> Command {
 #[test]
 fn json_run_completes_with_the_first_and_last_frames_pinned() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn(SSE_BODY);
     let home = TempHome::new("json-run");
     let output = boot_command(&home, &mock.base_url())
@@ -344,7 +321,7 @@ fn json_run_completes_with_the_first_and_last_frames_pinned() {
 #[test]
 fn piped_stdin_supplies_the_task_without_an_operand() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn(SSE_BODY);
     let home = TempHome::new("piped-task");
     let mut child = boot_command(&home, &mock.base_url())
@@ -379,7 +356,7 @@ fn piped_stdin_supplies_the_task_without_an_operand() {
 #[test]
 fn default_mode_prints_the_answer_and_streams_reasoning_to_stderr() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn(SSE_BODY);
     let home = TempHome::new("default-run");
     let output = boot_command(&home, &mock.base_url())
@@ -400,7 +377,7 @@ fn default_mode_prints_the_answer_and_streams_reasoning_to_stderr() {
 #[test]
 fn the_projection_cache_writes_a_checkpoint() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn(SSE_BODY);
     let home = TempHome::new("projection-cache");
     let output = boot_command(&home, &mock.base_url())
@@ -439,7 +416,7 @@ fn the_projection_cache_writes_a_checkpoint() {
 #[test]
 fn missing_session_id_fails_with_the_omission_refusal() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let home = TempHome::new("missing-session");
     // No mock: the refusal precedes any generation.
     let output = boot_command(&home, "http://127.0.0.1:1")
@@ -459,7 +436,7 @@ fn missing_session_id_fails_with_the_omission_refusal() {
 #[test]
 fn provider_error_fails_with_the_fr_prefixed_line_and_exit_one() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     // Nothing listens on port 1: the connection refusal is the provider
     // failure (the transport error path).
     let home = TempHome::new("provider-error");
@@ -583,7 +560,7 @@ fn count_type(log: &str, type_name: &str) -> usize {
 #[test]
 fn provider_retry_reruns_the_step_after_a_failed_attempt() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![FAILURE_BODY, SSE_BODY]);
     let home = TempHome::new("provider-retry");
     let output = boot_command(&home, &mock.base_url())
@@ -614,7 +591,7 @@ fn provider_retry_reruns_the_step_after_a_failed_attempt() {
 #[test]
 fn provider_retry_retries_within_the_policy_and_throws_past_the_limit() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![FAILURE_BODY; 6]);
     let home = TempHome::new("provider-retry-exhausted");
     let output = boot_command(&home, &mock.base_url())
@@ -638,7 +615,7 @@ fn provider_retry_retries_within_the_policy_and_throws_past_the_limit() {
 #[test]
 fn a_real_tty_without_a_task_reports_the_usage_error() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let home = TempHome::new("tty-usage");
     // `script` gives the child a controlling terminal on its stdin. A
     // negated TTY probe made this shape hang on the stdin read instead of
@@ -671,7 +648,7 @@ fn a_real_tty_without_a_task_reports_the_usage_error() {
 #[test]
 fn profile_flag_and_shorthand_select_the_same_profile() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let home = TempHome::new("profile-select");
     let dir = home.path().join("profiles/work");
     std::fs::create_dir_all(&dir).expect("profile dir");
@@ -712,7 +689,7 @@ fn profile_flag_and_shorthand_select_the_same_profile() {
 #[test]
 fn help_prints_the_usage_and_exits_zero() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let home = TempHome::new("help");
     let output = Command::new(env!("CARGO_BIN_EXE_fr"))
         .arg("headless")
@@ -736,7 +713,7 @@ fn help_prints_the_usage_and_exits_zero() {
 #[test]
 fn sigint_mid_run_repairs_the_orphan_on_resume() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     // The drip-hold mock: the stream answers the request head and then
     // stays open with ping frames, so the run parks inside the turn
     // (the host_boot signals-test pattern).
@@ -954,7 +931,7 @@ data: {\"type\":\"message_stop\"}
 #[test]
 fn headless_spawn_places_the_child_session_in_its_own_realm() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![SUBAGENT_CALL_BODY, SSE_BODY, PARENT_FINAL_BODY]);
     let home = TempHome::new("subagent-spawn");
     let output = boot_command(&home, &mock.base_url())
@@ -1031,7 +1008,7 @@ fn headless_spawn_places_the_child_session_in_its_own_realm() {
 #[test]
 fn headless_list_agents_crosses_the_real_tools_pipeline() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![LIST_AGENTS_CALL_BODY, SSE_BODY]);
     let home = TempHome::new("list-agents");
     let output = boot_command(&home, &mock.base_url())

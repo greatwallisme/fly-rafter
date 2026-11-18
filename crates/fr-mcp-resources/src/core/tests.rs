@@ -923,3 +923,71 @@ fn resource_frames_carry_the_owner_scope_not_the_caller_session() {
         "a global owner frames null; a session mount frames its own id"
     );
 }
+#[test]
+fn the_registry_lock_is_not_held_across_tool_attachment() {
+    /// Re-enters the hub from inside a registration seam.
+    ///
+    /// The shared-tool attachment is a cross-plugin `require` in
+    /// production, so a seam callback that re-enters the hub is a real
+    /// shape (the 8b `reentrancy_cycle` lesson). If `register_scoped`
+    /// still held the `servers` lock here, this call would block forever
+    /// and the test would hang rather than fail.
+    struct ReentrantSeams {
+        /// The hub handle, installed after construction.
+        hub: Mutex<Option<Arc<ResourceHub>>>,
+        /// The re-entry observation: the server seen from inside the seam.
+        reentered: Mutex<Option<bool>>,
+    }
+
+    impl HubSeams for ReentrantSeams {
+        fn register_tool(&self, _registration: &Value) -> Result<(), String> {
+            let observed = {
+                let guard = self
+                    .hub
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard
+                    .as_ref()
+                    .map(|hub| hub.has_server(GLOBAL_REALM, "server-a"))
+            };
+            *self
+                .reentered
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = observed;
+            Ok(())
+        }
+
+        fn unregister_tool(&self, _name: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn route_resources_request(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(payload.to_vec())
+        }
+
+        fn route_tool_call(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(payload.to_vec())
+        }
+    }
+
+    let seams = Arc::new(ReentrantSeams {
+        hub: Mutex::new(None),
+        reentered: Mutex::new(None),
+    });
+    let hub = Arc::new(ResourceHub::new(Arc::clone(&seams) as Arc<dyn HubSeams>));
+    *seams
+        .hub
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&hub));
+    hub.register(GLOBAL_REALM, "server-a")
+        .unwrap_or_else(|error| panic!("register must succeed: {error}"));
+    assert_eq!(
+        *seams
+            .reentered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        Some(true),
+        "the seam must reach the hub while the name is reserved, \
+         which is only possible when the registry lock is released"
+    );
+}

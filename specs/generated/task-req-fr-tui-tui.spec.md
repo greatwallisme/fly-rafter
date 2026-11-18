@@ -714,6 +714,14 @@ Scenario: /export 的目标文件名不随会话 id 逃出临时目录
   当 执行 /export
   那么 文件名段被逐字符净化后落盘，任何路径穿越形态都不会写到临时目录之外
 
+Scenario: 退化尺寸不 panic
+  Test:
+    Package: fr-tui
+    Filter: draw_survives_degenerate_frames
+  假设 终端被缩到 0x0、1x1、1x20、60x1、2x2 等退化尺寸
+  当 执行一次 draw 时
+  那么 帧照常完成渲染（行数等于帧高）且不 unwind：模块文档声明「draw 在退化帧上永不 panic」，而绘制跑在 UI 线程上，该线程 panic 会终止会话
+
 ## Questions
 
 - Source trace: doc/prd.md#18.2: TUI 字段级规格（技术栈、布局、键位表、审批卡、问题对话框、渲染、终端生命周期、搬运清单、补全）, confidence: high（PRD 18.2 字段级）

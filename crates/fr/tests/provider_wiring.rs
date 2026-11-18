@@ -3,7 +3,6 @@
 //! order, and the dump surface renders them from the real assembly.
 
 use std::fs;
-use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +14,8 @@ use std::time::Duration;
 
 /// One process-level e2e at a time (the real artifact boot is bounded).
 static E2E_GATE: Mutex<()> = Mutex::new(());
+
+mod common;
 
 /// One scripted provider exchange: the listener answers the first
 /// connection with the static SSE body and records the request head.
@@ -39,35 +40,16 @@ impl MockProvider {
         let handle = std::thread::spawn(move || {
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0_u8; 8192];
-                    while let Ok(read) = stream.read(&mut chunk) {
-                        if read == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..read]);
-                        if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let head =
-                                String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
-                            let content_length = head
-                                .split("\r\n")
-                                .find_map(|line| line.strip_prefix("content-length:"))
-                                .and_then(|value| value.trim().parse::<usize>().ok())
-                                .unwrap_or(0);
-                            if buf.len() >= head_end + 4 + content_length {
-                                break;
-                            }
-                        }
-                    }
+                    // The shared reader reads the head plus exactly its
+                    // `Content-Length` body: a single read can stop inside
+                    // the body, and the recorded request is what the tests
+                    // assert on.
+                    let request = common::read_http_request(&mut stream);
                     request_thread
                         .lock()
                         .expect("request lock")
-                        .extend_from_slice(&buf);
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                        .extend_from_slice(request.as_bytes());
+                    common::answer_scripted(&mut stream, body);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -211,7 +193,7 @@ fn run_headless(home: &TempHome, key: &str) -> (i32, String, String) {
 
 #[test]
 fn openai_route_serves_a_turn_through_the_real_assembly() {
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockProvider::spawn(OPENAI_SSE);
     let home = TempHome::new("openai-e2e");
     write_home_patch(&home, &openai_patch(mock.port));
@@ -227,7 +209,7 @@ fn openai_route_serves_a_turn_through_the_real_assembly() {
 
 #[test]
 fn anthropic_route_serves_a_turn_through_the_real_assembly() {
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockProvider::spawn(ANTHROPIC_SSE);
     let home = TempHome::new("anthropic-e2e");
     write_home_patch(&home, &anthropic_patch(mock.port));
@@ -243,7 +225,7 @@ fn anthropic_route_serves_a_turn_through_the_real_assembly() {
 
 #[test]
 fn skills_grant_breaks_the_declaration_cycle() {
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockProvider::spawn(DEEPSEEK_SSE);
     let home = TempHome::new("skills-cycle");
     let output = Command::new(env!("CARGO_BIN_EXE_fr"))
@@ -263,7 +245,7 @@ fn skills_grant_breaks_the_declaration_cycle() {
 
 #[test]
 fn skill_catalog_reaches_the_first_request() {
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockProvider::spawn(DEEPSEEK_SSE);
     let home = TempHome::new("skills-home");
     let workspace = TempHome::new("skills-workspace");

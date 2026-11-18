@@ -5,7 +5,7 @@
 //! Zero fixture crates; missing artifacts fail loud with the build
 //! instruction (the 18a Q1A judgment).
 
-use std::io::{Read as _, Write as _};
+mod common;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -127,27 +127,17 @@ impl MockMessages {
             let mut served = 0_usize;
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    let _ = stream.set_nonblocking(false);
-                    let request = read_http_request(&mut stream);
+                    let request = common::read_http_request(&mut stream);
                     // The auxiliary title request errors: its record stays
                     // logged, the provider work cancels, and no scripted
                     // body is consumed (the default assembly carries the
                     // title face on every session).
-                    if request.contains("\"purpose\":\"session-title\"")
-                        || request
-                            .contains("Create a concise title for an AI coding-assistant session")
-                    {
-                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
                         continue;
                     }
                     let body = bodies[served.min(bodies.len() - 1)];
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    common::answer_scripted(&mut stream, body);
                     served += 1;
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -276,41 +266,6 @@ fn run_ptc(home: &TempHome, base_url: &str, patch: &Path, prompt: &str) -> std::
         .expect("the fr binary runs")
 }
 
-/// Reads one HTTP request off an accepted socket: the head plus exactly
-/// `Content-Length` bytes of body.
-///
-/// A single `read` is not enough: the body can arrive in several TCP
-/// segments, and a truncated request would miss the title marker below,
-/// so the scripted title request would consume a scripted body and shift
-/// every later turn by one (a load-dependent false failure).
-fn read_http_request(stream: &mut std::net::TcpStream) -> String {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut request = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    while let Ok(read) = stream.read(&mut chunk) {
-        if read == 0 {
-            break;
-        }
-        request.extend_from_slice(&chunk[..read]);
-        let text = String::from_utf8_lossy(&request).into_owned();
-        let Some(head_end) = text.find("\r\n\r\n") else {
-            continue;
-        };
-        let length = text[..head_end]
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())?
-            })
-            .unwrap_or(0);
-        if request.len() >= head_end + 4 + length {
-            break;
-        }
-    }
-    String::from_utf8_lossy(&request).into_owned()
-}
-
 /// The last boot's child stderr (the failure triage surface).
 fn dump_stderr(output: &std::process::Output) {
     std::fs::write("/tmp/ptc_child_stderr.log", &output.stderr).expect("the dump writes");
@@ -363,7 +318,7 @@ fn count_type(log: &str, type_name: &str) -> usize {
 #[test]
 fn run_code_happy_path() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let code = "await tools.bash({description: 'first echo', command: 'echo one'}); await tools.bash({description: 'second echo', command: 'echo two'}); return 'done both'";
     let body = Box::leak(run_code_call_body(code, "Echo twice").into_boxed_str());
     let final_body = Box::leak(final_text_body("run complete").into_boxed_str());
@@ -401,7 +356,7 @@ fn run_code_happy_path() {
 #[test]
 fn non_erasable_syntax_fails_closed() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let code = "enum Shade { Dark }; return Shade.Dark;";
     let body = Box::leak(run_code_call_body(code, "Try an enum").into_boxed_str());
     let final_body = Box::leak(final_text_body("recovered").into_boxed_str());
@@ -432,7 +387,7 @@ fn non_erasable_syntax_fails_closed() {
 #[test]
 fn lossy_arguments_reject_call() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let code = "try { await tools.bash({description: -0, command: 'echo x'}); } catch (error) { console.log('caught ' + error.message); } return 'survived'";
     let body = Box::leak(run_code_call_body(code, "Probe the lossy arm").into_boxed_str());
     let final_body = Box::leak(final_text_body("ok").into_boxed_str());
@@ -463,7 +418,7 @@ fn lossy_arguments_reject_call() {
 #[test]
 fn subdispatch_reruns_pipeline() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let code = "await tools.bash({description: 'asked echo', command: 'echo asked'}); return 'after the ask'";
     let body = Box::leak(run_code_call_body(code, "Call bash under ask").into_boxed_str());
     let final_body = Box::leak(final_text_body("pipeline observed").into_boxed_str());
@@ -500,7 +455,7 @@ fn subdispatch_reruns_pipeline() {
 #[test]
 fn persistent_state_survives() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     // The retained REPL evaluates a program as a script, so the result is
     // the final expression (dsh persistent.ts strips the raw program with no
     // async wrapper: a top-level `return` is refused at strip time there and
@@ -544,7 +499,7 @@ fn persistent_state_survives() {
 #[test]
 fn stdout_streams_before_exit() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let code = "for (let index = 0; index < 3; index++) console.log('stream-line-' + index); return 'streamed'";
     let body = Box::leak(run_code_call_body(code, "Stream three lines").into_boxed_str());
     let final_body = Box::leak(final_text_body("seen").into_boxed_str());
@@ -570,7 +525,7 @@ fn stdout_streams_before_exit() {
 #[test]
 fn wrapped_body_runs_strict() {
     require_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     // Arm one: top-level await and return evaluate.
     let await_code =
         "await new Promise((resolve) => setTimeout(resolve, 10)); return 'awaited and returned'";

@@ -520,6 +520,19 @@ impl Domain {
     pub fn global_get(&self) -> Result<Option<Value>, FrStorageError> {
         self.assert_readable()?;
         self.require_global_slot()?;
+        self.global_read()
+    }
+
+    /// Reads the global singleton *without* the slot declaration check
+    /// (the dsh `loadAll` shape: it always returns `{tables, global}`,
+    /// and a unit that declares no global simply reports `null` — only
+    /// `getGlobal`/`setGlobal` reject). The caller owns the readability
+    /// check.
+    ///
+    /// # Errors
+    ///
+    /// The memory lock failure.
+    fn global_read(&self) -> Result<Option<Value>, FrStorageError> {
         let memory = lock_memory(&self.shared.memory)?;
         Ok(memory.global.clone())
     }
@@ -618,6 +631,12 @@ impl Domain {
     /// The stable `closed` rejection for this domain.
     fn closed_error(&self) -> FrStorageError {
         FrStorageError::closed(format!("domain '{}' is closed", self.shared.spec_name))
+    }
+
+    /// Whether the domain's unit declares a global slot.
+    #[must_use]
+    pub fn declares_global(&self) -> bool {
+        self.shared.unit.declared_global()
     }
 
     /// Rejects a domain that declares no global slot.

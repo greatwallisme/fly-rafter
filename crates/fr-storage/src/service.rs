@@ -182,10 +182,20 @@ impl StorageDomainService {
     }
 
     /// Reads the validated full snapshot of one open domain.
+    ///
+    /// The global member is always present: a domain that declares no
+    /// global slot reports `null` rather than failing the whole snapshot
+    /// (the dsh `loadAll` always returns `{tables, global}`; only the
+    /// global getter/setter reject). Failing here meant the two real
+    /// `hasGlobal: false` domains could never produce a snapshot at all.
     fn load_all(&self, request: &Value) -> Result<Value, String> {
         let domain = self.open_domain(request)?;
         let tables = domain_snapshot(&domain)?;
-        let global = domain.global_get().map_err(|error| error.to_string())?;
+        let global = if domain.declares_global() {
+            domain.global_get().map_err(|error| error.to_string())?
+        } else {
+            None
+        };
         Ok(json!({ "tables": tables, "global": global }))
     }
 
@@ -438,6 +448,48 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(deleted["deleted"], json!(true));
+        serve_json(&service, METHOD_CLOSE, &json!({"domain": "schedule"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn load_all_reports_a_null_global_for_a_global_less_domain() {
+        // The two real production domains declare no global slot, so a
+        // snapshot that fails the whole reply on the absent global could
+        // never be produced at all (the dsh `loadAll` always returns
+        // `{tables, global}`; only the global getter/setter reject).
+        let (service, root) = service("global-less");
+        serve_json(
+            &service,
+            METHOD_OPEN,
+            &json!({
+                "name": "schedule", "version": 1, "tables": ["tasks"], "hasGlobal": false,
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_COMMIT, &json!({"name": "schedule"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(
+            &service,
+            METHOD_PUT_RECORD,
+            &json!({
+                "domain": "schedule", "table": "tasks", "key": "k1", "value": {"prompt": "p"},
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let all = serve_json(&service, METHOD_LOAD_ALL, &json!({"domain": "schedule"}))
+            .unwrap_or_else(|error| panic!("a global-less snapshot must answer: {error}"));
+        assert_eq!(
+            all["global"],
+            Value::Null,
+            "an absent slot reads null: {all}"
+        );
+        assert_eq!(
+            all["tables"]["tasks"]["k1"],
+            json!({"prompt": "p"}),
+            "the tables still carry the records: {all}"
+        );
         serve_json(&service, METHOD_CLOSE, &json!({"domain": "schedule"}))
             .unwrap_or_else(|e| panic!("{e}"));
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));

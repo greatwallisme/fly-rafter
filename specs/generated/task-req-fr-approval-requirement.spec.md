@@ -133,6 +133,14 @@ Scenario: 审批行配置缺键回落环境烘焙
   当 解析行配置时
   那么 策略取 FR_PERMISSION_MODE 烘焙值（未设置即 ask）；词表外的 policy 与非字符串值拒绝激活
 
+Scenario: 应答者锁中毒仍能作答
+  Test:
+    Package: fr-approval
+    Filter: a_poisoned_answerer_lock_beside_the_ffi_stack_still_answers
+  假设 应答者表被并发 panic 中毒，且请求路径可达插件 extern "C" 入口
+  当 注册应答者并请求一次审批时
+  那么 表被重新接管并照常派发（旧实现 lock().expect 会在 FFI 栈内 panic，跨 extern "C" 的 panic 是进程 abort）
+
 ## Questions
 
 - Source trace: doc/prd.md#11.1: ApprovalService 契约；fail-closed 行号 :55/:62/:139/:283-291 已一手核实, confidence: high

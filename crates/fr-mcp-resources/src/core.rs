@@ -320,21 +320,28 @@ impl ResourceHub {
         session: Option<&str>,
         server: &str,
     ) -> Result<AllocatedRoute, String> {
+        let scope = (realm, session.map(str::to_owned));
         let mut servers = self
             .servers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let first_any = servers.is_empty();
-        let scope = (realm, session.map(str::to_owned));
-        let names = servers.entry(scope).or_default();
+        let names = servers.entry(scope.clone()).or_default();
         if names.contains(server) {
             return Err(duplicate_server_error(server));
         }
-        if first_any {
-            self.attach_tools()?;
-        }
         names.insert(server.to_owned());
         drop(servers);
+        // The shared-tool attachment is a cross-plugin registration, so it
+        // must run *outside* the registry lock: a registration callback
+        // that re-entered the hub would otherwise deadlock on `servers`
+        // (the 8b `reentrancy_cycle` lesson; `fr-shell`/`fr-tools` hold the
+        // same rule). The seam is idempotent (`tools_live` gates it), so
+        // every register may call it; a refusal rolls the reservation back
+        // and leaves no half-announced server behind.
+        if let Err(error) = self.attach_tools() {
+            self.withdraw_reservation(&scope, server);
+            return Err(error);
+        }
         let (execute_method, render_method, project_method) = {
             let mut next = self
                 .next_method
@@ -404,6 +411,23 @@ impl ResourceHub {
     #[must_use]
     pub fn route_owner(&self, method: u32) -> Option<String> {
         self.route_owner_scoped(method).map(|(server, _)| server)
+    }
+
+    /// Drops one name reservation a failed shared-tool attachment left
+    /// behind (the rollback leg of [`Self::register_scoped`]); the route
+    /// triple has not been allocated yet, so only the name is withdrawn.
+    fn withdraw_reservation(&self, scope: &(RealmKey, Option<String>), server: &str) {
+        let mut servers = self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(names) = servers.get_mut(scope) else {
+            return;
+        };
+        names.remove(server);
+        if names.is_empty() {
+            servers.remove(scope);
+        }
     }
 
     /// The owner server and its session scope of one tool-routing method.

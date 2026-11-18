@@ -36,6 +36,10 @@ pub const METHOD_NOT_FOUND_MESSAGE: &str = "Method not found";
 /// server must not spawn threads without bound).
 pub const MAX_CONCURRENT_ANSWERS: usize = 16;
 
+/// How many undecodable stdout lines one generation reports before going
+/// quiet (a non-protocol server must not flood the diagnostic sink).
+const MAX_UNDECODABLE_REPORTS: usize = 3;
+
 /// One protocol failure (mapped onto the bridge's error vocabulary).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -214,6 +218,10 @@ pub(crate) fn timed_request(
 
 /// Converts one non-negative millisecond span into the `u64` Duration
 /// domain (the absurd saturates at ~49 days; NaN collapses to zero).
+///
+/// Shared with the connection supervisor's retry ladder: two verbatim
+/// copies of the same clamp were the whole of the duplication this
+/// replaces (one caller cannot drift from the other).
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the span is clamped into the u64 domain before the cast"
@@ -222,7 +230,7 @@ pub(crate) fn timed_request(
     clippy::cast_sign_loss,
     reason = "the span is clamped non-negative before the cast"
 )]
-fn saturating_millis(span: f64) -> u64 {
+pub(crate) fn saturating_millis(span: f64) -> u64 {
     span.max(0.0).min(f64::from(u32::MAX)) as u64
 }
 
@@ -310,6 +318,12 @@ pub struct StdioTransport {
     /// Whether the answer-queue overflow was already reported (a flooding
     /// server would otherwise emit one diagnostic per dropped answer).
     answer_drop_reported: AtomicBool,
+    /// The `fr: mcp-client(<server>)` label the reader's diagnostics carry
+    /// (the dsh `ctx.logger` scope twin; empty for a bare test transport).
+    label: String,
+    /// How many undecodable stdout lines were dropped (bounded diagnostics:
+    /// a chatty non-protocol server would otherwise flood the sink).
+    undecodable_reported: AtomicUsize,
 }
 
 impl std::fmt::Debug for StdioTransport {
@@ -329,15 +343,21 @@ impl StdioTransport {
         args: &[String],
         env: &std::collections::HashMap<String, String>,
         cwd: Option<&str>,
+        label: &str,
     ) -> Result<Arc<Self>, ProtocolError> {
         let mut command_line = Command::new(command);
+        // stderr is inherited, not discarded: the dsh `StdioClientTransport`
+        // passes no stderr option (the child writes to the host's stderr), and
+        // `Stdio::null()` here meant a server crashing on half a JSON frame
+        // left no现场 at all — the reader dropped the line and the child's own
+        // diagnostic went to /dev/null.
         command_line
             .args(args)
             .env_clear()
             .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::inherit());
         if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
             command_line.current_dir(cwd);
         }
@@ -363,6 +383,8 @@ impl StdioTransport {
             stdin: Mutex::new(stdin),
             pending_answers: AtomicUsize::new(0),
             answer_drop_reported: AtomicBool::new(false),
+            label: label.to_owned(),
+            undecodable_reported: AtomicUsize::new(0),
         });
         let reader = Arc::clone(&transport);
         let () = std::thread::spawn(move || reader.read_loop(stdout)).join_handle_discard();
@@ -396,6 +418,18 @@ impl StdioTransport {
                 continue;
             }
             let Ok(frame) = serde_json::from_str::<Value>(line) else {
+                // A non-protocol line is either protocol noise or a crash
+                // tail; dropping it silently is what hid a server dying on
+                // half a frame. Report the first few with the line's head,
+                // then stay quiet (a chatty server must not flood the sink).
+                let seen = self.undecodable_reported.fetch_add(1, Ordering::SeqCst);
+                if seen < MAX_UNDECODABLE_REPORTS {
+                    let head: String = line.chars().take(200).collect();
+                    crate::diagnostics::line(format!(
+                        "fr: mcp-client({}): dropped a non-JSON stdout line: {head}",
+                        self.label
+                    ));
+                }
                 continue;
             };
             // A frame carrying a method is never a response to us: with an

@@ -46,7 +46,7 @@ use crate::adapter::{
     RequestMessage, ResolvedModelInfo,
 };
 use crate::adapter::{call_config_equals, call_config_of};
-use crate::error::{LlmError, TRANSPORT_CODE};
+use crate::error::{DEFAULT_RETRYABLE_CODES, LlmError, TRANSPORT_CODE};
 use crate::retry_policy::{Backoff, RetryPolicy};
 
 /// Method selector: resolve one route and mint a prepared-call binding
@@ -1782,6 +1782,14 @@ impl GenerationService {
 /// Converts one wire policy back to the seam face. The values were
 /// validated when the policy was first resolved; the round trip trusts a
 /// first-party service reply.
+///
+/// One field is not "already validated": `retryable_codes` is optional on
+/// the wire (`skip_serializing_if = "Option::is_none"`). An absent list
+/// means "the default set", exactly as
+/// [`crate::retry_policy::resolve_retry_policy`] reads it — reducing it to
+/// an empty list would silently make every error non-retryable on any
+/// peer that trims the field (the two functions must agree on one
+/// default).
 #[must_use]
 pub fn from_wire_retry_policy(policy: &WireRetryPolicy) -> RetryPolicy {
     let backoff = Backoff {
@@ -1794,7 +1802,12 @@ pub fn from_wire_retry_policy(policy: &WireRetryPolicy) -> RetryPolicy {
     } else {
         RetryPolicy::Normal {
             max_retries: policy.max_retries.unwrap_or(5),
-            retryable_codes: policy.retryable_codes.clone().unwrap_or_default(),
+            retryable_codes: policy.retryable_codes.clone().unwrap_or_else(|| {
+                DEFAULT_RETRYABLE_CODES
+                    .iter()
+                    .map(|code| (*code).to_owned())
+                    .collect()
+            }),
             backoff,
         }
     }
@@ -3269,4 +3282,47 @@ mod tests {
         });
         assert_eq!(message.as_deref(), Some("generation worker panicked"));
     }
+}
+
+/// An absent `retryableCodes` on the wire means the default set, not "retry
+/// nothing".
+///
+/// The field is optional (`skip_serializing_if = "Option::is_none"`), so a
+/// peer that trims it — or a third-party provider plugin — sends `null`.
+/// `resolve_retry_policy` already reads absence as
+/// `DEFAULT_RETRYABLE_CODES`; the round trip must agree, or every error
+/// becomes non-retryable with no diagnostic.
+#[test]
+fn an_absent_wire_retry_list_keeps_the_default_set() {
+    let policy = WireRetryPolicy {
+        mode: "normal".to_owned(),
+        max_retries: None,
+        retryable_codes: None,
+        backoff: WireBackoff {
+            initial_delay_ms: 500,
+            max_delay_ms: 30_000,
+            jitter_ratio: 0.0,
+        },
+    };
+    let RetryPolicy::Normal {
+        max_retries,
+        retryable_codes,
+        ..
+    } = from_wire_retry_policy(&policy)
+    else {
+        panic!("a normal wire policy must round-trip to the normal arm");
+    };
+    assert_eq!(max_retries, 5, "an absent max_retries keeps the default");
+    let expected: Vec<String> = DEFAULT_RETRYABLE_CODES
+        .iter()
+        .map(|code| (*code).to_owned())
+        .collect();
+    assert_eq!(
+        retryable_codes, expected,
+        "an absent code list must keep the default retryable set, not become empty"
+    );
+    assert!(
+        !retryable_codes.is_empty(),
+        "the default set is never empty"
+    );
 }

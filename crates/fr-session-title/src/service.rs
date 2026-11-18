@@ -1192,8 +1192,35 @@ impl<S: TitleSeams> TitleService<S> {
 
 impl<S: TitleSeams> std::fmt::Debug for TitleService<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The table sizes are the diagnostic surface for the retention
+        // discipline (`live`/`work` shrink on `session/disposed`,
+        // `generations` shrinks as workers settle): a Debug that only
+        // printed the config left "how many sessions are still tracked"
+        // invisible precisely when it mattered.
+        let (live, work, disposed) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (state.live.len(), state.work.len(), state.disposed)
+        };
+        let generations = self
+            .generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        let worker_running = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
         f.debug_struct("TitleService")
             .field("config", &self.config)
+            .field("live", &live)
+            .field("work", &work)
+            .field("generations", &generations)
+            .field("worker_running", &worker_running)
+            .field("disposed", &disposed)
             .finish_non_exhaustive()
     }
 }
@@ -2124,6 +2151,33 @@ mod tests {
                 fallback_max_bytes: 40,
                 max_title_bytes: 80,
             })
+        );
+    }
+
+    /// The retention diagnostic surface: `Debug` reports the table sizes.
+    ///
+    /// The two tables that must shrink (`live`, `work`) and the generation
+    /// list are exactly what an operator needs when a session looks stuck;
+    /// printing only the config left the question unanswerable from a log.
+    #[test]
+    fn debug_reports_the_retention_table_sizes() {
+        let harness = harness();
+        let rendered = format!("{:?}", harness.service);
+        assert!(
+            rendered.contains("live: 2"),
+            "Debug must report the live session count: {rendered}"
+        );
+        assert!(
+            rendered.contains("work: 0"),
+            "Debug must report the work table size: {rendered}"
+        );
+        assert!(
+            rendered.contains("generations: 0"),
+            "Debug must report the generation list size: {rendered}"
+        );
+        assert!(
+            rendered.contains("disposed: false"),
+            "Debug must report the disposal flag: {rendered}"
         );
     }
 }

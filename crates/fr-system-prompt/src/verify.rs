@@ -133,3 +133,67 @@ fn orders_tables_match_the_dsh_values() {
         ]
     );
 }
+
+/// Every generated template's `{name}` group is an argument its call site
+/// supplies.
+///
+/// `format_section` fills groups by position, so a literal `{` in a dsh
+/// template body would consume the next argument and shift every later
+/// replacement. The extractor doubles literal braces and now refuses an
+/// unknown group, but this always-on twin pins the generated artifacts
+/// themselves (no checkout needed), so a hand edit to `prompts.rs` cannot
+/// reintroduce the shift silently.
+#[test]
+fn every_template_group_is_a_declared_argument() {
+    use crate::prompts::{
+        MARKER_LINE_TEMPLATE, MARKER_OMITTED_TEMPLATE, MARKER_TRUNCATED_LIST_TEMPLATE,
+        MARKER_TRUNCATED_TEMPLATE, REMOVED_SECTION_TEMPLATE, RUNTIME_CONTEXT_SNAPSHOT_TEMPLATE,
+        SCOPE_APPLICABILITY_TEMPLATE, SECTION_TEXT_TEMPLATE, UPDATED_HEADING_TEMPLATE,
+    };
+    let templates: [(&str, &str); 9] = [
+        (
+            "RUNTIME_CONTEXT_SNAPSHOT_TEMPLATE",
+            RUNTIME_CONTEXT_SNAPSHOT_TEMPLATE,
+        ),
+        ("SECTION_TEXT_TEMPLATE", SECTION_TEXT_TEMPLATE),
+        ("SCOPE_APPLICABILITY_TEMPLATE", SCOPE_APPLICABILITY_TEMPLATE),
+        ("REMOVED_SECTION_TEMPLATE", REMOVED_SECTION_TEMPLATE),
+        ("UPDATED_HEADING_TEMPLATE", UPDATED_HEADING_TEMPLATE),
+        ("MARKER_OMITTED_TEMPLATE", MARKER_OMITTED_TEMPLATE),
+        ("MARKER_TRUNCATED_TEMPLATE", MARKER_TRUNCATED_TEMPLATE),
+        (
+            "MARKER_TRUNCATED_LIST_TEMPLATE",
+            MARKER_TRUNCATED_LIST_TEMPLATE,
+        ),
+        ("MARKER_LINE_TEMPLATE", MARKER_LINE_TEMPLATE),
+    ];
+    let declared = [
+        "body",
+        "display_path",
+        "content",
+        "scope",
+        "path",
+        "omitted_paths",
+        "truncated_items",
+        "original_bytes",
+        "included_bytes",
+        "max_bytes",
+        "parts",
+    ];
+    for (name, template) in templates {
+        let mut rest: &str = template;
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}') else {
+                panic!("{name}: unbalanced brace at {rest:?}");
+            };
+            let group = &rest[open + 1..open + close];
+            assert!(
+                declared.contains(&group),
+                "{name}: group {{{group}}} is not an argument any call site supplies \
+                 (format_section fills groups by position: an unexpected group shifts \
+                 every later replacement)"
+            );
+            rest = &rest[open + close + 1..];
+        }
+    }
+}

@@ -175,6 +175,30 @@ def parse_template(text, index):
     return parts, index + 1
 
 
+# The positional `{name}` groups every call site supplies. `format_section`
+# fills them by position, so a template whose group count drifts from its
+# call site silently swallows the following text.
+KNOWN_GROUPS = frozenset(PLACEHOLDERS.values())
+
+
+def verify_groups(template_name, formatted):
+    """Assert one formatted template's `{name}` groups are all known.
+
+    A literal `{` in a dsh template body would reach `format_section` as a
+    positional group and consume the next argument, shifting every later
+    replacement. The generator doubles literal braces, so any group left in
+    the output must be a real argument — naming it here turns a silent
+    render drift into an extraction failure.
+    """
+    for group in re.findall(r"(?<!\{)\{([^{}]*)\}(?!\})", formatted):
+        if group not in KNOWN_GROUPS:
+            raise ExtractError(
+                f"{template_name}: unknown template group {{{group}}}; a literal"
+                " brace in the dsh template body would shift every later"
+                " argument (format_section fills groups by position)"
+            )
+
+
 def template_by_anchor(text, anchor):
     """Find the template literal containing `anchor`; returns formatted."""
     index = text.find(anchor)
@@ -192,7 +216,9 @@ def template_by_anchor(text, anchor):
             if expr not in PLACEHOLDERS:
                 raise ExtractError(f"no placeholder mapping for ${{{expr}}}")
             out.append("{" + PLACEHOLDERS[expr] + "}")
-    return "".join(out)
+    formatted = "".join(out)
+    verify_groups(anchor, formatted)
+    return formatted
 
 
 def literal_containing(text, anchor):

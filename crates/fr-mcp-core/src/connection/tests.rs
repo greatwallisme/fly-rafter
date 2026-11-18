@@ -358,6 +358,7 @@ impl ConnSeams for FakeSeams {
         _args: &[String],
         _env: &HashMap<String, String>,
         _cwd: Option<&str>,
+        _label: &str,
     ) -> Result<Arc<dyn Transport>, String> {
         self.transports
             .lock()

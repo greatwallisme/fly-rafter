@@ -57,6 +57,7 @@ satisfies: [REQ-FR-LLM]
 - crates/fr-schema/src/registry.rs
 - crates/fr/src/assembly.rs
 - crates/fr/tests/provider_wiring.rs
+- crates/fr/tests/common/**（共享脚本 mock 读取器：读满 Content-Length）
 - /Cargo.toml
 - /Cargo.lock
 
@@ -479,6 +480,12 @@ satisfies: [REQ-FR-LLM]
   假设 默认 headless 装配含 llm-primary=fr-llm-deepseek 与两行 dormant provider
   当 读取入口 model facts 时
   那么 provider 为 deepseek-official、model 为 deepseek-flash，openai/anthropic 行不改变默认
+
+场景: wire 缺席的重试码保持默认集
+  测试: an_absent_wire_retry_list_keeps_the_default_set
+  假设 对端发来 mode=normal 但省略 retryableCodes 的策略（该字段在 wire 上可选）
+  当 经 from_wire_retry_policy 往返回 seam 面时
+  那么 重试码取 DEFAULT_RETRYABLE_CODES 而非空表：与 resolve_retry_policy 的「缺席 → 默认集」同一判据；降成空表会让每个错误都静默变成不可重试
 
 ## Questions
 

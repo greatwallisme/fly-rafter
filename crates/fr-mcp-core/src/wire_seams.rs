@@ -220,9 +220,10 @@ impl ConnSeams for WireSeams {
         args: &[String],
         env: &std::collections::HashMap<String, String>,
         cwd: Option<&str>,
+        label: &str,
     ) -> Result<Arc<dyn crate::protocol::Transport>, String> {
-        let transport: Arc<StdioTransport> =
-            StdioTransport::spawn(command, args, env, cwd).map_err(|error| error.to_string())?;
+        let transport: Arc<StdioTransport> = StdioTransport::spawn(command, args, env, cwd, label)
+            .map_err(|error| error.to_string())?;
         Ok(transport)
     }
 

@@ -5,7 +5,7 @@
 //! result must carry the fixture's location through the real dispatch
 //! chain.
 
-use std::io::{Read as _, Write as _};
+mod common;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -145,24 +145,19 @@ impl MockMessages {
             let mut served = 0_usize;
             while !stop_thread.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = [0_u8; 16 * 1024];
-                    let _ = stream.read(&mut buf);
-                    let request = String::from_utf8_lossy(&buf).into_owned();
-                    if request.contains("\"purpose\":\"session-title\"")
-                        || request
-                            .contains("Create a concise title for an AI coding-assistant session")
-                    {
-                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    // The shared reader (not a single `read`) is what keeps
+                    // a segmented body from shifting the script.
+                    let request = common::read_http_request(&mut stream);
+                    // The auxiliary title request errors: its record stays
+                    // logged, the provider work cancels, and no scripted
+                    // body is consumed (the default assembly carries the
+                    // title face on every session).
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
                         continue;
                     }
                     let body = bodies[served.min(bodies.len() - 1)];
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    common::answer_scripted(&mut stream, body);
                     served += 1;
                 } else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -225,7 +220,7 @@ fn write_patch(root: &TempRoot) -> PathBuf {
 #[test]
 fn lsp_query_over_the_real_assembly() {
     require_lsp_artifacts();
-    let _gate = E2E_GATE.lock().expect("the e2e gate");
+    let _gate = common::e2e_gate(&E2E_GATE);
     let mock = MockMessages::spawn_scripted(vec![TOOL_CALL_BODY, FINAL_BODY]);
     let root = TempRoot::new("query");
     let patch = write_patch(&root);

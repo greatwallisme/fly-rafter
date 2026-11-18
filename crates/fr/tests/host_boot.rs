@@ -5,7 +5,9 @@
 //! `cargo build --workspace` first; these tests fail loud with the
 //! instruction when the artifacts are missing.
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
+
+mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -441,15 +443,9 @@ fn assert_signal_exit(signal: &str, expected: i32) {
             let Ok((mut stream, _)) = hold.accept() else {
                 return;
             };
-            let mut buf = [0_u8; 16 * 1024];
-            let _ = stream.read(&mut buf);
-            let request = String::from_utf8_lossy(&buf).into_owned();
-            if request.contains("\"purpose\":\"session-title\"")
-                || request.contains("Create a concise title for an AI coding-assistant session")
-            {
-                let rejection = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = stream.write_all(rejection.as_bytes());
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+            let request = common::read_http_request(&mut stream);
+            if common::is_title_request(&request) {
+                common::answer_title_rejection(&mut stream);
                 continue;
             }
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ping\n\n";

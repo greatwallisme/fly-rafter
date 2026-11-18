@@ -97,6 +97,7 @@ pub trait ConnSeams: Send + Sync + 'static {
         args: &[String],
         env: &std::collections::HashMap<String, String>,
         cwd: Option<&str>,
+        label: &str,
     ) -> Result<Arc<dyn Transport>, String>;
     /// Opens the Streamable HTTP transport.
     ///
@@ -1146,8 +1147,13 @@ impl Connection {
                 } else {
                     Some(&extra)
                 });
-                self.seams
-                    .spawn_stdio(command, args, &scrubbed, cwd.as_deref())
+                self.seams.spawn_stdio(
+                    command,
+                    args,
+                    &scrubbed,
+                    cwd.as_deref(),
+                    self.config.server_name(),
+                )
             }
             ServerConfig::StreamableHttp { url, headers, .. } => self.seams.open_http(url, headers),
         }
@@ -1401,7 +1407,10 @@ impl Connection {
             return false;
         }
         if let Some(at) = *connected_at
-            && at.elapsed() >= Duration::from_millis(saturating_millis(self.policy.max_delay_ms))
+            && at.elapsed()
+                >= Duration::from_millis(crate::protocol::saturating_millis(
+                    self.policy.max_delay_ms,
+                ))
         {
             *failed_attempts = 0;
         }
@@ -1420,8 +1429,9 @@ impl Connection {
             self.give_up_disposal();
             return false;
         }
-        let delay =
-            Duration::from_millis(saturating_millis(self.policy.delay_after(*failed_attempts)));
+        let delay = Duration::from_millis(crate::protocol::saturating_millis(
+            self.policy.delay_after(*failed_attempts),
+        ));
         let deadline = Instant::now() + delay;
         loop {
             let control = self
@@ -1495,22 +1505,6 @@ enum AttemptOutcome {
         /// The attempt's failure text (the dsh `String(error)`).
         reason: String,
     },
-}
-
-/// Converts one non-negative millisecond span into the `u64` Duration
-/// domain (the absurd saturates at ~49 days; NaN collapses to zero, and
-/// the callers guarantee sane spans by construction or prior
-/// validation).
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the span is clamped into the u64 domain before the cast"
-)]
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "the span is clamped non-negative before the cast"
-)]
-fn saturating_millis(span: f64) -> u64 {
-    span.max(0.0).min(f64::from(u32::MAX)) as u64
 }
 
 /// Maps one save-loop refusal detail onto the dsh batch reason:

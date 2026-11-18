@@ -38,6 +38,8 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - crates/fr-working-directory/**
 - crates/fr-subagent/**（Phase 19：subagent 五工具族适配器与定义级钉测归位，Q93-A 域归属精神+PRD 4.5 唯一 crate 边界）
 - crates/fr-wire/**（F3=C：三个 RELEASE_BY_OWNER 选择子）
+- crates/fr-net/**（web_fetch/web_search 的 HTTP 站点；2026-11-17 追加：loopback 夹具声明
+  `Connection: close` + transport 失败保留 ureq 原因）
 - scripts/**（2026-11-10 用户裁 Q2A：工具目录抽取扩 subagent 五工具族）
 
 ### Forbidden
@@ -766,6 +768,13 @@ Scenario: web_fetch 参数越界拒绝
   假设 提交违反该工具 schema 的参数
   当 校验运行时
   那么 校验失败返回结构化错误且不执行
+
+Scenario: HTTP transport 失败保留底层原因
+  Test: a_transport_failure_keeps_the_underlying_reason
+  假设 连接被拒（端口无监听者）
+  当 经 UreqFetch 取一次 URL 时
+  那么 错误文本以 `HTTP request failed: ` 开头且携带 ureq 细节：裸文本曾让本仓的
+       偶发失败无法在单次复跑内定位（同一测试五次隔离复跑都拿不到原因）
 
 Scenario: web_fetch 说明 section 注册
   Test: web_sections_carry_the_variant_texts

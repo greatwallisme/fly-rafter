@@ -21,14 +21,26 @@
 //!   ships none, so every ask resolves `'unavailable'`).
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
 use uuid::Uuid;
 
 pub mod plugin_shell;
 pub mod service;
+
+/// Recovers one approval lock from poisoning.
+///
+/// The answerer table is reachable from an `extern "C"` entry, and a
+/// panic escaping that boundary aborts the process (the 8o finding) —
+/// a poisoned guard here must not become a second panic. The table
+/// holds only `(u64, Arc<dyn Answerer>)` rows, so re-adopting the
+/// poisoned value is sound (the `fr-tools` `recover` judgment).
+fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A session's approval policy: `'ask'` delegates to the composed
 /// answerers (fail-closed with none), `'never'` auto-rejects every ask
@@ -218,10 +230,7 @@ impl std::fmt::Debug for Approval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Approval")
             .field("config_policy", &self.config_policy)
-            .field(
-                "answerers",
-                &self.answerers.lock().expect("answerer lock").len(),
-            )
+            .field("answerers", &recover(&self.answerers).len())
             .finish_non_exhaustive()
     }
 }
@@ -324,11 +333,8 @@ impl Approval {
     /// Registers one answerer at the chain's end; the returned stable
     /// token removes it (registration order is dispatch order — Q108′A).
     ///
-    /// # Panics
-    ///
-    /// Panics when the answerer lock is poisoned by a concurrent panic.
     pub fn register_answerer(&self, answerer: Arc<dyn Answerer>) -> u64 {
-        let mut answerers = self.answerers.lock().expect("answerer lock");
+        let mut answerers = recover(&self.answerers);
         let token = self.next_answerer_id.fetch_add(1, Ordering::SeqCst) + 1;
         answerers.push((token, answerer));
         token
@@ -340,11 +346,8 @@ impl Approval {
     ///
     /// Returns the unknown-token refusal text.
     ///
-    /// # Panics
-    ///
-    /// Panics when the answerer lock is poisoned by a concurrent panic.
     pub fn unregister_answerer(&self, token: u64) -> Result<(), String> {
-        let mut answerers = self.answerers.lock().expect("answerer lock");
+        let mut answerers = recover(&self.answerers);
         let position = answerers.iter().position(|(id, _)| *id == token);
         let outcome = position.map_or_else(
             || Err(format!("unknown approval answerer token {token}")),
@@ -429,10 +432,7 @@ impl Approval {
         if override_of(log).unwrap_or(self.config_policy) == ApprovalPolicy::Never {
             return ApprovalOutcome::Rejected;
         }
-        let answerers = self
-            .answerers
-            .lock()
-            .expect("answerer lock")
+        let answerers = recover(&self.answerers)
             .iter()
             .map(|(_, answerer)| Arc::clone(answerer))
             .collect::<Vec<_>>();
@@ -850,6 +850,38 @@ mod tests {
             unreached.calls.lock().expect("lock").as_slice(),
             ["fs_write"],
             "the tail answerer takes over once the claimer is gone"
+        );
+    }
+
+    #[test]
+    fn a_poisoned_answerer_lock_beside_the_ffi_stack_still_answers() {
+        // The answerer table is reachable from the plugin's `extern "C"`
+        // entry; a `lock().expect(...)` there would turn one poisoned
+        // lock into a process abort (a panic escaping `extern "C"` is an
+        // abort, the 8o finding). Re-adopting the poisoned guard keeps
+        // the request path working.
+        let log = Arc::new(FakeLog::default());
+        let (service, _inject) = service_with(ApprovalPolicy::Ask, Arc::clone(&log));
+        open_turn(&log);
+        // Poison the answerer lock: another thread takes it, then panics
+        // while holding it (a scoped thread borrows the table, so no Arc).
+        let _ = std::thread::scope(|scope| {
+            let table = &service.answerers;
+            scope
+                .spawn(move || {
+                    let _guard = table.lock().expect("first lock");
+                    panic!("poison the answerer table");
+                })
+                .join()
+        });
+        assert!(service.answerers.is_poisoned(), "the table is poisoned");
+        let claimer = probe(Ok(Answer::Final(ApprovalOutcome::AllowedOnce)));
+        service.register_answerer(Arc::clone(&claimer) as Arc<dyn Answerer>);
+        let outcome = service.request(&ask("fs_write")).expect("request");
+        assert_eq!(
+            outcome,
+            ApprovalOutcome::AllowedOnce,
+            "the poisoned table still dispatches"
         );
     }
 

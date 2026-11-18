@@ -342,6 +342,12 @@ Scenario: 会话销毁回收组装状态
   当 该会话收到 session/disposed 时
   那么 该行被删除，服务跟踪的会话数回到零（dsh 的 WeakMap 语义）
 
+Scenario: 模板组名必是调用点实参
+  Test: every_template_group_is_a_declared_argument
+  假设 prompts.rs 的九个模板常量（抽取物）
+  当 逐个扫描其 `{name}` 组时
+  那么 每个组名都在调用点实参白名单内：`format_section` 按位置填组，dsh 模板正文里若不慎出现字面 `{`，它会被当成占位符吞掉后续正文并让每个后续替换错位（生成器侧同断言，未知组名在抽取期即报错）
+
 ## Questions
 
 - Source trace: doc/prd.md#10: 提示词组装全部要点；SECTION_ORDERS 与 CONTEXT_ORDERS 全集以 dsh 源文件 :131/:149 为权威, doc/prd.md#22: 提示词全部以脚本从 dsh 源文件抽取生成常量，禁止手抄, confidence: high（PRD 第 10 节）, doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）

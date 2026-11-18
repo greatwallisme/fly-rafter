@@ -1532,14 +1532,24 @@ fn outcome_message(outcome: Option<Outcome>, kill_reason: Option<String>) -> Val
 }
 
 /// The validated positive-millisecond cast (the jobs-local judgment).
+/// Converts one validated millisecond timeout into the `Duration` domain.
+///
+/// Every call site rejects a non-finite or non-positive value first (with
+/// the verbatim `invalid wait timeout` text), so this cast's precondition
+/// is already established; the debug assertion turns a future call site
+/// that forgets the check into a loud failure instead of a silent 0 ms
+/// wait (the 8o lesson: a permissive default hides the contract break).
 #[expect(
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation,
     reason = "the handler validated the timeout as a positive finite number before the cast"
 )]
-#[expect(clippy::missing_const_for_fn, reason = "f64::max is not a const fn")]
 fn ms(timeout_ms: f64) -> u64 {
-    timeout_ms.max(0.0) as u64
+    debug_assert!(
+        timeout_ms.is_finite() && timeout_ms > 0.0,
+        "call sites reject an invalid timeout before the cast"
+    );
+    timeout_ms as u64
 }
 
 #[cfg(test)]

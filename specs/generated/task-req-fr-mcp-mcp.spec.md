@@ -61,6 +61,8 @@ MCP 是外部工具接入通道。fly-rafter 需要与 dsh mcp-client 对齐的 
 - crates/fr/tests/headless_run.rs
 - crates/fr/tests/mcp_run.rs
 - crates/fr/tests/ptc_run.rs
+- crates/fr/tests/common/**
+- crates/fr/tests/mock_reader.rs
 - doc/prd.md
 - specs/generated/task-req-fr-mcp-mcp.spec.md
 
@@ -102,6 +104,16 @@ Scenario: 工具以命名空间前缀注册
   假设 已连接一个 MCP 服务器
   当 列举其工具时
   那么 工具以命名空间前缀按 raw JSON Schema 动态注册进 ToolRegistry
+
+Scenario: 注册名预留不持锁跨插件调用
+  Test:
+    Package: fr-mcp-resources
+    Filter: the_registry_lock_is_not_held_across_tool_attachment
+  层级: unit
+  替身: 记录型 FakeSeams（在 register_tool 内重入 hub）
+  假设 首个服务器注册触发三件共享工具的跨插件注册
+  当 注册 seam 内重入 hub 查询已预留的服务器名时
+  那么 注册表锁已释放、重入可见该名字并返回；持锁跨插件调用会死锁（变异即 45s 挂死）
 
 Scenario: 资源工具三件可用
   Test:
@@ -303,6 +315,26 @@ Scenario: 脚本应答按整帧读取
   假设 脚本 LLM 的辅助 title 请求体分片到达
   当 mock 服务器读取该连接时
   那么 读满 Content-Length 再判 title 标记，脚本应答不因分片错位（同一会话两次求值各自拿到自己的脚本）
+
+Scenario: 脚本 mock 读取器按 Content-Length 重组
+  Test:
+    Package: fr
+    Filter: a_marker_split_across_segments_is_still_recognized
+  层级: e2e
+  替身: 真 TCP 回环（请求头与请求体分两次写入）
+  假设 请求头与请求体分两次到达，且 title 标记本身被切在两个片段之间
+  当 共享 mock 读取器读取该连接时
+  那么 按 Content-Length 读满后标记可见；单次 `read` 的写法在旧代码上漏判该标记
+
+Scenario: 非 JSON 行不被静默丢弃
+  Test:
+    Package: fr-mcp-core
+    Filter: a_non_json_line_is_reported_not_silently_dropped
+  层级: unit
+  替身: 真 StdioTransport（sh 脚本子进程先灌五条非 JSON 行与一条半截帧）
+  假设 服务器在 stdout 上混入非协议行（崩溃尾或噪声）
+  当 读线程解析该行时
+  那么 带服务器标签写一行诊断（每代最多三条），同代后续请求仍正常服务；旧实现静默 continue 且子进程 stderr 被丢弃
 
 Scenario: 读线程不被应答写入阻塞
   Test:
