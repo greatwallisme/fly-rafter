@@ -250,6 +250,24 @@ Scenario: ACP 运行结算自回收其表项
   当 worker 发出结算事件时
   那么 该运行自己的表项先被删除，运行表只保留在跑项
 
+Scenario: maxDepth 非安全整数拒收
+  Test: a_malformed_max_depth_refuses_at_the_start_decode
+  假设 委派请求的 maxDepth 为 1.5、-1 或超 MAX_SAFE_INTEGER 的值
+  当 解码 start 请求时
+  那么 以 subagent maxDepth must be a non-negative safe integer 拒绝（BAD_REQUEST），绝不静默降级为「不限深度」；行配置 max-depth 走同一校验
+
+Scenario: 深度策略随委派请求下发
+  Test: the_delegation_start_body_carries_the_resolved_depth_cap
+  假设 委派工具的行策略为数字 max-depth（或宿主默认）
+  当 工具调用构造 start 请求时
+  那么 request.maxDepth 携带解析后的上限，使 resolveChildDepth 的超帽拒绝能触发；provider-managed 省略该键
+
+Scenario: 冷恢复子会话保留委派身份
+  Test: a_cold_resumed_child_keeps_its_delegated_identity
+  假设 一个已结算的子会话被冷恢复，其持久 header 标记 origin: subagent 且不再驻留
+  当 组装委派上下文时
+  那么 仍组装固定委派陈述（按持久 origin 判定，不按 resident 成员资格）；顶层会话与不可读会话不组装
+
 ## Questions
 
 - Source trace: doc/prd.md#15: 进程内 spawn/fork、配套工具、ACP 委派桥、不做 claude-code/codex, doc/prd.md#18.3: ACP 方法面与委派桥共享客户端代码（fr-subagent-acp 行）, confidence: high, dsh `packages/subagent/subagent-acp/src/{index,run}.ts`：外部 provider 能力矩阵、stopReason 映射、permission 策略、dispose 阶梯（REQ-FR-SUBAGENT-10）, dsh `packages/subagent/subagent/src`：registerProvider 外部槽（REQ-FR-SUBAGENT-11）

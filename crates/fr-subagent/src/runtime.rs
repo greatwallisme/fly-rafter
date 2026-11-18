@@ -83,7 +83,12 @@ impl Runtime {
                 max_tokens: body.get("routeMaxTokens").and_then(Value::as_u64),
             },
             output_schema: body.get("outputSchema").cloned(),
-            max_depth: body.get("maxDepth").and_then(Value::as_u64),
+            // The cap arrives as raw JSON. Decode it through the dsh
+            // `assertSubagentMaxDepth` check so a fractional or
+            // out-of-range value refuses instead of degrading to a
+            // capless delegation (dsh throws a TypeError here).
+            max_depth: depth::assert_max_depth(body.get("maxDepth"))
+                .map_err(|text| SubagentError::new("BAD_REQUEST", text))?,
         };
         // The dsh dispatch: an out-of-process provider returns one
         // execution handle; a continuable provider seeds a local child.

@@ -624,8 +624,18 @@ impl Manager {
         )
     }
 
-    /// Whether one session is a delegated child of any live activation
-    /// (the delegation-context provider's filter).
+    /// Whether one session is a delegated child (the delegation-context
+    /// provider's filter).
+    ///
+    /// dsh registers `subagent:delegation` on the child realm's own
+    /// creation context, so the statement belongs to every session the
+    /// persisted header marks `origin: "subagent"` — not to the subset
+    /// currently resident. Reading residency alone lost the statement on
+    /// every cold resume (`session/resume`, `--session-id`): the child is
+    /// still a delegated child, but the resident map no longer holds it,
+    /// so the model ran as a top-level agent without the fixed-scope
+    /// instruction. The observation read is the authoritative source; a
+    /// refused read knows nothing and answers false.
     ///
     /// # Panics
     ///
@@ -633,6 +643,11 @@ impl Manager {
     /// panicked mid-operation.
     #[must_use]
     pub fn is_delegated_child(&self, session_id: &str) -> bool {
+        if let Ok(observation) = self.seams.observe(session_id)
+            && observation.header.get("origin").and_then(Value::as_str) == Some("subagent")
+        {
+            return true;
+        }
         let resident = self.resident.lock().expect("resident lock");
         resident
             .values()

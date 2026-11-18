@@ -1685,3 +1685,45 @@ fn an_early_external_settlement_is_applied_on_registration() {
     assert!(ended, "the end edge follows the early settlement");
     let _ = receipt;
 }
+/// A cold-resumed child keeps its delegated identity: dsh registers the
+/// `subagent:delegation` statement on the child realm's creation context,
+/// so the persisted `origin: "subagent"` header — not resident membership
+/// — is what the filter must read. A resident-only filter drops the
+/// statement the moment the activation settles, and a resumed child then
+/// runs as a top-level agent without the fixed-scope instruction.
+#[test]
+fn a_cold_resumed_child_keeps_its_delegated_identity() {
+    let (seams, manager) = harness(Config {
+        max_depth: 1,
+        max_active: 8,
+    });
+    parent_fixture(&seams);
+    // A child that settled before this process existed: it is in neither
+    // the resident map nor any activation pool, and only the persisted
+    // header records its delegation origin.
+    seams.script(
+        "child-cold",
+        json!({ "delegationDepth": 1, "origin": "subagent", "parentSession": "parent-1" }),
+        0,
+        Vec::new(),
+    );
+    assert!(
+        manager.is_delegated_child("child-cold"),
+        "the persisted origin marks the delegation, not residency"
+    );
+
+    // A top-level session's header carries no origin and it is not
+    // resident: the statement must stay empty.
+    seams.script("plain", json!({ "delegationDepth": 0 }), 0, Vec::new());
+    assert!(
+        !manager.is_delegated_child("plain"),
+        "a top-level session is not a delegated child"
+    );
+
+    // An unreadable session knows nothing and answers false (never
+    // fabricate the delegation statement from a refused read).
+    assert!(
+        !manager.is_delegated_child("ghost"),
+        "a refused observation answers false"
+    );
+}

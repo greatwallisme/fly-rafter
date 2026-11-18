@@ -93,14 +93,20 @@ impl RowConfig {
                 ConfiguredDepth::ProviderManaged
             }
             Some(value) => {
-                let Some(number) = value.as_u64() else {
-                    return Err(
+                // The same safe-integer check the wire `maxDepth` takes:
+                // a bare `as_u64` would accept values past
+                // `MAX_SAFE_INTEGER` that the rail's integer bound
+                // refuses, so a patch could install a cap no delegation
+                // can express.
+                let depth =
+                    crate::depth::assert_max_depth(Some(value)).map_err(|_wire_refusal| {
+                        // The row spells the same refusal in its own key
+                        // vocabulary (the wire text names `maxDepth`).
                         "fr-subagent config: max-depth must be a non-negative integer or \
                          \"provider-managed\""
-                            .to_owned(),
-                    );
-                };
-                ConfiguredDepth::Numeric(number)
+                            .to_owned()
+                    })?;
+                depth.map_or(ConfiguredDepth::HostDefault, ConfiguredDepth::Numeric)
             }
         };
         let model_selection = match value.get("model-selection") {
@@ -145,6 +151,38 @@ const fn provider_for(method: u32, default_provider: &str) -> &str {
     } else {
         "fork"
     }
+}
+
+/// Builds the `startActivation` body one delegation tool call sends (dsh
+/// `tool-subagent`'s request literal).
+///
+/// The depth cap is the tool's resolved policy, not the model's argument
+/// (dsh reads `resolveMaxDepth(config.maxDepth)`): the row's `max-depth`
+/// and the host default are the only carriers, and an absent cap
+/// (`provider-managed`) omits the key so the provider owns enforcement.
+/// Without this the cap reached only the depth-context text and every
+/// delegation ran past `resolveChildDepth`'s hard stop.
+fn delegation_start_body(
+    provider: &str,
+    caller: &str,
+    args: &Value,
+    prompt: &str,
+    description: &str,
+    max_depth: Option<u64>,
+) -> Value {
+    let mut request = json!({
+        "parentId": caller,
+        "prompt": [{ "type": "text", "text": prompt }],
+        "cwd": args.get("cwd").and_then(Value::as_str),
+    });
+    if let Some(max_depth) = max_depth {
+        request["maxDepth"] = json!(max_depth);
+    }
+    json!({
+        "provider": provider,
+        "label": description,
+        "request": request,
+    })
 }
 
 /// The shell state: the runtime service face over the continuation
@@ -330,15 +368,14 @@ impl ShellState {
                     .get("description")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "subagent payload requires description".to_owned())?;
-                let body = json!({
-                    "provider": provider,
-                    "label": description,
-                    "request": {
-                        "parentId": caller,
-                        "prompt": [{ "type": "text", "text": prompt }],
-                        "cwd": args.get("cwd").and_then(Value::as_str),
-                    },
-                });
+                let body = delegation_start_body(
+                    provider,
+                    caller,
+                    &args,
+                    prompt,
+                    description,
+                    self.runtime.resolve_max_depth(),
+                );
                 let reply = self
                     .runtime
                     .start(&body)
@@ -1211,6 +1248,65 @@ mod tests {
             "fork",
             "the fork twin keeps its fixed provider"
         );
+    }
+
+    #[test]
+    fn the_delegation_start_body_carries_the_resolved_depth_cap() {
+        // dsh reads `resolveMaxDepth(config.maxDepth)` into the start
+        // request; a numeric policy must appear as `request.maxDepth`,
+        // and `provider-managed` (None) must omit the key so the provider
+        // owns enforcement. The cap previously reached only the
+        // depth-context text, so a `max-depth: 0` row still delegated.
+        let args = serde_json::json!({ "prompt": "p", "description": "d" });
+        let body = super::delegation_start_body("spawn", "parent-1", &args, "p", "d", Some(2));
+        assert_eq!(body["provider"], "spawn");
+        assert_eq!(body["label"], "d");
+        assert_eq!(body["request"]["parentId"], "parent-1");
+        assert_eq!(body["request"]["maxDepth"], 2);
+
+        let managed = super::delegation_start_body("acp", "parent-1", &args, "p", "d", None);
+        assert!(
+            managed["request"].get("maxDepth").is_none(),
+            "provider-managed omits the cap: {managed}"
+        );
+        // The cwd argument forwards verbatim when present.
+        let with_cwd = serde_json::json!({ "prompt": "p", "description": "d", "cwd": "/work" });
+        let body = super::delegation_start_body("spawn", "p-1", &with_cwd, "p", "d", Some(1));
+        assert_eq!(body["request"]["cwd"], "/work");
+    }
+
+    #[test]
+    fn a_malformed_max_depth_refuses_at_the_start_decode() {
+        // The start decode runs before any provider lookup, so the
+        // shell's fake host is never reached. `Value::as_u64` answered
+        // `None` for each of these, which the old decode read as "no
+        // cap" — the delegation then ran unlimited (dsh throws the
+        // `assertSubagentMaxDepth` TypeError instead).
+        let state = test_shell();
+        for value in [
+            serde_json::json!(1.5),
+            serde_json::json!(-1),
+            serde_json::json!(9_007_199_254_740_992_u64),
+        ] {
+            let payload = serde_json::json!({
+                "provider": "spawn",
+                "label": "task",
+                "request": {
+                    "parentId": "parent-1",
+                    "prompt": [{ "type": "text", "text": "the task" }],
+                    "maxDepth": value,
+                },
+            });
+            let error = state
+                .runtime
+                .start(&payload)
+                .expect_err("a malformed cap refuses");
+            assert_eq!(error.code, "BAD_REQUEST", "for {value}");
+            assert_eq!(
+                error.message, "subagent maxDepth must be a non-negative safe integer",
+                "for {value}"
+            );
+        }
     }
 
     #[test]
