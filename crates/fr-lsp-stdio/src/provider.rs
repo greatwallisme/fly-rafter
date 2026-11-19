@@ -241,7 +241,12 @@ struct Pending {
 impl Pending {
     fn complete(&self, outcome: Result<Value, String>) {
         {
-            let mut slot = self.result.lock().expect("pending lock");
+            // Poison recovery: a panicked holder leaves plain data behind,
+            // and a panic here would abort the host's `extern "C"` call.
+            let mut slot = self
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if slot.is_none() {
                 *slot = Some(outcome);
             }
@@ -251,7 +256,11 @@ impl Pending {
 
     fn wait(&self, timeout: Duration) -> Option<Result<Value, String>> {
         let deadline = Instant::now() + timeout;
-        let mut slot = self.result.lock().expect("pending lock");
+        // Poison recovery: see `complete`.
+        let mut slot = self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if let Some(outcome) = slot.take() {
                 return Some(outcome);
@@ -260,13 +269,28 @@ impl Pending {
             if now >= deadline {
                 return None;
             }
+            // Poison recovery: the condvar may inherit a poisoned mutex
+            // after a panicked waiter; the guarded data is plain.
             let (guard, _timeout) = self
                 .ready
                 .wait_timeout(slot, deadline - now)
-                .expect("pending wait");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot = guard;
         }
     }
+}
+
+/// The wait terms of one request: the reply budget, the cancel probe, and
+/// the caller-bounded cancel-grace (a dispose ladder bounds the grace; a
+/// plain query keeps the configured kill grace).
+struct WaitTerms<'a> {
+    /// The reply budget.
+    timeout: Duration,
+    /// The execution token the abort probe reads.
+    abort: Option<(&'a dyn AbortProbe, u64)>,
+    /// The caller-bounded cancel-grace (`None`: the configured kill
+    /// grace).
+    grace_override: Option<Duration>,
 }
 
 /// The shared JSON-RPC endpoint state one connection and its reader thread
@@ -302,7 +326,12 @@ impl ConnectionState {
 
     fn mark_closed(&self, reason: String) {
         {
-            let mut slot = self.close_reason.lock().expect("close lock");
+            // Poison recovery: plain `Option<String>` data (see
+            // `ConnectionState::pending`).
+            let mut slot = self
+                .close_reason
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if slot.is_none() {
                 *slot = Some(reason);
             }
@@ -438,6 +467,20 @@ impl Connection {
         timeout: Duration,
         abort: Option<(&dyn AbortProbe, u64)>,
     ) -> Result<Value, ProviderError> {
+        self.request_with_grace(method, params, timeout, abort, None)
+    }
+
+    /// One request whose cancel-grace can be bounded by the caller (the
+    /// dispose ladder passes the remaining total budget; a plain query
+    /// keeps the configured kill grace).
+    fn request_with_grace(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+        abort: Option<(&dyn AbortProbe, u64)>,
+        grace_override: Option<Duration>,
+    ) -> Result<Value, ProviderError> {
         let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let pending = Arc::new(Pending::default());
         self.state.pending().insert(id, Arc::clone(&pending));
@@ -445,7 +488,17 @@ impl Connection {
         // `dispatch`; a write failure, an expired budget, and the cancel
         // grace all leave the entry behind, which used to leak one
         // Mutex+Condvar per failed call for the lifetime of the instance.
-        let outcome = self.await_reply(id, &pending, method, params, timeout, abort);
+        let outcome = self.await_reply(
+            id,
+            &pending,
+            method,
+            params,
+            &WaitTerms {
+                timeout,
+                abort,
+                grace_override,
+            },
+        );
         self.state.pending().remove(&id);
         outcome
     }
@@ -458,10 +511,12 @@ impl Connection {
         pending: &Arc<Pending>,
         method: &str,
         params: &Value,
-        timeout: Duration,
-        abort: Option<(&dyn AbortProbe, u64)>,
+        terms: &WaitTerms<'_>,
     ) -> Result<Value, ProviderError> {
-        let mut watch = AbortWatch::new(abort);
+        let grace = terms
+            .grace_override
+            .unwrap_or_else(|| Duration::from_millis(self.state.kill_grace_ms));
+        let mut watch = AbortWatch::new(terms.abort);
         self.state
             .write(&json!({
                 "jsonrpc": "2.0",
@@ -470,7 +525,7 @@ impl Connection {
                 "params": params,
             }))
             .map_err(ProviderError::transport)?;
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + terms.timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -484,7 +539,6 @@ impl Connection {
                     "method": "$/cancelRequest",
                     "params": { "id": id },
                 }));
-                let grace = Duration::from_millis(self.state.kill_grace_ms);
                 if pending.wait(grace).is_none() {
                     self.state.subprocess.terminate(&self.state.handle);
                     self.state
@@ -507,7 +561,6 @@ impl Connection {
                 }));
                 // A bounded grace for the server to honor the cancel; an
                 // unacknowledged request tears the instance down.
-                let grace = Duration::from_millis(self.state.kill_grace_ms);
                 if pending.wait(grace).is_none() {
                     self.state.subprocess.terminate(&self.state.handle);
                     self.state
@@ -533,16 +586,33 @@ impl Connection {
     }
 
     fn dispose(&self) {
+        // The whole ladder is bounded by the operator's own configured
+        // budgets plus the reader-join bound — never a hard-coded ceiling
+        // that would silently cut a configured graceful share (the dsh
+        // `tearDown` arms `shutdownTimeoutMs`, then the kill graces, and
+        // the fr join bound caps the one stage that used to be unbounded).
         // A best-effort bounded graceful shutdown, then termination. The
         // reader keeps running through the handshake (it delivers the
         // shutdown response) and stops right before the kill.
         //
         // The graceful leg carries its own budget (dsh `tearDown` arms
-        // `shutdownTimeoutMs` for `shutdown`/`exit`/close and only then falls
-        // through to `killGraceMs`); sharing one timer made the configured
-        // graceful budget dead and shortened the ladder for large servers.
-        let timeout = Duration::from_millis(self.state.shutdown_timeout_ms);
-        let _ = self.request("shutdown", &Value::Null, timeout, None);
+        // `shutdownTimeoutMs` for `shutdown`/`exit`/close and only then
+        // falls through to `killGraceMs`); clamping it under a shared
+        // timer made the configured graceful budget dead and shortened
+        // the ladder for large servers.
+        let timeout = self.state.shutdown_timeout_ms.max(1);
+        // The shutdown request carries a zero cancel-grace: a server that
+        // never answers `shutdown` gets no second wait — the kill ladder
+        // right below this call is the bounded response. (The grace is
+        // captured when the request starts, so a `remaining`-based cap
+        // would equal the request budget and double the wait.)
+        let _ = self.request_with_grace(
+            "shutdown",
+            &Value::Null,
+            Duration::from_millis(timeout),
+            None,
+            Some(Duration::ZERO),
+        );
         let _ = self.notify("exit", &Value::Null);
         self.state.stop.store(true, Ordering::Release);
         let _ = self
@@ -557,12 +627,53 @@ impl Connection {
         // The connection is over: retire its handle row (dsh releases its
         // live entry with the connection; nothing else observes the end).
         self.state.subprocess.dispose(&self.state.handle);
-        let reader = self.reader.lock().expect("reader lock").take();
+        // The reader join is bounded: it exits on the stop flag once its
+        // current read slice returns (the read slice is 100 ms), so the
+        // poll covers every well-behaved reader. A reader still running
+        // at the bound is parked inside a wedged host call; joining it
+        // unbounded would hang the host teardown (the defect this ladder
+        // exists to close), so it is abandoned with a diagnostic. The
+        // residual: the abandoned thread's next `SubprocessFace` call
+        // runs after this activation's teardown returned — outside the
+        // seam's lifetime contract — logged here so the operator knows
+        // why a late subprocess error can surface and that it is safe to
+        // ignore.
+        let reader = self
+            .reader
+            .lock()
+            .unwrap_or_else(|error| {
+                crate::diagnostics::line(format!(
+                    "lsp-stdio reader lock poisoned during dispose of {}: \
+                     recovering with the guarded handle",
+                    self.state.handle
+                ));
+                std::sync::PoisonError::into_inner(error)
+            })
+            .take();
         if let Some(reader) = reader {
+            let join_deadline = Instant::now() + Duration::from_millis(READER_JOIN_BUDGET_MS);
+            while !reader.is_finished() {
+                if Instant::now() >= join_deadline {
+                    crate::diagnostics::line(format!(
+                        "lsp-stdio reader thread for {} did not stop within \
+                         {READER_JOIN_BUDGET_MS} ms; abandoning it (the child \
+                         is terminated; a late subprocess error from it is \
+                         expected and safe to ignore)",
+                        self.state.handle
+                    ));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = reader.join();
         }
     }
 }
+
+/// The reader-thread join's upper bound (the reader exits on the stop
+/// flag within one 100 ms read slice; this bound covers a wedged reader
+/// and abandons it, with a diagnostic, instead of hanging the teardown).
+const READER_JOIN_BUDGET_MS: u64 = 500;
 
 /// The reader thread: bounded stdout slices into the decoder, frames into
 /// the dispatcher; a sealed stream (or a read failure) closes the
@@ -574,11 +685,22 @@ fn read_loop(state: &Arc<ConnectionState>, stop: &AtomicBool) {
             Ok(slice) => {
                 offset = slice.next_offset;
                 if !slice.text.is_empty() {
-                    let frames = state
-                        .decoder
-                        .lock()
-                        .expect("decoder lock")
-                        .push(slice.text.as_bytes());
+                    // Poison recovery: a panic mid-`push` can leave a torn
+                    // frame in the buffer, so the guard itself stays but
+                    // the breach is logged before decoding continues (the
+                    // recovered decoder is the same plain buffer state the
+                    // pre-panic stream had; a torn tail surfaces as a
+                    // decode error that fails the connection).
+                    let frames = {
+                        let mut decoder = state.decoder.lock().unwrap_or_else(|error| {
+                            crate::diagnostics::line(format!(
+                                "lsp-stdio decoder lock poisoned ({error}); a \
+                                 torn frame tail would surface as a decode error"
+                            ));
+                            std::sync::PoisonError::into_inner(error)
+                        });
+                        decoder.push(slice.text.as_bytes())
+                    };
                     match frames {
                         Ok(frames) => {
                             for frame in frames {
@@ -806,10 +928,6 @@ impl Provider {
     /// [`ProviderError`] for a workspace/source refusal, a capability
     /// refusal, a cancellation, or a transport failure that persisted
     /// through the retry.
-    ///
-    /// # Panics
-    ///
-    /// A poisoned pool or queue lock (a panicked holder is a bug).
     pub fn query(
         &self,
         request: &QueryRequest,
@@ -832,7 +950,12 @@ impl Provider {
             .canonicalize_workspace(&request.workspace_root)
             .map_err(|error| ProviderError::new("LSP_WORKSPACE_REQUIRED", error))?;
         let queue = {
-            let mut queues = self.queues.lock().expect("queues lock");
+            // Poison recovery: plain workspace-keyed rows (a panicked
+            // holder must not abort the `extern "C"` caller).
+            let mut queues = self
+                .queues
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Arc::clone(
                 queues
                     .entry(workspace.target_key.clone())
@@ -840,7 +963,11 @@ impl Provider {
             )
         };
         // The workspace queue serializes one full lifecycle by design.
-        let _serialized = queue.lock().expect("queue lock");
+        // Poison recovery: the queue guard is a plain `Mutex<()>` (see
+        // the `queues` recovery above).
+        let _serialized = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.disposed.load(Ordering::Acquire) {
             return Err(ProviderError::new(
                 "LSP_DISPOSED",
@@ -904,7 +1031,11 @@ impl Provider {
         timeout: Duration,
     ) -> Result<Arc<Instance>, ProviderError> {
         let existing = {
-            let mut instances = self.instances.lock().expect("instances lock");
+            // Poison recovery: plain instance rows (see `queues`).
+            let mut instances = self
+                .instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match instances.get(&workspace.target_key) {
                 Some(instance) if !instance.disposed.load(Ordering::Acquire) => {
                     Some(Arc::clone(instance))
@@ -928,13 +1059,17 @@ impl Provider {
         )?);
         self.instances
             .lock()
-            .expect("instances lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(workspace.target_key.clone(), Arc::clone(&instance));
         Ok(instance)
     }
 
     fn evict_if_current(&self, target_key: &str, instance: &Arc<Instance>) {
-        let mut instances = self.instances.lock().expect("instances lock");
+        // Poison recovery: plain instance rows (see `queues`).
+        let mut instances = self
+            .instances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if instances
             .get(target_key)
             .is_some_and(|current| Arc::ptr_eq(current, instance))
@@ -944,16 +1079,14 @@ impl Provider {
     }
 
     /// Disposes every live instance and refuses further queries.
-    ///
-    /// # Panics
-    ///
-    /// A poisoned instance lock (a panicked holder is a bug).
     pub fn dispose_all(&self) {
         self.disposed.store(true, Ordering::Release);
+        // Poison recovery: the drained rows are plain data and this runs
+        // inside the host's `extern "C"` teardown.
         let instances: Vec<Arc<Instance>> = self
             .instances
             .lock()
-            .expect("instances lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain()
             .map(|(_, instance)| instance)
             .collect();
@@ -1021,6 +1154,9 @@ mod tests {
         pub fail_writes: Arc<Mutex<usize>>,
         /// Whether the scripted abort probe reports an outage.
         pub probe_unavailable: Arc<Mutex<bool>>,
+        /// When set, every `read_output` parks past the reader-join
+        /// budget (the wedged-server fixture for the bounded join).
+        pub wedge_reads: Arc<Mutex<bool>>,
     }
 
     impl FakeFaces {
@@ -1034,6 +1170,7 @@ mod tests {
                 fail_reads: Arc::new(Mutex::new(0)),
                 fail_writes: Arc::new(Mutex::new(0)),
                 probe_unavailable: Arc::new(Mutex::new(false)),
+                wedge_reads: Arc::new(Mutex::new(false)),
             })
         }
 
@@ -1111,6 +1248,11 @@ mod tests {
             timeout_ms: u64,
         ) -> Result<OutputSlice, String> {
             let _ = timeout_ms;
+            if *self.wedge_reads.lock().expect("wedge lock") {
+                // The wedged server: the reader parks far past the join
+                // budget and never observes the stop flag.
+                std::thread::sleep(Duration::from_secs(30));
+            }
             let fail = {
                 let mut remaining = self.fail_reads.lock().expect("fail lock");
                 if *remaining > 0 {
@@ -1534,6 +1676,128 @@ mod tests {
                 .any(|frame| frame.get("method") == Some(&json!("$/cancelRequest"))),
             "the deadline sends the cancel"
         );
+        provider.dispose_all();
+    }
+
+    /// The dispose ladder honours the configured graceful share (no
+    /// ceiling clamps it away — the disposed regression the ladder's own
+    /// comment warns about) and always returns: bounded stages, no hang.
+    #[test]
+    fn lsp_stdio_dispose_honours_the_configured_share_and_always_returns() {
+        // `initialize` and the query are answered; `shutdown` never is,
+        // so only the budgets can end the disposal ladder.
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            let result = match method {
+                "initialize" => json!({
+                    "capabilities": {"definitionProvider": true, "textDocumentSync": 1},
+                }),
+                "textDocument/definition" => json!([{"uri": "file:///ws/a.rs", "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 1},
+                }}]),
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        });
+        let mut config = server_config();
+        // The configured budgets are the ladder's bound, not a ceiling to
+        // clamp: a server configured for a 1 s graceful share must get
+        // that share (the disposed history: clamping the graceful share
+        // under a shared timer made the configured budget dead).
+        config.shutdown_timeout_ms = 1_000;
+        config.kill_grace_ms = 100;
+        let provider = Provider::new(
+            config,
+            "fake-ls".to_owned(),
+            Arc::clone(&faces) as Arc<dyn FsFace>,
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        );
+        provider.query(&request(), faces.as_ref()).expect("query");
+        let started = Instant::now();
+        provider.dispose_all();
+        let elapsed = started.elapsed();
+        // The unanswered shutdown costs its full configured share, then
+        // the kill ladder; the whole thing stays inside the derived
+        // ladder bound (share + 2 graces + join) and always returns.
+        let bound = Duration::from_millis(1_000 + 2 * 100 + 500 + 1_000);
+        assert!(
+            elapsed >= Duration::from_millis(1_000),
+            "disposal returned in {} ms; the configured 1 s graceful share \
+             must be honoured, not clamped away",
+            elapsed.as_millis()
+        );
+        assert!(
+            elapsed < bound,
+            "disposal ran {} ms; the derived ladder bound is {} ms",
+            elapsed.as_millis(),
+            bound.as_millis()
+        );
+        assert!(faces.handles.lock().expect("handles lock")[0].terminated);
+    }
+
+    /// Resets a `FakeFaces` switch on drop, so a failing assertion cannot
+    /// leak process-global wedge state into sibling tests.
+    struct ResetOnDrop<'a>(&'a Mutex<bool>);
+
+    impl Drop for ResetOnDrop<'_> {
+        fn drop(&mut self) {
+            *self.0.lock().expect("wedge lock") = false;
+        }
+    }
+
+    /// The reader join is bounded: a wedged reader (one that ignores the
+    /// stop flag and parks in its read face) is abandoned with a
+    /// diagnostic instead of hanging the disposal on an unbounded join.
+    #[test]
+    fn lsp_stdio_dispose_abandons_a_wedged_reader_within_the_join_budget() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let connection = Connection::spawn(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        )
+        .expect("spawn");
+        // Wedge the read face only after the initialize handshake is done
+        // (the reader has processed it and is looping on read_output).
+        // The reset rides the guard, so a failed assertion cannot wedge
+        // sibling tests.
+        let _reset = ResetOnDrop(&faces.wedge_reads);
+        *faces.wedge_reads.lock().expect("wedge lock") = true;
+        let started = Instant::now();
+        connection.dispose();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "disposal with a wedged reader ran {} ms; the join must abandon              within its budget instead of blocking until the reader wakes",
+            elapsed.as_millis()
+        );
+    }
+
+    /// A poisoned lock no longer aborts the FFI-reachable path: the
+    /// provider locks recover with the guarded plain data (the same
+    /// judgment the shell's entries lock carries), so a panicked holder
+    /// poisons nothing into a process abort.
+    #[test]
+    fn lsp_stdio_a_poisoned_queue_lock_recovers_and_serves() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let provider = build_provider(&faces);
+        // Poison the workspace-queue table through a panicked holder: the
+        // guard is plain data, so recovery must keep serving.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = provider.queues.lock().expect("poison holder");
+            panic!("deliberate poison of the queue table");
+        }));
+        let result = provider
+            .query(&request(), faces.as_ref())
+            .expect("the poisoned table must not stop the query");
+        assert_eq!(result["kind"], json!("locations"));
         provider.dispose_all();
     }
 

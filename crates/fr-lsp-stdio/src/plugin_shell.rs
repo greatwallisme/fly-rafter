@@ -865,6 +865,12 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     for entry in entries {
         entry.provider.dispose_all();
     }
+    // Each dispose ladder is bounded by its own configured shares plus
+    // the reader-join bound (`Provider::dispose_budget`), so one wedged
+    // server cannot hang the host teardown. The loop itself is
+    // O(instances x ladder bound) with no aggregate cap — a deployment
+    // holding many wedged servers pays the sum, by the same logic that
+    // keeps every configured budget honest.
 }
 
 const unsafe extern "C" fn on_event(

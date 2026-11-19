@@ -46,9 +46,13 @@ pub struct ServerConfig {
     pub max_stderr_bytes: u64,
     /// Largest source file this host will open (bytes).
     pub max_document_bytes: u64,
-    /// Graceful shutdown/exit budget before escalation (ms).
+    /// Graceful shutdown/exit budget before escalation (ms). Honoured in
+    /// full at dispose (no ceiling clamps it); the whole dispose ladder
+    /// is bounded by this share plus twice the kill grace plus a 500 ms
+    /// reader-join bound.
     pub shutdown_timeout_ms: u64,
-    /// Request-cancel and SIGTERM-to-SIGKILL grace (ms).
+    /// Request-cancel and SIGTERM-to-SIGKILL grace (ms). Also bounds both
+    /// dispose waits (see `shutdown_timeout_ms` for the ladder bound).
     pub kill_grace_ms: u64,
 }
 

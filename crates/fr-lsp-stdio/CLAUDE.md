@@ -30,7 +30,7 @@ stdio LSP provider：按工作区进程池与瞬态文档查询。
 - QUERY 的必填字段（operation 四值词表 / file_path / position 两个非负坐标 / workspace_root / language_id）在此面再次校验（`fr_wire::services::lsp::validate_query`，与 fr-lsp 同一份）；缺字段不得降级为默认值。
 - abort 探针不可达不计为取消：首次故障熔断该次调用轮询、写一行诊断，查询仍由自身 deadline 结算。
 - 每 provider 每 canonical workspace 至多一个进程（single-flight）。
-- 瞬态文档必须成对打开/关闭；进程在 teardown 时回收，优雅 `shutdown` 腿用 `shutdown-timeout-ms`、`kill_grace_ms` 只用于取消 grace 与终止阶梯。
+- 瞬态文档必须成对打开/关闭；进程在 teardown 时回收，优雅 `shutdown` 腿用 `shutdown-timeout-ms`、`kill_grace_ms` 只用于取消 grace 与终止阶梯；dispose 阶梯自身有界 = 配置份额 + 2×kill_grace + 500ms reader-join 上界（超时的 reader 弃线并写诊断，其后到达的 subprocess 错误属预期可忽略）；配置份额不被任何上限钳制。
 - `pending` 行必须在每条返回路径回收（写失败、预算耗尽、取消 grace 都算）。
 - 出站帧必须是无损 UTF-8：`write_stdin` 拒绝非法字节而不是做有损替换。
 - 只做只读查询，不提供写操作。
