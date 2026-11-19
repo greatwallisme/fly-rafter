@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -180,7 +181,7 @@ impl DomainFacility {
             PreparedDomain {
                 facility,
                 spec,
-                unit,
+                unit: Some(unit),
                 records,
                 global,
                 emit,
@@ -241,9 +242,33 @@ impl DomainFacility {
         for (_, domain) in domains {
             domain.close();
         }
+        // Reservations go first: every stashed prepared open's `Drop`
+        // removes its own name from `reserved` (idempotent), so clearing
+        // the reservation set before draining leaves no window where a
+        // drained-but-not-yet-dropped entry is guarded by nothing.
         let mut reserved = self.reserved.lock().map_err(locked_facility)?;
         reserved.clear();
         drop(reserved);
+        // Drain the prepared-open stash outside every lock: each drained
+        // value's `Drop` re-enters the facility locks, and dropping it
+        // under its own lock would deadlock. Draining also breaks the
+        // facility cycle (a stashed prepared open holds an `Arc` back to
+        // this facility), so teardown can actually free the facility. A
+        // poisoned pending lock degrades to a stderr line instead of
+        // aborting the teardown half-done — the reservation set is
+        // already cleared either way.
+        let stashed = match self.pending.lock() {
+            Ok(mut pending) => std::mem::take(&mut *pending),
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "fr: storage: teardown: prepared-open drain skipped, \
+                     pending lock poisoned: {error}"
+                );
+                HashMap::new()
+            }
+        };
+        drop(stashed);
         Ok(())
     }
 }
@@ -277,13 +302,19 @@ pub struct SnapshotPayload {
     pub global: Option<Value>,
 }
 
-/// A reserved open awaiting consumer record validation: everything
-/// [`Domain::open`] needs, stashed until the commit or refusal.
+/// A reserved open awaiting consumer record validation.
+///
+/// Everything [`Domain::open`] needs, stashed until the commit or
+/// refusal. The unit sits behind an `Option` so the commit can take it
+/// out: a type implementing `Drop` cannot be destructured or moved out
+/// of, and the unit must move into the domain by value.
 pub struct PreparedDomain {
     facility: Arc<DomainFacility>,
     /// The validated spec.
     pub spec: DomainSpec,
-    unit: JsonUnit,
+    /// `Some` until the commit takes it into the domain or the refuse /
+    /// `Drop` paths close it.
+    unit: Option<JsonUnit>,
     /// The stored records per declared table (raw, unvalidated).
     pub records: HashMap<String, HashMap<String, Value>>,
     /// The stored global (raw, unvalidated); `None` until first written.
@@ -309,28 +340,60 @@ impl PreparedDomain {
     ///
     /// Propagates [`Domain::open`] and facility registration failures;
     /// a rejected commit releases the name reservation.
-    pub fn commit(self) -> Result<Domain, FrStorageError> {
+    pub fn commit(mut self) -> Result<Domain, FrStorageError> {
+        // Taking the unit marks the prepared open consumed: the name's
+        // fate is now this function's job (success hands the unit to
+        // the domain; any failure path releases the reservation itself),
+        // so the `Drop` must not release it again. A `Drop` type's
+        // fields cannot move out, so the unit comes out through
+        // `Option::take`, the records through `mem::take`, and the emit
+        // face through a reference-count clone (an `Arc` clone is the
+        // sanctioned share, not a resource handoff).
+        let Some(unit) = self.unit.take() else {
+            return Err(FrStorageError::new(
+                FrStorageErrorCode::Closed,
+                "prepared open is already consumed",
+            ));
+        };
+        let records = std::mem::take(&mut self.records);
+        let emit = Arc::clone(&self.emit);
         let name = self.spec.name.clone();
-        let facility = Arc::clone(&self.facility);
+        let on_close_facility = Arc::clone(&self.facility);
         let on_close: OnClose = Arc::new(move || {
             // The onClosed hook runs strictly after teardown completes:
             // the name frees up for reopening only once the domain is
             // fully closed.
-            if let Ok(mut domains) = facility.domains.lock() {
+            if let Ok(mut domains) = on_close_facility.domains.lock() {
                 domains.remove(&name);
             }
-            if let Ok(mut reserved) = facility.reserved.lock() {
+            if let Ok(mut reserved) = on_close_facility.reserved.lock() {
                 reserved.remove(&name);
             }
         });
-        let domain = Domain::open(
-            &self.spec,
-            self.unit,
-            self.records,
-            self.emit,
-            Some(on_close),
-        )?;
-        self.facility.register(domain.clone())?;
+        let domain = match Domain::open(&self.spec, unit, records, emit, Some(on_close)) {
+            Ok(domain) => domain,
+            Err(error) => {
+                // The domain never took ownership of the unit: the unit
+                // itself was already dropped by the failed open (its
+                // close stamp is moot post-drop and the on-disk state is
+                // untouched by an aborted commit), so the prepared
+                // open's remaining cleanup duty is the name — the same
+                // release a `Drop` would have performed.
+                if let Ok(mut pending) = self.facility.pending.lock() {
+                    pending.remove(&self.spec.name);
+                }
+                let _ = self.facility.release(&self.spec.name);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.facility.register(domain.clone()) {
+            // Register is the last fallible step; with the unit taken,
+            // this arm owns the cleanup: stop the domain's write-chain
+            // worker and free the name reservation.
+            domain.close();
+            let _ = self.facility.release(&self.spec.name);
+            return Err(error);
+        }
         if let Ok(mut reserved) = self.facility.reserved.lock() {
             reserved.remove(domain.name());
         }
@@ -339,9 +402,31 @@ impl PreparedDomain {
 
     /// Abandons the prepared open (the consumer's invalid-record
     /// refusal): releases the reservation and closes the unit.
-    pub fn refuse(self) {
-        self.unit.close();
+    pub fn refuse(&mut self) {
+        if let Some(unit) = self.unit.take() {
+            unit.close();
+        }
         let _ = self.facility.release(&self.spec.name);
+    }
+}
+
+impl Drop for PreparedDomain {
+    fn drop(&mut self) {
+        // An unconsumed prepared open (a prepare result the caller never
+        // retrieved, or a `take_prepared` value dropped without a
+        // commit/refuse) must not hold the domain name forever: undo
+        // everything the prepare phase reserved. `refuse` empties the
+        // unit first, so a unit still present here means the commit or
+        // refusal never ran. Lock failures degrade to the unit close
+        // alone — the reservation release is best-effort here; the unit
+        // close is the invariant that matters.
+        if let Some(unit) = self.unit.take() {
+            if let Ok(mut pending) = self.facility.pending.lock() {
+                pending.remove(&self.spec.name);
+            }
+            let _ = self.facility.release(&self.spec.name);
+            unit.close();
+        }
     }
 }
 
@@ -443,6 +528,69 @@ mod tests {
             .take_prepared("schedule")
             .unwrap_or_else(|e| panic!("{e}"))
             .refuse();
+        let _snapshot = facility.prepare(spec()).unwrap_or_else(|e| panic!("{e}"));
+        facility
+            .take_prepared("schedule")
+            .unwrap_or_else(|e| panic!("{e}"))
+            .refuse();
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn an_unconsumed_prepared_open_releases_the_name_on_drop() {
+        let (facility, root, _events) = mounted();
+        let _snapshot = facility.prepare(spec()).unwrap_or_else(|e| panic!("{e}"));
+        // The prepared open is taken but neither committed nor refused:
+        // its drop must undo the reservation (the permanent-name-hold
+        // leak the two-phase protocol carried before the `Drop`).
+        drop(
+            facility
+                .take_prepared("schedule")
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        // The name is free again: a fresh prepare succeeds and a second
+        // concurrent prepare is refused (proof the reservation went
+        // away, not just the stash entry).
+        let _snapshot = facility.prepare(spec()).unwrap_or_else(|e| panic!("{e}"));
+        let again = facility.prepare(spec());
+        assert_eq!(
+            again.unwrap_err().code,
+            FrStorageErrorCode::AlreadyOpen,
+            "a dropped unconsumed prepared open must release the name reservation"
+        );
+        facility
+            .take_prepared("schedule")
+            .unwrap_or_else(|e| panic!("{e}"))
+            .refuse();
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn a_never_taken_prepared_open_releases_the_name_on_drop() {
+        let (facility, root, _events) = mounted();
+        // The snapshot comes back but the second phase never runs: the
+        // stashed prepared open would hold the name forever without the
+        // `close_all` drain (and would keep the facility itself alive
+        // through the `Arc` cycle).
+        let _snapshot = facility.prepare(spec()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            facility
+                .pending
+                .lock()
+                .unwrap_or_else(|_| panic!("poisoned"))
+                .contains_key("schedule"),
+            "the prepare phase stashes the prepared open by name"
+        );
+        facility.close_all().unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            facility
+                .pending
+                .lock()
+                .unwrap_or_else(|_| panic!("poisoned"))
+                .is_empty(),
+            "close_all must drain the prepared-open stash"
+        );
+        // The name is free again after the drain.
         let _snapshot = facility.prepare(spec()).unwrap_or_else(|e| panic!("{e}"));
         facility
             .take_prepared("schedule")

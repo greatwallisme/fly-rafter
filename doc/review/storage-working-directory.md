@@ -56,6 +56,8 @@
 
 2. **`PreparedDomain` 没有 `Drop`：漏掉 commit/refuse 的 prepared open 永久占住域名（已实证）** — `crates/fr-storage/src/facility.rs:114`
 
+   > **已修（2026-11-19 review-leftover-remediation Phase 4）**：`PreparedDomain.unit` 改 `Option<JsonUnit>` 并实现 `Drop`（未消费即摘 pending、释放 reservation、关 unit）；`commit`/`refuse` 先消费再清理；`close_all` 锁外 drain pending。钉测 ×2，变异校验红→绿。
+
    `prepare` 在 reservation 之外还往 `pending` 塞一份 `PreparedDomain`（`facility.rs:113-117`）；`PreparedDomain` 既无 `Drop`，`release` 也只清 `reserved`、不清 `pending`。所以只要消费方拿到快照后没走 `METHOD_COMMIT`/`METHOD_REFUSE`（require 失败、进程内 panic、调用方提前返回），该域名的 `reserved` + `pending` 条目就永久留在 facility 里。
 
    真实 `StorageDomainService` 探针（临时测试，已删除）：
@@ -91,6 +93,8 @@
    修法：`hasGlobal` 为假时返回 `"global": null`（`global_get` 的 `MissingKey` 与「读到空」区分开），或对 `global_get` 的 `MissingKey` 做特殊处理。
 
 4. **`fr-system-prompt` 的 owner 键控释放漏掉 context：重激活必撞 duplicate-name** — `crates/fr-system-prompt/src/service.rs:375`（`owners` 只存 section）、`crates/fr-system-prompt/src/registry.rs:511`（context 重复即拒绝）
+
+   > **已修（2026-11-19 review-leftover-remediation Phase 4）**：`owners` 记录带 `OwnedKind` 判别（context/section），`register_context` 成功即按 `caller_activation()` 记账，release/forget/prune 按 kind 分派；fr-sandbox / fr-approval / fr-working-directory / fr-subagent 四消费方均在 context 注册后补 `watch(system-prompt, METHOD_RELEASE_BY_OWNER)`。钉测 ×4 + wiring/outbound 钉测 ×6，变异校验红→绿。
 
    `owners: HashMap<u64, Vec<(String, Option<String>)>>` 只在 `register_section_call`（`service.rs:554-576`）里写入；`METHOD_REGISTER_CONTEXT` 走 `register_call`（`service.rs:467`），注册后**不做任何 owner 记账**。`release_by_owner_call`（`service.rs:581`）因此只 `unregister_section_scoped`，context 不动。
 

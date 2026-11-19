@@ -110,6 +110,27 @@ impl Outbound {
             ))
         }
     }
+
+    /// Registers one kernel teardown delivery: when this activation is
+    /// disposed (including the failed-setup effect rollback), the kernel
+    /// calls `method` on `service` with `{"owner": <this activation>}`.
+    ///
+    /// # Errors
+    ///
+    /// The host refusal status.
+    pub fn watch(&self, service: &str, method: u32) -> Result<(), String> {
+        // SAFETY: the copied vtable is live for the activation; the
+        // name is a read-only byte string for the call's duration.
+        let status =
+            unsafe { (self.0.watch)(self.0.host_handle, service.as_ptr(), service.len(), method) };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "watch {service}#{method} failed with host status {status}"
+            ))
+        }
+    }
 }
 
 // SAFETY: the ABI vtable contract allows require from any plugin
@@ -258,6 +279,18 @@ pub fn register_projection(outbound: &Outbound) -> Result<(), String> {
 ///
 /// The transport or registry refusal.
 pub fn register_context(outbound: &Outbound) -> Result<(), String> {
+    // The owner-keyed release first: the kernel delivers
+    // `RELEASE_BY_OWNER` through the failed-setup rollback too, so a
+    // refused watch must abort before the context registers — the other
+    // order would park `working-directory:current` in the prompt
+    // registry with no teardown delivery, and every re-activation would
+    // die on the duplicate name (the fr-tools-builtin watch judgment).
+    outbound
+        .watch(
+            system_prompt::SERVICE_NAME,
+            system_prompt::METHOD_RELEASE_BY_OWNER,
+        )
+        .map_err(|detail| format!("context release watch: {detail}"))?;
     outbound
         .require(
             system_prompt::SERVICE_NAME,
@@ -315,4 +348,205 @@ pub fn context_registration_spec() -> Value {
         "interpolate": false,
         "required": true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dougong_abi::STATUS_FAILED;
+    use std::sync::Mutex;
+
+    /// The recorded outbound faces of one scripted host.
+    #[derive(Debug, Default)]
+    struct Recorded {
+        requires: Mutex<Vec<(String, u32)>>,
+        watches: Mutex<Vec<(String, u32)>>,
+        refuse_watch: bool,
+    }
+
+    // SAFETY: the recorded state is only touched behind its mutexes from
+    // the vtable callbacks, which the ABI contract may invoke from any
+    // plugin thread.
+    unsafe impl Send for Recorded {}
+    // SAFETY: same mutex-only access contract as `Send`.
+    unsafe impl Sync for Recorded {}
+
+    unsafe extern "C" fn recording_require(
+        host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the fake vtable's own contract — the handle is the
+        // `Recorded` reference, and the name buffer is valid for
+        // `service_len` per the vtable contract.
+        let recorded = unsafe { &*(host.cast::<Recorded>()) };
+        // SAFETY: the name buffer is valid for `service_len` per the
+        // same vtable contract.
+        let service = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+        };
+        recorded
+            .requires
+            .lock()
+            .expect("lock")
+            .push((service, method));
+        let reply = br"{}";
+        // SAFETY: caller-owned out-buffer contract.
+        if unsafe { dougong_abi::write_out(reply, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            dougong_abi::STATUS_CAPACITY
+        }
+    }
+
+    unsafe extern "C" fn recording_watch(
+        host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+    ) -> i32 {
+        // SAFETY: see `recording_require`.
+        let recorded = unsafe { &*(host.cast::<Recorded>()) };
+        // SAFETY: the name buffer is valid for `service_len` per the
+        // same vtable contract.
+        let service = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+        };
+        recorded
+            .watches
+            .lock()
+            .expect("lock")
+            .push((service, method));
+        if recorded.refuse_watch {
+            STATUS_FAILED
+        } else {
+            super::STATUS_OK
+        }
+    }
+
+    const unsafe extern "C" fn quiet_realm_spawn(
+        _host: *mut std::os::raw::c_void,
+        _realm: u64,
+        _path: *const u8,
+        _path_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        STATUS_OK
+    }
+
+    const unsafe extern "C" fn quiet_realm_retire(
+        _host: *mut std::os::raw::c_void,
+        _child: u64,
+    ) -> i32 {
+        STATUS_OK
+    }
+
+    const unsafe extern "C" fn quiet_realm_require(
+        _host: *mut std::os::raw::c_void,
+        _realm: u64,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        STATUS_OK
+    }
+
+    fn recorded_exports(recorded: &'static Recorded) -> HostExports {
+        HostExports {
+            host_handle: std::ptr::from_ref(recorded)
+                .cast::<std::os::raw::c_void>()
+                .cast_mut(),
+            require: recording_require,
+            emit: unused_emit,
+            grant: unused_grant,
+            watch: recording_watch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+            ..fr_wire::vtable::inert_host_exports()
+        }
+    }
+
+    const extern "C" fn unused_emit(
+        _host: *mut std::os::raw::c_void,
+        _event: *const u8,
+        _event_len: usize,
+        _payload: *const u8,
+        _payload_len: usize,
+    ) -> i32 {
+        STATUS_FAILED
+    }
+
+    const extern "C" fn unused_grant(
+        _host: *mut std::os::raw::c_void,
+        _target: *const u8,
+        _target_len: usize,
+        _granted: *const u8,
+        _granted_len: usize,
+    ) -> i32 {
+        STATUS_FAILED
+    }
+
+    /// The context registration is watch-covered: `register_context`
+    /// requires `REGISTER_CONTEXT` and then registers the owner-keyed
+    /// release (the teardown counterpart that keeps a disposed
+    /// activation's context from blocking the re-activation).
+    #[test]
+    fn register_context_pairs_the_require_with_the_release_watch() {
+        let recorded: &'static Recorded = Box::leak(Box::default());
+        let outbound = Outbound::new(recorded_exports(recorded));
+        register_context(&outbound).expect("context registration");
+        assert_eq!(
+            recorded.requires.lock().expect("lock").as_slice(),
+            &[(
+                system_prompt::SERVICE_NAME.to_owned(),
+                system_prompt::METHOD_REGISTER_CONTEXT
+            )],
+        );
+        assert_eq!(
+            recorded.watches.lock().expect("lock").as_slice(),
+            &[(
+                system_prompt::SERVICE_NAME.to_owned(),
+                system_prompt::METHOD_RELEASE_BY_OWNER
+            )],
+            "the context registration must be covered by the owner-keyed release watch"
+        );
+    }
+
+    /// A refused watch declines the registration (fail-closed, same as
+    /// the require refusal).
+    #[test]
+    fn a_refused_release_watch_declines_the_context_registration() {
+        let recorded: &'static Recorded = Box::leak(Box::new(Recorded {
+            refuse_watch: true,
+            ..Recorded::default()
+        }));
+        let outbound = Outbound::new(recorded_exports(recorded));
+        let error = register_context(&outbound).expect_err("refused watch");
+        assert!(
+            error.contains("watch"),
+            "the watch refusal surfaces: {error}"
+        );
+        // The watch runs before the registration: the refused activation
+        // leaves nothing in the prompt registry, so the failed-setup
+        // rollback re-opens cleanly instead of parking the context name
+        // until process restart.
+        assert!(
+            recorded.requires.lock().expect("lock").is_empty(),
+            "a refused watch must abort before the context registers"
+        );
+    }
 }

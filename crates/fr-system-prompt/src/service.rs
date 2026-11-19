@@ -362,6 +362,18 @@ struct Preparation {
     excluded_scopes: HashSet<String>,
 }
 
+/// One owner-keyed registration record: the name plus its registry
+/// family, so the release path un-registers the right table (a context
+/// and a section may share a name without colliding here).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwnedKind {
+    /// A dynamic context (`METHOD_REGISTER_CONTEXT`).
+    Context,
+    /// A static section (`METHOD_REGISTER_SECTION`); the optional scope
+    /// rides the section's per-session registration.
+    Section(Option<String>),
+}
+
 /// The service state: the registry, the compose configuration, per-session
 /// state, the filesystem seam, and the copied require vtable.
 pub struct PromptService {
@@ -370,9 +382,10 @@ pub struct PromptService {
     sessions: std::collections::HashMap<String, SessionState>,
     seam: Box<dyn FileSeam>,
     require: Option<RequireSeam>,
-    /// Owner-keyed section registrations (the ABI v8 `watch` release
-    /// face); an unattached service records none.
-    owners: std::collections::HashMap<u64, Vec<(String, Option<String>)>>,
+    /// Owner-keyed registrations (the ABI v8 `watch` release face),
+    /// covering both registry families the watch release must undo; an
+    /// unattached service records none.
+    owners: std::collections::HashMap<u64, Vec<(String, OwnedKind)>>,
 }
 
 impl std::fmt::Debug for PromptService {
@@ -479,14 +492,7 @@ pub fn serve(
             encode(&assembly)
         }
         METHOD_REGISTER_SECTION => register_section_call(payload, service),
-        METHOD_REGISTER_CONTEXT => register_call(
-            payload,
-            |registry, spec| {
-                let spec: PromptContextSpec = spec;
-                registry.register_context(spec)
-            },
-            service,
-        ),
+        METHOD_REGISTER_CONTEXT => register_context_call(payload, service),
         METHOD_REGISTER_VARIABLE => {
             let request: RegisterVariableRequest = decode(payload)?;
             let result = match request {
@@ -520,9 +526,9 @@ pub fn serve(
                     forget_section_owner(service, &name, session_id.as_deref());
                 }
                 UnregisterKind::Context => {
-                    service
-                        .registry
-                        .unregister_context(&request.name.unwrap_or_default());
+                    let name = request.name.unwrap_or_default();
+                    service.registry.unregister_context(&name);
+                    forget_context_owner(service, &name);
                 }
                 UnregisterKind::Variable => {
                     service
@@ -578,21 +584,42 @@ fn register_section_call(
         .registry
         .register_section(spec)
         .map_err(|error| ServiceError(error.0))?;
-    if let Some(seam) = service.require
-        && let Some(owner) = seam.caller_activation()
-    {
-        service
-            .owners
-            .entry(owner)
-            .or_default()
-            .push((name, session_id));
-    }
+    record_owner(service, name, OwnedKind::Section(session_id));
     prune_dead_owners(service);
     encode(&serde_json::json!({}))
 }
 
-/// Releases every section registration recorded for one owner; an
-/// unknown owner is a no-op (the kernel delivery is idempotent).
+/// The context registration arm: registers, then records the inbound
+/// caller activation as the owner (the same `watch` release key the
+/// section arm records; without it a disposed activation's contexts
+/// survive teardown and the re-activation dies on the duplicate name).
+fn register_context_call(
+    payload: &[u8],
+    service: &mut PromptService,
+) -> Result<Vec<u8>, ServiceError> {
+    let spec: PromptContextSpec = decode(payload)?;
+    let name = spec.name.clone();
+    service
+        .registry
+        .register_context(spec)
+        .map_err(|error| ServiceError(error.0))?;
+    record_owner(service, name, OwnedKind::Context);
+    prune_dead_owners(service);
+    encode(&serde_json::json!({}))
+}
+
+/// Records the inbound caller activation as one registration's owner
+/// (an unattached seam — the direct-test face — records none).
+fn record_owner(service: &mut PromptService, name: String, kind: OwnedKind) {
+    if let Some(seam) = service.require
+        && let Some(owner) = seam.caller_activation()
+    {
+        service.owners.entry(owner).or_default().push((name, kind));
+    }
+}
+
+/// Releases every registration recorded for one owner; an unknown
+/// owner is a no-op (the kernel delivery is idempotent).
 fn release_by_owner_call(
     payload: &[u8],
     service: &mut PromptService,
@@ -603,13 +630,23 @@ fn release_by_owner_call(
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| ServiceError("release payload requires an owner".to_owned()))?;
     let entries = service.owners.remove(&owner).unwrap_or_default();
-    for (name, session_id) in entries {
-        service
-            .registry
-            .unregister_section_scoped(&name, session_id.as_deref());
+    for (name, kind) in entries {
+        release_owned(service, &name, &kind);
     }
     prune_dead_owners(service);
     encode(&serde_json::json!({}))
+}
+
+/// Un-registers one owner-recorded name from its registry family.
+fn release_owned(service: &mut PromptService, name: &str, kind: &OwnedKind) {
+    match kind {
+        OwnedKind::Context => service.registry.unregister_context(name),
+        OwnedKind::Section(session_id) => {
+            service
+                .registry
+                .unregister_section_scoped(name, session_id.as_deref());
+        }
+    }
 }
 
 /// Forgets the owner record of one explicitly unregistered section (the
@@ -618,9 +655,33 @@ fn release_by_owner_call(
 fn forget_section_owner(service: &mut PromptService, name: &str, session_id: Option<&str>) {
     let mut emptied = Vec::new();
     for (owner, entries) in &mut service.owners {
+        if let Some(index) = entries.iter().position(|(registered, kind)| match kind {
+            OwnedKind::Section(scope) => registered == name && scope.as_deref() == session_id,
+            OwnedKind::Context => false,
+        }) {
+            entries.remove(index);
+            if entries.is_empty() {
+                emptied.push(*owner);
+            }
+            break;
+        }
+    }
+    for owner in emptied {
+        service.owners.remove(&owner);
+    }
+}
+
+/// Forgets the owner record of one explicitly unregistered context (the
+/// matching arm of [`forget_section_owner`]): without it the stale record
+/// would make a later release/prune for this owner un-register whatever
+/// context then holds the name — possibly a different owner's live
+/// registration.
+fn forget_context_owner(service: &mut PromptService, name: &str) {
+    let mut emptied = Vec::new();
+    for (owner, entries) in &mut service.owners {
         if let Some(index) = entries
             .iter()
-            .position(|(registered, scope)| registered == name && scope.as_deref() == session_id)
+            .position(|(registered, kind)| registered == name && matches!(kind, OwnedKind::Context))
         {
             entries.remove(index);
             if entries.is_empty() {
@@ -635,7 +696,7 @@ fn forget_section_owner(service: &mut PromptService, name: &str, session_id: Opt
 }
 
 /// Drops owner entries whose activation is gone (an orphaned teardown
-/// past the kernel's cleanup budget) and their sections.
+/// past the kernel's cleanup budget) and their registrations.
 fn prune_dead_owners(service: &mut PromptService) {
     let Some(seam) = service.require else {
         return;
@@ -648,23 +709,10 @@ fn prune_dead_owners(service: &mut PromptService) {
         .collect();
     for owner in dead {
         let entries = service.owners.remove(&owner).unwrap_or_default();
-        for (name, session_id) in entries {
-            service
-                .registry
-                .unregister_section_scoped(&name, session_id.as_deref());
+        for (name, kind) in &entries {
+            release_owned(service, name, kind);
         }
     }
-}
-
-/// One registration arm shared by the section/context families.
-fn register_call<T: serde::de::DeserializeOwned>(
-    payload: &[u8],
-    apply: impl FnOnce(&mut SystemPromptRegistry, T) -> Result<(), crate::interpolate::PromptError>,
-    service: &mut PromptService,
-) -> Result<Vec<u8>, ServiceError> {
-    let spec: T = decode(payload)?;
-    apply(&mut service.registry, spec).map_err(|error| ServiceError(error.0))?;
-    encode(&serde_json::json!({}))
 }
 
 /// The compose method arm, split from `serve` for the line budget.
@@ -1233,6 +1281,145 @@ mod tests {
         // A repeated release and an unknown owner are no-ops.
         serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":7}"#).expect("release again");
         serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":99}"#).expect("unknown owner");
+    }
+
+    #[test]
+    fn release_by_owner_also_releases_the_owners_contexts() {
+        let mut service = service(MemoryFs::new());
+        service.attach_require_seam(owner_seam());
+        let spec = serde_json::json!({
+            "name": "sandbox:policy",
+            "order": 110.0,
+            "text": {"textProvider": {"service": "fr-sandbox", "method": 1}},
+        });
+        serve(
+            &mut service,
+            METHOD_REGISTER_CONTEXT,
+            spec.to_string().as_bytes(),
+        )
+        .expect("register context");
+        // The registration is owner-recorded (the watch release key).
+        assert_eq!(
+            service.owners[&7],
+            vec![("sandbox:policy".to_owned(), OwnedKind::Context)],
+            "a context registration records its caller activation as the owner"
+        );
+        // The watch delivery releases the context: the same name
+        // registers again (the re-activation after a dispose).
+        serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":7}"#).expect("release");
+        assert!(service.owners.is_empty());
+        serve(
+            &mut service,
+            METHOD_REGISTER_CONTEXT,
+            spec.to_string().as_bytes(),
+        )
+        .expect("re-register after release");
+    }
+
+    #[test]
+    fn release_by_owner_keeps_section_and_context_records_apart() {
+        let mut service = service(MemoryFs::new());
+        service.attach_require_seam(owner_seam());
+        // Same name in both families: the release must undo both, each
+        // through its own registry table.
+        let context = serde_json::json!({"name": "shared", "order": 5.0, "text": "context"});
+        serve(
+            &mut service,
+            METHOD_REGISTER_CONTEXT,
+            context.to_string().as_bytes(),
+        )
+        .expect("register context");
+        let section = serde_json::json!({"name": "shared", "order": 6.0, "text": "section"});
+        serve(
+            &mut service,
+            METHOD_REGISTER_SECTION,
+            section.to_string().as_bytes(),
+        )
+        .expect("register section");
+        assert_eq!(
+            service.owners[&7].len(),
+            2,
+            "both registrations are owner-recorded"
+        );
+        serve(&mut service, METHOD_RELEASE_BY_OWNER, br#"{"owner":7}"#).expect("release");
+        serve(
+            &mut service,
+            METHOD_REGISTER_CONTEXT,
+            context.to_string().as_bytes(),
+        )
+        .expect("context name is free");
+        serve(
+            &mut service,
+            METHOD_REGISTER_SECTION,
+            section.to_string().as_bytes(),
+        )
+        .expect("section name is free");
+    }
+
+    #[test]
+    fn an_unowned_context_registration_records_no_owner() {
+        // No require seam attached (the direct-test face): the context
+        // registers but nothing is owner-recorded, matching the section
+        // arm's behavior.
+        let mut service = service(MemoryFs::new());
+        let spec = serde_json::json!({"name": "bare", "order": 1.0, "text": "bare"});
+        serve(
+            &mut service,
+            METHOD_REGISTER_CONTEXT,
+            spec.to_string().as_bytes(),
+        )
+        .expect("register context");
+        assert!(service.owners.is_empty());
+    }
+
+    #[test]
+    fn an_explicit_context_unregister_forgets_the_owner_record() {
+        let mut service = service(MemoryFs::new());
+        service.attach_require_seam(owner_seam());
+        let spec = serde_json::json!({"name": "shared", "order": 5.0, "text": "context"});
+        serve(
+            &mut service,
+            METHOD_REGISTER_CONTEXT,
+            spec.to_string().as_bytes(),
+        )
+        .expect("register context");
+        let unregister = serde_json::json!({"kind": "context", "name": "shared"});
+        serve(
+            &mut service,
+            METHOD_UNREGISTER,
+            unregister.to_string().as_bytes(),
+        )
+        .expect("unregister context");
+        // The owner record went with it: a later release for this owner
+        // must not un-register whatever context then holds the name
+        // (possibly another owner's re-registration).
+        assert!(
+            service.owners.is_empty(),
+            "an explicit context unregister must forget the owner record"
+        );
+        // The cross-owner release hazard is closed: re-register under a
+        // different owner id would survive owner 7's release. The same
+        // name in the section family must not be touched by the context
+        // forget (and vice versa — pinned by
+        // `release_by_owner_keeps_section_and_context_records_apart`).
+        let section = serde_json::json!({"name": "shared", "order": 6.0, "text": "section"});
+        serve(
+            &mut service,
+            METHOD_REGISTER_SECTION,
+            section.to_string().as_bytes(),
+        )
+        .expect("register section under the same owner");
+        serve(
+            &mut service,
+            METHOD_UNREGISTER,
+            unregister.to_string().as_bytes(),
+        )
+        .expect("unregister context (absent now)");
+        assert_eq!(
+            service.owners[&7].len(),
+            1,
+            "a context unregister must not erase the same-named section's record"
+        );
     }
 
     #[test]

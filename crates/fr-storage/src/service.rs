@@ -173,7 +173,7 @@ impl StorageDomainService {
     /// Refuses one prepared open (the consumer hit an invalid record).
     fn refuse(&self, request: &Value) -> Result<Value, String> {
         let name = string_field(request, "name")?;
-        let prepared = self
+        let mut prepared = self
             .facility
             .take_prepared(&name)
             .map_err(|error| error.to_string())?;

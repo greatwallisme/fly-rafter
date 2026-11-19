@@ -27,7 +27,7 @@ system-prompt 服务工件：有序 section/context 组装、严格插值、工�
 - 组装（step 边界）：取已注册 textProvider 输出 → 严格插值 → 按 order 排序 → join 为 prompt + context。
 - 工作区指令：compose 为带 `<system-reminder>` 框架的用户消息（`Instructions from: AGENTS.md`），不是 system/runtime-context section。
 - 刷新与注册变更经服务方法面传播到 loop。
-- section 注册按入站 `caller_activation` 记录 owner；`RELEASE_BY_OWNER`（10）是 ABI v8 `watch` 交付目标，注销该 owner 的全部 section（未知 owner 幂等）；显式 section 注销同步 forget owner 条目（fr-mcp-mount 连接 dispose 路径）。
+- section 与 context 注册都按入站 `caller_activation` 记录 owner（`OwnedKind` 判别注册族）；`RELEASE_BY_OWNER`（10）是 ABI v8 `watch` 交付目标，按记录的族注销该 owner 的全部 section/context（未知 owner 幂等）；显式 section/context 注销同步 forget 对应 owner 条目（fr-mcp-mount 连接 dispose 路径），防止 stale 记录跨 owner 误删同名注册。
 
 ## 失败路径与不变量
 

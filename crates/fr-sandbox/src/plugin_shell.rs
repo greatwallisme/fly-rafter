@@ -106,6 +106,29 @@ impl HostLink {
         }
     }
 
+    /// Registers one kernel teardown delivery: when this activation is
+    /// disposed (including the failed-setup effect rollback), the kernel
+    /// calls `method` on `service` with `{"owner": <this activation>}`.
+    pub(crate) fn watch(&self, service: &str, method: u32) -> Result<(), String> {
+        // SAFETY: the copied vtable is live for the activation; the
+        // name is a read-only byte string for the call's duration.
+        let status = unsafe {
+            (self.host.watch)(
+                self.host.host_handle,
+                service.as_ptr(),
+                service.len(),
+                method,
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "watch {service}#{method} failed with host status {status}"
+            ))
+        }
+    }
+
     /// Performs one synchronous cross-plugin call (growable buffer
     /// protocol).
     pub(crate) fn require(
@@ -287,6 +310,22 @@ impl ShellState {
             fr_wire::services::session_persistence::SERVICE_NAME,
             fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES,
             &bytes,
+        )
+        .ok()?;
+
+        // The owner-keyed release first: the kernel delivers
+        // `RELEASE_BY_OWNER` through the failed-setup rollback too, so a
+        // refused watch must abort before the context registers — the
+        // other order would park `sandbox:policy` in the prompt registry
+        // with no teardown delivery, and every re-activation would die on
+        // the duplicate name (the dsh `registerProvider` effect
+        // registers before contributing; the fr-tools-builtin watch
+        // judgment). The delivery itself releases whatever this
+        // activation owns at teardown, so the one watch covers every
+        // later registration.
+        link.watch(
+            fr_wire::services::system_prompt::SERVICE_NAME,
+            fr_wire::services::system_prompt::METHOD_RELEASE_BY_OWNER,
         )
         .ok()?;
 
@@ -634,6 +673,7 @@ mod tests {
     struct FakeHost {
         grants: Mutex<Vec<(String, String)>>,
         requires: Mutex<Vec<Outbound>>,
+        watches: Mutex<Vec<(String, u32)>>,
     }
 
     // SAFETY: the recorded state is only touched behind its mutexes from
@@ -648,6 +688,26 @@ mod tests {
     struct Wiring {
         grants: Vec<(String, String)>,
         requires: Vec<Outbound>,
+        watches: Vec<(String, u32)>,
+    }
+
+    unsafe extern "C" fn fake_watch(
+        host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+    ) -> i32 {
+        // SAFETY: the fake vtable's own contract — the handle is the
+        // FakeHost reference set in `linked_state`, and the name buffer
+        // is valid for `service_len` per the vtable contract.
+        let host = unsafe { &*(host.cast::<FakeHost>()) };
+        // SAFETY: the name buffer is valid for `service_len` per the
+        // vtable contract.
+        let service = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len)).into_owned()
+        };
+        host.watches.lock().expect("lock").push((service, method));
+        dougong_abi::STATUS_OK
     }
 
     fn fake_exports(host: &'static FakeHost) -> HostExports {
@@ -658,6 +718,7 @@ mod tests {
             require: fake_require,
             emit: fake_emit,
             grant: fake_grant,
+            watch: fake_watch,
             dispatch: noop_dispatch,
             realm_spawn: quiet_realm_spawn,
             realm_retire: quiet_realm_retire,
@@ -686,6 +747,7 @@ mod tests {
         let wiring = Wiring {
             grants: host.grants.lock().expect("lock").clone(),
             requires: host.requires.lock().expect("lock").clone(),
+            watches: host.watches.lock().expect("lock").clone(),
         };
         (state, wiring)
     }
@@ -832,6 +894,14 @@ mod tests {
                 "stateVersion": 1,
                 "fold": { "service": SERVICE_NAME, "method": METHOD_FOLD },
             })
+        );
+        // The context rides the owner-keyed release: the kernel delivers
+        // RELEASE_BY_OWNER for this activation on dispose (the teardown
+        // counterpart of the context registration above).
+        assert_eq!(
+            wiring.watches,
+            vec![("system-prompt".to_owned(), 10)],
+            "the context registration is covered by the owner-keyed release watch"
         );
     }
 
