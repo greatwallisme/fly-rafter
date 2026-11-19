@@ -122,6 +122,11 @@ pub struct CompileStage {
     pub model_facts: serde_json::Value,
     /// The entry kind the profile selected (Q1A).
     pub entry: EntryKind,
+    /// Composition warnings surfaced on the boot path: an unmatched or
+    /// name-mismatched override (a typo'd `id`) warns and skips, exactly as
+    /// the dump path reports. Exposed so the boot surface can be verified
+    /// without capturing stderr.
+    pub compose_warnings: Vec<String>,
 }
 
 /// The headless entry row id (the entry-facts injection target).
@@ -250,6 +255,10 @@ pub fn compile_stage(
         ));
     }
     let composed = compose(&outcome.layers);
+    // A typo'd override id (`- id: llm-primry`) otherwise falls through
+    // silently and the boot keeps the unpatched defaults. The dump path
+    // already collects these warnings; the boot path must surface them too.
+    warn_composition(&composed.warnings);
     let mut rows = composed.rows;
     // Manifest merge: bundle/profile rows win; the manifest appends only
     // names the composition lacks (dependencies first, order-insensitive
@@ -336,7 +345,16 @@ pub fn compile_stage(
         slot_count,
         model_facts,
         entry,
+        compose_warnings: composed.warnings,
     })
+}
+
+/// Warns one stderr line per composition warning (an unmatched or
+/// name-mismatched override, the dump path's diagnostic on the boot path).
+fn warn_composition(warnings: &[String]) {
+    for warning in warnings {
+        warn_startup(&format!("fr: {warning}"));
+    }
 }
 
 /// Warns one stderr line per tolerated row failure (the pending-slice arm

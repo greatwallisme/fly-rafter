@@ -173,7 +173,7 @@ impl Decl {
                     push(out, path, "expected boolean");
                 }
             }
-            Self::Integer { min } => match value.as_i64() {
+            Self::Integer { min } => match json_integer(value) {
                 Some(int) => {
                     if min.is_some_and(|bound| int < bound) {
                         push(out, path, "integer below the declared minimum");
@@ -219,6 +219,44 @@ impl Decl {
             }
         }
     }
+}
+
+/// The integer a JSON value denotes under the published `"type": "integer"`
+/// document.
+///
+/// JSON Schema calls a value an integer when its numeric value has no
+/// fractional part, so `1.0` is one and `1.5` is not. `as_i64` alone would
+/// refuse `1.0`, making the validator stricter than the schema it publishes —
+/// the two faces of this single-source module must agree.
+fn json_integer(value: &Value) -> Option<i64> {
+    if let Some(int) = value.as_i64() {
+        return Some(int);
+    }
+    // `as i64` saturates at the extremes, so the round trip is the bounds
+    // check: a value outside the i64 range comes back different, and one
+    // inside it comes back exact because `fract() == 0.0`.
+    let float = value.as_f64()?;
+    if float.fract() != 0.0 {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fract() == 0.0 makes the conversion exact, and the round trip below proves the range"
+    )]
+    let int = float as i64;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "comparing back in the f64 domain is the range test itself"
+    )]
+    let round_trip = int as f64;
+    // Bit-exact comparison is the point: a tolerance would accept a float
+    // that is merely near an integer.
+    #[expect(
+        clippy::float_cmp,
+        reason = "an integral float round-trips to the identical f64; a tolerance would admit 1.0000001"
+    )]
+    let exact = round_trip == float;
+    exact.then_some(int)
 }
 
 /// The empty path for the root value (the [`Violation`] path convention).
@@ -626,5 +664,55 @@ mod tests {
         assert!(matches!(validate_line(&turn_only), Ok(FrameKind::Status)));
         let usage = json!({"type": "status", "phase": "step_end", "turn": 3, "step": 1, "usage": {"inputTokens": 1, "outputTokens": 2, "reasoningTokens": 0}});
         assert!(matches!(validate_line(&usage), Ok(FrameKind::Status)));
+    }
+}
+
+#[cfg(test)]
+mod integer_identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn integer_decl() -> Decl {
+        Decl::Integer { min: Some(0) }
+    }
+
+    /// The validator must accept exactly what its published document
+    /// accepts: JSON Schema calls `1.0` an integer, and `as_i64` alone
+    /// rejects it.
+    #[test]
+    fn an_integral_float_is_an_integer() {
+        let decl = integer_decl();
+        let mut out = Vec::new();
+        decl.check(&json!(1.0), "n", &mut out);
+        assert!(out.is_empty(), "1.0 is an integer: {out:?}");
+        let mut out = Vec::new();
+        decl.check(&json!(1.5), "n", &mut out);
+        assert_eq!(out[0].message, "expected integer");
+        let mut out = Vec::new();
+        decl.check(&json!(-0.0), "n", &mut out);
+        assert!(out.is_empty(), "-0.0 is the integer 0: {out:?}");
+        let mut out = Vec::new();
+        decl.check(&json!(0), "n", &mut out);
+        assert_eq!(out, [] as [crate::schema::Violation; 0]);
+    }
+
+    /// The lower bound applies to the integral float too.
+    #[test]
+    fn an_integral_float_below_the_bound_is_rejected() {
+        let decl = integer_decl();
+        let mut out = Vec::new();
+        decl.check(&json!(-2.0), "n", &mut out);
+        assert_eq!(out[0].message, "integer below the declared minimum");
+    }
+
+    /// The document this module publishes says `"type": "integer"`, and the
+    /// validator's answer for `1.0` has to match it.
+    #[test]
+    fn the_published_document_and_the_validator_agree() {
+        let document = integer_decl().document();
+        assert_eq!(document["type"], "integer");
+        let mut out = Vec::new();
+        integer_decl().check(&json!(2.0), "n", &mut out);
+        assert!(out.is_empty(), "the two faces must agree: {out:?}");
     }
 }

@@ -180,7 +180,7 @@ pub enum KnownMessage {
 /// A durable conversation message: known role, or unknown role retained
 /// verbatim (dsh message map is closed over persisted roles; the fallback
 /// exists so a newer writer's log is never silently reshaped).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Message {
     /// A known role, boxed: the message payload dwarfs the verbatim fallback
@@ -188,6 +188,26 @@ pub enum Message {
     Known(Box<KnownMessage>),
     /// An unknown role or shape, retained verbatim.
     Other(RawObject),
+}
+
+/// The `role` tags [`KnownMessage`] recognizes.
+const KNOWN_MESSAGE_ROLES: &[&str] = &["system", "user", "assistant", "developer", "tool"];
+
+impl<'de> Deserialize<'de> for Message {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let role = value.get("role").and_then(serde_json::Value::as_str);
+        if role.is_some_and(|role| KNOWN_MESSAGE_ROLES.contains(&role)) {
+            let known = KnownMessage::deserialize(value).map_err(serde::de::Error::custom)?;
+            return Ok(Self::Known(Box::new(known)));
+        }
+        match value {
+            serde_json::Value::Object(map) => Ok(Self::Other(map)),
+            other => Err(serde::de::Error::custom(format!(
+                "a message must be a JSON object, got {other}"
+            ))),
+        }
+    }
 }
 
 impl KnownMessage {

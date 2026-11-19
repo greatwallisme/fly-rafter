@@ -109,6 +109,48 @@ Scenario: 领域 crate 依赖入口即失败
   当 运行结构检查时
   那么 检查失败，门禁不通过
 
+Scenario: 已知 tag 的畸形载荷不被静默降级
+  Test: a_malformed_known_block_is_an_error
+  假设 wire 载荷的 tag 命名一个已知变体但其字段缺失
+  当 反序列化该载荷时
+  那么 返回错误而非降级为不透明 Other；未知 tag 仍原样保留且往返逐字节不变
+
+Scenario: Union 成员继承 required 语义
+  Test: a_required_union_member_rejects_null
+  假设 一个必填对象键的 schema 是联合类型
+  当 该键取值为 null 时校验
+  那么 校验失败（required 不被联合类型吞掉），可选键仍接受 null
+
+Scenario: 整数校验与发布的 JSON Schema 文档一致
+  Test: an_integral_float_is_an_integer
+  假设 声明的类型为 integer 且值写作 1.0 或 1.5
+  当 校验时
+  那么 1.0 通过、1.5 报 expected integer，与 type integer 文档一致
+
+Scenario: IPv4-compatible 地址段不得判为公网
+  Test: ip_policy_pins_public_unicast_only
+  假设 目标地址落在 ::/96 的 IPv4-compatible 段（如 ::7f00:1）
+  当 判定公网性时
+  那么 判为非公网，SSRF 防护不放行
+
+Scenario: 中止信号先记录原因再发布中止
+  Test: an_aborted_signal_always_carries_its_reason
+  假设 定时器或上游来源中止一个 deadline 信号
+  当 观察 is_aborted 与 reason 时
+  那么 两者一致，先来源的记录先赢，不出现已中止但无原因的可见状态
+
+Scenario: 丢弃的 spill 文件被删除
+  Test: an_over_cap_stream_leaves_no_spill_file
+  假设 一条命令的输出超过 spill 上限而被丢弃
+  当 收集器结束时
+  那么 私有目录不留孤儿文件；上限内完成的 spill 仍保留可读文件
+
+Scenario: 插件行配置在激活期生效
+  Test: setup_honors_the_row_config
+  假设 插件行携带与内置默认不同的配置值
+  当 激活该插件时
+  那么 行值生效而非被校验后丢弃；非法行值拒绝激活
+
 ## Questions
 
 - Source trace: doc/prd.md#21: 质量门、测试组织、对照测试、文档即生成物, doc/prd.md#5.1: 命名规范硬约束, doc/prd.md#1.4: 设计原则 5（质量门零容忍）, confidence: high

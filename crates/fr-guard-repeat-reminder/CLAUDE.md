@@ -24,6 +24,9 @@
 
 ## 失败路径与不变量
 
+- `setup` 读 loader 行配置（`null` 才回落 dsh 烘焙常量）；行值非法则拒绝激活，不静默回落。
+- 配置键用 schema 声明的 kebab `arguments-preview-chars`（camelCase `argumentsPreviewChars` 仅作回退），符合 PRD 19.2 item 3。
+
 - 守卫只建议、绝不否决或改写调用。
 - 被拒绝的调用继续计数（模型反复撞拒绝正是要打断的循环）。
 - 提醒文案分两级（gentle → detailed），不得跳级。

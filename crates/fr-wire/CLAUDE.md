@@ -25,6 +25,9 @@
 
 ## 失败路径与不变量
 
+- `ContentBlock`/`Message`/`TurnEndReason` 的已知/未知合并用手写 `Deserialize`，不用 `#[serde(untagged)]`：untagged 会让「已知 tag + 畸形载荷」落进 `Other`，与「未知 tag」不可区分并掩盖真实缺陷（Phase 16 据此逮出 plan-mode 注入消息缺 `id`）。判据是先看 `type`/`role`/`kind` 标签，已知标签必严格解码，仅未知标签走 `Other` 原样保留。
+
+
 - wire 字段名与取值以 dsh/ACP 逐字为准（联合 tag 含 kebab-case 与 snake_case），是命名规则的豁免面；内部 DTO 仍 snake_case。
 - 可合并的 dsh 联合类型必须带 `Other` 兜底，未知变体原样回传，保证新写入者的日志可回放。
 - 消费方不得手写服务名/方法号；owner 侧本地选择子必须以等值钉测绑定 fr-wire 表。跨 crate 链接两个插件 rlib 会撞 `DOUGONG_PLUGIN_EXPORTS`，共享面只能经 fr-wire 承载。

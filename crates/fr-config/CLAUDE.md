@@ -26,6 +26,12 @@
 
 ## 失败路径与不变量
 
+- `!!js` 子集是「解析 AST → 惰性求值」两阶段：三元只求被选中分支、`??` 在 lhs 非 null 时跳过 rhs（JS 求值序），解析器有 64 层嵌套上限（超限报普通错误，绝不栈溢出 abort）。`==` 是 JS 抽象相等（`"8080" == 8080` 为 true），`===` 才是严格相等。
+- patch 行的 `disabled` 与 `config` 一样接受 `!!js`（合约 `profile_context_boolean_with_negation` 要求），非布尔结果 fail-closed。
+- `.env` 层：空键丢弃（空名无法写入进程环境），name/value 含 NUL 直接拒绝（OS 会静默截断值），非法 UTF-8 按 U+FFFD 替换后继续解析（与 node `readFileSync(...,'utf8')` 同形）。
+- home 路径经词法折叠 `..`，使 `FR_HOME=.../x/..` 与折叠后的路径判等（否则 home 层被读两次、代理豁免失效）。
+- boot 路径必须输出 `compose` 的组合警告（未命中 id / name 不匹配），否则用户补丁静默失效；`CompileStage.compose_warnings` 供测试断言。
+
 - dougong loader 只接受整份 JSON 文档：分层/行覆盖/YAML 语义全部在 fr-config 重建，禁止把分层假设带进 loader。
 - 第一方插件一律 `source.kind=dylib`；`builtin` 源在 fr 装配中从不使用。
 - 未知 profile、坏 YAML、非法行名在组合期报错；工件缺失由 loader 的 failures 面暴露，不静默跳过。

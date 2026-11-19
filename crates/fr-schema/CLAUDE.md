@@ -23,6 +23,9 @@
 
 ## 失败路径与不变量
 
+- `Schema::Union` 下钻时传播 `required`：必填键联合类型的成员不接受 `null`，与自身投影的 JSON Schema 语义一致（旧实现恒传 `false`，让 null 通过）。
+- `json_stream::Decl::Integer` 用 `json_integer` 判定：JSON Schema 里 `1.0` 是整数、`1.5` 不是，必须与发布的 `"type": "integer"` 文档一致（单用 `as_i64` 会拒 `1.0`）。
+
 - 声明是唯一真源：不得为校验与投影各写一份描述。
 - 查无 schema 的插件名在 dump 中标注 `absent`，不得伪造 schema。
 - 计划模式 `section` 曾经被错误钉为 fr-tools-builtin 顶层必填（幽灵必填）——此类跨 crate 假设必须有 crate 侧烘焙事实支撑。

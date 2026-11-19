@@ -167,17 +167,51 @@ pub enum KnownContentBlock {
 
 /// One content block: a known variant, or an unknown plugin-added block
 /// retained verbatim (the dsh content map is merge-extensible).
+///
+/// The `type` tag decides the branch, not "did the payload happen to decode":
+/// a block whose tag names a known variant but whose payload is malformed is
+/// an error, because silently demoting it to `Other` would make it
+/// indistinguishable from a genuinely unknown plugin block and hide the
+/// corruption.
 #[expect(
     clippy::derive_partial_eq_without_eq,
     reason = "the Other fallback embeds serde_json::Map (f64-containing Value), so Eq is not derivable"
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ContentBlock {
     /// A known core block.
     Known(KnownContentBlock),
     /// An unknown block shape, retained verbatim.
     Other(RawObject),
+}
+
+/// The `type` tags [`KnownContentBlock`] recognizes.
+const KNOWN_CONTENT_BLOCK_TAGS: &[&str] = &[
+    "text",
+    "reasoning",
+    "image",
+    "file",
+    "tool-call",
+    "tool-addition",
+    "tool-removal",
+];
+
+impl<'de> Deserialize<'de> for ContentBlock {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let tag = value.get("type").and_then(serde_json::Value::as_str);
+        if tag.is_some_and(|tag| KNOWN_CONTENT_BLOCK_TAGS.contains(&tag)) {
+            let known = KnownContentBlock::deserialize(value).map_err(serde::de::Error::custom)?;
+            return Ok(Self::Known(known));
+        }
+        match value {
+            serde_json::Value::Object(map) => Ok(Self::Other(map)),
+            other => Err(serde::de::Error::custom(format!(
+                "a content block must be a JSON object, got {other}"
+            ))),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -237,5 +271,44 @@ mod tests {
         }
         let out = serde_json::to_value(&block).unwrap_or_else(|_| serde_json::Value::Null);
         assert_eq!(out, raw);
+    }
+}
+
+#[cfg(test)]
+mod known_tag_strictness_tests {
+    use super::*;
+
+    /// A block whose `type` names a known variant must decode as that
+    /// variant; a malformed payload is an error, not an opaque `Other`.
+    #[test]
+    fn a_malformed_known_block_is_an_error() {
+        // `text` requires a `text` key.
+        let err = serde_json::from_str::<ContentBlock>(r#"{"type":"text"}"#)
+            .expect_err("a malformed known block must not degrade to Other");
+        assert!(
+            err.to_string().contains("text"),
+            "the error names the missing field: {err}"
+        );
+    }
+
+    /// An unknown `type` still round-trips verbatim through `Other`.
+    #[test]
+    fn an_unknown_block_stays_verbatim() {
+        let raw = serde_json::json!({"type": "plugin-block", "payload": 1});
+        let block: ContentBlock =
+            serde_json::from_value(raw.clone()).expect("an unknown block is retained");
+        assert!(matches!(block, ContentBlock::Other(_)));
+        assert_eq!(
+            serde_json::to_value(&block).unwrap_or_default(),
+            raw,
+            "the unknown block round-trips byte for byte"
+        );
+    }
+
+    /// A non-object value cannot be a block at all.
+    #[test]
+    fn a_non_object_block_is_an_error() {
+        let _err =
+            serde_json::from_str::<ContentBlock>("3").expect_err("a scalar is not a content block");
     }
 }

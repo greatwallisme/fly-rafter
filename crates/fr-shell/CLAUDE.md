@@ -34,9 +34,11 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 - job 输出环必须保留 producer 结算后的全部字节（bounds 内），不得丢尾。
 - 终端会话语义：写/读/清洗/滚动缓冲均按 owner 隔离。
 - teardown join run/pump 线程；watcher/PTY 线程经 settle/close 栅栏等待退出（未逐一线程 join）。confinement 经 `'sandbox'`，默认策略经 `'sandbox-policy'`。
+- spill 文件的生命期是「要么被消费者读走，要么被删除」：`discard_spill` 关闭并 `unlink`（不只清字段，否则留下至多 `max-spill-bytes` 的孤儿文件），私有 spill 目录经 `host_exit::register_cleanup` 在进程退出 `rmdir`（dsh `process.once('exit')` 同形）。
 
 ## 测试与合约
 
 - `cargo test -p fr-shell`（executors/ring/jobs_local/service/terminal 单测；subprocess/pump 无独立单测，经执行链间接覆盖）。
+- `tests/spill_cleanup.rs`：spill 生命期两条（超帽丢弃不留孤儿 / 上限内保留可读文件），按私有目录文件普查断言而非只看 `spill_path`。
 - 集成：`cargo test -p fr-shell` 的 `config_defaults` / `residue`。
 - 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（shell 工具/PTY 面）；subagent 相关面见 subagent 合约。

@@ -23,6 +23,9 @@
 
 ## 失败路径与不变量
 
+- `is_public_v6` 必须覆盖 IPv4-compatible `::/96`（`ipaddr.js` 的 SpecialRanges 没有这一格）：`::7f00:1` 之类地址若被判 public，启用该路由的栈可绕开 SSRF 防护直达 loopback。
+- `is_non_public_ip_literal` 接收的必须是 `url` 规范化后的主机名（`2130706433`/`0x7f.1`/`0177.0.0.1` 已由解析器折成 `127.0.0.1`），本函数不解 `inet_aton` 拼写。
+
 - 重定向：LLM `Fetch` 面拒绝 3xx；web fetch 只跟随 same-origin 重定向，跨 origin 阻断，凭证不得跨 origin 泄漏。
 - web fetch 的每个地址必须在连接前通过公网校验；不得先连接后校验。
 - 本 crate 是唯一 ureq 依赖点；其它 crate 不得直接引入 HTTP 客户端。

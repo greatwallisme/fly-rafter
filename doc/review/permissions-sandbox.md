@@ -14,6 +14,14 @@
 
   **(2) P1 四条**：`approval.request` 缺取消通道（answerer 阻塞即悬挂审计对）、`fr-permission-presets` 的 `PinLane` worker 在 teardown 后仍可能写日志且失败只进 stderr、`fr-guard-timeout` 的 `budgets` 表在内层 execute 监听器返回 authored-final 时泄漏、`fr-sandbox` 的 `RunnerFailureRule` 非门控签名把「命令自己打印 bwrap 字样」误分类为 runner 失败。
 
+> **修复状态（2026-11-19 复核）**：P0（三个 crate 的配置投递）已修（Phase 4a）；P1-2 审批取消经 Phase 8m 实证改修
+> 真正可达的契约矛盾（Ctrl+C → `cancelled`）；P1-4 `budgets` 经 Phase 6 实证为不可达并改判。
+> **仍未修的两条**：
+> - ~~**P2-11**：`fr-guard-repeat-reminder` 未接行配置 + 键拼写不一致~~ **已修（Phase 17a，2026-11-19）**：
+>   `setup` 改读行 config（`null` 才回落常量），`RepeatGuard::try_new` 优先读 kebab `arguments-preview-chars`。
+> - **P1-3**（`PinLane` shutdown 依赖内核未承诺的行为）与 **P1-5**（`classify_runner_failure` 误分类）经复核仍成立，
+>   尚未纳入 phase；P1-5 方向为安全（`sandbox_unavailable_text` 诱导放宽沙箱），需用户裁决「与 dsh 一致」还是修。
+
 ## 评分表
 
 | 维度 | 分 | 理由 |

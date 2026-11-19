@@ -133,7 +133,15 @@ fn row_from_mapping(
                 name = Some(text.to_owned());
             }
             "disabled" => {
-                let flag = item
+                // dsh runs `!!js` expressions wherever a value appears, and
+                // the config contract's `profile_context_boolean_with_negation`
+                // scenario spells the flag as `!!js "!profile-context"`. The
+                // tag therefore converts through the same subset evaluator as
+                // `config` before the boolean check; a plain literal keeps its
+                // existing path.
+                let converted = convert_config(item, ctx, &format!("row {row_no} disabled"))
+                    .map_err(|message| (row_no, message))?;
+                let flag = converted
                     .as_bool()
                     .ok_or_else(|| fail("disabled must be a boolean".to_owned()))?;
                 disabled = Some(flag);
@@ -717,6 +725,53 @@ mod tests {
             .find(|row| row.id == "llm-primary")
             .unwrap_or_else(|| panic!("row missing"));
         assert_eq!(row.config, json!({"model": "deepseek-reasoner"}));
+    }
+
+    /// The `disabled` key accepts `!!js` like `config` does: the config
+    /// contract's `profile_context_boolean_with_negation` scenario spells the
+    /// flag as a profile-context negation, and dsh evaluates the tag wherever
+    /// a value appears.
+    #[test]
+    fn disabled_accepts_a_js_expression() {
+        let with_context = parse_patch_lines(
+            "- id: llm-primary\n  disabled: !!js \"!profile-context\"\n",
+            &EvalContext {
+                env: Box::new(|_name| None),
+                has_profile_context: true,
+                platform: "linux",
+            },
+            Path::new("patches.yml"),
+            "patches",
+            "fr",
+        )
+        .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        assert_eq!(with_context[0].disabled, Some(false), "context present");
+
+        let without_context = parse_patch_lines(
+            "- id: llm-primary\n  disabled: !!js \"!profile-context\"\n",
+            &EvalContext {
+                env: Box::new(|_name| None),
+                has_profile_context: false,
+                platform: "linux",
+            },
+            Path::new("patches.yml"),
+            "patches",
+            "fr",
+        )
+        .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        assert_eq!(without_context[0].disabled, Some(true), "context absent");
+
+        // A non-boolean result is still refused.
+        let error = parse_lines("- id: llm-primary\n  disabled: !!js \"'yes'\"\n")
+            .expect_err("a non-boolean disabled is refused");
+        assert!(
+            error.to_string().contains("disabled must be a boolean"),
+            "{error}"
+        );
+        // The literal form keeps working.
+        let literal = parse_lines("- id: llm-primary\n  disabled: true\n")
+            .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        assert_eq!(literal[0].disabled, Some(true));
     }
 
     #[test]

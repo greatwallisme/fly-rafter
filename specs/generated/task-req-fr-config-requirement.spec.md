@@ -241,6 +241,54 @@ Scenario: profile-context 布尔门控
   当 分别在有与无入口 profile 上下文时求值
   那么 有上下文时 disabled=false，无上下文时 disabled=true
 
+Scenario: disabled 键接受 !!js 表达式
+  Test: disabled_accepts_a_js_expression
+  假设 patch 行的 disabled 值写作 !!js "!profile-context"
+  当 分别在有无入口 profile 上下文时解析该行
+  那么 有上下文时该行 disabled 为 false、无上下文时为 true；求值结果非布尔时该行报 disabled must be a boolean 并 fail-closed
+
+Scenario: 深嵌套表达式被拒绝而不溢出栈
+  Test: deep_nesting_is_refused_without_overflowing_the_stack
+  假设 !!js 表达式含远超上限的嵌套括号（200、2000、20000 层）
+  当 求值时
+  那么 返回 expression nesting too deep 的普通错误并按启动失败策略处理，进程不因栈溢出 abort
+
+Scenario: 相等运算符按 JS 松比较求值
+  Test: loose_equality_follows_the_js_coercion_table
+  假设 patch 行含 env.FR_PORT == 8080 其中环境值是字符串
+  当 求值时
+  那么 按 JS 抽象相等返回 true，而 === 仍返回 false；null 不等于 0/false/空串
+
+Scenario: 未被选中的分支不参与求值
+  Test: unselected_branches_are_never_evaluated
+  假设 patch 行含 env.FR_X ?? jsonParse(env.FR_BAD) 且 FR_X 已设置、FR_BAD 非 JSON，或三元只选中一侧
+  当 求值时
+  那么 只求值被选中的分支，未选中侧的错误不影响结果；被选中侧失败仍 fail-closed
+
+Scenario: .env 空键与 NUL 字节被拒绝
+  Test: a_nul_in_a_layer_is_refused_instead_of_truncated
+  假设 .env 层含空键行（=）或值内含 NUL 字节
+  当 读取该层时
+  那么 空键行被丢弃（空名不可写入进程环境），含 NUL 的层按 fail-closed 拒绝并给出可读诊断，绝不静默截断值
+
+Scenario: .env 非 UTF-8 按替换语义解析
+  Test: a_non_utf8_layer_parses_under_lossy_semantics
+  假设 .env 层含非法 UTF-8 字节（如 Latin-1 注释）
+  当 读取该层时
+  那么 非法字节替换为 U+FFFD 后正常解析，同层的其他键值（如凭证）照常生效
+
+Scenario: home 路径折叠父段后统一判等
+  Test: resolve_home_folds_parent_segments
+  假设 FR_HOME 写作含 x/.. 的等价路径
+  当 解析 home 时
+  那么 与折叠后的规范路径逐字节相同，home 层不会被重复读取、代理豁免照常生效
+
+Scenario: boot 路径展示组合警告
+  Test: boot_surfaces_composition_warnings
+  假设 --patch 覆盖行引用不存在的 id 或 name 不匹配
+  当 装配时
+  那么 该行警告跳过并在 boot 路径输出诊断，补丁不会静默失效；无覆盖行时组合警告为空
+
 Scenario: 平台三元按字面语义求值
   Test: platform_ternary_and_equality
   假设 patch 行含 linux 平台三元

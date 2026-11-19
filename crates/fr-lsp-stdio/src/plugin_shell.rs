@@ -849,10 +849,19 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.shared.closed.store(true, Ordering::Release);
-    let entries: Vec<Arc<Entry>> =
-        std::mem::take(&mut *state.shared.entries.lock().expect("entries lock"))
-            .into_values()
-            .collect();
+    // A poisoned lock must not abort the host: this runs inside
+    // `extern "C" fn teardown`, where a panic is a process abort. The rest of
+    // this crate already recovers (`PoisonError::into_inner`); teardown was
+    // the one arm still using `expect`.
+    let entries: Vec<Arc<Entry>> = std::mem::take(
+        &mut *state
+            .shared
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_values()
+    .collect();
     for entry in entries {
         entry.provider.dispose_all();
     }

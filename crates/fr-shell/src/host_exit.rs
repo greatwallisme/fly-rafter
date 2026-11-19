@@ -136,7 +136,8 @@ fn install() {
     let _ignored = unsafe { libc::atexit(on_process_exit) };
 }
 
-/// The `atexit` handler: force-stop every registered target.
+/// The `atexit` handler: force-stop every registered target, then run the
+/// registered exit cleanup legs.
 #[cfg(unix)]
 extern "C" fn on_process_exit() {
     let targets: Vec<Arc<dyn HostExitTarget>> = TARGETS
@@ -147,6 +148,43 @@ extern "C" fn on_process_exit() {
         .collect();
     for target in targets {
         target.terminate_for_host_exit();
+    }
+    let cleanups: Vec<Arc<dyn Fn() + Send + Sync>> = CLEANUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for cleanup in cleanups {
+        cleanup();
+    }
+}
+
+/// Synchronous, timer-free cleanup legs run once during process exit (the
+/// dsh `process.once('exit')` arm beside the force-stop listener).
+#[cfg(unix)]
+static CLEANUPS: std::sync::Mutex<Vec<Arc<dyn Fn() + Send + Sync>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Registers one exit cleanup, idempotently per pointer identity.
+///
+/// The leg must be synchronous and must not block: it runs inside `atexit`,
+/// after the graceful teardown has already had its chance. dsh uses the same
+/// arm to `rmdirSync` the private spill directory, which is best-effort by
+/// design (a non-empty directory stays).
+#[cfg(unix)]
+pub fn register_cleanup(cleanup: fn()) {
+    install();
+    let cleanup: Arc<dyn Fn() + Send + Sync> = Arc::new(cleanup);
+    let mut cleanups = CLEANUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Function pointers are zero-sized items, so identity is pointer equality
+    // on the erased `Arc`: a second registration of the same `fn` is dropped.
+    let pointer = Arc::as_ptr(&cleanup).cast::<()>();
+    if !cleanups
+        .iter()
+        .any(|known| Arc::as_ptr(known).cast::<()>() == pointer)
+    {
+        cleanups.push(cleanup);
     }
 }
 

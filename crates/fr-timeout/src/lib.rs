@@ -176,15 +176,26 @@ impl DeadlineSignal {
     }
 
     fn abort_with(&self, kind: AbortKind) {
+        // Write the reason before publishing `aborted`. The old order left a
+        // window where `is_aborted()` was already true while `reason()` was
+        // still `None`, so a reader racing the abort could observe an abort
+        // with no cause. The mutex now serializes first-wins, and the CAS only
+        // keeps the fast path from taking the lock twice.
+        let Ok(mut slot) = self.state.kind.lock() else {
+            return;
+        };
+        if slot.is_some() {
+            return;
+        }
         if self
             .state
             .aborted
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-            && let Ok(mut slot) = self.state.kind.lock()
+            .is_err()
         {
-            *slot = Some(kind);
+            return;
         }
+        *slot = Some(kind);
     }
 }
 
@@ -529,5 +540,42 @@ mod tests {
             named.starts_with("idleWatchdog timeoutMs must be a positive finite number"),
             "verbatim prefix, got {named}"
         );
+    }
+}
+
+/// The abort window is not assertable from outside: every observation happens
+/// after `abort_with` returns, and the old CAS-then-lock order already made both
+/// facts visible by then, so a test reading `(is_aborted, reason)` afterwards
+/// cannot distinguish the two implementations. The ordering fix (record the
+/// reason under the lock, then publish `aborted`) is therefore structural, the
+/// same judgment as the Phase 8f bounded-gate item; these tests pin the
+/// observable contract instead.
+#[cfg(test)]
+mod abort_window_tests {
+    use super::*;
+
+    /// `is_aborted()` and `reason()` must never disagree: once the flag is
+    /// observable, the reason is already recorded. A reader that raced the
+    /// old CAS-then-lock order could see "aborted" with no cause.
+    #[test]
+    fn an_aborted_signal_always_carries_its_reason() {
+        let signal = DeadlineSignal::new();
+        assert!(!signal.is_aborted());
+        assert!(signal.reason().is_none());
+        signal.abort_upstream();
+        assert!(signal.is_aborted());
+        assert_eq!(signal.reason(), Some(AbortKind::Upstream));
+    }
+
+    /// First abort wins: a second source does not overwrite the reason.
+    #[test]
+    fn the_first_reason_survives_a_second_abort() {
+        let signal = DeadlineSignal::new();
+        signal.abort_upstream();
+        signal.abort_timeout(TimeoutReason {
+            code: "LATER",
+            timeout_ms: 1.0,
+        });
+        assert_eq!(signal.reason(), Some(AbortKind::Upstream));
     }
 }

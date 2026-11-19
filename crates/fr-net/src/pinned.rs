@@ -90,6 +90,10 @@ pub fn is_public_ip_address(input: &str) -> bool {
 /// A proxied hop skips those checks, but a literal needs no resolution:
 /// handing it to a proxy on this machine would reach exactly the loopback
 /// or private service the checks keep out of reach.
+///
+/// The caller must pass the **URL-normalized** hostname: `url`'s parser
+/// already folds `2130706433`, `0x7f.1`, and `0177.0.0.1` into `127.0.0.1`,
+/// so this function never decodes `inet_aton` spelling itself.
 #[must_use]
 pub fn is_non_public_ip_literal(hostname: &str) -> bool {
     strip_ipv6_brackets(hostname)
@@ -289,6 +293,12 @@ fn is_public_v6(addr: Ipv6Addr) -> bool {
         || p == [0, 0, 0, 0, 0, 0, 0, 1]
         || p[0] & 0xfe00 == 0xfc00
         || p == [0, 0, 0, 0, 0, 0xffff, 0, 0]
+        // IPv4-compatible `::/96` (`::7f00:1` is loopback, `::a00:1` is
+        // private). `ipaddr.js`'s SpecialRanges has no entry for it, so the
+        // hand-rolled mirror must cover it explicitly: a stack that routes
+        // IPv4-compatible addresses would otherwise reach loopback through
+        // the public branch. `::` and `::1` are already excluded above.
+        || (p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0 && p[4] == 0 && p[5] == 0)
         || (p[0] == 0x100 && p[1] == 0 && p[2] == 0 && p[3] == 0)
         || p == [0, 0, 0, 0, 0xffff, 0, 0, 0]
         || (p[0] == 0x64 && p[1] == 0xff9b && p[2] == 0 && p[3] == 0 && p[4] == 0 && p[5] == 0)
@@ -416,6 +426,12 @@ mod tests {
             "100::1",
             "::ffff:0:0",
             "::ffff:127.0.0.1",
+            // IPv4-compatible `::/96`: `ipaddr.js` has no SpecialRange for it,
+            // so the hand-rolled mirror must cover it or a stack that routes
+            // these addresses reaches loopback through the public branch.
+            "::7f00:1",
+            "::a00:1",
+            "::c0a8:101",
             "64:ff9b::1.2.3.4",
             "2002::1",
             "2001::1",

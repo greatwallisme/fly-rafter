@@ -258,8 +258,13 @@ impl PlanController {
         } else {
             LEAVE_NARRATION
         };
+        // The dsh `createMessage` minting: every injected user message carries
+        // a fresh identity. Omitting it produced a message the wire layer used
+        // to accept only because a malformed known payload was silently
+        // demoted to the opaque fallback.
         Ok(Some(json!({
             "role": "user",
+            "id": uuid::Uuid::new_v4().to_string(),
             "content": [{ "type": "text", "text": text }],
             "source": { "kind": "plan-mode", "form": "notice", "summary": text },
         })))
@@ -367,6 +372,15 @@ mod tests {
             injected[0].pointer("/source/kind"),
             Some(&json!("plan-mode"))
         );
+        // The injected message must be a complete wire message: a missing
+        // `id` used to slip through because a malformed known payload was
+        // demoted to the opaque fallback, which the strict wire decode now
+        // refuses.
+        let id = injected[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("the injected notice carries a minted identity");
+        assert!(!id.is_empty(), "the identity is non-empty");
 
         // Committed off: the leave narration.
         let fake = seams(true, false, Some(true));

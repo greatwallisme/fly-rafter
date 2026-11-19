@@ -250,7 +250,13 @@ impl UreqFetch {
                 call.call()
             }
             (HttpMethod::Get | HttpMethod::Delete, Some(_)) => {
-                return Err(TransportError::new("HTTP request failed"));
+                // A body on a method that cannot carry one is a caller bug, but
+                // the diagnostic must still name it: a bare string here is the
+                // same unactionable text the ureq failure path was fixed to
+                // stop emitting.
+                return Err(TransportError::new(
+                    "HTTP request failed: a GET/DELETE request cannot carry a body",
+                ));
             }
         }
         .map_err(|error| {

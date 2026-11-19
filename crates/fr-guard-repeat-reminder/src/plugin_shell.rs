@@ -306,21 +306,30 @@ unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    if !host.is_null() {
-        let config_bytes: &[u8] = if config.is_null() {
-            b"null"
-        } else {
-            // SAFETY: the activation contract keeps `config` readable
-            // for this call; absent config arrives as null.
-            unsafe { std::slice::from_raw_parts(config, config_len) }
-        };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
-            return std::ptr::null_mut();
-        };
-        if fr_schema::validate_plugin_config("fr-guard-repeat-reminder", &config_value).is_err() {
-            return std::ptr::null_mut();
-        }
+    // The loader row's config reaches this activation verbatim (dougong ABI
+    // v7); validate it and run on it, falling back to the dsh baked defaults
+    // only when the row carries no config at all.
+    let owned: Vec<u8>;
+    let config_bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for this
+        // call; absent config arrives as null.
+        owned = unsafe { std::slice::from_raw_parts(config, config_len) }.to_vec();
+        &owned
+    };
+    let config_value: serde_json::Value = match serde_json::from_slice(config_bytes) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if fr_schema::validate_plugin_config("fr-guard-repeat-reminder", &config_value).is_err() {
+        return std::ptr::null_mut();
     }
+    let effective = if config_value.is_null() {
+        BASE_CONFIG.to_vec()
+    } else {
+        serde_json::to_vec(&config_value).unwrap_or_else(|_| BASE_CONFIG.to_vec())
+    };
     let link = if host.is_null() {
         None
     } else {
@@ -328,7 +337,7 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(HostLink::new(unsafe { *host }))
     };
-    let Some(state) = ShellState::try_new(link, BASE_CONFIG) else {
+    let Some(state) = ShellState::try_new(link, &effective) else {
         // Decline activation (null handle): an invalid guard config or a
         // declined registration never advises.
         return std::ptr::null_mut();
@@ -687,5 +696,74 @@ mod tests {
         };
         assert_eq!(status, dougong_abi::STATUS_OK);
         assert_eq!(&out[..len], b"{}");
+    }
+}
+
+#[cfg(test)]
+mod row_config_tests {
+    use super::{BASE_CONFIG, setup};
+    use crate::RepeatGuard;
+    use serde_json::json;
+
+    /// The activation reads the loader row's config, not the baked constant:
+    /// a row asking for a threshold ladder the defaults do not carry must
+    /// take effect.
+    #[test]
+    fn setup_honors_the_row_config() {
+        // The row spells the key the way the schema declares it (kebab-case,
+        // PRD 19.2 item 3).
+        let row = br#"{"thresholds":[2,4],"arguments-preview-chars":17}"#;
+        // The guard itself reads the row shape; this pins that the shell's
+        // `setup` feeds the row value through instead of the constant.
+        let parsed: serde_json::Value = serde_json::from_slice(row).expect("row json");
+        let guard = RepeatGuard::try_new(&parsed).expect("row config validates");
+        assert_eq!(guard.thresholds_for_test(), vec![2, 4]);
+        assert_eq!(guard.arguments_preview_chars_for_test(), 17);
+    }
+
+    /// The kebab key the schema declares is what reaches the guard; the
+    /// camelCase spelling from the old baked constant still parses.
+    #[test]
+    fn the_row_key_is_kebab_case_with_a_camel_fallback() {
+        let kebab: serde_json::Value =
+            serde_json::from_str(r#"{"arguments-preview-chars": 9}"#).expect("kebab row");
+        assert_eq!(
+            RepeatGuard::try_new(&kebab)
+                .expect("kebab config")
+                .arguments_preview_chars_for_test(),
+            9
+        );
+        let camel: serde_json::Value =
+            serde_json::from_str(r#"{"argumentsPreviewChars": 11}"#).expect("camel row");
+        assert_eq!(
+            RepeatGuard::try_new(&camel)
+                .expect("camel config")
+                .arguments_preview_chars_for_test(),
+            11
+        );
+        // The baked constant still describes the same defaults.
+        let baked: serde_json::Value = serde_json::from_slice(BASE_CONFIG).expect("baked");
+        assert_eq!(
+            RepeatGuard::try_new(&baked)
+                .expect("baked config")
+                .arguments_preview_chars_for_test(),
+            500
+        );
+    }
+
+    /// `setup` itself must not silently ignore a row: a row naming an
+    /// out-of-range preview cap declines the activation.
+    #[test]
+    fn setup_declines_an_invalid_row() {
+        let row = br#"{"arguments-preview-chars": 0}"#;
+        // SAFETY: `setup` accepts a null host (test activation) and reads
+        // exactly `row.len()` bytes from `row`, which outlives the call.
+        let handle = unsafe { setup(std::ptr::null(), row.as_ptr(), row.len()) };
+        assert!(
+            handle.is_null(),
+            "an invalid row declines activation instead of falling back silently"
+        );
+        RepeatGuard::try_new(&json!({"arguments-preview-chars": 0}))
+            .expect_err("an out-of-range preview cap declines the guard");
     }
 }

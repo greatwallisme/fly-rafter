@@ -18,17 +18,49 @@ use serde::{Deserialize, Serialize};
 
 /// Why a turn ended: a known reason, or a plugin-added reason retained
 /// verbatim (merge-extensible).
+///
+/// The `kind` tag decides the branch: a reason whose kind names a known
+/// variant but whose payload is malformed is an error, since demoting it to
+/// `Other` would hide a corrupted log line behind an unknown-variant shape.
 #[expect(
     clippy::derive_partial_eq_without_eq,
     reason = "the Other fallback embeds serde_json::Map (f64-containing Value), so Eq is not derivable"
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum TurnEndReason {
     /// A known reason.
     Known(TurnEndReasonKind),
     /// An unknown reason, retained verbatim.
     Other(RawObject),
+}
+
+/// The `kind` tags [`TurnEndReasonKind`] recognizes.
+const KNOWN_TURN_END_REASON_KINDS: &[&str] = &[
+    "completed",
+    "aborted",
+    "blocked",
+    "error",
+    "max-tokens",
+    "interrupted",
+    "forked",
+];
+
+impl<'de> Deserialize<'de> for TurnEndReason {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let kind = value.get("kind").and_then(serde_json::Value::as_str);
+        if kind.is_some_and(|kind| KNOWN_TURN_END_REASON_KINDS.contains(&kind)) {
+            let known = TurnEndReasonKind::deserialize(value).map_err(serde::de::Error::custom)?;
+            return Ok(Self::Known(known));
+        }
+        match value {
+            serde_json::Value::Object(map) => Ok(Self::Other(map)),
+            other => Err(serde::de::Error::custom(format!(
+                "a turn-end reason must be a JSON object, got {other}"
+            ))),
+        }
+    }
 }
 
 /// Known turn-end reasons, tagged by the wire key `kind` (seven variants).
@@ -1215,12 +1247,12 @@ mod tests {
                 serde_json::json!({
                     "turn": 1,
                     "step": 1,
-                    "message": {"id": "t1", "role": "tool", "content": [], "source": {"kind": "tool", "callId": "c1"}}
+                    "message": {"id": "t1", "role": "tool", "content": [], "source": {"kind": "tool", "callId": "c1"}, "toolCallId": "c1"}
                 }),
                 serde_json::json!({
                     "turn": 1,
                     "step": 1,
-                    "message": {"id": "t1", "role": "tool", "content": [], "source": {"kind": "tool", "callId": "c1"}},
+                    "message": {"id": "t1", "role": "tool", "content": [], "source": {"kind": "tool", "callId": "c1"}, "toolCallId": "c1"},
                     "novel": 1
                 }),
             ),

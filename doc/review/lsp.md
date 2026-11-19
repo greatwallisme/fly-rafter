@@ -5,6 +5,9 @@
 - 审核日期：2026-11-14
 - 结论：**P0 为 0，方向正确，暂不建议合并**——`fr-lsp-stdio` 有 8 项 P1 需在本切片或紧邻切片清掉（fail-open 入参、激活失败零诊断、abort 探针 fail-open、死配置、pending 泄漏、teardown 无界、panic 跨 FFI、有损写入）
 
+> **修复状态（2026-11-19 收口）**：Phase 8e 收口 15 条 P1；最后一处残留（`teardown` 的
+> `lock().expect("entries lock")` 在 `extern "C"` 栈内）已改 `PoisonError::into_inner`（Phase 17c）。
+
 ## 总体结论
 
 三层切分干净：`fr-lsp` 只做注册表与路由（不碰协议），`fr-lsp-stdio` 独占连接/协议/进程池，`fr-tool-lsp` 独占工具面与渲染。没有协议代码泄漏到注册表层，没有领域 crate 反向依赖入口 crate；`fr-lsp` 在转发前就释放了注册表锁，没有把锁带进 provider 的 `require`，这是有意的正确设计。协议骨架（帧边界、UTF-16 协商、transient didOpen/didClose、`$/cancelRequest`+grace+terminate 阶梯、单一 transport 重试）实现得扎实，provider 核心通过三个 trait 完全可测。

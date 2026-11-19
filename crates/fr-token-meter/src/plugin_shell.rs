@@ -1090,7 +1090,7 @@ mod tests {
         let payload = json!({
             "blocks": [
                 {"type": "text", "text": "abcdefgh"},
-                {"type": "image", "attachment": {"attachmentId": "a", "mediaType": "image/png", "width": 4, "height": 4}},
+                {"type": "image", "attachment": {"attachmentId": "att-1", "mediaType": "image/png", "bytes": 12, "width": 4, "height": 4}},
             ],
         })
         .to_string();
@@ -1102,7 +1102,7 @@ mod tests {
             let blocks: Vec<fr_wire::content::ContentBlock> =
                 serde_json::from_value(json!([
                     {"type": "text", "text": "abcdefgh"},
-                    {"type": "image", "attachment": {"attachmentId": "a", "mediaType": "image/png", "width": 4, "height": 4}},
+                    {"type": "image", "attachment": {"attachmentId": "att-1", "mediaType": "image/png", "bytes": 12, "width": 4, "height": 4}},
                 ]))
                 .expect("blocks");
             blocks

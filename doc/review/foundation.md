@@ -6,6 +6,13 @@
 - 强度：`high`（7 角度 + 2 finder + 内联验证 + sweep）
 - 结论：**P0 为 0；P1 6 项，P2 8 项**。四个 crate 的架构分界与 fail-closed 骨架总体成立，问题集中在三处——(1) `fr-wire` 用 `#[serde(untagged)]` 做「已知/未知」合并扩展，代价是**已知类型的畸形载荷被静默降级为不透明对象**；(2) `fr-net` 的 IP 公网判定与 `ipaddr.js` 的 `SpecialRanges` 不等价，且 `fr-net` 对外错误通道把底层原因整段丢弃；(3) `fr-schema` 的 Union 校验与自身投影的 JSON Schema 语义漂移。
 
+> **修复状态（2026-11-19 收口）**：P1-3 的 `map_err` 腿（Phase 9c）与其余八条（Phase 16）均已修：
+> `is_public_v6` 补 `::/96`、`is_non_public_ip_literal` 写明 URL 规范化前提、带 body 的 GET/DELETE 错误带原因、
+> 错误路径按容量返回 `STATUS_CAPACITY`、三处 `untagged` 改手写 `Deserialize`（已知 tag 必严格解码）、
+> Union 传播 `required`、`json_stream` 与发布文档对齐、`abort_with` 先记录原因再发布中止。
+> 严格解码还逮出一条真实生产缺陷（`plan_controller` 注入消息缺 `id`），已修。
+> P1-20 的窗口从外部不可断言，属结构性修复（见 progress.md 记账）。
+
 ## 评分表
 
 | 维度 | 分 | 理由 |

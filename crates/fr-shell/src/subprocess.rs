@@ -161,12 +161,16 @@ pub struct OutputRead {
     pub spill_path: Option<String>,
 }
 
+/// The private spill directory's exit cleanup needs the same cell the
+/// accessor fills, so it lives at module scope rather than inside the
+/// function body.
+static PRIVATE_SPILL_DIR: OnceLock<String> = OnceLock::new();
+
 /// The per-process private spill directory (dsh `privateSpillDir`):
 /// created once per process, never recreated; a cleaner removing it while
 /// empty only degrades the next spill to the in-memory tail.
 fn private_spill_dir() -> &'static str {
-    static DIR: OnceLock<String> = OnceLock::new();
-    DIR.get_or_init(|| {
+    PRIVATE_SPILL_DIR.get_or_init(|| {
         let base = std::env::temp_dir();
         let candidate = loop {
             let suffix = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
@@ -181,8 +185,25 @@ fn private_spill_dir() -> &'static str {
         // Windows roots carry no mode bits.
         #[cfg(unix)]
         let _ignored = std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o700));
-        candidate.to_string_lossy().into_owned()
+        let text = candidate.to_string_lossy().into_owned();
+        // dsh removes the private spill directory in its `process.once('exit')`
+        // arm; without the twin the directory outlives the process on every
+        // run that spilled at least once.
+        #[cfg(unix)]
+        crate::host_exit::register_cleanup(remove_private_spill_dir);
+        text
     })
+}
+
+/// The exit leg: removes the private spill directory when it is empty
+/// (dsh `rmdirSync`, best-effort). A surviving spill file keeps the
+/// directory, exactly like dsh.
+#[cfg(unix)]
+fn remove_private_spill_dir() {
+    let Some(dir) = PRIVATE_SPILL_DIR.get() else {
+        return;
+    };
+    let _ignored = std::fs::remove_dir(dir);
 }
 
 /// The monotonically increasing spill-file counter (dsh `spillCounter`).
@@ -321,10 +342,21 @@ impl OutputCollector {
 
     /// Stops spilling and removes the file once it can no longer hold the
     /// complete stream.
+    ///
+    /// The file is unlinked, not merely forgotten: dropping the handle alone
+    /// leaves an orphan of up to `max-spill-bytes` (64 MiB by default) in the
+    /// private directory for the rest of the process's life, and the tool
+    /// result hands that path to the model. dsh's `discardSpill` closes and
+    /// unlinks for the same reason.
     fn discard_spill(state: &mut CollectorState) {
+        let path = state.spill_file.take();
         state.spill_fd = None;
-        state.spill_file = None;
         state.spill_disabled = true;
+        if let Some(path) = path {
+            // Best-effort, exactly like dsh: a failed unlink must not turn a
+            // contained spill failure into a collection failure.
+            let _ignored = std::fs::remove_file(path);
+        }
     }
 
     /// Incremental read in whole-stream byte coordinates (the dsh

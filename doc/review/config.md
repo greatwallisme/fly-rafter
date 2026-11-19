@@ -6,6 +6,10 @@
 - 强度：`high`（7 角度 + 2 finder + 内联验证 + sweep）
 - 结论：**P0 为 1，P1 8 项，P2 5 项**。分层语义、`.env` 方言、`!!js` 结构感知解析三块骨架扎实，且 `cond.rs` 严格不做任意 JS 求值是正确裁决。问题集中在四处：(1) `join_lexical` 的 `..` 无根底线，把「锚定到补丁目录」反转成「相对 CWD」；(2) 三处用户输入能直接把进程打崩（`set_var` 空键/NUL、`!!js` 深嵌套栈溢出、`.env` 非 UTF-8 整层静默丢弃）；(3) `compose` 的 warnings 在 boot 路径被丢弃，用户补丁静默失效；(4) `cond.rs` 的 `==` 与惰性语义两处偏离 JS，且 `disabled` 键根本不走 `!!js`。
 
+> **修复状态（2026-11-19 收口）**：P0（`join_lexical` 越根）已修（Phase 1）；**P1 八条已全部修复**（Phase 15，
+> 每条带会变红的钉测 + 变异校验）。其中 P1-4（`disabled` 不接受 `!!js`）是合约与实现不一致，
+> 按项目纪律修码：`patch.rs` 的 `disabled` 现先走 `convert_config` 再 `as_bool`。
+
 ## 评分表
 
 | 维度 | 分 | 理由 |

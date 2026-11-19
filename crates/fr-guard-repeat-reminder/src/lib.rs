@@ -55,6 +55,22 @@ pub struct RepeatGuard {
     reminder_ids: AtomicU64,
 }
 
+impl RepeatGuard {
+    /// The resolved consecutive-repeat ladder (the row value or the dsh
+    /// default). Exposed so activation tests can prove the row config reached
+    /// the guard instead of the baked constant.
+    #[must_use]
+    pub fn thresholds_for_test(&self) -> Vec<u64> {
+        self.config.thresholds.clone()
+    }
+
+    /// The resolved arguments-preview cap.
+    #[must_use]
+    pub const fn arguments_preview_chars_for_test(&self) -> u64 {
+        self.config.arguments_preview_chars
+    }
+}
+
 impl std::fmt::Debug for RepeatGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The compiled patterns and chain table stay summarized.
@@ -82,8 +98,13 @@ impl RepeatGuard {
             .cloned()
             .unwrap_or_else(|| vec![json!(3), json!(5), json!(8)]);
         let thresholds = validate_thresholds(&thresholds_raw)?;
+        // The row declares `arguments-preview-chars` (PRD 19.2 item 3:
+        // self-owned config keys are kebab-case). The camelCase spelling is
+        // still read as a fallback so an overlay written against the old
+        // internal constant keeps working.
         let arguments_preview_chars = config
-            .get("argumentsPreviewChars")
+            .get("arguments-preview-chars")
+            .or_else(|| config.get("argumentsPreviewChars"))
             .and_then(Value::as_f64)
             .unwrap_or(500.0);
         if arguments_preview_chars.fract() != 0.0 || arguments_preview_chars < 1.0 {

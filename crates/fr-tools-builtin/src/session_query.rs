@@ -2125,7 +2125,7 @@ mod tests {
         let result = serde_json::from_value::<SessionEvent>(json!({
             "seq": 2, "time": 3, "type": "tool/result",
             "data": { "turn": 1, "step": 1, "callId": "c1",
-                      "message": { "role": "tool", "id": "t1", "content": [], "source": { "kind": "tool" } },
+                      "message": { "role": "tool", "id": "t1", "content": [], "source": { "kind": "tool", "callId": "c1" }, "toolCallId": "c1" },
                       "error": { "name": "ToolOutcomeUnknownError", "code": "TOOL_OUTCOME_UNKNOWN" } },
         }))
         .expect("result");
@@ -2181,7 +2181,7 @@ mod tests {
                 "sourceEventSeqs": [0],
                 "data": { "turn": 1, "step": 1,
                           "message": { "role": "tool", "id": "t2",
-                                       "content": [], "source": { "kind": "tool" } } },
+                                       "content": [], "source": { "kind": "tool", "callId": "c2" }, "toolCallId": "c2" } },
             }),
             json!({
                 "seq": 3, "time": 4, "type": "tool/result",
@@ -2189,7 +2189,7 @@ mod tests {
                 "sourceEventSeqs": [1],
                 "data": { "turn": 1, "step": 1,
                           "message": { "role": "tool", "id": "t3",
-                                       "content": [], "source": { "kind": "tool" } } },
+                                       "content": [], "source": { "kind": "tool", "callId": "c3" }, "toolCallId": "c3" } },
             }),
             json!({
                 "seq": 4, "time": 5, "type": "turn/start",

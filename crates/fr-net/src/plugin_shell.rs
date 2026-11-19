@@ -116,9 +116,15 @@ unsafe extern "C" fn call(
         Ok(reply) => reply,
         Err(message) => {
             let body = serde_json::json!({ "error": message }).to_string();
-            // SAFETY: host buffer contract.
-            let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
-            return STATUS_FAILED;
+            // SAFETY: host buffer contract. The capacity arm matters on the
+            // error path too: `write_out` leaves `*out_len` untouched when the
+            // body does not fit, so reporting `STATUS_FAILED` there would hand
+            // the caller a stale length instead of the signal to grow and
+            // retry.
+            if unsafe { write_out(body.as_bytes(), out, cap, out_len) } {
+                return STATUS_FAILED;
+            }
+            return STATUS_CAPACITY;
         }
     };
     // SAFETY: host buffer contract.

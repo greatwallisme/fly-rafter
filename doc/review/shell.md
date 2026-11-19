@@ -10,6 +10,14 @@
 
   P0 是**一条被注释掩盖的符号反转**，已用两个独立探针实证；P1 五条覆盖一处安全方向的错误分类、一处与 M03 同族的「宿主机退出钩子零接线」、一处 owner 生命周期删除面零接线、一处 spill 文件全生命周期零清理，以及一处配置行整体丢弃（与 M10/M11 的 P0 同源，但本 crate 的失效面窄于那五个）。
 
+> **修复状态（2026-11-19 复核）**：P0（`linux_group_has_live_members` 符号反转）已修（Phase 2）；
+> P1-2 `terminate_for_host_exit` 与 P1-3 `dispose_owned` 已接线（Phase 7c/7d）；P1-5 行配置已接 `RowConfig`（Phase 4d）。
+> **仍未修**：
+> - ~~**P1-4 spill 文件零清理**~~ **已修（Phase 17b，2026-11-19）**：`discard_spill` 补 `unlink`，私有目录经
+>   `host_exit::register_cleanup` 在进程退出 `rmdir`；集成测试 `crates/fr-shell/tests/spill_cleanup.rs` 两条。
+> - **P1-1 `classify_runner_failure` 误分类**经复核仍成立（与 `permissions-sandbox.md` P1-5 同一缺陷，方向为安全），
+>   尚未纳入 phase，待用户裁决「与 dsh 一致」还是修。
+
 ## 评分表
 
 | 维度 | 分 | 理由 |

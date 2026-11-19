@@ -1423,3 +1423,55 @@ fn sdk_acp_bundles_disable_only_the_title_llm_row() {
         );
     }
 }
+
+/// A typo'd override id warns and skips on the boot path too, not just on the
+/// dump path: the operator must see why their patch did not take effect.
+#[test]
+fn boot_surfaces_composition_warnings() {
+    let _gate = home_gate();
+    let home = TempHome::new("compose-warn");
+    // A `--patch` overlay naming an id the composition does not carry.
+    let overlay = home.path().join("typo.yml");
+    std::fs::write(
+        &overlay,
+        "- id: llm-primry\n  config:\n    model: never-applied\n",
+    )
+    .expect("the overlay is written");
+    let ctx = EvalContext::process(true);
+    let stage = compile_stage(
+        &BootInvocation::new("headless", None, vec![overlay]),
+        home.path(),
+        &ctx,
+        &EnvSnapshot::neutral(),
+    )
+    .expect("the composition still compiles");
+    assert!(
+        stage
+            .compose_warnings
+            .iter()
+            .any(|warning| warning.contains("llm-primry") && warning.contains("not found")),
+        "an unmatched id must warn: {:?}",
+        stage.compose_warnings
+    );
+}
+
+/// The control: a composition with no overlays carries no warnings, so the
+/// assertion above is not tautological.
+#[test]
+fn a_clean_composition_carries_no_warnings() {
+    let _gate = home_gate();
+    let home = TempHome::new("compose-clean");
+    let ctx = EvalContext::process(true);
+    let stage = compile_stage(
+        &BootInvocation::new("headless", None, Vec::new()),
+        home.path(),
+        &ctx,
+        &EnvSnapshot::neutral(),
+    )
+    .expect("the composition compiles");
+    assert!(
+        stage.compose_warnings.is_empty(),
+        "a clean composition warns nothing: {:?}",
+        stage.compose_warnings
+    );
+}

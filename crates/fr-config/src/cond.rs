@@ -70,33 +70,141 @@ pub const fn host_platform() -> &'static str {
     std::env::consts::OS
 }
 
+/// Upper bound on nested expression depth (parentheses, ternary branches,
+/// `jsonParse` arguments).
+///
+/// dsh runs real JS, whose parser rejects runaway nesting before any
+/// evaluation happens. The subset must refuse it too instead of recursing
+/// until the process aborts on a stack overflow: an abort carries no patch-row
+/// diagnostic and no exit code, so it would bypass every fail-closed channel
+/// the configuration layer promises.
+const MAX_NESTING_DEPTH: usize = 64;
+
+/// One node of the restricted expression grammar.
+///
+/// Parsing builds this tree first and evaluation walks it afterwards. That
+/// split is what keeps the two JS evaluation-order properties the subset must
+/// preserve — a ternary and `??` evaluate only the branch they select —
+/// without asking the parser to short-circuit while it is still consuming
+/// tokens.
+#[derive(Debug, Clone, PartialEq)]
+enum Expr {
+    Literal(Value),
+    Env(String),
+    ProfileContext,
+    NegatedProfileContext,
+    Platform,
+    JsonParse(Box<Self>),
+    Ternary {
+        cond: Box<Self>,
+        when_true: Box<Self>,
+        when_false: Box<Self>,
+    },
+    Coalesce {
+        lhs: Box<Self>,
+        rhs: Box<Self>,
+    },
+    Equality {
+        lhs: Box<Self>,
+        rhs: Box<Self>,
+        strict: bool,
+    },
+}
+
+impl Expr {
+    fn evaluate(&self, ctx: &EvalContext) -> Result<Value, String> {
+        match self {
+            Self::Literal(value) => Ok(value.clone()),
+            Self::Env(name) => Ok((ctx.env)(name).map_or(Value::Null, Value::String)),
+            Self::ProfileContext => Ok(Value::Bool(ctx.has_profile_context)),
+            Self::NegatedProfileContext => Ok(Value::Bool(!ctx.has_profile_context)),
+            Self::Platform => Ok(Value::String(ctx.platform.to_owned())),
+            Self::JsonParse(inner) => {
+                let Value::String(text) = inner.evaluate(ctx)? else {
+                    return Err("jsonParse requires a string argument".to_owned());
+                };
+                serde_json::from_str::<Value>(&text)
+                    .map_err(|error| format!("jsonParse argument is not valid JSON: {error}"))
+            }
+            Self::Ternary {
+                cond,
+                when_true,
+                when_false,
+            } => match cond.evaluate(ctx)? {
+                Value::Bool(true) => when_true.evaluate(ctx),
+                Value::Bool(false) => when_false.evaluate(ctx),
+                other => Err(format!("ternary condition must be boolean, got {other}")),
+            },
+            Self::Coalesce { lhs, rhs } => {
+                // JS `??` evaluates the right side only when the left side is
+                // nullish. The subset's `Null` covers both JS `null` and an
+                // absent `env.X` (`process.env.X` is `undefined`), so this
+                // also short-circuits an unset variable.
+                let left = lhs.evaluate(ctx)?;
+                if left.is_null() {
+                    rhs.evaluate(ctx)
+                } else {
+                    Ok(left)
+                }
+            }
+            Self::Equality { lhs, rhs, strict } => {
+                let left = lhs.evaluate(ctx)?;
+                let right = rhs.evaluate(ctx)?;
+                Ok(Value::Bool(if *strict {
+                    strict_eq(&left, &right)
+                } else {
+                    js_loose_eq(&left, &right)
+                }))
+            }
+        }
+    }
+}
+
 /// Evaluates one expression of the restricted subset.
 ///
 /// # Errors
 ///
 /// Returns a human-readable reason for expressions outside the subset
-/// (unsupported syntax, malformed literals, unbalanced parentheses); the
-/// caller rejects the whole patch document (fail-closed).
+/// (unsupported syntax, malformed literals, unbalanced parentheses, nesting
+/// deeper than the nesting limit); the caller rejects the whole patch
+/// document (fail-closed).
 pub fn eval(text: &str, ctx: &EvalContext) -> Result<Value, String> {
-    let mut parser = Parser::new(text, ctx);
-    let value = parser.parse_ternary()?;
+    let mut parser = Parser::new(text);
+    let expr = parser.parse_ternary()?;
     parser.finish()?;
-    Ok(value)
+    expr.evaluate(ctx)
 }
 
-struct Parser<'a> {
+struct Parser {
     chars: Vec<char>,
     pos: usize,
-    ctx: &'a EvalContext,
+    depth: usize,
 }
 
-impl<'a> Parser<'a> {
-    fn new(text: &str, ctx: &'a EvalContext) -> Self {
+impl Parser {
+    fn new(text: &str) -> Self {
         Self {
             chars: text.chars().collect(),
             pos: 0,
-            ctx,
+            depth: 0,
         }
+    }
+
+    /// Guards one level of recursion. Every path that re-enters the grammar
+    /// goes through this, so a deeply nested document is refused with a
+    /// diagnostic instead of overflowing the stack.
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING_DEPTH {
+            return Err(format!(
+                "expression nesting too deep (limit {MAX_NESTING_DEPTH})"
+            ));
+        }
+        Ok(())
+    }
+
+    const fn leave(&mut self) {
+        self.depth -= 1;
     }
 
     fn finish(&mut self) -> Result<(), String> {
@@ -141,7 +249,14 @@ impl<'a> Parser<'a> {
         self.chars[self.pos..].starts_with(token_chars.as_slice())
     }
 
-    fn parse_ternary(&mut self) -> Result<Value, String> {
+    fn parse_ternary(&mut self) -> Result<Expr, String> {
+        self.enter()?;
+        let outcome = self.parse_ternary_inner();
+        self.leave();
+        outcome
+    }
+
+    fn parse_ternary_inner(&mut self) -> Result<Expr, String> {
         let cond = self.parse_coalesce()?;
         // A single `?` opens a ternary; `??` is the nullish-coalescing
         // default operator and must not be consumed here.
@@ -152,10 +267,11 @@ impl<'a> Parser<'a> {
                 return Err("ternary requires ':' before the false branch".to_owned());
             }
             let when_false = self.parse_ternary()?;
-            return match cond {
-                Value::Bool(flag) => Ok(if flag { when_true } else { when_false }),
-                other => Err(format!("ternary condition must be boolean, got {other}")),
-            };
+            return Ok(Expr::Ternary {
+                cond: Box::new(cond),
+                when_true: Box::new(when_true),
+                when_false: Box::new(when_false),
+            });
         }
         Ok(cond)
     }
@@ -164,33 +280,43 @@ impl<'a> Parser<'a> {
     /// (`a ?? b === c` is `a ?? (b === c)` under real JS, which is what dsh
     /// `!!js` expressions run): the chain is left-associative and coalesces
     /// only a null lhs.
-    fn parse_coalesce(&mut self) -> Result<Value, String> {
+    fn parse_coalesce(&mut self) -> Result<Expr, String> {
         let mut lhs = self.parse_equality()?;
         while self.lookahead_is("??") {
             self.eat("??");
             let rhs = self.parse_equality()?;
-            if lhs == Value::Null {
-                lhs = rhs;
-            }
+            lhs = Expr::Coalesce {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
         }
         Ok(lhs)
     }
 
-    fn parse_equality(&mut self) -> Result<Value, String> {
+    fn parse_equality(&mut self) -> Result<Expr, String> {
         let lhs = self.parse_operand()?;
         self.skip_ws();
+        // `===` must be tried before `==`, and both before a lone operand.
         if self.eat("===") {
             let rhs = self.parse_operand()?;
-            return Ok(Value::Bool(strict_eq(&lhs, &rhs)));
+            return Ok(Expr::Equality {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                strict: true,
+            });
         }
         if self.eat("==") {
             let rhs = self.parse_operand()?;
-            return Ok(Value::Bool(strict_eq(&lhs, &rhs)));
+            return Ok(Expr::Equality {
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                strict: false,
+            });
         }
         Ok(lhs)
     }
 
-    fn parse_operand(&mut self) -> Result<Value, String> {
+    fn parse_operand(&mut self) -> Result<Expr, String> {
         if self.eat("(") {
             let inner = self.parse_ternary()?;
             if !self.eat(")") {
@@ -211,31 +337,22 @@ impl<'a> Parser<'a> {
             if !self.eat(")") {
                 return Err("unbalanced '(' in jsonParse".to_owned());
             }
-            let Value::String(text) = &inner else {
-                return Err("jsonParse requires a string argument".to_owned());
-            };
-            return serde_json::from_str::<Value>(text)
-                .map_err(|error| format!("jsonParse argument is not valid JSON: {error}"));
+            return Ok(Expr::JsonParse(Box::new(inner)));
         }
         if self.eat("!profile-context") {
-            return Ok(Value::Bool(!self.ctx.has_profile_context));
+            return Ok(Expr::NegatedProfileContext);
         }
         if self.eat("profile-context") {
-            return Ok(Value::Bool(self.ctx.has_profile_context));
+            return Ok(Expr::ProfileContext);
         }
         if self.eat("platform") {
-            return Ok(Value::String(self.ctx.platform.to_owned()));
+            return Ok(Expr::Platform);
         }
         if self.eat("env.") {
-            return self.parse_env_chain();
+            let name = self.parse_ident("env variable name")?;
+            return Ok(Expr::Env(name));
         }
         self.parse_literal()
-    }
-
-    fn parse_env_chain(&mut self) -> Result<Value, String> {
-        let name = self.parse_ident("env variable name")?;
-        let value = (self.ctx.env)(&name).map_or(Value::Null, Value::String);
-        Ok(value)
     }
 
     fn parse_ident(&mut self, what: &str) -> Result<String, String> {
@@ -264,7 +381,7 @@ impl<'a> Parser<'a> {
         Ok(ident)
     }
 
-    fn parse_literal(&mut self) -> Result<Value, String> {
+    fn parse_literal(&mut self) -> Result<Expr, String> {
         self.skip_ws();
         if self.pos >= self.chars.len() {
             return Err("unexpected end of expression".to_owned());
@@ -289,7 +406,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            return Ok(Value::String(content));
+            return Ok(Expr::Literal(Value::String(content)));
         }
         // Bare token: extends until a subset boundary (whitespace, operator,
         // or punctuation).
@@ -302,6 +419,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         serde_json::from_str::<Value>(&token)
+            .map(Expr::Literal)
             .map_err(|e| format!("unsupported or malformed literal token `{token}`: {e}"))
     }
 }
@@ -315,6 +433,89 @@ fn strict_eq(lhs: &Value, rhs: &Value) -> bool {
         (Value::Number(lhs), Value::Number(rhs)) => lhs.as_f64() == rhs.as_f64(),
         _ => lhs == rhs,
     }
+}
+
+/// JS abstract equality (`==`), the subset of the coercion table the
+/// restricted grammar can reach.
+///
+/// dsh runs real JS, so `env.FR_PORT == 8080` compares the string `"8080"`
+/// with the number `8080` and yields `true`. Encoding `==` as `===` silently
+/// sends such a document down the false branch with no diagnostic — the worst
+/// of both worlds, since the subset advertises JS precedence and semantics.
+///
+/// The reachable operands are JSON scalars (string, finite number, boolean,
+/// `null`) and structures the grammar cannot build (no arrays or objects), so
+/// the ES2023 abstract-equality algorithm collapses to these rules:
+///
+/// - same type: strict comparison (numbers by f64 value)
+/// - `null` equals only `null`/`undefined` (the subset has one `Null` for
+///   both); it never equals `0`, `false`, or `""`
+/// - boolean against any other type: the boolean coerces to `0`/`1` first
+/// - string against number: the string coerces to a number (`""` is `0`, a
+///   non-numeric string is `NaN`, and `NaN` equals nothing)
+fn js_loose_eq(lhs: &Value, rhs: &Value) -> bool {
+    if same_js_type(lhs, rhs) {
+        return strict_eq(lhs, rhs);
+    }
+    match (lhs, rhs) {
+        // The subset models JS `null` and `undefined` as one `Null`, so no
+        // cross-type coercion of null applies: `null == 0` is false.
+        (Value::Null, _) | (_, Value::Null) => false,
+        // A boolean against any other type coerces to 0/1 first, then the
+        // comparison restarts (`false == 0`, `false == ""`, `true == 1`).
+        (Value::Bool(flag), other) | (other, Value::Bool(flag)) => {
+            js_loose_eq(&Value::Number(u64::from(*flag).into()), other)
+        }
+        // A string against a number coerces the string to a number; a
+        // non-numeric string is `NaN` and compares equal to nothing.
+        (Value::String(text), Value::Number(rhs_number)) => {
+            js_string_to_number(text).is_some_and(|coerced| coerced == js_number(rhs_number))
+        }
+        (Value::Number(lhs_number), Value::String(text)) => {
+            js_string_to_number(text).is_some_and(|coerced| js_number(lhs_number) == coerced)
+        }
+        // JSON scalars are the only reachable operands; anything else is not
+        // a shape this grammar can build.
+        _ => false,
+    }
+}
+
+/// The numeric identity of a JSON number as JS sees it (an f64).
+fn js_number(number: &serde_json::Number) -> f64 {
+    number.as_f64().unwrap_or(f64::NAN)
+}
+
+/// Whether two values live in the same JS type bucket (`null` and `null`).
+fn same_js_type(lhs: &Value, rhs: &Value) -> bool {
+    std::mem::discriminant(lhs) == std::mem::discriminant(rhs) || (lhs.is_null() && rhs.is_null())
+}
+
+/// JS `Number(string)` for the cases abstract equality can reach: leading and
+/// trailing whitespace is ignored, the empty string is `0`, a hex literal is
+/// accepted, and anything else non-numeric is `NaN` (reported as `None`, which
+/// compares equal to nothing).
+fn js_string_to_number(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(0.0);
+    }
+    let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    else {
+        return trimmed
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite());
+    };
+    // A hex literal parses to an exact integer; the f64 conversion is the
+    // comparison's numeric identity, and the mantissa rounding above 2**53 is
+    // the same rounding JS `Number()` applies.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "JS Number() is an f64; the lossy conversion is the specified semantics"
+    )]
+    u64::from_str_radix(hex, 16).ok().map(|value| value as f64)
 }
 
 #[cfg(test)]
@@ -623,5 +824,113 @@ mod tests {
         let _ = eval("env.X === ", &neutral).expect_err("dangling equality");
         let _ = eval("true ? 'a'", &neutral).expect_err("ternary missing colon");
         let _ = eval("1 ? 'a' : 'b' ?? ", &neutral).expect_err("dangling default");
+    }
+
+    /// Deeply nested input must come back as an ordinary `Err`, never as a
+    /// stack overflow: an abort here would kill the process before any patch
+    /// row diagnostic or exit code could be produced.
+    #[test]
+    fn deep_nesting_is_refused_without_overflowing_the_stack() {
+        let neutral = ctx(None);
+        for depth in [200usize, 2_000, 20_000] {
+            let expression = format!("{}'x'{}", "(".repeat(depth), ")".repeat(depth));
+            let error = eval(&expression, &neutral)
+                .expect_err("nesting past the limit must be refused, not evaluated");
+            assert!(
+                error.contains("nesting too deep"),
+                "depth {depth} must name the nesting limit, got: {error}"
+            );
+        }
+        // Nested ternaries and jsonParse arguments share the same guard.
+        let nested_ternary = format!("{}true{}", "true ? (".repeat(200), ") : null".repeat(200));
+        let error = eval(&nested_ternary, &neutral).expect_err("ternary nesting is bounded");
+        assert!(error.contains("nesting too deep"), "{error}");
+        // A depth just inside the limit still evaluates. The outermost
+        // `parse_ternary` call counts as one level, so the deepest accepted
+        // parenthesis run is one short of the constant.
+        let shallow = format!(
+            "{}'x'{}",
+            "(".repeat(MAX_NESTING_DEPTH - 1),
+            ")".repeat(MAX_NESTING_DEPTH - 1)
+        );
+        assert_eq!(
+            eval(&shallow, &neutral).unwrap_or_else(|e| panic!("{e}")),
+            json!("x"),
+            "the limit itself stays usable"
+        );
+        let too_deep = format!(
+            "{}'x'{}",
+            "(".repeat(MAX_NESTING_DEPTH),
+            ")".repeat(MAX_NESTING_DEPTH)
+        );
+        assert!(
+            eval(&too_deep, &neutral).is_err(),
+            "one past the limit refuses"
+        );
+    }
+
+    /// `==` is JS loose equality, not `===`: the whole point is that the
+    /// string-typed environment compares equal to a numeric literal.
+    #[test]
+    fn loose_equality_follows_the_js_coercion_table() {
+        let neutral = ctx(None);
+        // The bug shape: an env value is always a string.
+        let port = ctx(Some(vec![("FR_PORT", "8080")]));
+        assert_eq!(
+            eval("env.FR_PORT == 8080", &port).unwrap_or_else(|e| panic!("{e}")),
+            json!(true),
+            "a string env value equals its numeric literal under `==`"
+        );
+        assert_eq!(
+            eval("env.FR_PORT === 8080", &port).unwrap_or_else(|e| panic!("{e}")),
+            json!(false),
+            "`===` still refuses the cross-type comparison"
+        );
+        for (expression, expected) in [
+            ("'8080' == 8080", true),
+            ("'1' == 1", true),
+            ("'' == 0", true),
+            ("'  1  ' == 1", true),
+            ("false == 0", true),
+            ("true == 1", true),
+            ("null == null", true),
+            ("'a' == 0", false),
+            ("null == 0", false),
+            ("null == false", false),
+            ("null == ''", false),
+            ("1 == 2", false),
+        ] {
+            assert_eq!(
+                eval(expression, &neutral).unwrap_or_else(|e| panic!("{expression}: {e}")),
+                json!(expected),
+                "{expression}"
+            );
+        }
+    }
+
+    /// `??` and the ternary must not evaluate the branch they skip: an
+    /// expression that would fail on the untaken side stays valid.
+    #[test]
+    fn unselected_branches_are_never_evaluated() {
+        // A set lhs short-circuits the `??` right side, whose argument is not
+        // valid JSON — evaluating it would reject the whole document.
+        let set = ctx(Some(vec![("FR_X", "ready"), ("FR_BAD", "not json")]));
+        assert_eq!(
+            eval("env.FR_X ?? jsonParse(env.FR_BAD)", &set).unwrap_or_else(|e| panic!("{e}")),
+            json!("ready"),
+            "the nullish right side is skipped when the left side is set"
+        );
+        // Only the selected ternary branch is evaluated.
+        assert_eq!(
+            eval("platform === 'linux' ? 'ok' : jsonParse(env.FR_BAD)", &set)
+                .unwrap_or_else(|e| panic!("{e}")),
+            json!("ok"),
+            "the unselected ternary branch is skipped"
+        );
+        // The taken branch is still evaluated, so its failure surfaces.
+        let absent = ctx(Some(vec![("FR_BAD", "not json")]));
+        let error = eval("env.FR_X ?? jsonParse(env.FR_BAD)", &absent)
+            .expect_err("the taken branch's failure still fails closed");
+        assert!(error.contains("not valid JSON"), "{error}");
     }
 }

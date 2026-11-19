@@ -177,15 +177,21 @@ fn parse_env_entries(input: &str) -> Vec<(String, String)> {
         let mut key = trim_spaces(&content[..eq]);
         content = &content[eq + 1..];
         if content.is_empty() || content.starts_with('\n') {
-            store.push((key.to_owned(), String::new()));
+            // Valueless key. An empty key cannot be materialized (`set_var`
+            // rejects it with EINVAL, and the OS environment has no empty
+            // name), so the line is dropped the way a JS `process.env[""] = ""`
+            // assignment is silently ignored.
+            if !key.is_empty() {
+                store.push((key.to_owned(), String::new()));
+            }
             continue;
         }
         content = trim_spaces(content);
-        if key.is_empty() {
-            continue;
-        }
         if let Some(rest) = key.strip_prefix("export ") {
             key = trim_spaces(rest);
+        }
+        if key.is_empty() {
+            continue;
         }
         if content.is_empty() {
             store.push((key.to_owned(), String::new()));
@@ -265,8 +271,16 @@ pub fn read_env_layer(
     warn: &dyn Fn(&str),
 ) -> Result<Option<EnvLayer>, Error> {
     let path = dir.join(ENV_FILENAME);
-    let content = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
+    let content = match std::fs::read(&path) {
+        Ok(bytes) => {
+            // dsh reads with node's `readFileSync(path, 'utf8')`, which
+            // replaces invalid byte sequences with U+FFFD and parses on. A
+            // strict `read_to_string` would classify the same file as an
+            // unreadable layer and silently drop every credential in it, so
+            // the byte-level read plus lossy decode keeps the two dialects
+            // equivalent.
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             warn(&format!(
@@ -277,6 +291,20 @@ pub fn read_env_layer(
         }
     };
     let entries = parse_env_entries(&content);
+    // A NUL cannot cross into the process environment: the OS truncates the
+    // value at the first NUL, so `API_KEY=abc\0def` would silently hand the
+    // process `abc` — a wrong credential with no diagnostic. Refuse the layer
+    // instead of truncating (fail-closed).
+    if let Some((name, _)) = entries
+        .iter()
+        .find(|(name, value)| name.contains('\0') || value.contains('\0'))
+    {
+        return Err(Error::EnvBootstrap(format!(
+            "{bin}: {} declares \"{name}\" with a NUL byte, which cannot be stored in the process \
+             environment; remove the NUL from the name or value",
+            path.display()
+        )));
+    }
     let is_home = dir == home;
     for (name, _) in &entries {
         if !is_bootstrap_only(name) {
@@ -591,7 +619,19 @@ pub fn resolve_home_from(
             }
         }
     };
-    std::path::absolute(&expand_home_path(&selected)?)
+    let expanded = expand_home_path(&selected)?;
+    // dsh resolves the home through `path.resolve`, which anchors a relative
+    // value at the cwd and folds `..` lexically. `std::path::absolute`
+    // explicitly does neither, so `FR_HOME=/home/u/.fly-rafter/x/..` would
+    // stay textually distinct from `/home/u/.fly-rafter` and break every
+    // identity comparison the layered loader makes (the home `.env` would be
+    // read twice, and the home-layer proxy exemption would not apply).
+    let cwd = if expanded.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        std::env::current_dir()?
+    };
+    Ok(crate::stack::join_lexical(&cwd, &expanded))
 }
 
 /// Expand the supported tilde prefixes (`~`, `~/`, `~\`) against the OS home
@@ -814,6 +854,69 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         let parsed = parse_env("KEY=");
         assert_eq!(parsed.get("KEY").map(String::as_str), Some(""));
+        // An empty key has no environment to land in: node's
+        // `process.env[""] = ""` is a silent no-op, and `set_var("", ...)`
+        // panics. The parser drops it instead of producing a key the sink
+        // cannot store.
+        let parsed = parse_env("=\nA=1\n");
+        assert_eq!(parsed.get("A").map(String::as_str), Some("1"));
+        assert!(
+            !parsed.contains_key(""),
+            "an empty key never reaches a sink"
+        );
+        assert_eq!(parsed.len(), 1);
+    }
+
+    /// The layer reader must refuse a NUL rather than let the OS truncate the
+    /// value behind the operator's back.
+    #[test]
+    fn a_nul_in_a_layer_is_refused_instead_of_truncated() {
+        let project = TempLayer::new("nul-proj");
+        let home = TempLayer::new("nul-home");
+        project.write_env("API_KEY=abc\u{0}def\n");
+        let mut sink = MapSink::new(&[]);
+        let error = load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink)
+            .expect_err("a NUL cannot cross into the process environment");
+        let render = match error {
+            Error::EnvBootstrap(message) => message,
+            other => panic!("expected EnvBootstrap, got {other:?}"),
+        };
+        assert!(render.contains("NUL"), "{render}");
+        assert!(sink.values.is_empty(), "nothing materializes on refusal");
+    }
+
+    /// A non-UTF-8 layer must parse under node's replacement semantics rather
+    /// than being dropped whole: otherwise a Latin-1 comment would silently
+    /// take every credential in the file with it.
+    #[test]
+    fn a_non_utf8_layer_parses_under_lossy_semantics() {
+        let project = TempLayer::new("lossy-proj");
+        let home = TempLayer::new("lossy-home");
+        // `# café` written as Latin-1: 0xE9 is not valid UTF-8.
+        let bytes: Vec<u8> = b"API_KEY=secret-value\n# caf\xe9\n".to_vec();
+        std::fs::write(project.path.join(ENV_FILENAME), bytes).unwrap();
+        let mut sink = MapSink::new(&[]);
+        load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink)
+            .expect("the layer parses");
+        assert_eq!(
+            sink.values.get("API_KEY").map(String::as_str),
+            Some("secret-value"),
+            "the credential survives the undecodable comment"
+        );
+    }
+
+    /// `..` is folded lexically, so a home identity written with a trailing
+    /// `x/..` compares equal to the folded path.
+    #[test]
+    fn resolve_home_folds_parent_segments() {
+        let os_home = std::env::home_dir().unwrap();
+        let folded = os_home.join("cfg");
+        let winding = os_home.join("cfg").join("x").join("..");
+        assert_eq!(
+            resolve_home_from(Some(&winding), None).unwrap(),
+            resolve_home_from(Some(&folded), None).unwrap(),
+            "`x/..` folds away, so the two spellings name one home"
+        );
     }
 
     #[test]

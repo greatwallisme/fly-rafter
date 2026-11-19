@@ -351,7 +351,13 @@ fn validate_value(
             let mut first_failure: Option<Vec<Violation>> = None;
             for alternative in alternatives {
                 let mut violations = Vec::new();
-                validate_value(alternative, value, false, path, &mut violations);
+                // An alternative under a required union member is itself
+                // required: passing `false` here would let a `null` satisfy
+                // every alternative's early return, so `{ kind: "a" }` would
+                // validate against a union of `null | A | B` even when null is
+                // not among the alternatives. The projected JSON Schema keeps
+                // the member positions intact, so the two views must agree.
+                validate_value(alternative, value, required, path, &mut violations);
                 if violations.is_empty() {
                     return;
                 }
@@ -1180,5 +1186,59 @@ mod tests {
             default: None,
             description: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod union_required_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn integer() -> Schema {
+        Schema::Integer {
+            min: None,
+            max: None,
+            default: None,
+            description: None,
+        }
+    }
+
+    fn object_with(required: bool, schema: Schema) -> Schema {
+        let properties = Properties::try_from(vec![Property {
+            name: "n".to_owned(),
+            required,
+            schema,
+        }])
+        .expect("unique keys");
+        Schema::Object {
+            properties,
+            additional_properties: false,
+            description: None,
+        }
+    }
+
+    fn union_of(alternatives: Vec<Schema>) -> Schema {
+        Schema::Union {
+            alternatives,
+            default: None,
+            description: None,
+        }
+    }
+
+    /// A required union member does not become optional just because it sits
+    /// inside a union: a `null` must not satisfy the wrapper and skip every
+    /// alternative.
+    #[test]
+    fn a_required_union_member_rejects_null() {
+        let schema = object_with(true, union_of(vec![integer()]));
+        let violations = validate(&schema, &json!({"n": null}));
+        assert!(
+            !violations.is_empty(),
+            "a null must not satisfy a required union member"
+        );
+        assert_eq!(validate(&schema, &json!({"n": 3})), Vec::new());
+        // An optional member keeps accepting null.
+        let optional = object_with(false, union_of(vec![integer()]));
+        assert_eq!(validate(&optional, &json!({"n": null})), Vec::new());
     }
 }

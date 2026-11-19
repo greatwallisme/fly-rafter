@@ -119,7 +119,12 @@ fn text_of(content: &[fr_wire::ContentBlock]) -> String {
 
 /// One user message for context attachment.
 fn context_message(text: &str) -> Message {
-    let message = json!({"role": "user", "id": "m1", "content": [{"type": "text", "text": text}]});
+    let message = json!({
+        "role": "user",
+        "id": "m1",
+        "content": [{"type": "text", "text": text}],
+        "source": {"kind": "user"}
+    });
     serde_json::from_value(message).expect("user message parses")
 }
 
