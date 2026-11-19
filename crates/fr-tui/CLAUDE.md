@@ -28,7 +28,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 
 - 事件总线 → `UiCore::apply_bus` 分派 `apply_event`/`apply_frames`/`apply_status` → `ui.draw`；渲染不读取服务。`apply_bus` 对每个事件按 `sessionId` 过滤（`agent/assistant-stream` 批同样携带会话名），异会话帧（如 in-process 子代理）绝不折入父视图。
 - 键输入 → `keys` 路由 → 本地状态变更（滚动/输入/模态）或服务调用（followup/steer/approval/command/cancel/preset）。
-- 审批与提问：`tui-interaction` 端点挂在 UI 线程上 park，用户决定后回包；审批服务侧对缺席/失败的 answerer fail-closed（无超时机制）。
+- 审批与提问：`tui-interaction` 端点挂在 UI 线程上 park，用户决定后回包；审批服务侧对缺席/失败的 answerer fail-closed。answerer 等待有界（PRD 19.2 条 58）：`stop` 闸（teardown/UI 退出）+ 200ms 切片 + 600s 预算兜底，任一非应答出口回 fail-closed delegate。
 - 采纳会话：`--session-id` → backfill 重放 → 标题/目标/route 预检 → resume 携 route → followup 起 turn。
 - 总线滞后：`Pop::Lagged` → `UiCore::resync_from_log`（`Model::resync` 清日志派生态后重放全量 log，保留 UI 局部态与 bus 独有的子代理面板）。
 

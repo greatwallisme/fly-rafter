@@ -286,6 +286,9 @@ pub struct ShellState {
     stop: Arc<AtomicBool>,
     ui: Mutex<Option<std::thread::JoinHandle<()>>>,
     answerer_tokens: Mutex<Vec<(String, u64)>>,
+    /// The answerer wait ceiling (`INTERACTION_MAX_WAIT` by default; the
+    /// tests inject a short budget instead of sleeping out the real one).
+    interaction_wait_budget: Mutex<Duration>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -307,7 +310,16 @@ impl ShellState {
             stop: Arc::new(AtomicBool::new(false)),
             ui: Mutex::new(None),
             answerer_tokens: Mutex::new(Vec::new()),
+            interaction_wait_budget: Mutex::new(INTERACTION_MAX_WAIT),
         }
+    }
+
+    /// Reads the answerer wait ceiling (a poisoned lock falls back to the
+    /// production default: fail closed rather than wait unbounded).
+    fn interaction_budget(&self) -> Duration {
+        self.interaction_wait_budget
+            .lock()
+            .map_or(INTERACTION_MAX_WAIT, |slot| *slot)
     }
 
     /// Stores the facts and spawns the UI thread exactly once.
@@ -357,6 +369,18 @@ fn writeln_stderr(message: &str) -> std::io::Result<()> {
 /// The bus queue's bound: enough to ride out a slow frame without letting a
 /// stalled UI thread grow memory without limit.
 const BUS_CAPACITY: usize = 256;
+
+/// One bounded wait slice on the ask reply lane: short enough that a
+/// teardown still feels prompt, long enough not to spin.
+const INTERACTION_WAIT_SLICE: Duration = Duration::from_millis(200);
+
+/// The last-resort ceiling on one answerer wait: the normal path is a
+/// human answering the dialog, so a deliberation longer than this is also
+/// cut off (PRD 19.2 item 58 registers this as a deliberate deviation
+/// from dsh's unbounded `AbortSignal` race). Reaching it — like every
+/// other non-reply exit — answers the fail-closed delegate instead of
+/// parking the caller's thread forever.
+const INTERACTION_MAX_WAIT: Duration = Duration::from_secs(600);
 
 /// Merges an incoming bus event into the queue tail.
 ///
@@ -523,8 +547,15 @@ fn serve_interaction(state: &ShellState, method: u32, payload: &[u8]) -> Result<
             if state.ask_tx.send(Ask { kind, reply: tx }).is_err() {
                 return Ok(json!({ "answer": "delegate" }).to_string().into_bytes());
             }
-            Ok(rx.recv().map_or_else(
-                |_| json!({ "answer": "delegate" }).to_string().into_bytes(),
+            let reply = wait_for_ask_reply(state, &rx, state.interaction_budget());
+            if reply.is_none() {
+                let _ = writeln_stderr(
+                    "fr: tui: the approval answerer left the wait without a reply \
+                     (stop/budget/disconnect); delegating",
+                );
+            }
+            Ok(reply.map_or_else(
+                || json!({ "answer": "delegate" }).to_string().into_bytes(),
                 |value| value.to_string().into_bytes(),
             ))
         }
@@ -554,12 +585,57 @@ fn serve_interaction(state: &ShellState, method: u32, payload: &[u8]) -> Result<
             if state.ask_tx.send(Ask { kind, reply: tx }).is_err() {
                 return Ok(json!({ "delegate": true }).to_string().into_bytes());
             }
-            Ok(rx.recv().map_or_else(
-                |_| json!({ "delegate": true }).to_string().into_bytes(),
+            let reply = wait_for_ask_reply(state, &rx, state.interaction_budget());
+            if reply.is_none() {
+                let _ = writeln_stderr(
+                    "fr: tui: the question answerer left the wait without a reply \
+                     (stop/budget/disconnect); delegating",
+                );
+            }
+            Ok(reply.map_or_else(
+                || json!({ "delegate": true }).to_string().into_bytes(),
                 |value| value.to_string().into_bytes(),
             ))
         }
         other => Err(format!("unknown tui-interaction method {other}")),
+    }
+}
+
+/// Waits on one ask's reply lane without parking forever.
+///
+/// The serve arms run on the caller plugin's thread and hold the dougong
+/// instance lock while parked, so the wait must be breakable. Three exits
+/// beyond a real reply:
+///
+/// - `stop` flips (teardown or the UI loop's own exit): the UI thread is
+///   gone or going, and nothing will ever consume the ask, so waiting
+///   longer cannot change the outcome.
+/// - The reply lane's sender was dropped without a reply: the parked ask
+///   died with its owner thread.
+/// - The `budget` elapses: the safety net that also bounds a legitimate
+///   but very slow human answer (PRD 19.2 item 58 registers the
+///   deviation from dsh's unbounded wait).
+///
+/// Every non-reply exit answers `None`, which the callers render as the
+/// fail-closed delegate.
+fn wait_for_ask_reply(
+    state: &ShellState,
+    rx: &std::sync::mpsc::Receiver<Value>,
+    budget: Duration,
+) -> Option<Value> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if state.stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        match rx.recv_timeout(INTERACTION_WAIT_SLICE) {
+            Ok(value) => return Some(value),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -1429,17 +1505,38 @@ impl UiCore {
                             "allowed-once"
                         }
                     };
-                    let _ = reply.send(json!({ "answer": answer }));
+                    if reply.send(json!({ "answer": answer })).is_err() {
+                        // The waiter already left (the budget fired or the
+                        // teardown won): say so instead of swallowing the
+                        // user's keystroke into a closed lane.
+                        self.model.notice(
+                            "the decision landed after the ask was voided; \
+                             the tool proceeds under the fallback policy",
+                            Level::Error,
+                        );
+                    }
                 }
             }
             KeyAction::AnswerQuestion(batch) => {
-                if let Some(reply) = self.pending_question.take() {
-                    let _ = reply.send(batch.clone());
+                if let Some(reply) = self.pending_question.take()
+                    && reply.send(batch.clone()).is_err()
+                {
+                    self.model.notice(
+                        "the answers landed after the ask was voided; \
+                         the tool proceeds under the fallback policy",
+                        Level::Error,
+                    );
                 }
             }
             KeyAction::CancelQuestion => {
-                if let Some(reply) = self.pending_question.take() {
-                    let _ = reply.send(json!({ "cancelled": true }));
+                if let Some(reply) = self.pending_question.take()
+                    && reply.send(json!({ "cancelled": true })).is_err()
+                {
+                    self.model.notice(
+                        "the cancellation landed after the ask was voided; \
+                         the tool proceeds under the fallback policy",
+                        Level::Error,
+                    );
                 }
             }
             _ => {}
@@ -2437,10 +2534,10 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
-        INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, LOCAL_COMMANDS, ShellState,
-        UiCore, adopt_session, coalesce_bus, collect_project_paths, command_completion_items,
-        cycle_preset, decode_event, export_session, local_command_row, parse_args,
-        resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
+        INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
+        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, coalesce_bus, collect_project_paths,
+        command_completion_items, cycle_preset, decode_event, export_session, local_command_row,
+        parse_args, resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
@@ -2888,6 +2985,96 @@ mod tests {
             serde_json::from_slice::<Value>(&reply).expect("json"),
             json!({"delegate": true})
         );
+    }
+
+    #[test]
+    fn a_stopped_ui_answers_the_approval_delegate_within_a_bounded_time() {
+        let link = FakeLink::default();
+        let state = ShellState::new(HostLink::new(host_exports(&link)));
+        // The UI lane stays open, mirroring the exit race: the ask is still
+        // deliverable, but the UI loop has already left, so nobody will
+        // apply it. Only the stop gate can end the wait. A short budget
+        // makes the bound meaningful without sleeping out the ceiling.
+        let budget = 3 * INTERACTION_WAIT_SLICE;
+        *state.interaction_wait_budget.lock().expect("budget slot") = budget;
+        state.stop.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let reply = serve_interaction(&state, INTERACTION_METHOD_APPROVAL, b"{}").expect("serve");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({"answer": "delegate"})
+        );
+        assert!(
+            started.elapsed() < budget,
+            "a preset stop must break the wait without parking to the budget"
+        );
+    }
+
+    #[test]
+    fn a_stopped_ui_answers_the_question_delegate_within_a_bounded_time() {
+        let link = FakeLink::default();
+        let state = ShellState::new(HostLink::new(host_exports(&link)));
+        let budget = 3 * INTERACTION_WAIT_SLICE;
+        *state.interaction_wait_budget.lock().expect("budget slot") = budget;
+        state.stop.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let reply = serve_interaction(&state, INTERACTION_METHOD_QUESTION, b"{}").expect("serve");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({"delegate": true})
+        );
+        assert!(
+            started.elapsed() < budget,
+            "a preset stop must break the wait without parking to the budget"
+        );
+    }
+
+    #[test]
+    fn an_elapsed_wait_budget_answers_the_fail_closed_delegate() {
+        let link = FakeLink::default();
+        let state = ShellState::new(HostLink::new(host_exports(&link)));
+        // The ask stays deliverable and the stop flag stays clear: this is
+        // the wedged-UI shape, where only the budget can end the wait. A
+        // short budget is injected so the proof does not sleep out the
+        // production ceiling.
+        let budget = 3 * INTERACTION_WAIT_SLICE;
+        *state.interaction_wait_budget.lock().expect("budget slot") = budget;
+        let ask_rx = state
+            .ask_rx
+            .lock()
+            .expect("ask rx")
+            .take()
+            .expect("ui lane");
+        let started = std::time::Instant::now();
+        let approval =
+            serve_interaction(&state, INTERACTION_METHOD_APPROVAL, b"{}").expect("approval serve");
+        let question =
+            serve_interaction(&state, INTERACTION_METHOD_QUESTION, b"{}").expect("question serve");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&approval).expect("json"),
+            json!({"answer": "delegate"}),
+            "the budget must end the approval wait with the fail-closed answer"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&question).expect("json"),
+            json!({"delegate": true}),
+            "the budget must end the question wait with the fail-closed answer"
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= 2 * INTERACTION_WAIT_SLICE,
+            "the wait must actually park on the lane, not return instantly"
+        );
+        // Both arms park to their own budget (~600 ms each); the sum bound
+        // carries one slice of scheduling slack (F1-5's per-arm shape would
+        // flake under the documented load family, so the sum is the pin).
+        assert!(
+            elapsed < 2 * budget + INTERACTION_WAIT_SLICE,
+            "the budget must end the wait near its value, not park toward infinity"
+        );
+        // The two asks are still queued for the (slow) UI; drain them so
+        // the senders do not dangle into the next assertion.
+        drop(ask_rx);
     }
 
     #[test]
@@ -3564,6 +3751,65 @@ mod tests {
         assert!(
             core.model.allow_session.is_empty(),
             "a withdrawal grants nothing"
+        );
+    }
+
+    #[test]
+    fn a_voided_ask_answers_into_a_notice_instead_of_silently_dying() {
+        let mut core = UiCore::new("s1", "/work", None, None);
+        // The modal parks; the waiter side then leaves (the budget fired)
+        // and drops its receiver, so the reply lane is closed.
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Approval {
+                agent: "s1".to_owned(),
+                tool: "bash".to_owned(),
+                kind: "command".to_owned(),
+                call_id: None,
+                subject: Some("cargo test".to_owned()),
+                reason: None,
+            },
+            reply: tx,
+        });
+        assert!(core.model.approval.is_some());
+        drop(rx);
+        let _action = core.apply_key(key(KeyCode::Char('y')), 0);
+        assert!(core.model.approval.is_none(), "the modal still closes");
+        assert!(
+            core.model.blocks.iter().any(|block| matches!(
+                block,
+                Block::Notice(notice) if notice.text.contains("voided")
+            )),
+            "the dropped decision must surface as a notice, not vanish"
+        );
+
+        // The question path surfaces the same way.
+        let (tx, rx) = channel();
+        core.apply_ask(Ask {
+            kind: AskKind::Question {
+                agent: Some("s1".to_owned()),
+                call_id: None,
+                questions: vec![crate::model::QuestionView {
+                    id: "q1".to_owned(),
+                    header: None,
+                    question: "Pick".to_owned(),
+                    detail: None,
+                    options: vec![],
+                    multi_select: false,
+                    approve: None,
+                    plan_review: false,
+                }],
+            },
+            reply: tx,
+        });
+        drop(rx);
+        let _action = core.apply_key(key(KeyCode::Esc), 0);
+        assert!(
+            core.model.blocks.iter().any(|block| matches!(
+                block,
+                Block::Notice(notice) if notice.text.contains("voided")
+            )),
+            "the dropped cancellation must surface as a notice too"
         );
     }
 

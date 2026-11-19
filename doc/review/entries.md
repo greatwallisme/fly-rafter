@@ -61,6 +61,12 @@ AssistantStreamFrame::Chunk { chunk, .. } => {
 
 **位置**：`crates/fr-tui/src/plugin_shell.rs:452-478`（审批臂）与 `:479-508`（提问臂）
 
+> **已修（2026-11-19 review-leftover-remediation Phase 3）**：两处 `rx.recv()` 改为
+> `wait_for_ask_reply`：`stop` 存活闸（teardown/UI 退出立即 fail-closed delegate）+ 200ms
+> `recv_timeout` 切片 + 600s 总预算兜底（`ShellState::interaction_wait_budget` 可注入，测试用短预算验证）。
+> 偏离与残余登记 PRD 19.2 条 58（固定上限截断长思考；wire 无取消载体，与 M10 P1-2 同根因待统一切片）。
+> 钉测三条（stopped-ui ×2、elapsed-budget ×1），变异校验：回退裸 recv 三测全挂（EXIT=124）。
+
 ```rust
 let (tx, rx) = std::sync::mpsc::channel();
 if state.ask_tx.send(Ask { kind, reply: tx }).is_err() {
