@@ -8,7 +8,7 @@
 - provide：`attachments`。
 - inject：无。
 - listen：无。
-- 契约面自持在插件 rlib；dylib 工件经动态通道提供 `attachments` 服务（limits 快照 + 图片 save；二进制走共享 base64）。
+- 契约面自持在插件 rlib；dylib 工件经动态通道提供 `attachments` 服务（limits 快照、图片 save/read、文件 save/read；二进制走共享 base64）。
 
 ## 关键文件
 
@@ -39,4 +39,5 @@
 
 - `cargo test -p fr-attachment`。
 - 图片/存储链：`cargo test -p fr-attachment`；`cargo test -p fr --test headless_run` 仅验证工件装载，不断言附件链。
-- 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（read_image 消费面）。
+- 服务面钉测：`read_image_round_trips_the_stored_bytes`（图片回读）、`read_file_round_trips_the_stored_bytes`（文件回读，`READ_FILE`=8）、`read_file_refuses_a_missing_object`（缺对象拒绝为 `ATTACHMENT_NOT_FOUND`，不回空字节——导出侧依赖该失败）。
+- 主合约：`task-req-fr-builtin-tools-requirement.spec.md`（read_image 消费面 + attachments 面文件回读两场景）。

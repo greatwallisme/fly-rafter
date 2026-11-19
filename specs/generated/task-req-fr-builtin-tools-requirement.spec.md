@@ -385,6 +385,22 @@ Scenario: read_image 行为 1
   当 达到触发条件时
   那么 PNG/JPEG/WebP/GIF 返回图像本体，大图自动缩；无 ctx.attachments 不注册；仅精确路由模型声明 image input 才执行否则拒绝
 
+Scenario: attachments 面回读已存文件并校验完整性
+  Test:
+    Package: fr-attachment
+    Filter: read_file_round_trips_the_stored_bytes
+  假设 文件已由 saveFile 逐字提交（digest 内容寻址）
+  当 attachments 面收到 readFile 请求（选择子 8）
+  那么 回包携带原引用与原始字节（base64），与其落盘布局一致
+
+Scenario: attachments 面拒绝读取不存在的对象
+  Test:
+    Package: fr-attachment
+    Filter: read_file_refuses_a_missing_object
+  假设 请求引用的 digest 在存储中没有对应对象
+  当 attachments 面收到 readFile 请求
+  那么 以 ATTACHMENT_NOT_FOUND 错误文档拒绝，绝不回包空字节（导出侧据此整体失败而非写出短条目）
+
 Scenario: write 调度与呈现
   Test: edit_family_pins_the_arms
   假设 合约要求的行为已实现

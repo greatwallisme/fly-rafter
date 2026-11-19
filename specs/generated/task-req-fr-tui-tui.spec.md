@@ -728,15 +728,47 @@ Scenario: /export 写出的文件是后端可读回的合法会话日志
     Filter: export_writes_the_canonical_log_the_persistence_owner_renders
   假设 会话可被持久化面冷读
   当 执行 /export
-  那么 TUI 经 session-persistence 的 canonical-text 选择子（1010）取回完整 JSONL 文本（物理 header 行由写侧 to_header_line 重建：含 type/version/delegationDepth），原样写盘并保留尾换行
+  那么 TUI 经 session-persistence 的 canonical-text 选择子（1010）取回完整 JSONL 文本（物理 header 行由写侧 to_header_line 重建：含 type/version/delegationDepth），原样写入导出目录的 session.v4.jsonl 并保留尾换行
 
-Scenario: /export 的目标文件名不随会话 id 逃出临时目录
+Scenario: /export 的目标目录名不随会话 id 逃出临时目录
   Test:
     Package: fr-tui
     Filter: export_lands_under_the_sanitized_segment
   假设 当前会话 id 含 ../ 等非 [A-Za-z0-9_-] 字符
   当 执行 /export
-  那么 文件名段被逐字符净化后落盘，任何路径穿越形态都不会写到临时目录之外
+  那么 目录名段被逐字符净化后落盘（fr-session-<净化段>/），任何路径穿越形态都不会写到临时目录之外
+
+Scenario: /export 按血缘导出每个子代理的日志
+  Test:
+    Package: fr-tui
+    Filter: export_writes_descendant_logs_under_their_own_directories
+  假设 根会话有 direct-child 目录项，且 lineage 查询同时回答 child 与 diagnostic 两类行
+  当 执行 /export
+  那么 每个 child 行的日志经 canonical-text 选择子取回并写到 subagents/<净化 id>/session.v4.jsonl（dsh sessionLogZipEntries 的 subagents 布局）；diagnostic 行不是会话，不产生日志条目
+
+Scenario: /export 导出被日志引用的图片与文件
+  Test:
+    Package: fr-tui
+    Filter: export_writes_referenced_images_and_files
+  假设 会话日志的 user/message content 引用了 image 与 file 两类块
+  当 执行 /export
+  那么 图片写到 media/<attachmentId>.<ext>（扩展名按 mediaType 四档），文件写到 files/<digest 前两位>/<digest>/<cleaned name>；两者都经 attachments 面读取（readImage / readFile，后者带完整性校验），内容寻址去重
+
+Scenario: /export 遇到不可读的子代理日志就失败
+  Test:
+    Package: fr-tui
+    Filter: export_refuses_when_a_descendant_log_is_unreadable
+  假设 lineage 回答了一个 child 行，但该会话的 canonical-text 选择子回答空（无日志）
+  当 执行 /export
+  那么 导出整体失败并在提示里点名该子代理，绝不写出缺一条日志的归档
+
+Scenario: /export 遇到不可读的附件就失败
+  Test:
+    Package: fr-tui
+    Filter: export_refuses_when_a_referenced_attachment_is_unreadable
+  假设 日志引用了 attachments 面读不到的引用
+  当 执行 /export
+  那么 导出整体失败并点名该附件（带完整性校验的读只回答真字节，绝不导出伪造或空字节）
 
 Scenario: 退化尺寸不 panic
   Test:

@@ -1993,84 +1993,234 @@ fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
     }
 }
 
-/// Writes the session's canonical JSONL log to a file and reports where it
-/// landed (`/export`).
+/// Writes the session's canonical JSONL log and every referenced
+/// attachment under one export directory (`/export`).
 ///
-/// The text comes from the persistence owner's `PERSISTED_EXPORT_TEXT`
+/// The entry layout mirrors the dsh archive exactly: the root log at
+/// `session.v4.jsonl`, each subagent descendant at
+/// `subagents/<id>/session.v4.jsonl`, each referenced image at
+/// `media/<attachmentId>.<ext>`, and each referenced file at
+/// `files/<prefix>/<digest>/<name>`. The split between this orchestration
+/// and [`crate::export`] is deliberate: the path derivations and the
+/// reference walk are pure and tested there, while the service calls stay
+/// here beside the other wire arms.
+///
+/// Log text comes from the persistence owner's `PERSISTED_EXPORT_TEXT`
 /// selector, which rebuilds the physical header line through the writer's
 /// own `to_header_line` (the `type` discriminant, the constant format
 /// version, and the `delegationDepth ?? 0` default) before appending one
 /// line per committed event. This plugin cannot link `fr-session` (two
 /// plugin rlibs collide on `DOUGONG_PLUGIN_EXPORTS`), so the canonical
-/// rules live in their one owner and cross the wire as finished text —
-/// copying them here would make the export drift from the backend that
-/// reads it back.
+/// rules live in their one owner and cross the wire as finished text.
 ///
 /// The destination is the OS temp directory, named for the session. The
-/// filename segment is sanitized the way the dsh archive sanitizes session
-/// ids: anything outside `[A-Za-z0-9_-]` becomes `_`, so a host-minted id
-/// can never shape a path outside the temp directory. A backend that
-/// cannot read the log (a corrupt artifact, or no persistence at all)
-/// reports the refusal in the returned notice instead of writing a partial
-/// file.
+/// directory segment is sanitized the way the dsh archive sanitizes session
+/// ids, so a host-minted id can never shape a path outside the temp
+/// directory. A backend that cannot read the root log (a corrupt artifact,
+/// or no persistence at all) reports the refusal instead of leaving a
+/// partial tree; a descendant or attachment that cannot be read aborts the
+/// export the same way, because a silent hole in an archive is worse than a
+/// refusal.
 fn export_session(link: &HostLink, model: &Model) -> (String, bool) {
-    let payload = json!({ "id": model.session_id });
-    let Ok(bytes) = serde_json::to_vec(&payload) else {
-        return ("Export failed: request encode failed.".to_owned(), false);
+    let root_text = match read_exported_log(link, &model.session_id) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            return (
+                format!(
+                    "Export failed: session \"{}\" has no readable log.",
+                    model.session_id
+                ),
+                false,
+            );
+        }
+        Err(message) => return (format!("Export failed: {message}"), false),
     };
-    let reply = match link.require(
-        fr_wire::services::session_persistence::SERVICE_NAME,
-        fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
-        &bytes,
-    ) {
-        Ok(reply) => reply,
-        Err(error) => return (format!("Export failed: {error}"), false),
-    };
-    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
-        return ("Export failed: read reply decode failed.".to_owned(), false);
-    };
-    let Some(text) = value.get("text").and_then(Value::as_str) else {
-        return (
-            format!(
-                "Export failed: session \"{}\" has no readable log.",
-                model.session_id
-            ),
-            false,
-        );
-    };
-    let path = std::env::temp_dir().join(format!(
-        "{}.session.v4.jsonl",
-        export_path_segment(&model.session_id)
+    let root = std::env::temp_dir().join(format!(
+        "fr-session-{}",
+        crate::export::export_path_segment(&model.session_id)
     ));
-    if let Err(error) = std::fs::write(&path, text.as_bytes()) {
+    if let Err(error) = std::fs::remove_dir_all(&root)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
         return (
-            format!("Export failed: cannot write {}: {error}", path.display()),
+            format!("Export failed: cannot clear {}: {error}", root.display()),
             false,
         );
     }
+    let mut collected = crate::export::CollectedAttachments::default();
+    crate::export::collect_attachments(&root_text, &mut collected);
+    if let Err(message) =
+        write_export_file(&root.join(crate::export::SESSION_LOG_FILENAME), &root_text)
+    {
+        return (format!("Export failed: {message}"), false);
+    }
+    let mut written = 1_usize;
+    for ancestor in descendant_ids(link, &model.session_id) {
+        let text = match read_exported_log(link, &ancestor) {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                return (
+                    format!("Export failed: subagent \"{ancestor}\" has no readable log."),
+                    false,
+                );
+            }
+            Err(message) => return (format!("Export failed: {message}"), false),
+        };
+        crate::export::collect_attachments(&text, &mut collected);
+        let path = root
+            .join(crate::export::SUBAGENTS_DIR)
+            .join(crate::export::export_path_segment(&ancestor))
+            .join(crate::export::SESSION_LOG_FILENAME);
+        if let Err(message) = write_export_file(&path, &text) {
+            return (format!("Export failed: {message}"), false);
+        }
+        written += 1;
+    }
+    let mut media = 0_usize;
+    for reference in collected.images.values() {
+        let Some(path) = read_exported_image(link, reference) else {
+            return (
+                format!(
+                    "Export failed: image {} could not be read.",
+                    reference.attachment_id
+                ),
+                false,
+            );
+        };
+        let target = root.join(crate::export::media_entry_path(reference));
+        if let Err(message) = write_export_bytes(&target, &path) {
+            return (format!("Export failed: {message}"), false);
+        }
+        media += 1;
+    }
+    let mut files = 0_usize;
+    for reference in collected.files.values() {
+        let Some(bytes) = read_exported_file(link, reference) else {
+            return (
+                format!(
+                    "Export failed: file {} could not be read.",
+                    reference.attachment_id
+                ),
+                false,
+            );
+        };
+        let target = root.join(crate::export::file_entry_path(reference));
+        if let Err(message) = write_export_bytes(&target, &bytes) {
+            return (format!("Export failed: {message}"), false);
+        }
+        files += 1;
+    }
     (
         format!(
-            "Session log exported to {} ({} bytes).",
-            path.display(),
-            text.len()
+            "Session exported to {} ({} log(s), {media} image(s), {files} file(s)).",
+            root.display(),
+            written
         ),
         true,
     )
 }
 
-/// One filesystem-safe path segment from an untrusted session id (the dsh
-/// `safeSessionIdSegment`): every character outside `[A-Za-z0-9_-]` becomes
-/// `_`, so `../` and separator characters cannot shape the export path.
-fn export_path_segment(id: &str) -> String {
-    id.chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                ch
-            } else {
-                '_'
-            }
-        })
+/// Reads one session's canonical export text through the persistence
+/// owner (`None` for an absent session, an error for a refused read).
+fn read_exported_log(link: &HostLink, id: &str) -> Result<Option<String>, String> {
+    let payload = json!({ "id": id });
+    let bytes =
+        serde_json::to_vec(&payload).map_err(|error| format!("request encode failed: {error}"))?;
+    let reply = link.require(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+        &bytes,
+    )?;
+    let value = serde_json::from_slice::<Value>(&reply)
+        .map_err(|error| format!("read reply decode failed: {error}"))?;
+    Ok(value.get("text").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// Enumerates every descendant session id in lineage order (the dsh
+/// `traceSession` descendants walk, flattened).
+///
+/// The catalog's `list_descendants` answers flat rows carrying `id` and
+/// `depth`; the rows are already in depth-first pre-order, so the order is
+/// kept as answered. A refused catalog query yields no descendants rather
+/// than failing the root export: the root log is still the operator's
+/// primary artifact, and an architecture without a subagent service simply
+/// has no lineage to walk.
+fn descendant_ids(link: &HostLink, root_id: &str) -> Vec<String> {
+    let payload = json!({ "rootSessionId": root_id });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return Vec::new();
+    };
+    let Ok(reply) = link.require(
+        fr_wire::services::subagents::SERVICE_NAME,
+        fr_wire::services::subagents::METHOD_LIST_DESCENDANTS,
+        &bytes,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&reply) else {
+        return Vec::new();
+    };
+    let Some(entries) = value.get("entries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    entries
+        .iter()
+        .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("child"))
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .filter(|id| *id != root_id)
+        .filter(|id| seen.insert((*id).to_owned()))
+        .map(str::to_owned)
         .collect()
+}
+
+/// Reads one stored image and answers its bytes, or `None` on any refusal.
+fn read_exported_image(
+    link: &HostLink,
+    reference: &fr_wire::ImageAttachmentRef,
+) -> Option<Vec<u8>> {
+    let payload = json!({ "ref": reference });
+    let bytes = serde_json::to_vec(&payload).ok()?;
+    let reply = link
+        .require(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_READ_IMAGE,
+            &bytes,
+        )
+        .ok()?;
+    let value = serde_json::from_slice::<Value>(&reply).ok()?;
+    fr_wire::base64::decode_base64(value.get("data")?.as_str()?).ok()
+}
+
+/// Reads one stored file and answers its bytes, or `None` on any refusal
+/// (a missing or digest-mismatched object never exports forged bytes).
+fn read_exported_file(link: &HostLink, reference: &fr_wire::FileAttachmentRef) -> Option<Vec<u8>> {
+    let payload = json!({ "ref": reference });
+    let bytes = serde_json::to_vec(&payload).ok()?;
+    let reply = link
+        .require(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_READ_FILE,
+            &bytes,
+        )
+        .ok()?;
+    let value = serde_json::from_slice::<Value>(&reply).ok()?;
+    fr_wire::base64::decode_base64(value.get("data")?.as_str()?).ok()
+}
+
+/// Creates the parent directories and writes one export entry.
+fn write_export_file(path: &std::path::Path, text: &str) -> Result<(), String> {
+    write_export_bytes(path, text.as_bytes())
+}
+
+/// Creates the parent directories and writes one export entry's bytes.
+fn write_export_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!("cannot create {}: {error}", parent.display()));
+    }
+    std::fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// Replaces the live session with a fresh one (`/clear`).
@@ -2289,10 +2439,11 @@ mod tests {
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, LOCAL_COMMANDS, ShellState,
         UiCore, adopt_session, coalesce_bus, collect_project_paths, command_completion_items,
-        cycle_preset, decode_event, export_path_segment, export_session, local_command_row,
-        parse_args, resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
+        cycle_preset, decode_event, export_session, local_command_row, parse_args,
+        resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
+    use crate::export::export_path_segment;
     use crate::keys::{ApprovalChoice, KeyAction};
     use crate::model::{Block, Model};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -3751,9 +3902,10 @@ mod tests {
         let host = HostLink::new(exports);
         let model = Model::new("s-export", "/work");
         let (notice, ok) = export_session(&host, &model);
-        let path = std::env::temp_dir().join("s-export.session.v4.jsonl");
+        let root = std::env::temp_dir().join("fr-session-s-export");
+        let path = root.join("session.v4.jsonl");
         let text = std::fs::read_to_string(&path).expect("the export file exists");
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&root);
         assert!(ok, "{notice}");
         assert_eq!(
             text,
@@ -3761,20 +3913,28 @@ mod tests {
             "the written bytes are exactly the persistence owner's canonical text"
         );
         // The TUI never rebuilds the header itself: it must ask the
-        // persistence owner for the export selector, not the cold read.
+        // persistence owner for the export selector, not the cold read. The
+        // lineage walk is the only other call an attachment-free export makes.
         assert_eq!(
             link.calls(),
-            vec![(
-                fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
-                fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
-                json!({ "id": "s-export" }),
-            )],
-            "the export rides the canonical-text selector and nothing else"
+            vec![
+                (
+                    fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+                    fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+                    json!({ "id": "s-export" }),
+                ),
+                (
+                    fr_wire::services::subagents::SERVICE_NAME.to_owned(),
+                    fr_wire::services::subagents::METHOD_LIST_DESCENDANTS,
+                    json!({ "rootSessionId": "s-export" }),
+                ),
+            ],
+            "the export rides the canonical-text selector and the lineage walk"
         );
     }
 
-    /// The sanitized segment is what the file actually lands under: an id
-    /// carrying `../` never writes outside the temp directory.
+    /// The sanitized segment is what the directory actually lands under: an
+    /// id carrying `../` never writes outside the temp directory.
     #[test]
     fn export_lands_under_the_sanitized_segment() {
         let link = FakeLink::default();
@@ -3787,10 +3947,11 @@ mod tests {
         let host = HostLink::new(exports);
         let model = Model::new("../../escape", "/work");
         let (notice, ok) = export_session(&host, &model);
-        let sanitized = std::env::temp_dir().join("______escape.session.v4.jsonl");
-        let escaped = std::env::temp_dir().join("../../escape.session.v4.jsonl");
-        let landed = std::fs::read_to_string(&sanitized).expect("the sanitized path exists");
-        let _ = std::fs::remove_file(&sanitized);
+        let sanitized = std::env::temp_dir().join("fr-session-______escape");
+        let escaped = std::env::temp_dir().join("../../escape");
+        let landed =
+            std::fs::read_to_string(sanitized.join("session.v4.jsonl")).expect("sanitized log");
+        let _ = std::fs::remove_dir_all(&sanitized);
         assert!(ok, "{notice}");
         assert_eq!(landed, "{\"type\":\"session\"}\n");
         assert!(
@@ -3813,11 +3974,222 @@ mod tests {
         assert!(!ok, "{notice}");
         assert!(notice.contains("Export failed"), "{notice}");
         assert!(
-            !std::env::temp_dir()
-                .join("s-nolog.session.v4.jsonl")
-                .exists(),
-            "a refused export must not leave a partial file"
+            !std::env::temp_dir().join("fr-session-s-nolog").exists(),
+            "a refused export must not leave a partial tree"
         );
+    }
+
+    /// The archive is the dsh layout: descendant logs under
+    /// `subagents/<id>/`, referenced images under `media/`, and referenced
+    /// files under `files/<prefix>/<digest>/`.
+    #[test]
+    fn export_writes_descendant_logs_under_their_own_directories() {
+        let link = FakeLink::default();
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({ "text": "{\"type\":\"session\",\"version\":4,\"id\":\"s-tree\"}\n" }),
+        );
+        link.script(
+            fr_wire::services::subagents::SERVICE_NAME,
+            fr_wire::services::subagents::METHOD_LIST_DESCENDANTS,
+            json!({ "entries": [
+                { "kind": "child", "id": "child-1", "label": "c", "status": "inactive" },
+                { "kind": "diagnostic", "id": "broken", "reason": "unavailable" },
+                { "kind": "child", "id": "child-2", "label": "d", "status": "inactive" },
+            ] }),
+        );
+        for id in ["child-1", "child-2"] {
+            link.script(
+                fr_wire::services::session_persistence::SERVICE_NAME,
+                fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+                json!({ "text": format!("{{\"type\":\"session\",\"id\":\"{id}\"}}\n") }),
+            );
+        }
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("s-tree", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        let root = std::env::temp_dir().join("fr-session-s-tree");
+        let child_log = std::fs::read_to_string(
+            root.join("subagents")
+                .join("child-1")
+                .join("session.v4.jsonl"),
+        )
+        .expect("the descendant log lands under its own directory");
+        let second = root
+            .join("subagents")
+            .join("child-2")
+            .join("session.v4.jsonl");
+        let second_exists = second.is_file();
+        let diagnostic_exists = root.join("subagents").join("broken").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(ok, "{notice}");
+        assert_eq!(
+            child_log, "{\"type\":\"session\",\"id\":\"child-1\"}\n",
+            "the descendant log is the canonical text"
+        );
+        assert!(second_exists, "every child row exports its own log");
+        assert!(notice.contains("3 log(s)"), "{notice}");
+        assert!(
+            !diagnostic_exists,
+            "a diagnostic row is not a session and exports no log"
+        );
+    }
+
+    /// Every attachment a log references lands under its dsh path, read
+    /// through the attachments face with integrity verification.
+    #[test]
+    fn export_writes_referenced_images_and_files() {
+        let link = FakeLink::default();
+        let image_id = "sha256:aa11";
+        let file_digest = "ab".repeat(32);
+        let file_id = format!("sha256:{file_digest}");
+        let user_event = json!({
+            "type": "user/message",
+            "seq": 0,
+            "time": 1,
+            "data": {
+                "content": [
+                    { "type": "text", "text": "look" },
+                    {
+                        "type": "image",
+                        "attachment": {
+                            "attachmentId": image_id,
+                            "mediaType": "image/png",
+                            "bytes": 4,
+                            "width": 1,
+                            "height": 1,
+                        },
+                    },
+                    {
+                        "type": "file",
+                        "attachment": {
+                            "attachmentId": file_id,
+                            "name": "notes.txt",
+                            "bytes": 7,
+                        },
+                    },
+                ],
+            },
+        });
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({ "text": format!(
+                "{{\"type\":\"session\",\"version\":4,\"id\":\"s-att\"}}\n{}\n",
+                serde_json::to_string(&user_event).expect("json")
+            ) }),
+        );
+        link.script(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_READ_IMAGE,
+            json!({
+                "ref": {
+                    "attachmentId": image_id,
+                    "mediaType": "image/png",
+                    "bytes": 4,
+                    "width": 1,
+                    "height": 1,
+                },
+                "data": fr_wire::base64::encode_base64(b"\x89PNG"),
+            }),
+        );
+        link.script(
+            fr_wire::services::attachments::SERVICE_NAME,
+            fr_wire::services::attachments::METHOD_READ_FILE,
+            json!({
+                "ref": { "attachmentId": file_id, "name": "notes.txt", "bytes": 7 },
+                "data": fr_wire::base64::encode_base64(b"payload"),
+            }),
+        );
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("s-att", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        let root = std::env::temp_dir().join("fr-session-s-att");
+        let image = std::fs::read(root.join("media").join(format!("{image_id}.png")))
+            .expect("the referenced image lands under media");
+        let file = std::fs::read(
+            root.join("files")
+                .join("ab")
+                .join(&file_digest)
+                .join("notes.txt"),
+        )
+        .expect("the referenced file lands under files");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(ok, "{notice}");
+        assert_eq!(image, b"\x89PNG");
+        assert_eq!(file, b"payload");
+        assert!(notice.contains("1 image(s)"), "{notice}");
+        assert!(notice.contains("1 file(s)"), "{notice}");
+    }
+
+    /// A descendant whose log cannot be read aborts the export: a silent
+    /// hole in an archive is worse than a refusal.
+    #[test]
+    fn export_refuses_when_a_descendant_log_is_unreadable() {
+        let link = FakeLink::default();
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({ "text": "{\"type\":\"session\"}\n" }),
+        );
+        link.script(
+            fr_wire::services::subagents::SERVICE_NAME,
+            fr_wire::services::subagents::METHOD_LIST_DESCENDANTS,
+            json!({ "entries": [{ "kind": "child", "id": "gone", "label": "g", "status": "inactive" }] }),
+        );
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({}),
+        );
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("s-hole", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        let root = std::env::temp_dir().join("fr-session-s-hole");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!ok, "{notice}");
+        assert!(notice.contains("subagent \"gone\""), "{notice}");
+    }
+
+    /// A referenced attachment the store refuses never exports forged bytes:
+    /// the archive fails loudly instead of writing a short or empty entry.
+    #[test]
+    fn export_refuses_when_a_referenced_attachment_is_unreadable() {
+        let link = FakeLink::default();
+        let file_id = format!("sha256:{}", "cd".repeat(32));
+        let user_event = json!({
+            "type": "user/message",
+            "seq": 0,
+            "time": 1,
+            "data": {
+                "content": [{
+                    "type": "file",
+                    "attachment": { "attachmentId": file_id, "name": "gone.bin", "bytes": 3 },
+                }],
+            },
+        });
+        link.script(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT,
+            json!({ "text": format!(
+                "{{\"type\":\"session\"}}\n{}\n",
+                serde_json::to_string(&user_event).expect("json")
+            ) }),
+        );
+        // No script for METHOD_READ_FILE: the fake answers `{}`, which has
+        // no `data` field, so the read is a refusal.
+        let exports = host_exports(&link);
+        let host = HostLink::new(exports);
+        let model = Model::new("s-badfile", "/work");
+        let (notice, ok) = export_session(&host, &model);
+        let root = std::env::temp_dir().join("fr-session-s-badfile");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!ok, "{notice}");
+        assert!(notice.contains("could not be read"), "{notice}");
     }
 
     /// A host-controlled session id cannot shape the export path: every

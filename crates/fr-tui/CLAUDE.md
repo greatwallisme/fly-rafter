@@ -19,6 +19,7 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 - `src/complete.rs` — 补全匹配与菜单状态（纯逻辑，无 I/O）。
 - `src/details.rs` — `/details` 本地命令三值结算：`Applied` 清输入入历史、`Failed` 保留草稿（notice 已发）、`NotLocal` 才回落 commands 服务（`settle_command_line`）。
 - `src/backfill.rs` — 采纳会话的 boot 期时间线回填（重放 durable timeline）。
+- `src/export.rs` — `/export` 的归档布局与附件收集（纯逻辑）：`session.v4.jsonl` / `subagents/<id>/` / `media/<attachmentId>.<ext>` / `files/<prefix>/<digest>/<name>` 四类条目的路径派生，以及按事件载体（`user/message`、`tool/result`、`agent/inbox/spliced`、`compaction/summary`、`assistant/message` 的 settled `block-end`）逐条收集 `image`/`file` 引用并去重。
 - `src/diagnostics.rs` — 终端归属：foreign stderr 写入重定向，避免与 alternate screen 交错。
 - `src/theme.rs` — 四语义色 + 粗/斜/下划线与工具族配色。
 - `src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）。
@@ -38,6 +39,8 @@ TUI 入口（M2）：ratatui 投影层、band-stack 渲染器、审批/提问模
 - `/details` 三值结算：`Failed` 与 `Applied` 都不触 commands 桥，仅 `NotLocal` 发 EXECUTE（spec 36 的“不经 commands 服务往返”）。
 - 终端所有权：TUI 运行期间 foreign stderr（插件告警）不得直接写屏。
 - 采纳会话的 resume 必须携带 route；followup 必须真正起 turn（Phase 38 判例）。
+- `/export` 是目录而非 ZIP（PRD 19.2 既定裁决）：条目路径逐条对齐 dsh ZIP 内路径，便于人工比对；根日志经 `PERSISTED_EXPORT_TEXT`(1010) 取回，子代理经 `subagents::LIST_DESCENDANTS`(6) 按血缘枚举后逐个冷读，图片/文件经 `attachments::READ_IMAGE`(6)/`READ_FILE`(8) 读取；任一条目不可读都整体失败（点名到具体子代理或附件），绝不写出缺条目的归档。
+- 导出路径全部由净化后的段拼出：会话 id 走 `safeSessionIdSegment` 等价规则，文件名走 `fileEntryPath` 等价清洗，恶意 id/文件名不能加深条目路径。
 
 ## 测试与合约
 

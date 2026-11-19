@@ -1067,6 +1067,16 @@ pub mod attachments {
     /// reads the referenced file and commits it verbatim, so the turn carries
     /// a `file` content block instead of a bare path string.
     pub const METHOD_SAVE_FILE: u32 = 7;
+    /// `{ref}` → `{"ref": FileAttachmentRef, "data": base64}` — read and
+    /// integrity-verify one stored file (the dsh `readFileStream` terminal
+    /// verification: the stored byte count and digest must both match).
+    ///
+    /// The session-log export collects every `file` block a log names and
+    /// writes the bytes under `files/<prefix>/<digest>/<name>`. The store
+    /// already verified the digest when it published the object; this read
+    /// re-verifies it so a log naming a corrupted or substituted object
+    /// fails instead of exporting forged bytes.
+    pub const METHOD_READ_FILE: u32 = 8;
 }
 
 /// The `'storage-domain'` service face (the Q16c-3B fr-storage seam).

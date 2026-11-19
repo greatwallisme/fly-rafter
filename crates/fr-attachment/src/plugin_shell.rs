@@ -226,6 +226,34 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             Ok(serde_json::to_vec(&reference)
                 .map_err(|error| format!("save-file reply encode failed: {error}"))?)
         }
+        face::METHOD_READ_FILE => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
+            let reference: fr_wire::FileAttachmentRef = serde_json::from_value(
+                request
+                    .get("ref")
+                    .cloned()
+                    .ok_or_else(|| "read-file payload requires ref".to_owned())?,
+            )
+            .map_err(|error| {
+                serde_json::json!({
+                    "attachmentError": {
+                        "message": format!("durable reference decode failed: {error}"),
+                        "code": "ATTACHMENT_INVALID_REFERENCE",
+                    },
+                })
+                .to_string()
+            })?;
+            let data = state
+                .store
+                .read_file(&reference)
+                .map_err(|error| attachment_error_document(&error))?;
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "ref": reference,
+                "data": fr_wire::base64::encode_base64(&data),
+            }))
+            .map_err(|error| format!("read-file reply encode failed: {error}"))?)
+        }
         _ => Err(format!("unknown fr-attachment method {method}")),
     }
 }
@@ -879,6 +907,63 @@ mod tests {
         );
     }
 
+    /// The file read arm replays the stored bytes with their durable
+    /// reference (the dsh `readFileStream` terminal verification; the
+    /// session-log export's attachment collection).
+    #[test]
+    fn read_file_round_trips_the_stored_bytes() {
+        let (service, _home) = state();
+        let saved = dispatch(
+            &service,
+            face::METHOD_SAVE_FILE,
+            serde_json::to_vec(&serde_json::json!({
+                "data": fr_wire::base64::encode_base64(b"line one\nline two\n"),
+                "name": "notes.txt",
+            }))
+            .expect("encodes")
+            .as_slice(),
+        )
+        .expect("saves");
+        let reference: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+        assert_eq!(reference["name"], "notes.txt");
+        let read = dispatch(
+            &service,
+            face::METHOD_READ_FILE,
+            serde_json::to_vec(&serde_json::json!({ "ref": reference }))
+                .expect("encodes")
+                .as_slice(),
+        )
+        .expect("reads");
+        let read: serde_json::Value = serde_json::from_slice(&read).expect("json");
+        assert_eq!(read["ref"]["attachmentId"], reference["attachmentId"]);
+        let bytes =
+            fr_wire::base64::decode_base64(read["data"].as_str().expect("data")).expect("base64");
+        assert_eq!(bytes, b"line one\nline two\n");
+    }
+
+    /// A reference naming a digest with no stored object refuses instead
+    /// of answering empty bytes: an export that cannot read an attachment
+    /// must fail loudly rather than write a silently short archive entry.
+    #[test]
+    fn read_file_refuses_a_missing_object() {
+        let (service, _home) = state();
+        let absent = serde_json::json!({
+            "attachmentId": format!("sha256:{}", "0".repeat(64)),
+            "name": "absent.bin",
+            "bytes": 7,
+        });
+        let body = dispatch(
+            &service,
+            face::METHOD_READ_FILE,
+            serde_json::to_vec(&serde_json::json!({ "ref": absent }))
+                .expect("encodes")
+                .as_slice(),
+        )
+        .expect_err("refuses");
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(parsed["attachmentError"]["code"], "ATTACHMENT_NOT_FOUND");
+    }
+
     #[test]
     fn descriptor_declares_the_provided_service() {
         // Parses the shipped `DESCRIPTOR` constant itself, so any drift (for
@@ -891,5 +976,4 @@ mod tests {
         assert_eq!(parsed["listen"], serde_json::json!({}));
     }
 }
-
 // Rust guideline compliant 2026-10-27

@@ -14,6 +14,7 @@ pub mod details;
 pub mod diagnostics;
 pub mod env;
 pub mod error;
+pub mod export;
 pub mod keys;
 pub mod model;
 pub mod plugin_shell;

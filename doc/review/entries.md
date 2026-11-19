@@ -4,7 +4,7 @@
 - 审核方式：**内联单遍**（无 subagent，理由同 M06-M13）+ 对位 dsh 逐条比对（`~/project/reference/cordis/deepseek-harness`：`packages/acp/acp/src/{index,session,codec,content,mcp,model-control,updates}.ts`、`packages/sdk/server/src/{index,server}.ts`、`packages/sdk/protocol/src/transport.ts`、`packages/bundle/headless/*`）+ 跨 crate 调用链（`fr-wire/src/acp.rs`、`fr-wire/src/services.rs`、`fr-agent-loop/src/{assistant_stream,agent_events}.rs`、`fr/src/{assembly,pump,exit_watcher}.rs`、`fr-schema/src/registry.rs`）
 - 审核日期：2026-11-16
 - 强度：`high`（7 角度，单遍；TUI 的渲染层按风险聚焦）
-- 结论：**P0 为 0，P1 四条，P2 七条，P3 四条**（P1-3 的四条人机功效缺陷已就地修复；P1-4 已于 2026-11-18 由 Phase 8n 修复，原登记见文末并就地标注修复回执；P2-7 仍为登记未实现）
+- 结论：**P0 为 0，P1 四条，P2 七条，P3 四条**（P1-3 的四条人机功效缺陷已就地修复；P1-4 已于 2026-11-18 由 Phase 8n 修复；P2-7 已于 2026-11-18 由 Phase 14 修复，两处原登记见文末并就地标注修复回执）
 
   三个入口的**协议层**移植质量很高，且各自对位各自的上游属实而非套模板：`fr-acp/src/codec.rs` 的 `turn_end_to_stop_reason` 与 dsh `codec.ts` 逐分支一致（含「`aborted`/`blocked`/`error` 都归 `end_turn`，`cancelled` 只留给显式客户端取消与处置」这条最易搞错的语义）；`fr-acp` 的审批桥（`server.rs:813-860`）与 dsh `acp/src/index.ts:164-176` 逐字节一致——两个 option（`allow-once`/`reject-once`）、三种 outcome 映射（`cancelled` → `"cancelled"`、`allow-once` → `"allowed-once"`、其余 → `"rejected"`）；`session.rs:close_once`（`:857-940`）与 dsh `session.ts:447-479` 的 try/catch 链逐条对齐，连「`drainDescendants` 失败既写 warn 又入 failures 而 `flush`/`dispose` 只入 failures」这个不对称都保住了；`fr-sdk/src/engine.rs` 的帧分类（id+method 请求、仅 id 响应、仅 method 通知、其余静默丢弃）与 dsh `transport.ts:206-236` 一致，且注释明确「malformed line 忽略不答」——这与 ACP 的「-32700 且继续读」是**两条不同的上游规矩**，fr 正确地没有统一。
 
@@ -153,9 +153,20 @@ dsh 的对应实现同样是显式重建而非透传（`packages/session-query/s
 
 **修法**：TUI 不能依赖 `fr-session`（两个插件 rlib 会撞 `DOUGONG_PLUGIN_EXPORTS` 符号），所以有三条路可选：(a) 由 `session-persistence` 新增一个「导出为 canonical JSONL」选择子，内部调 `to_header_line` + 逐事件序列化，TUI 只拿到最终文本——**推荐**，因为规范化逻辑只有一份，且天然支持后续的子代理/附件扩展；(b) 让冷读回复的 `header` 直接返回已重建的物理行（改 `service_persisted_cold_read` 的输出形状，风险是其它消费者）；(c) TUI 侧复制一份重建规则（违反「一份真源」，不推荐）。
 
-**登记时的状态（已过期）**：用户曾指示「先别急于实现，把相关问题都登记」。该条已于 8n 落地（见上方修复回执）；下面的 P2-7 仍是 `/export` 收口的剩余项。
+**登记时的状态（已过期）**：用户曾指示「先别急于实现，把相关问题都登记」。P1-4 已于 8n 落地（见上方修复回执）；P2-7（下面的登记）已于 Phase 14 落地，收口建议的四步全部执行。
 
-## P2-7（本轮新发现，未修）`/export` 不导出子代理与附件，与 dsh 差距三处
+## P2-7（本轮新发现，已于 2026-11-18 由 Phase 14 修复）`/export` 不导出子代理与附件，与 dsh 差距三处
+
+> **修复回执（2026-11-18，Phase 14）**：四条缺口全部落地。
+>
+> 1. `attachments` 服务面新增 `METHOD_READ_FILE`(8)，接线 `LocalFileStore::read_file` 的带完整性校验读取（`crates/fr-wire/src/services.rs`、`crates/fr-attachment/src/plugin_shell.rs`）。
+> 2. `/export` 由单文件改为目录布局 `<tmp>/fr-session-<净化 id>/`，四类条目逐条对齐 dsh。新增纯逻辑模块 `crates/fr-tui/src/export.rs` 承载路径派生与引用收集，`plugin_shell.rs` 的 `export_session` 只做编排。
+> 3. 子代理血缘走 `subagents::METHOD_LIST_DESCENDANTS`(6) 枚举后逐个经 `PERSISTED_EXPORT_TEXT`(1010) 冷读，写 `subagents/<净化 id>/session.v4.jsonl`；diagnostic 行不是会话，不产生条目。
+> 4. 图片/文件按事件载体（`user/message`、`tool/result`、`agent/inbox/spliced`、`compaction/summary`、`assistant/message` 的 settled `block-end`）收集并按 id 去重，经 `READ_IMAGE`(6)/`READ_FILE`(8) 读取，写 `media/<id>.<ext>` 与 `files/<prefix>/<digest>/<name>`。
+>
+> 任一条目不可读即整体失败并点名（缺条目归档比如实拒绝更危险）。路径净化两条规则（会话 id 段、文件叶名）各由纯函数承载并各自钉测；四个变异（去收集、去叶名清洗、错扩展名、去 `(digest, name)` 去重键）均验证会变红。
+>
+> 验证：TUI lifecycle 115/115 pass，builtin-tools lifecycle 432/432 pass，全量门 3103 passed / 0 failed / 0 warnings（`/tmp/fr-p2-7-check.log`）。以下为原登记内容，保留作缺陷溯源。
 
 dsh 的 `/export` 产出 ZIP，内含四类条目（`archive.ts:341-400` 的 `sessionLogZipEntries`）：
 
