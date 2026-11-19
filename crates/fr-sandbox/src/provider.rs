@@ -143,6 +143,7 @@ pub fn runner_failure_rules(runner: RunnerKind) -> Vec<RunnerFailureRule> {
             allowed_exit_codes: None,
             fatal_signatures: vec!["bwrap: ".to_owned()],
             informational_lines: None,
+            leading_line_only: true,
         }],
         RunnerKind::Landlock => vec![RunnerFailureRule {
             allowed_exit_codes: Some(vec![LANDLOCK_LAUNCHER_FAILURE_EXIT]),
@@ -150,16 +151,19 @@ pub fn runner_failure_rules(runner: RunnerKind) -> Vec<RunnerFailureRule> {
             informational_lines: Some(vec![
                 "landlock-run: partial enforcement (older Landlock ABI)".to_owned(),
             ]),
+            leading_line_only: false,
         }],
         RunnerKind::Seatbelt => vec![RunnerFailureRule {
             allowed_exit_codes: None,
             fatal_signatures: vec!["sandbox-exec: ".to_owned()],
             informational_lines: None,
+            leading_line_only: true,
         }],
         RunnerKind::WindowsAcl => vec![RunnerFailureRule {
             allowed_exit_codes: Some(vec![WINDOWS_ACL_RUNNER_FAILURE_EXIT]),
             fatal_signatures: vec!["windows-acl-run: ".to_owned()],
             informational_lines: None,
+            leading_line_only: false,
         }],
     }
 }
@@ -573,6 +577,13 @@ impl LocalSandboxProvider {
                     allowed_exit_codes: None,
                     fatal_signatures: self.configured_runner_failure_signatures.clone(),
                     informational_lines: None,
+                    // Deliberately NOT leading-line gated: a configured
+                    // runner is arbitrary argv (docker, firejail, ...)
+                    // and routinely logs before it aborts, so requiring
+                    // its diagnostic on the first line would miss real
+                    // runner refusals. Its documented contract is the
+                    // signature anywhere on stderr.
+                    leading_line_only: false,
                 }],
             });
         }
@@ -1002,6 +1013,7 @@ mod tests {
                 allowed_exit_codes: None,
                 fatal_signatures: vec!["my-runner: ".to_owned()],
                 informational_lines: None,
+                leading_line_only: false,
             }]
         );
     }
@@ -1071,6 +1083,7 @@ mod tests {
                 informational_lines: Some(vec![
                     "landlock-run: partial enforcement (older Landlock ABI)".to_owned()
                 ]),
+                leading_line_only: false,
             }]
         );
     }
@@ -1245,6 +1258,7 @@ mod tests {
                 allowed_exit_codes: Some(vec![127]),
                 fatal_signatures: vec!["windows-acl-run: ".to_owned()],
                 informational_lines: None,
+                leading_line_only: false,
             }]
         );
     }

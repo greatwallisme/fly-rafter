@@ -642,14 +642,18 @@ fn parse_confined(reply: &Value) -> Result<ConfinedArgv, String> {
         })
         .ok_or_else(|| "confine reply carried no argv".to_owned())?;
     let runner_failure_rules = reply
-        .get("runnerFailureRules")
+        .get("runner_failure_rules")
+        .or_else(|| reply.get("runnerFailureRules"))
         .and_then(Value::as_array)
         .map(|rules| {
             rules
                 .iter()
                 .map(|rule| crate::runtime::RunnerFailureRule {
-                    allowed_exit_codes: rule.get("allowedExitCodes").and_then(Value::as_array).map(
-                        |codes| {
+                    allowed_exit_codes: rule
+                        .get("allowed_exit_codes")
+                        .or_else(|| rule.get("allowedExitCodes"))
+                        .and_then(Value::as_array)
+                        .map(|codes| {
                             codes
                                 .iter()
                                 .filter_map(|code| {
@@ -657,10 +661,10 @@ fn parse_confined(reply: &Value) -> Result<ConfinedArgv, String> {
                                         .map(|value| i32::try_from(value).unwrap_or(i32::MAX))
                                 })
                                 .collect()
-                        },
-                    ),
+                        }),
                     informational_lines: rule
-                        .get("informationalLines")
+                        .get("informational_lines")
+                        .or_else(|| rule.get("informationalLines"))
                         .and_then(Value::as_array)
                         .map(|lines| {
                             lines
@@ -669,8 +673,16 @@ fn parse_confined(reply: &Value) -> Result<ConfinedArgv, String> {
                                 .map(str::to_owned)
                                 .collect()
                         }),
+                    // Fail safe: an omitted field takes the restricted
+                    // search, matching the fr-sandbox serde default.
+                    leading_line_only: rule
+                        .get("leading_line_only")
+                        .or_else(|| rule.get("leadingLineOnly"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
                     fatal_signatures: rule
-                        .get("fatalSignatures")
+                        .get("fatal_signatures")
+                        .or_else(|| rule.get("fatalSignatures"))
                         .and_then(Value::as_array)
                         .map(|signatures| {
                             signatures
@@ -685,7 +697,8 @@ fn parse_confined(reply: &Value) -> Result<ConfinedArgv, String> {
         })
         .unwrap_or_default();
     let denial_signatures = reply
-        .get("denialSignatures")
+        .get("denial_signatures")
+        .or_else(|| reply.get("denialSignatures"))
         .and_then(Value::as_array)
         .map(|signatures| {
             signatures
@@ -952,6 +965,61 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::ffi::c_void) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The confine reply comes from `fr_sandbox::seam::ConfinedArgv`,
+    /// which serializes `snake_case` (`#[serde(rename_all = "snake_case")]`).
+    /// Before this pin the parser looked up camelCase keys, so every
+    /// multi-word field silently fell back to empty and a real bwrap
+    /// refusal was reported as a plain command failure (and `denied` was
+    /// never set). Accepting both spellings keeps older payload shapes
+    /// working while making the production shape decode.
+    #[test]
+    fn the_confine_reply_decodes_the_producers_snake_case_keys() {
+        let reply = json!({
+            "argv": ["bwrap", "--", "sh"],
+            "enforcement": "full",
+            "denial_signatures": ["read-only file system"],
+            "runner_failure_rules": [{
+                "allowed_exit_codes": null,
+                "fatal_signatures": ["bwrap: "],
+                "informational_lines": null,
+                "leading_line_only": true
+            }]
+        });
+        let confined = parse_confined(&reply).expect("the producer shape decodes");
+        assert_eq!(confined.denial_signatures, vec!["read-only file system"]);
+        assert_eq!(confined.runner_failure_rules.len(), 1);
+        let rule = &confined.runner_failure_rules[0];
+        assert_eq!(rule.fatal_signatures, vec!["bwrap: "]);
+        assert!(rule.leading_line_only, "the gate bit must survive the wire");
+    }
+
+    /// The camelCase spelling of the same fields still decodes (a payload
+    /// from a build that emitted camelCase is not silently emptied).
+    #[test]
+    fn the_confine_reply_still_decodes_the_camel_case_spelling() {
+        let reply = json!({
+            "argv": ["bwrap"],
+            "enforcement": "full",
+            "denialSignatures": ["denied"],
+            "runnerFailureRules": [{
+                "allowedExitCodes": [1],
+                "fatalSignatures": ["x: "],
+                "informationalLines": ["note"],
+                "leadingLineOnly": false
+            }]
+        });
+        let confined = parse_confined(&reply).expect("camelCase decodes");
+        assert_eq!(confined.denial_signatures, vec!["denied"]);
+        assert_eq!(
+            confined.runner_failure_rules[0].allowed_exit_codes,
+            Some(vec![1])
+        );
+        assert!(
+            !confined.runner_failure_rules[0].leading_line_only,
+            "an explicit false must survive the wire"
+        );
+    }
 
     #[test]
     fn descriptor_declares_the_provide_and_full_inject_set() {

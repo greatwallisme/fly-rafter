@@ -951,8 +951,14 @@ impl ShellExecution {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
         {
-            let runner_line =
-                classify_runner_failure(state.exit_code, &stderr.text, &facts.runner_failure_rules);
+            // Empty stdout is the witness that the wrapped command never
+            // ran (see `stamp_sandbox`).
+            let runner_line = classify_runner_failure(
+                state.exit_code,
+                &stderr.text,
+                stdout.text.trim().is_empty(),
+                &facts.runner_failure_rules,
+            );
             if let Some(line) = runner_line {
                 return Err(fr_sandbox::seam::sandbox_unavailable_text(
                     confined_mode_of(facts.mode),
@@ -1129,6 +1135,10 @@ fn stamp_sandbox(
         return;
     };
     let exit_code = lock_state(inner).exit_code;
+    // The structural witness for the signature-only runner rules: the
+    // runner wraps the caller's argv behind `--`, so a launcher that
+    // refuses dies before `exec` and the wrapped command writes no stdout.
+    let stdout_empty = inner.stdout.read_from(0).text.trim().is_empty();
     let stderr_text = if provider_rejected {
         lock_provider(inner)
             .as_ref()
@@ -1148,7 +1158,12 @@ fn stamp_sandbox(
                 )
         )
     } else {
-        let line = classify_runner_failure(exit_code, &stderr_text, &facts.runner_failure_rules);
+        let line = classify_runner_failure(
+            exit_code,
+            &stderr_text,
+            stdout_empty,
+            &facts.runner_failure_rules,
+        );
         if let Some(line) = line {
             *lock_runner_failure(inner) = Some(line);
         }

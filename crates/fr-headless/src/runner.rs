@@ -173,6 +173,40 @@ impl RunnerBus {
             state = self.signal.wait(state).expect("runner bus wait poisoned");
         }
     }
+
+    /// Pops the next event, parking at most `timeout`; `None` on timeout,
+    /// on a closed-and-drained bus, or a poisoned wait.
+    ///
+    /// The settle loop needs this: its fence probes (two cross-plugin
+    /// reads per iteration) can stay false without any bus event arriving,
+    /// and [`Self::pop_wait`] would park forever while a spin on the
+    /// probes would peg a core. A bounded park re-probes at the timeout
+    /// rate instead of either extreme.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the queue lock is poisoned (a holder panicked).
+    pub fn pop_wait_timeout(&self, timeout: std::time::Duration) -> Option<BusEvent> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = self.inner.lock().expect("runner bus lock poisoned");
+        loop {
+            if let Some(event) = state.queue.pop_front() {
+                return Some(event);
+            }
+            if state.closed {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, _) = self
+                .signal
+                .wait_timeout(state, remaining)
+                .expect("runner bus wait poisoned");
+            state = next;
+        }
+    }
 }
 
 /// The runner's outbound faces: the copied vtable seam plus its own bus
@@ -350,6 +384,17 @@ fn children_progressing(deps: &RunnerDeps, session_id: &str, present: &mut bool)
         .unwrap_or(false)
 }
 
+/// One `agent/status` reply as the settle gate reads it.
+///
+/// Decoded through `AgentStatus` (the same vocabulary the agent service
+/// serializes) so a status rename or an added variant is a compile error
+/// here instead of a silent never-settles hang.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusReply {
+    status: AgentStatus,
+}
+
 /// The synchronous whenIdle fence (decision 46's query face): the
 /// event-observed status lags the queue — a settlement notice enqueued
 /// between the turns publishes no new event until the queued turn's
@@ -378,10 +423,13 @@ fn agent_settled(deps: &RunnerDeps, session_id: &str, present: &mut bool) -> boo
         return !*present;
     };
     *present = true;
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&reply) else {
-        return true;
-    };
-    value.get("status").and_then(serde_json::Value::as_str) != Some("running")
+    // Fail-closed, and typed: only the positive `idle` word reads as
+    // settled (dsh requires `agent.status === 'idle'`, `index.ts:372`).
+    // Decoding through `AgentStatus` rather than a string literal makes a
+    // vocabulary change a compile error instead of a silent never-settles
+    // hang; a reply that fails to decode holds the wait.
+    serde_json::from_slice::<StatusReply>(&reply)
+        .is_ok_and(|value| value.status == AgentStatus::Idle)
 }
 
 /// Whether the named service answers its describe face (the capability
@@ -821,6 +869,13 @@ fn summarize(events: &[SessionEvent], first_seq: u64, total: u64) -> Result<RunO
 /// name is pinned here and in the host's own face pin).
 pub const EXIT_EVENT: &str = "headless/exit";
 
+/// The settle loop's re-probe interval when its fence probes are false but
+/// no bus event is due. The probes are cross-plugin reads; re-running them
+/// in a tight loop pegs a core forever (the positive `idle` gate can stay
+/// false across a status vocabulary change or a malformed reply), so a
+/// false gate parks for this interval and re-probes.
+const SETTLE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(25);
+
 /// Requests the process exit through the exit event (the plugin-to-host
 /// push face). A failed emit means the bus is already gone (the host is
 /// tearing down or dead), so the process exits directly — fail-closed,
@@ -944,12 +999,31 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
             // observes it (dsh `subagents?.waitForChildren`): the loop
             // leaves only when no descendant is progressing and the
             // parent stayed idle with an unchanged seq.
-            let idle_seq = read_total(deps, &session_id)?;
-            if !children_progressing(deps, &session_id, &mut children_probe_present)
+            let Some(idle_seq) = read_total_or_shutdown(deps, &session_id)? else {
+                return Ok(Some(DriveEnd::Shutdown));
+            };
+            let unchanged = if !children_progressing(deps, &session_id, &mut children_probe_present)
                 && observer.status == Some(AgentStatus::Idle)
                 && agent_settled(deps, &session_id, &mut agent_query_present)
-                && read_total(deps, &session_id)? == idle_seq
             {
+                let Some(total) = read_total_or_shutdown(deps, &session_id)? else {
+                    return Ok(Some(DriveEnd::Shutdown));
+                };
+                total == idle_seq
+            } else {
+                // The probes said "not settled" but no bus event is due:
+                // park briefly so a persistent false gate re-probes at the
+                // backoff rate instead of spinning the thread. A delivery
+                // is absorbed (never dropped), a closed bus returns `None`
+                // (the teardown quiet return).
+                match deps.bus.pop_wait_timeout(SETTLE_BACKOFF) {
+                    Some(event) => observer.absorb(event, &session_id, &mut sinks, err),
+                    None if deps.bus.is_closed() => return Ok(Some(DriveEnd::Shutdown)),
+                    None => {}
+                }
+                false
+            };
+            if unchanged {
                 break;
             }
         }
@@ -1002,11 +1076,41 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
 /// return when the composition is tearing down; with the bus live it is a
 /// real failure.
 fn shutdown_or_error(deps: &RunnerDeps, message: String) -> Result<Option<RunOutcome>, String> {
-    if deps.bus.is_closed() {
+    if is_teardown_failure(deps, &message) {
         Ok(None)
     } else {
         Err(message)
     }
+}
+
+/// One settlement-probe log read, routed like [`shutdown_or_error`]: a
+/// require failure during teardown is the quiet shutdown rather than a
+/// failed run. The settle loop used to propagate with `?`, so a require
+/// that failed inside the exit window turned a supervisor's stop request
+/// into `fr: <message>` plus exit 1 racing the host's mapped exit code.
+fn read_total_or_shutdown(deps: &RunnerDeps, session_id: &str) -> Result<Option<u64>, String> {
+    match read_total(deps, session_id) {
+        Ok(total) => Ok(Some(total)),
+        Err(message) => {
+            if is_teardown_failure(deps, &message) {
+                Ok(None)
+            } else {
+                Err(message)
+            }
+        }
+    }
+}
+
+/// Whether a require failure happened inside the host's teardown window.
+///
+/// The bus's own closed flag is not enough: during retire the kernel
+/// uninstalls consumed services (failing their requires with the
+/// `provider_gone` wire pair, "activation is tearing down") before the
+/// headless shell calls `bus.close()`, so a read failing in that interval
+/// still reads as a live-bus error. Both signals count as teardown — the
+/// closed bus, or the kernel's own teardown detail.
+fn is_teardown_failure(deps: &RunnerDeps, message: &str) -> bool {
+    deps.bus.is_closed() || message.contains("provider_gone") || message.contains("tearing down")
 }
 
 /// The post-quiescence collection face: durability, the ordered projection
@@ -1094,15 +1198,26 @@ pub fn run<O: JsonSink + Clone, E: JsonSink>(
             request_exit(deps, 0);
         }
         StartupOutcome::Usage(usage) => {
+            // The two faces diverge, exactly as dsh splits them
+            // (`packages/bundle/headless/src/startup.ts:82-94`): the
+            // `--json` event carries the message with commander's
+            // `error: ` prefix stripped (it matches the runner's runtime
+            // errors, which carry no prefix) and the JSON contract keeps
+            // stderr to `fr:` diagnostics, so nothing is written there.
+            // The plain mode keeps the prefixed line on stderr.
             if usage.json_requested {
                 let line = bound_json_line(
-                    &serde_json::json!({ "type": "error", "message": usage.message }),
+                    &serde_json::json!({
+                        "type": "error",
+                        "message": usage.message.strip_prefix("error: ").unwrap_or(&usage.message),
+                    }),
                     crate::json_stream::MAX_STRING_BYTES,
                     crate::json_stream::MAX_EVENT_BYTES,
                 );
                 JsonSink::write(&mut io.out, &format!("{line}\n"));
+            } else {
+                JsonSink::write(&mut io.err, &format!("{}\n", usage.message));
             }
-            JsonSink::write(&mut io.err, &format!("{}\n", usage.message));
             request_exit(deps, 1);
         }
         StartupOutcome::Values(values) => {
@@ -1245,9 +1360,9 @@ pub fn decode_session_event(payload: &[u8]) -> Result<BusEvent, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BusEvent, DriveEnd, Faces, ModelSelection, RunnerBus, RunnerDeps, agent_settled,
-        children_progressing, decode_failure, decode_frames, decode_session_event, decode_status,
-        run, run_values, summarize,
+        AgentStatus, BusEvent, DriveEnd, Faces, ModelSelection, RunnerBus, RunnerDeps,
+        agent_settled, children_progressing, decode_failure, decode_frames, decode_session_event,
+        decode_status, read_total_or_shutdown, run, run_values, summarize,
     };
     use crate::json_stream::JsonSink;
     use crate::startup::StartupValues;
@@ -2526,7 +2641,16 @@ mod tests {
         let stream = captured(&io.out);
         let line: serde_json::Value = serde_json::from_str(stream.trim()).expect("json line");
         assert_eq!(line["type"], "error");
-        assert!(captured(&io.err).starts_with("error: "));
+        // dsh strips commander's prefix from the event message because the
+        // runner's runtime errors carry none; the caller must not receive
+        // two shapes of `message`.
+        assert_eq!(
+            line["message"],
+            "a task is required, for example: fr headless \"run the tests\""
+        );
+        // The JSON contract keeps stderr to `fr:` diagnostics, so a usage
+        // error writes nothing there (dsh pins `err === ''`).
+        assert_eq!(captured(&io.err), "");
     }
 
     #[test]
@@ -2779,6 +2903,52 @@ mod tests {
         assert!(!children_progressing(&deps, "s", &mut false));
     }
 
+    /// The settle gate is positive: only `idle` reads as settled. A
+    /// status word this build does not know, a malformed reply, and an
+    /// unexpected vocabulary all hold the wait — reading "not running" as
+    /// settled tore the agent down under a queued turn (dsh requires
+    /// `agent.status === 'idle'`).
+    #[test]
+    fn the_settle_gate_requires_the_idle_word() {
+        let host = Arc::new(ScriptedHost::new());
+        host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+            Ok(br#"{"status":"maintenance"}"#.to_vec())
+        });
+        let (deps, _bus) = rig(&host);
+        assert!(
+            !agent_settled(&deps, "s", &mut true),
+            "an unknown status word must hold the wait, not read as settled"
+        );
+        assert!(
+            !agent_settled(&deps, "s", &mut true),
+            "the gate must not degrade to settled on a repeated probe"
+        );
+
+        let host = Arc::new(ScriptedHost::new());
+        host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+            Ok(br"not json at all".to_vec())
+        });
+        let (deps, _bus) = rig(&host);
+        assert!(
+            !agent_settled(&deps, "s", &mut true),
+            "a malformed status reply must hold the wait (fail-closed)"
+        );
+
+        let host = Arc::new(ScriptedHost::new());
+        host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+            Ok(br#"{"status":"running"}"#.to_vec())
+        });
+        let (deps, _bus) = rig(&host);
+        assert!(!agent_settled(&deps, "s", &mut true));
+
+        let host = Arc::new(ScriptedHost::new());
+        host.on(agent::SERVICE_NAME, agent::METHOD_STATUS, |_| {
+            Ok(br#"{"status":"idle"}"#.to_vec())
+        });
+        let (deps, _bus) = rig(&host);
+        assert!(agent_settled(&deps, "s", &mut true));
+    }
+
     #[test]
     fn fence_probes_trust_successful_answers() {
         let host = Arc::new(ScriptedHost::new());
@@ -2797,5 +2967,119 @@ mod tests {
         let mut children_present = false;
         assert!(!children_progressing(&deps, "s", &mut children_present));
         assert!(children_present);
+    }
+
+    /// The settle loop's backoff park: `pop_wait_timeout` returns on the
+    /// deadline rather than parking forever, so a persistently false
+    /// settle gate re-probes at the backoff rate instead of pegging a
+    /// core (the pre-review shape spun on two cross-plugin reads per
+    /// iteration). A queued event still wins over the timeout.
+    #[test]
+    fn the_settle_park_times_out_and_prefers_a_queued_event() {
+        let bus = RunnerBus::new();
+        let start = std::time::Instant::now();
+        assert!(
+            bus.pop_wait_timeout(std::time::Duration::from_millis(20))
+                .is_none(),
+            "an empty bus must return None on the deadline"
+        );
+        assert!(
+            start.elapsed() >= std::time::Duration::from_millis(15),
+            "the park must actually wait (not spin): {:?}",
+            start.elapsed()
+        );
+
+        let bus = RunnerBus::new();
+        bus.push(BusEvent::Status {
+            session_id: "s".to_owned(),
+            status: AgentStatus::Idle,
+        });
+        let start = std::time::Instant::now();
+        assert!(
+            bus.pop_wait_timeout(std::time::Duration::from_secs(5))
+                .is_some(),
+            "a queued event must resolve the park immediately"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "a queued event must not wait for the deadline"
+        );
+
+        // A closed bus ends the park with None regardless of the deadline.
+        let bus = RunnerBus::new();
+        bus.close();
+        assert!(
+            bus.pop_wait_timeout(std::time::Duration::from_secs(5))
+                .is_none(),
+            "a closed bus must end the park"
+        );
+    }
+
+    /// A settlement-probe read that fails inside the exit window is the
+    /// quiet shutdown, not a failed run: the settle loop's two
+    /// `read_total` calls used to propagate with `?`, turning a
+    /// supervisor's stop request into `fr: <message>` plus exit 1 racing
+    /// the host's mapped code.
+    #[test]
+    fn a_settle_read_during_teardown_is_the_quiet_shutdown() {
+        let host = Arc::new(ScriptedHost::new());
+        // No persistence handler: the read itself fails.
+        let (deps, bus) = rig(&host);
+        assert!(
+            read_total_or_shutdown(&deps, "s").is_err(),
+            "with the bus live a failing read is a real failure"
+        );
+        // The same failure once the bus closed (the teardown window) is
+        // the quiet shutdown.
+        bus.close();
+        assert_eq!(
+            read_total_or_shutdown(&deps, "s"),
+            Ok(None),
+            "a read failing inside the exit window must not fail the run"
+        );
+    }
+
+    /// The kernel's teardown window begins before the headless shell
+    /// closes its bus: during retire the consumed services fail their
+    /// requires with the `provider_gone` pair while `bus.is_closed()` is
+    /// still false. Both readings are the quiet shutdown, so a stop
+    /// request that lands there does not become `fr: <message>` + exit 1.
+    #[test]
+    fn a_provider_gone_read_is_the_quiet_shutdown_before_the_bus_closes() {
+        let host = Arc::new(ScriptedHost::new());
+        host.on(
+            persistence::SERVICE_NAME,
+            persistence::METHOD_SESSION_READ,
+            |_| {
+                Err(
+                    "outbound require failed with host status -4: {\"code\":\"provider_gone\",\"message\":\"dylib provider activation is tearing down\"}"
+                        .to_owned(),
+                )
+            },
+        );
+        let (deps, _bus) = rig(&host);
+        assert!(
+            !deps.bus.is_closed(),
+            "the fixture must exercise the window before the bus closes"
+        );
+        assert_eq!(
+            read_total_or_shutdown(&deps, "s"),
+            Ok(None),
+            "a provider_gone read is the teardown window, not a failed run"
+        );
+    }
+
+    /// The positive control: a live bus and a working read return the
+    /// length, so the gate above cannot pass by never reading at all.
+    #[test]
+    fn a_settle_read_with_a_live_bus_returns_the_length() {
+        let host = Arc::new(ScriptedHost::new());
+        host.on(
+            persistence::SERVICE_NAME,
+            persistence::METHOD_SESSION_READ,
+            |_| Ok(br#"{"events":[],"total":7}"#.to_vec()),
+        );
+        let (deps, _bus) = rig(&host);
+        assert_eq!(read_total_or_shutdown(&deps, "s"), Ok(Some(7)));
     }
 }

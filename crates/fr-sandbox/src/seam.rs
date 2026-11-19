@@ -225,8 +225,11 @@ impl SandboxPolicy {
 /// Apply [`RunnerFailureRule::allowed_exit_codes`] when present, remove
 /// [`RunnerFailureRule::informational_lines`] by case-insensitive exact
 /// line equality, then match [`RunnerFailureRule::fatal_signatures`]
-/// case-insensitively within each remaining stderr line. Exit status
-/// alone never proves runner failure.
+/// case-insensitively within each remaining stderr line. A
+/// [`RunnerFailureRule::leading_line_only`] rule narrows that search to
+/// the first non-empty line and, at the classifier, additionally requires
+/// empty stdout (the witness that the wrapped command never ran). Exit
+/// status alone never proves runner failure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct RunnerFailureRule {
@@ -235,12 +238,39 @@ pub struct RunnerFailureRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_exit_codes: Option<Vec<i32>>,
     /// Non-empty substrings identifying a fatal runner diagnostic on one
-    /// stderr line.
+    /// stderr line (the first non-empty one when
+    /// [`Self::leading_line_only`] is set).
     pub fatal_signatures: Vec<String>,
     /// Benign stderr lines excluded by exact full-line equality before
     /// fatal matching.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub informational_lines: Option<Vec<String>>,
+    /// Require the matching fatal line to be the first non-empty stderr
+    /// line.
+    ///
+    /// The signature-only rules (bwrap, seatbelt) carry no exit-code gate
+    /// because those launchers reserve no failure status, so a nonzero
+    /// exit plus a signature substring alone cannot tell "the runner
+    /// refused its profile" from "the command ran and printed the word".
+    /// A launcher that fails before `exec` writes its diagnostic first,
+    /// so requiring the match on the leading line keeps the evidence
+    /// shape while leaving a command's own later output out of scope.
+    /// dsh is signature-only here; fr deviates because that
+    /// misclassification routes into `sandbox_unavailable_text`, which
+    /// advises relaxing the sandbox to `danger-full-access`.
+    ///
+    /// Defaults to `true` when a payload omits it: the safe direction is
+    /// the restricted search, so an older producer that never emits the
+    /// field cannot silently restore the ungated behaviour. A producer
+    /// that needs the broad search states `false` explicitly.
+    #[serde(default = "default_leading_line_only")]
+    pub leading_line_only: bool,
+}
+
+/// The serde default for [`RunnerFailureRule::leading_line_only`]: the
+/// restricted search, so an omitted field fails safe.
+const fn default_leading_line_only() -> bool {
+    true
 }
 
 /// A `confine` result (dsh `ConfinedArgv`): the argv to spawn in place of

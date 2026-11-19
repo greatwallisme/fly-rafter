@@ -66,10 +66,17 @@ pub fn is_runner_spawn_failure(
 
 /// Classifies one settled process against the selected backend's structured runner-failure rules (dsh `classifyRunnerFailure`).
 ///
-/// Each
-/// rule requires a nonzero exit, its optional exit-code gate, and a
-/// fatal signature on one stderr line after exact informational lines
-/// are excluded.
+/// Each rule requires a nonzero exit, its optional exit-code gate, and a
+/// fatal signature on one stderr line after exact informational lines are
+/// excluded. A [`RunnerFailureRule::leading_line_only`] rule inspects only
+/// the first non-empty line.
+///
+/// The PTC program path has no stdout witness: the child's protocol runs
+/// over the control channel and its stdout is not collected, so the
+/// structural guarantee the shell path uses (empty stdout proves the
+/// command never ran) is unavailable here. The leading-line restriction
+/// still narrows the evidence; the remaining single-line ambiguity is
+/// recorded in PRD 19.2 alongside the shell path's deviation.
 ///
 /// Returns the first matching fatal line, or `None` when evidence is
 /// insufficient (`exit_code` `None` means signal termination).
@@ -82,11 +89,13 @@ pub fn classify_runner_failure(
     // The filter encodes both guards (None = signal termination; zero
     // = success) and `?` keeps the early return clippy wants.
     let exit_code = exit_code.filter(|code| *code != 0)?;
-    let _ = exit_code;
     let lines: Vec<&str> = stderr
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect();
+    // The first non-empty line for the signature-only rules' leading-line
+    // gate (see the fr-sandbox twin; dsh has no such gate).
+    let leading = lines.iter().find(|line| !line.trim().is_empty()).copied();
     for rule in rules {
         if let Some(allowed) = rule.allowed_exit_codes.as_ref()
             && !allowed.contains(&exit_code)
@@ -108,13 +117,18 @@ pub fn classify_runner_failure(
             .filter(|signature| !signature.trim().is_empty())
             .map(|signature| signature.to_lowercase())
             .collect();
-        for line in &lines {
+        let candidates: Vec<&str> = if rule.leading_line_only {
+            leading.into_iter().collect()
+        } else {
+            lines.clone()
+        };
+        for line in candidates {
             let lowered = line.to_lowercase();
             if informational.contains(&lowered) {
                 continue;
             }
             if fatal.iter().any(|signature| lowered.contains(signature)) {
-                return Some((*line).to_owned());
+                return Some(line.to_owned());
             }
         }
     }
@@ -132,4 +146,52 @@ pub fn matches_signature(exit_code: Option<i32>, stderr: &str, signatures: &[Str
     signatures
         .iter()
         .any(|signature| lowered.contains(&signature.to_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunnerFailureRule, classify_runner_failure};
+
+    fn bwrap_rule() -> RunnerFailureRule {
+        RunnerFailureRule {
+            allowed_exit_codes: None,
+            informational_lines: None,
+            fatal_signatures: vec!["bwrap: ".to_owned()],
+            leading_line_only: true,
+        }
+    }
+
+    /// The PTC program path shares the shell's classifier shape, so it
+    /// needs the same leading-line gate: a program that prints the
+    /// launcher's word and exits nonzero is a program failure, not a
+    /// sandbox-backend failure.
+    #[test]
+    fn the_leading_line_gate_applies_to_the_program_path() {
+        assert_eq!(
+            classify_runner_failure(Some(1), "bwrap: denied", &[bwrap_rule()]).as_deref(),
+            Some("bwrap: denied"),
+            "a launcher diagnostic on the leading line is runner evidence"
+        );
+        assert_eq!(
+            classify_runner_failure(Some(3), "program output\nbwrap: oops", &[bwrap_rule()]),
+            None,
+            "a program's own bwrap: line must not read as runner failure"
+        );
+    }
+
+    /// Without the gate bit the rule keeps the dsh signature-only shape
+    /// (the exit-gated backends rely on that).
+    #[test]
+    fn an_exit_gated_rule_still_matches_any_line() {
+        let gated = RunnerFailureRule {
+            allowed_exit_codes: Some(vec![125]),
+            informational_lines: None,
+            fatal_signatures: vec!["landlock-run: ".to_owned()],
+            leading_line_only: false,
+        };
+        assert_eq!(
+            classify_runner_failure(Some(125), "noise\nlandlock-run: boom", &[gated]).as_deref(),
+            Some("landlock-run: boom")
+        );
+    }
 }

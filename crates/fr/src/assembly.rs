@@ -510,8 +510,25 @@ pub async fn boot_and_serve(
     home: &std::path::Path,
     environment: &fr_config::EnvSnapshot,
 ) -> Result<RunningBoot, BootFatal> {
-    let mut live = boot(invocation, home, environment).await?;
-    let code = serve_until_shutdown(&mut live).await;
+    // Register the handlers before the boot chain: a supervisor's SIGTERM
+    // during startup must map to 0, not the kernel's default 143
+    // (dsh registers at `profile-boot.ts:296-308`, before the composition
+    // runs). Registration alone only buffers a signal, so the boot stage
+    // is raced against the wait below — an earlier signal then acts
+    // instead of being swallowed for up to the join bound.
+    let mut signals = signals::ShutdownSignals::register()?;
+    let mut live = match signals.race_boot(boot(invocation, home, environment)).await {
+        signals::BootRace::Ready(booted) => booted?,
+        signals::BootRace::Signalled(reason) => {
+            // The stop request arrived mid-boot: exit immediately with the
+            // mapped code. There is no live tree to retire (boot never
+            // completed), and dsh's `interrupt` arms a force-exit for
+            // exactly this case (it does not wait for a disposal that has
+            // nothing to dispose).
+            return Ok(RunningBoot::from_exit_code(reason.exit_code()));
+        }
+    };
+    let code = serve_until_shutdown(&mut live, &mut signals).await;
     Ok(code)
 }
 
@@ -781,6 +798,13 @@ impl RunningBoot {
     pub const fn exit_code(&self) -> u32 {
         self.exit_code
     }
+
+    /// Wraps a bare exit code (the boot-window signal path: no tree ever
+    /// came up, so there is nothing to retire).
+    #[must_use]
+    const fn from_exit_code(code: u32) -> Self {
+        Self { exit_code: code }
+    }
 }
 
 /// Serves until shutdown, then hands back the mapped exit code.
@@ -793,7 +817,10 @@ impl RunningBoot {
 ///
 /// Panics only if the watchdog thread cannot spawn (thread-exhaustion
 /// level failure; nothing the boot can recover).
-pub async fn serve_until_shutdown(live: &mut LiveTree) -> RunningBoot {
+pub async fn serve_until_shutdown(
+    live: &mut LiveTree,
+    signals: &mut signals::ShutdownSignals,
+) -> RunningBoot {
     // The exit lane comes out of the tree before the race so the select
     // arm cannot resolve immediately through a dropped receiver.
     let mut exit = std::mem::replace(&mut live.exit, exit_watcher::ExitRequest::dead());
@@ -802,7 +829,7 @@ pub async fn serve_until_shutdown(live: &mut LiveTree) -> RunningBoot {
     // request whenever both are ready).
     let code = tokio::select! {
         biased;
-        reason = signals::wait_shutdown() => reason.exit_code(),
+        reason = signals.wait() => reason.exit_code(),
         code = exit.recv() => code.unwrap_or(1),
     };
     let _watchdog = std::thread::Builder::new()

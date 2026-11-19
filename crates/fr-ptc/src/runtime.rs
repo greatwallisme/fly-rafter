@@ -64,6 +64,10 @@ pub struct RunnerFailureRule {
     pub informational_lines: Option<Vec<String>>,
     /// Fatal stderr substrings, matched case-insensitively.
     pub fatal_signatures: Vec<String>,
+    /// Require the matching fatal line to be the first non-empty stderr
+    /// line (the signature-only bwrap/seatbelt rules; see the fr-sandbox
+    /// counterpart for the reasoning — dsh has no such gate).
+    pub leading_line_only: bool,
 }
 
 /// The confined launch (dsh `ConfinedArgv`).
