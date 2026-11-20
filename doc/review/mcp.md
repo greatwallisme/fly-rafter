@@ -63,13 +63,18 @@
 14. `protocol.rs:430-448`、`:554-558`、`:406` → `fire_down_hook` 取 `Option` 一次性消费，**若 EOF/close 早于 `set_down_hook`（`connection.rs:818`），死亡信号永久丢失**：`closed=true` 但 hook 为 None，`wait_until_down` 永不唤醒。建议 transport 记 `down_fired`，`set_down_hook` 安装时若已 down 立即执行。
 15. **取消未实现**：`connection.rs:676-690` + `:383-407` + spec「调用方取消透传」。`cancel_flag_for` 只 insert 从不置 true，全仓无任何 `store(true)`；fr-tools 提供了 `METHOD_ABORT_STATE`（`fr-tools/src/service.rs:110`，`fr-lsp-stdio/src/plugin_shell.rs:422` 已在用），MCP 侧没有消费。取消/abort 对 MCP 工具完全无效，只能等 60s 超时。
 16. `connection.rs:624-666` + `:30` → `GENERATION_CLOSE_TIMEOUT_MS = 5_000` 声明后从未使用，`dispose` 直接 `thread.join()` 无上限。spec「5s 关闭确认」未实现；若 supervisor 卡在 30s handshake 或 60s tools/list（`protocol.rs:135`、`connection.rs:874-878`），teardown 会把宿主一起挂住。
+> **已修（Phase 6，2026-11-19）** fetch 工厂按每请求剩余 deadline 绑 read window，读超时经分类器归 Timeout 臂。
 17. `protocol.rs:681-682` → SSE 超时只在**每次 read 之后**检查，而 `Read::read` 是阻塞的；服务器保持连接不发数据时超时永不生效。建议 SSE 读循环走带读超时的后端，或把 deadline 交给底层 socket 超时。
+> **已修（Phase 6）** 握手按 SDK 2.2.0 SUPPORTED_PROTOCOL_VERSIONS 校验（capabilities 门禁此前已落地）。
 18. `protocol.rs:126-156` + `connection.rs:742-778` → 握手既**不校验服务器返回的 `protocolVersion`**（任何版本都接受，甚至 `"1999-01-01"`），也**从不读 `Handshake.capabilities`**：服务器没声明 `tools` 能力时仍然 `tools/list`（必得 -32601 → 整次连接失败），没声明 `resources` 时资源工具照常下发。与不合规/老版本服务器交互时行为不可预期，违背"MCP 规范 1:1"。
+> **已修（Phase 6）** response_id 归一化（数字 / canonical 十进制字符串 / FNV-1a 高位空间），服务器请求 -32601 臂此前已落地。
 19. `protocol.rs:369`、`:394-404` → 响应 id 只认 `as_u64`；字符串 id 的响应被丢弃，服务器发来的**请求**（有 `method` + id，如 sampling/roots）被当通知吞掉、从不回 `-32601`。规范要求的"未知方法必须回 error"缺失，服务器侧会一直等。
+> **已修（Phase 6）** 专职写线程 + enqueue_write，deadline 覆盖排队、写与 flush。
 20. `protocol.rs:473-489` → `stdin.write_all` 在 `Mutex<ChildStdin>` 内无超时：子进程不读 stdin 时所有调用方阻塞在写锁上，`timeout` 从写完之后才开始计。建议写放独立线程或 `set_write_timeout` 等价手段；至少让 deadline 覆盖写阶段。
 21. `protocol.rs:478-481`、`:541-544` → 读线程解码失败 `continue` 静默丢弃（`protocol.rs:366-368`），`stderr(Stdio::null())`（`:313`）把子进程错误输出全扔。服务器崩在一行半截 JSON 上时完全没有现场。建议非 JSON 行限频打 diagnostic；stderr 至少保留尾部 N 字节进诊断。
 22. `protocol.rs:261` → `ResourceOp::Read` 的 `uri` 缺失时发 `{"uri": ""}` 而不是拒绝。配合 `fr-mcp/src/plugin_shell.rs:113` 的 `and_then(as_str)`，模型漏传 uri 会变成一次空 URI 请求。建议缺 uri 直接 `Framing("resources/read requires uri")`。
 23. `connection.rs:1173-1213` → `validate_call_result` 的 `_structured` 形参完全没用：工具声明了 `outputSchema` 却不校验 `structuredContent`，与注释 "dsh specTypeSchemas.CallToolResult twin" 以及 spec「outputSchema 仅在支持时保留」不齐。建议 `structured` 为真时要求 `structuredContent` 是对象，否则进 issues。
+> **部分成立，已修（Phase 6）**：对码 dsh 裁定 structured/projectContent 主张不成立（render 即单 text 块 extractText(content, rawName)，args 显式忽略；另两语义本就实现）；真缺陷 = 空内容占位符匿名，已修（render frame 顶层 name 载体）。
 24. `connection.rs:366-375` → `render_tool` 忽略 `args`，固定返回单个 text 块，`structuredContent` 与 `projectContent` 的语义都被丢弃；而 hub 侧 `fr-mcp-resources/src/core.rs:554-568` 的 render 又自己实现了一遍"文本 + blob 保护"。建议 render 至少保留多块结构与 structured 分支。
 25. `connection.rs:515-529` / `:678-689` → `projections` 与 `canceled` 都以 token 为键、只增不减，且 `unwrap_or_default()` 让**缺 token 的调用全部落到 0 号槽**：A 调用的图片投影可能被 B 调用的 project-content 取走（`project_content_route` 只比 value/fallback，不比调用身份），永不被 project 的条目则永久泄漏。建议 token 缺失直接拒绝 staging；projections 加 LRU/代数上限，或随 generation 一起清。
 
