@@ -747,15 +747,10 @@ impl ShellService {
                     .get("timeout_ms")
                     .and_then(Value::as_f64)
                     .ok_or_else(|| "subprocess wait payload requires timeout_ms".to_owned())?;
-                if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
-                    return Err(format!(
-                        "invalid wait timeout: expected a positive number of milliseconds, got {}",
-                        js_number(timeout_ms)
-                    ));
-                }
+                let timeout_ms = ms_checked(timeout_ms, "invalid wait timeout")?;
                 let entry = self.subprocess_handle(&handle)?;
-                let settled = entry
-                    .wait_for_exit(Some(Instant::now() + Duration::from_millis(ms(timeout_ms))));
+                let settled =
+                    entry.wait_for_exit(Some(Instant::now() + Duration::from_millis(timeout_ms)));
                 if !settled {
                     return Ok(json!({ "settled": false }));
                 }
@@ -808,12 +803,7 @@ impl ShellService {
             .get("timeout_ms")
             .and_then(Value::as_f64)
             .ok_or_else(|| "subprocess waitOutput payload requires timeout_ms".to_owned())?;
-        if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
-            return Err(format!(
-                "invalid waitOutput timeout: expected a positive number of milliseconds, got {}",
-                js_number(timeout_ms)
-            ));
-        }
+        let timeout_ms = ms_checked(timeout_ms, "invalid waitOutput timeout")?;
         let entry = self.subprocess_handle(&handle)?;
         let collector = match stream.as_str() {
             "stdout" => entry.stdout_collector().cloned(),
@@ -821,7 +811,7 @@ impl ShellService {
             other => return Err(format!("unknown subprocess stream {other}")),
         }
         .ok_or_else(|| format!("handle {handle} has no collected {stream} stream"))?;
-        let _data = collector.wait_for_growth(from, Duration::from_millis(ms(timeout_ms)));
+        let _data = collector.wait_for_growth(from, Duration::from_millis(timeout_ms));
         let read = collector.read_from(from);
         Ok(json!({ "read": read, "sealed": collector.is_sealed() }))
     }
@@ -1145,14 +1135,9 @@ impl ShellService {
                     .get("timeout_ms")
                     .and_then(Value::as_f64)
                     .ok_or_else(|| "terminals sendWait payload requires timeout_ms".to_owned())?;
-                if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
-                    return Err(format!(
-                        "invalid wait timeout: expected a positive number of milliseconds, got {}",
-                        js_number(timeout_ms)
-                    ));
-                }
+                let timeout_ms = ms_checked(timeout_ms, "invalid wait timeout")?;
                 let operation = self.active_send(&owner, &session_id)?;
-                let deadline = Instant::now() + Duration::from_millis(ms(timeout_ms));
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms);
                 while !operation.is_settled() {
                     if Instant::now() >= deadline {
                         return Ok(json!({ "settled": false }));
@@ -1531,25 +1516,35 @@ fn outcome_message(outcome: Option<Outcome>, kill_reason: Option<String>) -> Val
     }
 }
 
-/// The validated positive-millisecond cast (the jobs-local judgment).
-/// Converts one validated millisecond timeout into the `Duration` domain.
+/// The one positive-finite millisecond gate (the P2-6 single site): turns
+/// one wire timeout into the whole-millisecond value the `Duration` domain
+/// takes, rejecting a non-finite or non-positive value with the caller's
+/// verbatim failure text.
 ///
-/// Every call site rejects a non-finite or non-positive value first (with
-/// the verbatim `invalid wait timeout` text), so this cast's precondition
-/// is already established; the debug assertion turns a future call site
-/// that forgets the check into a loud failure instead of a silent 0 ms
-/// wait (the 8o lesson: a permissive default hides the contract break).
-#[expect(
-    clippy::cast_sign_loss,
-    clippy::cast_possible_truncation,
-    reason = "the handler validated the timeout as a positive finite number before the cast"
-)]
-fn ms(timeout_ms: f64) -> u64 {
-    debug_assert!(
-        timeout_ms.is_finite() && timeout_ms > 0.0,
-        "call sites reject an invalid timeout before the cast"
-    );
-    timeout_ms as u64
+/// The three wire handlers (subprocess wait/waitOutput, terminals sendWait)
+/// used to repeat this predicate and its error text at their own call
+/// sites, which is how the NaN-to-0 ms default could slip through a new
+/// arm (the 8o lesson: a permissive default hides the contract break).
+/// Keeping the gate here makes "a validated millisecond count" the only
+/// way into `Duration::from_millis`.
+///
+/// # Errors
+///
+/// Returns `<failure prefix>: expected a positive number of milliseconds,
+/// got <rendered value>` when the value is not finite and positive.
+pub(crate) fn ms_checked(timeout_ms: f64, failure: &str) -> Result<u64, String> {
+    if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
+        return Err(format!(
+            "{failure}: expected a positive number of milliseconds, got {}",
+            js_number(timeout_ms)
+        ));
+    }
+    #[expect(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "the gate above proves the value is finite and positive, so the truncation is the dsh whole-millisecond parity"
+    )]
+    Ok(timeout_ms as u64)
 }
 
 #[cfg(test)]
@@ -2139,6 +2134,68 @@ mod tests {
         .expect("decode");
         assert_eq!(second["sealed"], true);
         assert_eq!(second["read"]["text"], "");
+    }
+
+    /// The single millisecond gate rejects every non-positive or non-finite
+    /// wire timeout with the caller's verbatim text, and all four wait arms
+    /// (two subprocess, terminals sendWait, jobs wait) route through it
+    /// (P2-6: the predicate and the text are no longer repeated per call
+    /// site).
+    #[test]
+    fn the_millisecond_gate_rejects_non_positive_and_non_finite() {
+        assert_eq!(ms_checked(1.0, "invalid wait timeout"), Ok(1));
+        assert_eq!(ms_checked(5_000.9, "invalid wait timeout"), Ok(5_000));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                ms_checked(bad, "invalid wait timeout").unwrap_err(),
+                format!(
+                    "invalid wait timeout: expected a positive number of milliseconds, got {}",
+                    js_number(bad)
+                ),
+                "the gate rejects {bad}"
+            );
+        }
+        assert_eq!(
+            ms_checked(0.0, "invalid waitOutput timeout").unwrap_err(),
+            "invalid waitOutput timeout: expected a positive number of milliseconds, got 0"
+        );
+
+        // All four wire waits answer the same verbatim text on a
+        // non-positive timeout instead of waiting 0 ms (the silent default
+        // the old cast allowed): two subprocess arms, terminals sendWait,
+        // and the jobs wait inside the registry.
+        let service = danger_service();
+        let rejections = [
+            (
+                3_u32,
+                "invalid wait timeout",
+                json!({ "handle": "nope", "timeout_ms": 0.0 }),
+            ),
+            (
+                1006_u32,
+                "invalid wait timeout",
+                json!({ "id": "nope", "timeout_ms": 0.0 }),
+            ),
+            (
+                8_u32,
+                "invalid waitOutput timeout",
+                json!({ "handle": "nope", "stream": "stdout", "timeout_ms": -5.0 }),
+            ),
+        ];
+        for (method, prefix, payload) in rejections {
+            let error = service
+                .serve(method, &serde_json::to_vec(&payload).expect("encode"))
+                .expect_err("the gate rejects the timeout before the handle lookup");
+            let got = payload["timeout_ms"].as_f64().expect("numeric timeout");
+            assert_eq!(
+                error,
+                format!(
+                    "{prefix}: expected a positive number of milliseconds, got {}",
+                    js_number(got)
+                ),
+                "method {method} answers with the verbatim gate text"
+            );
+        }
     }
 
     /// A non-streamed spawn refuses the write arm instead of silently

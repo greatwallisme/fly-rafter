@@ -539,19 +539,40 @@ fn next_matching_target(
 
 /// Splits one normalized `HH:mm:ss.SSS` wall-clock string into its
 /// fields (the stored grammar pins the shape).
+///
+/// The `local_clock_time` grammar (`^([01]\d|2[0-3]):[0-5]\d:[0-5]\d`
+/// with an optional 1-3 digit fraction) is the only producer of a stored
+/// `time`, so every field after the split is a two-digit value in range
+/// and a missing field means the caller bypassed the decode. The old
+/// `unwrap_or(0)` shape read as a silent midnight fallback; the expects
+/// make the same unreachability explicit so a bypass fails loudly rather
+/// than resolving an occurrence at 00:00:00.000 (P3-5).
+///
+/// # Panics
+///
+/// Panics when `time` does not carry the stored grammar (an internal
+/// contract break: the decode validates before any occurrence walk).
 fn time_parts(time: &str) -> (i8, i8, i8, i32) {
     let digits: Vec<&str> = time.split([':', '.']).collect();
-    let field = |index: usize| -> i8 {
-        digits
+    let field = |index: usize, label: &str| -> i8 {
+        let part = digits
             .get(index)
-            .and_then(|part| part.parse::<u8>().ok())
-            .map_or(0, |value| i8::try_from(value).unwrap_or(0))
+            .unwrap_or_else(|| panic!("stored time {time:?} is missing its {label} field"));
+        let value: u8 = part
+            .parse()
+            .unwrap_or_else(|_| panic!("stored time {time:?} has a non-numeric {label} field"));
+        i8::try_from(value).expect("the local clock grammar bounds every field to two digits")
     };
-    let millis = digits
-        .get(3)
-        .and_then(|part| part.parse::<i32>().ok())
-        .unwrap_or(0);
-    (field(0), field(1), field(2), millis)
+    let millis = digits.get(3).map_or(0, |part| {
+        part.parse::<i32>()
+            .expect("the local clock grammar bounds the fraction to three digits")
+    });
+    (
+        field(0, "hour"),
+        field(1, "minute"),
+        field(2, "second"),
+        millis,
+    )
 }
 
 /// Finds the latest actual occurrence at or before a decision without
@@ -986,7 +1007,18 @@ fn decode_daily_record(value: &Value) -> Result<ScheduleRecord, ScheduleLogError
     )?;
     let prompt = decode_prompt(value.get("prompt").unwrap_or(&Value::Null), "daily")?;
     let (time, time_zone) = decode_string_pair(value, "time", "timeZone", "daily")?;
-    local_clock_time(time, "daily").map_err(|error| ScheduleLogError(error.message))?;
+    // The dsh decode normalizes AND requires the stored form to already be
+    // the normalized `HH:mm:ss.SSS` (domain.ts:575). Validating without
+    // comparing would admit a raw `.5` (a 500 ms fraction) that
+    // `time_parts` later reads as 5 ms — the occurrence would land at the
+    // wrong wall-clock instant (Phase 16 sweep finding).
+    let normalized =
+        local_clock_time(time, "daily").map_err(|error| ScheduleLogError(error.message))?;
+    if time != normalized {
+        return Err(ScheduleLogError(
+            "daily time must be normalized to HH:mm:ss.SSS".to_owned(),
+        ));
+    }
     canonicalize_time_zone_name(time_zone).map_err(|error| ScheduleLogError(error.message))?;
     let instant = decode_instant(
         value
@@ -1024,7 +1056,14 @@ fn decode_weekly_record(value: &Value) -> Result<ScheduleRecord, ScheduleLogErro
     let prompt = decode_prompt(value.get("prompt").unwrap_or(&Value::Null), "weekly")?;
     let (time, time_zone) = decode_string_pair(value, "time", "timeZone", "weekly")?;
     canonicalize_time_zone_name(time_zone).map_err(|error| ScheduleLogError(error.message))?;
-    local_clock_time(time, "weekly").map_err(|error| ScheduleLogError(error.message))?;
+    // The same normalization requirement as the daily arm (domain.ts:638).
+    let normalized =
+        local_clock_time(time, "weekly").map_err(|error| ScheduleLogError(error.message))?;
+    if time != normalized {
+        return Err(ScheduleLogError(
+            "weekly time must be normalized to HH:mm:ss.SSS".to_owned(),
+        ));
+    }
     let stored = value.get("weekdays").cloned().unwrap_or(Value::Null);
     let weekdays = normalize_weekdays(&stored).map_err(|error| ScheduleLogError(error.message))?;
     if weekdays.iter().enumerate().any(|(index, weekday)| {
@@ -1599,6 +1638,68 @@ mod tests {
         let exhausted = resolve_every_occurrence(3_600, anchor, at_ceiling).expect("resolves");
         assert_eq!(exhausted.occurrence_at, "9999-12-31T23:00:00.000Z");
         assert_eq!(exhausted.next_scheduled_at, None);
+    }
+
+    /// A stored time carrying a raw one-digit fraction is refused instead
+    /// of being read as a whole number of milliseconds: `.5` is 500 ms in
+    /// the grammar, while `time_parts` would take the digits literally as
+    /// 5 ms, moving the occurrence by half a second (the dsh decode's
+    /// normalized-form requirement, domain.ts:575/638).
+    #[test]
+    fn a_non_normalized_stored_time_is_refused() {
+        let daily = serde_json::json!({
+            "id": "sched-1",
+            "kind": "daily",
+            "title": "t",
+            "prompt": "p",
+            "time": "09:00:00.5",
+            "timeZone": "UTC",
+            "scheduledAt": "2030-06-01T09:00:00.500Z",
+        });
+        let error = decode_schedule_record(&daily).expect_err("the raw fraction is refused");
+        assert_eq!(error.0, "daily time must be normalized to HH:mm:ss.SSS");
+        let weekly = serde_json::json!({
+            "id": "sched-2",
+            "kind": "weekly",
+            "title": "t",
+            "prompt": "p",
+            "time": "09:00:00.50",
+            "timeZone": "UTC",
+            "weekdays": [1],
+            "scheduledAt": "2030-06-03T09:00:00.500Z",
+        });
+        let error = decode_schedule_record(&weekly).expect_err("the two-digit fraction is refused");
+        assert_eq!(error.0, "weekly time must be normalized to HH:mm:ss.SSS");
+        // The normalized form is the one the store admits, and it splits
+        // back to the exact instant (sanity that the gate is not too wide).
+        let ok = serde_json::json!({
+            "id": "sched-3",
+            "kind": "daily",
+            "title": "t",
+            "prompt": "p",
+            "time": "09:00:00.500",
+            "timeZone": "UTC",
+            "scheduledAt": "2030-06-01T09:00:00.500Z",
+        });
+        assert!(
+            decode_schedule_record(&ok).is_ok(),
+            "the normalized form decodes"
+        );
+        assert_eq!(time_parts("09:00:00.500"), (9, 0, 0, 500));
+    }
+
+    /// The stored grammar's own shapes split exactly, and a time that
+    /// bypassed the decode fails loudly instead of resolving at midnight
+    /// (P3-5: the removed `unwrap_or(0)` default).
+    #[test]
+    fn time_parts_reads_the_stored_grammar_and_refuses_its_absence() {
+        assert_eq!(time_parts("09:00:00.000"), (9, 0, 0, 0));
+        assert_eq!(time_parts("23:59:59.999"), (23, 59, 59, 999));
+        assert_eq!(time_parts("00:00:00"), (0, 0, 0, 0));
+        // A value that skipped the grammar would otherwise resolve at
+        // 00:00:00.000; the expect turns that into a loud internal break.
+        let missing = std::panic::catch_unwind(|| time_parts("09:00"));
+        assert!(missing.is_err(), "a truncated time must not default to 0");
     }
 
     /// The daily resolver finds the latest due local occurrence near the

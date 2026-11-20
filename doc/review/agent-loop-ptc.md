@@ -114,7 +114,7 @@
 
 7. **`fail_read` 的 `-> !` 让 `SessionReads` 的 trait 契约与实现互相矛盾** — 见 P1-3 的根因说明。此处单列是因为即使 P1-3 按建议改成 `Result`，`trait SessionReads` 的注释（`driver.rs:100-121` 的 "the fold ownership stays with the session service"）仍需要同步改写，否则下一位读者会重新引入 panic。
 
-8. **`channel.rs` 的 `ChannelError::Closed` 与 `Ended` 在生产路径上不可达** — `crates/fr-ptc/src/channel.rs:30-35`。`FrameParser::feed` 只产出 `FrameLimit`/`BadJson`；`send_frame` 只产出 `BadJson`/`QueueLimit`/`Ended`。`Closed` 没有任何构造点（dsh 的 `JsonChannel.send` 在 `this.closed` 时返回 `Promise.reject(new Error('control channel is closed'))`）。fr 的 `send_frame` 没有 closed 状态——关闭是 `control_write` 被 drop 后由 `write_all` 返回 `EPIPE` → `Ended`。功能上等价，但 `Closed` 变体是死代码，且它的存在暗示了一个不存在的状态机。建议删除或注明。
+8. **`channel.rs` 的 `ChannelError::Closed` 与 `Ended` 在生产路径上不可达** **已修（2026-11-20 Phase 16）**：`Closed` 死变体已删除，变体表注释改为两态（open/ended）说明，钉测 `a_failed_write_reports_ended` 固定「写端失败 → `Ended`」；原摘要： — `crates/fr-ptc/src/channel.rs:30-35`。`FrameParser::feed` 只产出 `FrameLimit`/`BadJson`；`send_frame` 只产出 `BadJson`/`QueueLimit`/`Ended`。`Closed` 没有任何构造点（dsh 的 `JsonChannel.send` 在 `this.closed` 时返回 `Promise.reject(new Error('control channel is closed'))`）。fr 的 `send_frame` 没有 closed 状态——关闭是 `control_write` 被 drop 后由 `write_all` 返回 `EPIPE` → `Ended`。功能上等价，但 `Closed` 变体是死代码，且它的存在暗示了一个不存在的状态机。建议删除或注明。
 
 ### P3
 

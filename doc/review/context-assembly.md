@@ -103,7 +103,7 @@
 
 ### P2
 
-**6. `maintenance_end` 的失败被 `?` 上抛，但窗口的语义要求「无论结果如何都关闭」**——`serve_compact_now` 的 `:761` 用 `?`，若 END 本身失败，返回给调用者的是「maintenance window close failed」而不是压缩结果。dsh 的 `runMaintenance` 把关闭失败与任务结果分开处理。这与 P1-4 同源（RAII 缺失），但单独记录：即使加了 Drop，END 失败时的诊断通道也需要区分「压缩成功但关闭失败」与「压缩失败」。属 P1-4 的修法细节。
+**6. `maintenance_end` 的失败被 `?` 上抛，但窗口的语义要求「无论结果如何都关闭」** **已修（2026-11-20 Phase 16）**：`serve_compact_now` 把关闭失败改送 warn sink、`outcome` 原样返回（成功臂仍回结果、失败臂仍回原分类），钉测 `a_window_close_refusal_preserves_the_committed_result` / `a_window_close_refusal_never_shadows_the_failure_class`。原摘要：`serve_compact_now` 的 `:761` 用 `?`，若 END 本身失败，返回给调用者的是「maintenance window close failed」而不是压缩结果。dsh 的 `runMaintenance` 把关闭失败与任务结果分开处理。这与 P1-4 同源（RAII 缺失），但单独记录：即使加了 Drop，END 失败时的诊断通道也需要区分「压缩成功但关闭失败」与「压缩失败」。属 P1-4 的修法细节。
 
 **7. `fr-system-prompt` 的 `format_section` 按位置替换占位符，模板字面量含大括号时会错位**——`instructions/render.rs:321-345` 的 `format_section(template, args)` 顺序消费 `{...}` 组。当前所有模板（`prompts.rs` 生成的十四个）都只有一个到三个占位符且无字面大括号，测试也覆盖了固定形态，所以**今天不可达**。但注释自称「every template is a generated constant whose groups the call sites match one-for-one」，而生成器（`scripts/extract-prompts`）并不校验「dsh 模板正文里不能出现字面 `{`」。一旦 dsh 上游在 `Instructions from:` 之类的句子里加一个 `{`，fr 会把后续正文当占位符吞掉。建议生成器加一条断言：每个模板的 `{...}` 组数等于声明的参数个数，且所有组名都在白名单内。
 

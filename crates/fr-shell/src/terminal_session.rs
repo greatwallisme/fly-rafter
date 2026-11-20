@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
@@ -144,13 +144,8 @@ impl SendOperation {
     /// # Errors
     ///
     /// Returns the failure text when the send failed before settlement.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the settle lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     pub fn done(&self) -> Result<SendResult, String> {
-        let mut slot = self.settled.lock().expect("send settle lock");
+        let mut slot = recover(&self.settled);
         loop {
             if let Some(result) = slot.as_ref() {
                 return result.clone();
@@ -158,7 +153,7 @@ impl SendOperation {
             let (next, _timeout) = self
                 .settled_ready
                 .wait_timeout(slot, Duration::from_millis(200))
-                .expect("send settle lock");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot = next;
         }
     }
@@ -173,7 +168,7 @@ impl SendOperation {
     #[cfg(test)]
     pub(crate) fn test_settle(&self, result: SendResult) {
         let first = {
-            let mut slot = self.settled.lock().expect("send settle lock");
+            let mut slot = recover(&self.settled);
             let first = slot.is_none();
             if first {
                 *slot = Some(Ok(result));
@@ -187,14 +182,9 @@ impl SendOperation {
 
     /// Consumes the delta produced since the prior call (the dsh
     /// `readOutput`).
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the output lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     #[must_use]
     pub fn read_output(&self) -> (String, bool) {
-        let mut output = self.output.lock().expect("send output lock");
+        let mut output = recover(&self.output);
         output.consume()
     }
 
@@ -202,7 +192,7 @@ impl SendOperation {
         if self.settled_now() {
             return;
         }
-        let mut output = self.output.lock().expect("send output lock");
+        let mut output = recover(&self.output);
         output.append(text);
     }
 
@@ -213,7 +203,7 @@ impl SendOperation {
         inherited_truncation: bool,
     ) {
         let first = {
-            let mut slot = self.settled.lock().expect("send settle lock");
+            let mut slot = recover(&self.settled);
             let first = slot.is_none();
             if first {
                 let (viewport, truncated) = self.viewport_locked();
@@ -232,13 +222,13 @@ impl SendOperation {
     }
 
     fn viewport_locked(&self) -> (String, bool) {
-        let output = self.output.lock().expect("send output lock");
+        let output = recover(&self.output);
         (output.snapshot_text(), output.truncated())
     }
 
     fn fail(&self, error: &str) {
         let first = {
-            let mut slot = self.settled.lock().expect("send settle lock");
+            let mut slot = recover(&self.settled);
             let first = slot.is_none();
             if first {
                 *slot = Some(Err(error.to_owned()));
@@ -251,19 +241,13 @@ impl SendOperation {
     }
 
     /// Requests `SIGINT`; returns false after the operation settled.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the settle lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     #[must_use]
     pub fn cancel(&self) -> bool {
-        !self.settled.lock().expect("send settle lock").is_some()
-            && !self.cancel_requested.swap(true, Ordering::AcqRel)
+        !recover(&self.settled).is_some() && !self.cancel_requested.swap(true, Ordering::AcqRel)
     }
 
     fn settled_now(&self) -> bool {
-        self.settled.lock().expect("send settle lock").is_some()
+        recover(&self.settled).is_some()
     }
 
     fn set_initial_foreground(&self, foreground: Option<(i64, bool)>) {
@@ -271,10 +255,7 @@ impl SendOperation {
             return;
         };
         {
-            let mut slot = self
-                .initial_foreground
-                .lock()
-                .expect("send foreground lock");
+            let mut slot = recover(&self.initial_foreground);
             *slot = Some((pgid, waiting));
         }
         self.initial_left_wait.store(!waiting, Ordering::Release);
@@ -285,10 +266,7 @@ impl SendOperation {
     /// makes a later return to that wait post-write evidence.
     fn accepts_stdin_wait(&self, pgid: i64, waiting: bool) -> bool {
         let same_group = {
-            let slot = self
-                .initial_foreground
-                .lock()
-                .expect("send foreground lock");
+            let slot = recover(&self.initial_foreground);
             slot.is_some_and(|(initial_pgid, _)| initial_pgid == pgid)
         };
         if !same_group {
@@ -302,7 +280,7 @@ impl SendOperation {
 
     fn mark_input_write(&self, failed: bool) {
         {
-            let mut done = self.input_write_done.lock().expect("send write lock");
+            let mut done = recover(&self.input_write_done);
             *done = true;
         }
         if failed {
@@ -313,7 +291,7 @@ impl SendOperation {
 
     /// Whether the input write completed (the dsh `activeWrite` fence).
     fn input_write_settled(&self) -> bool {
-        *self.input_write_done.lock().expect("send write lock")
+        *recover(&self.input_write_done)
     }
 
     /// Whether cancellation owns the send slot.
@@ -366,7 +344,7 @@ impl EventListener for EmuListener {
     fn send_event(&self, event: Event) {
         if let Event::PtyWrite(text) = event {
             {
-                let mut queue = self.feed.queue.lock().expect("reply queue lock");
+                let mut queue = recover(&self.feed.queue);
                 queue.push_back(text);
             }
             self.feed.enqueued_gen.fetch_add(1, Ordering::AcqRel);
@@ -531,56 +509,34 @@ impl LocalPtySession {
     }
 
     /// The session's current top-level status.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the core lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     #[must_use]
     pub fn status(&self) -> SessionStatus {
-        self.core
-            .lock()
-            .expect("session core lock")
-            .status_value
-            .clone()
+        recover(&self.core).status_value.clone()
     }
 
     /// The captured startup output (set by [`Self::initialize`]).
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the core lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     #[must_use]
     pub fn motd(&self) -> String {
-        self.core.lock().expect("session core lock").motd.clone()
+        recover(&self.core).motd.clone()
     }
 
     /// Overwrites the captured startup output (the dsh `session.motd =`
     /// assignment; the pwsh startup bootstrap publishes its settled
     /// viewport through it).
     pub(crate) fn set_motd(&self, motd: String) {
-        self.core.lock().expect("session core lock").motd = motd;
+        recover(&self.core).motd = motd;
     }
 
     /// Whether no output has been retained yet (the dsh
     /// `scrollback.isEmpty` startup gate).
     fn scrollback_is_empty(&self) -> bool {
-        self.scrollback
-            .lock()
-            .expect("session scrollback lock")
-            .is_empty()
+        recover(&self.scrollback).is_empty()
     }
 
     /// Awaits the settled result of the active send, if any.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the core lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     #[must_use]
     pub fn active(&self) -> Option<Arc<SendOperation>> {
-        self.core.lock().expect("session core lock").active.clone()
+        recover(&self.core).active.clone()
     }
 
     /// One bounded scrollback page (the dsh `read`).
@@ -588,14 +544,9 @@ impl LocalPtySession {
     /// # Errors
     ///
     /// Returns the dsh validation texts for the offset and count bounds.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the scrollback lock's poisoning arm is
-    /// unreachable under the plugin recovery contract.
     pub fn read(&self, offset: Option<usize>, count: Option<usize>) -> Result<ReadPage, String> {
         let (retained, truncated) = {
-            let scrollback = self.scrollback.lock().expect("session scrollback lock");
+            let scrollback = recover(&self.scrollback);
             (scrollback.snapshot_text(), scrollback.truncated())
         };
         let lines: Vec<&str> = if retained.is_empty() {
@@ -641,13 +592,8 @@ impl LocalPtySession {
     /// # Errors
     ///
     /// Returns the closing text and the handle's signal errors.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the core lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     pub fn signal(&self, signal: &str) -> Result<i64, String> {
-        if self.core.lock().expect("session core lock").closing {
+        if recover(&self.core).closing {
             return Err("PTY session is closing".to_owned());
         }
         self.handle.signal_foreground(signal)
@@ -661,8 +607,8 @@ impl LocalPtySession {
     ///
     /// # Panics
     ///
-    /// Never in practice: the core lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
+    /// Never in practice: thread builders only fail on OS resource
+    /// exhaustion, which the plugin contract treats as unreachable.
     pub fn start_send(
         self: &Arc<Self>,
         text: &str,
@@ -670,7 +616,7 @@ impl LocalPtySession {
     ) -> Result<Arc<SendOperation>, String> {
         let text = text.to_owned();
         let op = {
-            let mut core = self.core.lock().expect("session core lock");
+            let mut core = recover(&self.core);
             if core.closing {
                 return Err("PTY session is closing".to_owned());
             }
@@ -717,20 +663,15 @@ impl LocalPtySession {
     /// # Errors
     ///
     /// Returns the dsh startup failure texts.
-    ///
-    /// # Panics
-    ///
-    /// Never in practice: the core lock's poisoning arm is unreachable
-    /// under the plugin recovery contract.
     pub fn initialize(self: &Arc<Self>) -> Result<(), String> {
         {
-            let mut core = self.core.lock().expect("session core lock");
+            let mut core = recover(&self.core);
             core.initializing = true;
         }
         let op = self.start_send("", false)?;
         let result = op.done();
         {
-            let mut core = self.core.lock().expect("session core lock");
+            let mut core = recover(&self.core);
             core.initializing = false;
         }
         match result {
@@ -744,7 +685,7 @@ impl LocalPtySession {
                     );
                 }
                 {
-                    let mut core = self.core.lock().expect("session core lock");
+                    let mut core = recover(&self.core);
                     core.motd = send.viewport;
                 }
                 Ok(())
@@ -761,7 +702,7 @@ impl LocalPtySession {
     /// exhaustion, which the plugin contract treats as unreachable.
     pub fn close(self: &Arc<Self>) -> Arc<CloseSlot> {
         let first = {
-            let mut core = self.core.lock().expect("session core lock");
+            let mut core = recover(&self.core);
             let first = !core.closing;
             if first {
                 core.closing = true;
@@ -770,7 +711,7 @@ impl LocalPtySession {
         };
         let slot = Arc::new(CloseSlot::default());
         if !first {
-            slot.result.lock().expect("close lock").replace(Ok(()));
+            recover(&slot.result).replace(Ok(()));
             slot.ready.notify_all();
             return slot;
         }
@@ -852,18 +793,21 @@ pub struct CloseSlot {
     pub ready: Condvar,
 }
 
+/// Locks one mutex, recovering from poisoning (the fr-tools `recover`
+/// judgment: a panicked member leaves the session usable and the FFI
+/// face never folds a poison into a host error).
+fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Awaits the close fence (blocking in-crate form).
-///
-/// # Panics
-///
-/// Never in practice: the close lock's poisoning arm is unreachable under
-/// the plugin recovery contract.
 ///
 /// # Errors
 ///
-/// Returns the close failure text (the dsh `closeOnce` rejection).
+/// Returns the close result the closing thread published.
 pub fn wait_close(slot: &CloseSlot) -> Result<(), String> {
-    let mut guard = slot.result.lock().expect("close lock");
+    let mut guard = recover(&slot.result);
     loop {
         if let Some(result) = guard.as_ref() {
             return result.clone();
@@ -871,7 +815,7 @@ pub fn wait_close(slot: &CloseSlot) -> Result<(), String> {
         let (next, _timeout) = slot
             .ready
             .wait_timeout(guard, Duration::from_millis(200))
-            .expect("close lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard = next;
     }
 }
@@ -910,7 +854,7 @@ fn spawn_threads(session: &Arc<LocalPtySession>, feed: Arc<ReplyFeed>) {
             .name("fr-shell-pty-reply".to_owned())
             .spawn(move || {
                 loop {
-                    let reply = feed.queue.lock().expect("reply queue lock").pop_front();
+                    let reply = recover(&feed.queue).pop_front();
                     if let Some(reply) = reply {
                         feed.in_flight.fetch_add(1, Ordering::AcqRel);
                         let write = session.handle.write(&reply);
@@ -924,7 +868,7 @@ fn spawn_threads(session: &Arc<LocalPtySession>, feed: Arc<ReplyFeed>) {
                         if is_closing(&session) {
                             return;
                         }
-                        let queue = feed.queue.lock().expect("reply queue lock");
+                        let queue = recover(&feed.queue);
                         if queue.is_empty() {
                             let _ = feed
                                 .queued_ready
@@ -968,7 +912,7 @@ fn spawn_threads(session: &Arc<LocalPtySession>, feed: Arc<ReplyFeed>) {
 
 /// Whether the session is closing.
 fn is_closing(session: &LocalPtySession) -> bool {
-    session.core.lock().expect("session core lock").closing
+    recover(&session.core).closing
 }
 /// The pump body: incremental UTF-8 decode, the emulator feed, the
 /// sanitizer, the retained scrollback, and the prompt evidence chain.
@@ -1036,28 +980,24 @@ impl LocalPtySession {
     /// the retained scrollback, the active operation, and the prompt
     /// evidence chain.
     fn absorb_sanitized(&self, decoded: &str) {
-        let chunk = self
-            .sanitizer
-            .lock()
-            .expect("session sanitizer lock")
-            .push(decoded);
+        let chunk = recover(&self.sanitizer).push(decoded);
         let text = chunk.text().to_owned();
         let prompt = chunk.prompt();
         let tail = chunk.prompt_tail().map(str::to_owned);
         if !text.is_empty() {
             {
-                let mut scrollback = self.scrollback.lock().expect("session scrollback lock");
+                let mut scrollback = recover(&self.scrollback);
                 scrollback.append(&text);
                 if scrollback.truncated() {
                     self.scrollback_truncated.store(true, Ordering::Release);
                 }
             }
-            let active = self.core.lock().expect("session core lock").active.clone();
+            let active = recover(&self.core).active.clone();
             if let Some(op) = active {
                 op.append(&text);
             }
             {
-                let mut core = self.core.lock().expect("session core lock");
+                let mut core = recover(&self.core);
                 core.last_output_at = Instant::now();
                 core.prompt.marker_seen |= prompt;
                 if let Some(tail) = tail {
@@ -1071,16 +1011,13 @@ impl LocalPtySession {
 
     /// Pump-exclusive: folds the sanitizer's held tail at end of stream.
     fn flush_sanitizer(&self) -> String {
-        self.sanitizer
-            .lock()
-            .expect("session sanitizer lock")
-            .flush()
+        recover(&self.sanitizer).flush()
     }
 
     /// Pump-exclusive: publishes end-of-output and wakes the poller.
     fn mark_output_ended(&self) {
         {
-            let mut core = self.core.lock().expect("session core lock");
+            let mut core = recover(&self.core);
             core.lifecycle.output_ended = true;
         }
         self.core_ready.notify_all();
@@ -1090,7 +1027,7 @@ impl LocalPtySession {
     /// reports a null exit, and the shell is torn down.
     fn on_transport_failure(&self, error: &str) {
         {
-            let mut core = self.core.lock().expect("session core lock");
+            let mut core = recover(&self.core);
             if core.transport_failure.is_none() {
                 core.transport_failure = Some(error.to_owned());
             }
@@ -1158,7 +1095,7 @@ fn settle_and_release(
 /// One poller pass; returns true once the poller's work is done.
 fn poller_tick(session: &LocalPtySession) -> bool {
     let poll_interval = Duration::from_millis(session.config.poll_interval_ms);
-    let mut core = session.core.lock().expect("session core lock");
+    let mut core = recover(&session.core);
 
     // Reap a retained deadline settle once its drains completed (the dsh
     // `releaseSettledActive` conditions, observed on the poll cadence).
@@ -1212,7 +1149,7 @@ fn poller_tick(session: &LocalPtySession) -> bool {
         core.interrupting = Some(Arc::clone(&op));
         drop(core);
         let interrupted = session.handle.signal_foreground("SIGINT");
-        let mut core = session.core.lock().expect("session core lock");
+        let mut core = recover(&session.core);
         core.interrupting = None;
         if interrupted.is_ok() {
             op.mark_interrupted();
@@ -1359,15 +1296,10 @@ fn idle_arm(
     Some(core.closing && core.active.is_none())
 }
 /// The poller body: sleeps until the next due instant, then runs one pass.
-///
-/// # Panics
-///
-/// Never in practice: the core lock's poisoning arm is unreachable under
-/// the plugin recovery contract.
 fn run_poller(session: &LocalPtySession) {
     loop {
         {
-            let core = session.core.lock().expect("session core lock");
+            let core = recover(&session.core);
             let mut due = core.poll_due_at;
             if let Some(deadline) = core.deadline_at
                 && deadline < due
@@ -1387,16 +1319,11 @@ fn run_poller(session: &LocalPtySession) {
 
 /// The exit watcher body: publishes the exit facts once the output stream
 /// ends, then settles any outstanding send with `session_exit`.
-///
-/// # Panics
-///
-/// Never in practice: the core lock's poisoning arm is unreachable under
-/// the plugin recovery contract.
 fn run_exit_watcher(session: &LocalPtySession) {
     let outcome = session.handle.done();
     let stream_deadline = Instant::now() + Duration::from_millis(session.config.dispose_grace_ms);
     {
-        let core = session.core.lock().expect("session core lock");
+        let core = recover(&session.core);
         let _ = session.core_ready.wait_timeout_while(
             core,
             stream_deadline.duration_since(Instant::now()),
@@ -1408,7 +1335,7 @@ fn run_exit_watcher(session: &LocalPtySession) {
         signal: outcome.signal,
     };
     {
-        let mut core = session.core.lock().expect("session core lock");
+        let mut core = recover(&session.core);
         core.status_value = status.clone();
         core.lifecycle.exited_observed = true;
         if let Some(op) = core.active.take() {
@@ -1423,17 +1350,12 @@ fn run_exit_watcher(session: &LocalPtySession) {
 
 /// The close body: the termination ladder, the output-end fence, and the
 /// close result.
-///
-/// # Panics
-///
-/// Never in practice: the core lock's poisoning arm is unreachable under
-/// the plugin recovery contract.
 fn run_close(session: &LocalPtySession, slot: &CloseSlot) {
     session.handle.terminate();
     let result = session.handle.wait_termination();
     let stream_deadline = Instant::now() + Duration::from_millis(session.config.dispose_grace_ms);
     {
-        let core = session.core.lock().expect("session core lock");
+        let core = recover(&session.core);
         let _ = session.core_ready.wait_timeout_while(
             core,
             stream_deadline.duration_since(Instant::now()),
@@ -1443,7 +1365,7 @@ fn run_close(session: &LocalPtySession, slot: &CloseSlot) {
         );
     }
     {
-        let mut guard = slot.result.lock().expect("close lock");
+        let mut guard = recover(&slot.result);
         *guard = Some(result);
     }
     slot.ready.notify_all();
@@ -1645,6 +1567,32 @@ mod tests {
             .expect("the slot cleared for the next send");
         let second = next.done().expect("the next send settles");
         assert!(second.viewport.contains("after-cancel"));
+        close_quietly(&session);
+    }
+
+    /// A poisoned session lock must not fold every later FFI call into a
+    /// host error: the `recover` helper hands the session back out of the
+    /// poison instead of panicking across the plugin boundary.
+    #[test]
+    fn a_poisoned_session_lock_still_answers() {
+        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        let poisoned = {
+            let session = Arc::clone(&session);
+            std::thread::spawn(move || {
+                let _guard = session.core.lock().expect("the core lock is unpoisoned");
+                panic!("poison the session core lock");
+            })
+            .join()
+        };
+        assert!(poisoned.is_err(), "the poisoning thread panics");
+        assert!(session.core.is_poisoned(), "the lock stays poisoned");
+        // Every interface that takes the core lock answers instead of
+        // unwinding across the FFI face, and the recovered guard still
+        // writes through.
+        assert_eq!(session.status(), SessionStatus::Running);
+        assert!(session.active().is_none());
+        session.set_motd("recovered after poison".to_owned());
+        assert_eq!(session.motd(), "recovered after poison");
         close_quietly(&session);
     }
 

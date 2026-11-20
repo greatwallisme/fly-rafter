@@ -776,9 +776,10 @@ fn manual_error_document(error: &ManualCompactionError) -> String {
 /// # Errors
 ///
 /// The busy document on admission refusal, the classified document for
-/// the in-transaction manual failures, the raw diagnostic for
-/// unclassified failures, and the window-close refusal (an fr bug that
-/// would strand the idle admission).
+/// the in-transaction manual failures, and the raw diagnostic for
+/// unclassified failures. A window-close refusal (an fr bug that would
+/// strand the idle admission) is logged to the warn sink instead of
+/// replacing the settled compaction answer.
 fn serve_compact_now(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: CompactNowRequest = serde_json::from_slice(payload)
         .map_err(|error| format!("compact-now payload is invalid: {error}"))?;
@@ -824,12 +825,22 @@ fn serve_compact_now(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Stri
         )));
     }
     // The dsh `finally`: the window closes and the loop converges idle
-    // regardless of the outcome; a close refusal would strand the idle
-    // admission (an fr bug) and fails loudly. The guard's `Drop` covers
-    // the unwind paths (a panic in the transaction) with the warn sink.
-    window
-        .close()
-        .map_err(|error| format!("maintenance window close failed: {error}"))?;
+    // regardless of the outcome. A close refusal is an fr bug that would
+    // strand the idle admission, so it is reported loudly to the warn
+    // sink — but it is logged, never returned in place of the compaction
+    // result: the transaction already committed (or already classified
+    // its own failure), and replacing that answer with a close error would
+    // hide both the committed summary and the real failure class (P2-6).
+    // The guard's `Drop` covers the unwind paths (a panic in the
+    // transaction) with the same sink.
+    if let Err(error) = window.close() {
+        log_warn(
+            state,
+            &format!(
+                "manual compaction maintenance window close failed after the transaction settled: {error}"
+            ),
+        );
+    }
     match outcome {
         Ok(result) => serde_json::to_vec(&serde_json::json!({ "result": result }))
             .map_err(|error| format!("compact-now reply encode failed: {error}")),
@@ -2405,6 +2416,10 @@ mod tests {
         /// Arms the missing-context-window face (the warned-once skip
         /// arm drives against a capacity-less adapter).
         no_context_window: AtomicBool,
+        /// Arms the window-close (`MAINTENANCE_END`) refusal (P2-6: the
+        /// close lands after the transaction, so its failure must not
+        /// replace the compaction answer).
+        end_fails: AtomicBool,
         /// Arms the POLL abort flag from the first poll (a cancel racing
         /// the admission).
         cancel_at_entry: AtomicBool,
@@ -2558,6 +2573,9 @@ mod tests {
                 }
             }
             fr_wire::services::agent::METHOD_MAINTENANCE_END => {
+                if state.end_fails.load(Ordering::Acquire) {
+                    return Err("window close refused by the scripted loop".to_owned());
+                }
                 let owned = {
                     let window = state.window.lock().expect("host window lock");
                     matches!(window.as_ref(), Some((token, _)) if token == "test-token")
@@ -2912,6 +2930,7 @@ mod tests {
             window: Mutex::new(None),
             agent_busy: AtomicBool::new(false),
             no_context_window: AtomicBool::new(false),
+            end_fails: AtomicBool::new(false),
             cancel_at_entry: AtomicBool::new(false),
             cancel_on_first_drain: AtomicBool::new(false),
             flush_log: Mutex::new(Vec::new()),
@@ -3761,6 +3780,7 @@ mod tests {
             window: Mutex::new(None),
             agent_busy: AtomicBool::new(false),
             no_context_window: AtomicBool::new(false),
+            end_fails: AtomicBool::new(false),
             cancel_at_entry: AtomicBool::new(false),
             cancel_on_first_drain: AtomicBool::new(false),
             flush_log: Mutex::new(Vec::new()),
@@ -4614,6 +4634,54 @@ mod tests {
         // A fresh BEGIN succeeds afterwards, which is the actual damage
         // the leak caused: the loop answers busy until the window closes.
         maintenance_begin(&link, "s1").expect("the admission is free again");
+    }
+
+    /// A window-close refusal lands after the transaction settled, so it
+    /// must not replace the committed result with a close error: the
+    /// caller still reads the compaction result, and the refusal only
+    /// reaches the warn sink (P2-6).
+    #[test]
+    fn a_window_close_refusal_preserves_the_committed_result() {
+        let (_sessions_root, mut state, host) = harness(
+            "compact-now-close-fails",
+            vec![checkpoint_batch("a summary that frames small")],
+            false,
+        );
+        close_turn(&host);
+        host.end_fails.store(true, Ordering::Release);
+        let reply = compact_now(&mut state, &serde_json::json!({ "sessionId": "s1" }))
+            .expect("the settled transaction answers despite the close refusal");
+        assert!(
+            reply["result"]["compactionId"].is_string(),
+            "the committed summary survives: {reply}"
+        );
+        // The transaction still landed its bracket; the close is the only
+        // leg the scripted loop refused.
+        assert!(
+            event_types(&host)
+                .iter()
+                .any(|kind| kind == "compaction/end")
+        );
+    }
+
+    /// The classified failure keeps its own code: a close refusal on the
+    /// failure path is reported to the warn sink only, so the real
+    /// classification (here the busy admission) is never shadowed by
+    /// "maintenance window close failed" (P2-6).
+    #[test]
+    fn a_window_close_refusal_never_shadows_the_failure_class() {
+        let (_sessions_root, mut state, host) =
+            harness("compact-now-close-fails-busy", vec![], false);
+        host.end_fails.store(true, Ordering::Release);
+        host.agent_busy.store(true, Ordering::Release);
+        let error = compact_now(&mut state, &serde_json::json!({ "sessionId": "s1" }))
+            .expect_err("busy refusal");
+        let failure = manual_error(&error);
+        assert_eq!(failure["code"], "busy");
+        assert_eq!(
+            failure["message"],
+            "manual compaction requires an idle agent with no waking queued work"
+        );
     }
 
     /// A cancel landing mid-summarization aborts the generation, the

@@ -15,6 +15,15 @@ use std::io::{Read, Write};
 
 /// The wire error vocabulary (dsh `JsonChannel` failure kinds and
 /// message texts, channel.ts lines 45-82).
+///
+/// The dsh `JsonChannel` carries a `closed` flag, so its `send` rejects
+/// with "control channel is closed" before touching the stream. The fr
+/// port has no separate closed state: the control endpoint's writer is
+/// owned by the pump, and closing it surfaces as the transport's own
+/// write failure, which [`ChannelError::Ended`] carries. The state
+/// machine is therefore two-state (open, ended) rather than three, and
+/// this vocabulary says exactly that — a third variant would advertise a
+/// state no producer can enter.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChannelError {
     /// One frame arrived empty or over the configured cap.
@@ -29,9 +38,6 @@ pub enum ChannelError {
     /// The queued control output crossed the configured cap.
     #[error("control output exceeds {0} queued bytes")]
     QueueLimit(u64),
-    /// The channel is closed.
-    #[error("control channel is closed")]
-    Closed,
 }
 
 /// One duplex byte transport (the control pipe in production, scripted
@@ -425,6 +431,53 @@ mod tests {
         // A single frame over the cap is refused outright.
         let single = queue.charge(21).expect_err("single frame over the cap");
         assert_eq!(single, ChannelError::QueueLimit(20));
+    }
+
+    /// Closing the control endpoint is the transport's own write failure,
+    /// not a separate closed state: a failing write reports
+    /// [`ChannelError::Ended`] (the two-state vocabulary the removal of
+    /// the dead `Closed` variant pins).
+    #[test]
+    fn a_failed_write_reports_ended() {
+        struct Failing {
+            fail: bool,
+        }
+        impl ByteTransport for Failing {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Ok(0)
+            }
+            fn write_all(&mut self, _buf: &[u8]) -> std::io::Result<()> {
+                if self.fail {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "control channel is closed",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let queue = WriteQueue::new(64);
+        let mut closed = Failing { fail: true };
+        match send_frame(&mut closed, &json!({"type": "ready"}), &queue) {
+            Err(ChannelError::Ended(message)) => {
+                assert!(
+                    message.contains("control channel is closed"),
+                    "the transport's own text rides along: {message}"
+                );
+            }
+            other => panic!("a closed endpoint reports Ended, got {other:?}"),
+        }
+        assert_eq!(
+            queue.queued_bytes(),
+            0,
+            "the failed frame releases its charge"
+        );
+        let mut open = Failing { fail: false };
+        assert_eq!(
+            send_frame(&mut open, &json!({"type": "ready"}), &queue),
+            Ok(())
+        );
     }
 
     #[test]

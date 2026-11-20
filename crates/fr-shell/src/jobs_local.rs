@@ -851,13 +851,10 @@ impl LocalJobRegistry {
     /// `significant_drop_tightening` heuristic stopped firing when the
     /// dependency graph changed; the intent stays documented here).
     pub fn wait(&self, id: &str, timeout_ms: f64, caller: Option<&str>) -> Result<JobView, String> {
-        if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
-            return Err(format!(
-                "invalid wait timeout: expected a positive number of milliseconds, got {}",
-                crate::service::js_number(timeout_ms)
-            ));
-        }
-        let deadline = std::time::Instant::now() + Duration::from_millis(ms_u64(timeout_ms));
+        // The gate owns both the predicate and the verbatim text, so this
+        // arm cannot drift from the three other wire waits (P2-6).
+        let timeout_ms = crate::service::ms_checked(timeout_ms, "invalid wait timeout")?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
         let spill_paths = self.spill_paths_for(id);
         let mut guard = recover(&self.state);
         {

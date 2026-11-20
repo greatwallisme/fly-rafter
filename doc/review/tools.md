@@ -108,6 +108,6 @@
   - `quote_for_bash` 用 `$'...'` 而非单引号：与 dsh 逐字一致（`tool-bash-persistent/src/index.ts:74-80`），`$'...'` 是 bash 的 ANSI-C 引用，`\\`/`\'`/`\r`/`\n` 四条替换覆盖了所有需要转义的字符。
   - `fr-shell` 的 argv 构造：`prepare_command`（`subprocess.rs:919-956`）把 `spec.argv` 直接喂给 `std::process::Command::new(&program).args(&spec.argv[1..])`，**没有 shell 拼接**，注入面为零；命令字符串的解释发生在 `bash -c`（`service.rs:1831-1839` 构造 `["bash", "-c", command]`），与 dsh 一致。
   - `search` 的符号链接处理：fr 调用外部 `rg`（`search_core.rs:288` 的 `run_ripgrep`），目录遍历与链接语义由 ripgrep 决定，与 dsh 的 `tool-grep` 一致（dsh 也是 spawn rg）。
-  - `time_parts` 的 `unwrap_or(0)`：正则已限定取值范围，分支不可达（记为 P3-5 而非缺陷）。
+  - `time_parts` 的 `unwrap_or(0)`：正则已限定取值范围，分支不可达。**已修（2026-11-20 Phase 16）**：改 expect 形态并在 `# Panics` 写明「stored grammar 是唯一生产者」，钉测断言截断串必须 panic（不是静默归零）。
 - 生产树未改：`crates/` 无改动（`git status --porcelain crates/` 为空）；探针只在 `/tmp/fr-review/m09/`。
 - 两 crate 的 `cargo build` 与 `cargo clippy --all-targets -D warnings` 均 EXIT=0（`/tmp/fr-review/m09/clippy.log`）；`cargo test -p fr-tools -p fr-tools-builtin` 在裸环境下为 101 + 408 passed / 1 failed，失败项是 `verify::generated_catalog_matches_the_dsh_sources` 的 `FR_DSH_SOURCE` 缺失（按设计）；带 `FR_DSH_SOURCE` 复跑为 **409 passed / 0 failed**（`/tmp/fr-review/m09/tests_with_source.log`）。
