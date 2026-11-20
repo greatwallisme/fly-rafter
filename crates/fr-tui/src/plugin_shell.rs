@@ -322,6 +322,23 @@ impl ShellState {
             .map_or(INTERACTION_MAX_WAIT, |slot| *slot)
     }
 
+    /// Stores the answerer wait ceiling (a poisoned lock writes through
+    /// with the same `into_inner` recovery the read side uses: the slot
+    /// must stay writable — a silently dropped store would leave the
+    /// production ceiling live while the caller believes it injected a
+    /// shorter one).
+    #[cfg(test)]
+    fn set_interaction_budget(&self, budget: Duration) {
+        let mut slot = self.interaction_wait_budget.lock().unwrap_or_else(|error| {
+            eprintln!(
+                "fr: tui: the interaction-budget slot lock was poisoned; \
+                     recovering with the guarded slot"
+            );
+            error.into_inner()
+        });
+        *slot = budget;
+    }
+
     /// Stores the facts and spawns the UI thread exactly once.
     fn adopt(&self, facts: Value) {
         if let Ok(mut slot) = self.facts.lock() {
@@ -2996,7 +3013,7 @@ mod tests {
         // apply it. Only the stop gate can end the wait. A short budget
         // makes the bound meaningful without sleeping out the ceiling.
         let budget = 3 * INTERACTION_WAIT_SLICE;
-        *state.interaction_wait_budget.lock().expect("budget slot") = budget;
+        state.set_interaction_budget(budget);
         state.stop.store(true, Ordering::SeqCst);
         let started = std::time::Instant::now();
         let reply = serve_interaction(&state, INTERACTION_METHOD_APPROVAL, b"{}").expect("serve");
@@ -3015,7 +3032,7 @@ mod tests {
         let link = FakeLink::default();
         let state = ShellState::new(HostLink::new(host_exports(&link)));
         let budget = 3 * INTERACTION_WAIT_SLICE;
-        *state.interaction_wait_budget.lock().expect("budget slot") = budget;
+        state.set_interaction_budget(budget);
         state.stop.store(true, Ordering::SeqCst);
         let started = std::time::Instant::now();
         let reply = serve_interaction(&state, INTERACTION_METHOD_QUESTION, b"{}").expect("serve");
@@ -3038,7 +3055,7 @@ mod tests {
         // short budget is injected so the proof does not sleep out the
         // production ceiling.
         let budget = 3 * INTERACTION_WAIT_SLICE;
-        *state.interaction_wait_budget.lock().expect("budget slot") = budget;
+        state.set_interaction_budget(budget);
         let ask_rx = state
             .ask_rx
             .lock()

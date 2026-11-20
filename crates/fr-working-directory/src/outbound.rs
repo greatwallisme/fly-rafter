@@ -361,14 +361,18 @@ mod tests {
     struct Recorded {
         requires: Mutex<Vec<(String, u32)>>,
         watches: Mutex<Vec<(String, u32)>>,
-        refuse_watch: bool,
+        /// Set before the vtable is shared (the fixture never flips it
+        /// afterwards); atomic so the read from the foreign callback
+        /// thread is race-free by construction, not by convention.
+        refuse_watch: std::sync::atomic::AtomicBool,
     }
 
-    // SAFETY: the recorded state is only touched behind its mutexes from
+    // SAFETY: the vec fields are only touched behind their mutexes from
     // the vtable callbacks, which the ABI contract may invoke from any
-    // plugin thread.
+    // plugin thread; `refuse_watch` is an atomic written once before
+    // the vtable is shared.
     unsafe impl Send for Recorded {}
-    // SAFETY: same mutex-only access contract as `Send`.
+    // SAFETY: same field-level contract as `Send`.
     unsafe impl Sync for Recorded {}
 
     unsafe extern "C" fn recording_require(
@@ -423,7 +427,10 @@ mod tests {
             .lock()
             .expect("lock")
             .push((service, method));
-        if recorded.refuse_watch {
+        if recorded
+            .refuse_watch
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             STATUS_FAILED
         } else {
             super::STATUS_OK
@@ -531,7 +538,7 @@ mod tests {
     #[test]
     fn a_refused_release_watch_declines_the_context_registration() {
         let recorded: &'static Recorded = Box::leak(Box::new(Recorded {
-            refuse_watch: true,
+            refuse_watch: std::sync::atomic::AtomicBool::new(true),
             ..Recorded::default()
         }));
         let outbound = Outbound::new(recorded_exports(recorded));
