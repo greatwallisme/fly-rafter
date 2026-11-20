@@ -109,6 +109,14 @@ Scenario: 已知事件 data 的新写入者字段逐类型往返保留
   当 解码该事件再重新编码时
   那么 未知字段原样保留，且不含未知字段的最小形态编码不变
 
+Scenario: seq 与偏移量的反序列化准入与非负安全整数一致
+  Test:
+    Package: fr-wire
+    Filter: session_seq_deserialize_admits_cap_and_rejects_beyond
+  假设 线上的 seq / offset 数值恰为 2^53-1（dsh 安全整数上限）与 2^53（超限）
+  当 反序列化为 SessionSeq / SessionLogOffset（含 SessionEvent 信封 seq 与 sourceEventSeqs 成员路径）时
+  那么 上限值准入且超限值一律解码报错（值进入错误文本），不产生越界内存值
+
 Scenario: user/message 直载形态
   Test: user_message_data_is_the_message_itself
   假设 一条 user/message 与一条 developer/message 事件落盘

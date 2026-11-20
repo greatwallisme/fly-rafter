@@ -597,8 +597,20 @@ fn decode_append(request: &serde_json::Value) -> Result<AppendParts, String> {
     let source_event_seqs = match request.get("sourceEventSeqs") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => Some(
-            serde_json::from_value::<Vec<fr_wire::ids::SessionSeq>>(value.clone())
-                .map_err(|error| format!("sourceEventSeqs must be a seq array: {error}"))?,
+            serde_json::from_value::<Vec<fr_wire::ids::SessionSeq>>(value.clone()).map_err(
+                |error| {
+                    let detail = error.to_string();
+                    if detail.contains("safe integer") {
+                        // A member outside the dsh safe-integer domain: a
+                        // range violation, not a shape violation. The
+                        // exact value travels inside the SessionSeq
+                        // refusal text.
+                        format!("sourceEventSeqs {detail}")
+                    } else {
+                        format!("sourceEventSeqs must be a seq array: {error}")
+                    }
+                },
+            )?,
         ),
     };
     Ok((type_name, data_value, surface_op, source_event_seqs))
@@ -1626,6 +1638,34 @@ mod tests {
         )
         .expect_err("data shape mismatch");
         assert!(error.contains("user/message"));
+    }
+
+    /// A beyond-cap member inside `session.append` sourceEventSeqs is a
+    /// range violation and must not be mislabeled as a shape violation
+    /// (`must be a seq array`); the offending value rides in the message
+    /// (Phase 7 gate finding, foundation.md item 9 adjacent).
+    #[test]
+    fn append_source_event_seqs_beyond_the_safe_integer_cap_reads_as_a_range_violation() {
+        let root = temp_root("append_cap_range");
+        let mut service = make_service_at(root.path());
+        let error = call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({
+                "id": "s1", "type": "turn/start",
+                "data": { "turn": 0 }, "surfaceOp": "append",
+                "sourceEventSeqs": [9_007_199_254_740_992_u64]
+            }),
+        )
+        .expect_err("beyond-cap member");
+        assert!(
+            error.contains("sourceEventSeqs SessionSeq must be a non-negative safe integer, got 9007199254740992"),
+            "range violation must carry the SessionSeq refusal with the value, got: {error}"
+        );
+        assert!(
+            !error.contains("must be a seq array"),
+            "range violation must not be mislabeled as a shape violation, got: {error}"
+        );
     }
 
     /// The dsh disposal tail: dispose releases the store entry and the

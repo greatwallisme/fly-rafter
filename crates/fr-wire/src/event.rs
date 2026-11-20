@@ -13,6 +13,7 @@ use crate::content::TrueOnly;
 use crate::ids::{SessionId, SessionSeq, ToolCallId};
 use crate::message::Message;
 use crate::stream::AssistantStreamRecord;
+use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 
@@ -233,13 +234,46 @@ pub struct ToolResultError {
 
 /// How a session event entered the ordered surface: appended to the tail, or
 /// a positional replacement over an inclusive surface-node range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Deserialization is manual rather than `#[serde(untagged)]`: an untagged
+/// aggregate swallows the inner refusal (`"data did not match any variant"`)
+/// and erases the failing value, so a beyond-cap `startSeq` inside a
+/// `replace` payload would surface as an opaque shape error. The manual
+/// impl tries the `"append"` marker first and otherwise decodes `ReplaceOp`
+/// verbatim, letting its own error — the one carrying the offending
+/// seq value — reach the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum SurfaceOp {
     /// Added to the surface tail (the normal append path).
     Append(AppendOp),
     /// Replaced surface nodes from `startSeq` through `endSeq` (inclusive).
     Replace(ReplaceOp),
+}
+
+impl<'de> Deserialize<'de> for SurfaceOp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(append) = AppendOp::deserialize(value.clone()) {
+            return Ok(Self::Append(append));
+        }
+        match ReplaceOp::deserialize(value) {
+            Ok(replace) => Ok(Self::Replace(replace)),
+            Err(replace_error) => {
+                let detail = replace_error.to_string();
+                if detail.contains("safe integer") {
+                    // A range violation inside the replace payload:
+                    // surface the value-carrying refusal instead of an
+                    // opaque shape error.
+                    Err(D::Error::custom(detail))
+                } else {
+                    Err(D::Error::custom(format!(
+                        "surfaceOp must be \"append\" or a replace object: {replace_error}"
+                    )))
+                }
+            }
+        }
+    }
 }
 
 /// The append marker; serializes as the bare string `"append"`.
@@ -1283,5 +1317,44 @@ mod tests {
                 serde_json::json!({"novel": 1}),
             ),
         ]
+    }
+
+    #[test]
+    fn surface_op_replace_beyond_cap_carries_the_value_in_the_refusal() {
+        // Phase 7 gate finding: the untagged aggregate erased the failing
+        // seq value; the manual impl must let the SessionSeq refusal (with
+        // the value) reach the caller.
+        let error = serde_json::from_value::<SurfaceOp>(serde_json::json!({
+            "op": "replace",
+            "startSeq": 9_007_199_254_740_992u64,
+            "endSeq": 9_007_199_254_740_992u64
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("SessionSeq must be a non-negative safe integer, got 9007199254740992"),
+            "value-carrying refusal expected, got: {error}"
+        );
+        assert!(
+            !error.contains("did not match any variant"),
+            "aggregate erased the value: {error}"
+        );
+    }
+
+    #[test]
+    fn surface_op_malformed_marker_still_reads_as_a_shape_error() {
+        // A malformed append marker (a string that is not "append") keeps
+        // the shape wording naming the accepted replace object form.
+        let error = serde_json::from_value::<SurfaceOp>(serde_json::json!("prepend"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("surfaceOp must be \"append\" or a replace object"),
+            "shape wording expected, got: {error}"
+        );
+        // And the append marker still decodes.
+        let appended = serde_json::from_value::<SurfaceOp>(serde_json::json!("append"))
+            .unwrap_or_else(|_| panic!("append marker must decode"));
+        assert_eq!(appended, SurfaceOp::Append(AppendOp));
     }
 }

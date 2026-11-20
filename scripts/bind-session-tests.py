@@ -165,6 +165,17 @@ PAIRS = [
     # errors the auxiliary title request so the live log mirrors the dsh
     # snapshot shape (record logged, provider work cancelled).
     ("golden 对拍含标题行", "headless_session_log_matches_the_frozen_dsh_structure"),
+    # Phase 7 (2026-11-19 review-leftover remediation): seq/offset
+    # deserialization admission (foundation.md item 9). Multi-line Test
+    # block (Package: fr-wire). The scenario's extra inline Test lines
+    # (offset / envelope pin tests) stay inline per the CLAUDE.md rule;
+    # this pair keeps the primary Filter durable across regeneration.
+    ("seq 与偏移量的反序列化准入与非负安全整数一致", "session_seq_deserialize_admits_cap_and_rejects_beyond"),
+    # Phase 36e legacy: the wire extra-passthrough scenario was added with
+    # a multi-line Test block and never entered this map; registering it
+    # now so regeneration restores its Filter too (gap found while wiring
+    # the Phase 7 pair).
+    ("已知事件 data 的新写入者字段逐类型往返保留", "every_known_data_struct_retains_a_newer_writers_fields"),
 ]
 
 # The 14 core types x 触发/表面归属/回环 map to their per-type pin test
@@ -229,6 +240,21 @@ def bind(spec: Path, pairs: list[tuple[str, str]]) -> int:
         if len(hits) != 1:
             raise SystemExit(f"scenario title not unique: {title} ({len(hits)} hits)")
         index = hits[0] + 1
+        if lines[index].rstrip("\n") == "  Test:":
+            # Multi-line Test block (Package:/Filter: shape): the selector
+            # lives on the Filter line two lines below (Package sits
+            # between the Test: line and the Filter: line).
+            filter_index = index + 2
+            if not lines[filter_index].startswith("    Filter: "):
+                raise SystemExit(f"no Filter line under multi-line Test block: {title}")
+            current = lines[filter_index].removeprefix("    Filter: ").strip()
+            if current == new:
+                continue
+            if current and not current.startswith("pending_req_fr_session"):
+                raise SystemExit(f"{title}: already bound to {current}, refusing to rebind")
+            lines[filter_index] = f"    Filter: {new}\n"
+            bound += 1
+            continue
         if not lines[index].startswith("  Test: "):
             raise SystemExit(f"no Test line under: {title}")
         current = lines[index].removeprefix("  Test: ").strip()

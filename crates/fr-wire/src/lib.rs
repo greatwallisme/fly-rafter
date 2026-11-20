@@ -45,7 +45,8 @@ pub use event::{
 };
 pub use ids::{
     AttachmentId, LlmAttemptId, MessageId, ProviderRequestId, ReasoningEffortId, SAFE_INTEGER_MAX,
-    SessionId, SessionLogOffset, SessionSeq, SessionSeqRangeError, ToolCallId,
+    SessionId, SessionLogOffset, SessionLogOffsetRangeError, SessionSeq, SessionSeqRangeError,
+    ToolCallId,
 };
 pub use message::{
     ContextSnapshotSection, KnownMessage, KnownMessageSource, Message, MessageSource, ModelSource,

@@ -21,7 +21,7 @@
 | 2 错误处理与鲁棒性 | 2 | `fr-net` 把每个 ureq 失败塌缩成常量串 `"HTTP request failed"`，模块文档却承诺「verbatim」；`fr-schema::validate_plugin_config` 丢弃 `Violation::path`；`fr-net` 错误路径吞 `write_out` 返回值 |
 | 3 并发与资源 | 3 | `fr-timeout` 的 CAS-then-lock 顺序制造了 `is_aborted()==true && reason()==None` 的窗口；`fr-wire::acp::LineBuffer` 对未终止行无上限 |
 | 4 协议/序列化正确性 | 2 | `#[serde(untagged)]` 的 Known|Other 三分支（`TurnEndReason`/`Message`/`ContentBlock`）把畸形已知载荷转成不透明；已知事件 `data` 的新增字段在同一事件读出再写回时被丢弃 |
-| 5 API 与类型建模 | 3 | newtype 与 `TrueOnly` 用得好；但 `SessionSeq`/`SessionLogOffset` 的 `Deserialize` 绕过自身 `new` 的范围准入，两个入口语义不一致 |
+| 5 API 与类型建模 | 3 | newtype 与 `TrueOnly` 用得好；但 `SessionSeq`/`SessionLogOffset` 的 `Deserialize` 绕过自身 `new` 的范围准入，两个入口语义不一致（**已修（Phase 7）**，见问题清单第 9 条标注） |
 | 6 可测试性 | 3 | `fr-net`/`fr-timeout`/`fr-wire` 单测覆盖扎实、注释带 dsh 行号；`fr-schema` 的 registry 4583 行里大量表驱动断言只验「存在性与形状」，不验行为 |
 | 7 文档与一致性 | 3 | 模块文档总体准确且引用精确；`fr-net` 的「verbatim」与代码相反、`SessionHeader.version` 的文档承诺 4 而类型不设限 |
 
@@ -130,6 +130,8 @@
    `fr-session` 的 `framing::safe_count`（`persist/framing.rs:47-52`）在物理行层做了同样的检查，所以**持久化路径是安全的**；不安全的是非持久化入口：`fr-acp/src/session.rs:480`、`fr-acp/src/server.rs:890` 两处 `serde_json::from_value::<SessionEvent>(...)` 直接吃插件事件，无 framing 层。
 
    建议：给两个 newtype 手写 `Deserialize`（`u64::deserialize` 后走 `new()`，越界报 `serde::de::Error`）。这是唯一让「准入」名副其实的做法；否则 `new()` 的文档「Admits `value` when…」与实际可达面不符。
+
+   > **已修（Phase 7）** 手写 `Deserialize`（`u64::deserialize` → `new()` → `serde::de::Error::custom`，越界值进入错误文本）；连带改判一处：`SessionLogOffset::new` 原样复用 `SessionSeqRangeError`，拒绝文案谎报 `SessionSeq`——新增 `SessionLogOffsetRangeError`。钉测覆盖两个 newtype 的 cap 拒收 + `SessionEvent` 信封 `seq` 与 `sourceEventSeqs` 成员的越界拒收（变异校验：回退透传 → 3 钉测红，恢复 → 59 全绿）。
 
 ### P2
 
