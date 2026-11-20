@@ -17,9 +17,14 @@ pub const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 4_000_000;
 pub const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 /// Request-cancel and SIGTERM-to-SIGKILL grace (dsh default).
 pub const DEFAULT_KILL_GRACE_MS: u64 = 2_000;
-/// The ABI timer bound (the fr-timeout constant is the single source; the
-/// value is exactly representable as an integer).
-pub(crate) const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
+/// The ABI timer bound, taken from `fr-timeout`'s single source (the f64
+/// constant is exactly an integer here).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "2^31-1 is exactly representable as u64"
+)]
+pub(crate) const MAX_TIMER_DELAY_MS: u64 = fr_timeout::MAX_TIMER_DELAY_MS as u64;
 
 /// One configured local language server and its host bounds.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +76,28 @@ impl ConfigFailure {
 
 fn string(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str)
+}
+
+/// The upper bound on `max-message-bytes`: a larger frame never arrives from
+/// any real server, and an unbounded value would let one header make the
+/// reader buffer arbitrary memory.
+pub const MAX_MESSAGE_BYTES_CEILING: u64 = 256 * 1024 * 1024;
+
+/// A positive integer field with a default and an inclusive upper bound.
+fn bounded_positive(
+    server: &str,
+    name: &str,
+    value: Option<&Value>,
+    default: u64,
+    ceiling: u64,
+) -> Result<u64, ConfigFailure> {
+    let parsed = positive(server, name, value, default)?;
+    if parsed > ceiling {
+        return Err(ConfigFailure::new(format!(
+            "lsp-stdio: servers.{server}.{name} must not exceed {ceiling}"
+        )));
+    }
+    Ok(parsed)
 }
 
 /// A positive integer field with a default (dsh `assertPositiveInteger`).
@@ -154,6 +181,59 @@ pub fn parse_config(value: &Value) -> Result<BTreeMap<String, ServerConfig>, Con
 }
 
 /// Parses one `servers.<id>` entry, applying the dsh defaults and bounds.
+/// The `args`/`env` pair, parsed strictly: a non-string element refuses
+/// instead of vanishing (a dropped argument silently changes the server's
+/// behavior, and a dropped env value silently drops its effect).
+fn parse_args_and_env(
+    id: &str,
+    entry: &serde_json::Map<String, Value>,
+) -> Result<(Vec<String>, BTreeMap<String, String>), ConfigFailure> {
+    // Non-string elements refuse instead of vanishing: a dropped argument
+    // silently changes the server's behavior, and a dropped env value
+    // silently drops its effect (the `positive()` strictness).
+    let args = match entry.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                item.as_str().map(str::to_owned).ok_or_else(|| {
+                    ConfigFailure::new(format!(
+                        "lsp-stdio: servers.{id}.args.{index} must be a string"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<String>, ConfigFailure>>()?,
+        Some(_) => {
+            return Err(ConfigFailure::new(format!(
+                "lsp-stdio: servers.{id}.args must be an array"
+            )));
+        }
+    };
+    let env = match entry.get("env") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(Value::Object(pairs)) => pairs
+            .iter()
+            .map(|(key, value)| {
+                value
+                    .as_str()
+                    .map(|value| (key.clone(), value.to_owned()))
+                    .ok_or_else(|| {
+                        ConfigFailure::new(format!(
+                            "lsp-stdio: servers.{id}.env.{key} must be a string"
+                        ))
+                    })
+            })
+            .collect::<Result<BTreeMap<String, String>, ConfigFailure>>()?,
+        Some(_) => {
+            return Err(ConfigFailure::new(format!(
+                "lsp-stdio: servers.{id}.env must be an object"
+            )));
+        }
+    };
+    Ok((args, env))
+}
+
 fn parse_server(id: &str, entry: &Value) -> Result<ServerConfig, ConfigFailure> {
     if id.trim().is_empty() {
         return Err(ConfigFailure::new(
@@ -187,27 +267,7 @@ fn parse_server(id: &str, entry: &Value) -> Result<ServerConfig, ConfigFailure> 
         };
         extensions.insert(extension.clone(), language.to_owned());
     }
-    let args = entry
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|args| {
-            args.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let env = entry
-        .get("env")
-        .and_then(Value::as_object)
-        .map(|env| {
-            env.iter()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|value| (key.clone(), value.to_owned()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let (args, env) = parse_args_and_env(id, entry)?;
     Ok(ServerConfig {
         command: command.to_owned(),
         extension_to_language: extensions,
@@ -218,11 +278,12 @@ fn parse_server(id: &str, entry: &Value) -> Result<ServerConfig, ConfigFailure> 
             .cloned()
             .unwrap_or(Value::Null),
         configuration: entry.get("configuration").cloned().unwrap_or(Value::Null),
-        max_message_bytes: positive(
+        max_message_bytes: bounded_positive(
             id,
             "max-message-bytes",
             entry.get("max-message-bytes"),
             DEFAULT_MAX_MESSAGE_BYTES,
+            MAX_MESSAGE_BYTES_CEILING,
         )?,
         max_stderr_bytes: positive(
             id,
@@ -277,6 +338,50 @@ mod tests {
                 .message,
             "lsp-stdio: servers must contain at least one server"
         );
+    }
+
+    /// A non-string arg/env element refuses instead of vanishing, and the
+    /// message-byte bound has a ceiling (session.md items 30, 34).
+    #[test]
+    fn lsp_stdio_config_refuses_non_string_entries_and_oversized_limits() {
+        let base = |extra: Value| {
+            let mut entry = json!({
+                "command": "x",
+                "extension-to-language": {".ts": "ts"},
+            });
+            if let (Value::Object(map), Value::Object(extra)) = (&mut entry, extra) {
+                map.extend(extra);
+            }
+            json!({ "servers": { "ts": entry } })
+        };
+        let args_error = parse_config(&base(json!({ "args": ["--stdio", 7] })))
+            .expect_err("a non-string arg refuses");
+        assert!(
+            args_error.message.contains("args.1"),
+            "{}",
+            args_error.message
+        );
+        let env_error = parse_config(&base(json!({ "env": { "TOKEN": 42 } })))
+            .expect_err("a non-string env value refuses");
+        assert!(
+            env_error.message.contains("env.TOKEN"),
+            "{}",
+            env_error.message
+        );
+        let oversized = parse_config(&base(json!({
+            "max-message-bytes": MAX_MESSAGE_BYTES_CEILING + 1,
+        })))
+        .expect_err("a frame limit above the ceiling refuses");
+        assert!(
+            oversized.message.contains("must not exceed"),
+            "{}",
+            oversized.message
+        );
+        // The ceiling itself is accepted.
+        let accepted = parse_config(&base(
+            json!({ "max-message-bytes": MAX_MESSAGE_BYTES_CEILING }),
+        ));
+        assert!(accepted.is_ok(), "{accepted:?}");
     }
 
     /// The dsh defaults land on every omitted bound.

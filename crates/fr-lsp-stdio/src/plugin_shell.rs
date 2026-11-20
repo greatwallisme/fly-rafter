@@ -9,7 +9,6 @@
 //! provider core.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dougong_abi::{
@@ -87,7 +86,19 @@ impl HostSeam {
             };
             if status == STATUS_CAPACITY {
                 if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err((STATUS_FAILED, b"reply exceeds the size ceiling".to_vec()));
+                    // The same `{code,message}` body every other failure
+                    // path on this face uses: a bare byte string would make
+                    // the caller's error decoder fall back to its generic
+                    // text (session.md Nit-39).
+                    return Err((
+                        STATUS_FAILED,
+                        json!({
+                            "code": "LSP_INTERNAL",
+                            "message": "endpoint reply exceeds the size ceiling",
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;
@@ -312,6 +323,7 @@ impl SubprocessFace for SubprocessSeam {
         argv: &[String],
         cwd: &str,
         env: &BTreeMap<String, String>,
+        max_stdout_bytes: u64,
         max_stderr_bytes: u64,
         grace_ms: u64,
     ) -> Result<String, String> {
@@ -323,7 +335,10 @@ impl SubprocessFace for SubprocessSeam {
                 "cwd": cwd,
                 "stdio": {
                     "stdin": { "stream": true },
-                    "stdout": { "max_bytes": 4_000_000 },
+                    // The stdout cap follows the decoder ceiling: a larger
+                    // frame can never decode, and a smaller one would
+                    // truncate a frame the decoder accepts.
+                    "stdout": { "max_bytes": max_stdout_bytes },
                     "stderr": { "max_bytes": max_stderr_bytes },
                 },
                 "grace_ms": grace_ms,
@@ -363,21 +378,32 @@ impl SubprocessFace for SubprocessSeam {
                 "timeout_ms": timeout_ms,
             }),
         )?;
-        let read = reply.get("read").cloned().unwrap_or(Value::Null);
+        // Every field is required: a reply that omits one describes a
+        // stream this face cannot interpret, and defaulting it (empty text,
+        // unchanged offset, open stream) would make the reader spin at 10 Hz
+        // against a stream that never advances. A refusal lets `read_loop`
+        // close the connection instead.
+        let read = reply
+            .get("read")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "subprocess read reply carries no read object".to_owned())?;
+        let text = read
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "subprocess read reply carries no text".to_owned())?
+            .to_owned();
+        let next_offset = read
+            .get("next_offset")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "subprocess read reply carries no next_offset".to_owned())?;
+        let sealed = reply
+            .get("sealed")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "subprocess read reply carries no sealed flag".to_owned())?;
         Ok(OutputSlice {
-            text: read
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            next_offset: read
-                .get("next_offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(from),
-            sealed: reply
-                .get("sealed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            text,
+            next_offset,
+            sealed,
         })
     }
 
@@ -460,7 +486,6 @@ struct Entry {
 struct Shared {
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     probe: ToolsProbe,
-    closed: AtomicBool,
 }
 
 impl Shared {
@@ -785,7 +810,6 @@ fn activate(host: &HostSeam, config_bytes: &[u8]) -> Result<ShellState, Activati
         shared: Shared {
             entries: Mutex::new(entries),
             probe: ToolsProbe { host: *host },
-            closed: AtomicBool::new(false),
         },
     })
 }
@@ -817,11 +841,6 @@ unsafe extern "C" fn call(
         // readable bytes.
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
-    if state.shared.closed.load(Ordering::Acquire) {
-        // SAFETY: host buffer contract.
-        let _ = unsafe { write_out(br#"{"code":"LSP_DISPOSED"}"#, out, cap, out_len) };
-        return STATUS_FAILED;
-    }
     match dispatch(&state.shared, method, payload) {
         Ok(reply) => {
             // SAFETY: host buffer contract.
@@ -844,8 +863,11 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
+    // The kernel guarantees no `call` overlaps or follows `teardown`, so a
+    // disposal flag on the call path would be a guard the kernel already
+    // provides (session.md item 33: the flag and its `{"code"}`-only body
+    // are dropped, matching the fr-lsp sibling).
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
-    state.shared.closed.store(true, Ordering::Release);
     // A poisoned lock must not abort the host: this runs inside
     // `extern "C" fn teardown`, where a panic is a process abort. The rest of
     // this crate already recovers (`PoisonError::into_inner`); teardown was

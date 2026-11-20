@@ -140,6 +140,19 @@ unsafe extern "C" fn fake_require(
         };
         return STATUS_FAILED;
     }
+    // The output-read face answers a deliberately incomplete reply: the
+    // seam must refuse it rather than default the missing fields (a default
+    // sends the reader into a 10 Hz spin against a stream that never
+    // advances).
+    if method == fr_wire::services::subprocess::METHOD_WAIT_OUTPUT {
+        let reply = br#"{"read":{"text":""}}"#;
+        // SAFETY: caller-owned buffer contract.
+        return if unsafe { write_out(reply, out, cap, out_len) } {
+            STATUS_OK
+        } else {
+            STATUS_CAPACITY
+        };
+    }
     // SAFETY: caller-owned buffer contract.
     if unsafe { write_out(b"{}", out, cap, out_len) } {
         STATUS_OK
@@ -236,7 +249,6 @@ fn shared_for(fake: &'static FakeHost) -> Shared {
                 host: vtable_for(fake),
             },
         },
-        closed: std::sync::atomic::AtomicBool::new(false),
     }
 }
 
@@ -384,4 +396,23 @@ fn lsp_stdio_setup_refusals_reach_the_operator() {
     // channel): a null handle plus a written line.
     let handle = run_setup(fake, br#"{"servers":{}}"#);
     assert!(handle.is_null());
+}
+
+/// The subprocess seam refuses an output reply that omits `next_offset` or
+/// `sealed`: defaulting them would make the reader poll a stream that never
+/// advances (session.md item 26).
+#[test]
+fn lsp_stdio_output_read_requires_every_field() {
+    let fake = fake_host(None);
+    let seam = super::SubprocessSeam {
+        host: super::HostSeam {
+            host: vtable_for(fake),
+        },
+    };
+    let error = super::SubprocessFace::read_output(&seam, "h", 0, 10)
+        .expect_err("an incomplete reply refuses");
+    assert!(
+        error.contains("next_offset") || error.contains("sealed"),
+        "names the missing field: {error}"
+    );
 }

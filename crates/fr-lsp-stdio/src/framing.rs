@@ -32,6 +32,10 @@ pub fn encode_message(message: &Value) -> Result<Vec<u8>, String> {
 #[derive(Debug)]
 pub struct MessageDecoder {
     buffer: Vec<u8>,
+    /// Where the next header search starts: everything before it is a
+    /// consumed prefix, so a long coalesced batch is scanned once instead of
+    /// once per frame (the per-frame `windows()` re-scan was O(n²)).
+    scan_from: usize,
     max_message_bytes: u64,
 }
 
@@ -41,6 +45,7 @@ impl MessageDecoder {
     pub const fn new(max_message_bytes: u64) -> Self {
         Self {
             buffer: Vec::new(),
+            scan_from: 0,
             max_message_bytes,
         }
     }
@@ -64,12 +69,17 @@ impl MessageDecoder {
     }
 
     fn next(&mut self) -> Result<Option<Value>, String> {
-        let Some(separator) = find(&self.buffer, HEADER_SEPARATOR) else {
+        let Some(separator) = find(&self.buffer[self.scan_from..], HEADER_SEPARATOR)
+            .map(|offset| self.scan_from + offset)
+        else {
             if self.buffer.len() > MAX_HEADER_BYTES {
                 return Err(format!(
                     "LSP header exceeded {MAX_HEADER_BYTES} bytes without a terminator"
                 ));
             }
+            // No terminator yet: the next push resumes from here instead of
+            // re-scanning the whole buffer.
+            self.scan_from = self.buffer.len().saturating_sub(HEADER_SEPARATOR.len() - 1);
             return Ok(None);
         };
         if separator > MAX_HEADER_BYTES {
@@ -85,14 +95,28 @@ impl MessageDecoder {
             ));
         }
         let body_start = separator + HEADER_SEPARATOR.len();
-        let body_end = body_start + usize::try_from(content_length).unwrap_or(usize::MAX);
+        // `content_length` may be up to the (bounded) message limit, but the
+        // addition must still be checked: on a 32-bit target a length near
+        // `usize::MAX` would wrap to a small `body_end` and slice the wrong
+        // window instead of refusing.
+        let content_length = usize::try_from(content_length).map_err(|_error| {
+            format!("LSP message length {content_length} does not fit this platform's usize")
+        })?;
+        let body_end = body_start.checked_add(content_length).ok_or_else(|| {
+            format!("LSP message length {content_length} overflows the frame offset")
+        })?;
         if self.buffer.len() < body_end {
             return Ok(None);
         }
         let body = &self.buffer[body_start..body_end];
         let message = serde_json::from_slice(body)
             .map_err(|error| format!("LSP message body was not valid JSON: {error}"))?;
+        // Consume the frame: drop exactly the consumed prefix. The earlier
+        // O(n²) came from re-scanning the whole buffer for the header on
+        // every frame; the cursor above keeps that scan linear, and this one
+        // move per frame is the same shift `drain` always performed.
         self.buffer.drain(..body_end);
+        self.scan_from = 0;
         Ok(Some(message))
     }
 }
@@ -135,6 +159,23 @@ mod tests {
 
     fn decoder() -> MessageDecoder {
         MessageDecoder::new(4096)
+    }
+
+    /// A batch of many coalesced frames decodes fully (the scan cursor must
+    /// not skip a header, and every frame is consumed exactly once).
+    #[test]
+    fn lsp_stdio_framing_decodes_a_large_coalesced_batch() {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "result": "xxxxxxxxxxxxxxxx"});
+        let one = encode_message(&body).expect("encode");
+        let mut batch = Vec::new();
+        for _ in 0..500 {
+            batch.extend_from_slice(&one);
+        }
+        let messages = MessageDecoder::new(4096)
+            .push(&batch)
+            .expect("decode batch");
+        assert_eq!(messages.len(), 500);
+        assert_eq!(messages[499], body);
     }
 
     /// The framing bounds: an oversized header, an oversized body, invalid

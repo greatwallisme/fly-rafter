@@ -89,6 +89,7 @@ pub trait SubprocessFace: Send + Sync {
         argv: &[String],
         cwd: &str,
         env: &BTreeMap<String, String>,
+        max_stdout_bytes: u64,
         max_stderr_bytes: u64,
         grace_ms: u64,
     ) -> Result<String, String>;
@@ -202,6 +203,14 @@ pub struct QueryRequest {
     pub abort_token: Option<u64>,
 }
 
+/// How long one reply wait parks when an abort probe must be re-checked.
+const WAIT_SLICE_MS: Duration = Duration::from_millis(50);
+
+/// One reader poll window (ms): the subprocess face blocks at most this long
+/// per `read_output`, so the reader loop re-checks its shutdown flag at this
+/// cadence instead of spinning.
+const READ_SLICE_MS: u64 = 100;
+
 /// One provider failure (the dsh `LspError` codes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderError {
@@ -229,6 +238,23 @@ impl ProviderError {
             transport: true,
         }
     }
+
+    /// A capability negotiation failure: not a transport fault, so retrying
+    /// the same server would fail identically (the retry gate reads
+    /// `transport`).
+    fn unsupported_encoding(message: impl Into<String>) -> Self {
+        Self::new("LSP_UNSUPPORTED_ENCODING", message)
+    }
+}
+
+/// The numeric pending-table key of a response id: a number renders as
+/// itself, a string only when it is the decimal spelling of one.
+fn response_id_number(id: &Value) -> Option<i64> {
+    match id {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.parse::<i64>().ok(),
+        _ => None,
+    }
 }
 
 /// One in-flight JSON-RPC call.
@@ -239,6 +265,11 @@ struct Pending {
 }
 
 impl Pending {
+    /// Settles one in-flight call. **First completion wins**: a later
+    /// completion (a response racing `mark_closed`, or a retry's drop) is
+    /// discarded, because the caller may already have consumed the first
+    /// outcome. `mark_closed` therefore never overwrites a reply that
+    /// arrived first, and a reply never overwrites the close reason.
     fn complete(&self, outcome: Result<Value, String>) {
         {
             // Poison recovery: a panicked holder leaves plain data behind,
@@ -306,6 +337,11 @@ struct ConnectionState {
     configuration: Value,
     kill_grace_ms: u64,
     shutdown_timeout_ms: u64,
+    /// Serializes whole-frame stdin writes: the query thread (requests,
+    /// cancel notices) and the reader thread (answers to server requests)
+    /// share one pipe, and interleaved frames corrupt the stream
+    /// (session.md item 29).
+    write_lock: Mutex<()>,
 }
 
 impl ConnectionState {
@@ -348,6 +384,12 @@ impl ConnectionState {
             return Err(reason);
         }
         let bytes = encode_message(message)?;
+        // The encode happens outside the lock; only the byte write is
+        // serialized, so a slow encode never blocks the other writer.
+        let _serialized = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.subprocess.write_stdin(&self.handle, &bytes)
     }
 
@@ -357,8 +399,13 @@ impl ConnectionState {
         let method = frame.get("method").and_then(Value::as_str);
         match (method, id) {
             (Some(method), Some(id)) => self.answer_server_request(method, id, frame.get("params")),
-            (None, Some(Value::Number(id))) => {
-                let Some(id) = id.as_i64() else {
+            // LSP allows a response id to be a number OR a string. This
+            // client only ever issues numeric ids, so a string id can only
+            // be a server echoing its own request id shape; matching on the
+            // numeric rendering keeps such a reply from being dropped on the
+            // floor (it resolves no pending row, which is correct).
+            (None, Some(id)) if id.is_number() || id.is_string() => {
+                let Some(id) = response_id_number(id) else {
                     return;
                 };
                 let pending = self.pending().remove(&id);
@@ -433,6 +480,7 @@ impl Connection {
             &argv,
             &workspace.canonical_path,
             &config.env,
+            config.max_message_bytes,
             config.max_stderr_bytes,
             config.kill_grace_ms,
         )?;
@@ -447,13 +495,23 @@ impl Connection {
             configuration: config.configuration.clone(),
             kill_grace_ms: config.kill_grace_ms,
             shutdown_timeout_ms: config.shutdown_timeout_ms,
+            write_lock: Mutex::new(()),
         });
         let reader_state = Arc::clone(&state);
         let stop = Arc::clone(&state.stop);
-        let reader = std::thread::Builder::new()
+        let reader = match std::thread::Builder::new()
             .name("fr-lsp-stdio-reader".to_owned())
             .spawn(move || read_loop(&reader_state, &stop))
-            .map_err(|error| format!("reader spawn failed: {error}"))?;
+        {
+            Ok(reader) => reader,
+            Err(error) => {
+                // The child is already running: a failed reader spawn must
+                // retire it, or the process leaks for the host's lifetime
+                // with no thread left to drain its pipes.
+                retire_unread_child(&state);
+                return Err(format!("reader spawn failed: {error}"));
+            }
+        };
         Ok(Self {
             state,
             reader: Mutex::new(Some(reader)),
@@ -549,7 +607,14 @@ impl Connection {
                     format!("{method} did not settle within the budget"),
                 ));
             }
-            let slice = remaining.min(Duration::from_millis(50));
+            // A 50 ms wake is only useful when an abort probe must be
+            // re-checked; without one the wait can cover the whole remaining
+            // budget in one park (session.md item 27).
+            let slice = if terms.abort.is_some() {
+                remaining.min(WAIT_SLICE_MS)
+            } else {
+                remaining
+            };
             if let Some(outcome) = pending.wait(slice) {
                 return outcome.map_err(ProviderError::transport);
             }
@@ -681,7 +746,10 @@ const READER_JOIN_BUDGET_MS: u64 = 500;
 fn read_loop(state: &Arc<ConnectionState>, stop: &AtomicBool) {
     let mut offset = 0_u64;
     while !stop.load(Ordering::Acquire) {
-        match state.subprocess.read_output(&state.handle, offset, 100) {
+        match state
+            .subprocess
+            .read_output(&state.handle, offset, READ_SLICE_MS)
+        {
             Ok(slice) => {
                 offset = slice.next_offset;
                 if !slice.text.is_empty() {
@@ -733,6 +801,8 @@ struct Instance {
     capabilities: Value,
     workspace_uri: String,
     disposed: AtomicBool,
+    /// The next transient-open document version (each cycle advances it).
+    open_versions: AtomicI64,
 }
 
 impl Instance {
@@ -763,7 +833,7 @@ impl Instance {
                 negotiate_position_encoding(
                     capabilities.get("positionEncoding").and_then(Value::as_str),
                 )
-                .map_err(ProviderError::transport)?;
+                .map_err(ProviderError::unsupported_encoding)?;
                 Ok(capabilities)
             });
         let capabilities = match result {
@@ -782,6 +852,7 @@ impl Instance {
             capabilities,
             workspace_uri: workspace.file_url.clone(),
             disposed: AtomicBool::new(false),
+            open_versions: AtomicI64::new(0),
         })
     }
 
@@ -810,6 +881,10 @@ impl Instance {
                 "server does not support the transient textDocument/didOpen this host requires",
             ));
         }
+        // Each transient open advances the document version: a server that
+        // tracks open documents treats a repeated `version: 1` as a no-op
+        // edit and can answer from the previous document's state.
+        let version = self.open_versions.fetch_add(1, Ordering::Relaxed) + 1;
         self.connection
             .notify(
                 "textDocument/didOpen",
@@ -817,7 +892,7 @@ impl Instance {
                     "textDocument": {
                         "uri": source.file_url,
                         "languageId": request.language_id,
-                        "version": 1,
+                        "version": version,
                         "text": source.text,
                     },
                 }),
@@ -835,11 +910,19 @@ impl Instance {
         let outcome =
             self.connection
                 .request(request.operation.request_method(), &params, timeout, abort);
-        // The close notification does not replace the settled outcome.
-        let _ = self.connection.notify(
-            "textDocument/didClose",
-            &json!({ "textDocument": { "uri": source.file_url } }),
-        );
+        // The close notification does not replace the settled outcome, but a
+        // failed close means the server still holds the document open: the
+        // instance must not serve the next request from that stale state.
+        if self
+            .connection
+            .notify(
+                "textDocument/didClose",
+                &json!({ "textDocument": { "uri": source.file_url } }),
+            )
+            .is_err()
+        {
+            self.disposed.store(true, Ordering::Release);
+        }
         let payload = outcome?;
         if request.operation == LspOperation::Hover {
             let hover = normalize_hover(&payload)
@@ -862,6 +945,15 @@ impl Instance {
         }
         self.connection.dispose();
     }
+}
+
+/// Retires a spawned child no reader will drain (the failed-reader-spawn
+/// path): terminate, bounded wait, dispose — in that order, so the handle
+/// row is released only after the process is gone.
+fn retire_unread_child(state: &ConnectionState) {
+    state.subprocess.terminate(&state.handle);
+    let _ = state.subprocess.wait(&state.handle, state.kill_grace_ms);
+    state.subprocess.dispose(&state.handle);
 }
 
 /// The pre-I/O cancellation check: a cancelled call never starts I/O, and an
@@ -988,12 +1080,22 @@ impl Provider {
                 self.config.max_document_bytes,
             )
             .map_err(|error| ProviderError::new("LSP_SOURCE", error))?;
-        let timeout = Duration::from_millis(request.timeout_ms);
+        // One deadline for the whole lifecycle: the handshake below and the
+        // request it serves draw from the same budget, so a slow initialize
+        // cannot double the configured bound (session.md item 20).
+        let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
         let mut can_retry = true;
         loop {
             // A transport that fails before the query (the handshake) takes
             // the same single retry as one that fails during it.
-            let instance = match self.instance_for(&workspace, timeout) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(ProviderError::new(
+                    "LSP_CANCEL_GRACE",
+                    "the query budget was spent before the request",
+                ));
+            }
+            let instance = match self.instance_for(&workspace, remaining) {
                 Ok(instance) => instance,
                 Err(error) if error.transport && can_retry => {
                     can_retry = false;
@@ -1001,10 +1103,11 @@ impl Provider {
                 }
                 Err(error) => return Err(error),
             };
+            let remaining = deadline.saturating_duration_since(Instant::now());
             let outcome = instance.query(
                 request,
                 &source,
-                timeout,
+                remaining,
                 request
                     .abort_token
                     .map(|token| (abort as &dyn AbortProbe, token)),
@@ -1157,6 +1260,11 @@ mod tests {
         /// When set, every `read_output` parks past the reader-join
         /// budget (the wedged-server fixture for the bounded join).
         pub wedge_reads: Arc<Mutex<bool>>,
+        /// Writes currently in flight; a value above one means two callers
+        /// reached the pipe concurrently (the interleaving hazard).
+        concurrent_writes: Arc<Mutex<usize>>,
+        /// The largest observed concurrency of `write_stdin`.
+        pub max_concurrent_writes: Arc<Mutex<usize>>,
     }
 
     impl FakeFaces {
@@ -1171,41 +1279,12 @@ mod tests {
                 fail_writes: Arc::new(Mutex::new(0)),
                 probe_unavailable: Arc::new(Mutex::new(false)),
                 wedge_reads: Arc::new(Mutex::new(false)),
+                concurrent_writes: Arc::new(Mutex::new(0)),
+                max_concurrent_writes: Arc::new(Mutex::new(0)),
             })
         }
 
-        fn handle_index(&self, handle: &str) -> usize {
-            self.handles
-                .lock()
-                .expect("handles lock")
-                .iter()
-                .enumerate()
-                .position(|(index, _)| format!("fake-{index}") == handle)
-                .expect("known handle")
-        }
-    }
-
-    impl SubprocessFace for FakeFaces {
-        fn spawn(
-            &self,
-            _argv: &[String],
-            cwd: &str,
-            _env: &BTreeMap<String, String>,
-            _max_stderr_bytes: u64,
-            _grace_ms: u64,
-        ) -> Result<String, String> {
-            *self.spawns.lock().expect("spawns lock") += 1;
-            let _ = cwd;
-            let id = {
-                let mut handles = self.handles.lock().expect("handles lock");
-                let id = format!("fake-{}", handles.len());
-                handles.push(FakeHandle::default());
-                id
-            };
-            Ok(id)
-        }
-
-        fn write_stdin(&self, handle: &str, data: &[u8]) -> Result<(), String> {
+        fn write_stdin_inner(&self, handle: &str, data: &[u8]) -> Result<(), String> {
             let failing = {
                 let mut remaining = self.fail_writes.lock().expect("fail writes lock");
                 if *remaining > 0 {
@@ -1239,6 +1318,55 @@ mod tests {
             }
             drop(handles);
             Ok(())
+        }
+
+        fn handle_index(&self, handle: &str) -> usize {
+            self.handles
+                .lock()
+                .expect("handles lock")
+                .iter()
+                .enumerate()
+                .position(|(index, _)| format!("fake-{index}") == handle)
+                .expect("known handle")
+        }
+    }
+
+    impl SubprocessFace for FakeFaces {
+        fn spawn(
+            &self,
+            _argv: &[String],
+            cwd: &str,
+            _env: &BTreeMap<String, String>,
+            _max_stdout_bytes: u64,
+            _max_stderr_bytes: u64,
+            _grace_ms: u64,
+        ) -> Result<String, String> {
+            *self.spawns.lock().expect("spawns lock") += 1;
+            let _ = cwd;
+            let id = {
+                let mut handles = self.handles.lock().expect("handles lock");
+                let id = format!("fake-{}", handles.len());
+                handles.push(FakeHandle::default());
+                id
+            };
+            Ok(id)
+        }
+
+        fn write_stdin(&self, handle: &str, data: &[u8]) -> Result<(), String> {
+            let current = {
+                let mut count = self.concurrent_writes.lock().expect("concurrency lock");
+                *count += 1;
+                *count
+            };
+            {
+                let mut peak = self.max_concurrent_writes.lock().expect("peak lock");
+                if current > *peak {
+                    *peak = current;
+                }
+            }
+            let result = self.write_stdin_inner(handle, data);
+            *self.concurrent_writes.lock().expect("concurrency lock") -= 1;
+            result
         }
 
         fn read_output(
@@ -1445,6 +1573,175 @@ mod tests {
         );
         let _ = source;
         instance.dispose();
+    }
+
+    /// An encoding the host cannot serve is a capability refusal, not a
+    /// transport fault: retrying the same server would fail identically
+    /// (session.md item 22).
+    #[test]
+    fn lsp_stdio_unsupported_encoding_is_not_a_transport_failure() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            (method == "initialize").then(|| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "capabilities": { "positionEncoding": "utf-32" } },
+                })
+            })
+        });
+        let error = match Instance::start(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+            Duration::from_millis(500),
+        ) {
+            Ok(_instance) => panic!("utf-32 is unsupported"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "LSP_UNSUPPORTED_ENCODING");
+        assert!(!error.transport, "the retry gate must not re-run this");
+    }
+
+    /// Two transient cycles advance the document version, so a server that
+    /// tracks open documents sees a real re-open (session.md item 24).
+    #[test]
+    fn lsp_stdio_transient_open_advances_the_version() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let provider = build_provider(&faces);
+        let _ = provider.query(&request(), faces.as_ref()).expect("first");
+        let _ = provider.query(&request(), faces.as_ref()).expect("second");
+        let versions: Vec<Value> = writes(&faces)
+            .iter()
+            .filter(|frame| frame.get("method") == Some(&json!("textDocument/didOpen")))
+            .map(|frame| frame["params"]["textDocument"]["version"].clone())
+            .collect();
+        assert_eq!(versions, vec![json!(1), json!(2)]);
+    }
+
+    /// A response whose id is a string still resolves the pending row when
+    /// it spells the numeric id, instead of being dropped (session.md
+    /// item 23).
+    #[test]
+    fn lsp_stdio_string_response_id_resolves_the_pending_row() {
+        let faces = FakeFaces::new(|frame| {
+            let method = frame.get("method").and_then(Value::as_str)?;
+            let id = frame.get("id")?.clone();
+            Some(match method {
+                "initialize" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "capabilities": {
+                        "definitionProvider": true,
+                        "hoverProvider": true,
+                        "textDocumentSync": 1,
+                    } },
+                }),
+                // The operation reply echoes its id as a string (the
+                // string form a permissive server may use).
+                "textDocument/definition" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id.as_i64().map_or_else(String::new, |value| value.to_string()),
+                    "result": [],
+                }),
+                "textDocument/hover" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id.as_i64().map_or_else(String::new, |value| value.to_string()),
+                    "result": {"contents": {"kind": "markdown", "value": "doc"}},
+                }),
+                _ => return None,
+            })
+        });
+        let provider = build_provider(&faces);
+        let mut request = request();
+        request.operation = LspOperation::GoToDefinition;
+        let result = provider.query(&request, faces.as_ref()).expect("resolved");
+        assert_eq!(result["kind"], json!("locations"));
+    }
+
+    /// Concurrent writers never reach the pipe at once: the write lock
+    /// serializes whole frames, so a query thread and the reader thread
+    /// cannot interleave bytes (session.md item 29).
+    #[test]
+    fn lsp_stdio_stdin_writes_are_serialized() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let connection = Connection::spawn(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        )
+        .expect("spawn");
+        let state = Arc::clone(&connection.state);
+        let connection = Arc::new(connection);
+        let mut threads = Vec::new();
+        for index in 0..8 {
+            let state = Arc::clone(&state);
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..25 {
+                    state
+                        .write(&json!({
+                            "jsonrpc": "2.0",
+                            "id": index,
+                            "method": "probe",
+                            "params": {},
+                        }))
+                        .expect("write");
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().expect("thread");
+        }
+        assert_eq!(
+            *faces.max_concurrent_writes.lock().expect("peak lock"),
+            1,
+            "concurrent writes must be serialized"
+        );
+        connection.dispose();
+    }
+
+    /// A failed reader spawn retires the already-running child: terminate
+    /// then a bounded wait, so no orphan process outlives the instance
+    /// (session.md item 28). The spawn failure itself is not constructible
+    /// in-process, so the retirement leg is exercised directly.
+    #[test]
+    fn lsp_stdio_failed_reader_spawn_retires_the_child() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let state = ConnectionState {
+            handle: "fake-0".to_owned(),
+            decoder: Mutex::new(MessageDecoder::new(4096)),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(1),
+            close_reason: Mutex::new(None),
+            stop: Arc::new(AtomicBool::new(false)),
+            subprocess: Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+            configuration: Value::Null,
+            kill_grace_ms: 10,
+            shutdown_timeout_ms: 10,
+            write_lock: Mutex::new(()),
+        };
+        // The handle row exists before retirement (as it would after spawn).
+        faces
+            .handles
+            .lock()
+            .expect("handles")
+            .push(FakeHandle::default());
+        super::retire_unread_child(&state);
+        assert!(
+            faces.handles.lock().expect("handles")[0].terminated,
+            "the child is terminated, not leaked"
+        );
     }
 
     /// The transient cycle: didOpen, the request (references carries the
