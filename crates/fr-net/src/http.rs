@@ -19,12 +19,25 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportError {
     message: String,
+    /// Whether the failure is a configured timeout leg (the caller's
+    /// deadline, not a connection death): the fetch-send leg records it
+    /// here because the error payload the callers see is the message
+    /// text alone.
+    timeout: bool,
 }
 
 impl TransportError {
     fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            timeout: false,
+        }
+    }
+
+    fn timeout(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            timeout: true,
         }
     }
 
@@ -32,6 +45,13 @@ impl TransportError {
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// Whether this failure is a configured timeout leg (the caller's
+    /// deadline) rather than a connection-level death.
+    #[must_use]
+    pub const fn is_timeout(&self) -> bool {
+        self.timeout
     }
 }
 
@@ -132,6 +152,25 @@ pub trait Fetch: Send + Sync {
 #[must_use]
 pub fn is_refused_redirect(status: u16) -> bool {
     (300..400).contains(&status)
+}
+
+/// Whether one body-read failure is the per-read window's timeout.
+///
+/// The read leg of the caller's deadline, not a transport death: ureq
+/// maps the socket's `TimedOut`/`WouldBlock` onto `Error::Timeout` and
+/// wraps that into the io error the body reader carries, so both the
+/// wrapped payload and the bare kinds classify.
+#[must_use]
+pub fn is_read_window_timeout(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::TimedOut
+        || error.kind() == std::io::ErrorKind::WouldBlock
+    {
+        return true;
+    }
+    error
+        .get_ref()
+        .and_then(|payload| payload.downcast_ref::<ureq::Error>())
+        .is_some_and(|ureq_error| matches!(ureq_error, ureq::Error::Timeout(_)))
 }
 
 /// The production backend (Q69-B): ureq with rustls, redirects refused,
@@ -263,7 +302,15 @@ impl UreqFetch {
             // The ureq detail must survive: a bare "HTTP request failed"
             // made every reproduction unreproducible (a five-run
             // isolation on this very test could not name the cause).
-            TransportError::new(format!("HTTP request failed: {error}"))
+            // A configured timeout leg (any phase the caller's window or
+            // budget bounds) is recorded as such, so deadline callers
+            // can keep a slow endpoint alive instead of treating the
+            // budget as a death signal.
+            if matches!(error, ureq::Error::Timeout(_)) {
+                TransportError::timeout(format!("HTTP request failed: {error}"))
+            } else {
+                TransportError::new(format!("HTTP request failed: {error}"))
+            }
         })?;
         Ok(response)
     }

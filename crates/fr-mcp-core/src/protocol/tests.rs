@@ -578,7 +578,9 @@ fn http_transport_answers_a_server_request_with_method_not_found() {
     let transport = super::HttpTransport::new(
         format!("http://127.0.0.1:{}/mcp", server.port),
         Vec::new(),
-        Arc::new(fr_net::http::UreqFetch::new()),
+        Arc::new(|window| -> Arc<dyn fr_net::http::Fetch> {
+            Arc::new(fr_net::http::UreqFetch::with_read_window(window))
+        }),
     );
     let () = handshake(transport.as_ref())
         .map_or_else(|error| panic!("handshake must succeed: {error}"), |_| ());
@@ -644,7 +646,9 @@ fn http_transport_handshakes_and_lists_tools() {
     let transport = super::HttpTransport::new(
         format!("http://127.0.0.1:{}/mcp", server.port),
         vec![("x-test-header".to_owned(), "sentinel".to_owned())],
-        Arc::new(fr_net::http::UreqFetch::new()),
+        Arc::new(|window| -> Arc<dyn fr_net::http::Fetch> {
+            Arc::new(fr_net::http::UreqFetch::with_read_window(window))
+        }),
     );
     let handshake_result = handshake(transport.as_ref())
         .unwrap_or_else(|error| panic!("handshake must succeed: {error}"));
@@ -725,7 +729,9 @@ fn http_transport_parses_a_fragmented_event_stream() {
     let transport = super::HttpTransport::new(
         format!("http://127.0.0.1:{}/mcp", server.port),
         Vec::new(),
-        Arc::new(fr_net::http::UreqFetch::new()),
+        Arc::new(|window| -> Arc<dyn fr_net::http::Fetch> {
+            Arc::new(fr_net::http::UreqFetch::with_read_window(window))
+        }),
     );
     let handshake_result = handshake(transport.as_ref())
         .unwrap_or_else(|error| panic!("the fragmented SSE handshake must succeed: {error}"));
@@ -743,7 +749,9 @@ fn http_transport_surfaces_a_connection_level_failure_as_the_down_signal() {
     let transport = super::HttpTransport::new(
         format!("http://127.0.0.1:{port}/mcp"),
         Vec::new(),
-        Arc::new(fr_net::http::UreqFetch::new()),
+        Arc::new(|window| -> Arc<dyn fr_net::http::Fetch> {
+            Arc::new(fr_net::http::UreqFetch::with_read_window(window))
+        }),
     );
     let fired = Arc::new(AtomicBool::new(false));
     let fired_in_hook = Arc::clone(&fired);
@@ -1018,4 +1026,350 @@ fn a_non_json_line_is_reported_not_silently_dropped() {
         "the report must be rate-limited, saw {reported}"
     );
     transport.close();
+}
+
+/// A server that answers every request by echoing its numeric id as a
+/// STRING (`"id": "<n>"`: the JSON-RPC 2.0 `number | string` id
+/// vocabulary; the dsh SDK types `RequestId = number | string`).
+const STRING_ID_SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"string-id","version":"1"}}}\n' "$id" ;;
+    *'"method"'*)
+      printf '{"jsonrpc":"2.0","id":"%s","result":{"tools":[]}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_string_id_response_resolves_its_request() {
+    // The pending table keys are numeric, but JSON-RPC permits string
+    // ids: a response whose id the router cannot map was dropped
+    // silently and the request sat out its whole deadline. The scripted
+    // server answers every request with a string id; both the
+    // handshake and the following list must resolve.
+    let env = std::collections::HashMap::new();
+    let transport = super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), STRING_ID_SERVER.to_owned()],
+        &env,
+        None,
+        "string-id-test",
+    )
+    .unwrap_or_else(|error| panic!("the string-id server must spawn: {error}"));
+    let handshake_result = handshake(transport.as_ref())
+        .unwrap_or_else(|error| panic!("the string-id handshake must resolve: {error}"));
+    assert_eq!(handshake_result.protocol_version, PROTOCOL_VERSION);
+    let tools = list_tools(
+        transport.as_ref(),
+        2_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("the string-id reply must resolve: {error}"));
+    assert!(tools.is_empty(), "the string-id server lists no tools");
+    transport.close();
+}
+
+#[test]
+fn an_unsupported_protocol_version_refuses_the_handshake() {
+    // The dsh twin throws "Server's protocol version is not supported"
+    // when the initialize reply names a revision outside the SDK's
+    // supported list: an unsupported server must fail the generation
+    // instead of half-talking under a vocabulary we do not implement.
+    let transport = MockTransport::new(|method, _| match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": "1999-01-01",
+            "capabilities": { "tools": {} },
+        })),
+        _ => Err((-32_601, format!("method not found: {method}"))),
+    });
+    let error = handshake(transport.as_ref())
+        .expect_err("an unsupported protocol version must refuse the handshake");
+    let ProtocolError::Framing(text) = error else {
+        panic!("the refusal is the framing arm: {error:?}");
+    };
+    assert!(
+        text.contains("Server's protocol version is not supported: 1999-01-01"),
+        "the refusal carries the verbatim dsh text and the version: {text}"
+    );
+}
+
+#[test]
+fn the_supported_version_list_carries_the_sdk_revisions() {
+    // The refusal list is the SDK 2.2.0 SUPPORTED_PROTOCOL_VERSIONS
+    // verbatim (the pinned latest revision first): drifting from it
+    // would silently break compatility with servers the dsh client
+    // accepts.
+    use super::SUPPORTED_PROTOCOL_VERSIONS;
+    assert_eq!(
+        SUPPORTED_PROTOCOL_VERSIONS,
+        [
+            "2025-11-25",
+            "2025-06-18",
+            "2025-03-26",
+            "2024-11-05",
+            "2024-10-07"
+        ],
+    );
+    assert_eq!(SUPPORTED_PROTOCOL_VERSIONS[0], PROTOCOL_VERSION);
+}
+
+/// A server that never reads its stdin: every write blocks until the
+/// pipe fills (64 KiB), then stays wedged.
+const STDIN_WEDGED_SERVER: &str = r"sleep 30";
+
+#[test]
+fn a_wedged_stdin_write_consumes_the_deadline() {
+    // P1-20: the request write used to run inside the stdin mutex with
+    // no deadline, so a child that never drains its stdin parked every
+    // caller past its timeout (the deadline only started after the
+    // write). The write now rides the writer queue under the same
+    // deadline: the call must surface Timeout at the deadline instead
+    // of blocking indefinitely.
+    let env = std::collections::HashMap::new();
+    let transport = super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), STDIN_WEDGED_SERVER.to_owned()],
+        &env,
+        None,
+        "stdin-wedged-test",
+    )
+    .unwrap_or_else(|error| panic!("the wedged server must spawn: {error}"));
+    let started = std::time::Instant::now();
+    let outcome = super::timed_request(
+        transport.as_ref(),
+        "tools/list",
+        // One body far past any pipe buffer, so the write wedges.
+        json!({ "pad": "x".repeat(1 << 20) }),
+        500.0,
+        &Arc::new(AtomicBool::new(false)),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(outcome, Err(ProtocolError::Timeout));
+    assert!(
+        elapsed >= Duration::from_millis(450),
+        "the deadline is honored, not returned early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the write must surface at the deadline, not block: {elapsed:?}"
+    );
+    transport.close();
+}
+
+#[test]
+fn concurrent_writes_through_the_writer_thread_serialize_without_the_stdin_lock() {
+    // The writer queue is the only writer of the stdin handle; N
+    // concurrent request writers must all resolve (or time out under
+    // their own deadlines) instead of deadlocking on the stdin mutex.
+    let env = std::collections::HashMap::new();
+    let transport: Arc<super::StdioTransport> = super::StdioTransport::spawn(
+        "sh",
+        &["-c".to_owned(), FAKE_STDIO_SERVER.to_owned()],
+        &env,
+        None,
+        "writer-queue-test",
+    )
+    .unwrap_or_else(|error| panic!("the scripted server must spawn: {error}"));
+    let () = handshake(transport.as_ref())
+        .map_or_else(|error| panic!("handshake must succeed: {error}"), |_| ());
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let transport = Arc::clone(&transport);
+            std::thread::spawn(move || {
+                super::timed_request(
+                    transport.as_ref(),
+                    "tools/list",
+                    json!({}),
+                    5_000.0,
+                    &Arc::new(AtomicBool::new(false)),
+                )
+            })
+        })
+        .collect();
+    for handle in handles {
+        let outcome = handle
+            .join()
+            .unwrap_or_else(|_| panic!("the writer thread must not panic"));
+        outcome.unwrap_or_else(|error| panic!("every queued request must land: {error}"));
+    }
+    transport.close();
+}
+
+#[test]
+fn a_stalled_sse_read_surfaces_at_the_deadline() {
+    // P1-17: the drain loop checked the deadline only between reads,
+    // so a server holding the connection open without sending data
+    // never triggered it. The fetch backend now carries the per-read
+    // window, so the stalled read surfaces on its own and the loop's
+    // deadline check fires.
+    //
+    // The raw-listener fixture (not `spawn_http_server`, whose socket
+    // handling shuts the stream down after the response): the head is
+    // written, then the socket stays open and silent — the exact stall
+    // shape the pre-window loop could not escape.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
+    let port = listener.local_addr().expect("the fixture addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_in_server = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        let Ok((mut socket, _)) = listener.accept() else {
+            return;
+        };
+        let head =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let _ = std::io::Write::write_all(&mut socket, head);
+        // Hold the socket open and silent until the test raises the
+        // flag: the client's read parks inside one windowed read call.
+        let _ = socket.set_read_timeout(Some(Duration::from_millis(100)));
+        let mut sink = [0_u8; 512];
+        while !stop_in_server.load(Ordering::Acquire) {
+            let _ = std::io::Read::read(&mut socket, &mut sink);
+        }
+    });
+    let transport = super::HttpTransport::new(
+        format!("http://127.0.0.1:{port}/mcp"),
+        Vec::new(),
+        Arc::new(|window| -> Arc<dyn fr_net::http::Fetch> {
+            Arc::new(fr_net::http::UreqFetch::with_read_window(window))
+        }),
+    );
+    // The window is the request's own deadline (the factory binds it):
+    // a 300ms deadline must surface as Timeout at ~300ms instead of
+    // parking in one stalled read forever.
+    let started = std::time::Instant::now();
+    let outcome = super::timed_request(
+        transport.as_ref(),
+        "tools/list",
+        json!({}),
+        300.0,
+        &Arc::new(AtomicBool::new(false)),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(outcome, Err(ProtocolError::Timeout));
+    assert!(
+        elapsed >= Duration::from_millis(250),
+        "the stalled read surfaces no earlier than its window: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the stalled read must surface at the deadline instead of blocking: {elapsed:?}"
+    );
+    transport.close();
+    stop.store(true, Ordering::Release);
+    let _ = server.join();
+}
+
+/// The received-call marker file env var the fixture reads.
+const ABANDONED_MARKER_ENV: &str = "ABANDONED_WRITE_MARKER";
+
+/// A server that answers the first tools/call and only records every
+/// received call into a marker file (the observable for "the abandoned
+/// frame never reached the server").
+const ONE_REPLY_THEN_WEDGE_SERVER_HEADER: &str = r#"
+answered=false
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"one-reply","version":"1"}}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' "$line" >> "$ABANDONED_WRITE_MARKER"
+      # Throttle: every tools/call line takes 200ms to consume, so a
+      # 1 MiB frame occupies the writer for seconds and a small
+      # request submitted mid-drain queues behind it.
+      sleep 0.2
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"executed"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[test]
+fn an_abandoned_write_never_reaches_the_server() {
+    // A request whose enqueue_write deadline expires must be canceled:
+    // the writer checks the flag just before the write, so a frame the
+    // caller was told timed out never reaches the server (a late
+    // execution with its reply dropped would run the call twice). The
+    // server records every RECEIVED call into a marker file; the pin
+    // asserts exactly one landed.
+    let marker = std::env::temp_dir().join(format!(
+        "abandoned-write-marker-{}-{:?}",
+        std::process::id(),
+        std::time::Instant::now()
+    ));
+    let mut env = std::collections::HashMap::new();
+    let _ = env.insert(
+        ABANDONED_MARKER_ENV.to_owned(),
+        marker.display().to_string(),
+    );
+    let transport = super::StdioTransport::spawn(
+        "sh",
+        &[
+            "-c".to_owned(),
+            ONE_REPLY_THEN_WEDGE_SERVER_HEADER.to_owned(),
+        ],
+        &env,
+        None,
+        "abandoned-write-test",
+    )
+    .unwrap_or_else(|error| panic!("the one-reply server must spawn: {error}"));
+    let () = handshake(transport.as_ref())
+        .map_or_else(|error| panic!("handshake must succeed: {error}"), |_| ());
+    let canceled = Arc::new(AtomicBool::new(false));
+    let first = super::timed_request(
+        transport.as_ref(),
+        "tools/call",
+        json!({ "name": "t", "arguments": {} }),
+        2_000.0,
+        &canceled,
+    )
+    .unwrap_or_else(|error| panic!("the first call must land: {error}"));
+    assert_eq!(first["content"][0]["text"], json!("executed"));
+    // A 1 MiB body takes the writer many throttled server reads (each
+    // tools/call line costs the server 200 ms): the writer is
+    // occupied for seconds.
+    let big = {
+        let transport = Arc::clone(&transport);
+        let canceled = Arc::clone(&canceled);
+        std::thread::spawn(move || {
+            super::timed_request(
+                transport.as_ref(),
+                "tools/call",
+                json!({ "name": "t", "arguments": { "pad": "x".repeat(1 << 20) } }),
+                30_000.0,
+                &canceled,
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    // Submitted mid-drain: this small request queues behind the big
+    // frame, its 100 ms deadline expires long before the writer
+    // reaches it, and the abandoned frame must be skipped — the server
+    // must never execute a call whose caller was told it timed out.
+    let third_error = super::timed_request(
+        transport.as_ref(),
+        "tools/call",
+        json!({ "name": "t", "arguments": {} }),
+        100.0,
+        &canceled,
+    );
+    assert_eq!(third_error, Err(ProtocolError::Timeout));
+    // Let the drain finish (the big frame and the following healthy
+    // traffic both land), then inspect the server's record.
+    std::thread::sleep(Duration::from_secs(5));
+    transport.close();
+    let _ = big.join();
+    let received = std::fs::read_to_string(&marker).unwrap_or_default();
+    let landed = received
+        .lines()
+        .filter(|line| line.contains("\"method\":\"tools/call\""))
+        .count();
+    assert_eq!(
+        landed, 2,
+        "the abandoned frame must never reach the server (first + big only): {received:?}"
+    );
+    let _ = std::fs::remove_file(&marker);
 }

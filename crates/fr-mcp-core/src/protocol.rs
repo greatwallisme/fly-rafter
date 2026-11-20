@@ -8,19 +8,33 @@
 //! `notifications/tools/list_changed` subscription, caller cancellation,
 //! and per-request timeouts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
 
 /// The pinned MCP protocol revision (the SDK 2.2.0 `LATEST_PROTOCOL_VERSION`;
-/// `auto` negotiation sends this and accepts the server's chosen
-/// revision from the initialize reply).
+/// `auto` negotiation sends this and requires the server's chosen
+/// revision to be one this client supports).
 pub const PROTOCOL_VERSION: &str = "2025-11-25";
+/// The protocol revisions the SDK 2.2.0 handshake accepts.
+///
+/// The list is `@modelcontextprotocol/core` 2.2.0
+/// `SUPPORTED_PROTOCOL_VERSIONS`: the dsh client refuses an initialize
+/// reply outside it ("Server's protocol version is not supported"), so a
+/// `1999-01-01` server cannot half-talk to us under a vocabulary we do
+/// not implement.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+    "2024-10-07",
+];
 /// The wire client identity (dsh `connection.ts:259` verbatim).
 pub const CLIENT_NAME: &str = "dsh-mcp-client";
 /// The wire client version (dsh `connection.ts:259` verbatim).
@@ -133,8 +147,12 @@ pub struct Handshake {
 ///
 /// # Errors
 ///
-/// Any transport, framing, or RPC refusal; the reply's missing
-/// `protocolVersion` is a framing failure.
+/// Any transport, framing, or RPC refusal; a reply without a
+/// `protocolVersion` is a framing failure, and a reply whose version the
+/// SDK 2.2.0 does not support is refused (the dsh twin throws "Server's
+/// protocol version is not supported" — an unsupported server must fail
+/// the generation instead of half-talking under a vocabulary we do not
+/// implement).
 pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> {
     let reply = transport.request(
         0,
@@ -154,6 +172,20 @@ pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> 
             ProtocolError::Framing("initialize reply carries no protocolVersion".to_owned())
         })?
         .to_owned();
+    if !SUPPORTED_PROTOCOL_VERSIONS.contains(&protocol_version.as_str()) {
+        // The version is untrusted server input: sanitize before it
+        // reaches the operator-facing error face (a hostile reply must
+        // not forge multi-line diagnostics that look like other
+        // components' output).
+        let quoted: String = protocol_version
+            .chars()
+            .map(|c| if c.is_control() { '?' } else { c })
+            .take(64)
+            .collect();
+        return Err(ProtocolError::Framing(format!(
+            "Server's protocol version is not supported: {quoted}"
+        )));
+    }
     let capabilities = reply.get("capabilities").cloned().unwrap_or(Value::Null);
     let instructions = reply
         .get("instructions")
@@ -307,8 +339,18 @@ pub struct StdioTransport {
     closed: AtomicBool,
     /// The request id counter (per generation).
     next_id: AtomicU64,
-    /// The stdin writer.
-    stdin: Mutex<std::process::ChildStdin>,
+    /// The stdin writer (owned by the dedicated writer thread; callers
+    /// hand it frames over the queue).
+    stdin: Mutex<Option<std::process::ChildStdin>>,
+    /// The writer-thread job queue: one frame per entry plus the
+    /// completion slot the submitting thread awaits (P1-20: a request
+    /// write blocked on a full stdin pipe must consume the request's
+    /// deadline instead of holding the stdin mutex past it — every
+    /// caller would otherwise block on the lock and `timeout` would
+    /// only start counting after the write finished).
+    write_jobs: Mutex<VecDeque<WriteJob>>,
+    /// The writer thread's wakeup signal (one frame enqueued).
+    write_signal: Condvar,
     /// The in-flight server-request answers. Each answer runs on its own
     /// thread so the reader never waits on the stdin lock: a request write
     /// blocked on a full stdin pipe would otherwise park the reader, and a
@@ -380,7 +422,9 @@ impl StdioTransport {
             down_fired: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
-            stdin: Mutex::new(stdin),
+            stdin: Mutex::new(Some(stdin)),
+            write_jobs: Mutex::new(VecDeque::new()),
+            write_signal: Condvar::new(),
             pending_answers: AtomicUsize::new(0),
             answer_drop_reported: AtomicBool::new(false),
             label: label.to_owned(),
@@ -388,7 +432,118 @@ impl StdioTransport {
         });
         let reader = Arc::clone(&transport);
         let () = std::thread::spawn(move || reader.read_loop(stdout)).join_handle_discard();
+        let writer = Arc::clone(&transport);
+        let () = std::thread::spawn(move || writer.write_loop()).join_handle_discard();
         Ok(transport)
+    }
+
+    /// The writer thread body: pops one queued frame at a time and
+    /// writes it to the child's stdin (the only thread that ever holds
+    /// the stdin handle). A submitter blocks on its own completion slot
+    /// under its own deadline, never on the stdin handle itself.
+    fn write_loop(self: &Arc<Self>) {
+        loop {
+            let job = {
+                let mut jobs = self
+                    .write_jobs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                loop {
+                    if let Some(job) = jobs.pop_front() {
+                        break job;
+                    }
+                    // Shutting down drains the queue with the closed
+                    // outcome so no submitter waits past close.
+                    if self.closed.load(Ordering::SeqCst) {
+                        for WriteJob { done, .. } in jobs.drain(..) {
+                            let () = done
+                                .send(Err(ProtocolError::Transport(
+                                    "the connection closed".to_owned(),
+                                )))
+                                .unwrap_or(());
+                        }
+                        return;
+                    }
+                    jobs = self
+                        .write_signal
+                        .wait(jobs)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            if job.canceled.load(std::sync::atomic::Ordering::SeqCst) {
+                // The submitter's deadline expired before this job
+                // reached the write: dropping it keeps the server from
+                // executing a call whose caller was already told it
+                // timed out.
+                continue;
+            }
+            let outcome = self
+                .stdin
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+                .map_or_else(
+                    || Err(ProtocolError::Transport("the connection closed".to_owned())),
+                    |stdin| {
+                        stdin
+                            .write_all(&job.encoded)
+                            .and_then(|()| stdin.flush())
+                            .map_err(|error| {
+                                ProtocolError::Transport(format!("stdin write: {error}"))
+                            })
+                    },
+                );
+            let () = job.done.send(outcome).unwrap_or(());
+        }
+    }
+
+    /// Submits one frame to the writer thread and awaits the outcome
+    /// under the caller's deadline (the deadline covers the queue wait,
+    /// the write itself, and the flush: a wedged child consumes the
+    /// deadline instead of every writer's patience).
+    fn enqueue_write(&self, encoded: Vec<u8>, timeout: Duration) -> Result<(), ProtocolError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(ProtocolError::Transport(
+                "the server is disconnected".to_owned(),
+            ));
+        }
+        let canceled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (done, done_rx) = std::sync::mpsc::channel();
+        {
+            let mut jobs = self
+                .write_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            jobs.push_back(WriteJob {
+                encoded,
+                done,
+                canceled: std::sync::Arc::clone(&canceled),
+            });
+        }
+        self.write_signal.notify_one();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(ProtocolError::Transport("the connection closed".to_owned()));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                // Cancel before reporting: the writer checks the flag
+                // just before the write, so an abandoned frame never
+                // reaches the server after its caller saw Timeout.
+                canceled.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(ProtocolError::Timeout);
+            }
+            match done_rx.recv_timeout(deadline - now) {
+                Ok(outcome) => return outcome,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ProtocolError::Transport(
+                        "the routing worker is gone".to_owned(),
+                    ));
+                }
+            }
+        }
     }
 
     /// The reader thread body: frame responses by id, notify the listener.
@@ -447,7 +602,8 @@ impl StdioTransport {
                 }
                 continue;
             }
-            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+            let id = frame.get("id").and_then(response_id);
+            if let Some(id) = id {
                 let outcome = frame_outcome(&frame);
                 let sender = self
                     .pending
@@ -455,9 +611,28 @@ impl StdioTransport {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&id);
                 let () = sender.map_or((), |sender| sender.send(outcome).unwrap_or(()));
+            } else if frame.get("id").is_some() {
+                // A response whose id is neither a number nor a
+                // string (null, fractional, object) can never match
+                // a pending row: dropping it silently was exactly
+                // the "server ignoring me" failure this routing
+                // exists to prevent, so the drop carries one
+                // bounded diagnostic with the frame's head.
+                let seen = self.undecodable_reported.fetch_add(1, Ordering::SeqCst);
+                if seen < MAX_UNDECODABLE_REPORTS {
+                    let head: String = line.chars().take(200).collect();
+                    crate::diagnostics::line(format!(
+                        "fr: mcp-client({}): dropped a response with an unmappable id: {head}",
+                        self.label
+                    ));
+                }
             }
         }
         self.closed.store(true, Ordering::SeqCst);
+        // Wake the writer queue: submitters parked on their completion
+        // slot fail fast on the dead pipe instead of sitting out their
+        // whole deadline against a server that is already gone.
+        self.write_signal.notify_all();
         let pending = std::mem::take(
             &mut *self
                 .pending
@@ -482,15 +657,14 @@ impl StdioTransport {
     /// client implements no server-to-client method, and JSON-RPC requires
     /// an error frame rather than silence.
     ///
-    /// The write runs on its own short-lived thread. Writing inline would
-    /// take the stdin lock on the reader thread; a caller's request write
-    /// blocked on a full stdin pipe holds that lock, while the child
-    /// blocked on its own full stdout cannot drain its stdin until this
-    /// reader drains stdout — so an inline answer closes a cycle neither
-    /// side can break. A failure is best-effort (the reader's EOF reports
-    /// the death anyway); more than [`MAX_CONCURRENT_ANSWERS`] queued
-    /// answers are dropped with one diagnostic, which bounds the thread
-    /// count against a flooding server.
+    /// The answer rides the dedicated writer queue on its own
+    /// short-lived thread (the submitter never touches the stdin
+    /// handle, so a wedged child consumes that thread's patience rather
+    /// than the reader's or a request writer's). A failure is
+    /// best-effort (the reader's EOF reports the death anyway); more
+    /// than [`MAX_CONCURRENT_ANSWERS`] queued answers are dropped with
+    /// one diagnostic, which bounds the thread count against a flooding
+    /// server.
     fn answer_server_request(self: &Arc<Self>, id: &Value) {
         let Ok(mut encoded) = serde_json::to_vec(&method_not_found_reply(id)) else {
             return;
@@ -501,19 +675,29 @@ impl StdioTransport {
         }
         let transport = Arc::clone(self);
         std::thread::spawn(move || {
-            {
-                let mut stdin = transport
-                    .stdin
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let () = stdin
-                    .write_all(&encoded)
-                    .and_then(|()| stdin.flush())
-                    .unwrap_or(());
-            }
+            // The slot's timeout bounds the queued answer against a
+            // wedged child: the thread always returns, so the answer
+            // count always comes back down.
+            let _ = transport.enqueue_write(encoded, Duration::from_secs(30));
             let _ = transport.pending_answers.fetch_sub(1, Ordering::SeqCst);
         });
     }
+}
+
+/// One queued stdin write: the encoded frame and the completion slot
+/// the submitter waits on (the write outcome rides the same slot: `Err`
+/// on transport close, on a drained stdin, or on an encode-level
+/// refusal).
+struct WriteJob {
+    /// The newline-terminated frame bytes.
+    encoded: Vec<u8>,
+    /// The submitter's completion slot.
+    done: std::sync::mpsc::Sender<Result<(), ProtocolError>>,
+    /// Whether the submitter gave up (deadline expired): an abandoned
+    /// frame must never reach the server — the caller already reported
+    /// Timeout and a late execution would run the call a second time
+    /// with its reply dropped.
+    canceled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StdioTransport {
@@ -573,7 +757,7 @@ impl Transport for StdioTransport {
         encoded.push(b'\n');
         let (tx, rx) = std::sync::mpsc::channel();
         // Insert before the write: a server that answers immediately can
-        // be read off stdout before `write_all` returns, and a reply for
+        // be read off stdout before the write completes, and a reply for
         // an absent id is dropped — the request would then sit out its
         // whole deadline. Every early return removes the row.
         let _ = self
@@ -581,21 +765,21 @@ impl Transport for StdioTransport {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, tx);
-        {
-            let mut stdin = self
-                .stdin
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = stdin.write_all(&encoded).and_then(|()| stdin.flush()) {
-                let _ = self
-                    .pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id);
-                return Err(ProtocolError::Transport(format!("stdin write: {error}")));
-            }
-        }
+        // The write rides the dedicated writer thread under the same
+        // overall deadline (P1-20): queue wait, write, and reply wait
+        // share one deadline, so a slow-draining child cannot stretch
+        // the call past the configured budget by writing slowly.
         let deadline = Instant::now() + timeout;
+        if let Err(error) =
+            self.enqueue_write(encoded, deadline.saturating_duration_since(Instant::now()))
+        {
+            let _ = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
+            return Err(error);
+        }
         loop {
             if canceled.load(Ordering::SeqCst) {
                 let _ = self
@@ -643,14 +827,13 @@ impl Transport for StdioTransport {
         let mut encoded = serde_json::to_vec(&frame)
             .map_err(|error| ProtocolError::Framing(format!("notify encode: {error}")))?;
         encoded.push(b'\n');
-        let mut stdin = self
-            .stdin
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        stdin
-            .write_all(&encoded)
-            .and_then(|()| stdin.flush())
-            .map_err(|error| ProtocolError::Transport(format!("stdin write: {error}")))
+        // A notification carries no completion slot to watch, so it
+        // rides the writer queue with the handshake-scale budget as its
+        // bound (a wedged child consumes that bound on this caller
+        // instead of parking forever). The error keeps its own arm:
+        // the Timeout identity is how the supervisor distinguishes a
+        // wedged child from a dead one.
+        self.enqueue_write(encoded, Duration::from_secs(30))
     }
 
     fn set_listener(&self, listener: NotificationListener) {
@@ -665,6 +848,10 @@ impl Transport for StdioTransport {
             return;
         }
         self.fire_down_hook();
+        // Wake the writer thread first: it drains the queued frames
+        // with the closed outcome (no submitter waits past close) and
+        // exits, before the child is killed and reaped below.
+        let () = self.write_signal.notify_all();
         // Kill and reap the child first (dsh `StdioClientTransport.close`
         // semantics): the reader thread observes EOF and winds down, and
         // the reaped handle leaves no zombie when the transport drops.
@@ -677,6 +864,17 @@ impl Transport for StdioTransport {
             let () = child.wait().map_or((), |_| ());
         }
         drop(child_slot);
+        // The child is gone: drop the stdin handle without waiting on
+        // the writer thread (a write wedged on the full pipe of a dead
+        // child cannot be interrupted, so a lock here would hang close
+        // exactly like the pre-writer-thread code did; the writer
+        // observe the closed flag on its next loop iteration and exits,
+        // dropping the handle with its Arc).
+        drop(
+            self.write_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let pending = std::mem::take(
             &mut *self
                 .pending
@@ -722,8 +920,13 @@ pub struct HttpTransport {
     url: String,
     /// The configured request headers.
     headers: Vec<(String, String)>,
-    /// The fetch backend (the fr-net ureq sole production site).
-    fetch: Arc<dyn fr_net::http::Fetch>,
+    /// The fetch backend factory (the fr-net ureq sole production
+    /// site): each request builds its own backend with the read window
+    /// its remaining deadline justifies, so a window can never outlive
+    /// (or outlast) the deadline it serves — a transport-fixed window
+    /// would either gate the 30s handshake with the tool-call timeout
+    /// or let one in-flight read stretch a call past its deadline.
+    fetch: Arc<dyn Fn(Option<Duration>) -> Arc<dyn fr_net::http::Fetch> + Send + Sync>,
     /// The observed close signal.
     closed: AtomicBool,
     /// The installed notification listener.
@@ -750,12 +953,12 @@ impl std::fmt::Debug for HttpTransport {
 }
 
 impl HttpTransport {
-    /// One transport over one fetch backend.
+    /// One transport over one fetch backend factory.
     #[must_use]
     pub fn new(
         url: String,
         headers: Vec<(String, String)>,
-        fetch: Arc<dyn fr_net::http::Fetch>,
+        fetch: Arc<dyn Fn(Option<Duration>) -> Arc<dyn fr_net::http::Fetch> + Send + Sync>,
     ) -> Arc<Self> {
         Arc::new(Self {
             url,
@@ -786,15 +989,22 @@ impl HttpTransport {
     }
 
     /// Posts one JSON-RPC frame to the endpoint (the shared leg of
-    /// requests, notifications, and server-request answers).
-    fn post_frame(&self, frame: &Value) -> Result<fr_net::http::HttpResponse, ProtocolError> {
-        post_frame_with(&self.url, &self.headers, self.fetch.as_ref(), frame)
+    /// requests, notifications, and server-request answers): the
+    /// request's deadline is the read window the backend gets.
+    fn post_frame(
+        &self,
+        frame: &Value,
+        timeout: Duration,
+    ) -> Result<fr_net::http::HttpResponse, ProtocolError> {
+        let fetch = (self.fetch)(Some(timeout));
+        post_frame_with(&self.url, &self.headers, fetch.as_ref(), frame)
     }
 
     /// Posts one frame whose reply is only a status check (the notify
-    /// arm).
-    fn post_frame_checked(&self, frame: &Value) -> Result<(), ProtocolError> {
-        post_frame_checked_with(&self.url, &self.headers, self.fetch.as_ref(), frame)
+    /// and server-request-answer arms).
+    fn post_frame_checked(&self, frame: &Value, timeout: Duration) -> Result<(), ProtocolError> {
+        let fetch = (self.fetch)(Some(timeout));
+        post_frame_checked_with(&self.url, &self.headers, fetch.as_ref(), frame)
     }
 
     /// Answers one server-initiated request with method-not-found: this
@@ -815,6 +1025,10 @@ impl HttpTransport {
         let fetch = Arc::clone(&self.fetch);
         let pending = Arc::clone(&self.pending_answers);
         std::thread::spawn(move || {
+            // The answer's own 30s budget is its read window: a hung
+            // endpoint consumes the budget on this detached thread and
+            // never delays the request awaiting its stream.
+            let fetch = fetch(Some(Duration::from_secs(30)));
             if let Err(error) = post_frame_checked_with(&url, &headers, fetch.as_ref(), &reply) {
                 crate::diagnostics::line(format!(
                     "fr: mcp-client: the server-request answer did not reach the endpoint: {error}"
@@ -837,10 +1051,29 @@ impl HttpTransport {
         let mut chunk = [0_u8; 4096];
         let mut data = String::new();
         loop {
-            // Fill the buffer byte-by-byte through the incremental
-            // reader (the SSE face consumes it chunk by chunk).
-            let read = std::io::Read::read(body, &mut chunk)
-                .map_err(|error| ProtocolError::Transport(format!("sse read: {error}")))?;
+            // Fill the buffer through the incremental reader (the SSE
+            // face consumes it chunk by chunk). A per-read window
+            // timeout surfaces here as the read leg's deadline: ureq
+            // maps the socket's `TimedOut` onto `Error::Timeout(PerRead)`
+            // and wraps that into the io error the body reader sees, so
+            // the wrapper is unwrapped before classifying. The timeout
+            // is the request deadline's read leg, so it maps onto the
+            // Timeout arm — the same outcome the between-reads check
+            // produces, just reachable while the read itself is parked
+            // (P1-17).
+            let read = std::io::Read::read(body, &mut chunk).map_err(|error: std::io::Error| {
+                if fr_net::http::is_read_window_timeout(&error) {
+                    // The window is this request's deadline leg: the
+                    // generation survives it.
+                    ProtocolError::Timeout
+                } else {
+                    // A mid-stream connection failure is the HTTP
+                    // generation's death signal — the same convention
+                    // the clean-EOF arm below follows.
+                    self.fire_down_hook();
+                    ProtocolError::Transport(format!("sse read: {error}"))
+                }
+            })?;
             if read == 0 {
                 self.fire_down_hook();
                 return Err(ProtocolError::Transport(
@@ -870,7 +1103,7 @@ impl HttpTransport {
                             }
                             continue;
                         }
-                        if frame.get("id").and_then(Value::as_u64) == Some(id) {
+                        if response_matches(&frame, id) {
                             return frame_outcome(&frame);
                         }
                     }
@@ -911,7 +1144,17 @@ fn post_frame_with(
             headers: request_headers,
             body: Some(body),
         })
-        .map_err(|error| ProtocolError::Transport(error.message().to_owned()))
+        .map_err(|error| {
+            // The request deadline's send/read leg is a Timeout the
+            // generation survives; a genuine connection failure keeps
+            // its Transport arm (the request side fires the
+            // generation-down hook only on that arm).
+            if error.is_timeout() {
+                ProtocolError::Timeout
+            } else {
+                ProtocolError::Transport(error.message().to_owned())
+            }
+        })
 }
 
 /// Posts one frame whose reply only needs a status check (the notify and
@@ -962,6 +1205,56 @@ fn deliver_notification(
     if let Some(listener) = listener {
         listener(method, params);
     }
+}
+
+/// The response-id vocabulary (JSON-RPC 2.0: number | string, dsh
+/// `RequestId = number | string`). The client only ever issues numeric
+/// ids, so a compliant server echoes one back — but real servers are
+/// seen to stringify the echo, and a dropped reply parks the request
+/// for its whole deadline. The mapping: a numeric id keeps its u64
+/// identity; a string whose text is a canonical decimal integer maps
+/// onto that number (the stringified echo of our own id); any other
+/// string maps onto a fingerprint in a disjoint high space (the id
+/// namespace server-initiated replies live in — they carry no pending
+/// row, so the fingerprint can never shadow a request id). Ids that
+/// are neither shape answer `None` and are dropped by the router.
+fn response_id(id: &Value) -> Option<u64> {
+    id.as_u64().or_else(|| match id {
+        Value::String(text) => text
+            .parse::<u64>()
+            .ok()
+            .filter(|parsed| parsed.to_string() == text.as_str())
+            .or_else(|| {
+                let hash = hash_string_id(text);
+                // The fingerprint space starts above the numeric one;
+                // the wrapping add cannot collide across the u64
+                // boundary in practice (a server would need ~2^64
+                // distinct non-decimal string ids).
+                Some(STRING_ID_SPACE_START.wrapping_add(hash))
+            }),
+        _ => None,
+    })
+}
+
+/// Whether one frame's id answers the awaited numeric request id (the
+/// SSE router compares without building the pending row).
+fn response_matches(frame: &Value, id: u64) -> bool {
+    frame.get("id").and_then(response_id) == Some(id)
+}
+
+/// The disjoint string-id space start (dsh listen ids use the same
+/// prefixing trick: `'listen:' + N`); numeric ids live below it.
+const STRING_ID_SPACE_START: u64 = u64::MAX / 2;
+
+/// One stable u64 fingerprint of a string id (FNV-1a: order-sensitive,
+/// allocation-free, and adequate to keep distinct server ids apart).
+fn hash_string_id(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Maps one JSON-RPC frame onto the outcome (result or RPC error).
@@ -1030,13 +1323,14 @@ impl Transport for HttpTransport {
             "method": method,
             "params": params,
         });
-        let response = match self.post_frame(&frame) {
+        let response = match self.post_frame(&frame, timeout) {
             Ok(response) => response,
+            // A connection-level refusal (refused, unreachable, reset)
+            // is the HTTP generation's death signal (no standing SSE
+            // stream exists to watch); the deadline leg arrives as the
+            // Timeout arm and survives, and an HTTP status answer keeps
+            // the generation alive by contrast.
             Err(error @ ProtocolError::Transport(_)) => {
-                // A connection-level refusal (refused, unreachable,
-                // reset) is the HTTP generation's death signal (no
-                // standing SSE stream exists to watch); an HTTP status
-                // answer keeps the generation alive by contrast.
                 self.fire_down_hook();
                 return Err(error);
             }
@@ -1060,8 +1354,18 @@ impl Transport for HttpTransport {
             self.drain_sse(&mut *body, id, timeout)
         } else {
             let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut *body, &mut bytes)
-                .map_err(|error| ProtocolError::Transport(format!("body read: {error}")))?;
+            std::io::Read::read_to_end(&mut *body, &mut bytes).map_err(|error| {
+                // The read window is the request deadline's read leg
+                // (the factory bound it to this request's timeout): a
+                // window timeout is the Timeout arm — the same outcome
+                // the SSE arm and the drain-loop check produce — and a
+                // genuine connection failure keeps its Transport arm.
+                if fr_net::http::is_read_window_timeout(&error) {
+                    ProtocolError::Timeout
+                } else {
+                    ProtocolError::Transport(format!("body read: {error}"))
+                }
+            })?;
             frame_outcome(
                 &serde_json::from_slice(&bytes)
                     .map_err(|error| ProtocolError::Framing(format!("body decode: {error}")))?,
@@ -1075,11 +1379,20 @@ impl Transport for HttpTransport {
                 "the server is disconnected".to_owned(),
             ));
         }
-        self.post_frame_checked(&json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        }))
+        // A notification carries no completion slot to watch: its write
+        // budget is the default request timeout (a wedged endpoint
+        // consumes that bound on this caller instead of parking past
+        // it), and the deadline arm keeps its Timeout identity — the
+        // connection supervisor classifies timeouts differently from
+        // transport deaths.
+        self.post_frame_checked(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params,
+            }),
+            Duration::from_secs(30),
+        )
     }
 
     fn set_listener(&self, listener: NotificationListener) {

@@ -482,16 +482,52 @@ impl Connection {
         self.resource_answer(operation, cursor, uri)
     }
 
-    /// Serves one render route (`{"args", "value"}`).
+    /// The raw tool name for one render frame's public name (the
+    /// generation's tool table lookup; the frame's top-level `name` —
+    /// the public name the registry registered — locates the raw name
+    /// the dsh render closes over).
+    fn raw_name_for(self: &Arc<Self>, public_name: &str) -> String {
+        self.live_generation()
+            .and_then(|generation| {
+                generation
+                    .tools
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .find(|tool| tool.public_name == public_name)
+                    .map(|tool| tool.raw_name.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Serves one render route (`{"args", "value", "name"}`): the value
+    /// is the canonical MCP result (`{"content", "structuredContent"?}`)
+    /// and the projection is the dsh `createOutput.render` twin — one
+    /// text block over `extractText(value.content, rawName)`. The dsh
+    /// render ignores its `args` (the parameter is `_args`) and closes
+    /// over the raw name; this wire face resolves that name from the
+    /// frame's `name` key (the registry's public name, carried by the
+    /// fr-tools render closure) instead of a closure.
+    ///
+    /// `structuredContent` stays on the canonical value (dsh spreads it
+    /// into `value`, never into the rendered blocks), and images ride
+    /// the separate `projectContent` route — the review's "structured
+    /// branch" claim is the mcp-resources render (the hub side,
+    /// `renderResourceResult`), already implemented there.
     #[must_use]
     pub fn render_tool(self: &Arc<Self>, frame: &Value) -> Value {
+        let public_name = frame
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let raw_name = self.raw_name_for(public_name);
         let value = frame.get("value").cloned().unwrap_or(Value::Null);
         let content = value
             .get("content")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let text = crate::bridge_text::extract_text(&content, "");
+        let text = crate::bridge_text::extract_text(&content, &raw_name);
         json!([{ "type": "text", "text": text }])
     }
 
@@ -642,7 +678,7 @@ impl Connection {
         }
         let fallback = json!([{
             "type": "text",
-            "text": crate::bridge_text::extract_text(content, ""),
+            "text": crate::bridge_text::extract_text(content, raw_name),
         }]);
         // Only a token-bearing call can be served by the project-content
         // route; staging a token-less one would land in a slot nobody

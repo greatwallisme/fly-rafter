@@ -2068,7 +2068,12 @@ impl WireToolDefinition {
         let render_name = name.clone();
         let render_endpoint = spec.output.render.clone();
         let render: crate::definition::RenderProjector = Arc::new(move |args, value| {
-            let frame = serde_json::json!({ "args": args, "value": value });
+            // The public tool name rides the frame's `name` key: the
+            // connection-side render twin closes over the raw name in dsh,
+            // and a wire frame cannot close over anything — the name is
+            // the carrier (the args are the model's call arguments and
+            // never carry it).
+            let frame = serde_json::json!({ "args": args, "value": value, "name": render_name });
             match call_endpoint::<Vec<fr_wire::ContentBlock>>(
                 &render_seam,
                 &render_endpoint,

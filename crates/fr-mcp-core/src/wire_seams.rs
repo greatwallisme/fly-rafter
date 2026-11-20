@@ -278,9 +278,18 @@ impl ConnSeams for WireSeams {
             .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        let fetch: Arc<dyn Fetch> = Arc::new(UreqFetch::new());
-        let transport: Arc<dyn crate::protocol::Transport> =
-            HttpTransport::new(url.to_owned(), headers, fetch);
+        // The transport's fetch factory builds each request's backend
+        // with that request's deadline as the read window: a stalled
+        // read surfaces at the window instead of blocking forever, and
+        // the window can never outlive the deadline it serves (the
+        // SSE-gap judgment keeps the default backend windowless; the
+        // MCP per-call deadline is exactly the caller that owns a
+        // window).
+        let transport: Arc<dyn crate::protocol::Transport> = HttpTransport::new(
+            url.to_owned(),
+            headers,
+            Arc::new(|window| -> Arc<dyn Fetch> { Arc::new(UreqFetch::with_read_window(window)) }),
+        );
         Ok(transport)
     }
 }

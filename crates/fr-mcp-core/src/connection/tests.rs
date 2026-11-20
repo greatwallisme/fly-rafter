@@ -1762,3 +1762,44 @@ fn wait_for(budget: Duration, mut condition: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn render_projects_the_empty_content_notice_with_the_tool_name() {
+    // The dsh render twin closes over the raw tool name: an empty
+    // content array projects "(<raw> returned no model-visible
+    // content)", not the anonymous "( returned ...)" — the render frame
+    // must therefore carry the public name (the fr-tools closure
+    // writes it) and the connection must resolve its raw twin from the
+    // generation's tool table. The args stay the model's arguments:
+    // they never carry the name.
+    let (seams, connection) = image_fixture();
+    arm_model_info(&seams, &["text"]);
+    // The fixture's scripted transport lists one tool `tool-a` (raw)
+    // under its server-qualified public name.
+    let public = crate::naming::public_tool_name("demo", "shot");
+    let rendered = connection.render_tool(&json!({
+        "args": {},
+        "value": { "content": [] },
+        "name": public,
+    }));
+    assert_eq!(
+        rendered,
+        json!([{
+            "type": "text",
+            "text": "(shot returned no model-visible content)",
+        }]),
+        "the empty-content notice names the raw tool"
+    );
+    // An unknown public name degrades to the anonymous notice (no
+    // fabrication) instead of panicking.
+    let rendered = connection.render_tool(&json!({
+        "args": {},
+        "value": { "content": [] },
+        "name": "mcp__demo__absent",
+    }));
+    assert_eq!(
+        rendered,
+        json!([{ "type": "text", "text": "( returned no model-visible content)" }]),
+    );
+    connection.dispose();
+}
