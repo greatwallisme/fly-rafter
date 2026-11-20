@@ -12,6 +12,8 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use crate::recover;
+
 /// The managed child environment prefix (PRD 19.2 条 25: the dsh `DSH_`
 /// namespace under the Q16a-1A ruling).
 pub const FR_ENV_PREFIX: &str = "FR_";
@@ -52,11 +54,4 @@ impl AbortSignal {
             .clone()
             .unwrap_or_else(|| "aborted".to_owned())
     }
-}
-
-/// Locks one mutex, recovering from poisoning (the fr-tools `recover`
-/// judgment).
-fn recover<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

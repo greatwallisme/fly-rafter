@@ -26,6 +26,7 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, nativ
 use crate::inspect::{
     ProcIntrospection, ProcessIdentity, foreground_pgid, is_stdin_waiting, scan_snapshot,
 };
+use crate::recover;
 use crate::subprocess::signal_name;
 
 /// The spawn request for one terminal process (the dsh
@@ -257,7 +258,7 @@ fn publish_on_wait(state: Arc<TerminalState>, child: Box<dyn Child + Send + Sync
                 }
             };
             let first_publication = {
-                let mut slot = state.outcome.lock().expect("terminal outcome lock");
+                let mut slot = recover(&state.outcome);
                 let first = slot.is_none();
                 if first {
                     *slot = Some(outcome);
@@ -296,7 +297,7 @@ impl TerminalHandle {
     /// under the plugin recovery contract.
     #[must_use]
     pub fn take_reader(&self) -> Option<Box<dyn Read + Send>> {
-        self.reader.lock().expect("terminal reader lock").take()
+        recover(&self.reader).take()
     }
 
     /// Writes one text chunk to the terminal master.
@@ -314,7 +315,7 @@ impl TerminalHandle {
         if self.state.exited.load(Ordering::Acquire) {
             return Err("terminal process has exited".to_owned());
         }
-        let mut writer = self.writer.lock().expect("terminal writer lock");
+        let mut writer = recover(&self.writer);
         writer
             .write_all(data.as_bytes())
             .and_then(|()| writer.flush())
@@ -336,10 +337,7 @@ impl TerminalHandle {
         if self.state.exited.load(Ordering::Acquire) {
             return Err("terminal process has exited".to_owned());
         }
-        self.state
-            .master
-            .lock()
-            .expect("terminal master lock")
+        recover(&self.state.master)
             .resize(PtySize {
                 rows,
                 cols,
@@ -420,11 +418,7 @@ impl TerminalHandle {
     /// under the plugin recovery contract.
     #[must_use]
     pub fn settled_outcome(&self) -> Option<TerminalOutcome> {
-        self.state
-            .outcome
-            .lock()
-            .expect("terminal outcome lock")
-            .clone()
+        recover(&self.state.outcome).clone()
     }
 
     /// Blocks until the exit facts publish.
@@ -435,7 +429,7 @@ impl TerminalHandle {
     /// under the plugin recovery contract.
     #[must_use]
     pub fn done(&self) -> TerminalOutcome {
-        let mut slot = self.state.outcome.lock().expect("terminal outcome lock");
+        let mut slot = recover(&self.state.outcome);
         loop {
             if let Some(outcome) = slot.as_ref() {
                 return outcome.clone();
@@ -444,7 +438,7 @@ impl TerminalHandle {
                 .state
                 .outcome_ready
                 .wait_timeout(slot, Duration::from_millis(200))
-                .expect("terminal outcome lock");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot = next;
         }
     }
@@ -469,7 +463,7 @@ impl TerminalHandle {
             .spawn(move || {
                 let result = close_once(&state);
                 let first_publication = {
-                    let mut slot = state.termination.lock().expect("terminal termination lock");
+                    let mut slot = recover(&state.termination);
                     let first = slot.is_none();
                     if first {
                         *slot = Some(result);
@@ -491,11 +485,7 @@ impl TerminalHandle {
     /// unreachable under the plugin recovery contract.
     #[must_use]
     pub fn termination(&self) -> Option<Result<(), String>> {
-        self.state
-            .termination
-            .lock()
-            .expect("terminal termination lock")
-            .clone()
+        recover(&self.state.termination).clone()
     }
 
     /// Blocks until the termination ladder settles.
@@ -510,11 +500,7 @@ impl TerminalHandle {
     /// Never in practice: the termination lock's poisoning arm is
     /// unreachable under the plugin recovery contract.
     pub fn wait_termination(&self) -> Result<(), String> {
-        let mut slot = self
-            .state
-            .termination
-            .lock()
-            .expect("terminal termination lock");
+        let mut slot = recover(&self.state.termination);
         loop {
             if let Some(result) = slot.as_ref() {
                 return result.clone();
@@ -523,7 +509,7 @@ impl TerminalHandle {
                 .state
                 .termination_ready
                 .wait_timeout(slot, Duration::from_millis(200))
-                .expect("terminal termination lock");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot = next;
         }
     }
@@ -559,7 +545,7 @@ impl TerminalState {
             .ok_or_else(|| "Cannot inspect processes: /proc directory is unreadable".to_owned())?;
         let next = self.descendants_from(&snapshot);
         {
-            let mut tracked = self.tracked.lock().expect("terminal tracked lock");
+            let mut tracked = recover(&self.tracked);
             *tracked = next;
         }
         Ok(())
@@ -574,7 +560,7 @@ impl TerminalState {
         let root_verified = self.root_identity.as_ref().is_some_and(|spawn_identity| {
             root_row.is_some_and(|row| row.started == spawn_identity.started)
         });
-        let mut candidates = self.tracked.lock().expect("terminal tracked lock").clone();
+        let mut candidates = recover(&self.tracked).clone();
         if root_verified {
             let session = snapshot.session(pid);
             for member in tree.iter().chain(session.iter()) {
@@ -650,7 +636,7 @@ impl TerminalState {
     /// grace, KILL the union with any fresh adoptees, wait, and report the
     /// remaining survivors.
     fn stop_descendants(&self) -> Result<Vec<ProcessIdentity>, String> {
-        let captured = std::mem::take(&mut *self.tracked.lock().expect("terminal tracked lock"));
+        let captured = std::mem::take(&mut *recover(&self.tracked));
         let captured = self.union_with_fresh(captured)?;
         self.signal_members(&captured, libc::SIGTERM);
         let captured_survivors = self.wait_for_members(&captured)?;
@@ -700,7 +686,7 @@ impl TerminalState {
         }
         if !self.exited.load(Ordering::Acquire) {
             {
-                let mut killer = self.killer.lock().expect("terminal killer lock");
+                let mut killer = recover(&self.killer);
                 let _ = killer.kill();
             }
             self.wait_exit_or_grace();
@@ -716,13 +702,13 @@ impl TerminalState {
 
     fn wait_exit_or_grace(&self) {
         let total = self.grace_duration();
-        let slot = self.outcome.lock().expect("terminal outcome lock");
+        let slot = recover(&self.outcome);
         let (_lock_guard, _wait_timeout) = self
             .outcome_ready
             .wait_timeout_while(slot, total, |current: &mut Option<TerminalOutcome>| {
                 current.is_none()
             })
-            .expect("terminal outcome lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 
     /// Force-stops the shell identity without timers (the host-exit path).
@@ -741,7 +727,7 @@ impl TerminalState {
             };
             return;
         }
-        let mut killer = self.killer.lock().expect("terminal killer lock");
+        let mut killer = recover(&self.killer);
         let _ = killer.kill();
     }
 }
@@ -802,6 +788,7 @@ mod tests {
     /// the blocking master fd after the deadline; the teardown's EOF ends
     /// it).
     fn read_until(handle: &super::TerminalHandle, needle: &str, budget: Duration) -> String {
+        use crate::recover;
         use std::sync::atomic::{AtomicBool, Ordering};
         let Some(mut reader) = handle.take_reader() else {
             return String::new();
@@ -819,7 +806,7 @@ mod tests {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => return,
                     Ok(count) => {
-                        let mut text = collector.lock().expect("collector lock");
+                        let mut text = recover(&collector);
                         text.push_str(&String::from_utf8_lossy(&buffer[..count]));
                     }
                 }
@@ -827,7 +814,7 @@ mod tests {
         });
         let deadline = Instant::now() + budget;
         loop {
-            let snapshot = shared.lock().expect("collector lock").clone();
+            let snapshot = recover(&shared).clone();
             if snapshot.contains(needle) || Instant::now() >= deadline {
                 stop.store(true, Ordering::Release);
                 return snapshot;

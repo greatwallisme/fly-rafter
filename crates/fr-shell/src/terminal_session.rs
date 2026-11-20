@@ -16,13 +16,15 @@
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{Config as TermConfig, Term};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+use crate::recover;
 
 /// The terminal dimensions (a local [`Dimensions`] impl: the crate's own
 /// size type sits behind its test-helpers module).
@@ -791,14 +793,6 @@ pub struct CloseSlot {
     pub result: Mutex<Option<Result<(), String>>>,
     /// Wakeups for the close result.
     pub ready: Condvar,
-}
-
-/// Locks one mutex, recovering from poisoning (the fr-tools `recover`
-/// judgment: a panicked member leaves the session usable and the FFI
-/// face never folds a poison into a host error).
-fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Awaits the close fence (blocking in-crate form).
@@ -1571,8 +1565,8 @@ mod tests {
     }
 
     /// A poisoned session lock must not fold every later FFI call into a
-    /// host error: the `recover` helper hands the session back out of the
-    /// poison instead of panicking across the plugin boundary.
+    /// host error: the shared crate `recover` helper hands the session back
+    /// out of the poison instead of panicking across the plugin boundary.
     #[test]
     fn a_poisoned_session_lock_still_answers() {
         let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);

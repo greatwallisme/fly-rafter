@@ -29,6 +29,7 @@ use crate::executors::{
 };
 use crate::jobs_local::{ControllerGuard, JobHooks, JobSpec, LocalJobRegistry};
 use crate::jobs_types::{JobOutcome, JobSourceRead, JobToolCall};
+use crate::recover;
 use crate::shell_types::AbortSignal;
 use crate::subprocess::{Outcome, SpawnSpec, StdinMode, Stdio, SubprocessHandle};
 use crate::terminal_registry::{SpawnRequest, TerminalRegistry, TerminalSessionSnapshot};
@@ -633,13 +634,6 @@ impl ShellService {
             let _ = thread.join();
         }
     }
-}
-
-/// Locks one mutex, recovering from poisoning (the fr-tools `recover`
-/// judgment).
-fn recover<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The registered-command arguments on the start wire (dsh passes the
@@ -1516,22 +1510,41 @@ fn outcome_message(outcome: Option<Outcome>, kill_reason: Option<String>) -> Val
     }
 }
 
-/// The one positive-finite millisecond gate (the P2-6 single site): turns
-/// one wire timeout into the whole-millisecond value the `Duration` domain
-/// takes, rejecting a non-finite or non-positive value with the caller's
-/// verbatim failure text.
+/// The largest wire wait a caller may name (the dsh `MAX_TIMER_DELAY_MS`).
 ///
-/// The three wire handlers (subprocess wait/waitOutput, terminals sendWait)
-/// used to repeat this predicate and its error text at their own call
-/// sites, which is how the NaN-to-0 ms default could slip through a new
-/// arm (the 8o lesson: a permissive default hides the contract break).
-/// Keeping the gate here makes "a validated millisecond count" the only
-/// way into `Duration::from_millis`.
+/// Every wire wait arm below sits inside the dougong instance lock, which
+/// spans the whole call, so the bound is the platform timer ceiling rather
+/// than a policy choice: dsh reaches it through `deadline()`'s
+/// `assertTimerDelay` (`packages/util/timeout/src/index.ts:27-29`), which
+/// `jobs-local`'s `waitJob` calls, so a dsh wait above it refuses too.
+const MAX_WIRE_WAIT_MS: f64 = fr_timeout::MAX_TIMER_DELAY_MS;
+
+/// The one validated-millisecond gate (the P2-6 single site): turns one
+/// wire timeout into the whole-millisecond value the `Duration` domain
+/// takes, rejecting every value the domain cannot represent with the
+/// caller's verbatim failure prefix.
+///
+/// The four wire handlers (subprocess wait/waitOutput, terminals sendWait,
+/// jobs wait) used to repeat the positive-finite predicate and its error
+/// text at their own call sites, which is how the NaN-to-0 ms default could
+/// slip through a new arm (the 8o lesson: a permissive default hides the
+/// contract break). Keeping the gate here makes "a validated millisecond
+/// count" the only way into `Duration::from_millis`.
+///
+/// Two bounds beyond the plain positive-finite predicate, both dsh-faithful:
+/// - `> MAX_WIRE_WAIT_MS` is refused: the dsh `deadline` arm refuses it
+///   through `assertTimerDelay`, and a truncated `u64::MAX` would otherwise
+///   saturate the `Instant` deadline into a wait that runs to completion.
+/// - A positive sub-millisecond value schedules one millisecond, never a
+///   zero-length wait: Node's timer floor (`setTimeout(0.5)` fires at 1 ms),
+///   which a bare `as u64` truncation would lose.
 ///
 /// # Errors
 ///
 /// Returns `<failure prefix>: expected a positive number of milliseconds,
-/// got <rendered value>` when the value is not finite and positive.
+/// got <rendered value>` for a non-finite or non-positive value, or
+/// `<failure prefix>: expected no more than <ceiling> milliseconds, got
+/// <rendered value>` above [`MAX_WIRE_WAIT_MS`].
 pub(crate) fn ms_checked(timeout_ms: f64, failure: &str) -> Result<u64, String> {
     if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
         return Err(format!(
@@ -1539,12 +1552,21 @@ pub(crate) fn ms_checked(timeout_ms: f64, failure: &str) -> Result<u64, String> 
             js_number(timeout_ms)
         ));
     }
+    if timeout_ms > MAX_WIRE_WAIT_MS {
+        return Err(format!(
+            "{failure}: expected no more than {} milliseconds, got {}",
+            js_number(MAX_WIRE_WAIT_MS),
+            js_number(timeout_ms)
+        ));
+    }
     #[expect(
         clippy::cast_sign_loss,
         clippy::cast_possible_truncation,
-        reason = "the gate above proves the value is finite and positive, so the truncation is the dsh whole-millisecond parity"
+        reason = "the gate above proves the value is finite, positive, and within the timer ceiling, so the truncation is exact"
     )]
-    Ok(timeout_ms as u64)
+    let whole = timeout_ms as u64;
+    // Node's timer floor: a sub-millisecond delay schedules 1 ms.
+    Ok(whole.max(1))
 }
 
 #[cfg(test)]
@@ -1569,11 +1591,7 @@ mod tests {
 
     impl SessionLogAppend for FakeLog {
         fn append(&self, session: &str, event_type: &str, data: &Value) -> Result<(), String> {
-            self.records.lock().expect("lock").push((
-                session.to_owned(),
-                event_type.to_owned(),
-                data.clone(),
-            ));
+            recover(&self.records).push((session.to_owned(), event_type.to_owned(), data.clone()));
             Ok(())
         }
     }
@@ -2159,6 +2177,21 @@ mod tests {
             ms_checked(0.0, "invalid waitOutput timeout").unwrap_err(),
             "invalid waitOutput timeout: expected a positive number of milliseconds, got 0"
         );
+        // The dsh timer ceiling (`assertTimerDelay` behind `deadline`):
+        // an hour over it would truncate and saturate the deadline into a
+        // wait that runs to completion.
+        assert_eq!(
+            ms_checked(fr_timeout::MAX_TIMER_DELAY_MS, "invalid wait timeout"),
+            Ok(2_147_483_647)
+        );
+        assert_eq!(
+            ms_checked(fr_timeout::MAX_TIMER_DELAY_MS + 1.0, "invalid wait timeout").unwrap_err(),
+            "invalid wait timeout: expected no more than 2147483647 milliseconds, got 2147483648"
+        );
+        // The Node timer floor: a positive sub-millisecond delay schedules
+        // one millisecond, never a zero-length wait.
+        assert_eq!(ms_checked(0.5, "invalid wait timeout"), Ok(1));
+        assert_eq!(ms_checked(1.0, "invalid wait timeout"), Ok(1));
 
         // All four wire waits answer the same verbatim text on a
         // non-positive timeout instead of waiting 0 ms (the silent default

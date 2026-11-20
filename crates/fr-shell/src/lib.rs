@@ -24,6 +24,8 @@
 //! ([`jobs_types`], [`ring`], [`pump`], [`jobs_local`], [`subprocess`],
 //! [`shell_types`], [`executors`], [`service`], [`plugin_shell`]).
 
+use std::sync::{Mutex, MutexGuard};
+
 pub mod executors;
 pub mod host_exit;
 pub mod inspect;
@@ -41,3 +43,17 @@ pub mod terminal_buffer;
 pub mod terminal_registry;
 pub mod terminal_sanitize;
 pub mod terminal_session;
+
+/// Locks one mutex, recovering from poisoning.
+///
+/// The dougong `catch_unwind` folds a panic on the `extern "C"` face into
+/// `STATUS_HOST_ERROR`, so a poisoned lock reached from any wire handler
+/// would otherwise make every later call on that object answer host errors
+/// with no way to heal (the fr-tools judgment: a panicked member leaves the
+/// object usable). Every module in this crate shares this one helper so the
+/// recovery policy has a single implementation; the dsh runtime has no
+/// poisoning concept, so recovering is the faithful port.
+pub(crate) fn recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

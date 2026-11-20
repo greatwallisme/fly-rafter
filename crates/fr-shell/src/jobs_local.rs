@@ -39,6 +39,7 @@ use crate::jobs_types::JobView;
 use crate::pump::PumpSink;
 use crate::pump::PumpStop;
 use crate::pump::start_pump;
+use crate::recover;
 use crate::ring::OutputRing;
 
 /// Default maximum number of active jobs in one exact-owner bucket (dsh
@@ -351,14 +352,6 @@ pub fn ms_u64(ms: f64) -> u64 {
 #[must_use]
 pub fn offset_u64(offset: f64) -> u64 {
     offset.max(0.0) as u64
-}
-
-/// Locks one mutex, recovering from poisoning (the fr-tools
-/// `recover` judgment: a panicked member leaves the registry usable;
-/// the dsh runtime has no poisoning concept to mirror).
-fn recover<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The per-job sink the pump writes through (ring appends plus spill
@@ -1000,7 +993,7 @@ impl LocalJobRegistry {
                 let (next, _timeout) = self
                     .settled
                     .wait_timeout(guard, deadline - now)
-                    .expect("registry lock");
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard = next;
             }
         }
@@ -1310,7 +1303,7 @@ impl std::fmt::Debug for ControllerGuard {
 impl Drop for ControllerGuard {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.take() {
-            let mut state = registry.state.lock().expect("registry lock");
+            let mut state = recover(&registry.state);
             state.controllers = state.controllers.saturating_sub(1);
         }
     }
@@ -1371,10 +1364,7 @@ mod tests {
 
     impl SessionLogAppend for RecordingLog {
         fn append(&self, session: &str, event_type: &str, _data: &Value) -> Result<(), String> {
-            self.records
-                .lock()
-                .expect("lock")
-                .push((session.to_owned(), event_type.to_owned()));
+            recover(&self.records).push((session.to_owned(), event_type.to_owned()));
             Ok(())
         }
     }
@@ -1651,10 +1641,7 @@ mod tests {
             },
             true,
         );
-        let kinds: Vec<String> = log
-            .records
-            .lock()
-            .expect("lock")
+        let kinds: Vec<String> = recover(&log.records)
             .iter()
             .map(|(session, event)| format!("{session}/{event}"))
             .collect();
@@ -1689,7 +1676,7 @@ mod tests {
 
     impl SettlementAnnounce for RecordingAnnounce {
         fn settled(&self, payload: &Value) {
-            self.payloads.lock().expect("lock").push(payload.clone());
+            recover(&self.payloads).push(payload.clone());
         }
     }
 
@@ -1724,7 +1711,7 @@ mod tests {
             },
             true,
         );
-        let payloads = announce.payloads.lock().expect("lock");
+        let payloads = recover(&announce.payloads);
         assert_eq!(payloads.len(), 1, "one settlement, one emit");
         let payload = payloads[0].clone();
         drop(payloads);
@@ -1796,7 +1783,7 @@ mod tests {
         let view = park.join().expect("park joins");
         assert_eq!(view.status, JobStatus::Completed);
 
-        let payloads = announce.payloads.lock().expect("lock");
+        let payloads = recover(&announce.payloads);
         let awaited: Vec<Value> = payloads
             .iter()
             .filter(|payload| payload["awaited"] == true)

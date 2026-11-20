@@ -551,6 +551,7 @@ mod tests {
         pwsh_prompt_setup, resolve_config, validate_config,
     };
     use crate::executors::PolicyResolve;
+    use crate::recover;
     use crate::terminal_registry::TerminalRegistry;
     use crate::terminal_session::ShellDialect;
     use fr_sandbox::seam::{SandboxExecutionPolicy, SandboxMode};
@@ -773,7 +774,7 @@ mod tests {
 
         fn close(self: Arc<Self>, _reason: &str) -> Arc<crate::terminal_session::CloseSlot> {
             let slot = Arc::new(crate::terminal_session::CloseSlot::default());
-            *slot.result.lock().expect("close lock") = Some(Ok(()));
+            *recover(&slot.result) = Some(Ok(()));
             slot.ready.notify_all();
             slot
         }

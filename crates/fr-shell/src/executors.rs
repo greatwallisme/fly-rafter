@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::jobs_local::ms_u64;
 use crate::jobs_types::{JobChannel, JobOutcome, JobOutputSource, JobSourceRead, JobStatus};
+use crate::recover;
 use crate::shell_types::AbortSignal;
 use crate::subprocess::{
     CollectedOutput, OutputCollector, OutputRead, SpawnFailure, SpawnSpec, SpillCap, StdinMode,
@@ -1249,13 +1250,6 @@ const fn confined_mode_of(mode: SandboxMode) -> fr_sandbox::seam::ConfinedMode {
         }
         SandboxMode::WorkspaceWrite => fr_sandbox::seam::ConfinedMode::WorkspaceWrite,
     }
-}
-
-/// Locks one execution mutex, recovering from poisoning (the fr-tools
-/// `recover` judgment).
-fn recover<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn lock_state(inner: &Arc<ExecutionInner>) -> std::sync::MutexGuard<'_, ExecutionState> {

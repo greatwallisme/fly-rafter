@@ -34,6 +34,7 @@ use std::time::Instant;
 
 use fr_timeout::MAX_TIMER_DELAY_MS;
 
+use crate::recover;
 use crate::service::js_number;
 
 /// Credential-shaped environment names are NOT forwarded to children
@@ -446,13 +447,6 @@ fn hex6() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..6].to_owned()
 }
 
-/// Locks one mutex, recovering from poisoning (the fr-tools `recover`
-/// judgment).
-fn recover<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    lock.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// The ambient parent environment minus credential-shaped names and minus
 /// all `FR_*` names — the canonical base every harness child starts from
 /// (dsh `scrubbedParentEnv` under the FR_ ruling).
@@ -792,7 +786,7 @@ impl SubprocessHandle {
             return false;
         }
         if self.state.is_windows {
-            let slot = self.state.outcome.lock().expect("outcome lock");
+            let slot = recover(&self.state.outcome);
             return slot.outcome.is_none() && slot.failed.is_none();
         }
         self.posix_range_alive()
@@ -828,7 +822,7 @@ impl SubprocessHandle {
             // range is only empty once those facts are on the slot
             // (the dsh waitForExit contract — a released caller finds
             // the outcome already there).
-            let slot = self.state.outcome.lock().expect("outcome lock");
+            let slot = recover(&self.state.outcome);
             return slot.outcome.is_none() && slot.failed.is_none();
         }
         if self.state.direct_settled.load(Ordering::Acquire)

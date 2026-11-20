@@ -550,6 +550,7 @@ mod tests {
         ProcIntrospection, ProcessIdentity, ProcessSnapshot, SyscallInfo, parse_proc_stat,
         parse_syscall, quiescent,
     };
+    use crate::recover;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -575,64 +576,42 @@ mod tests {
 
         fn stat_entry(&self, stat: LinuxStat) {
             let pid = stat.pid;
-            self.stats
-                .lock()
-                .expect("fake lock")
-                .insert(format!("/proc/{pid}/stat"), stat);
+            recover(&self.stats).insert(format!("/proc/{pid}/stat"), stat);
         }
 
         fn insert_mem(&self, pid: i64, address: u64, bytes: Vec<u8>) {
-            self.mems
-                .lock()
-                .expect("fake lock")
-                .insert((pid, address), bytes);
+            recover(&self.mems).insert((pid, address), bytes);
         }
 
         fn insert_syscall(&self, pid: i64, tid: i64, info: SyscallInfo) {
-            self.syscalls
-                .lock()
-                .expect("fake lock")
-                .insert((pid, tid), info);
+            recover(&self.syscalls).insert((pid, tid), info);
         }
 
         fn insert_fdinfo(&self, pid: i64, tid: i64, fd: i64, text: &str) {
-            self.fdinfos
-                .lock()
-                .expect("fake lock")
-                .insert((pid, tid, fd), text.to_owned());
+            recover(&self.fdinfos).insert((pid, tid, fd), text.to_owned());
         }
 
         fn insert_device(&self, path: String, device: u32) {
-            self.devices.lock().expect("fake lock").insert(path, device);
+            recover(&self.devices).insert(path, device);
         }
     }
 
     impl ProcIntrospection for FakeProc {
         fn stat(&self, pid: i64) -> Option<LinuxStat> {
-            self.stats
-                .lock()
-                .expect("fake lock")
+            recover(&self.stats)
                 .get(&format!("/proc/{pid}/stat"))
                 .cloned()
         }
 
         fn proc_entries(&self, dir: &str) -> Option<Vec<i64>> {
             if dir == "/proc" {
-                let mut pids: Vec<i64> = self
-                    .stats
-                    .lock()
-                    .expect("fake lock")
-                    .values()
-                    .map(|stat| stat.pid)
-                    .collect();
+                let mut pids: Vec<i64> =
+                    recover(&self.stats).values().map(|stat| stat.pid).collect();
                 pids.sort_unstable();
                 return Some(pids);
             }
             let prefix = format!("{dir}/");
-            let mut tids: Vec<i64> = self
-                .syscalls
-                .lock()
-                .expect("fake lock")
+            let mut tids: Vec<i64> = recover(&self.syscalls)
                 .keys()
                 .filter_map(|(pid, tid)| {
                     let pid_word = pid.to_string();
@@ -647,45 +626,31 @@ mod tests {
         }
 
         fn read_link(&self, path: &str) -> Option<String> {
-            self.devices
-                .lock()
-                .expect("fake lock")
-                .get(path)
-                .map(|device| {
-                    if *device == 0 {
-                        "/dev/tty".to_owned()
-                    } else {
-                        format!("/dev/pts/{device}")
-                    }
-                })
+            recover(&self.devices).get(path).map(|device| {
+                if *device == 0 {
+                    "/dev/tty".to_owned()
+                } else {
+                    format!("/dev/pts/{device}")
+                }
+            })
         }
 
         fn fd_device(&self, path: &str) -> Option<u32> {
-            self.devices.lock().expect("fake lock").get(path).copied()
+            recover(&self.devices).get(path).copied()
         }
 
         fn read_syscall(&self, pid: i64, tid: i64) -> Option<SyscallInfo> {
-            self.syscalls
-                .lock()
-                .expect("fake lock")
-                .get(&(pid, tid))
-                .copied()
+            recover(&self.syscalls).get(&(pid, tid)).copied()
         }
 
         fn read_mem(&self, pid: i64, address: u64, len: usize) -> Option<Vec<u8>> {
-            self.mems
-                .lock()
-                .expect("fake lock")
+            recover(&self.mems)
                 .get(&(pid, address))
                 .map(|bytes| bytes[..len.min(bytes.len())].to_vec())
         }
 
         fn fdinfo(&self, pid: i64, tid: i64, fd: i64) -> Option<String> {
-            self.fdinfos
-                .lock()
-                .expect("fake lock")
-                .get(&(pid, tid, fd))
-                .cloned()
+            recover(&self.fdinfos).get(&(pid, tid, fd)).cloned()
         }
 
         fn signal_group(&self, _pgid: i64, _sig: i32) {}

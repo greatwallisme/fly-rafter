@@ -32,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::recover;
 use crate::terminal_session::{CloseSlot, ReadPage, SendOperation, SessionStatus, wait_close};
 
 /// The machine-routable PTY service failures (the dsh `TerminalErrorCode`;
@@ -429,7 +430,7 @@ impl TerminalRegistry {
     }
 
     fn lock(&self) -> MutexGuard<'_, RegistryState> {
-        self.state.lock().expect("registry state lock")
+        recover(&self.state)
     }
 
     /// Reads the disposing flag (test support for the mid-flight dispose).
@@ -1018,7 +1019,10 @@ impl TerminalRegistry {
                 .iter()
                 .any(|pending| tokens.contains(&pending.token) && !pending.settled)
             {
-                state = self.settled_ready.wait(state).expect("registry state lock");
+                state = self
+                    .settled_ready
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
             drop(state);
         }
@@ -1145,7 +1149,7 @@ mod tests {
     }
 
     fn open_gate(gate: &Gate) {
-        *gate.0.lock().expect("gate lock") = true;
+        *recover(&gate.0) = true;
         gate.1.notify_all();
     }
 
@@ -1177,13 +1181,23 @@ mod tests {
         }
     }
 
+    /// A process-unique fake pid. The host-exit registry is a process
+    /// global shared by every test in this binary, so a constant pid would
+    /// let two concurrent spawns collide on one registration (the retired
+    /// registration of one test would then erase the other's). A unique pid
+    /// per session keeps every `contains`/`retire` exact.
+    fn next_fake_pid() -> u32 {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1_900_000);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn fake_session(
         send_op: Option<Arc<SendOperation>>,
         close_gate: Option<Gate>,
         close_error: Option<String>,
     ) -> Arc<FakeSession> {
         Arc::new(FakeSession {
-            pid_value: Some(4242),
+            pid_value: Some(next_fake_pid()),
             status_value: Mutex::new(SessionStatus::Running),
             motd_text: "ready".to_owned(),
             closed_reasons: Mutex::new(Vec::new()),
@@ -1220,9 +1234,12 @@ mod tests {
             _spec: &BackendSpawnSpec,
         ) -> Result<Arc<dyn BackendSession>, BackendSpawnError> {
             if let Some(hold) = &self.hold {
-                let mut open = hold.0.lock().expect("spawn gate lock");
+                let mut open = recover(&hold.0);
                 while !*open {
-                    open = hold.1.wait(open).expect("spawn gate lock");
+                    open = hold
+                        .1
+                        .wait(open)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
                 drop(open);
             }
@@ -1261,10 +1278,7 @@ mod tests {
         }
 
         fn status(&self) -> SessionStatus {
-            self.status_value
-                .lock()
-                .expect("fake session status lock")
-                .clone()
+            recover(&self.status_value).clone()
         }
 
         fn motd(&self) -> String {
@@ -1301,10 +1315,7 @@ mod tests {
         }
 
         fn close(self: Arc<Self>, reason: &str) -> Arc<CloseSlot> {
-            self.closed_reasons
-                .lock()
-                .expect("fake session close lock")
-                .push(reason.to_owned());
+            recover(&self.closed_reasons).push(reason.to_owned());
             let slot = Arc::new(CloseSlot::default());
             let error = self.close_error.clone();
             if let Some(close_gate) = &self.close_gate {
@@ -1313,17 +1324,19 @@ mod tests {
                 let gate = Arc::clone(close_gate);
                 let settled_slot = Arc::clone(&slot);
                 thread::spawn(move || {
-                    let mut open = gate.0.lock().expect("close gate lock");
+                    let mut open = recover(&gate.0);
                     while !*open {
-                        open = gate.1.wait(open).expect("close gate lock");
+                        open = gate
+                            .1
+                            .wait(open)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                     drop(open);
-                    *settled_slot.result.lock().expect("close lock") =
-                        Some(error.map_or(Ok(()), Err));
+                    *recover(&settled_slot.result) = Some(error.map_or(Ok(()), Err));
                     settled_slot.ready.notify_all();
                 });
             } else {
-                *slot.result.lock().expect("close lock") = Some(error.map_or(Ok(()), Err));
+                *recover(&slot.result) = Some(error.map_or(Ok(()), Err));
                 slot.ready.notify_all();
             }
             slot
@@ -1602,11 +1615,7 @@ mod tests {
         assert_eq!(error.message, "PTY owner is no longer live");
         assert_eq!(error.code, Some(TerminalErrorCode::OwnerNotLive));
         assert_eq!(
-            session
-                .closed_reasons
-                .lock()
-                .expect("close lock")
-                .as_slice(),
+            recover(&session.closed_reasons).as_slice(),
             ["PTY spawn rolled back"]
         );
         assert_eq!(registry.list("a1"), Vec::new());
@@ -1646,11 +1655,7 @@ mod tests {
         assert_eq!(error.message, "PTY service is disposing");
         assert_eq!(error.code, Some(TerminalErrorCode::ServiceDisposing));
         assert_eq!(
-            session
-                .closed_reasons
-                .lock()
-                .expect("close lock")
-                .as_slice(),
+            recover(&session.closed_reasons).as_slice(),
             ["PTY spawn rolled back"]
         );
         disposing
@@ -1662,6 +1667,53 @@ mod tests {
         assert_eq!(after.message, "PTY service is disposing");
         assert_eq!(after.code, Some(TerminalErrorCode::ServiceDisposing));
         assert_eq!(registry.list_backends(), Vec::<String>::new());
+    }
+
+    /// The whole crate now shares one poison-recovery policy (`recover`), so
+    /// the `Condvar` waits must recover too: a notify on a poisoned state
+    /// lock must still wake the waiter and hand back the mutated state, not
+    /// hang until the timeout (the `Condvar` poison arm returns the guard, so
+    /// `into_inner` recovers the wait exactly like the plain lock).
+    #[test]
+    fn a_notified_wait_recovers_a_poisoned_state_lock() {
+        let flag = live_flag();
+        let registry = registry_with(&flag);
+        let poisoned = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || {
+                let _guard = registry.state.lock().expect("the state lock starts clean");
+                panic!("poison the registry state lock");
+            })
+            .join()
+        };
+        assert!(poisoned.is_err(), "the poisoning thread panics");
+        assert!(
+            registry.state.is_poisoned(),
+            "the registry state lock stays poisoned"
+        );
+
+        // A waiter parks on the (poisoned) lock and is woken by a notify.
+        let moving = Arc::clone(&registry);
+        let waiter = std::thread::spawn(move || {
+            // One expression so the guard is consumed by the wait rather
+            // than dropped first (the `significant_drop_tightening` read).
+            let (state, _timeout) = moving
+                .settled_ready
+                .wait_timeout(recover(&moving.state), std::time::Duration::from_secs(5))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.next_token
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        {
+            let mut state = recover(&registry.state);
+            state.next_token = 77;
+        }
+        registry.settled_ready.notify_all();
+        let seen = waiter.join().expect("the waiter joins");
+        assert_eq!(
+            seen, 77,
+            "the waiter saw the mutation, not a hang or a stale 0"
+        );
     }
 
     #[test]
@@ -1869,30 +1921,35 @@ mod tests {
     fn a_published_terminal_registers_and_retires_its_host_exit_group() {
         let flag = live_flag();
         let registry = registry_with(&flag);
-        let baseline = crate::host_exit::registered();
+        let session = fake_session(None, None, None);
+        let pid = session.pid().expect("the fake carries a pid").cast_signed();
+        // The per-pid predicates are exact even though the registry is a
+        // process global: a sibling test's registrations have other pids.
+        assert!(
+            !crate::host_exit::contains(pid),
+            "the fake pid starts unregistered"
+        );
         registered(
             &registry,
             FakeBackend {
                 backend_type: "bash".to_owned(),
                 hold: None,
                 live_flag: None,
-                result: FakeSpawnResult::Session(fake_session(None, None, None)),
+                result: FakeSpawnResult::Session(Arc::clone(&session)),
             },
         );
         let spawned = registry
             .spawn("a1", &request("bash", Some("main")))
             .expect("the spawn publishes");
-        assert_eq!(
-            crate::host_exit::registered(),
-            baseline + 1,
+        assert!(
+            crate::host_exit::contains(pid),
             "the spawned PTY group is registered for the host-exit force-stop"
         );
         registry
             .kill("a1", &spawned.session_id, "test close")
             .expect("the session closes");
-        assert_eq!(
-            crate::host_exit::registered(),
-            baseline,
+        assert!(
+            !crate::host_exit::contains(pid),
             "a closed PTY session leaves no host-exit registration behind"
         );
     }
@@ -1918,11 +1975,7 @@ mod tests {
             .dispose_owned("a1")
             .expect("the owner dispose succeeds");
         assert_eq!(
-            session
-                .closed_reasons
-                .lock()
-                .expect("close lock")
-                .as_slice(),
+            recover(&session.closed_reasons).as_slice(),
             ["PTY owner disposed"]
         );
         assert_eq!(registry.list("a1"), Vec::new());
