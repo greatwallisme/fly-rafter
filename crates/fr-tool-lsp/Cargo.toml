@@ -17,6 +17,7 @@ doctest = false
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema = { workspace = true }
 dougong-abi = { workspace = true }
+fr-timeout = { workspace = true }
 fr-wire = { workspace = true }
 percent-encoding = "2.3"
 serde = { workspace = true }

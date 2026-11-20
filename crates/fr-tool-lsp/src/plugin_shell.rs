@@ -48,9 +48,14 @@ const SECTION_ORDER: f64 = 2200.0;
 const DEFAULT_MAX_LOCATIONS: u64 = 100;
 const DEFAULT_MAX_RESULT_CHARS: u64 = 16_000;
 const DEFAULT_LSP_TIMEOUT_MS: u64 = 60_000;
-/// The ABI timer bound (the fr-timeout constant is the single source; the
-/// value is exactly representable as an integer).
-const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
+/// The ABI timer bound, from `fr-timeout`'s single source (2^31-1 is
+/// exactly representable as u64).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "2^31-1 is exactly representable as u64"
+)]
+const MAX_TIMER_DELAY_MS: u64 = fr_timeout::MAX_TIMER_DELAY_MS as u64;
 
 /// The descriptor: provide the endpoint face, consume the four dsh
 /// services (tools for the registration, lsp for the queries,
@@ -253,7 +258,9 @@ fn serve_execute(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailur
         Ok(input) => input,
         Err(error) => return Ok(body_error(error.code, &error.message)),
     };
-    let token = call.get("token").and_then(Value::as_u64).unwrap_or(0);
+    // No token is `None`, not `0`: 0 is a real dispatch slot id, so a
+    // defaulted 0 made "no token" probe slot 0 (session.md item 54).
+    let token = call.get("token").and_then(Value::as_u64);
     let Some(agent) = call.get("agent").and_then(Value::as_str) else {
         return Ok(body_error(
             "LSP_WORKSPACE_REQUIRED",
@@ -300,18 +307,47 @@ fn serve_execute(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailur
             let reply = json!({ "value": value });
             Ok(reply.to_string().into_bytes())
         }
-        Err((_status, body)) => {
-            let doc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        Err((status, body)) => {
+            // The provider's status and body are kept: a body that does not
+            // decode is still evidence, and collapsing it to the generic
+            // unavailable text hides which provider refused and why
+            // (session.md item 46).
+            let doc: Option<Value> = serde_json::from_slice(&body).ok();
+            let raw = String::from_utf8_lossy(&body);
             let code = doc
-                .get("code")
+                .as_ref()
+                .and_then(|doc| doc.get("code"))
                 .and_then(Value::as_str)
-                .unwrap_or("LSP_UNAVAILABLE");
+                .unwrap_or("LSP_INTERNAL");
             let message = doc
-                .get("message")
+                .as_ref()
+                .and_then(|doc| doc.get("message"))
                 .and_then(Value::as_str)
-                .unwrap_or("the lsp query failed");
-            Ok(body_error(code, message))
+                .map_or_else(
+                    || {
+                        format!(
+                            "lsp query failed with status {status}: {}",
+                            truncate_for_message(&raw)
+                        )
+                    },
+                    str::to_owned,
+                );
+            Ok(body_error(code, &message))
         }
+    }
+}
+
+/// A bounded spelling of an undecodable provider body for the error text.
+fn truncate_for_message(raw: &str) -> String {
+    const MAX: usize = 300;
+    let mut text: String = raw.chars().take(MAX).collect();
+    if raw.chars().count() > MAX {
+        text.push('…');
+    }
+    if text.is_empty() {
+        "(empty body)".to_owned()
+    } else {
+        text
     }
 }
 
@@ -328,6 +364,9 @@ fn body_error(code: &str, message: &str) -> Vec<u8> {
 fn serve_render(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
     let frame = decode(payload)?;
     let value = frame.get("value").cloned().unwrap_or(Value::Null);
+    // The union is closed: a missing or unknown `kind` is a malformed
+    // provider value, not a hover (falling through to hover rendered
+    // "No hover information." for every typo).
     let text = match value.get("kind").and_then(Value::as_str) {
         Some("locations") => render::format_locations(
             value
@@ -341,7 +380,17 @@ fn serve_render(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure
             shared.config.max_locations,
             shared.config.max_result_chars,
         ),
-        _ => render::format_hover(value.get("hover"), shared.config.max_result_chars),
+        Some("hover") => render::format_hover(value.get("hover"), shared.config.max_result_chars),
+        other => {
+            return Err(ShellFailure::coded(
+                STATUS_FAILED,
+                "LSP_MALFORMED_RESPONSE",
+                &format!(
+                    "render needs a \"locations\" or \"hover\" value, got {}",
+                    other.map_or_else(|| "no kind".to_owned(), |kind| format!("\"{kind}\"")),
+                ),
+            ));
+        }
     };
     Ok(json!([{ "type": "text", "text": text }])
         .to_string()

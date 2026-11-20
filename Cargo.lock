@@ -1687,6 +1687,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-schema",
+ "fr-timeout",
  "fr-wire",
  "percent-encoding",
  "serde",

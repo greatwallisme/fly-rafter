@@ -6,35 +6,18 @@ use serde_json::{Value, json};
 
 use crate::catalog_gen;
 
-/// The `lsp` parameter table (the catalog-frozen base: the four rows).
+/// The `lsp` parameter table, parsed from the catalog row (single source:
+/// the earlier hand-written twin drifted from the catalog's `required`
+/// array).
+///
+/// # Panics
+///
+/// Panics when the generated catalog constant stops being valid JSON, which
+/// is a build artefact defect (the generator emits it).
 #[must_use]
 pub fn lsp_parameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "operation": {
-                "type": "string",
-                "required": true,
-                "enum": ["goToDefinition", "findReferences", "goToImplementation", "hover"],
-                "description": catalog_gen::LSP_OPERATION_TEXT,
-            },
-            "file_path": {
-                "type": "string",
-                "required": true,
-                "description": catalog_gen::LSP_FILE_PATH_TEXT,
-            },
-            "line": {
-                "type": "number",
-                "required": true,
-                "description": catalog_gen::LSP_LINE_TEXT,
-            },
-            "character": {
-                "type": "number",
-                "required": true,
-                "description": catalog_gen::LSP_CHARACTER_TEXT,
-            },
-        },
-    })
+    serde_json::from_str(catalog_gen::LSP_PARAMETERS_JSON)
+        .expect("the generated lsp parameter table is valid JSON")
 }
 
 /// The `lsp` output contract (the dsh `defineTool` `output.schema`
@@ -52,14 +35,27 @@ pub fn lsp_output_schema() -> Value {
             "required": required,
         })
     };
-    let range = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "start": position(true),
-            "end": position(true),
-        },
-    });
+    // One range generator for both arms: the locations arm used to inline
+    // its own copy, so a change to the shared shape could miss it
+    // (session.md item 51).
+    // One generator for both arms: the locations arm used to inline its own
+    // copy, so a change to the shared shape could miss it
+    // (session.md item 51). `required` is the authoring boolean the dialect
+    // standardizer folds into an array, so `false` must stay absent.
+    let range = |required: bool| {
+        let mut shape = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "start": position(true),
+                "end": position(true),
+            },
+        });
+        if required {
+            shape["required"] = json!(true);
+        }
+        shape
+    };
     json!({
         "oneOf": [
             {
@@ -75,15 +71,7 @@ pub fn lsp_output_schema() -> Value {
                             "additionalProperties": false,
                             "properties": {
                                 "uri": { "type": "string", "required": true },
-                                "range": {
-                                    "type": "object",
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "start": position(true),
-                                        "end": position(true),
-                                    },
-                                    "required": true,
-                                },
+                                "range": range(true),
                             },
                         },
                     },
@@ -104,7 +92,7 @@ pub fn lsp_output_schema() -> Value {
                                 "additionalProperties": false,
                                 "properties": {
                                     "contents": { "type": "string", "required": true },
-                                    "range": range,
+                                    "range": range(false),
                                 },
                             },
                         ],
@@ -141,13 +129,20 @@ mod tests {
                 "hover"
             ])
         );
-        assert_eq!(keys["operation"]["required"], serde_json::json!(true));
-        assert_eq!(keys["file_path"]["required"], serde_json::json!(true));
+        assert_eq!(
+            parameters["required"],
+            serde_json::json!(["operation", "file_path", "line", "character"]),
+            "the catalog's required array is the single source"
+        );
         assert_eq!(keys["line"]["type"], serde_json::json!("number"));
         assert_eq!(keys["character"]["type"], serde_json::json!("number"));
         assert_eq!(
             keys["operation"]["description"],
             serde_json::json!(catalog_gen::LSP_OPERATION_TEXT)
+        );
+        assert_eq!(
+            keys["file_path"]["description"],
+            serde_json::json!(catalog_gen::LSP_FILE_PATH_TEXT)
         );
         let output = super::lsp_output_schema();
         let arms = output["oneOf"].as_array().expect("two arms");

@@ -47,10 +47,21 @@ pub fn standardize_required(value: &mut serde_json::Value) {
             if object.get("required").and_then(serde_json::Value::as_bool) == Some(true) {
                 object.remove("required");
             }
+            // Merge with an array the schema already carried: `or_insert`
+            // kept only the original, so a property-level `required: true`
+            // beside a mixed `required: [...]` was silently dropped
+            // (session.md item 52).
             if !required.is_empty() {
-                object
+                let merged = object
                     .entry("required")
-                    .or_insert(serde_json::Value::Array(required));
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let serde_json::Value::Array(existing) = merged {
+                    for name in required {
+                        if !existing.contains(&name) {
+                            existing.push(name);
+                        }
+                    }
+                }
             }
         }
         serde_json::Value::Array(items) => {
@@ -65,6 +76,31 @@ pub fn standardize_required(value: &mut serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    /// A schema carrying both an existing `required` array and a
+    /// property-level boolean merges them; `or_insert` used to keep only the
+    /// array and drop the property (session.md item 52).
+    #[test]
+    fn standardize_required_merges_into_an_existing_array() {
+        let mut mixed = json!({
+            "type": "object",
+            "required": ["a"],
+            "properties": {
+                "a": { "type": "string" },
+                "b": { "type": "string", "required": true },
+            },
+        });
+        super::standardize_required(&mut mixed);
+        let required: Vec<String> = mixed["required"]
+            .as_array()
+            .expect("required array")
+            .iter()
+            .map(|value| value.as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert!(required.contains(&"a".to_owned()), "{required:?}");
+        assert!(required.contains(&"b".to_owned()), "{required:?}");
+        assert_eq!(required.len(), 2, "no duplicates: {required:?}");
+    }
 
     /// The conversion folds property-level booleans into the object-level
     /// array and leaves already-standard schemas untouched.

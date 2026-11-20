@@ -8,13 +8,22 @@
 
 use serde_json::{Value, json};
 
-/// The four operations (dsh `LSP_OPERATIONS`).
-pub const LSP_OPERATIONS: [&str; 4] = [
-    "goToDefinition",
-    "findReferences",
-    "goToImplementation",
-    "hover",
-];
+/// The four operation labels, derived from the wire vocabulary (the single
+/// source: `fr_wire::services::lsp::LspOperation`).
+///
+/// The earlier hand-written list could drift from the wire enum
+/// (session.md item 50).
+#[must_use]
+pub fn lsp_operations() -> [&'static str; 4] {
+    let mut labels = [""; 4];
+    for (slot, operation) in labels
+        .iter_mut()
+        .zip(fr_wire::services::lsp::LspOperation::ALL)
+    {
+        *slot = operation.label();
+    }
+    labels
+}
 
 /// The `LspError` carrier name (the dsh `HarnessError` family).
 pub const LSP_ERROR_NAME: &str = "LspError";
@@ -40,7 +49,7 @@ impl ParseError {
 /// Validated `lsp` arguments after the coordinate checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspInput {
-    /// One of [`LSP_OPERATIONS`].
+    /// One of [`lsp_operations`].
     pub operation: String,
     /// The source file to query.
     pub file_path: String,
@@ -61,10 +70,10 @@ pub fn parse_args(arguments: &Value) -> Result<LspInput, ParseError> {
         .get("operation")
         .and_then(Value::as_str)
         .ok_or_else(|| ParseError::bad_request("operation must be a string".to_owned()))?;
-    if !LSP_OPERATIONS.contains(&operation) {
+    if !lsp_operations().contains(&operation) {
         return Err(ParseError::bad_request(format!(
             "operation must be one of {}",
-            LSP_OPERATIONS.join(", ")
+            lsp_operations().join(", ")
         )));
     }
     let file_path = arguments
@@ -124,8 +133,11 @@ pub fn format_locations(
         .collect();
     let omitted = items.len() - shown.len();
     let mut lines: Vec<String> = Vec::new();
-    let mut grouped: std::collections::BTreeMap<String, Vec<String>> =
-        std::collections::BTreeMap::new();
+    // Insertion-ordered groups: the reference renders paths in their first
+    // occurrence order, and a `BTreeMap` re-sorted them lexicographically
+    // (session.md item 48). The list is capped by `max_locations`, so the
+    // linear lookup per entry is bounded.
+    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
     for location in &shown {
         let uri = location
             .get("uri")
@@ -139,9 +151,12 @@ pub fn format_locations(
         let character = range.get("character").and_then(Value::as_i64).unwrap_or(0) + 1;
         let path = render_uri(uri, workspace_uri);
         let entry = format!("{path}:{line}:{character}");
-        grouped.entry(path).or_default().push(entry);
+        match grouped.iter_mut().find(|(key, _)| *key == path) {
+            Some((_, entries)) => entries.push(entry),
+            None => grouped.push((path, vec![entry])),
+        }
     }
-    for entries in grouped.values() {
+    for (_, entries) in &grouped {
         lines.extend(entries.iter().cloned());
     }
     if omitted > 0 {
@@ -164,20 +179,44 @@ pub fn format_hover(hover: Option<&Value>, max_result_chars: u64) -> String {
     bound_result(&text, max_result_chars, "hover")
 }
 
+/// The UTF-16 code-unit length (JS `string.length`).
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The longest prefix of `text` no longer than `units` UTF-16 code units
+/// (never splitting a surrogate pair, so the result stays valid text).
+fn take_utf16(text: &str, units: usize) -> String {
+    let mut used = 0;
+    let mut end = 0;
+    for (index, character) in text.char_indices() {
+        let width = character.len_utf16();
+        if used + width > units {
+            break;
+        }
+        used += width;
+        end = index + character.len_utf8();
+    }
+    text[..end].to_owned()
+}
+
 /// Bounds a complete rendered result, keeping the notice inside the cap
 /// (dsh `boundResult`).
 #[must_use]
 pub fn bound_result(text: &str, max_chars: u64, label: &str) -> String {
     let max = usize::try_from(max_chars).unwrap_or(usize::MAX);
-    if text.chars().count() <= max {
+    // The dsh cap counts UTF-16 code units (JS `string.length`), so a
+    // non-BMP character costs two; char counting let a result exceed the
+    // configured bound by up to 2x on astral text (session.md item 49).
+    if utf16_len(text) <= max {
         return text.to_owned();
     }
     let notice = format!("\n… {label} truncated (limit {max_chars} characters).");
-    if notice.chars().count() >= max {
-        return notice.chars().take(max).collect();
+    if utf16_len(&notice) >= max {
+        return take_utf16(&notice, max);
     }
-    let keep = max - notice.chars().count();
-    format!("{}{notice}", text.chars().take(keep).collect::<String>())
+    let keep = max - utf16_len(&notice);
+    format!("{}{notice}", take_utf16(text, keep))
 }
 
 /// Resolves a location URI for display (dsh `renderUri`): a `file:` URI
@@ -241,12 +280,18 @@ pub fn present_call(arguments: &Value) -> Value {
         .get("file_path")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let line = arguments.get("line").cloned().unwrap_or(Value::Null);
-    let character = arguments.get("character").cloned().unwrap_or(Value::Null);
+    let line = arguments.get("line").and_then(Value::as_i64);
+    let character = arguments.get("character").and_then(Value::as_i64);
+    // A missing coordinate renders no `:null` segment: the card title named
+    // a position the call does not have (session.md Nit-55).
+    let position = match (line, character) {
+        (Some(line), Some(character)) => format!(":{line}:{character}"),
+        _ => String::new(),
+    };
     json!({
         "card": "generic",
         "kind": "search",
-        "title": format!("LSP {operation} {file_path}:{line}:{character}"),
+        "title": format!("LSP {operation} {file_path}{position}"),
         "locations": [{ "path": file_path, "line": line }],
     })
 }
@@ -283,6 +328,35 @@ mod tests {
         }))
         .expect("valid input");
         assert_eq!((input.line, input.character), (2, 6));
+    }
+
+    /// Grouping keeps first-occurrence order, the cap counts UTF-16 code
+    /// units, and a missing coordinate leaves no `:null` in the card title
+    /// (session.md items 48, 49, 55).
+    #[test]
+    fn render_orders_groups_and_bounds_by_utf16() {
+        let locations = json!([
+            { "uri": "file:///w/z.rs", "range": { "start": { "line": 0, "character": 0 } } },
+            { "uri": "file:///w/a.rs", "range": { "start": { "line": 0, "character": 0 } } },
+        ]);
+        let rendered = format_locations(locations, "file:///w", 100, 16_000);
+        let z = rendered.find("z.rs").expect("z.rs row");
+        let a = rendered.find("a.rs").expect("a.rs row");
+        assert!(
+            z < a,
+            "first-occurrence order, not lexicographic: {rendered}"
+        );
+
+        // Three astral characters are six UTF-16 units: a cap of 5 must
+        // truncate, while a char-count cap would have kept all three.
+        let text = "\u{1F600}\u{1F600}\u{1F600}";
+        let bounded = bound_result(text, 5, "hover");
+        assert_ne!(bounded, text, "the UTF-16 cap truncates: {bounded}");
+        assert!(bounded.encode_utf16().count() <= 5 || bounded.starts_with('\n'));
+
+        let card = present_call(&json!({ "operation": "hover", "file_path": "a.rs" }));
+        assert_eq!(card["title"], json!("LSP hover a.rs"));
+        assert!(!card["title"].as_str().unwrap_or_default().contains("null"));
     }
 
     /// The render family pins the grouping, the omission marker, the hover

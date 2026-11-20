@@ -270,6 +270,41 @@ fn render_and_present_serve_the_fabric_shapes() {
     assert_eq!(card["title"], json!("LSP hover a.rs:2:3"));
 }
 
+/// The render union is closed: a missing or unknown `kind` refuses instead
+/// of falling through to the hover arm (session.md item 45).
+#[test]
+fn render_refuses_an_unknown_kind() {
+    let fake = fake_host();
+    let shared = shared_for(fake);
+    for value in [
+        json!({ "hover": {"contents": "x"} }),
+        json!({ "kind": "locatons" }),
+    ] {
+        let failure = dispatch(
+            &shared,
+            METHOD_RENDER,
+            json!({ "value": value }).to_string().as_bytes(),
+        )
+        .expect_err("a closed union refuses");
+        let doc: Value = serde_json::from_slice(&failure.body).expect("error body");
+        assert_eq!(doc["code"], json!("LSP_MALFORMED_RESPONSE"));
+    }
+    // Both real arms still render.
+    for value in [
+        json!({ "kind": "hover", "hover": {"contents": "text"} }),
+        json!({ "kind": "locations", "locations": [], "resolvedWorkspaceUri": "file:///w" }),
+    ] {
+        let reply = dispatch(
+            &shared,
+            METHOD_RENDER,
+            json!({ "value": value }).to_string().as_bytes(),
+        )
+        .expect("the real arm renders");
+        let blocks: Value = serde_json::from_slice(&reply).expect("reply");
+        assert_eq!(blocks[0]["type"], json!("text"));
+    }
+}
+
 /// A disposed state refuses through the export entry: the `closed` flag is
 /// only reachable through `call`, so the assertion runs the real boundary
 /// instead of reading back the flag it just wrote.

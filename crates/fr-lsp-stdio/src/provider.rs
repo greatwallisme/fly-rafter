@@ -203,6 +203,10 @@ pub struct QueryRequest {
     pub abort_token: Option<u64>,
 }
 
+/// How long one queue-acquire attempt parks before the abort probe is
+/// re-checked (the queue wait must stay cancellable).
+const QUEUE_POLL_SLICE_MS: Duration = Duration::from_millis(10);
+
 /// How long one reply wait parks when an abort probe must be re-checked.
 const WAIT_SLICE_MS: Duration = Duration::from_millis(50);
 
@@ -1054,12 +1058,7 @@ impl Provider {
                     .or_insert_with(|| Arc::new(Mutex::new(()))),
             )
         };
-        // The workspace queue serializes one full lifecycle by design.
-        // Poison recovery: the queue guard is a plain `Mutex<()>` (see
-        // the `queues` recovery above).
-        let _serialized = queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serialized = Self::acquire_workspace_queue(&queue, request, abort)?;
         if self.disposed.load(Ordering::Acquire) {
             return Err(ProviderError::new(
                 "LSP_DISPOSED",
@@ -1124,6 +1123,40 @@ impl Provider {
                     instance.dispose();
                 }
                 Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Waits for the workspace queue with the abort probe re-checked
+    /// between slices: a cancelled call must not block on the whole queue
+    /// hold (the contract-deviation item).
+    fn acquire_workspace_queue<'a>(
+        queue: &'a Mutex<()>,
+        request: &QueryRequest,
+        abort: &dyn AbortProbe,
+    ) -> Result<std::sync::MutexGuard<'a, ()>, ProviderError> {
+        let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
+        loop {
+            match queue.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    return Ok(poisoned.into_inner());
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if cancelled_before_io(abort, request.abort_token) {
+                        return Err(ProviderError::new(
+                            "LSP_ABORTED",
+                            "query aborted while waiting for the workspace queue",
+                        ));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(ProviderError::new(
+                            "LSP_ABORTED",
+                            "the workspace queue did not free within the budget",
+                        ));
+                    }
+                    std::thread::sleep(QUEUE_POLL_SLICE_MS);
+                }
             }
         }
     }
@@ -1663,6 +1696,57 @@ mod tests {
         request.operation = LspOperation::GoToDefinition;
         let result = provider.query(&request, faces.as_ref()).expect("resolved");
         assert_eq!(result["kind"], json!("locations"));
+    }
+
+    /// A query waiting for the workspace queue answers cancellation within
+    /// one poll slice instead of blocking on the whole queue hold (the
+    /// contract-deviation item). The probe reports "live" until the query is
+    /// already waiting, so the cancellation can only be observed by the
+    /// queue-wait poll.
+    #[test]
+    fn lsp_stdio_queue_wait_honours_the_abort_probe() {
+        /// Reports live for the first `live_calls` probes, then aborted.
+        struct LateProbe {
+            live_calls: std::sync::atomic::AtomicUsize,
+        }
+
+        impl AbortProbe for LateProbe {
+            fn state(&self, _token: u64) -> Result<(bool, Option<String>), String> {
+                let seen = self
+                    .live_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok((seen >= 1, None))
+            }
+        }
+
+        let faces = FakeFaces::new(capable(json!(null)));
+        let provider = Arc::new(build_provider(&faces));
+        let queue = {
+            let mut queues = provider.queues.lock().unwrap_or_else(|_| panic!("queues"));
+            Arc::clone(
+                queues
+                    .entry("/ws".to_owned())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let held = std::thread::spawn(move || {
+            let _guard = queue.lock().expect("hold the queue");
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let probe = LateProbe {
+            live_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let started = Instant::now();
+        let error = provider
+            .query(&request(), &probe)
+            .expect_err("aborted during the wait");
+        assert_eq!(error.code, "LSP_ABORTED");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "answered within a slice, not after the queue hold"
+        );
+        held.join().expect("holder thread");
     }
 
     /// Concurrent writers never reach the pipe at once: the write lock
