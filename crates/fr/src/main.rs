@@ -183,7 +183,11 @@ fn run_boot_invocation(invocation: &fr::assembly::BootInvocation) -> ExitCode {
     ) {
         Ok(environment) => environment,
         Err(error) => {
-            eprintln!("fr: {error}");
+            // The config errors carry their own full `${bin}: ` prefix
+            // (dsh throws carry the whole line), so printing bare avoids
+            // the doubled `fr: fr: ` (foundation.md item 13 — the same
+            // convention run_dump already uses).
+            eprintln!("{error}");
             return ExitCode::from(1);
         }
     };

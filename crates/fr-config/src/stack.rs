@@ -250,6 +250,26 @@ pub fn read_profile_manifest(bin: &str, dir: &Path) -> Result<Vec<String>> {
                                 path.display()
                             ))
                         })?;
+                    // A duplicated KNOWN bundle name would load the same
+                    // bundle twice and die inside the loader with a bare
+                    // "duplicate plugin name" that names neither the
+                    // profile nor the offending entry — refuse here where
+                    // both are known (config.md item 12). A duplicated
+                    // unknown name keeps dsh's skip-not-refuse semantics:
+                    // unknown bundles skip into skipped_bundles either way,
+                    // and the second copy's skip warning is harmless, so
+                    // refusing would strand an on-disk manifest on a
+                    // behavioral 1:1 divergence (gate finding
+                    // parity-regression).
+                    if bundles.iter().any(|existing| existing == name)
+                        && builtin_bundle_yaml(name).is_some()
+                    {
+                        return Err(Error::Profile(format!(
+                            "{}: duplicate bundle {} in bundles",
+                            path.display(),
+                            json_quote(name)
+                        )));
+                    }
                     bundles.push(name.to_owned());
                 }
             }
@@ -867,6 +887,29 @@ mod tests {
             read_profile_manifest("fr", &dir).is_err(),
             "empty name rejected"
         );
+        // A duplicated bundle name refuses at the manifest, where the
+        // profile path and the offending name are both known — not inside
+        // the loader's bare "duplicate plugin name" (config.md item 12).
+        fs::write(&manifest, "bundles: [headless, headless]\n")
+            .unwrap_or_else(|e| panic!("write failed: {e}"));
+        let error = read_profile_manifest("fr", &dir).expect_err("duplicate bundle refuses");
+        let message = error.to_string();
+        assert!(
+            message.contains("duplicate bundle \"headless\" in bundles"),
+            "dedup refusal expected, got: {message}"
+        );
+        assert!(
+            message.contains("profile.yml"),
+            "the refusal names the manifest path, got: {message}"
+        );
+        // A duplicated UNKNOWN bundle keeps dsh's skip-not-refuse
+        // semantics: unknown names skip into skipped_bundles either way
+        // (gate finding parity-regression).
+        fs::write(&manifest, "bundles: [x-nope, x-nope]\n")
+            .unwrap_or_else(|e| panic!("write failed: {e}"));
+        let unknown_dupe = read_profile_manifest("fr", &dir)
+            .unwrap_or_else(|e| panic!("unknown duplicate must not refuse: {e}"));
+        assert_eq!(unknown_dupe, vec!["x-nope".to_owned(), "x-nope".to_owned()]);
         fs::write(&manifest, "- a\n- b\n").unwrap_or_else(|e| panic!("write failed: {e}"));
         assert!(
             read_profile_manifest("fr", &dir).is_err(),

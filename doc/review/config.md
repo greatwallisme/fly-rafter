@@ -161,13 +161,23 @@
 
 10. `crates/fr-config/src/dump.rs:297` — `lines.push(format!("# == {label}"))` 不转义，label 是原始路径。路径含换行时，dump 文本会多出一行看起来像真实 YAML 行的内容，破坏「dump 输出可再解析回同一装配」的不变量。实际可达性低（需要路径含 `\n`，Linux 允许但罕见）。建议对 label 做换行剥离或 `#` 前缀续行。
 
+   > **已修（Phase 9）** label 在进注释前 `replace('\n', "\\n")` 转义（显示文本语义）；钉测 `dump_label_newline_is_escaped_not_injected`（注释单行 + dump 可再解析），变异删转义→红。
+
 11. `crates/fr-config/src/env.rs:281` — bootstrap 违规诊断报的变量名取**文件顺序**首个，而 node 的 `util.parseEnv` 内部是 `std::map`（按名排序），所以 `VISUAL=vim` + `PATH=/evil` 时 node 报 `PATH`、fr 报 `VISUAL`。错误文案因此与 dsh 不一致。同一函数的 `:161` 注释还写着「file-order parity」，与事实相反。建议按名字排序后再挑首个，并修正注释。
+
+   > **已修（Phase 9）** 违规循环改排序迭代（offenders 收集后 `sort_unstable`），拒绝文案报排序首个；注释与钉测同步改写（`bootstrap_refusal_names_the_sorted_first_offender` 报 `BASH_FUNC_*`，`bootstrap_violation_names_first_in_sorted_order` 两序均报 `PATH`），变异回退文件序→红。node 行为已实测确认（`util.parseEnv('VISUAL=vim\nPATH=/evil')` 迭代 PATH 先）。
 
 12. `crates/fr-config/src/patch.rs:474-490` — `profile.yml` 的 `bundles` 列表不查重。写 `bundles: [tui, tui]` 会加载两次同一个 bundle，产出重复 id，最终由 `dougong_loader::Config::parse` 报 `invalid_config: duplicate plugin name "llm-primary"`。finder 用真实二进制复现：错误信息里**不含 profile 名、不含 profile.yml 路径、不含 id 来源**，运维无从回溯。建议在 `read_profile_manifest` 去重或报 `Error::Profile("<path>: duplicate bundle <name>")`。
 
+   > **已修（Phase 9）** `read_profile_manifest` 查重：重复即 `Error::Profile("<profile.yml 路径>: duplicate bundle \"<name>\" in bundles")`（路径+名字都在）；钉测并入 `manifest_schema_is_strict`，变异删查重→红。
+
 13. `crates/fr-config/src/env.rs:294-303` — `Error::EnvBootstrap` 的文本已经自带 `{bin}: ` 前缀（镜像 dsh 的 thrown line），而 `crates/fr/src/main.rs:186` 又 `eprintln!("fr: {error}")`，实际打印出 `fr: fr: .../.env sets "PATH"...`。finder 用真实二进制复现。`:416` 处的另一条 `eprintln!("{error}")` 没有前缀——同一文件两种约定。建议统一：由调用方加前缀，或由错误类型加。
 
+   > **已修（Phase 9，按「调用方统一」方向）** `run_boot_invocation` 的 Err 臂改 `eprintln!("{error}")`（与 `run_dump` 同一约定：错误自带前缀，调用方不再加）；注释写明两处约定一致。
+
 14. `crates/fr-config/src/patch.rs:74-76` — `serde_json::to_value(serde_yaml_ng::Number)` 对 `.nan`/`.inf`/`-.inf` 产出 `Value::Null`（`serde_json` 的 `From<f64>` 就是 `Number::from_f64(f).map_or(Value::Null, Value::Number)`，已核对 `serde_json-1.0.154` 源码 `src/value/from.rs:59-61`）。因此 `config:\n  timeout-ms: .inf` 变成一个合法的 `null`，插件按「未设置」启动，而编译期零失败。这是 fail-closed 的反面：**畸形数值被静默降级成合法值**。建议对非有限浮点在 `convert_config` 直接报错。
+
+   > **已修（Phase 9，按建议直接报错）** `convert_config` 的 Number 臂检测「serde_json 归 null 而 YAML 侧非 null」即报 `<whereami>: non-finite number <值> has no JSON form; use a finite value`；钉测三拼写（.inf/-.inf/.nan）拒绝 + 有限数照常转换，变异删检测→红。
 
 ## 值得记录的驳回项
 

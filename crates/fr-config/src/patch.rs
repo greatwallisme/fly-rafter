@@ -72,7 +72,23 @@ fn convert_config(
         serde_yaml_ng::Value::Null => Ok(Value::Null),
         serde_yaml_ng::Value::Bool(flag) => Ok(Value::Bool(*flag)),
         serde_yaml_ng::Value::Number(number) => {
-            serde_json::to_value(number).map_err(|e| format!("{whereami}: unsupported number: {e}"))
+            // YAML's `.inf`/`.nan`/`-.inf` decode to non-finite f64, and
+            // `serde_json::to_value` maps those to `Value::Null` (its
+            // `From<f64>` has no JSON representation for them). Silently
+            // producing a legal `null` would start the plugin on
+            // "unset" for a malformed number — the opposite of
+            // fail-closed — so non-finite numbers refuse with the key
+            // context (config.md item 14).
+            let value = serde_json::to_value(number)
+                .map_err(|e| format!("{whereami}: unsupported number: {e}"))?;
+            if value.is_null() {
+                let rendered = number.to_string();
+                return Err(format!(
+                    "{whereami}: non-finite number {rendered} has no JSON form; \
+                     use a finite value"
+                ));
+            }
+            Ok(value)
         }
         serde_yaml_ng::Value::Sequence(items) => {
             let mut out = Vec::with_capacity(items.len());
@@ -1180,5 +1196,32 @@ mod tests {
         assert_eq!(plugins.len(), 1);
         assert_eq!(plugins[0]["name"], "llm");
         assert_eq!(plugins[0]["config"], Value::Null);
+    }
+    /// YAML `.inf`/`.nan` decode to non-finite f64, which `serde_json`
+    /// maps to a legal `null` — a malformed number silently becoming
+    /// "unset" is the opposite of fail-closed. The conversion refuses
+    /// instead (config.md item 14).
+    #[test]
+    fn non_finite_config_numbers_refuse_instead_of_becoming_null() {
+        let ctx = EvalContext::neutral();
+        for spelling in [".inf", "-.inf", ".nan"] {
+            let value: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(spelling).unwrap_or_else(|e| panic!("{spelling}: {e}"));
+            let error =
+                convert_config(&value, &ctx, "row 1 config").expect_err("{spelling} refuses");
+            assert!(
+                error.contains("non-finite number"),
+                "{spelling}: refusal expected, got: {error}"
+            );
+            assert!(
+                error.contains("row 1 config"),
+                "{spelling}: the key context rides in the message, got: {error}"
+            );
+        }
+        // A finite number still converts.
+        let finite: serde_yaml_ng::Value = serde_yaml_ng::from_str("42").expect("finite parses");
+        let converted =
+            convert_config(&finite, &ctx, "row 1 config").unwrap_or_else(|e| panic!("finite: {e}"));
+        assert_eq!(converted, serde_json::json!(42));
     }
 }

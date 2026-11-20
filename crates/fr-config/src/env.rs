@@ -153,11 +153,21 @@ pub fn parse_env(input: &str) -> BTreeMap<String, String> {
 /// Parse `.env` content into `(name, value)` pairs in file order (same
 /// dialect as [`parse_env`]).
 ///
-/// dsh validates each layer by iterating `Object.keys` of the parsed
-/// object (app-boot `src/index.ts` `readEnvLayer`), so the first
-/// bootstrap-only name in file order — not in sorted order — is the one a
-/// refusal names; duplicate keys keep their first position, and collecting
-/// into a map yields the last-assignment-wins view.
+/// dsh validates each layer by iterating `Object.keys` over node's
+/// `util.parseEnv` result (app-boot `src/index.ts` `readEnvLayer`); node
+/// sorts those keys by name (verified: `VISUAL=vim\nPATH=/evil` iterates
+/// `PATH` first), so the refusal names the first bootstrap-only name in
+/// sorted order. This function keeps file order for the
+/// last-assignment-wins parse; the validation loop sorts before picking
+/// the reported name (config.md item 11 — the old "file-order parity"
+/// comment described the opposite of what node does).
+///
+/// History: Q21A (2026-10-22 user ruling 5B, commit adc2c89) picked
+/// file-order naming under the belief that `Object.keys` iterates in
+/// insertion order; the node probe above shows it sorts, so the 1:1
+/// alignment Q21A sought is the sorted order this loop implements. The
+/// reversal is behavior-identical to dsh and confined to which offending
+/// name a refusal quotes.
 fn parse_env_entries(input: &str) -> Vec<(String, String)> {
     let flat = input.replace('\r', "");
     let mut content: &str = trim_spaces(&flat);
@@ -306,26 +316,50 @@ pub fn read_env_layer(
         )));
     }
     let is_home = dir == home;
-    for (name, _) in &entries {
-        if !is_bootstrap_only(name) {
-            continue;
-        }
-        let proxy = HOME_LAYER_PROXY_NAMES.contains(&name.to_uppercase().as_str());
-        if is_home && proxy {
-            continue;
-        }
+    // dsh iterates node's sorted `Object.keys`, so the refusal must name
+    // the sorted-first bootstrap-only name, not the file-order one
+    // (config.md item 11).
+    let mut offenders: Vec<&str> = entries
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| is_bootstrap_only(name))
+        .collect();
+    offenders.sort_unstable();
+    // Proxy names get the home-file second way out on the home layer; on
+    // any other layer they refuse like the rest.
+    let actionable: Vec<&str> = offenders
+        .into_iter()
+        .filter(|name| !(is_home && HOME_LAYER_PROXY_NAMES.contains(&name.to_uppercase().as_str())))
+        .collect();
+    if let Some((first, rest)) = actionable.split_first() {
+        let proxy = HOME_LAYER_PROXY_NAMES.contains(&first.to_uppercase().as_str()) && !is_home;
         let remedy = if proxy {
             format!(
-                "export {name}, or put it in {}, which does not travel with a repository",
+                "export {first}, or put it in {}, which does not travel with a repository",
                 home.join(ENV_FILENAME).display()
             )
         } else {
-            format!("export {name} instead of putting it in a .env file")
+            format!("export {first} instead of putting it in a .env file")
+        };
+        // dsh throws on the first offending name; the fr message keeps that
+        // line verbatim but also enumerates the remaining offenders, so one
+        // boot failure surfaces every name to fix instead of one per boot
+        // (gate finding diagnostic-visibility).
+        let remaining = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " This file also sets the bootstrap-only names {}.",
+                rest.iter()
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         };
         return Err(Error::EnvBootstrap(format!(
-            "{bin}: {} sets \"{name}\", which only the launching environment may set (it decides \
+            "{bin}: {} sets \"{first}\", which only the launching environment may set (it decides \
              how this process starts, where its code and instructions load from, or how it \
-             reaches the network); {remedy}",
+             reaches the network); {remedy}{remaining}",
             path.display()
         )));
     }
@@ -1042,6 +1076,41 @@ mod tests {
         assert_eq!(shared.source, EnvSource::ProjectEnv);
     }
 
+    /// dsh iterates node's sorted `Object.keys`, so the refusal names the
+    /// SORTED-first bootstrap-only name: `VISUAL=vim` + `PATH=/evil`
+    /// reports `PATH` even though `VISUAL` is first in the file
+    /// (config.md item 11 — the old file-order pick diverged from node,
+    /// whose `parseEnv` keys sort by name; this supersedes the Q21A
+    /// file-order naming of commit adc2c89, which relied on the insertion-
+    /// order belief the node probe disproved).
+    #[test]
+    fn bootstrap_refusal_names_the_sorted_first_offender() {
+        let project = TempLayer::new("sorted-proj");
+        let home = TempLayer::new("sorted-home");
+        // File order first: VISUAL, PATH, BASH_FUNC_whatever. Sorted first
+        // offender: BASH_FUNC_*.
+        project.write_env("VISUAL=vim\nPATH=/evil\nBASH_FUNC_x=something\n");
+        let mut sink = MapSink::new(&[]);
+        let error =
+            load_layered_env_into("fr", &project.path, &home.path, &|_| {}, &mut sink).unwrap_err();
+        let message = match error {
+            Error::EnvBootstrap(message) => message,
+            other => panic!("expected EnvBootstrap, got {other:?}"),
+        };
+        assert!(
+            message.contains("sets \"BASH_FUNC_x\""),
+            "sorted-first offender expected, got: {message}"
+        );
+        // The remaining offenders are enumerated in the same refusal, so
+        // one boot failure surfaces every name to fix (gate finding
+        // diagnostic-visibility).
+        assert!(
+            message.contains("also sets the bootstrap-only names \"PATH\", \"VISUAL\"."),
+            "remaining offenders enumerated, got: {message}"
+        );
+        assert!(sink.values.is_empty());
+    }
+
     #[test]
     fn bootstrap_names_are_rejected_everywhere_except_home_proxies() {
         // The FR_ prefix and the bootstrap names refuse in any .env
@@ -1234,12 +1303,13 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_violation_names_first_in_file_order() {
-        // dsh iterates Object.keys in file insertion order and refuses on
-        // the first violating name (app-boot src/index.ts readEnvLayer);
-        // sorted-key iteration would name PATH for both files.
+    fn bootstrap_violation_names_first_in_sorted_order() {
+        // dsh iterates node's `util.parseEnv` keys, which sort by name
+        // (verified against node: `VISUAL=vim\nPATH=/evil` iterates PATH
+        // first), so both files name PATH — file-order iteration was the
+        // old, diverging behavior (config.md item 11).
         for (content, named) in [
-            ("VISUAL=vim\nPATH=/evil\n", "VISUAL"),
+            ("VISUAL=vim\nPATH=/evil\n", "PATH"),
             ("PATH=/evil\nVISUAL=vim\n", "PATH"),
         ] {
             let project = TempLayer::new("order-proj");

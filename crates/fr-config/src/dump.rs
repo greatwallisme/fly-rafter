@@ -255,6 +255,14 @@ struct RowOrigin {
 /// Renders the composed rows grouped under one source-and-patches comment per
 /// contiguous run (dsh `groupedDump`): the output stays one loadable YAML
 /// document while showing which section comes from which file.
+///
+/// The label is sanitized before it enters a comment line: a path with an
+/// embedded newline would otherwise inject a line that reads as real YAML
+/// and break the "dump output re-parses to the same assembly" invariant
+/// (Linux allows newline-in-filenames even though they are rare —
+/// config.md item 10). Each newline becomes ` \\n` (a literal
+/// backslash-n), matching how the label is display text, not a path to
+/// resolve again.
 fn grouped_dump(composed: &[Value], origins: &[RowOrigin]) -> Result<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
@@ -269,6 +277,19 @@ fn grouped_dump(composed: &[Value], origins: &[RowOrigin]) -> Result<String> {
                 record.patched_by.join(", ")
             )
         };
+        // libyaml's IS_BREAK ends a line at \r, \n, U+2028, and U+2029
+        // (unsafe-libyaml src/macros.rs), so all four must be escaped or a
+        // path carrying one injects a non-comment line into the dump
+        // (gate findings: yaml-comment-injection, incomplete-label-escaping).
+        // Sanitizing BEFORE the group comparison keeps two distinct raw
+        // labels from colliding into one provenance group
+        // (provenance-group-collision): the escape preserves the source's
+        // distinctness because the mapping is injective on the escaped set.
+        let label = label
+            .replace('\r', "\\r")
+            .replace('\n', "\\n")
+            .replace('\u{2028}', "\\u{2028}")
+            .replace('\u{2029}', "\\u{2029}");
         if current.as_ref() != Some(&label) {
             flush_group(&mut lines, &mut group, current.take())?;
             current = Some(label);
@@ -1806,5 +1827,52 @@ mod tests {
             first.message,
             "Selected profile bundle \"missing-bundle\" could not be loaded; repair or remove its bundle selection."
         );
+    }
+    /// A label carrying an embedded line break (LF or CR — libyaml's
+    /// `IS_BREAK` set) must not inject a line that reads as real YAML: the
+    /// dump stays one re-parsable document and the break shows escaped
+    /// (config.md item 10; gate findings yaml-comment-injection /
+    /// incomplete-label-escaping / provenance-group-collision).
+    #[test]
+    fn dump_label_newline_is_escaped_not_injected() {
+        let row = serde_yaml_ng::Value::Mapping(serde_yaml_ng::Mapping::from_iter([(
+            serde_yaml_ng::Value::String("id".to_owned()),
+            serde_yaml_ng::Value::String("a".to_owned()),
+        )]));
+        let dump = grouped_dump(
+            &[row],
+            &[RowOrigin {
+                origin: "base\nyml".to_owned(),
+                patched_by: Vec::new(),
+            }],
+        )
+        .unwrap_or_else(|e| panic!("dump failed: {e}"));
+        // The comment stays one line with the newline escaped.
+        assert!(
+            dump.contains("# == base\\nyml\n- id: a"),
+            "escaped label expected, got: {dump:?}"
+        );
+        // And the document still re-parses to the same rows.
+        let parsed = parse_js_dialect(&dump).unwrap_or_else(|e| panic!("dump must re-parse: {e}"));
+        assert_eq!(parsed[0]["id"], "a");
+
+        // The CR half of the IS_BREAK set: a lone CR must escape too.
+        let row = serde_yaml_ng::Value::Mapping(serde_yaml_ng::Mapping::from_iter([(
+            serde_yaml_ng::Value::String("id".to_owned()),
+            serde_yaml_ng::Value::String("b".to_owned()),
+        )]));
+        let dump = grouped_dump(
+            &[row],
+            &[RowOrigin {
+                origin: "base\ryml".to_owned(),
+                patched_by: Vec::new(),
+            }],
+        )
+        .unwrap_or_else(|e| panic!("dump failed: {e}"));
+        assert!(
+            dump.contains("# == base\\ryml\n- id: b"),
+            "CR escaped expected, got: {dump:?}"
+        );
+        parse_js_dialect(&dump).unwrap_or_else(|e| panic!("dump must re-parse: {e}"));
     }
 }
