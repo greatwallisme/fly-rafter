@@ -52,8 +52,36 @@ pub fn validate_event_data(event: &SessionEvent) -> Result<(), AdmissionError> {
             validate_message_shape(event.event_type(), &data.message)?;
             validate_tool_result(data, &data.message)
         }
+        SessionEventData::RequestHeader(data) => validate_request_header(&data.header),
         _ => Ok(()),
     }
+}
+
+/// The write-side counterpart of the reader's `request/header` header
+/// checks (dsh `validateSessionEventData` -> `assertV4HeaderData`): an
+/// empty `tools` array or an empty `adapterDefaults` object must be
+/// OMITTED, not written empty. Without this, the wire append path could
+/// persist a header the reader then refuses, bricking the session
+/// (session.md item 16; gate findings validation-drift /
+/// data-lifecycle).
+///
+/// # Errors
+///
+/// Returns the dsh refusal wording for either empty shape.
+fn validate_request_header(header: &fr_wire::event::EpochHeader) -> Result<(), AdmissionError> {
+    if header.tools.as_ref().is_some_and(Vec::is_empty) {
+        return Err(AdmissionError::new(
+            "session event request/header must omit empty tools",
+        ));
+    }
+    if header.adapter_defaults.as_ref().is_some_and(|defaults| {
+        defaults.reasoning_effort.is_none() && defaults.max_tokens.is_none()
+    }) {
+        return Err(AdmissionError::new(
+            "session event request/header must omit empty adapterDefaults",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_developer(
@@ -274,4 +302,79 @@ pub fn is_plugin_record_type(type_name: &str) -> bool {
             c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-'
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_event_data;
+    use fr_wire::call_config::{AdapterDefaults, CallConfig};
+    use fr_wire::event::{EpochHeader, RequestHeaderData, RequestHeaderReason, SessionEventData};
+    use fr_wire::ids::SessionSeq;
+
+    fn header_event(header: EpochHeader) -> fr_wire::event::SessionEvent {
+        fr_wire::event::SessionEvent {
+            seq: SessionSeq::new(0).expect("seq"),
+            time: 0,
+            data: SessionEventData::RequestHeader(RequestHeaderData {
+                header,
+                reason: RequestHeaderReason::Initial,
+                starts_series: None,
+                extra: fr_wire::content::RawObject::new(),
+            }),
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        }
+    }
+
+    fn config() -> CallConfig {
+        serde_json::from_value(serde_json::json!({
+            "provider": "p", "model": "m"
+        }))
+        .expect("config")
+    }
+
+    /// P3-16 write side: the append/admission gate must refuse the same
+    /// empty shapes the reader refuses, so a wire client cannot persist a
+    /// header the reader then rejects (session.md item 16; gate finding
+    /// validation-drift).
+    #[test]
+    fn request_header_admission_refuses_empty_tools_and_adapter_defaults() {
+        let empty_tools = header_event(EpochHeader {
+            config: config(),
+            adapter_defaults: None,
+            tools: Some(Vec::new()),
+        });
+        let error = validate_event_data(&empty_tools).expect_err("empty tools");
+        assert!(
+            error.to_string().contains("must omit empty tools"),
+            "{}",
+            error
+        );
+
+        let empty_defaults = header_event(EpochHeader {
+            config: config(),
+            adapter_defaults: Some(AdapterDefaults {
+                reasoning_effort: None,
+                max_tokens: None,
+            }),
+            tools: None,
+        });
+        let error = validate_event_data(&empty_defaults).expect_err("empty adapterDefaults");
+        assert!(
+            error
+                .to_string()
+                .contains("must omit empty adapterDefaults"),
+            "{}",
+            error
+        );
+
+        // A well-formed header still passes.
+        let ok = header_event(EpochHeader {
+            config: config(),
+            adapter_defaults: None,
+            tools: None,
+        });
+        validate_event_data(&ok).expect("a valid header admits");
+    }
 }

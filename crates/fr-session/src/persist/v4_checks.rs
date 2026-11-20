@@ -377,6 +377,31 @@ pub fn assert_v4_retired_syntax(row: &Value) -> Result<(), V4CheckError> {
                 "format v4 request/header rejects retired header.system",
             ));
         }
+        // dsh `assertV4HeaderData` (surface.ts:205-211): an empty tools
+        // array and an empty adapterDefaults object must be OMITTED, not
+        // written empty — the canonical shape omits them, so a stored log
+        // carrying either is a foreign artifact the reader refuses
+        // (session.md item 16).
+        if let Some(header) = data.get("header").and_then(Value::as_object) {
+            if header
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
+                return Err(format_error(
+                    "format v4 request/header must omit empty tools",
+                ));
+            }
+            if header
+                .get("adapterDefaults")
+                .and_then(Value::as_object)
+                .is_some_and(serde_json::Map::is_empty)
+            {
+                return Err(format_error(
+                    "format v4 request/header must omit empty adapterDefaults",
+                ));
+            }
+        }
         return Ok(());
     }
     if !is_object(&data) {
@@ -2295,6 +2320,38 @@ mod tests {
             error
                 .message()
                 .contains("format v4 request/header rejects retired header.system")
+        );
+
+        // P3-16: the canonical shape omits empty tools / adapterDefaults
+        // (dsh assertV4HeaderData surface.ts:205-211).
+        let empty_tools = event_row(
+            0,
+            "request/header",
+            &json!({"header": {"config": {}, "tools": []}, "reason": "initial"}),
+        );
+        let error = assert_v4_retired_syntax(&empty_tools).expect_err("empty tools");
+        assert!(
+            error
+                .message()
+                .contains("format v4 request/header must omit empty tools"),
+            "{}",
+            error.message()
+        );
+        let empty_defaults = event_row(
+            0,
+            "request/header",
+            &json!({
+                "header": {"config": {}, "adapterDefaults": {}},
+                "reason": "initial"
+            }),
+        );
+        let error = assert_v4_retired_syntax(&empty_defaults).expect_err("empty adapterDefaults");
+        assert!(
+            error
+                .message()
+                .contains("format v4 request/header must omit empty adapterDefaults"),
+            "{}",
+            error.message()
         );
 
         let wrapper = event_row(

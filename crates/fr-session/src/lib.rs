@@ -7,6 +7,7 @@
 
 pub mod admission;
 pub mod closer_text;
+pub mod diagnostics;
 pub mod error;
 pub mod fork;
 pub mod message_projection;

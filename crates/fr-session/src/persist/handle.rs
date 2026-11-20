@@ -638,7 +638,20 @@ impl Drop for JsonlSessionHandle {
         // an abandoned handle can neither leak its worker thread nor pin its
         // session against a later write open (Q48A, 2026-10-24 user ruling).
         if self.inner.live_handles.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let _ = self.inner.close();
+            // A close failure (the drain could not write the buffered
+            // events out) must reach the operator the same way background
+            // drain failures do — dsh's storage.ts close path logs a warn
+            // for exactly this (session.md item 9). Drop cannot propagate,
+            // so the warn hook is the channel.
+            if let Err(error) = self.inner.close()
+                && let Some(report) = &self.inner.report
+            {
+                report(format!(
+                    "session-persistence: close for session \"{}\" failed \
+(buffered events retained on disk tail): {error}",
+                    crate::diagnostics::safe_for_stderr(self.inner.id.as_str())
+                ));
+            }
         }
     }
 }

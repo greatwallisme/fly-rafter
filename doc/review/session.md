@@ -122,32 +122,48 @@
 
    disposal 监听器先把句柄从 `handles` 移除（`lock(&handles_disposed).remove(id)`），移除的 `JsonlSessionHandle` 随即 `Drop`；若此时磁盘已不可写，`Drop` 里的 `let _ = self.inner.close()` 把 drain 失败丢掉，随后 `backend.close_session(id)` 找不到 tracker writer 直接返回 `Ok(())`，store 记录一次干净 disposal，运维侧没有任何告警（对比 dsh `session-persistence-jsonl/src/storage.ts:562-569` 的 `logger.warn`）。
 
+
+   > **已修（Phase 11）** `Drop` 的 close 失败改走 `report` warn hook（dsh storage.ts 的 logger.warn 对位）；read-only 日志 drop 最后句柄的钉测 `dropping_the_last_handle_reports_the_close_failure`，变异回退 `let _ =` → 红。
 10. **`create_with` 之后 `sync_unstored_suffix` 失败留下幽灵活会话** — `crates/fr-session/src/service.rs:552-562`
 
     `create_with` 内部已完成 `prepare` → `persist` → `enter` → `announce`（发出 `session/created`、`announced` 集合加入、`handles` 持有句柄），随后 `sync_unstored_suffix` 若在 ENOSPC 上失败，`service_create` 返回 `Err`，但 store 里 id 仍是 live、`announced` 仍路由 live 事件到这个没有持久日志的句柄。调用方按「创建失败」处理，重试同 id 得到 `already exists`，直到进程退出才消失。
 
+
+   > **已修（Phase 11）** 后缀同步失败走 `roll_back_creation`（detach → 该会话出 store + 关句柄），同 id 重试可成功；钉测 `a_failed_creation_rolls_back_so_a_same_id_retry_succeeds`，变异把 rollback 改空 → 红。
 11. **`LocalSource`-级 `ProjectionState` 只记一个会话，切回旧会话时整表重建（性能与丢弃一致性问题）** — `crates/fr-tools-builtin/src/plugin_shell.rs:895-902`、`4154-4176`
 
     四个 foldless 单元（todos/goal/questions/plan）只有一份 cell 集合，`guard.session != mirror.session_id` 时无条件重置并重新 `seed_cells`（一次 `SESSION_READ` 全量重序列化 + 一次 cache seed 调用）。dsh 的 `SessionProjection` 按 session 持有独立 cell（`session-projection/src/index.ts:365-380` 的 `cells.get(session)`）。在 ACP 的「多会话交替」用法下，每条消息都可能触发整份日志重读。
 
+
+   > **已修（Phase 11）** `ProjectionState` 改 per-session `VecDeque<(id, cells)>`（dsh cells.get(session)），LRU 上限 4；交替会话不再每次重播种。钉测 `alternating_sessions_do_not_reseed_the_whole_log`（切换回 s1 读次数不增）。
 12. **`serve_update` 无水位单调性检查** — `crates/fr-session-projections/src/projections.rs:318-336`
 
     push 注册方送来 `seq=50` 后再送迟到的 `seq=30`，`cells.insert` 无条件覆盖；`METHOD_CHECKPOINT` 随后把 `{ver, seq:30, val:S30}` 当耐久行写入，下次 `hydrate` 依据 `row_state` 从 30 重放 31..50，把已折叠过的事件再折一遍（todos 重复、历史重复）。dsh 没有 push face，这条是 fr 自有语义，但 cell 契约本身假定水位只前进。
 
+
+   > **已修（Phase 11）** push 迟到（seq 小于已观测水位）直接丢；钉测 `out_of_order_updates_do_not_rewind_the_watermark`（checkpoint row 仍报 50），变异删检查 → 红。
 13. **`zstd` 前缀恢复与 `decompress_zstd_frame` 的失败语义不同源** — `crates/fr-session/src/persist/zstd.rs:195-230`
 
     撕裂尾走 `decompress_zstd_prefix`（流式、容错、失败返回空）；完整帧走 `decode_all`（整帧失败即 `Io`）。同一个 `PersistError::Corruption` 路径下，前者静默退化为空明文，后者拒绝——调用方在 `read_first_zstd_line` 里把两者都映射成「header frame failed validation」，丢失了「撕裂 vs 损坏」的区分。
 
+
+   > **核查改判（Phase 11）** 原条前提与 dsh 相反：dsh `readFirstZstdLine`（index.ts:1507）在 EOF 前未解出完整帧时一律返回 `undefined`（撕裂头即「缺席」，不是损坏——`assertZstdHeaderFrame` 只在完整帧后运行）。故保持 `Ok(None)`，不改行为；钉测 `a_truncated_zstd_log_reads_as_absent_not_corrupt` 固定空文件与撕裂头两种形都返回 absent。真正的撕裂尾恢复语义（`decompress_zstd_prefix` 容错 vs `decompress_zstd_frame` 拒绝）已在 `readZstdPrefix` 按 torn_start 分支，本就同源，无需改。
 14. **投影 cache 的 `write` 不设日志持久化屏障** — `crates/fr-session-projection-cache/src/core.rs:143-160`
 
     dsh 的 `write()`（`session-projection-cache/src/index.ts:256-269`）在 `put` 之前 `await sessions.flush(session)`，保证「缓存不领先于日志」；fr 的 `Cache::write` 直接 `checkpoint` → `storage.put`，`worker.rs:88-95` 也不触发 flush。崩溃后可能出现「缓存行引用的 seq 在日志里不存在」，而 `serve_hydrate` 对 `row.seq > log 末端` 没有像 dsh `restore`（`session-projection/src/index.ts:508-520`）那样的拒绝，会把一个未来水位交给 fold。
 
+
+   > **已修（Phase 11）** `SessionSeam` 加 `flush`（默认 no-op），`Cache::write` 在 checkpoint 前 flush；`SessionWire::flush` 走 `session-persistence` 的 `METHOD_SESSION_FLUSH`。钉测 `write_flushes_the_log_before_checkpointing`，变异删 flush → 红。
 ### P3
 
 15. **`Cache::hydrate`/`cold_snapshot` 的写回用 `let _ =`** — `crates/fr-session-projection-cache/src/core.rs:262-273`：写回失败只「多一次尾重放」，但完全无日志；建议至少走 `warn`。
 
+
+   > **已修（Phase 11）** `Cache::with_warn` 注入 warn sink，cold_snapshot 写回/编码失败各留一行 warn（不损返回值）；shell 把 warn 接 stderr。钉测 `cold_snapshot_warns_when_the_refresh_write_back_fails`，变异回退 `let _ =` → 红。
 16. **`FilterStream`-级空 `tool` 列表的读侧拒绝缺失** — `crates/fr-session/src/persist/v4_checks.rs` 的 `request/header` 分支未校验空 `tools`/`adapterDefaults`；dsh 的 `assertV4HeaderData` 有「must omit empty tools / empty adapterDefaults」两条。写入侧不会产生该形状，故仅影响外部产物的读取严格度。
 
+
+   > **已修（Phase 11）** `request/header` 读侧新增「must omit empty tools」/「must omit empty adapterDefaults」（dsh assertV4HeaderData surface.ts:205-211 逐字）；钉测并入 `retired_syntax_refuses_with_dsh_wording`，变异删检查 → 红。
 17. **`fr-session` 的 `plugin_shell::teardown` 只 `drop(Box)`** — `crates/fr-session/src/plugin_shell.rs:430-436`：`SessionService::teardown`（关闭全部句柄、聚合失败）在插件拆除时不被调用，句柄只能在 `JsonlSessionHandle::Drop` 里逐个收尾，多句柄失败无法聚合上报。
 
 ---

@@ -113,6 +113,32 @@ pub trait SessionSeam: Send + Sync {
     ///
     /// Returns the persistence refusal text.
     fn view(&self, id: &str) -> Result<Option<SessionView>, String>;
+
+    /// Flushes the session's durable log so a cache checkpoint never
+    /// references a seq the log does not yet hold (dsh `write()` awaits
+    /// `sessions.flush(session)` before `put`, session-projection-cache
+    /// index.ts:256-269; session.md item 14). The default is a no-op so
+    /// read-only seams stay unaffected.
+    ///
+    /// # Errors
+    ///
+    /// Returns the persistence refusal text.
+    fn flush(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether the session is still live in the store (the dsh
+    /// `sessions.get(session.id) === session` pre-flush guard): a disposed
+    /// session is not flushed because persistence's retirement drain
+    /// already covered its tail. Defaults to `true` so read-only seams
+    /// keep flushing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the persistence refusal text.
+    fn is_live(&self, _id: &str) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// The cache service over the three seams.
@@ -120,6 +146,11 @@ pub struct Cache {
     storage: Arc<dyn StorageSeam>,
     projections: Arc<dyn ProjectionsSeam>,
     sessions: Arc<dyn SessionSeam>,
+    /// The warn sink for fail-soft refresh failures: a write-back that
+    /// only costs a longer tail replay still leaves a trace (session.md
+    /// item 15). Defaults to a no-op so tests and read-only assemblies
+    /// stay quiet.
+    warn: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl std::fmt::Debug for Cache {
@@ -140,7 +171,16 @@ impl Cache {
             storage,
             projections,
             sessions,
+            warn: Arc::new(|_message| {}),
         }
+    }
+
+    /// Installs the warn sink for fail-soft refresh failures (the shell
+    /// routes it to stderr).
+    #[must_use]
+    pub fn with_warn(mut self, warn: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        self.warn = warn;
+        self
     }
 
     /// Durably checkpoints one live session now (the mandatory points and
@@ -157,7 +197,22 @@ impl Cache {
             .view(id)?
             .ok_or_else(|| format!("session \"{id}\" not found"))?;
         let identity = CheckpointIdentity::from_header(&view.header, view.inherited_event_count)?;
+        // dsh `write()` order (session-projection-cache index.ts:259-272):
+        // take the checkpoint CUT first, then flush, so every event inside
+        // the cut is durably logged before the row lands — a crash leaves
+        // the cache BEHIND the log (longer tail replay), never ahead of it
+        // (phantom values). Flushing first and cutting after would let a
+        // concurrent push advance the cut past the flushed watermark
+        // (session.md item 14; gate finding ordering).
         let rows = self.projections.checkpoint(id)?;
+        // The liveness guard: at the disposal edge the store entry is
+        // already gone, so persistence's own retirement drain covers it and
+        // this flush must be skipped — an unconditional flush would reject
+        // with "not live in this store" and drop the final checkpoint (gate
+        // findings regression / data-lifecycle).
+        if self.sessions.is_live(id)? {
+            self.sessions.flush(id)?;
+        }
         let record = CheckpointRecord { identity, rows };
         let value = serde_json::to_value(&record)
             .map_err(|error| format!("projection checkpoint encode failed: {error}"))?;
@@ -253,20 +308,38 @@ impl Cache {
         events: Vec<Value>,
     ) -> Result<Value, String> {
         let id = CheckpointIdentity::id_of(header)?.to_owned();
+        // The id is attacker-controllable (a stored header); the warn lines
+        // below echo it, so the display form is sanitized once here
+        // (CWE-117 log injection: control characters cannot reach stderr).
+        let display_id = safe_for_stderr(&id);
         let expected = CheckpointIdentity::from_header(header, inherited_event_count)?;
         let rows = self.seed_rows(&id, header, inherited_event_count)?;
         let snapshot =
             self.projections
                 .hydrate(&id, rows, header.clone(), inherited_event_count, events)?;
         // Refresh the record so the next cold read seeds from it; a
-        // failed write-back only costs a longer tail replay.
+        // failed write-back only costs a longer tail replay, but it must
+        // leave a diagnostic trace (session.md item 15).
         if let Some(rows) = snapshot.get("rows").cloned() {
             let record = CheckpointRecord {
                 identity: expected,
                 rows,
             };
-            if let Ok(value) = serde_json::to_value(&record) {
-                let _ = self.storage.put(&id, value);
+            match serde_json::to_value(&record) {
+                Ok(value) => {
+                    if let Err(error) = self.storage.put(&id, value) {
+                        (self.warn)(format!(
+                            "session-projection-cache: refresh write-back for session \"{display_id}\" \
+failed (the next cold read replays the tail): {error}"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    (self.warn)(format!(
+                        "session-projection-cache: refresh encode for session \"{display_id}\" failed \
+(the next cold read replays the tail): {error}"
+                    ));
+                }
             }
         }
         Ok(snapshot)
@@ -302,6 +375,22 @@ impl Cache {
             .as_ref()
             .and_then(CheckpointRecord::parse))
     }
+}
+
+/// Renders one untrusted string for a single-line stderr diagnostic:
+/// control characters (C0/DEL/C1) become `\u{..}` escapes, so the text
+/// carries no line break or terminal escape.
+fn safe_for_stderr(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+        } else {
+            out.push(character);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -380,11 +469,17 @@ mod tests {
 
     struct FakeSessions {
         view: Option<SessionView>,
+        flushed: Mutex<Vec<String>>,
     }
 
     impl SessionSeam for FakeSessions {
         fn view(&self, _id: &str) -> Result<Option<SessionView>, String> {
             Ok(self.view.clone())
+        }
+
+        fn flush(&self, id: &str) -> Result<(), String> {
+            self.flushed.lock().expect("lock").push(id.to_owned());
+            Ok(())
         }
     }
 
@@ -415,6 +510,7 @@ mod tests {
                     header: header(),
                     inherited_event_count: 5,
                 }),
+                flushed: Mutex::new(Vec::new()),
             },
         );
         cache.write("s1").expect("the checkpoint writes");
@@ -439,7 +535,10 @@ mod tests {
                 rows: json!({}),
                 hydrated: Mutex::new(Vec::new()),
             },
-            FakeSessions { view: None },
+            FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            },
         );
         let served = cache
             .cached_snapshot(&header(), None)
@@ -480,7 +579,10 @@ mod tests {
                 rows: json!({}),
                 hydrated: Mutex::new(Vec::new()),
             },
-            FakeSessions { view: None },
+            FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            },
         );
         let served = cache
             .cached_predecessor_title(&header())
@@ -509,7 +611,10 @@ mod tests {
                 rows: json!({}),
                 hydrated: Mutex::new(Vec::new()),
             },
-            FakeSessions { view: None },
+            FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            },
         );
         let rows = cache.seed_rows("s1", &header(), 5).expect("seed");
         assert_eq!(rows["todos"]["val"], json!([1]));
@@ -541,7 +646,10 @@ mod tests {
                 rows: json!({}),
                 hydrated: Mutex::new(Vec::new()),
             },
-            FakeSessions { view: None },
+            FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            },
         );
         cache
             .cold_snapshot(&header(), 5, vec![json!({"seq": 9})])
@@ -568,7 +676,10 @@ mod tests {
         let cache = Cache::new(
             std::sync::Arc::new(storage),
             std::sync::Arc::new(projections),
-            std::sync::Arc::new(FakeSessions { view: None }),
+            std::sync::Arc::new(FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            }),
         );
         cache
             .hydrate_prepared("s1", &header(), 5, vec![json!({"seq": 9})])
@@ -587,7 +698,10 @@ mod tests {
         let cache = Cache::new(
             std::sync::Arc::new(malformed),
             std::sync::Arc::new(projections),
-            std::sync::Arc::new(FakeSessions { view: None }),
+            std::sync::Arc::new(FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            }),
         );
         cache
             .hydrate_prepared("s1", &header(), 5, vec![])
@@ -608,7 +722,10 @@ mod tests {
                 rows: json!({}),
                 hydrated: Mutex::new(Vec::new()),
             },
-            FakeSessions { view: None },
+            FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            },
         );
         let rows = cache.seed_rows("s1", &header(), 5).expect("seed");
         assert_eq!(rows, json!({}), "a malformed record seeds nothing");
@@ -627,6 +744,167 @@ mod tests {
                 "rows": {},
             }))
             .is_some()
+        );
+    }
+    /// P2-14: the cache flushes the durable log before it reads the
+    /// checkpoint, so a written row never cites a seq the log lacks.
+    #[test]
+    fn write_flushes_the_log_before_checkpointing() {
+        // The dsh order: CHECKPOINT the cut first, then flush. A shared
+        // timeline records both so the ordering is asserted, not just the
+        // flush's presence (the flushed-first order would let a concurrent
+        // push advance the cut past the flushed watermark).
+        let timeline: std::sync::Arc<Mutex<Vec<&'static str>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        let checkpoint_timeline = std::sync::Arc::clone(&timeline);
+        let flush_timeline = std::sync::Arc::clone(&timeline);
+        let sessions = std::sync::Arc::new(RecordingSessions {
+            view: Some(SessionView {
+                header: header(),
+                inherited_event_count: 5,
+            }),
+            timeline: flush_timeline,
+        });
+        let cache = Cache::new(
+            std::sync::Arc::new(FakeStorage::default()),
+            std::sync::Arc::new(TimelineProjections {
+                timeline: checkpoint_timeline,
+            }),
+            std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
+        );
+        cache.write("s1").expect("the checkpoint writes");
+        assert_eq!(
+            *timeline.lock().expect("lock"),
+            vec!["checkpoint", "flush"],
+            "dsh order: the checkpoint cut precedes the durability flush"
+        );
+    }
+
+    /// A sessions seam whose session is not live (the disposed shape) and
+    /// which records any flush attempt.
+    #[derive(Default)]
+    struct NonLiveSessions {
+        flushed: Mutex<Vec<String>>,
+    }
+
+    impl SessionSeam for NonLiveSessions {
+        fn view(&self, _id: &str) -> Result<Option<SessionView>, String> {
+            Ok(Some(SessionView {
+                header: header(),
+                inherited_event_count: 0,
+            }))
+        }
+
+        fn is_live(&self, _id: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        fn flush(&self, id: &str) -> Result<(), String> {
+            self.flushed.lock().expect("lock").push(id.to_owned());
+            Ok(())
+        }
+    }
+
+    /// A sessions seam recording its flush on a shared timeline.
+    struct RecordingSessions {
+        view: Option<SessionView>,
+        timeline: std::sync::Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl SessionSeam for RecordingSessions {
+        fn view(&self, _id: &str) -> Result<Option<SessionView>, String> {
+            Ok(self.view.clone())
+        }
+
+        fn flush(&self, _id: &str) -> Result<(), String> {
+            self.timeline.lock().expect("lock").push("flush");
+            Ok(())
+        }
+    }
+
+    /// A projections seam recording its checkpoint on the shared timeline.
+    struct TimelineProjections {
+        timeline: std::sync::Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl ProjectionsSeam for TimelineProjections {
+        fn checkpoint(&self, _id: &str) -> Result<Value, String> {
+            self.timeline.lock().expect("lock").push("checkpoint");
+            Ok(json!({"todos": {"ver": 2, "seq": 3, "val": []}}))
+        }
+
+        fn hydrate(
+            &self,
+            _id: &str,
+            rows: Value,
+            _header: Value,
+            _inherited_event_count: u64,
+            _events: Vec<Value>,
+        ) -> Result<Value, String> {
+            Ok(json!({"rows": rows, "asOfSeq": -1}))
+        }
+
+        fn view(&self, rows: Value, _keys: Option<Vec<String>>) -> Result<Value, String> {
+            Ok(json!({ "values": rows, "asOfSeq": 4 }))
+        }
+    }
+
+    /// P3-15: a failed refresh write-back leaves a warning trace.
+    #[test]
+    fn cold_snapshot_warns_when_the_refresh_write_back_fails() {
+        let warnings: std::sync::Arc<Mutex<Vec<String>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&warnings);
+        let cache = Cache::new(
+            std::sync::Arc::new(FakeStorage {
+                fail_put: Mutex::new(true),
+                ..FakeStorage::default()
+            }),
+            std::sync::Arc::new(FakeProjections {
+                rows: json!({}),
+                hydrated: Mutex::new(Vec::new()),
+            }),
+            std::sync::Arc::new(FakeSessions {
+                view: None,
+                flushed: Mutex::new(Vec::new()),
+            }),
+        )
+        .with_warn(std::sync::Arc::new(move |message: String| {
+            sink.lock().expect("lock").push(message);
+        }));
+        cache
+            .cold_snapshot(&header(), 0, Vec::new())
+            .expect("the snapshot still answers");
+        let warnings = warnings.lock().expect("lock").clone();
+        assert_eq!(warnings.len(), 1, "one warning for the failed write-back");
+        assert!(
+            warnings[0].contains("refresh write-back"),
+            "the warning names the refresh: {}",
+            warnings[0]
+        );
+    }
+    /// P2-14 liveness guard: at the disposal edge the store entry is gone,
+    /// so the flush must be SKIPPED (the retirement drain already covered
+    /// the tail) — an unconditional flush would reject with "not live" and
+    /// drop the final checkpoint (gate findings regression/data-lifecycle).
+    #[test]
+    fn write_skips_the_flush_for_a_disposed_session_and_still_checkpoints() {
+        let sessions = std::sync::Arc::new(NonLiveSessions::default());
+        let cache = Cache::new(
+            std::sync::Arc::new(FakeStorage::default()),
+            std::sync::Arc::new(FakeProjections {
+                rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
+                hydrated: Mutex::new(Vec::new()),
+            }),
+            std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
+        );
+        cache
+            .write("gone")
+            .expect("the disposal checkpoint lands without a flush refusal");
+        assert_eq!(
+            *sessions.flushed.lock().expect("lock"),
+            Vec::<String>::new(),
+            "a non-live session is not flushed"
         );
     }
 }

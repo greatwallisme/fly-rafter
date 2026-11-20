@@ -890,32 +890,62 @@ mod tests {
         assert_eq!(after.len(), 1);
     }
 
+    /// The canonical shape omits empty tools / adapterDefaults — dsh
+    /// refuses such a header at WRITE time (validateSessionEventData ->
+    /// assertV4HeaderData), so the append gate must refuse it too, not
+    /// canonicalize it away (session.md item 16; gate finding
+    /// validation-drift: a writer that accepts what the reader refuses
+    /// bricks the log).
     #[test]
-    fn request_header_fold_last_wins_and_canonicalizes() {
+    fn request_header_write_refuses_empty_tools_and_adapter_defaults() {
         let mut session = Session::new(header());
         assert!(session.request_header().is_none());
-        session
-            .append_log_only(
-                1,
-                SessionEventData::RequestHeader(RequestHeaderData {
-                    header: EpochHeader {
-                        config: CallConfig {
-                            provider: "p".to_owned(),
-                            model: "m".to_owned(),
-                            controls: CallControls::default(),
-                        },
-                        adapter_defaults: Some(fr_wire::call_config::AdapterDefaults::default()),
-                        tools: Some(Vec::new()),
+        let empty_tools = session.append_log_only(
+            1,
+            SessionEventData::RequestHeader(RequestHeaderData {
+                header: EpochHeader {
+                    config: CallConfig {
+                        provider: "p".to_owned(),
+                        model: "m".to_owned(),
+                        controls: CallControls::default(),
                     },
-                    reason: RequestHeaderReason::Initial,
-                    starts_series: None,
-                    extra: RawObject::new(),
-                }),
-            )
-            .unwrap_or_else(|e| panic!("h1: {e}"));
-        let folded = session.request_header().unwrap_or_else(|| panic!("folded"));
-        assert!(folded.adapter_defaults.is_none());
-        assert!(folded.tools.is_none());
+                    adapter_defaults: None,
+                    tools: Some(Vec::new()),
+                },
+                reason: RequestHeaderReason::Initial,
+                starts_series: None,
+                extra: RawObject::new(),
+            }),
+        );
+        let error = empty_tools.expect_err("empty tools refused at write");
+        assert!(
+            error.to_string().contains("must omit empty tools"),
+            "{error}"
+        );
+        let empty_defaults = session.append_log_only(
+            1,
+            SessionEventData::RequestHeader(RequestHeaderData {
+                header: EpochHeader {
+                    config: CallConfig {
+                        provider: "p".to_owned(),
+                        model: "m".to_owned(),
+                        controls: CallControls::default(),
+                    },
+                    adapter_defaults: Some(fr_wire::call_config::AdapterDefaults::default()),
+                    tools: None,
+                },
+                reason: RequestHeaderReason::Initial,
+                starts_series: None,
+                extra: RawObject::new(),
+            }),
+        );
+        let error = empty_defaults.expect_err("empty adapterDefaults refused at write");
+        assert!(
+            error
+                .to_string()
+                .contains("must omit empty adapterDefaults"),
+            "{error}"
+        );
     }
 
     #[test]

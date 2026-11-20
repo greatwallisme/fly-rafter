@@ -470,6 +470,16 @@ impl SessionService {
     /// # Errors
     ///
     /// Returns the append failure text.
+    /// Rolls one half-created session back: detaches the still-local
+    /// capability (the disposal edge unroutes and closes the handle) so a
+    /// same-id retry succeeds and no live-unpersisted ghost lingers
+    /// (session.md item 10). The handle was never inserted into
+    /// `self.detaches` on the failure path, so it must arrive here by
+    /// value, not be looked up.
+    fn roll_back_creation(&mut self, _id: &SessionId, mut detach: crate::store::DetachHandle) {
+        self.store.detach(&mut detach);
+    }
+
     fn sync_unstored_suffix(&self, id: &SessionId) -> Result<(), String> {
         let suffix = self
             .store
@@ -650,7 +660,18 @@ fn service_create(
                 .map_err(|error| persistence_text(&error))
         })
         .map_err(|error| error.to_string())?;
-    service.sync_unstored_suffix(&session_id)?;
+    if let Err(error) = service.sync_unstored_suffix(&session_id) {
+        // The session entered the store and announced live before this
+        // suffix sync; a failure here (ENOSPC being the shape) must not
+        // leave a live, announced, unpersisted session behind while the
+        // caller treats the create as failed — a retry of the same id
+        // would answer "already exists" forever (session.md item 10).
+        // The local `detach` capability (never inserted into
+        // `self.detaches` — that happens only on success below) rolls the
+        // creation back: the disposal edge unroutes and closes the handle.
+        service.roll_back_creation(&session_id, detach);
+        return Err(error);
+    }
     lock(&service.detaches).insert(session_id.clone(), detach);
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
 }
@@ -756,7 +777,18 @@ fn service_fork(
                 .map_err(|error| persistence_text(&error))
         })
         .map_err(|error| error.to_string())?;
-    service.sync_unstored_suffix(&session_id)?;
+    if let Err(error) = service.sync_unstored_suffix(&session_id) {
+        // The session entered the store and announced live before this
+        // suffix sync; a failure here (ENOSPC being the shape) must not
+        // leave a live, announced, unpersisted session behind while the
+        // caller treats the create as failed — a retry of the same id
+        // would answer "already exists" forever (session.md item 10).
+        // The local `detach` capability (never inserted into
+        // `self.detaches` — that happens only on success below) rolls the
+        // creation back: the disposal edge unroutes and closes the handle.
+        service.roll_back_creation(&session_id, detach);
+        return Err(error);
+    }
     lock(&service.detaches).insert(session_id.clone(), detach);
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
 }
@@ -2499,5 +2531,47 @@ mod tests {
         let error = call(&mut service, 1004, &serde_json::json!({}))
             .expect_err("unknown session-persistence method");
         assert_eq!(error, "unknown session-persistence method 1004");
+    }
+    /// P2-10: on the suffix-sync failure path the create returns a STILL
+    /// LIVE, announced session whose detach capability never reached
+    /// `service.detaches`; `roll_back_creation` must detach that local
+    /// handle so a same-id retry succeeds instead of answering "already
+    /// exists" forever (session.md item 10). Reproduces the real failure
+    /// shape: `create_with`'s detach is in hand, not in the map.
+    #[test]
+    fn a_failed_creation_rolls_back_so_a_same_id_retry_succeeds() {
+        let root = temp_root("ghost-rollback");
+        let mut service = make_service_at(root.path());
+        // The failure-path pre-state: create_with returned the detach but
+        // the suffix sync (which would insert it) did not run.
+        let backend = Arc::clone(&service.backend);
+        let handles = Arc::clone(&service.handles);
+        let (ghost_id, ghost_detach) = service
+            .store
+            .create_with(
+                Some(SessionId::new("ghost")),
+                &crate::store::SessionMeta::default(),
+                Vec::new(),
+                0,
+                |session, inherited| {
+                    backend
+                        .create(session.header(), inherited)
+                        .map(|handle| {
+                            lock(&handles).insert(session.header().id.clone(), handle);
+                        })
+                        .map_err(|error| persistence_text(&error))
+                },
+            )
+            .expect("the half-created session");
+        // The rollback (the exact call the sync-failure arm makes).
+        service.roll_back_creation(&ghost_id, ghost_detach);
+        // The id is free again: a same-id create succeeds.
+        let retry = call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "ghost" }),
+        )
+        .expect("a same-id retry after the rollback succeeds");
+        assert_eq!(retry["sessionId"], "ghost");
     }
 }

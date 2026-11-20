@@ -269,6 +269,38 @@ impl SessionSeam for SessionWire {
                 .unwrap_or(0),
         }))
     }
+
+    /// Whether the session is still live (the dsh pre-flush guard). The
+    /// persistence `METHOD_SESSION_READ` answers for a live session; it
+    /// errors once the store entry is detached, which is exactly the
+    /// disposal edge.
+    fn is_live(&self, id: &str) -> Result<bool, String> {
+        let payload = serde_json::to_vec(&json!({ "id": id }))
+            .map_err(|error| format!("session liveness encode failed: {error}"))?;
+        Ok(self
+            .link
+            .require(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_READ,
+                &payload,
+            )
+            .is_ok())
+    }
+
+    /// Flush the session's durable log before the cache checkpoints it:
+    /// the cache must never cite a seq the log does not yet hold
+    /// (session.md item 14, dsh `sessions.flush` before `put`).
+    fn flush(&self, id: &str) -> Result<(), String> {
+        let payload = serde_json::to_vec(&json!({ "id": id }))
+            .map_err(|error| format!("session flush encode failed: {error}"))?;
+        self.link
+            .require(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_FLUSH,
+                &payload,
+            )
+            .map(|_reply| ())
+    }
 }
 
 /// The plugin state.
@@ -316,22 +348,26 @@ impl ShellState {
             &commit,
         )
         .ok()?;
-        let cache = Arc::new(Cache::new(
-            Arc::new(StorageWire {
-                link,
-                domain: DOMAIN.to_owned(),
-            }),
-            Arc::new(ProjectionsWire { link }),
-            Arc::new(SessionWire { link }),
-        ));
         let (tx, rx) = mpsc::channel();
         // The shell has no logger face; the fail-soft warning is the
         // activation's operator diagnostic on stderr (a deliberate log
-        // line, not debug output).
+        // line, not debug output). The same sink carries the P3-15
+        // refresh write-back failures.
         let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|message: String| {
             use std::io::Write as _;
             let _ = writeln!(std::io::stderr(), "{message}");
         });
+        let cache = Arc::new(
+            Cache::new(
+                Arc::new(StorageWire {
+                    link,
+                    domain: DOMAIN.to_owned(),
+                }),
+                Arc::new(ProjectionsWire { link }),
+                Arc::new(SessionWire { link }),
+            )
+            .with_warn(Arc::clone(&warn)),
+        );
         let worker = Worker {
             cache: Arc::clone(&cache),
             config,

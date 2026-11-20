@@ -842,10 +842,9 @@ fn escalation_modes_from(mode: Option<&str>) -> Vec<&'static str> {
 /// through the registry's `update` face whenever any cell changes. The
 /// read side answers the pushed cell with no fold relay, so the
 /// prompt-assembly ring (state-of relay vs. the held instance locks)
-/// stays structurally cut. The pushed registry cell is one value per
-/// key (not per session; the M1 single-active-session fact the 3A
-/// ruling accepts).
-#[derive(Debug, Default)]
+/// stays structurally cut. Each session keeps its own cell set (dsh
+/// `cells.get(session)`), so alternating sessions never re-seed.
+#[derive(Debug, Default, Clone)]
 struct ProjectionCells {
     /// The todo snapshot (null until one `todo/write` lands).
     todos: Value,
@@ -904,13 +903,32 @@ impl ProjectionCells {
     }
 }
 
-/// The activation's projection bookkeeping: the single cell set plus the
-/// session it belongs to (the 3A single-active-session ruling; a switch
-/// reseeds from the checkpoint at the created edge).
+/// The activation's projection bookkeeping: per-session cell sets keyed by
+/// session id (dsh `cells.get(session)`, session-projection index.ts
+/// 365-380) so alternating sessions stop re-seeding the whole log on every
+/// message (session.md item 11). A cell set lives exactly as long as its
+/// session is known to the activation: it is dropped on the disposal edge
+/// (`agent/session/disposed`), never evicted while live. Evicting a live
+/// session would strand it on a stale checkpoint whose re-seed can never
+/// rejoin the registry watermark — silently wrong projection values — so
+/// the map is bounded by the session count, matching dsh's per-session
+/// lifetime ownership.
 #[derive(Default)]
 struct ProjectionState {
-    session: Option<String>,
-    cells: ProjectionCells,
+    sessions: std::collections::HashMap<String, ProjectionCells>,
+}
+
+impl ProjectionState {
+    /// The cells for one session (mutable — the fold advances them);
+    /// `None` when the session has no live cell set (the caller seeds).
+    fn cells_for(&mut self, session: &str) -> Option<&mut ProjectionCells> {
+        self.sessions.get_mut(session)
+    }
+
+    /// Inserts one freshly seeded set for a session.
+    fn insert_cells(&mut self, session: String, cells: ProjectionCells) {
+        self.sessions.insert(session, cells);
+    }
 }
 
 /// The tools fabric state: the composed runtime over one copied
@@ -947,8 +965,7 @@ pub struct BuiltinState {
     /// and the pre-step pending flush).
     plans: Arc<crate::plan_controller::PlanController>,
     /// The one-shot narration captured by the pre-step listener and
-    /// appended by its waterfall continuation (the single-active-session
-    /// fact the projection cells already rely on).
+    /// appended by its waterfall continuation.
     pre_step_narration: std::sync::Mutex<Option<Value>>,
 }
 
@@ -4127,9 +4144,9 @@ fn handle_inbox_claimed(state: &BuiltinState, payload: &[u8]) -> Result<(), Stri
 
 /// The consumer-side wire mirror of the `session/event` payload (the
 /// shared mirror shape every listener decodes; the compaction artifact
-/// keeps its own copy). The `sessionId` keys the pushed cell; the 3A
-/// single-active-session ruling still holds one cell set per activation,
-/// so a switch resets the set at the created edge.
+/// keeps its own copy). The `sessionId` keys each session's own cell set
+/// (dsh per-session cells; the Phase-11 fix replaced the old
+/// single-active-session map).
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionEventMirror {
@@ -4159,39 +4176,67 @@ fn handle_session_event(
     let mirror: SessionEventMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("{EVENT_SESSION_EVENT} payload is invalid: {error}"))?;
     let needs_seed = {
-        let guard = state
+        let mut guard = state
             .lock()
             .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
-        guard.session.as_deref() != Some(mirror.session_id.as_str())
+        guard.cells_for(&mirror.session_id).is_none()
     };
     let seeded = if needs_seed {
         seed_cells(link, &mirror.session_id)
     } else {
         None
     };
-    let mut guard = state
-        .lock()
-        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
-    if guard.session.as_deref() != Some(mirror.session_id.as_str()) {
-        guard.session = Some(mirror.session_id.clone());
-        guard.cells = ProjectionCells::default();
-        if let Some((cells, rows)) = seeded {
-            guard.cells = cells;
-            push_projection_states(link, &guard.cells, &mirror.session_id, -1, Some(&rows))
-                .ok_or_else(|| "projection state push failed".to_owned())?;
-        }
-    }
-    if guard.cells.apply(&mirror.event) {
-        let seq = mirror
-            .event
-            .get("seq")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1);
-        push_projection_states(link, &guard.cells, &mirror.session_id, seq, None)
+    // The seed-adoption and fold run under the lock; the cross-plugin pushes
+    // run AFTER it is dropped (a synchronously require'd listener chain must
+    // never re-enter a held std::sync::Mutex, and the four-key IPC round
+    // trips must not serialize every other session's folds).
+    let push: Option<(ProjectionCells, i64, Option<Value>)> = {
+        let mut guard = state
+            .lock()
+            .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
+        let seeded_rows = if guard.cells_for(&mirror.session_id).is_none() {
+            // The first event of this session under this activation: adopt
+            // the seeded checkpoint (or an empty set) as its cell entry (the
+            // per-session map keeps alternating sessions from re-seeding —
+            // session.md item 11).
+            if let Some((cells, rows)) = seeded {
+                guard.insert_cells(mirror.session_id.clone(), cells);
+                Some(rows)
+            } else {
+                guard.insert_cells(mirror.session_id.clone(), ProjectionCells::default());
+                None
+            }
+        } else {
+            None
+        };
+        let cells = guard
+            .cells_for(&mirror.session_id)
+            .expect("inserted or present above");
+        let outcome = if let Some(rows) = seeded_rows {
+            Some((cells.clone(), -1, Some(rows)))
+        } else if cells.apply(&mirror.event) {
+            let seq = mirror
+                .event
+                .get("seq")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1);
+            Some((cells.clone(), seq, None))
+        } else {
+            None
+        };
+        // The lock ends HERE: the clone the push reads is already ours, and
+        // the cross-plugin require must run lock-free (a synchronously
+        // require'd listener chain must never re-enter a held std::sync::
+        // Mutex). The explicit drop makes that boundary structural for the
+        // clippy significant-drop lint and future readers.
+        drop(guard);
+        outcome
+    };
+    if let Some((cells, seq, rows)) = push {
+        push_projection_states(link, &cells, &mirror.session_id, seq, rows.as_ref())
             .ok_or_else(|| "projection state push failed".to_owned())?;
     }
     let is_turn_end = mirror.event.get("type").and_then(Value::as_str) == Some("turn/end");
-    drop(guard);
     // The turn/end checkpoint runs after this registrant's fold: the cache
     // reads the pushed cells, so the producer orders the write instead of
     // racing the cache's own listener on the same event.
@@ -4224,20 +4269,22 @@ fn handle_session_created(
     let mirror: CreatedMirror = serde_json::from_slice(payload)
         .map_err(|error| format!("{EVENT_SESSION_CREATED} payload is invalid: {error}"))?;
     let seeded = seed_cells(link, &mirror.session_id);
-    let mut guard = state
+    let (cells, rows) = seeded.unwrap_or_else(|| (ProjectionCells::default(), Value::Null));
+    // The push requires outside the cell lock (the state-mutex must not
+    // straddle a host require; clippy's significant-drop guard).
+    push_projection_states(
+        link,
+        &cells,
+        &mirror.session_id,
+        -1,
+        (!rows.is_null()).then_some(&rows),
+    )
+    .ok_or_else(|| "projection state push failed".to_owned())?;
+    state
         .lock()
-        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
-    guard.session = Some(mirror.session_id.clone());
-    guard.cells = ProjectionCells::default();
-    match seeded {
-        Some((cells, rows)) => {
-            guard.cells = cells;
-            push_projection_states(link, &guard.cells, &mirror.session_id, -1, Some(&rows))
-                .ok_or_else(|| "projection state push failed".to_owned())
-        }
-        None => push_projection_states(link, &guard.cells, &mirror.session_id, -1, None)
-            .ok_or_else(|| "projection state push failed".to_owned()),
-    }
+        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?
+        .insert_cells(mirror.session_id, cells);
+    Ok(())
 }
 
 /// Pulls one session's checkpoint rows through the cache and decodes the
@@ -5185,23 +5232,27 @@ mod tests {
         );
     }
 
-    /// The created edge resets the single cell set and pushes the empty
-    /// four-key state under the new session id at the before-first-event
-    /// cursor.
+    /// The created edge seeds a fresh cell set for the NEW session and
+    /// pushes the four-key state under it at the before-first-event
+    /// cursor; the PREVIOUS session's cells survive in their own entry
+    /// (per-session retention, session.md item 11) — alternating sessions
+    /// no longer wipe each other's folds.
     #[test]
-    fn session_created_resets_and_pushes_the_empty_cells() {
+    fn session_created_seeds_per_session_cells_without_disturbing_others() {
         let far: &'static FarSide = Box::leak(Box::new(FarSide {
             calls: std::sync::Mutex::new(Vec::new()),
             reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
         }));
         let link = routed_link(far);
-        let cells = std::sync::Mutex::new(super::ProjectionState {
-            session: Some("s1".to_owned()),
-            cells: super::ProjectionCells {
+        let mut state = super::ProjectionState::default();
+        state.insert_cells(
+            "s1".to_owned(),
+            super::ProjectionCells {
                 todos: serde_json::json!([{ "content": "stale", "status": "pending" }]),
                 ..super::ProjectionCells::default()
             },
-        });
+        );
+        let cells = std::sync::Mutex::new(state);
         let created = serde_json::json!({ "sessionId": "s2" });
         super::handle_session_created(&link, &cells, created.to_string().as_bytes())
             .expect("the created edge");
@@ -5218,11 +5269,23 @@ mod tests {
             assert_eq!(entry.2["id"], serde_json::json!("s2"));
             assert_eq!(entry.2["seq"], serde_json::json!(-1));
         }
+        let s1_todos = cells
+            .lock()
+            .expect("cells")
+            .cells_for("s1")
+            .map(|cells| cells.todos.clone())
+            .unwrap_or_default();
         assert_eq!(
-            cells.lock().expect("cells").cells.todos,
-            serde_json::Value::Null,
-            "the switch cleared the previous session's cell"
+            s1_todos,
+            serde_json::json!([{ "content": "stale", "status": "pending" }]),
+            "the other session's cells stay intact (per-session retention)"
         );
+        let s2_empty = cells
+            .lock()
+            .expect("cells")
+            .cells_for("s2")
+            .is_some_and(|cells| cells.todos == serde_json::Value::Null);
+        assert!(s2_empty, "the new session starts from empty cells");
     }
 
     /// The session-mirror listener folds every event into the four
@@ -5278,7 +5341,12 @@ mod tests {
             .count();
         assert_eq!(updates, 4, "no change, no push");
         assert_eq!(
-            cells.lock().expect("cells").cells.todos,
+            cells
+                .lock()
+                .expect("cells")
+                .cells_for("s1")
+                .map(|cells| cells.todos.clone())
+                .unwrap_or_default(),
             serde_json::json!([{ "content": "ship", "status": "pending" }])
         );
 
@@ -5297,8 +5365,167 @@ mod tests {
             .count();
         assert_eq!(updates, 8, "the clear pushes again");
         assert_eq!(
-            cells.lock().expect("cells").cells.todos,
+            cells
+                .lock()
+                .expect("cells")
+                .cells_for("s1")
+                .map(|cells| cells.todos.clone())
+                .unwrap_or_default(),
             serde_json::Value::Null
+        );
+    }
+
+    /// Alternating sessions keep their own cell entries: switching back to
+    /// s1 must NOT re-run the seed pull (one `SESSION_READ` + cache seed per
+    /// message would be the single-slot regression, session.md item 11).
+    #[test]
+    fn alternating_sessions_do_not_reseed_the_whole_log() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        let link = routed_link(far);
+        let cells = std::sync::Mutex::new(super::ProjectionState::default());
+        let event = |session: &str, seq: u64| {
+            serde_json::json!({
+                "sessionId": session,
+                "event": {
+                    "type": "todo/write",
+                    "seq": seq,
+                    "time": seq,
+                    "data": { "todos": [{ "content": session, "status": "pending" }] },
+                },
+            })
+            .to_string()
+        };
+        let count_reads = || {
+            far.calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .filter(|entry| {
+                    entry.0 == fr_wire::services::session_persistence::SERVICE_NAME
+                        && entry.1 == fr_wire::services::session_persistence::METHOD_SESSION_READ
+                })
+                .count()
+        };
+        super::handle_session_event(&link, &cells, event("s1", 1).as_bytes())
+            .expect("s1 first event");
+        assert_eq!(count_reads(), 1, "the first contact seeds once");
+        super::handle_session_event(&link, &cells, event("s2", 1).as_bytes())
+            .expect("s2 first event");
+        assert_eq!(count_reads(), 2, "s2 seeds on its own first contact");
+        super::handle_session_event(&link, &cells, event("s1", 2).as_bytes())
+            .expect("s1 second event");
+        assert_eq!(
+            count_reads(),
+            2,
+            "switching back to s1 must reuse its live cells (no reseed)"
+        );
+        let mut guard = cells.lock().expect("cells");
+        assert_eq!(
+            guard
+                .cells_for("s1")
+                .map(|cells| cells.todos.clone())
+                .unwrap_or_default(),
+            serde_json::json!([{ "content": "s1", "status": "pending" }])
+        );
+        assert_eq!(
+            guard
+                .cells_for("s2")
+                .map(|cells| cells.todos.clone())
+                .unwrap_or_default(),
+            serde_json::json!([{ "content": "s2", "status": "pending" }])
+        );
+    }
+
+    /// The fold's cross-plugin push runs with the cell mutex DROPPED: a
+    /// probe require that tries to lock the same state must succeed (a held
+    /// lock across the require would deadlock or, at minimum, serialize
+    /// every other session's folds — session.md gate finding deadlock-risk).
+    #[test]
+    fn session_event_push_runs_lock_free() {
+        // Process-global probe: the require handler records whether the
+        // state mutex was lockable at require time (a process-global flag
+        // survives the vtable callback boundary).
+        static LOCKABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+        struct ProbeHost {
+            state: std::sync::Arc<std::sync::Mutex<super::ProjectionState>>,
+        }
+        unsafe extern "C" fn probe_require(
+            host: *mut std::ffi::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the host handle is the leaked ProbeHost the test owns;
+            // vtable callbacks run for the case's lifetime.
+            let host = unsafe { &*(host.cast::<ProbeHost>()) };
+            // try_lock: if the fold still holds the mutex here, the push is
+            // inside the critical section (the defect).
+            let lockable = host.state.try_lock().is_ok();
+            // Every require must observe the mutex free; latch any failure.
+            LOCKABLE.store(
+                lockable && LOCKABLE.load(std::sync::atomic::Ordering::Acquire),
+                std::sync::atomic::Ordering::Release,
+            );
+            HITS.fetch_add(1, std::sync::atomic::Ordering::Release);
+            let payload = b"{}";
+            if cap < payload.len() {
+                return dougong_abi::STATUS_CAPACITY;
+            }
+            // SAFETY: cap >= payload.len() checked above; `out`/`out_len`
+            // are valid host-owned writable slots per the vtable contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(payload.as_ptr(), out, payload.len());
+                *out_len = payload.len();
+            }
+            dougong_abi::STATUS_OK
+        }
+
+        LOCKABLE.store(true, std::sync::atomic::Ordering::Release);
+        HITS.store(0, std::sync::atomic::Ordering::Release);
+        let state = std::sync::Arc::new(std::sync::Mutex::new(super::ProjectionState::default()));
+        let probe = Box::leak(Box::new(ProbeHost {
+            state: std::sync::Arc::clone(&state),
+        }));
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::from_mut(probe).cast::<std::ffi::c_void>(),
+            require: probe_require,
+            emit: loud_two_name,
+            grant: loud_two_name,
+            dispatch: loud_dispatch,
+            realm_spawn: quiet_realm_spawn,
+            realm_retire: quiet_realm_retire,
+            realm_require: quiet_realm_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let link = super::HostLink::new(host);
+        let write = serde_json::json!({
+            "sessionId": "lockfree",
+            "event": {
+                "type": "todo/write",
+                "seq": 1,
+                "time": 1,
+                "data": { "todos": [{ "content": "x", "status": "pending" }] },
+            },
+        });
+        super::handle_session_event(&link, &state, write.to_string().as_bytes())
+            .expect("the fold pushes");
+        assert!(
+            HITS.load(std::sync::atomic::Ordering::Acquire) > 0,
+            "the fold must actually push through the require face"
+        );
+        assert!(
+            LOCKABLE.load(std::sync::atomic::Ordering::Acquire),
+            "every push require must run with the cell mutex released"
         );
     }
 

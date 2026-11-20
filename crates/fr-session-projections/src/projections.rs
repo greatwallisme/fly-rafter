@@ -327,6 +327,24 @@ impl Projections {
                 quote(&key)
             ));
         }
+        // The watermark only advances (the cell contract every fold
+        // consumer assumes): a late out-of-order push must not rewind it,
+        // or the next checkpoint writes {seq: 30} after seq 50 folded and
+        // hydrate replays 31..50 over an already-folded table
+        // (session.md item 12). A stale push is REFUSED (not silently
+        // dropped): the producer's change-triggered push never retries, so
+        // erasing it behind an Ok would lose a genuine transition (gate
+        // finding repair-surface).
+        if let Some(existing) = self.cells.get(&id).and_then(|cells| cells.get(&key))
+            && seq < existing.observed_seq
+        {
+            return Err(format!(
+                "session projection {} update for \"{id}\" is stale: seq {seq} is behind the \
+folded watermark {}",
+                quote(&key),
+                existing.observed_seq
+            ));
+        }
         self.cells.entry(id).or_default().insert(
             key,
             Cell {
@@ -1127,6 +1145,40 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["rows"], json!({}), "no cell, no row");
     }
+    /// A late (out-of-order) push must not rewind the observed watermark:
+    /// after seq=50 folds, a straggling seq=30 is dropped so the next
+    /// checkpoint cannot record the stale水位 (session.md item 12).
+    #[test]
+    fn out_of_order_updates_do_not_rewind_the_watermark() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        let push = |seq: i64| {
+            json!({ "id": "s1", "key": "todos", "seq": seq, "state": { "seq": seq } }).to_string()
+        };
+        service
+            .serve(METHOD_UPDATE, push(50).as_bytes())
+            .expect("the newer push lands");
+        let stale = service
+            .serve(METHOD_UPDATE, push(30).as_bytes())
+            .expect_err("the stale push is refused");
+        assert!(
+            stale.contains("stale"),
+            "the refusal names the stale watermark, got: {stale}"
+        );
+        // The checkpoint row carries the durable watermark: it must be the
+        // newer seq, never the straggler's 30.
+        let rows = service
+            .serve(
+                METHOD_CHECKPOINT,
+                json!({ "id": "s1" }).to_string().as_bytes(),
+            )
+            .expect("checkpoint");
+        let rows: Value = serde_json::from_slice(&rows).expect("json");
+        assert_eq!(
+            rows["rows"]["todos"]["seq"],
+            json!(50),
+            "the checkpoint watermark stays at the newer seq"
+        );
+        assert_eq!(rows["rows"]["todos"]["val"]["seq"], json!(50));
+    }
 }
-
-// Rust guideline compliant 2026-10-29

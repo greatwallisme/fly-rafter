@@ -1104,6 +1104,10 @@ impl JsonlBackend {
         loop {
             let read = std::io::Read::read(&mut file, &mut chunk).map_err(PersistError::Io)?;
             if read == 0 {
+                // dsh `readFirstZstdLine` returns `undefined` whenever EOF
+                // arrives before a complete frame decodes (index.ts:1507):
+                // a torn header frame is the ABSENT answer, not corruption —
+                // `assertZstdHeaderFrame` only runs after a full frame.
                 return Ok(None);
             }
             content.extend_from_slice(&chunk[..read]);
@@ -2165,5 +2169,78 @@ root or move it into a project/session directory before loading",
         assert_eq!(again.message(), outcome.message());
         perms.set_mode(0o600);
         fs::set_permissions(&path, perms).expect("chmod back");
+    }
+    /// P2-9: dropping the last write handle on a log that can no longer be
+    /// written surfaces the close failure through the warn hook — the old
+    /// `let _ = close()` erased it (session.md item 9).
+    #[test]
+    fn dropping_the_last_handle_reports_the_close_failure() {
+        let warnings: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&warnings);
+        let root = TempRoot::new("drop-warn");
+        let backend = JsonlBackend::builder(
+            root.path(),
+            std::sync::Arc::new(std::sync::Mutex::new(EventVocabulary::core())),
+        )
+        .batch_max_delay(Duration::from_millis(30))
+        .warn_hook(Arc::new(move |message: String| {
+            sink.lock().expect("lock").push(message);
+        }))
+        .build()
+        .expect("backend builds");
+        let handle = backend
+            .create(&header(&format!("s-dd-{}", unique_id())), 0)
+            .expect("create");
+        handle.append(&turn(0, 1)).expect("append");
+        handle.flush().expect("flush");
+        let path = filename::log_path(root.path(), None, handle.id(), backend.compression())
+            .expect("path");
+        let mut perms = fs::metadata(&path).expect("meta").permissions();
+        perms.set_mode(0o444);
+        fs::set_permissions(&path, perms.clone()).expect("chmod");
+        handle.enqueue_live(&turn(2, 2)[0]);
+        std::thread::sleep(Duration::from_millis(150));
+        // Dropping the last handle runs the close: the drain fails on the
+        // read-only file, and the warn hook must carry it.
+        drop(handle);
+        let warnings = warnings.lock().expect("lock").clone();
+        assert!(
+            warnings
+                .iter()
+                .any(|message| message.contains("close for session")),
+            "the close failure reaches the warn hook, saw: {warnings:?}"
+        );
+        perms.set_mode(0o600);
+        fs::set_permissions(&path, perms).expect("chmod back");
+    }
+
+    /// dsh parity (index.ts:1507): EOF before a complete frame decodes is
+    /// the ABSENT answer (`None`), whether the file is empty or ends inside
+    /// a frame header — `assertZstdHeaderFrame` only runs after a full
+    /// frame. The Phase-11 gate corrected the original session.md item 13
+    /// premise, which would have made a truncated artifact a hard error.
+    #[test]
+    fn a_truncated_zstd_log_reads_as_absent_not_corrupt() {
+        let root = TempRoot::new("absent-zstd");
+        fs::create_dir_all(root.path()).expect("root dir");
+        let path = root.path().join("session.v4.jsonl.zstd");
+        // An empty file is the absent answer.
+        fs::write(&path, Vec::<u8>::new()).expect("write empty");
+        assert!(
+            JsonlBackend::read_first_zstd_line(&path)
+                .expect("empty file scans")
+                .is_none(),
+            "an empty file is an absent log"
+        );
+        // A frame magic plus an interrupted header (5 bytes, below the
+        // scan's minimum complete-frame shape) is ALSO absent, not corrupt.
+        fs::write(&path, [0x28, 0xb5, 0x2f, 0xfd, 0x00]).expect("write torn header");
+        assert!(
+            JsonlBackend::read_first_zstd_line(&path)
+                .expect("torn header scans")
+                .is_none(),
+            "a torn header frame is the absent answer (dsh readFirstZstdLine)"
+        );
     }
 }
