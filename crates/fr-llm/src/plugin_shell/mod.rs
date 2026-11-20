@@ -537,9 +537,9 @@ mod tests {
             grant: failed_grant,
             emit: loop_emit,
             dispatch: failed_dispatch,
-            realm_spawn: crate::generation::quiet_realm_spawn,
-            realm_retire: crate::generation::quiet_realm_retire,
-            realm_require: crate::generation::quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         }
     }

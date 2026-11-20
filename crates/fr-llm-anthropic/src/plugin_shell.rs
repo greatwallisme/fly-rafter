@@ -734,40 +734,6 @@ mod tests {
             STATUS_OK
         }
 
-        unsafe extern "C" fn quiet_realm_spawn(
-            _handle: *mut std::ffi::c_void,
-            _realm: u64,
-            _path: *const u8,
-            _path_len: usize,
-            _out: *mut u8,
-            _cap: usize,
-            _out_len: *mut usize,
-        ) -> i32 {
-            STATUS_OK
-        }
-
-        unsafe extern "C" fn quiet_realm_retire(
-            _handle: *mut std::ffi::c_void,
-            _handle_id: u64,
-        ) -> i32 {
-            STATUS_OK
-        }
-
-        unsafe extern "C" fn quiet_realm_require(
-            _handle: *mut std::ffi::c_void,
-            _handle_id: u64,
-            _service: *const u8,
-            _service_len: usize,
-            _method: u32,
-            _in_data: *const u8,
-            _in_len: usize,
-            _out: *mut u8,
-            _cap: usize,
-            _out_len: *mut usize,
-        ) -> i32 {
-            STATUS_OK
-        }
-
         let host = Box::leak(Box::new(Host {
             routes: std::sync::Mutex::new(Vec::new()),
             grants: std::sync::Mutex::new(Vec::new()),
@@ -780,9 +746,9 @@ mod tests {
             grant: host_grant,
             emit: quiet_emit,
             dispatch: quiet_dispatch,
-            realm_spawn: quiet_realm_spawn,
-            realm_retire: quiet_realm_retire,
-            realm_require: quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         };
         let state = ShellState::new(None);

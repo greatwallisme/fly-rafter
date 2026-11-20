@@ -1635,9 +1635,9 @@ mod tests {
             host_handle: Arc::as_ptr(host).cast_mut().cast::<std::ffi::c_void>(),
             require: scripted_require,
             emit: scripted_emit,
-            realm_spawn: crate::plugin_shell::quiet_realm_spawn,
-            realm_retire: crate::plugin_shell::quiet_realm_retire,
-            realm_require: crate::plugin_shell::quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         });
         (

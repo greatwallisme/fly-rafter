@@ -9,9 +9,12 @@
 //! let host = HostExports { host_handle, require, ..fr_wire::vtable::inert_host_exports() };
 //! ```
 //!
-//! Every stub answers `STATUS_FAILED` without touching its buffers, so a
-//! test that unexpectedly reaches an unpinned entry fails deterministically
-//! instead of exercising a null function pointer.
+//! Every [`inert_host_exports`] stub answers `STATUS_FAILED` without touching
+//! its buffers, so a test that unexpectedly reaches an unpinned entry fails
+//! deterministically instead of exercising a null function pointer. The
+//! [`realm_stubs`] module is the deliberate exception: realm entries carry no
+//! observable result a test asserts on, so those three accept quietly and one
+//! shared definition replaces the former per-crate `#[cfg(test)]` copies.
 
 use std::os::raw::c_void;
 
@@ -145,5 +148,51 @@ pub fn inert_host_exports() -> HostExports {
         caller_activation: unused_caller_activation,
         watch: unused_watch,
         activation_alive: unused_activation_alive,
+    }
+}
+
+/// The ABI v6 realm-entry stubs for tests that never drive a realm
+/// activation (D33).
+///
+/// All three accept quietly. One definition replaces the per-crate
+/// `#[cfg(test)]` copies; a test that unexpectedly needs a realm call still
+/// surfaces through its own assertion, because these answer `STATUS_OK`
+/// rather than failing at a null entry. Safe `extern "C"` functions coerce
+/// to the `unsafe` table entries.
+pub mod realm_stubs {
+    use std::os::raw::c_void;
+
+    /// `realm_spawn`: accepts quietly.
+    pub const extern "C" fn spawn(
+        _host: *mut c_void,
+        _realm: u64,
+        _path: *const u8,
+        _path_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// `realm_retire`: accepts quietly.
+    pub const extern "C" fn retire(_host: *mut c_void, _child: u64) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// `realm_require`: accepts quietly.
+    pub const extern "C" fn require(
+        _host: *mut c_void,
+        _realm: u64,
+        _service: *const u8,
+        _service_len: usize,
+        _method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
     }
 }

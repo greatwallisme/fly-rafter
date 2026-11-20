@@ -115,9 +115,9 @@ mod tests {
             emit: quiet_emit,
             grant: quiet_grant,
             dispatch: crate::outbound::noop_dispatch,
-            realm_spawn: crate::outbound::quiet_realm_spawn,
-            realm_retire: crate::outbound::quiet_realm_retire,
-            realm_require: crate::outbound::quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         };
         (host, Outbound::new(exports))

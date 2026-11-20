@@ -22,10 +22,9 @@ pub struct NormalizedProviderError {
     /// The raw body reason, trimmed and truncated to the cap.
     pub body: Option<String>,
     /// The message text (the SDK-composed string; fr degenerates to the
-    /// no-body status text or the body itself).
+    /// no-body status text or the body itself, so it always carries the
+    /// body the display string would otherwise prepend).
     pub message: String,
-    /// True when `message` already contains the body.
-    pub message_carries_body: bool,
 }
 
 /// Normalize one HTTP failure (fr degenerate face of
@@ -42,7 +41,6 @@ pub fn normalize(status: Option<u16>, body_text: &str) -> NormalizedProviderErro
         status,
         body,
         message,
-        message_carries_body: false,
     }
 }
 
@@ -60,15 +58,15 @@ fn extract_body(body_text: &str) -> Option<String> {
     Some(truncate_error_text(trimmed, MAX_PROVIDER_ERROR_BODY_CHARS))
 }
 
-/// Compose the display string (error-body.ts `formatProviderError`, four
-/// arms verbatim).
+/// Compose the display string (error-body.ts `formatProviderError`).
 ///
-/// A body-carrying message or missing status/body yields the message
-/// (with the optional prefix when a status exists), otherwise
-/// `"<status>: <body>"` with the optional `<prefix> (...)` wrapper.
+/// fr builds `message` from the body (or the no-body status text), so it
+/// always already contains the body: the reference's body-carrying arm is
+/// the only reachable one, and the `"<status>: <body>"` arm below is kept
+/// for the missing-status/body shapes only.
 #[must_use]
 pub fn format_provider_error(norm: &NormalizedProviderError, prefix: Option<&str>) -> String {
-    if norm.message_carries_body || norm.status.is_none() || norm.body.is_none() {
+    if norm.status.is_none() || norm.body.is_none() {
         return match prefix {
             Some(prefix) if norm.status.is_some() => {
                 format!(

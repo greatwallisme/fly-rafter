@@ -7,6 +7,16 @@
 //! face is the plugin shell; the rlib face is the behavior library that a
 //! future network slice wires to real HTTP transport.
 
+/// The `Number.isSafeInteger` ceiling as `f64` (exactly representable).
+///
+/// One definition for every provider-count admission in this crate (the
+/// response translation and the upload index both bound integers here).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "2^53-1 is exactly representable in f64"
+)]
+pub(crate) const SAFE_INTEGER_MAX_F64: f64 = fr_wire::ids::SAFE_INTEGER_MAX as f64;
+
 pub mod adapter;
 pub mod auth;
 pub mod codes;

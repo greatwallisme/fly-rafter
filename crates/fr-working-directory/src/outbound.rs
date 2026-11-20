@@ -446,40 +446,6 @@ mod tests {
         }
     }
 
-    const unsafe extern "C" fn quiet_realm_spawn(
-        _host: *mut std::os::raw::c_void,
-        _realm: u64,
-        _path: *const u8,
-        _path_len: usize,
-        _out_buf: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        STATUS_OK
-    }
-
-    const unsafe extern "C" fn quiet_realm_retire(
-        _host: *mut std::os::raw::c_void,
-        _child: u64,
-    ) -> i32 {
-        STATUS_OK
-    }
-
-    const unsafe extern "C" fn quiet_realm_require(
-        _host: *mut std::os::raw::c_void,
-        _realm: u64,
-        _service: *const u8,
-        _service_len: usize,
-        _method: u32,
-        _in_data: *const u8,
-        _in_len: usize,
-        _out_buf: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        STATUS_OK
-    }
-
     fn recorded_exports(recorded: &'static Recorded) -> HostExports {
         HostExports {
             host_handle: std::ptr::from_ref(recorded)
@@ -489,9 +455,9 @@ mod tests {
             emit: unused_emit,
             grant: unused_grant,
             watch: recording_watch,
-            realm_spawn: quiet_realm_spawn,
-            realm_retire: quiet_realm_retire,
-            realm_require: quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         }
     }

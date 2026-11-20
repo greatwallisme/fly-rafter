@@ -2803,40 +2803,6 @@ mod tests {
         dougong_abi::STATUS_FAILED
     }
 
-    const unsafe extern "C" fn quiet_realm_spawn(
-        _host: *mut std::ffi::c_void,
-        _realm: u64,
-        _path: *const u8,
-        _path_len: usize,
-        _out: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
-    const unsafe extern "C" fn quiet_realm_retire(
-        _host: *mut std::ffi::c_void,
-        _child: u64,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
-    const unsafe extern "C" fn quiet_realm_require(
-        _host: *mut std::ffi::c_void,
-        _realm: u64,
-        _service: *const u8,
-        _service_len: usize,
-        _method: u32,
-        _in_data: *const u8,
-        _in_len: usize,
-        _out: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        dougong_abi::STATUS_OK
-    }
-
     fn host_exports(link: &FakeLink) -> HostExports {
         HostExports {
             grant: fake_grant,
@@ -2844,9 +2810,9 @@ mod tests {
             host_handle: std::ptr::from_ref(link).cast_mut().cast(),
             require: fake_require,
             emit: fake_emit,
-            realm_spawn: quiet_realm_spawn,
-            realm_retire: quiet_realm_retire,
-            realm_require: quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         }
     }

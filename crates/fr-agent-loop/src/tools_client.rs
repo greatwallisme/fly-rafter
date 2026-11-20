@@ -444,9 +444,9 @@ mod tests {
             host_handle: service.cast::<std::ffi::c_void>(),
             require: real_tools_require,
             emit: quiet_emit,
-            realm_spawn: crate::outbound::quiet_realm_spawn,
-            realm_retire: crate::outbound::quiet_realm_retire,
-            realm_require: crate::outbound::quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         });
         (ToolsClient::new(outbound, agent), service)
@@ -541,9 +541,9 @@ mod tests {
             host_handle: state.cast::<std::ffi::c_void>(),
             require: real_tools_require,
             emit: quiet_emit,
-            realm_spawn: crate::outbound::quiet_realm_spawn,
-            realm_retire: crate::outbound::quiet_realm_retire,
-            realm_require: crate::outbound::quiet_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
             ..fr_wire::vtable::inert_host_exports()
         });
         let mut client_b = ToolsClient::new(outbound_b, "session-b");

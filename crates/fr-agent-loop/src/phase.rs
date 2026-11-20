@@ -266,9 +266,9 @@ mod tests {
                 host_handle: std::ptr::null_mut(),
                 require: quiet_require,
                 emit: quiet_emit,
-                realm_spawn: crate::outbound::quiet_realm_spawn,
-                realm_retire: crate::outbound::quiet_realm_retire,
-                realm_require: crate::outbound::quiet_realm_require,
+                realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+                realm_retire: fr_wire::vtable::realm_stubs::retire,
+                realm_require: fr_wire::vtable::realm_stubs::require,
                 ..fr_wire::vtable::inert_host_exports()
             }),
             Arc::new(|_warning: &str| {}),

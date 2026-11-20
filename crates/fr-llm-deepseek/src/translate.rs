@@ -12,23 +12,15 @@ use std::collections::HashMap;
 
 use fr_llm::error::LlmError;
 use fr_wire::call_config::{FinishReason, FinishReasonKind, TokenUsage};
-use fr_wire::ids::SAFE_INTEGER_MAX;
 use fr_wire::stream::{KnownStreamChunk, StreamChunk};
 use fr_wire::{ContentBlock, KnownContentBlock, RawObject, ToolCallId};
 use serde_json::Value;
 
+use crate::SAFE_INTEGER_MAX_F64;
 use crate::codes::{MALFORMED_RESPONSE_CODE, STREAM_CLOSED_CODE, UNSUPPORTED_CONTENT_CODE};
 use crate::replay::{
     ReplayBlock, ReplayBlockKind, expect_object, js_string, replay_state, static_error,
 };
-
-/// Upper bound of every provider-supplied count (`Number.isSafeInteger`
-/// with a non-negative check); exactly representable in `f64`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "2^53-1 is exactly representable in f64"
-)]
-const SAFE_INTEGER_MAX_F64: f64 = SAFE_INTEGER_MAX as f64;
 
 /// One in-flight response block, keyed by its wire index but renumbered
 /// locally by arrival order (dsh `Block`).

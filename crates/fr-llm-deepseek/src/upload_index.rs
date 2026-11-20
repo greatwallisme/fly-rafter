@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 
+use crate::SAFE_INTEGER_MAX_F64;
 use crate::file_id::{DeepSeekFileId, DeepSeekFileScope};
 
 /// The prefix of every file name this provider uploads (dsh `file-store.ts`
@@ -148,7 +149,13 @@ fn parse_record(value: &Value) -> Result<DeepSeekUploadRecord, String> {
 /// A non-negative safe integer (dsh `Number.isSafeInteger` with `>= 0`).
 fn safe_count(value: &Value) -> Option<u64> {
     let number = value.as_f64()?;
+    // `Number.isSafeInteger` includes the upper bound: a magnitude beyond
+    // 2^53-1 is not exactly representable, so it must not be admitted (the
+    // trim comment above claimed this bound without enforcing it).
     if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
+        return None;
+    }
+    if number > SAFE_INTEGER_MAX_F64 {
         return None;
     }
     #[expect(
@@ -269,8 +276,15 @@ impl DeepSeekUploadIndex {
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
-        std::fs::create_dir_all(parent)?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        // The dsh `mkdir(dirname(this.path), { recursive: true, mode:
+        // 0o700 })`: the mode reaches `mkdir` itself, so no level ever
+        // exists under the umask-widened default and no follow-up `chmod`
+        // retargets a swapped-in symlink.
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent)
     }
 
     /// Publish the index document atomically: pretty-printed with a
@@ -497,7 +511,7 @@ mod tests {
         );
         assert_eq!(OWNED_FILE_PREFIX, "dsh-");
 
-        let rejects: [(&str, &str); 5] = [
+        let rejects: [(&str, &str); 6] = [
             ("not json", "llm-deepseek: upload index is not valid JSON"),
             ("[1]", "llm-deepseek: upload index is not an object"),
             (
@@ -510,6 +524,13 @@ mod tests {
             ),
             (
                 "{\"formatVersion\": 3, \"records\": [{\"scope\": 1}]}",
+                "llm-deepseek: upload index contains an invalid record",
+            ),
+            // A count beyond 2^53-1 is not an exact integer in f64, so
+            // `Number.isSafeInteger` refuses it (the trim comment always
+            // claimed the bound; this pins the enforcement).
+            (
+                "{\"formatVersion\": 3, \"records\": [{\"scope\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"attachmentId\": \"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"variantId\": \"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"fileId\": \"f\", \"bytes\": 1, \"createdAt\": 1, \"expiresAt\": 10000000000000000000}]}",
                 "llm-deepseek: upload index contains an invalid record",
             ),
         ];

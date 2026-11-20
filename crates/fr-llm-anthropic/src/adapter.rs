@@ -1152,6 +1152,14 @@ fn stainless_headers(timeout_ms: Option<u64>) -> Vec<(String, String)> {
     headers
 }
 
+/// The attribution user-agent string (the single attributed header, the
+/// dsh `attributionHeaders()` pair). Destructured rather than searched: an
+/// empty UA would drop attribution from every request.
+fn user_agent_header() -> String {
+    let [(_, user_agent)] = attribution_headers();
+    user_agent
+}
+
 /// The host OS on the SDK's `PlatformName` vocabulary
 /// (`MacOS`/`Linux`/`Windows`/..., else `Other:<raw>`).
 fn stainless_os() -> String {
@@ -1200,14 +1208,10 @@ fn build_headers(
 ) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = vec![
         ("accept".to_owned(), "application/json".to_owned()),
-        (
-            "user-agent".to_owned(),
-            attribution_headers()
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default(),
-        ),
+        // The attribution set is exactly one pair, so the constant is
+        // destructured rather than searched: a silent empty UA would drop
+        // attribution from every request.
+        ("user-agent".to_owned(), user_agent_header()),
     ];
     headers.extend(stainless_headers(timeout_ms));
     headers.push((

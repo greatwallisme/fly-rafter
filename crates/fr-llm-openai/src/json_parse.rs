@@ -10,8 +10,11 @@
 //! 2. strict parse (JS `JSON.parse` → `serde_json`);
 //! 3. [`repair_json`] rewrite, retried strictly only when it changed the
 //!    input;
-//! 4. the npm `partial-json` 0.1.7 parser at `Allow.ALL` (vendored under
-//!    `reference/vendor/partial-json-0.1.7`, tarball sha256 `30eafeed…`),
+//! 4. the npm `partial-json` 0.1.7 parser at `Allow.ALL` (vendored outside
+//!    this repository at `~/project/reference/vendor/partial-json-0.1.7`;
+//!    verify the copy with
+//!    `sha256sum -c ~/project/reference/vendor/partial-json-0.1.7/tarball.sha256`,
+//!    expected `30eafeed6fdc25fb2ca24f34c37796d9f98f0bf5e156452b98a2c356762f6322`),
 //!    ported line-for-line including the `lastIndexOf("e")` whole-string
 //!    quirk;
 //! 5. repaired-then-partial, then `{}`.
