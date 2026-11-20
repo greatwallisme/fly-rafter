@@ -100,7 +100,22 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
         }
         _ => return payload.to_vec(),
     };
-    serde_json::to_vec(&reply).unwrap_or_else(|_| payload.to_vec())
+    match serde_json::to_vec(&reply) {
+        Ok(bytes) => bytes,
+        // The reply is built from untrusted values only through `json!`,
+        // so encoding cannot fail for a real route; if it ever does, the
+        // identity continuation would make the hub read it as "no owner
+        // answered" and hide the internal bug. Report it instead.
+        Err(error) => {
+            fr_mcp_core::diagnostics::line(format!(
+                "fr: mcp-client: reply encode failed for event {event}: {error}"
+            ));
+            serde_json::to_vec(&fr_wire::mcp::body_error(
+                "mcp-client: the routing reply could not be encoded",
+            ))
+            .unwrap_or_default()
+        }
+    }
 }
 
 // ---- The C-ABI export implementations (the PluginExports contract) ----
@@ -201,10 +216,16 @@ pub(crate) unsafe extern "C" fn setup(
     if !connection.instructions().is_empty() {
         // The section registration is advisory: a refusal leaves the
         // connection serving without its instructions section (the
-        // unregister at dispose is idempotent).
-        let () = WireSeams::new(vtable)
-            .register_section(&server, &connection.instructions(), None)
-            .unwrap_or(());
+        // unregister at dispose is idempotent). It must still reach the
+        // sink: a silent refusal leaves a zero-section session with no
+        // explanation.
+        if let Err(reason) =
+            WireSeams::new(vtable).register_section(&server, &connection.instructions(), None)
+        {
+            fr_mcp_core::diagnostics::line(format!(
+                "fr: mcp-client({server}): instructions section registration was refused: {reason}"
+            ));
+        }
     }
     Box::into_raw(Box::new(ShellState { connection })).cast()
 }

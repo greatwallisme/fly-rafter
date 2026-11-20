@@ -372,9 +372,11 @@ impl ResourceHub {
         })
     }
 
-    /// Withdraws one server: removes the name and frees its routing
-    /// methods, detaching the shared tools when the realm empties (the
-    /// dsh last-disposer semantics).
+    /// Withdraws one server: removes the name and releases its routing
+    /// ownership (the methods stop routing, but their numbers are never
+    /// reissued — [`Self::next_method`] is monotonic), detaching the
+    /// shared tools when the realm empties (the dsh last-disposer
+    /// semantics).
     pub fn unregister(&self, realm: RealmKey, server: &str) {
         self.unregister_scoped(realm, None, server);
     }
@@ -582,8 +584,17 @@ impl ResourceHub {
     /// and is refused inside the lookup rather than underflowing.
     #[must_use]
     pub fn route_tool(&self, method: u32, frame: &Value) -> Value {
+        // A method below the route base cannot name any allocated route:
+        // that is an out-of-vocabulary method, not "no owner". The two
+        // refusals are distinct so an operator can tell a caller bug
+        // (unknown method) from a withdrawn connection (unallocated one).
+        if method < crate::wire::METHOD_TOOL_ROUTE_BASE {
+            return body_error("mcp-resources: the method names no tool route");
+        }
         let Some((server, owner_session)) = self.route_owner_scoped(method) else {
-            return body_error("mcp-resources: no connection owns this tool route");
+            return body_error(&format!(
+                "mcp-resources: no connection owns tool route {method} (unknown or unallocated method)"
+            ));
         };
         let Some(offset) = method.checked_sub(crate::wire::METHOD_TOOL_ROUTE_BASE) else {
             return body_error("mcp-resources: the method names no tool route");
@@ -714,7 +725,7 @@ fn operation_of(tool: Option<&str>, arguments: &Value) -> Option<Value> {
 
 /// Builds the `{"error": {"message": ...}}` body reply.
 fn body_error(message: &str) -> Value {
-    json!({ "error": { "message": message } })
+    fr_wire::mcp::body_error(message)
 }
 
 /// Serializes one value with every string member keyed `blob` replaced

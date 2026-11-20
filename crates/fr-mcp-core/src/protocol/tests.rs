@@ -89,7 +89,6 @@ impl Transport for MockTransport {
 
     fn request(
         &self,
-        _id: u64,
         method: &str,
         params: Value,
         timeout: Duration,

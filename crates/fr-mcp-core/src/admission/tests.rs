@@ -14,36 +14,53 @@ fn canonical_base64_accepts_only_the_durable_vocabulary() {
     // "QUJD" = "ABC" in canonical padded base64.
     let block = json!({ "type": "image", "mimeType": "image/png", "data": "QUJD" });
     assert_eq!(
-        decode_image(&block),
+        decode_image(&block, 0),
         Ok(DecodedImage {
+            index: 0,
             data: "QUJD".to_owned(),
             media_type: "image/png".to_owned(),
         })
     );
     assert_eq!(
-        decode_image(&json!({ "type": "image", "mimeType": "image/tiff", "data": "QUJD" })),
+        decode_image(
+            &json!({ "type": "image", "mimeType": "image/tiff", "data": "QUJD" }),
+            0
+        ),
         Err("the declared media type is not PNG, JPEG, WebP, or GIF")
     );
     // Unpadded aliases and whitespace reject (dsh CANONICAL_BASE64 shape).
     assert_eq!(
-        decode_image(&json!({ "type": "image", "mimeType": "image/png", "data": "QUI" })),
+        decode_image(
+            &json!({ "type": "image", "mimeType": "image/png", "data": "QUI" }),
+            0
+        ),
         Err("the image data is not canonical base64")
     );
     assert_eq!(
-        decode_image(&json!({
-            "type": "image",
-            "mimeType": "image/png",
-            "data": "Q U J D",
-        })),
+        decode_image(
+            &json!({
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "Q U J D",
+            }),
+            0
+        ),
         Err("the image data is not canonical base64")
     );
     assert_eq!(
-        decode_image(&json!({ "type": "image", "mimeType": "image/png", "data": "QUI===" })),
+        decode_image(
+            &json!({ "type": "image", "mimeType": "image/png", "data": "QUI===" }),
+            0
+        ),
         Err("the image data is not canonical base64")
     );
     assert_eq!(
-        decode_image(&json!({ "type": "image", "mimeType": "image/webp", "data": "QUJDRA==" })),
+        decode_image(
+            &json!({ "type": "image", "mimeType": "image/webp", "data": "QUJDRA==" }),
+            2
+        ),
         Ok(DecodedImage {
+            index: 2,
             data: "QUJDRA==".to_owned(),
             media_type: "image/webp".to_owned(),
         })

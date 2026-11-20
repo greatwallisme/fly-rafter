@@ -118,7 +118,6 @@ impl Transport for ConnTransport {
 
     fn request(
         &self,
-        _id: u64,
         method: &str,
         params: Value,
         timeout: Duration,
@@ -206,6 +205,10 @@ struct FakeSeams {
     hub_registered: Mutex<Vec<String>>,
     /// The observed hub withdrawals.
     hub_unregistered: Mutex<Vec<String>>,
+    /// The live hub announcements (a name set): `hub_register` refuses a
+    /// name already present, so a re-announce violates the real hub's
+    /// duplicate-server refusal instead of passing a tautological log.
+    hub_live: Mutex<std::collections::BTreeSet<String>>,
     /// The observed section publications.
     sections: Mutex<Vec<(String, String)>>,
     /// The observed section removals.
@@ -231,6 +234,7 @@ impl FakeSeams {
             unregistered: Mutex::new(Vec::new()),
             hub_registered: Mutex::new(Vec::new()),
             hub_unregistered: Mutex::new(Vec::new()),
+            hub_live: Mutex::new(std::collections::BTreeSet::new()),
             sections: Mutex::new(Vec::new()),
             unsections: Mutex::new(Vec::new()),
             register_tool_guard: Mutex::new(Box::new(|_| Ok(()))),
@@ -316,6 +320,20 @@ impl ConnSeams for FakeSeams {
     }
 
     fn hub_register(&self, server: &str, _scope: Option<&str>) -> Result<(u32, u32, u32), String> {
+        // Mirror the real hub's active-server-name reservation: a second
+        // announcement of a live name is refused (the connection caches the
+        // routing triple exactly so a reconnect never re-announces, and
+        // this refusal is what catches a regression that re-announces).
+        if !self
+            .hub_live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(server.to_owned())
+        {
+            return Err(format!(
+                "mcp-client: serverName \"{server}\" is already in use by another mcp-client instance"
+            ));
+        }
         self.hub_registered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -324,6 +342,10 @@ impl ConnSeams for FakeSeams {
     }
 
     fn hub_unregister(&self, server: &str, _scope: Option<&str>) -> Result<(), String> {
+        self.hub_live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(server);
         self.hub_unregistered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -571,10 +593,18 @@ fn tools_capability_gates_the_list_request() {
         "the tools/list request never rides a tools-less handshake"
     );
     transport.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
-    wait_for(Duration::from_secs(2), || {
+    // The tools-less resync runs on the supervisor and re-reads the
+    // capability instead of listing: wait for the live generation to
+    // stabilize, then assert no `tools/list` ever rode the wire. The gate
+    // is a *wait for divergence to be impossible*: with a live generation
+    // and a consumed resync flag, a spurious list would already be on the
+    // wire, so a short settle only guards a scheduling window.
+    wait_until(Duration::from_secs(2), "a live generation", || {
         connection.live_generation().is_some()
     });
-    std::thread::sleep(Duration::from_millis(120));
+    wait_until(Duration::from_secs(2), "an idle resync flag", || {
+        !resync_pending_of(&connection)
+    });
     assert_eq!(
         transport.requested(),
         ["initialize"],
@@ -651,11 +681,95 @@ fn startup_failure_dual_modes() {
         outcome.error.is_some(),
         "fail-on-startup-error=true still reports the first error here"
     );
-    std::thread::sleep(Duration::from_millis(50));
+    // A disabled policy registers exactly one attempt and then parks the
+    // supervisor: a second initialize would have to come within one
+    // backoff. The counter is asserted after the supervisor reports
+    // `done` (it notifies), so no fixed sleep is needed to "give it a
+    // chance" to misbehave.
+    wait_until(Duration::from_secs(2), "the supervisor to park", || {
+        control_done_of(&connection)
+    });
     assert_eq!(
         counter.load(Ordering::SeqCst),
         1,
         "a disabled policy never retries"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn fake_hub_refuses_a_duplicate_announcement() {
+    // The real hub rejects a second announcement of a live server name;
+    // the fake must mirror that or a regression that re-announces would
+    // pass silently (the P2-35 finding). Pin the refusal directly so the
+    // harness behavior itself is guarded, not just its effect on a test.
+    let seams = FakeSeams::new();
+    let erased = seams.erased();
+    erased
+        .hub_register("demo", None)
+        .expect("the first announcement succeeds");
+    let error = erased
+        .hub_register("demo", None)
+        .expect_err("the second announcement is refused");
+    assert!(error.contains("already in use"), "{error}");
+    erased.hub_unregister("demo", None).expect("withdrawal");
+    erased
+        .hub_register("demo", None)
+        .expect("the name is free again after withdrawal");
+}
+
+#[test]
+fn startup_settles_on_the_first_attempt_like_the_ready_promise() {
+    // The dsh `ready` promise settles once, on the first attempt, whatever
+    // its outcome (`connection.ts:351-357`). A failed first attempt must
+    // report its error even when a later reconnect commits a generation,
+    // so `fail-on-startup-error` stays deterministic instead of depending
+    // on whether the waiter woke before or after the retry.
+    let seams = FakeSeams::new();
+    let _first = seams.queue_transport(|method: &str, _params: &Value| {
+        if method == "initialize" {
+            Err((-32_000, "boom".to_owned()))
+        } else {
+            Err((-32_601, "method not found".to_owned()))
+        }
+    });
+    let _second = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("recover", false, 60_000.0),
+        policy(true, 0.0, 10),
+        seams.erased(),
+    );
+    let outcome = connection.startup();
+    assert!(
+        outcome.error.is_some(),
+        "the first attempt failed, so startup reports the error: {outcome:?}"
+    );
+    // Even after the retry commits a live generation, the startup answer
+    // stays the first attempt's verdict (it was settled once, not
+    // overwritten).
+    wait_until(Duration::from_secs(2), "a live generation", || {
+        connection.live_generation().is_some()
+    });
+    let again = connection.startup();
+    assert!(
+        again.error.is_some(),
+        "the startup verdict never flips after settling: {again:?}"
+    );
+    connection.dispose();
+}
+
+#[test]
+fn a_successful_first_attempt_answers_a_clean_startup() {
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("clean", false, 60_000.0),
+        policy(true, 0.0, 10),
+        seams.erased(),
+    );
+    assert!(
+        connection.startup().error.is_none(),
+        "a live first attempt is a clean startup"
     );
     connection.dispose();
 }
@@ -1212,7 +1326,7 @@ fn list_changed_triggers_serial_resync() {
     assert_eq!(
         seams.registered_names(),
         ["mcp__demo__alpha", "mcp__demo__alpha", "mcp__demo__gamma"],
-        "the resync registers the refreshed generation"
+        "the register log records the swapped generation as a whole"
     );
     assert_eq!(
         seams
@@ -1223,8 +1337,10 @@ fn list_changed_triggers_serial_resync() {
         ["mcp__demo__alpha"],
         "the swap withdraws the previous generation before the new one serves"
     );
-    // The resync must NOT re-announce the server: the hub rejects a
-    // duplicate name, so a second announcement would fail every refresh.
+    // The resync must NOT re-announce the server. The fake hub now refuses
+    // a duplicate name (the real hub's rule), so a re-announce would fail
+    // the resync and leave the old set live; the refreshed gamma proves
+    // the announcement was reused, while this log pins it to exactly once.
     assert_eq!(
         seams
             .hub_registered
@@ -1494,6 +1610,10 @@ fn non_object_arguments_collapse_to_empty() {
     });
     drop(responder);
     let call = json!({ "name": "mcp__demo__alpha", "arguments": "not-an-object", "token": 2 });
+    // Enable the diagnostic recorder for this call only: relying on a
+    // sibling test having started it would make this assertion order-
+    // dependent (false green in isolation).
+    crate::diagnostics::capture::start();
     let _reply = connection.execute_tool(&call);
     let captured = captured
         .lock()
@@ -1503,6 +1623,16 @@ fn non_object_arguments_collapse_to_empty() {
         captured["arguments"],
         json!({}),
         "non-object model arguments collapse to {{}} on the wire: {captured}"
+    );
+    // The collapse must not be silent: the diagnostic sink names the tool
+    // and the offending JSON type, so an operator can tell a model that
+    // emitted a bare string from a genuinely empty call.
+    let lines = crate::diagnostics::capture::lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("tool \"alpha\" received non-object arguments (string)")),
+        "the collapse must reach the sink: {lines:?}"
     );
     connection.dispose();
 }
@@ -1707,6 +1837,81 @@ fn image_admission_and_refusal_projection() {
 }
 
 #[test]
+fn image_save_keys_by_the_blocks_own_index_not_a_parallel_vector() {
+    // The save loop keys each durable reference by the content-array
+    // index its image block actually occupied. Leading text blocks push
+    // the images off index 0, so a parallel "k-th image -> k-th index"
+    // vector (or a raw enumerate over the decoded slice) would mislabel
+    // them. This fixture leads with text and a second image so the keys
+    // must be the real positions (1 and 3).
+    let seams = FakeSeams::new();
+    let _transport = seams.queue_transport({
+        let image_result = json!({
+            "content": [
+                { "type": "text", "text": "intro" },
+                { "type": "image", "mimeType": "image/png", "data": "QUJD" },
+                { "type": "text", "text": "between" },
+                { "type": "image", "mimeType": "image/png", "data": "QUJD" },
+            ],
+        });
+        move |method, params| {
+            if method == "tools/call" {
+                return Ok(image_result.clone());
+            }
+            happy_responder(
+                vec![json!({
+                    "name": "shot",
+                    "description": "",
+                    "inputSchema": { "type": "object" },
+                })],
+                None,
+            )(method, params)
+        }
+    });
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let saved_for_handler = Arc::clone(&saved);
+    *seams
+        .save_image_handler
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(move |_input| {
+        let count = {
+            let mut saved = saved_for_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            saved.push(0);
+            saved.len()
+        };
+        Ok(json!({
+            "attachmentId": format!("a-{count}"),
+            "mediaType": "image/png",
+            "bytes": 3,
+            "width": 1,
+            "height": 1,
+        }))
+    });
+    arm_model_info(&seams, &["text", "image"]);
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    let blocks = project_once(&connection, 11);
+    assert_eq!(blocks[0], json!({ "type": "text", "text": "intro" }));
+    assert_eq!(
+        blocks[1]["attachment"]["attachmentId"],
+        json!("a-1"),
+        "the first image sits at content index 1: {blocks:?}"
+    );
+    assert_eq!(
+        blocks[3]["attachment"]["attachmentId"],
+        json!("a-2"),
+        "the second image sits at content index 3: {blocks:?}"
+    );
+    connection.dispose();
+}
+
+#[test]
 fn image_refusal_projection_carries_the_verbatim_notice() {
     let (seams, connection) = image_fixture();
 
@@ -1736,7 +1941,7 @@ fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -
         snapshot: Mutex::new(Snapshot {
             generation: None,
             instructions: String::new(),
-            first_error: None,
+            startup: None,
         }),
         control: Mutex::new(Control {
             stopping: false,
@@ -1761,6 +1966,43 @@ fn wait_for(budget: Duration, mut condition: impl FnMut() -> bool) {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Waits for one predicate to hold within `budget`, failing the test with
+/// `label` when it never does (the supervisor notifies on every state
+/// flip, so an observed effect lands long before this budget; the wait
+/// only exists to tolerate thread scheduling, never a real delay).
+fn wait_until(budget: Duration, label: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + budget;
+    let mut held = false;
+    while Instant::now() < deadline {
+        if condition() {
+            held = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(held, "timed out waiting for {label}");
+}
+
+/// Whether one connection's pending `tools/list_changed` resync flag is
+/// still set (the supervisor has not consumed it yet).
+fn resync_pending_of(connection: &Connection) -> bool {
+    connection
+        .control
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .resync_pending
+        .load(Ordering::SeqCst)
+}
+
+/// Whether one connection's supervisor has parked or exited.
+fn control_done_of(connection: &Connection) -> bool {
+    connection
+        .control
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .done
 }
 
 #[test]

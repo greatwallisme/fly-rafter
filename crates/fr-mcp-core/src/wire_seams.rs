@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
+use dougong_abi::HostExports;
 use fr_net::http::{Fetch, UreqFetch};
 use fr_wire::services::{mcp_resources, system_prompt, tools};
 use serde_json::{Value, json};
@@ -56,14 +56,13 @@ impl WireSeams {
 }
 
 impl WireSeams {
-    /// Performs one synchronous cross-plugin call with the growable
-    /// out-buffer protocol; the refusal text is the detail document's
-    /// `message` when present, else the raw best-effort bytes.
+    /// Performs one synchronous cross-plugin call with the shared
+    /// growable out-buffer protocol; the refusal text is the detail
+    /// document's `message` when present, else the raw best-effort bytes.
     fn require(&self, service: &str, method: u32, body: &[u8]) -> Result<Vec<u8>, String> {
-        let mut buffer = vec![0_u8; fr_wire::outbound::INITIAL_REPLY_CAPACITY];
-        loop {
+        let vtable = self.vtable.0;
+        fr_wire::outbound::call_growable(|buffer| {
             let mut written: usize = 0;
-            let vtable = self.vtable.0;
             // SAFETY: the copied vtable is live for the activation; the
             // call runs with an empty foreign stack on this thread (no
             // reentrancy into the caller instance).
@@ -80,19 +79,15 @@ impl WireSeams {
                     &raw mut written,
                 )
             };
-            if status == STATUS_CAPACITY {
-                if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
-                    return Err(format!("{service} reply exceeded the out-buffer ceiling"));
-                }
-                buffer.resize(buffer.len() * 2, 0);
-                continue;
+            (status, written)
+        })
+        .map_err(|(status, reply)| {
+            if status == dougong_abi::STATUS_CAPACITY {
+                format!("{service} reply exceeded the out-buffer ceiling")
+            } else {
+                message_of(&reply)
             }
-            let reply = buffer[..written.min(buffer.len())].to_vec();
-            return match status {
-                STATUS_OK => Ok(reply),
-                _ => Err(message_of(&reply)),
-            };
-        }
+        })
     }
 }
 

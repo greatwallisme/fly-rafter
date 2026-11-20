@@ -24,10 +24,6 @@ use crate::wire::{
     METHOD_UNMOUNT, PLUGIN_NAME, SERVICE_NAME,
 };
 
-/// The ABI version the artifact was built against (the host refuses a
-/// mismatched artifact outright).
-pub(crate) const ABI_VERSION: u32 = dougong_abi::ABI_VERSION;
-
 /// The descriptor the loader consumes: the single `mcp` face, the five
 /// injected faces the connections consume, and the two routing events.
 const DESCRIPTOR: &[u8] = concat!(
@@ -119,8 +115,41 @@ fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
         // (the two entries must validate identically).
         validate_server_name(config.server_name())?;
         let name = config.server_name().to_owned();
+        // Validate the reconnect ladder before touching any live state: a
+        // bad policy must refuse the whole request without having already
+        // disturbed the session's existing mounts.
         let fail_on_startup_error = config.fail_on_startup_error();
         let policy = resolve_reconnect_policy(config.reconnect(), &name)?;
+        // Idempotent re-mount: a session that already mounts this server
+        // replaces it. The hub reserves the name until the old connection
+        // is disposed, so the old one must be released *before* the fresh
+        // connection announces the same name; otherwise the fresh startup
+        // hits the duplicate refusal. The previous connection is stashed
+        // so a refused re-mount can restore it.
+        // The previous connection is released (disposed) here: the hub
+        // reserves the server name until that disposal, so leaving it live
+        // would make the fresh connection's announcement hit the duplicate
+        // refusal. Disposal joins the old supervisor, so there is no dead
+        // connection to "restore" if the replacement then fails — a refused
+        // re-mount reports the failure and the caller closes the session.
+        let previous = state
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session)
+            .and_then(|connections| {
+                let position = connections
+                    .iter()
+                    .position(|connection| connection.server_name() == name)?;
+                Some(connections.remove(position))
+            });
+        if let Some(previous) = previous {
+            previous.dispose();
+        }
+        // A server repeated inside this one request would stack a second
+        // connection under a name the previous iteration just mounted (or
+        // is about to); the per-request dedupe keeps the last config.
+        mounted.retain(|previous| previous.server_name() != name);
         let connection = Connection::start_scoped(
             config,
             policy,
@@ -143,10 +172,18 @@ fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
             ));
         }
         if !connection.instructions().is_empty() {
-            let () = state
-                .seams
-                .register_section(&name, &connection.instructions(), Some(session))
-                .unwrap_or(());
+            // Advisory like the per-server shell: a refusal keeps the
+            // connection serving, but the operator must see why its
+            // `mcp:<server>` section is missing.
+            if let Err(reason) =
+                state
+                    .seams
+                    .register_section(&name, &connection.instructions(), Some(session))
+            {
+                fr_mcp_core::diagnostics::line(format!(
+                    "fr: mcp-client({name}): instructions section registration was refused: {reason}"
+                ));
+            }
         }
         mounted.push(connection);
     }
@@ -226,7 +263,18 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
         }
         _ => return payload.to_vec(),
     };
-    serde_json::to_vec(&reply).unwrap_or_else(|_| payload.to_vec())
+    match serde_json::to_vec(&reply) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            fr_mcp_core::diagnostics::line(format!(
+                "fr: mcp-client: reply encode failed for event {event}: {error}"
+            ));
+            serde_json::to_vec(&fr_wire::mcp::body_error(
+                "mcp-client: the routing reply could not be encoded",
+            ))
+            .unwrap_or_default()
+        }
+    }
 }
 
 // ---- The C-ABI export implementations (the PluginExports contract) ----
@@ -236,7 +284,7 @@ fn route(state: &ShellState, event: u32, payload: &[u8]) -> Vec<u8> {
 /// # Safety
 ///
 /// The buffer contract is the host's export protocol.
-pub(crate) unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
+pub(crate) unsafe extern "C" fn name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
     // SAFETY: the host buffer contract.
     if unsafe { write_out(PLUGIN_NAME.as_bytes(), out, cap, len) } {
         STATUS_OK
@@ -314,8 +362,15 @@ pub(crate) unsafe extern "C" fn call(
         Err(text) => {
             let body = json!({ "error": text }).to_string();
             // SAFETY: the host buffer contract.
-            let _ = unsafe { write_out(body.as_bytes(), out, cap, len) };
-            return STATUS_FAILED;
+            // The error body obeys the same out-buffer contract as a
+            // success body: a too-small caller buffer is `STATUS_CAPACITY`
+            // (grow and retry), never a silent truncation reported as a
+            // plain failure.
+            return if unsafe { write_out(body.as_bytes(), out, cap, len) } {
+                STATUS_FAILED
+            } else {
+                STATUS_CAPACITY
+            };
         }
     };
     // SAFETY: the host buffer contract.
@@ -532,6 +587,36 @@ mod tests {
         assert!(error.contains("requires sessionId"), "{error}");
         serve(&state, METHOD_UNMOUNT, br#"{"sessionId":"ghost"}"#)
             .expect("unknown sessions are no-ops");
+    }
+
+    #[test]
+    fn remounting_the_same_session_and_server_replaces_it() {
+        // A session that re-mounts a server it already mounts must not
+        // stack a second connection under the same name: the hub refuses
+        // the duplicate, so the new mount replaces the old one. The
+        // fail-soft probe connection stays mounted (no live server), so
+        // the check is purely the per-session server count.
+        let state = state();
+        let payload = json!({
+            "sessionId": "s1",
+            "servers": [{
+                "transport": "stdio",
+                "server-name": "dupe",
+                "command": "/nonexistent/fr-mcp-mount-remount-probe",
+                "reconnect": { "max-attempts": 1 },
+            }],
+        })
+        .to_string();
+        serve(&state, METHOD_MOUNT, payload.as_bytes()).expect("the first mount succeeds");
+        serve(&state, METHOD_MOUNT, payload.as_bytes()).expect("the re-mount succeeds");
+        let count = state
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get("s1")
+            .map_or(0, Vec::len);
+        assert_eq!(count, 1, "the re-mount replaces, it does not stack");
+        state.dispose_all();
     }
 
     #[test]

@@ -7,7 +7,6 @@
 //! module owns only the hub-local documents that cross the dylib
 //! boundary as JSON bytes.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::face;
@@ -53,42 +52,10 @@ pub fn unavailable_server_error(server: &str) -> String {
     format!("MCP resource server \"{server}\" is unavailable in this agent's scope")
 }
 
-/// The resource-request document the tools' body endpoint answers with:
-/// `{"ok": true, "value": ...}` or `{"ok": false, "error": <text>}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplyEnvelope {
-    /// Whether the operation succeeded.
-    pub ok: bool,
-    /// The protocol result (success only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<Value>,
-    /// The verbatim failure text (failure only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl ReplyEnvelope {
-    /// One successful envelope.
-    #[must_use]
-    pub const fn success(value: Value) -> Self {
-        Self {
-            ok: true,
-            value: Some(value),
-            error: None,
-        }
-    }
-
-    /// One failed envelope.
-    #[must_use]
-    pub const fn failure(error: String) -> Self {
-        Self {
-            ok: false,
-            value: None,
-            error: Some(error),
-        }
-    }
-}
+/// The resource-request document the tools' body endpoint answers with
+/// (`{"ok": true, "value": ...}` or `{"ok": false, "error": <text>}`),
+/// shared with the connection core so both sides decode one shape.
+pub use fr_wire::mcp::ReplyEnvelope;
 
 /// The sorted server list rendered into the prompt section (dsh
 /// `JSON.stringify(names)` spelling: compact, no spaces).
@@ -153,24 +120,25 @@ pub fn output_schema() -> Value {
 /// One resource tool's registration document (the fr-tools wire
 /// register face; both endpoints point back at this artifact's own
 /// service, the fr-tools-builtin judgment).
+///
+/// The document shape is shared with the connection core; these tools
+/// carry no `projectContent` endpoint and advertise the free-form JSON
+/// output contract.
 #[must_use]
 pub fn tool_registration(name: &str, description: &str, parameters: &Value) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "parameters": parameters,
-        "output": {
-            "schema": output_schema(),
-            "render": {
-                "service": SERVICE_NAME,
-                "method": METHOD_RENDER,
-            },
-        },
-        "execute": {
-            "service": SERVICE_NAME,
-            "method": METHOD_REQUEST,
-        },
-    })
+    let endpoint = |method: u32| fr_wire::mcp::Endpoint {
+        service: SERVICE_NAME,
+        method,
+    };
+    fr_wire::mcp::tool_registration(
+        name,
+        description,
+        parameters,
+        &output_schema(),
+        endpoint(METHOD_REQUEST),
+        endpoint(METHOD_RENDER),
+        None,
+    )
 }
 
 /// The three resource tool registrations in dsh declaration order

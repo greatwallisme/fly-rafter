@@ -10,10 +10,10 @@
 //!
 //! The crate is stateless by construction: shape definitions, the
 //! service/event vocabulary, pure helpers (naming, decoding, the growable
-//! reply-buffer constants in [`outbound`]), and the inert vtable used by
-//! tests. State belongs to a plugin — every artifact links its own copy, so a
-//! "shared" static here would be one copy per artifact and would silently
-//! disagree with its siblings.
+//! reply-buffer constants and loop in [`outbound`]), and the inert vtable
+//! used by tests. State belongs to a plugin — every artifact links its own
+//! copy, so a "shared" static here would be one copy per artifact and would
+//! silently disagree with its siblings.
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +23,7 @@ pub mod call_config;
 pub mod content;
 pub mod event;
 pub mod ids;
+pub mod mcp;
 pub mod message;
 pub mod outbound;
 pub mod services;

@@ -82,16 +82,14 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
             })
         }
         METHOD_UNREGISTER => {
-            let server = request
-                .get("server")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if !server.is_empty() {
-                let session = request.get("sessionId").and_then(Value::as_str);
-                state
-                    .hub
-                    .unregister_scoped(crate::core::GLOBAL_REALM, session, server);
-            }
+            // The register path validates the server through `word()`;
+            // withdrawal must fail the same way on a blank or absent
+            // name instead of silently reporting success for a no-op.
+            let server = word(&request, "server")?;
+            let session = request.get("sessionId").and_then(Value::as_str);
+            state
+                .hub
+                .unregister_scoped(crate::core::GLOBAL_REALM, session, server);
             json!({ "unregistered": true })
         }
         METHOD_REQUEST => state.hub.request(&request),
@@ -235,8 +233,6 @@ pub(crate) unsafe extern "C" fn call(
     }
     // SAFETY: the handle came from this plugin's setup and outlives the
     // call; the payload slice borrows the caller's bytes for the call.
-    // SAFETY: the handle came from this plugin's setup and outlives the
-    // call; the payload slice borrows the caller's bytes for the call.
     let state = unsafe { &*handle.cast::<ShellState>() };
     let payload = if payload.is_null() {
         &[]
@@ -331,4 +327,70 @@ pub const fn plugin_name() -> &'static str {
 #[must_use]
 pub const fn descriptor_bytes() -> &'static [u8] {
     DESCRIPTOR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ShellState, descriptor_bytes, serve};
+    use crate::core::ResourceHub;
+    use crate::outbound::Outbound;
+    use crate::wire::{METHOD_DESCRIBE, METHOD_TOOL_ROUTE_BASE, METHOD_UNREGISTER, PLUGIN_NAME};
+    use serde_json::{Value, json};
+
+    /// A shell over the inert vtable (no live seams: the hub's tool
+    /// registration and routing legs are never exercised here).
+    fn state() -> ShellState {
+        let outbound = Outbound::new(fr_wire::vtable::inert_host_exports());
+        ShellState {
+            hub: ResourceHub::over(outbound),
+            outbound,
+            section_registered: false,
+        }
+    }
+
+    #[test]
+    fn descriptor_pins_the_service_face() {
+        let parsed: Value = serde_json::from_slice(descriptor_bytes())
+            .unwrap_or_else(|error| panic!("descriptor must parse: {error}"));
+        assert_eq!(parsed["name"], PLUGIN_NAME);
+        assert_eq!(parsed["provide"], json!(["mcp-resources"]));
+    }
+
+    #[test]
+    fn unregister_refuses_a_blank_server_like_register() {
+        // `register` validates the server through `word()`; withdrawal must
+        // fail the same way on a blank or absent name instead of reporting
+        // success for a no-op. The empty payload is the shape a call with
+        // no server would send.
+        let state = state();
+        for payload in [&b"{}"[..], br#"{"server":""}"#] {
+            let error =
+                serve(&state, METHOD_UNREGISTER, payload).expect_err("a blank unregister refuses");
+            assert!(error.contains("requires a non-empty `server`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn describe_answers_the_face_metadata() {
+        let state = state();
+        let reply = serve(&state, METHOD_DESCRIBE, b"{}").expect("describe answers");
+        let parsed: Value = serde_json::from_slice(&reply).expect("the reply is JSON");
+        assert_eq!(parsed["service"], json!("mcp-resources"));
+        assert_eq!(parsed["abiVersion"], json!(dougong_abi::ABI_VERSION));
+    }
+
+    #[test]
+    fn a_below_base_method_is_outside_the_route_vocabulary() {
+        // A method below the route base cannot name an allocated route, so
+        // the shell rejects it as an unknown service method rather than
+        // routing it through the hub (which would only answer "no owner").
+        let state = state();
+        let error = serve(&state, METHOD_TOOL_ROUTE_BASE - 1, b"{}")
+            .expect_err("a below-base method is an unknown service method");
+        assert!(
+            error.contains("provides no service method"),
+            "a below-base method is out of the service vocabulary: {error}"
+        );
+        state.hub.shutdown();
+    }
 }

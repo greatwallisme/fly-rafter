@@ -174,8 +174,11 @@ struct Snapshot {
     generation: Option<Arc<LiveGeneration>>,
     /// The captured instructions text (persists across a disconnect).
     instructions: String,
-    /// The last connection outcome (startup await semantics).
-    first_error: Option<String>,
+    /// The first attempt's outcome once it settles (the dsh `ready`
+    /// promise: it resolves on the first attempt only, whether that
+    /// attempt succeeded or failed). Set exactly once by the supervisor;
+    /// later reconnect attempts never touch it.
+    startup: Option<StartupOutcome>,
 }
 
 /// One execution's staged image projection (the dsh `PreparedProjection`
@@ -308,7 +311,7 @@ impl Connection {
             snapshot: Mutex::new(Snapshot {
                 generation: None,
                 instructions: String::new(),
-                first_error: None,
+                startup: None,
             }),
             control: Mutex::new(Control {
                 stopping: false,
@@ -335,24 +338,27 @@ impl Connection {
     /// dsh `connection.ready` semantics the activation awaits.
     #[must_use]
     pub fn startup(self: &Arc<Self>) -> StartupOutcome {
-        // The first attempt sets `first_error` before the snapshot's
-        // generation flips live; poll the condvar without any backoff
-        // sleep: the supervisor notifies on every state flip.
+        // The dsh `ready` promise settles once, on the first attempt,
+        // whatever its outcome (connection.ts:351-357): a failed first
+        // attempt reports its error even if a later reconnect succeeds
+        // (otherwise `fail-on-startup-error` would be timing-dependent).
+        // Poll the condvar without any backoff sleep: the supervisor
+        // notifies on every state flip and on the first-attempt settle.
         let mut control = self
             .control
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
-            {
-                let snapshot = self
-                    .snapshot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if snapshot.generation.is_some() || snapshot.first_error.is_some() {
-                    return StartupOutcome {
-                        error: snapshot.first_error.clone(),
-                    };
-                }
+            // Read the settled outcome into a local before judging it: the
+            // lock guard must release before the branch arm runs.
+            let settled = self
+                .snapshot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .startup
+                .clone();
+            if let Some(outcome) = settled {
+                return outcome;
             }
             if control.stopping {
                 return StartupOutcome {
@@ -398,8 +404,24 @@ impl Connection {
         }
         let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
         let args = match &arguments {
-            Value::Object(map) => serde_json::Value::Object(map.clone()),
-            _ => json!({}),
+            // A missing `arguments` is the empty object (the MCP default).
+            Value::Null => json!({}),
+            Value::Object(map) => Value::Object(map.clone()),
+            other => {
+                // A present-but-non-object `arguments` (the model emitted a
+                // bare string/number/array) used to collapse silently into
+                // `{}`, which reads identically to a missing field. Keep the
+                // `{}` fallback (the dsh executor does the same so the server
+                // can report the specific "missing required param" the model
+                // learns from) but name it on the diagnostic sink.
+                crate::diagnostics::line(format!(
+                    "fr: mcp-client({}): tool \"{}\" received non-object arguments ({}) — sending {{}}",
+                    self.config.server_name(),
+                    tool.raw_name,
+                    json_type_name(other),
+                ));
+                json!({})
+            }
         };
         let cancel = self.cancel_flag_for(call);
         let watcher = self.arm_abort_watcher(
@@ -622,7 +644,6 @@ impl Connection {
         };
         let mut decoded: Vec<crate::admission::DecodedImage> = Vec::new();
         let mut validation_errors = std::collections::BTreeMap::new();
-        let mut image_indexes: Vec<usize> = Vec::new();
         for (index, value) in content.iter().enumerate() {
             if value
                 .as_object()
@@ -632,8 +653,7 @@ impl Connection {
             {
                 continue;
             }
-            image_indexes.push(index);
-            match crate::admission::decode_image(value) {
+            match crate::admission::decode_image(value, index) {
                 Ok(image) => decoded.push(image),
                 Err(reason) => {
                     validation_errors.insert(index, reason);
@@ -642,7 +662,7 @@ impl Connection {
         }
         let projected = if validation_errors.is_empty() {
             match self.resolve_image_admission(call) {
-                Ok(()) => match self.save_image_batch(&decoded, &image_indexes) {
+                Ok(()) => match self.save_image_batch(&decoded) {
                     Ok(by_index) => {
                         crate::admission::project_content(content, raw_name, |block, index| {
                             by_index.get(&index).map_or_else(
@@ -772,10 +792,9 @@ impl Connection {
     fn save_image_batch(
         &self,
         decoded: &[crate::admission::DecodedImage],
-        image_indexes: &[usize],
     ) -> Result<std::collections::BTreeMap<usize, Value>, String> {
         let mut by_index = std::collections::BTreeMap::new();
-        for (offset, image) in decoded.iter().enumerate() {
+        for image in decoded {
             let payload = json!({
                 "data": image.data,
                 "mediaType": image.media_type,
@@ -784,7 +803,7 @@ impl Connection {
                 .seams
                 .save_image(&payload)
                 .map_err(|detail| save_refusal_reason(&detail))?;
-            by_index.insert(image_indexes[offset], reference);
+            by_index.insert(image.index, reference);
         }
         Ok(by_index)
     }
@@ -977,6 +996,7 @@ impl Connection {
     fn run(self: &Arc<Self>) {
         let mut failed_attempts = 0_u64;
         let mut connected_at: Option<Instant> = None;
+        let mut first_settled = false;
         loop {
             {
                 let control = self
@@ -987,7 +1007,14 @@ impl Connection {
                     break;
                 }
             }
-            match self.attempt(&mut failed_attempts, &mut connected_at) {
+            let outcome = self.attempt(&mut failed_attempts, &mut connected_at);
+            // Settle the startup await on the first attempt only (the dsh
+            // `ready` promise); a later attempt never rewrites it.
+            if !first_settled {
+                first_settled = true;
+                self.settle_startup(&outcome);
+            }
+            match outcome {
                 AttemptOutcome::Live(live) => {
                     let mut snapshot = self
                         .snapshot
@@ -1031,7 +1058,6 @@ impl Connection {
             control.done = true;
         }
         self.wakeup.notify_all();
-        let _ = connected_at;
     }
 
     /// Runs one connection attempt (transport, handshake, sync).
@@ -1043,7 +1069,6 @@ impl Connection {
         let transport = match self.open_transport() {
             Ok(transport) => transport,
             Err(error) => {
-                self.note_first_error(error.clone());
                 return AttemptOutcome::Failed { reason: error };
             }
         };
@@ -1053,7 +1078,6 @@ impl Connection {
             Err(error) => {
                 transport.close();
                 let reason = error.to_string();
-                self.note_first_error(reason.clone());
                 return AttemptOutcome::Failed { reason };
             }
         };
@@ -1074,7 +1098,6 @@ impl Connection {
                 self.config.server_name(),
                 self.config.max_instruction_bytes()
             );
-            self.note_first_error(reason.clone());
             return AttemptOutcome::Failed { reason };
         }
         let transport_for_sync = Arc::clone(&transport);
@@ -1082,7 +1105,6 @@ impl Connection {
             Ok(tools) => tools,
             Err(error) => {
                 transport.close();
-                self.note_first_error(error.clone());
                 return AttemptOutcome::Failed { reason: error };
             }
         };
@@ -1519,15 +1541,21 @@ impl Connection {
             .unwrap_or(());
     }
 
-    /// Records the first-attempt error for the startup await.
-    fn note_first_error(&self, error: impl Into<String>) {
-        let mut snapshot = self
-            .snapshot
+    /// Settles the startup await with the first attempt's outcome (the
+    /// dsh `ready` semantics): a live generation answers no error, a
+    /// failed attempt answers its reason. Wakes every startup waiter.
+    fn settle_startup(&self, outcome: &AttemptOutcome) {
+        let startup = match outcome {
+            AttemptOutcome::Live(_) => StartupOutcome { error: None },
+            AttemptOutcome::Failed { reason } => StartupOutcome {
+                error: Some(reason.clone()),
+            },
+        };
+        self.snapshot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if snapshot.first_error.is_none() {
-            snapshot.first_error = Some(error.into());
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .startup = Some(startup);
+        self.wakeup.notify_all();
     }
 }
 
@@ -1541,6 +1569,19 @@ enum AttemptOutcome {
         /// The attempt's failure text (the dsh `String(error)`).
         reason: String,
     },
+}
+
+/// The JSON type word one non-object value carries (for the diagnostic
+/// that names a collapsed `arguments` field).
+const fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 /// Maps one save-loop refusal detail onto the dsh batch reason:

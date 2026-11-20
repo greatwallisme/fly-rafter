@@ -1,45 +1,21 @@
 // Rust guideline compliant 2026-11-07
-//! The connection's wire shapes: the tool registration documents, the
-//! content-projection vocabulary, and the `WireBodyReply` union.
+//! The connection's wire shapes: the `WireBodyReply` union and the tool
+//! registration documents.
+//!
+//! The documents themselves live in [`fr_wire::mcp`] because the resource
+//! hub builds the same shapes over the same fr-tools register face; this
+//! module only binds the connection's own endpoint triple and advertised
+//! output contract to the shared constructors.
 
-use serde_json::{Value, json};
+pub use fr_wire::mcp::{body_error, body_value};
 
-/// Builds the `WireBodyReply` value arm.
-#[must_use]
-pub fn body_value(value: &Value) -> Value {
-    json!({ "value": value })
-}
+use fr_wire::mcp::{Endpoint, tool_output_schema, tool_registration as shared_registration};
+use fr_wire::services::mcp_resources;
+use serde_json::Value;
 
-/// Builds the `WireBodyReply` error arm (plain message, no routing code).
-#[must_use]
-pub fn body_error(message: &str) -> Value {
-    json!({ "error": { "message": message } })
-}
-
-/// The MCP tool's canonical output contract (dsh `tools.ts:250-266`).
-#[must_use]
-pub fn tool_output_schema(has_structured: bool) -> Value {
-    let required: Value = if has_structured {
-        json!(["content", "structuredContent"])
-    } else {
-        json!(["content"])
-    };
-    // The structuredContent property rides only the structured arm
-    // (dsh spreads it in with the advertised schema; the registry owns
-    // the vocabulary validation, here the property is the any-schema).
-    let mut properties = json!({
-        "content": { "type": "array", "items": {} },
-    });
-    if has_structured {
-        properties["structuredContent"] = json!({});
-    }
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": false,
-    })
-}
+/// The service name every connection-owned tool endpoint answers on (the
+/// hub allocates the methods; the connection serves them).
+const SERVICE_NAME: &str = mcp_resources::SERVICE_NAME;
 
 /// One tool's registration document over the fr-tools wire register
 /// face; the endpoints ride the hub's dynamically allocated method
@@ -54,24 +30,17 @@ pub fn tool_registration(
     render_method: u32,
     project_method: u32,
 ) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "parameters": input_schema,
-        "output": {
-            "schema": tool_output_schema(output_schema_supported),
-            "render": {
-                "service": fr_wire::services::mcp_resources::SERVICE_NAME,
-                "method": render_method,
-            },
-        },
-        "execute": {
-            "service": fr_wire::services::mcp_resources::SERVICE_NAME,
-            "method": execute_method,
-        },
-        "projectContent": {
-            "service": fr_wire::services::mcp_resources::SERVICE_NAME,
-            "method": project_method,
-        },
-    })
+    let endpoint = |method: u32| Endpoint {
+        service: SERVICE_NAME,
+        method,
+    };
+    shared_registration(
+        name,
+        description,
+        input_schema,
+        &tool_output_schema(output_schema_supported),
+        endpoint(execute_method),
+        endpoint(render_method),
+        Some(endpoint(project_method)),
+    )
 }

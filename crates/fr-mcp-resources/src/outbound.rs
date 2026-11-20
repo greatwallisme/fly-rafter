@@ -160,20 +160,14 @@ impl Outbound {
         }
     }
 
-    /// The refusal detail's message body (the fr-approval carrier
-    /// spelling: the `{"error": <text>}` document inside the detail).
+    /// The refusal detail's message body (the `{"error": <text>}`
+    /// document inside the detail). Parsing the whole detail is delegated
+    /// to the shared carrier spelling rather than a hand-rolled
+    /// `find("{\"error\":")` scan that silently truncates a detail whose
+    /// envelope does not start at the first such byte.
     #[must_use]
     pub fn message_of(detail: &str) -> String {
-        let start = detail.find("{\"error\":").unwrap_or(0);
-        serde_json::from_str::<Value>(&detail[start..])
-            .ok()
-            .and_then(|parsed| {
-                parsed
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| detail.to_owned())
+        fr_wire::outbound::error_message(detail)
     }
 }
 

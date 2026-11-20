@@ -18,6 +18,10 @@ pub const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp
 /// media type).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedImage {
+    /// The content-array index this image block occupied, so the save
+    /// loop keys its durable reference by the block's own position
+    /// instead of relying on a parallel index vector staying aligned.
+    pub index: usize,
     /// The canonical base64 payload (verbatim from the wire block).
     pub data: String,
     /// The declared durable media type.
@@ -46,12 +50,13 @@ pub fn contains_image(content: &[Value]) -> bool {
 ///
 /// The declared MIME must be in the durable vocabulary and the payload
 /// must be canonical base64 by regex shape plus a decode/re-encode
-/// round trip.
+/// round trip. `index` is the block's position in the content array,
+/// carried so the save loop never depends on a parallel index vector.
 ///
 /// # Errors
 ///
 /// The verbatim refusal reason.
-pub fn decode_image(block: &Value) -> Result<DecodedImage, &'static str> {
+pub fn decode_image(block: &Value, index: usize) -> Result<DecodedImage, &'static str> {
     let media_type = block
         .get("mimeType")
         .and_then(Value::as_str)
@@ -71,6 +76,7 @@ pub fn decode_image(block: &Value) -> Result<DecodedImage, &'static str> {
         return Err(BAD_BASE64);
     }
     Ok(DecodedImage {
+        index,
         data: data.to_owned(),
         media_type: media_type.to_owned(),
     })

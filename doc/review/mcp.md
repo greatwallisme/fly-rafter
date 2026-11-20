@@ -81,20 +81,30 @@
 ### P2
 
 26. `connection.rs:432-437` vs `fr-mcp-resources/src/wire.rs:55-88` → 同一个 reply envelope 一边手写 `json!({"ok":..,"value":..})`、一边用 `ReplyEnvelope` 反序列化；`fr-mcp/src/plugin_shell.rs:106-109` 回的 `{"error":{"message"}}` 与 `ReplyEnvelope.error: Option<String>` **形状不兼容** → hub 只能报 "undecodable routing reply"（`core.rs:516`），把 "unknown resource operation" 的真话丢掉。建议 envelope 只在 fr-wire 定义一次，两端共用。
+> **已修（Phase 15）** `ReplyEnvelope` 单点在 `fr_wire::mcp`，两端共用（fr-mcp-core 的 `wire.rs` 亦改为委托共享构造器）。
 27. `wire.rs:15-17`、`fr-mcp-resources/src/core.rs:654-656`、`fr-mcp-mount/src/plugin_shell.rs:237-239` → `body_error` 三份实现；`MAX_REPLY_CAPACITY` 两份（`wire_seams.rs:25`、`outbound.rs:191`）。建议并入 fr-wire。
+> **已修（Phase 15）** `body_error`/`body_value`/`ReplyEnvelope`/`tool_registration` 下沉 `fr-wire::mcp`；增长循环下沉 `fr_wire::outbound::call_growable`。
 28. `protocol.rs:75-82`、`:452`、`:751` → `Transport::request(id, ...)` 的 `id` 两个实现都不用（内部各自 `alloc_id`），调用方 `timed_request` 的 `NEXT_ID` 因此毫无意义。建议删参数或真正使用它（真正使用还能让 HTTP 的响应匹配更严格）。
+> **已修（Phase 15）** 删除形参与 `NEXT_ID`（id 由各 transport 分配）。
 29. `connection.rs:1041-1053` → instructions 超限属永久性配置/服务器缺陷，却被当瞬时错误跑满 10 次退避（默认 ~5 分钟）才 give-up。建议超限直接给不可重试终态。
+> **证伪（Phase 15）** dsh `connection.ts:320-333` 同样当普通失败退避重试，为 1:1 保留。
 30. `connection.rs:1116-1124` → `first_error` 只记第一次且永不清除：重连成功后再 `startup()` 仍返回旧错误。当前无人调用，但语义是坑。
+> **已修（Phase 15）** 改 `Snapshot.startup`，按 dsh `ready` 只在首次尝试结算一次；`first_error` 删除。
 31. `connection.rs:328-332` → 非对象 `arguments` 静默坍缩为 `{}`（合约如此裁决），但 `arguments` 缺失与 `arguments: "垃圾"` 无法区分；建议保留一次诊断。
+> **已修（Phase 15）** 非对象 arguments 打一行 diagnostic（带 JSON 类型），缺失仍按 `{}`。
 32. `connection.rs:597-607` `image_indexes[offset]`：`decoded` 与 `image_indexes` 的对齐依赖"校验全空"这个远端不变量，一旦将来允许部分解码就会**静默把附件挂到错误的图片下标**。建议 `DecodedImage` 内带 index。
+> **已修（Phase 15）** `DecodedImage.index` 携带内容数组下标，save 循环直接用它。
 33. `connection.rs:726` `let _ = connected_at;` → 无意义语句，暴露状态机变量只被 `&mut` 借用传递。
+> **已修（Phase 15）** 删除该死语句。
 34. `connection/tests.rs:928-961` → 断言 `["alpha","alpha","gamma"]` 并注释 "the resync registers the refreshed set alongside the initial one"，**把第 10 条的重复注册当成期望结果固化**；同文件 `:539-545`、`:563` 用 `sleep`/轮询做时序断言。建议改成断言"旧代已注销、新代唯一"，并用条件变量替代 sleep。
 35. `connection/tests.rs:285-291` `hub_register` 恒 `Ok((100,101,102))`：正是它让第 9 条的重名拒绝无法被发现。建议 FakeSeams 用真实的"名字占用集合"语义（register 验重、unregister 释放）。
+> **已修（Phase 15）** FakeSeams 维护 `hub_live` 集合，重名即拒绝，并加直测。
 
 ### Nit
 
 36. `protocol.rs:199-205` vs `connection.rs:1147-1149` → `saturating_millis` 两份完全相同实现。
 37. `protocol.rs:203` 注释 "Negative and absurd spans saturate at ~49 days" 与实现 `min(u32::MAX) ms`（≈49.7 天）勉强一致，但 `timeout_ms.max(1.0)` 让 0 变 1ms，与 `saturating_millis` 的 "NaN 归零" 注释互相打架。
+> **已修（Phase 15）** 新增 `request_timeout`（saturating 后 `max(1)`），NaN/负数统一抬到 1ms。
 
 ---
 
@@ -109,10 +119,15 @@
 
 40. `core.rs:529` → `(method - crate::wire::METHOD_TOOL_ROUTE_BASE) % 3`：`route_tool` 是 `pub`，直接以小子调用会下溢 panic（debug）/得到荒谬 kind（release）。现在靠 `plugin_shell.rs:106` 的 `>=` 守卫兜住，属"守卫在调用方"的隐患。建议函数内 `checked_sub` 后返回错误。
 41. `plugin_shell.rs:106-111` → 任何 `>= METHOD_TOOL_ROUTE_BASE` 的未知 method 都进 `route_tool`，未分配时回 "no connection owns this tool route"，与"本服务无此方法"混为一谈。
+> **已修（Phase 15）** `route_tool` 先判 below-base（unknown method）再判 unallocated（unowned route），两条文案区分。
 42. `core.rs:369-399` → `unregister_scoped` 用 `retain` 扫全表解绑；method 号 `*next += 3` 只增不复用（`register_scoped:336-345`），注释 "never reused" 与 "frees its routing methods"（:367）措辞矛盾。
+> **已修（Phase 15）** 注释改为「释放路由归属、method 号不复用」。
 43. `outbound.rs:166-177` → `message_of` 用 `detail.find("{\"error\":")` 做字符串手术提取错误文本，格式一变就退化成整段 detail。建议直接 `serde_json::from_str` 整个 detail 后查 `error`（`wire_seams.rs:271-281` 就是这么写的，两处不一致）。
+> **已修（Phase 15）** `Outbound::message_of` 委托 `fr_wire::outbound::error_message`。
 44. `plugin_shell.rs:221-222` → 同一段 SAFETY 注释重复两遍（复制粘贴漂移）。
+> **已修（Phase 15）** 删除重复行。
 45. `plugin_shell.rs:70-95` → `METHOD_REGISTER` 用 `word()` 强校验非空但 `METHOD_UNREGISTER` 对空 server 静默 `{"unregistered": true}`，两条路径的失败语义不一致。
+> **已修（Phase 15）** `METHOD_UNREGISTER` 改走 `word()` 强校验，空名即拒绝。
 
 ---
 
@@ -126,6 +141,7 @@
 ### P2
 
 48. `plugin_shell.rs:143-152` → 同一 session 重复 `mount` 不先去重：第二次 mount 会在 hub 重名处失败（默认 fail-soft 后被保留为僵尸连接，见 47），而 `unmount` 会把两次的连一起 dispose。建议按 (session, server) 幂等替换。
+> **已修（Phase 15）** 重挂先 dispose 旧连接（释放 hub 名）再启新；请求内同名去重；策略校验前移。
 49. `plugin_shell.rs:30` → `ABI_VERSION` 只是 `dougong_abi::ABI_VERSION` 的转发常量，与另两个 crate 直接用 `dougong_abi::ABI_VERSION` 不一致；`plugin_name`/`name`、`descriptor_bytes`/`descriptor_bytes` 的导出名也与另两 crate 不齐。
 50. `plugin_shell.rs:326` → `let _ = unsafe { write_out(...) }` 丢弃容量不足信号后仍返回 `STATUS_FAILED`（另两 crate 会区分 `STATUS_CAPACITY`）。
 
@@ -138,6 +154,7 @@
 ### 职责声明与实现相反（分层倒置）
 
 `fr-mcp-core/src/lib.rs:9-11` 写 "carries no kernel types；plugin shells implement the [`connection::ConnSeams`] glue over their own outbound vtable"，实际 `fr-mcp-core/src/wire_seams.rs:12-42` 就是那个 ABI 胶水（`HostExports` 拷贝 + `unsafe impl Send/Sync`），还在 `:257` 直接 `UreqFetch::new()` 建生产 HTTP 客户端。于是 `fr-mcp`、`fr-mcp-mount` 的 "shell" 只剩 descriptor + 路由 + C ABI 转发，**两个壳的 `route()`（`fr-mcp/src/plugin_shell.rs:70-119` 与 `fr-mcp-mount/src/plugin_shell.rs:178-234`）近乎逐字重复**（约 50 行，含同样的 `mcp_body_error`/`body_error`）。要么把 `route` 下沉到 core（它只依赖 `ResourceOp` + `Connection`），要么承认 core 是"含 ABI/HTTP 的连接运行时"并改文档。PRD 4.5 把 `fr-mcp-core` 列为"不依赖 dougong 内核服务"的共用 rlib，而它依赖 `dougong-abi`——依赖列表本身自洽（abi ≠ 内核），但文档口径与实现不一致。
+> **已修（Phase 15）** 注册文档与 `ReplyEnvelope` 下沉 `fr-wire::mcp`，两侧只传差异字段。
 
 ### 同一套 wire 类型重复定义
 
@@ -157,6 +174,7 @@
 
 - 三个 `build.rs` **逐字节相同**（8 行，`-Wl,--allow-multiple-definition`），三个 `export.rs` 的 `PluginExports` 字段集也**完全一致**（`abi_version, name, descriptor, setup, call, on_event, on_next, teardown`），均取自 `dougong_abi::ABI_VERSION`，未见遗漏或版本漂移。
 - 风险两条：(a) `fr-mcp-mount` 用本地转发常量 `ABI_VERSION`（`plugin_shell.rs:30`）而非直接引 `dougong_abi::ABI_VERSION`，只多一层无收益间接；(b) `--allow-multiple-definition` 让"依赖 rlib 里混进第二个 `DOUGONG_PLUGIN_EXPORTS`"从链接错误退化成"lld 先到先得"，**没有任何测试断言最终产物里导出的是本插件的表**。建议加一条构建期断言/测试：对 `target/*/libfr_mcp*.so` 校验 `DOUGONG_PLUGIN_EXPORTS.name()` 返回本插件名。
+> **已处理（Phase 15）** 删 `fr-mcp-mount` 本地 `ABI_VERSION` 转发常量、导出函数统一 `name`；so 构建期校验转 Phase 19。
 
 ---
 
@@ -176,6 +194,18 @@
 1. **非测试路径零 `unwrap`/`panic`、锁统一中毒容忍——成立**。但"容忍中毒"在此**不等价于安全**，有两处具体缺口：`pending` 表在第 13 条的写-插竞态下本就可能丢条目，中毒后继续使用只是把同一类不一致延长；`stdin`/`child` 若在 `write_all` 中途 panic，锁中毒后继续写入会发出**半截 JSON 帧**（`protocol.rs:478-481` 的错误路径不会重置流）。其余被保护的只是普通数据（`snapshot`/`control`/`listener`/`down_hook`），容忍中毒合理、应保留。
 2. **`fr-mcp/src/lib.rs:17` 与 `fr-mcp-resources/src/wire.rs` 不算同一套类型重复**（见上），但**同一个服务 face 的注册文档/envelope 有两套不一致实现**，这个算红线。三者边界：`core/wire.rs` = 连接侧 body reply 构造；`core/wire_seams.rs` = `ConnSeams` 宿主实现（不是类型定义）；`resources/wire.rs` = hub 侧 envelope + 资源工具/section 注册文档。说不清的只有"`fr-tools` 注册文档谁是真源"和"envelope 谁定义"。
 3. **ABI 导出符号集与 `ABI_VERSION` 来源一致**，无遗漏/漂移；只有命名与转发常量的小不一致。
+
+## Phase 15 复核补充（2026-11-20）
+
+本批（P2/Nit/交叉 二十三条）修复时，独立 code-review 门禁另发现两条**超出本批条目**、
+但确属真问题的缺陷，转 Phase 19（跨阶段全量审核）定性并修复：
+
+1. **resync/reconnect 重复注册同名工具**：`sync_build` 在注销上一代**之前**注册新一代，
+   而 fr-tools `register_scope` 对同名直接 `Duplicate`。若 registry 不先注销，每次
+   `tools/list_changed` resync 与每次重连都会「注册失败 → withdraw_hub → 全部工具下线」。
+   需交换 phase 2 顺序或改增量注册，并附真 registry 复现。
+2. **`--allow-multiple-definition` 无导出断言**：`DOUGONG_PLUGIN_EXPORTS` 最终取自哪张表
+   没有测试断言；建议加「对 `libfr_mcp*.so` 校验 `name()` 返回本插件名」的构建期测试。
 
 ## 主审核人独立抽验（复核记录）
 

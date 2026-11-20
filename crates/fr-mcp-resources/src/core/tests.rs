@@ -661,6 +661,27 @@ fn tool_routes_allocate_triples_and_pass_replies_through() {
 }
 
 #[test]
+fn route_tool_distinguishes_unknown_methods_from_unowned_routes() {
+    let (_seams, hub) = route_hub();
+    // A method below the route base names no route at all.
+    let below_base = hub.route_tool(crate::wire::METHOD_TOOL_ROUTE_BASE - 1, &json!({}));
+    assert!(
+        below_base.to_string().contains("names no tool route"),
+        "a below-base method is an unknown method, not an unowned route: {below_base}"
+    );
+    // An unallocated method above the base names a route nobody owns
+    // (a withdrawn or never-announced connection).
+    let above_base = hub.route_tool(crate::wire::METHOD_TOOL_ROUTE_BASE + 30, &json!({}));
+    assert!(
+        above_base
+            .to_string()
+            .contains("no connection owns tool route"),
+        "an unallocated above-base method names an unowned route: {above_base}"
+    );
+    hub.shutdown();
+}
+
+#[test]
 fn render_route_resolves_owner_and_carries_render_kind() {
     let (seams, hub) = route_hub();
     let first = hub

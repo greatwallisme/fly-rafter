@@ -3,18 +3,16 @@
 //! exported GC root in every cdylib link, so the symbol's codegen unit
 //! must never share an object with monomorphizations dependent rlibs pull.
 
-use dougong_abi::PluginExports;
+use dougong_abi::{ABI_VERSION, PluginExports};
 
-use super::plugin_shell::{
-    ABI_VERSION, call, descriptor, on_event, on_next, plugin_name, setup, teardown,
-};
+use super::plugin_shell::{call, descriptor, name, on_event, on_next, setup, teardown};
 
 /// Export table for the fr-mcp-mount dylib artifact; the host resolves
 /// this symbol by name at load time.
 #[unsafe(no_mangle)]
 pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     abi_version: ABI_VERSION,
-    name: plugin_name,
+    name,
     descriptor,
     setup,
     call,

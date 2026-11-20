@@ -9,7 +9,7 @@
 //! and per-request timeouts.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -100,7 +100,6 @@ pub trait Transport: Send + Sync {
     /// of the protocol failure taxonomy.
     fn request(
         &self,
-        id: u64,
         method: &str,
         params: Value,
         timeout: Duration,
@@ -155,7 +154,6 @@ pub struct Handshake {
 /// implement).
 pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> {
     let reply = transport.request(
-        0,
         "initialize",
         json!({
             "protocolVersion": PROTOCOL_VERSION,
@@ -240,12 +238,25 @@ pub(crate) fn timed_request(
     timeout_ms: f64,
     canceled: &Arc<AtomicBool>,
 ) -> Result<Value, ProtocolError> {
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    // Negative and absurd spans saturate at ~49 days (the config
-    // guarantees a positive finite timeout by default).
-    let timeout = Duration::from_millis(saturating_millis(timeout_ms.max(1.0)));
-    transport.request(id, method, params, timeout, canceled)
+    // Each transport allocates its own request ids: the stdio leg must
+    // register the pending row before it writes, so the id and the row
+    // are born together; an id minted here could only disagree with it.
+    // The clamp lives in `request_timeout` so the NaN/negative semantics
+    // are stated once and cannot drift from `saturating_millis`.
+    let timeout = request_timeout(timeout_ms);
+    transport.request(method, params, timeout, canceled)
+}
+
+/// The minimum request timeout: a zero, negative, or NaN configuration
+/// still issues a real (if tiny) deadline instead of an already-expired
+/// one, so a call never fails before it is written.
+const MIN_REQUEST_TIMEOUT_MS: u64 = 1;
+
+/// Converts one configured millisecond span into the request deadline
+/// (`saturating_millis` clamps the absurd and collapses NaN/negative to
+/// zero, then the floor lifts every such value to one millisecond).
+fn request_timeout(timeout_ms: f64) -> Duration {
+    Duration::from_millis(saturating_millis(timeout_ms).max(MIN_REQUEST_TIMEOUT_MS))
 }
 
 /// Converts one non-negative millisecond span into the `u64` Duration
@@ -442,6 +453,7 @@ impl StdioTransport {
     /// the stdin handle). A submitter blocks on its own completion slot
     /// under its own deadline, never on the stdin handle itself.
     fn write_loop(self: &Arc<Self>) {
+        // Runs inline on the detached thread that owns the stdin handle.
         loop {
             let job = {
                 let mut jobs = self
@@ -482,18 +494,31 @@ impl StdioTransport {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_mut()
-                .map_or_else(
-                    || Err(ProtocolError::Transport("the connection closed".to_owned())),
-                    |stdin| {
-                        stdin
-                            .write_all(&job.encoded)
-                            .and_then(|()| stdin.flush())
-                            .map_err(|error| {
-                                ProtocolError::Transport(format!("stdin write: {error}"))
-                            })
+                .map_or(
+                    WriteOutcome::Closed,
+                    |stdin| match std::io::Write::write_all(stdin, &job.encoded)
+                        .and_then(|()| std::io::Write::flush(stdin))
+                    {
+                        Ok(()) => WriteOutcome::Clean,
+                        Err(error) => WriteOutcome::Failed(format!("stdin write: {error}")),
                     },
                 );
-            let () = job.done.send(outcome).unwrap_or(());
+            let result = match &outcome {
+                WriteOutcome::Clean => Ok(()),
+                WriteOutcome::Closed => {
+                    Err(ProtocolError::Transport("the connection closed".to_owned()))
+                }
+                WriteOutcome::Failed(text) => Err(ProtocolError::Transport(text.clone())),
+            };
+            let () = job.done.send(result).unwrap_or(());
+            if matches!(outcome, WriteOutcome::Failed(_)) {
+                // A failed write may have left a partial frame in the pipe;
+                // a later frame appended after the fragment would be parsed
+                // as one corrupt message. Close the transport so the stream
+                // is never reused; `close` fires the down hook, waking the
+                // supervisor to reconnect on a fresh generation.
+                self.close();
+            }
         }
     }
 
@@ -684,6 +709,19 @@ impl StdioTransport {
     }
 }
 
+/// One writer-thread outcome for a single frame: a clean write, a
+/// definitely-closed stream (the stdin handle was already dropped), or a
+/// write that failed after possibly emitting part of the frame.
+enum WriteOutcome {
+    /// The whole frame reached the child's stdin.
+    Clean,
+    /// The stdin handle is gone (close dropped it).
+    Closed,
+    /// The write failed (verbatim `io::Error` text); the stream may hold a
+    /// partial frame and must be closed rather than reused.
+    Failed(String),
+}
+
 /// One queued stdin write: the encoded frame and the completion slot
 /// the submitter waits on (the write outcome rides the same slot: `Err`
 /// on transport close, on a drained stdin, or on an encode-level
@@ -734,7 +772,6 @@ impl Transport for StdioTransport {
 
     fn request(
         &self,
-        _id: u64,
         method: &str,
         params: Value,
         timeout: Duration,
@@ -1302,7 +1339,6 @@ impl Transport for HttpTransport {
 
     fn request(
         &self,
-        _id: u64,
         method: &str,
         params: Value,
         timeout: Duration,
