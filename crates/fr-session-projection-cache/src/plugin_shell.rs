@@ -52,10 +52,6 @@ const DESCRIPTOR: &str = concat!(
     "\"listen\":{\"session/created\":1,\"session/event\":2,\"session/disposed\":3}}"
 );
 
-/// Upper bound for one outbound round trip on the growable buffer
-/// protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied host vtable with the outbound arms this shell uses.
 #[derive(Debug, Clone, Copy)]
 struct HostLink {
@@ -104,8 +100,8 @@ impl HostLink {
                     buffer.truncate(len);
                     return Ok(buffer);
                 }
-                STATUS_CAPACITY if capacity < MAX_REPLY_CAPACITY => {
-                    capacity = (capacity * 2).min(MAX_REPLY_CAPACITY);
+                STATUS_CAPACITY if capacity < fr_wire::outbound::MAX_REPLY_CAPACITY => {
+                    capacity = (capacity * 2).min(fr_wire::outbound::MAX_REPLY_CAPACITY);
                 }
                 STATUS_CAPACITY => {
                     return Err(format!("{service} reply exceeds the 16 MiB ceiling"));

@@ -45,9 +45,6 @@ pub const METHOD_PRESENT_CALL: u32 = 2;
 const SECTION_NAME: &str = "tool:lsp";
 const SECTION_ORDER: f64 = 2200.0;
 
-/// Upper bound for one endpoint round trip on the growable buffer protocol.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 const DEFAULT_MAX_LOCATIONS: u64 = 100;
 const DEFAULT_MAX_RESULT_CHARS: u64 = 16_000;
 const DEFAULT_LSP_TIMEOUT_MS: u64 = 60_000;
@@ -155,7 +152,7 @@ impl HostSeam {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err((
                         STATUS_FAILED,
                         br#"{"code":"LSP_INTERNAL","message":"reply exceeds the size ceiling"}"#

@@ -52,9 +52,6 @@ use crate::generation::from_wire_call_config;
 use crate::generation::from_wire_retry_policy;
 use crate::generation::to_wire_call_config;
 
-/// Upper bound for one cross-plugin reply (the shared ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The synchronous require face over one copied `HostExports` vtable
 /// (the copied-vtable contract as the emit seam; callable from any
 /// plugin thread until `teardown` returns).
@@ -108,10 +105,13 @@ impl RequireLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err((
                         status,
-                        format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"),
+                        format!(
+                            "reply still exceeds {} bytes",
+                            fr_wire::outbound::MAX_REPLY_CAPACITY
+                        ),
                     ));
                 }
                 cap = cap.saturating_mul(2);

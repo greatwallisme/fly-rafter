@@ -119,10 +119,6 @@ pub const EVENT_TOOLS_RESULT: &str = "tools/result";
 /// applied to the tools fabric: notify, then pull through `settled`).
 pub const EVENT_TOOLS_SETTLED: &str = "tools/settled";
 
-/// Upper bound for one endpoint or emit round trip on the growable
-/// buffer protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied host vtable with the two outbound arms this face uses
 /// (require + emit; the fr-system-prompt `RequireSeam` judgment widened
 /// with the emit entry the notification mirrors need).
@@ -171,9 +167,10 @@ impl HostSeam {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!(
-                        "endpoint reply still exceeds {MAX_REPLY_CAPACITY} bytes"
+                        "endpoint reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
                     ));
                 }
                 cap = cap.saturating_mul(2);

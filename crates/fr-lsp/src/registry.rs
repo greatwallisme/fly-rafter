@@ -123,6 +123,13 @@ impl LspRegistry {
                 "an LSP provider id must be a non-empty string".to_owned(),
             ));
         }
+        // A blank service would reserve routes no provider face can answer:
+        // every later query would fail at the require instead of here.
+        if service.trim().is_empty() {
+            return Err(LspFailure::invalid(format!(
+                "LSP provider \"{id}\" names an empty service"
+            )));
+        }
         if self.providers.contains_key(id) {
             return Err(LspFailure::conflict(format!(
                 "an LSP provider with id \"{id}\" is already registered"
@@ -213,23 +220,24 @@ impl LspRegistry {
         removed
     }
 
-    /// Releases every owner the probe proves dead (the lazy backstop for
-    /// teardowns orphaned past the kernel's release delivery); returns the
-    /// number of providers removed.
+    /// Releases the owners a caller already proved dead (the lazy backstop
+    /// for teardowns orphaned past the kernel's release delivery); returns
+    /// the number of providers removed.
     ///
-    /// `alive` answers `None` when the probe could not reach a verdict: only
-    /// a definite `Some(false)` prunes, because a transient host error must
-    /// not permanently delete a live owner's routes.
-    pub fn prune_dead(&mut self, mut alive: impl FnMut(u64) -> Option<bool>) -> usize {
-        let dead: Vec<u64> = self
-            .owners
-            .keys()
-            .copied()
-            .filter(|owner| alive(*owner) == Some(false))
-            .collect();
-        dead.into_iter()
-            .map(|owner| self.release_owner(owner))
-            .sum()
+    /// The liveness probe is deliberately NOT taken here: it is a
+    /// cross-plugin FFI call, and the shell runs it outside the registry
+    /// lock so N probes never serialize every query behind foreign calls.
+    /// Callers must only pass owners a definite `false` verdict reached:
+    /// a transient probe failure must never delete a live owner's routes.
+    pub fn prune_owners(&mut self, dead: &[u64]) -> usize {
+        dead.iter().map(|owner| self.release_owner(*owner)).sum()
+    }
+
+    /// The owner activations with registered providers (the probe snapshot
+    /// the shell takes before releasing the lock).
+    #[must_use]
+    pub fn owners(&self) -> Vec<u64> {
+        self.owners.keys().copied().collect()
     }
 
     /// Selects the route for one path by its final extension.
@@ -353,8 +361,9 @@ mod tests {
         assert_eq!(registry.release_owner(7), 0, "release is idempotent");
     }
 
-    /// An unrouted path selects nothing; dead owners prune lazily and free
-    /// their extension routes.
+    /// An unrouted path selects nothing; the owner snapshot is what the
+    /// shell probes, and pruning exactly the ids it proved dead frees their
+    /// routes.
     #[test]
     fn lsp_registry_select_refuses_unknown_extensions() {
         let mut registry = LspRegistry::new();
@@ -362,10 +371,42 @@ mod tests {
         registry
             .register_provider(3, "ts", &map(&json!({".ts": "typescript"})), "lsp-stdio")
             .expect("register");
-        let pruned = registry.prune_dead(|owner| Some(owner != 3));
-        assert_eq!(pruned, 1);
-        assert!(registry.select("a.ts").is_none());
+        registry
+            .register_provider(4, "py", &map(&json!({".py": "python"})), "lsp-stdio")
+            .expect("register");
+        let mut owners = registry.owners();
+        owners.sort_unstable();
+        assert_eq!(owners, vec![3, 4], "both owners are enumerated");
+        // Owner 3 is dead, owner 4 is alive: only 3 prunes.
+        let dead: Vec<u64> = registry
+            .owners()
+            .into_iter()
+            .filter(|owner| *owner == 3)
+            .collect();
+        assert_eq!(registry.prune_owners(&dead), 1);
+        assert!(
+            registry.select("a.ts").is_none(),
+            "the dead owner's route is gone"
+        );
+        assert!(
+            registry.select("a.py").is_some(),
+            "the live owner's route stays"
+        );
+        assert_eq!(registry.len(), 1);
+    }
+
+    /// A blank service is refused at the registry itself, not only at the
+    /// wire shell: a route with no answerable face must never be published
+    /// (session.md item 6).
+    #[test]
+    fn lsp_registry_refuses_a_blank_service_directly() {
+        let mut registry = LspRegistry::new();
+        let failure = registry
+            .register_provider(1, "ts", &map(&json!({".ts": "typescript"})), "  ")
+            .expect_err("blank service");
+        assert_eq!(failure.code, "LSP_INVALID_PROVIDER");
         assert!(registry.is_empty());
+        assert!(registry.owners().is_empty(), "no owner reservation leaks");
     }
 
     /// The registration owner is recorded and its ids are enumerable.

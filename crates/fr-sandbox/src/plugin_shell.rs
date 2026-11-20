@@ -51,10 +51,6 @@ const SANDBOX_POLICY_ORDER: f64 = 110.0;
 const DESCRIPTOR: &str = "{\"name\":\"fr-sandbox\",\"provide\":[\"sandbox-policy\",\"sandbox\"\
 ],\"inject\":[\"system-prompt\",\"session-persistence\",\"session-projections\"],\"listen\":{}}";
 
-/// The maximum host reply the require loop grows its buffer toward (the
-/// approval judgment).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied host vtable (the approval `HostLink` judgment shape).
 #[derive(Clone, Copy)]
 pub struct HostLink {
@@ -157,8 +153,11 @@ impl HostLink {
                 )
             };
             if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

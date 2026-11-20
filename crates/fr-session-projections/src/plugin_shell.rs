@@ -36,10 +36,6 @@ const DESCRIPTOR: &[u8] = concat!(
 )
 .as_bytes();
 
-/// Upper bound for one outbound round trip on the growable buffer
-/// protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied host vtable with the outbound arm this shell uses:
 /// `require` (the persistence cold-read leg and the fold-call leg).
 #[derive(Debug, Clone, Copy)]
@@ -86,8 +82,11 @@ impl HostLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

@@ -53,9 +53,6 @@ const DESCRIPTOR: &[u8] = concat!(
 )
 .as_bytes();
 
-/// Upper bound for one access-resolution round trip (the shared ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied host vtable with the synchronous require the access
 /// resolver needs (callable from any adapter thread until `teardown`
 /// returns; the same copied-vtable contract as the emit seam).
@@ -119,8 +116,11 @@ impl AccessLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

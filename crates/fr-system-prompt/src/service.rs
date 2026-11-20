@@ -54,9 +54,6 @@ pub const METHOD_COMPOSE_INSTRUCTIONS: u32 = 9;
 /// activation (the ABI v8 `watch` delivery target).
 pub const METHOD_RELEASE_BY_OWNER: u32 = 10;
 
-/// The host protocol's documented out-buffer ceiling (16 MiB).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied require vtable (the outbound.rs judgment, reduced to the
 /// `require` face this service's callback endpoints need).
 #[derive(Debug, Clone, Copy)]
@@ -108,9 +105,10 @@ impl RequireSeam {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!(
-                        "endpoint reply still exceeds {MAX_REPLY_CAPACITY} bytes"
+                        "endpoint reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
                     ));
                 }
                 cap = cap.saturating_mul(2);

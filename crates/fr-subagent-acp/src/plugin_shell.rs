@@ -80,8 +80,6 @@ struct BridgeLink {
 }
 
 impl BridgeLink {
-    const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
     fn require_raw(&self, service: &str, method: u32, body: &Value) -> Result<Value, String> {
         let bytes =
             serde_json::to_vec(body).map_err(|error| format!("payload encode failed: {error}"))?;
@@ -105,7 +103,7 @@ impl BridgeLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if buffer.len() >= Self::MAX_REPLY_CAPACITY {
+                if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!("{service} reply exceeded the out-buffer ceiling"));
                 }
                 buffer.resize(buffer.len() * 2, 0);

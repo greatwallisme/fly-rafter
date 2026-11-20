@@ -9,9 +9,6 @@ use serde_json::Value;
 
 use crate::wire::PLUGIN_NAME;
 
-/// The maximum host reply the require loop grows toward.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One cross-plugin call face.
 pub trait Link: Send + Sync + std::fmt::Debug {
     /// Performs one synchronous service call; the failure text is the
@@ -102,7 +99,7 @@ impl Link for HostLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if buffer.len() >= MAX_REPLY_CAPACITY {
+                if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!("{service} reply exceeded the out-buffer ceiling"));
                 }
                 buffer.resize(buffer.len() * 2, 0);

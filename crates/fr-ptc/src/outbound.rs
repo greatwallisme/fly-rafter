@@ -10,12 +10,13 @@
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 
-/// The host protocol's documented out-buffer ceiling.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The initial out buffer (the `fr_wire::outbound` table's value,
 /// carried locally per this crate's wire-constant discipline).
 const INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
+
+/// The host protocol's documented 16 MiB out-buffer ceiling (this crate has
+/// no `fr-wire` dependency, so the value is restated with the same bound).
+const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// The copied vtable wrapper (per-activation lifetime).
 #[derive(Debug, Clone, Copy)]

@@ -67,7 +67,7 @@ impl Outbound {
                     return Ok(buffer);
                 }
                 STATUS_CAPACITY => {
-                    if buffer.len() >= MAX_REPLY_CAPACITY {
+                    if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                         return Err((
                             status,
                             "out-buffer exhausted at the documented ceiling".to_owned(),
@@ -142,9 +142,6 @@ unsafe impl Send for Outbound {}
 // SAFETY: same contract: sharing one copy only issues concurrent vtable
 // calls, which the same contract explicitly allows.
 unsafe impl Sync for Outbound {}
-
-/// The host protocol's documented out-buffer ceiling.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// The durable change records over the `'session-persistence'` faces
 /// (the dsh `agent.session.append`/read pair).

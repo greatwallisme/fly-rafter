@@ -43,10 +43,6 @@ pub const METHOD_FOLD_CONTEXT_PRESSURE: u32 =
 pub const METHOD_FOLD_CONTEXT_BREAKDOWN: u32 =
     fr_wire::services::token_meter::METHOD_FOLD_CONTEXT_BREAKDOWN;
 
-/// Upper bound for one outbound round trip on the growable buffer
-/// protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The descriptor the loader consumes: provides `token-meter`, injects
 /// the three consumed services, and listens for nothing (the dsh eager
 /// `session/event` sync has no fr kernel event; the fold catches up at
@@ -131,8 +127,11 @@ impl HostLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

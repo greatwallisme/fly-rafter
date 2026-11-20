@@ -60,7 +60,7 @@ impl Outbound {
                     return Ok(buffer);
                 }
                 STATUS_CAPACITY => {
-                    if buffer.len() >= MAX_REPLY_CAPACITY {
+                    if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                         return Err((
                             status,
                             "out-buffer exhausted at the documented ceiling".to_owned(),
@@ -77,9 +77,6 @@ impl Outbound {
         }
     }
 }
-
-/// The host protocol's documented out-buffer ceiling.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// The `session-persistence` client this plugin consumes (declare at
 /// activation; append the two retry events; cold-read a session's log).

@@ -20,10 +20,6 @@ use crate::protocol::{HttpTransport, StdioTransport};
 /// The dsh `MCP_SERVERS` section order (`orders.ts` verbatim).
 const SECTION_ORDER: f64 = 3100.0;
 
-/// The documented host out-buffer ceiling (16 MiB; the fr-mcp-resources
-/// `Outbound` judgment).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The copied vtable behind a Send/Sync wrapper (the
 /// fr-mcp-resources `Outbound` judgment: the host contract keeps the
 /// copied entries callable from any plugin thread until this
@@ -85,7 +81,7 @@ impl WireSeams {
                 )
             };
             if status == STATUS_CAPACITY {
-                if buffer.len() >= MAX_REPLY_CAPACITY {
+                if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!("{service} reply exceeded the out-buffer ceiling"));
                 }
                 buffer.resize(buffer.len() * 2, 0);

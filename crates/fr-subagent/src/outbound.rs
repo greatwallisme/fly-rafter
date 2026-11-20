@@ -17,9 +17,6 @@ use serde_json::{Value, json};
 use crate::manager::{ChildCreate, ChildRoute, Observation, Seams};
 use crate::wire;
 
-/// The host protocol's documented out-buffer ceiling.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The copied vtable wrapper (per-activation lifetime).
 #[derive(Debug, Clone, Copy)]
 pub struct Outbound(HostExports);
@@ -68,7 +65,7 @@ impl Outbound {
                     return Ok(buffer);
                 }
                 STATUS_CAPACITY => {
-                    if buffer.len() >= MAX_REPLY_CAPACITY {
+                    if buffer.len() >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                         return Err((
                             status,
                             "out-buffer exhausted at the documented ceiling".to_owned(),

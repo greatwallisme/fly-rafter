@@ -9,7 +9,6 @@
 //! is the kernel watch delivery target.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use dougong_abi::{
     ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_INACTIVE,
@@ -34,9 +33,6 @@ const DESCRIPTOR: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     r#"","provide":["lsp"],"inject":[]}"#
 );
-
-/// Upper bound for one provider round trip on the growable buffer protocol.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// The copied host vtable (require + the two ABI v8 identity entries).
 #[derive(Clone, Copy)]
@@ -73,7 +69,7 @@ impl HostSeam {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err((
                         STATUS_FAILED,
                         error_body("LSP_INTERNAL", "endpoint reply exceeds the size ceiling"),
@@ -137,7 +133,6 @@ fn error_body(code: &str, message: &str) -> Vec<u8> {
 struct Shared {
     host: HostSeam,
     registry: Mutex<LspRegistry>,
-    closed: AtomicBool,
 }
 
 impl Shared {
@@ -219,6 +214,15 @@ fn serve_register(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailu
         .ok_or_else(|| {
             ShellFailure::coded(STATUS_FAILED, "LSP_BAD_REQUEST", "service must be a string")
         })?;
+    // A blank service would register a route no provider face can answer,
+    // so every later query for its extensions would fail at the require.
+    if service.trim().is_empty() {
+        return Err(ShellFailure::coded(
+            STATUS_FAILED,
+            "LSP_INVALID_PROVIDER",
+            "an LSP provider service must be a non-empty string",
+        ));
+    }
     let extensions = request
         .get("extension_to_language")
         .and_then(Value::as_object)
@@ -254,10 +258,22 @@ fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure>
     let fields = fr_wire::services::lsp::validate_query(&request)
         .map_err(|refusal| ShellFailure::coded(STATUS_FAILED, refusal.code, &refusal.message))?;
     // The lazy backstop: prune owners whose teardown was orphaned past the
-    // kernel's release delivery before selecting.
+    // kernel's release delivery before selecting. The liveness probe is a
+    // cross-plugin FFI call, so it runs OUTSIDE the registry lock: holding
+    // the lock across N owner probes would serialize every query behind N
+    // foreign calls, and a slow probe would block registrations too.
+    let dead = {
+        let registry = shared.registry();
+        let owners: Vec<u64> = registry.owners();
+        drop(registry);
+        owners
+            .into_iter()
+            .filter(|owner| shared.host.activation_alive(*owner) == Some(false))
+            .collect::<Vec<u64>>()
+    };
     let route: Option<Route> = {
         let mut registry = shared.registry();
-        registry.prune_dead(|owner| shared.host.activation_alive(owner));
+        registry.prune_owners(&dead);
         registry.select(&fields.file_path).cloned()
     };
     let Some(route) = route else {
@@ -300,6 +316,13 @@ fn serve_query(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure>
 }
 
 /// `{owner}` → `{}` (the kernel watch delivery).
+///
+/// The request body is not trusted on its own: the kernel delivers this face
+/// with the disposed activation's own id, so the body's `owner` must equal
+/// this call's caller activation. Without that check any grant holder could
+/// release another owner's providers. A frame with no caller activation is
+/// the kernel's own delivery (the documented ABI v8 shape for watch
+/// deliveries), and only that frame may name an arbitrary owner.
 fn serve_release(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
     let request = decode(payload)?;
     let owner = request
@@ -308,6 +331,15 @@ fn serve_release(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, ShellFailur
         .ok_or_else(|| {
             ShellFailure::coded(STATUS_FAILED, "LSP_BAD_REQUEST", "owner must be an integer")
         })?;
+    if let Some(caller) = shared.host.caller_activation()
+        && caller != owner
+    {
+        return Err(ShellFailure::coded(
+            STATUS_FAILED,
+            "LSP_OWNER_REQUIRED",
+            &format!("release for owner {owner} refused: the caller is activation {caller}"),
+        ));
+    }
     shared.registry().release_owner(owner);
     Ok(b"{}".to_vec())
 }
@@ -345,7 +377,6 @@ unsafe extern "C" fn setup(
         shared: Shared {
             host: HostSeam { host },
             registry: Mutex::new(LspRegistry::new()),
-            closed: AtomicBool::new(false),
         },
     }))
     .cast::<std::os::raw::c_void>()
@@ -373,12 +404,6 @@ unsafe extern "C" fn call(
         // readable bytes.
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
-    if state.shared.closed.load(Ordering::Acquire) {
-        let body = error_body("LSP_DISPOSED", "the lsp service is disposed");
-        // SAFETY: host buffer contract.
-        let _ = unsafe { write_out(&body, out, cap, out_len) };
-        return STATUS_FAILED;
-    }
     match dispatch(&state.shared, method, payload) {
         Ok(reply) => {
             // SAFETY: host buffer contract.
@@ -401,8 +426,11 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
-    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
-    state.shared.closed.store(true, Ordering::Release);
+    // The kernel guarantees `call` and `teardown` never overlap and no call
+    // can be in flight afterwards, so the state needs no disposal flag: a
+    // flag would be a guard the kernel already provides (the dead-defence
+    // shape this crate drops rather than carries).
+    drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
 }
 
 const unsafe extern "C" fn on_event(

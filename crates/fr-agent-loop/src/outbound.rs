@@ -22,11 +22,6 @@ use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_OK};
 /// edge stays this module).
 pub use dougong_abi::MODE_WATERFALL as WATERFALL_MODE;
 
-/// The host protocol's documented out-buffer ceiling (16 MiB); a reply
-/// that still reports `STATUS_CAPACITY` at this size is a protocol
-/// failure, not a reason to grow further.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// A failed outbound `require`: the raw host status plus the JSON detail
 /// document the host delivered in the out buffer (empty when the host sent
 /// none).
@@ -162,11 +157,14 @@ impl Outbound {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(RequireError {
                         status,
-                        detail: format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes")
-                            .into_bytes(),
+                        detail: format!(
+                            "reply still exceeds {} bytes",
+                            fr_wire::outbound::MAX_REPLY_CAPACITY
+                        )
+                        .into_bytes(),
                     });
                 }
                 cap = cap.saturating_mul(2);
@@ -255,11 +253,14 @@ impl Outbound {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(DispatchError {
                         status,
-                        detail: format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes")
-                            .into_bytes(),
+                        detail: format!(
+                            "reply still exceeds {} bytes",
+                            fr_wire::outbound::MAX_REPLY_CAPACITY
+                        )
+                        .into_bytes(),
                     });
                 }
                 cap = cap.saturating_mul(2);
@@ -421,11 +422,14 @@ impl Outbound {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(RequireError {
                         status,
-                        detail: format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes")
-                            .into_bytes(),
+                        detail: format!(
+                            "reply still exceeds {} bytes",
+                            fr_wire::outbound::MAX_REPLY_CAPACITY
+                        )
+                        .into_bytes(),
                     });
                 }
                 cap = cap.saturating_mul(2);

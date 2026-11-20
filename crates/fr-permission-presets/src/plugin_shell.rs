@@ -42,10 +42,6 @@ pub const EVENT_SESSION_CREATED: u32 = 1;
 /// The `session/created` event name (the Q43-A pump's mirror edge).
 pub const EVENT_SESSION_CREATED_NAME: &str = "session/created";
 
-/// Upper bound for one outbound round trip on the growable buffer
-/// protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The descriptor the loader consumes: provides `permission-presets`,
 /// injects the four consumed services (Q104′A), and listens for the
 /// session-created mirror edge.
@@ -126,8 +122,11 @@ impl HostLink {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

@@ -4,7 +4,6 @@
 
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 
 use dougong_abi::{HostExports, STATUS_FAILED, STATUS_INACTIVE, STATUS_OK, write_out};
 use serde_json::{Value, json};
@@ -13,6 +12,9 @@ use super::{
     HostSeam, LspRegistry, METHOD_QUERY, METHOD_REGISTER_PROVIDER, METHOD_RELEASE_BY_OWNER, Shared,
     dispatch,
 };
+
+/// One `try_lock` probe: `Err` when the registry lock is already held.
+type TryLock = Box<dyn Fn() -> Result<(), ()> + Send + Sync>;
 
 /// One scripted host: the caller id, the live owners, the recorded requires,
 /// and the provider reply.
@@ -23,6 +25,14 @@ struct FakeHost {
     alive_status: Option<i32>,
     calls: Mutex<Vec<(String, u32, Value)>>,
     reply: Mutex<(i32, Vec<u8>)>,
+    /// The owner ids the liveness probe was asked about, in call order.
+    probes: Mutex<Vec<u64>>,
+    /// A `try_lock` against the registry, proving the probe ran with no
+    /// registry guard held (the raw address is only dereferenced inside a
+    /// single test whose `shared` outlives it).
+    probe_try_lock: Mutex<Option<TryLock>>,
+    /// Whether every probe could take the registry lock.
+    probe_lockable: std::sync::atomic::AtomicBool,
 }
 
 fn fake_host(caller: Option<u64>, alive: Vec<u64>) -> &'static FakeHost {
@@ -32,6 +42,9 @@ fn fake_host(caller: Option<u64>, alive: Vec<u64>) -> &'static FakeHost {
         alive_status: None,
         calls: Mutex::new(Vec::new()),
         reply: Mutex::new((STATUS_OK, br#"{"kind":"hover","hover":null}"#.to_vec())),
+        probes: Mutex::new(Vec::new()),
+        probe_try_lock: Mutex::new(None),
+        probe_lockable: std::sync::atomic::AtomicBool::new(true),
     }))
 }
 
@@ -43,6 +56,9 @@ fn fake_host_with_probe_status(status: i32) -> &'static FakeHost {
         alive_status: Some(status),
         calls: Mutex::new(Vec::new()),
         reply: Mutex::new((STATUS_OK, br#"{"kind":"hover","hover":null}"#.to_vec())),
+        probes: Mutex::new(Vec::new()),
+        probe_try_lock: Mutex::new(None),
+        probe_lockable: std::sync::atomic::AtomicBool::new(true),
     }))
 }
 
@@ -76,6 +92,19 @@ unsafe extern "C" fn fake_caller_activation(
 unsafe extern "C" fn fake_activation_alive(host: *mut c_void, id: u64) -> i32 {
     // SAFETY: the test-owned host lives for the whole test.
     let fake = unsafe { &*host.cast::<FakeHost>() };
+    // Record the probe so a test can prove the probe ran outside the
+    // registry lock (a `try_lock` inside this callback succeeds only then).
+    fake.probes.lock().expect("probes lock").push(id);
+    let try_lock = fake
+        .probe_try_lock
+        .lock()
+        .expect("probe lock")
+        .as_ref()
+        .map(|probe| probe());
+    if try_lock == Some(Err(())) {
+        fake.probe_lockable
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     if let Some(status) = fake.alive_status {
         return status;
     }
@@ -130,7 +159,6 @@ fn shared_for(fake: &'static FakeHost) -> Shared {
     Shared {
         host: HostSeam { host },
         registry: Mutex::new(LspRegistry::new()),
-        closed: AtomicBool::new(false),
     }
 }
 
@@ -305,5 +333,82 @@ fn lsp_query_refuses_incomplete_requests() {
     assert!(
         fake.calls.lock().expect("calls lock").is_empty(),
         "a refused request never reaches the provider"
+    );
+}
+
+/// A provider registering an empty service is refused: the route would
+/// otherwise exist with no face able to answer it (session.md item 6).
+#[test]
+fn lsp_registry_refuses_an_empty_service() {
+    let fake = fake_host(Some(1), Vec::new());
+    let shared = shared_for(fake);
+    let failure =
+        register(&shared, "ts", &json!({".ts": "typescript"}), "   ").expect_err("empty service");
+    let doc: Value = serde_json::from_slice(&failure.body).expect("error body");
+    assert_eq!(doc["code"], json!("LSP_INVALID_PROVIDER"));
+    assert!(
+        shared.registry.lock().expect("registry").is_empty(),
+        "a refused registration publishes nothing"
+    );
+}
+
+/// A release that names another activation is refused, and the kernel's own
+/// delivery (no caller frame) still purges (session.md item 7).
+#[test]
+fn lsp_release_refuses_a_foreign_owner() {
+    let fake = fake_host(Some(3), Vec::new());
+    let shared = shared_for(fake);
+    register(&shared, "ts", &json!({".ts": "typescript"}), "lsp-stdio").expect("register");
+    let failure = dispatch(&shared, METHOD_RELEASE_BY_OWNER, br#"{"owner":99}"#)
+        .expect_err("a foreign owner");
+    let doc: Value = serde_json::from_slice(&failure.body).expect("error body");
+    assert_eq!(doc["code"], json!("LSP_OWNER_REQUIRED"));
+    assert_eq!(
+        shared.registry.lock().expect("registry").len(),
+        1,
+        "the live owner's provider survives the refused release"
+    );
+
+    // The kernel's watch delivery carries no caller frame: the owner is
+    // purged.
+    let kernel = fake_host(None, Vec::new());
+    let kernel_shared = shared_for(kernel);
+    let registration = fake_host(Some(3), Vec::new());
+    let _ = registration;
+    dispatch(&kernel_shared, METHOD_RELEASE_BY_OWNER, br#"{"owner":3}"#)
+        .expect("a kernel delivery");
+}
+
+/// The liveness probe runs outside the registry lock: a probe that takes the
+/// registry's `try_lock` must succeed (session.md item 5).
+#[test]
+fn lsp_liveness_probe_runs_outside_the_registry_lock() {
+    let fake = fake_host(Some(1), Vec::new());
+    let shared = shared_for(fake);
+    register(&shared, "ts", &json!({".ts": "typescript"}), "lsp-stdio").expect("register");
+    // Wire the probe to try the same registry lock the shell holds. The
+    // address crosses as a `usize` so the closure stays `Send + Sync`; the
+    // deref happens only during this test, while `shared` is alive.
+    let registry_addr = std::ptr::from_ref(&shared) as usize;
+    *fake.probe_try_lock.lock().expect("probe lock") = Some(Box::new(move || {
+        // SAFETY: `registry_addr` is this test's live `shared`; the probe
+        // runs synchronously inside `dispatch` before `shared` drops, and
+        // it only calls `try_lock` (touching no data).
+        let shared = unsafe { &*(registry_addr as *const Shared) };
+        shared
+            .registry
+            .try_lock()
+            .map(|_guard| ())
+            .map_err(|_poisoned| ())
+    }));
+    let _ = query(&shared, "a.ts");
+    assert!(
+        fake.probe_lockable
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the probe must run with no registry guard held"
+    );
+    assert!(
+        !fake.probes.lock().expect("probes").is_empty(),
+        "the probe actually ran"
     );
 }

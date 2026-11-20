@@ -67,10 +67,6 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// tools-pipeline registration).
 const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
 
-/// The maximum host reply the require loop grows its buffer toward (the
-/// approval judgment).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// One copied host vtable with the require+grant arms (the approval
 /// `HostLink` judgment shape widened by the v4 grant entry).
 #[derive(Clone, Copy)]
@@ -127,8 +123,11 @@ impl HostLink {
                 )
             };
             if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

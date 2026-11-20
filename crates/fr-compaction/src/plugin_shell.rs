@@ -290,10 +290,11 @@ impl HostLink {
                 return Ok(buf);
             }
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!(
                         "outbound require failed with host status {status}: \
-                         reply still exceeds {MAX_REPLY_CAPACITY} bytes"
+                         reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
                     ));
                 }
                 cap = cap.saturating_mul(2);
@@ -339,10 +340,11 @@ impl HostLink {
                 return Ok(buf);
             }
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err(format!(
                         "outbound dispatch failed with host status {status}: \
-                         reply still exceeds {MAX_REPLY_CAPACITY} bytes"
+                         reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
                     ));
                 }
                 cap = cap.saturating_mul(2);
@@ -355,10 +357,6 @@ impl HostLink {
         }
     }
 }
-
-/// The host protocol's documented out-buffer ceiling (the loop shell's
-/// 16 MiB judgment).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// The default first-pass reply capacity for idempotent reads.
 const INITIAL_REPLY_CAPACITY: usize = 4096;

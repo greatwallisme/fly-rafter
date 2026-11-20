@@ -17,9 +17,6 @@ pub const SERVICE_NAME: &str = "commands";
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-commands";
 
-/// One host reply buffer grows to this ceiling (the approval judgment).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The descriptor: the `commands` service provided, the seven consumed
 /// seams injected, no listened events.
 const DESCRIPTOR: &[u8] = concat!(
@@ -79,8 +76,11 @@ impl HostLink {
                 )
             };
             if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

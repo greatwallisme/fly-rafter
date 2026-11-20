@@ -24,6 +24,13 @@ pub const INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
 /// The agent-loop face's initial `out` buffer (see the module docs).
 pub const AGENT_LOOP_INITIAL_REPLY_CAPACITY: usize = 256 * 1024;
 
+/// The host protocol's documented 16 MiB out-buffer ceiling: a
+/// `STATUS_CAPACITY` at this size is a protocol failure, never a retry.
+///
+/// One definition for every growable-buffer caller (previously one private
+/// constant per plugin shell).
+pub const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
+
 /// Extracts the message from one outbound failure detail document
 /// (`{"error": "<message>"}`), falling back to the raw detail text.
 ///

@@ -58,9 +58,6 @@ pub const INTERACTION_METHOD_APPROVAL: u32 = 11;
 /// Interaction method: one question ask.
 pub const INTERACTION_METHOD_QUESTION: u32 = 12;
 
-/// The maximum host reply the require loop grows toward.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The terminal redraw ticker (PRD 18.2: 100ms).
 const TICK: Duration = Duration::from_millis(100);
 
@@ -134,8 +131,11 @@ impl HostLink {
                 )
             };
             if status == dougong_abi::STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
-                    return Err(format!("reply still exceeds {MAX_REPLY_CAPACITY} bytes"));
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "reply still exceeds {} bytes",
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
                 }
                 cap = cap.saturating_mul(2);
                 continue;

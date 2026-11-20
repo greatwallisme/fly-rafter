@@ -40,10 +40,6 @@ const METHOD_GENERATE: u32 = 1;
 /// flips the work flag and the drain loop aborts the generation).
 const METHOD_CANCEL: u32 = 2;
 
-/// Upper bound for one outbound round trip on the growable buffer
-/// protocol (the dougong host documents a 16 MiB ceiling).
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The descriptor the loader consumes: provides the provider service,
 /// injects the title seam plus the LLM and session faces (the dsh inject
 /// `[sessionTitle, llm, sessions]` verbatim mapping).
@@ -105,8 +101,8 @@ impl HostLink {
                     buffer.truncate(len);
                     return Ok(buffer);
                 }
-                STATUS_CAPACITY if capacity < MAX_REPLY_CAPACITY => {
-                    capacity = (capacity * 2).min(MAX_REPLY_CAPACITY);
+                STATUS_CAPACITY if capacity < fr_wire::outbound::MAX_REPLY_CAPACITY => {
+                    capacity = (capacity * 2).min(fr_wire::outbound::MAX_REPLY_CAPACITY);
                 }
                 STATUS_CAPACITY => {
                     return Err(format!("{service} reply exceeds the 16 MiB ceiling"));

@@ -31,9 +31,6 @@ use crate::provider::{
 /// The plugin name (the loader row's `name` field).
 pub(crate) const PLUGIN_NAME: &str = "fr-lsp-stdio";
 
-/// Upper bound for one endpoint round trip on the growable buffer protocol.
-const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
-
 /// The query budget when the caller omits `timeout_ms` (the tool always
 /// sends one; a direct service caller may not).
 const DEFAULT_QUERY_TIMEOUT_MS: u64 = 60_000;
@@ -89,7 +86,7 @@ impl HostSeam {
                 )
             };
             if status == STATUS_CAPACITY {
-                if cap >= MAX_REPLY_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
                     return Err((STATUS_FAILED, b"reply exceeds the size ceiling".to_vec()));
                 }
                 cap = cap.saturating_mul(2);
