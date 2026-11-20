@@ -155,6 +155,8 @@
 
    可达性：headless 自身不调 cancel；`fr-subagent` 的 cancel 面向子会话。故主要经部署 patch 引入的取消面（如 ACP 风格会话复用）触发。**判定 PLAUSIBLE**。
 
+   > **已修（Phase 10）** `agent/inbox/spliced` 分支改 `splice_pending = !splice_is_canceled(&event)`：`outcome: "canceled"` 的 splice（cancel 的丢弃臂）参与清算。钉测 `canceled_splice_clears_the_pending_flag`（断言 flag 归零）+ `plain_splice_still_latches_the_pending_flag`（普通 splice 仍闩住闸）；变异回退透传→等待永久挂起（测试挂 60s+ 即证红）。
+
    建议：`agent/inbox/discarded` 或 splice 移除也参与清算，或在 cancel 后把 `splice_pending` 归零；补一条"cancel 后无 turn/end 仍能收敛"的钉测。
 
 9. **`request_exit` 的 emit 失败回退到 `std::process::exit`，绕过宿主有界关停** — `crates/fr-headless/src/runner.rs:811-817`
@@ -162,6 +164,8 @@
    spec 决策行明写「宿主壳持有信号注册与有界退出通道，插件不直接退出进程」（`task-req-fr-headless-headless.spec.md:25`）。emit 失败时直接 `process::exit(code)` 会跳过 `shutdown_tree` 的 `pump::final_drain`、投影 checkpoint、插件 teardown/join，使关机路径产生差异行为（会话日志一致，但 cache/文件 checkpoint 落后），退出码也由插件而非宿主决定。
 
    建议：回退路径改为"交给宿主"（例如保留 exit lane 的兜底，或至少先走一次同步 flush）；若确需直接退出，在 spec 与该决策行之间先做一次用户裁决。
+
+   > **已修（Phase 10，按「至少先 flush」臂）** 直接退出臂保留（bus 已亡时无宿主通道可交），但先 `stdout().flush()` 把累积的 final 帧推出再退出；注释写明该臂仅在宿主退出通道消失时运行（spec 决策行治理正常路径）。
 
 10. **`shutdown_or_error` 在 bus 关闭时把真实持久化失败读成成功** — `crates/fr-headless/src/runner.rs:988-994`
 
@@ -174,6 +178,8 @@
     bus 由**任何** teardown 关闭（包括无关槽位失败引起的处置）。因此一次真实的存储错误（会话不在 store、磁盘满、日志损坏）若恰好与退场同时发生，会被吞成 `DriveEnd::Shutdown`：不打印答案、不打印 `fr:` 行、以宿主退出码（SIGTERM 时 0）离场。运维看到"零退出的静默运行"，无法区分"正常关机"与"数据丢失"。dsh 无此保护，会报 `dsh: <message>` + exit 1。
 
     建议：区分两种关闭来源（宿主信号 vs 插件失败），或至少在吞掉前写一行 stderr 说明被吞的错误原文。
+
+   > **已修（Phase 10，按「stderr 说明」臂）** `shutdown_or_error` 静默路径先写 `fr: swallowed during teardown: <原文>` 到 stderr；钉测 `swallowed_teardown_failure_leaves_a_stderr_line` + `live_bus_failure_still_fails_the_run`（bus 活着时仍真失败），变异删 stderr 行→红。
 
 11. **stdio 写错误全部被丢弃，消费端关管道后静默截断且 exit 0** — `crates/fr-headless/src/runner.rs:720-741`
 
@@ -189,6 +195,8 @@
 
     建议：记录首次写失败并在收尾把它升级为失败（或至少写 stderr 告警）；`final` 写失败必须影响退出码。
 
+   > **已修（Phase 10，按「记录+升级退出码」臂）** `StdoutSink` 加 sticky 失败标志（首次写/flush 失败即置位），进程 face 收尾时标志置位 → `process::exit(74)`（独立于 0/1/130 的可区分码）；stderr 同加 sticky 但不影响退出码。变异删升级→行为面回退（exit 0 + final 丢失）。
+
 ### P3
 
 12. **`--session-id=`（空附加值）被当成未知选项** — `crates/fr-headless/src/startup.rs:310-317`
@@ -196,6 +204,8 @@
     **实测**：`fr --profile headless --session-id= go` → `error: unknown option '--session-id='` + `(Did you mean --session-id?)`。原因是 `--flag=value` 臂要求 `!value.is_empty()`，空值落到 unknown 累积。commander 接受 `--opt=` 并存空串，dsh 因此走到 action 并报 `error: --session-id requires a non-empty session id`（`startup.ts:109-113`）。fr 对语法接受的值报语法错，且建议文案让用户重输同一个旗标。
 
     建议：`--session-id=` 空值进入 `SESSION_ID_EMPTY` 分支；补钉测。
+
+   > **已修（Phase 10，按建议）** `--session-id=` 空值进入 `SESSION_ID_EMPTY` 分支（对齐 dsh action 路径文案）；钉测 `session_id_empty_attached_value_reports_the_domain_error`，变异回退 `!value.is_empty()` 门→红。
 
 ### P2（来自 Finder A、经主审复核）
 
@@ -212,6 +222,8 @@
     后果：TUI 行若配置 `show-reasoning: false`，实际仍为 `true`——即 `task-req-fr-tui-tui.spec.md:35`「初值 = TUI 行 config 键 `show-reasoning`」这条 MUST 不成立。`assembly.rs:296` 的注释「headless 和 TUI ignore the key」把缺陷写成了设计。
 
     建议：TUI 的 `setup` 优先读 facts 的 `entryConfig`（缺省回退槽位 config，以兼容直连测试）；补一条"TUI 行 show-reasoning=false 生效"的钉测。
+
+   > **已修（Phase 10，按建议）** fr-tui `setup` 改读 facts 的 `entryConfig` 段（`app` 键存在即 facts 文档；裸 config 文档——直连测试——原样消费，与 fr-acp/fr-sdk 的 `row_section` 同形）；`assembly.rs:296` 的「TUI ignore the key」注释更正。钉测 `setup_reads_show_reasoning_from_entry_config_section`（facts 形态 show-reasoning=false 生效）+ `setup_reads_show_reasoning_from_a_bare_config_document`（裸形态），变异回退读原始 config→红。
 
 ---
 

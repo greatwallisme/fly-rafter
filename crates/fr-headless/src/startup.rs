@@ -270,6 +270,7 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
     let mut operands: Vec<String> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
     let mut session_id: Option<String> = None;
+    let mut session_id_empty = false;
     let mut index = 0;
     // Commander reports an unknown option only after the loop, so a later
     // `-h/--help` wins over an earlier unknown flag; a missing option
@@ -307,12 +308,23 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
             }
             // A known long flag with an attached value: only the
             // required-value option accepts the `--flag=value` form.
+            // An EMPTY attached value still belongs to the option
+            // (commander stores the empty string and the value check
+            // reports the domain error), not an unknown option
+            // (config.md of the headless review — dsh reaches action and
+            // answers `error: --session-id requires a non-empty session
+            // id`). The refusal DEFERS like commander: a later `--help`
+            // or unknown option still wins the exit ordering, so the
+            // error fires only after the loop completes without one.
             if argument.starts_with("--")
                 && let Some((flag, value)) = argument.split_once('=')
                 && flag == "--session-id"
-                && !value.is_empty()
             {
-                session_id = Some(value.to_owned());
+                if value.is_empty() {
+                    session_id_empty = true;
+                } else {
+                    session_id = Some(value.to_owned());
+                }
                 continue;
             }
             // A known short flag bundled with trailing characters (`-hx`):
@@ -342,7 +354,14 @@ pub fn parse(argv: &[String], stdin_is_tty: bool) -> StartupOutcome {
         return usage(&unknown_option(first));
     }
 
-    // The action checks, in the dsh order.
+    // The action checks, in the dsh order. The deferred empty attached
+    // value refusal fires here — after any unknown-option rejection it
+    // would have raced in the loop, and commander itself stores the value
+    // and lets the action's domain check answer (so a later unknown flag
+    // still wins the report order; gate finding parity-order-regression).
+    if session_id_empty {
+        return usage(SESSION_ID_EMPTY);
+    }
     if operands.len() > 1 && operands.iter().any(|word| word == "-") {
         return usage(HYPHEN_ONLY);
     }

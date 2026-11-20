@@ -735,17 +735,29 @@ unsafe extern "C" fn setup(
     let host = unsafe { *host };
     let link = HostLink::new(host);
     let state = Box::new(ShellState::new(link));
-    // The activation config carries the tui row (the fr-tui rail); the
-    // reasoning gate is the one key consumed today (PRD 19.2 item 52).
-    // Anything absent or malformed keeps the `true` default (the dsh
-    // `resolveTuiConfig ?? true` twin).
+    // The activation document carries the boot facts (`app`/`model`/
+    // `entryConfig`) with the DECLARED tui row preserved under
+    // `entryConfig` — the host overwrites the row config wholesale, so
+    // the reasoning gate must read the entryConfig section (the same
+    // shape fr-acp/fr-sdk consume; foundation.md item 13, spec
+    // task-req-fr-tui-tui.md "初值 = TUI 行 config 键 show-reasoning").
+    // A bare config document (a direct patch row or unit test) has no
+    // `app` key and is used as-is. Anything absent or malformed keeps
+    // the `true` default (the dsh `resolveTuiConfig ?? true` twin).
     if !config.is_null() && config_len > 0 {
         // SAFETY: the loader-owned config buffer is valid for `setup`.
         let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
         if let Ok(value) = serde_json::from_slice::<Value>(bytes)
             && let Ok(mut slot) = state.show_reasoning.lock()
         {
-            *slot = resolve_show_reasoning(Some(&value));
+            let section = if value.get("app").is_some() {
+                value
+                    .get("entryConfig")
+                    .filter(|section| !section.is_null())
+            } else {
+                Some(&value)
+            };
+            *slot = resolve_show_reasoning(section);
         }
     }
     // The answerer endpoints need the granted capability: grant it to the
@@ -4601,5 +4613,65 @@ mod tests {
         assert!(resolve_show_reasoning(Some(
             &json!({"show-reasoning": "yes"})
         )));
+    }
+    /// The facts document (app/model/entryConfig) gates show-reasoning from
+    /// the DECLARED row config preserved under `entryConfig` — the host
+    /// overwrites the slot config wholesale, so reading the raw config
+    /// would always answer true and defeat the spec's
+    /// "初值 = TUI 行 config 键 show-reasoning" MUST (foundation.md
+    /// item 13). A bare config document (no `app` key) is used as-is.
+    #[test]
+    fn setup_reads_show_reasoning_from_entry_config_section() {
+        let link = FakeLink::default();
+        let host = host_exports(&link);
+        let facts = serde_json::json!({
+            "app": ["run"],
+            "model": {"provider": "deepseek-official", "model": "m"},
+            "entryConfig": {"show-reasoning": false}
+        });
+        let bytes = serde_json::to_vec(&facts).expect("facts serialize");
+        // SAFETY: the fake vtable stays alive for the activation; the bytes
+        // live through the call.
+        let handle = unsafe { setup(std::ptr::from_ref(&host), bytes.as_ptr(), bytes.len()) };
+        assert!(!handle.is_null(), "activation commits");
+        // The gate was seeded at setup; read it through the returned state.
+        let state = unsafe {
+            // SAFETY: the handle is the Box<ShellState> setup allocated —
+            // a valid, aligned ShellState for the process lifetime.
+            &*(handle.cast::<ShellState>())
+        };
+        let show_reasoning = state.show_reasoning.lock().expect("gate lock");
+        assert!(
+            !*show_reasoning,
+            "the declared entryConfig show-reasoning=false must seed the gate"
+        );
+        drop(show_reasoning);
+        // SAFETY: the handle is the Box<ShellState> setup allocated;
+        // reclaiming it drops the state once.
+        drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    }
+
+    /// A bare config document (no `app` key — a direct patch row or unit
+    /// test) is consumed as-is: show-reasoning=false still lands.
+    #[test]
+    fn setup_reads_show_reasoning_from_a_bare_config_document() {
+        let link = FakeLink::default();
+        let host = host_exports(&link);
+        let bare = serde_json::json!({"show-reasoning": false});
+        let bytes = serde_json::to_vec(&bare).expect("config serialize");
+        // SAFETY: the fake vtable stays alive for the activation; the bytes
+        // live through the call.
+        let handle = unsafe { setup(std::ptr::from_ref(&host), bytes.as_ptr(), bytes.len()) };
+        assert!(!handle.is_null(), "activation commits");
+        let state = unsafe {
+            // SAFETY: the handle is the Box<ShellState> setup allocated.
+            &*(handle.cast::<ShellState>())
+        };
+        let show_reasoning = state.show_reasoning.lock().expect("gate lock");
+        assert!(!*show_reasoning, "the bare config seeds the gate");
+        drop(show_reasoning);
+        // SAFETY: the handle is the Box<ShellState> setup allocated;
+        // reclaiming it drops the state once.
+        drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
     }
 }

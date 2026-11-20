@@ -303,7 +303,9 @@ pub fn compile_stage(
         })?;
     // The declared row config (validated against the plugin's schema by
     // the compile below) survives under `entryConfig` in the baked facts
-    // document; headless and TUI ignore the key.
+    // document; headless ignores the key, TUI reads it for the
+    // `show-reasoning` gate (the spec MUST "初值 = TUI 行 config 键
+    // show-reasoning"), fr-acp/fr-sdk likewise (config.rs `row_section`).
     let declared = entry_row.config.clone();
     let declared = if declared.is_null() {
         json!({})

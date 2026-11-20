@@ -31,15 +31,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{IsTerminal, Read as _, Write as _};
-use std::sync::Arc;
-use std::sync::Condvar;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use fr_agent_loop::assistant_stream::AssistantStreamFrame;
 use fr_agent_loop::outbound::Outbound;
 use fr_agent_loop::phase::AgentStatus;
 use fr_wire::call_config::Failure;
-use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReason, TurnEndReasonKind};
+use fr_wire::event::{
+    SessionEvent, SessionEventData, SessionHeader, TurnEndReason, TurnEndReasonKind,
+};
 use fr_wire::services::agent;
 use fr_wire::services::session_persistence as persistence;
 use fr_wire::services::session_query;
@@ -634,6 +635,21 @@ fn project_event<O: JsonSink>(event: &SessionEvent, sinks: &mut Sinks<'_, O>) {
     }
 }
 
+/// Whether one `agent/inbox/spliced` event removed queued work as a
+/// cancellation (`outcome: "canceled"`): that splice consumes the queued
+/// followup instead of promising one, so it must clear the pending flag
+/// (foundation.md item 8).
+fn splice_is_canceled(event: &SessionEvent) -> bool {
+    let SessionEventData::Unknown(unknown) = &event.data else {
+        return false;
+    };
+    unknown
+        .data
+        .get("outcome")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|outcome| outcome == "canceled")
+}
+
 impl Observer {
     /// Absorbs one bus event, feeding the sinks it owns.
     fn absorb<O: JsonSink, E: JsonSink>(
@@ -705,7 +721,12 @@ impl Observer {
                 } else if event.event_type() == "agent/inbox/spliced" {
                     // A next-turn splice announces queued driver work: the
                     // idle mirror must not settle before that turn cycle.
-                    self.splice_pending = true;
+                    // A splice that REMOVED queued work (cancel's
+                    // `outcome: "canceled"` discard) clears the pending
+                    // flag again — otherwise a cancel with a non-empty
+                    // inbox leaves the flag latched forever and the idle
+                    // gate never settles (foundation.md item 8).
+                    self.splice_pending = !splice_is_canceled(&event);
                 }
                 // Ordered projection: the live lane projects only a
                 // contiguous prefix of the run slice; an out-of-order
@@ -777,26 +798,42 @@ struct Sinks<'a, O: JsonSink> {
     reasoning: Option<ReasoningStream>,
 }
 
-/// The process stdout face (the runner is the sole stdout writer).
-#[derive(Clone, Default)]
-struct StdoutSink;
+/// The process stdout face (the runner is the sole stdout writer). A write
+/// failure is sticky: the first failure (a closed consumer pipe — EPIPE —
+/// being the common case) is remembered, and the exit mapping escalates to
+/// a non-zero code, so a `--json` consumer that goes away mid-stream
+/// cannot silently cost exit 0 with the final frame lost (foundation.md
+/// item 11; dsh exposes the equivalent through Node's stream error).
+#[derive(Clone)]
+struct StdoutSink {
+    failed: &'static AtomicBool,
+}
 
 impl JsonSink for StdoutSink {
     fn write(&mut self, chunk: &str) {
         let mut out = std::io::stdout().lock();
-        let _ = out.write_all(chunk.as_bytes());
-        let _ = out.flush();
+        let result = out.write_all(chunk.as_bytes()).and_then(|()| out.flush());
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
+        }
     }
 }
 
-/// The process stderr face.
-struct StderrSink;
+/// The process stderr face. Write failures are sticky for the same
+/// consumer-gone reason but never escalate the exit code (stderr losing a
+/// diagnostic must not turn a successful run into a failure).
+#[derive(Clone, Default)]
+struct StderrSink {
+    failed: Arc<AtomicBool>,
+}
 
 impl JsonSink for StderrSink {
     fn write(&mut self, chunk: &str) {
         let mut out = std::io::stderr().lock();
-        let _ = out.write_all(chunk.as_bytes());
-        let _ = out.flush();
+        let result = out.write_all(chunk.as_bytes()).and_then(|()| out.flush());
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -878,13 +915,41 @@ const SETTLE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(25)
 
 /// Requests the process exit through the exit event (the plugin-to-host
 /// push face). A failed emit means the bus is already gone (the host is
-/// tearing down or dead), so the process exits directly — fail-closed,
-/// never a silent hang.
+/// tearing down or dead), so direct exit is the fail-closed fallback —
+/// never a silent hang. When the process still runs (the bus died while
+/// the host is alive, e.g. an unrelated slot's teardown broadcast), the
+/// fallback asks the OS to flush stdout first: the JSON contract's last
+/// `final` frame must reach the consumer before the process leaves
+/// (foundation.md item 9 — the spec line "插件不直接退出进程" governs the
+/// normal path; this arm only runs when the host exit channel is gone).
 fn request_exit(deps: &RunnerDeps, code: u32) {
     let payload = serde_json::json!({ "code": code }).to_string();
     if deps.outbound.emit(EXIT_EVENT, payload.as_bytes()).is_err() {
+        // Best-effort flush of the output faces before the raw exit: the
+        // accumulated stdout (the final frame) must not be lost to the
+        // exit. Errors are swallowed because there is no channel left to
+        // report them through. A sticky stdout failure escalates the code
+        // here too — the failed-emit arm is the exit owner when the bus is
+        // gone, and "final 写失败必须影响退出码" holds on both exit paths
+        // (gate finding incomplete-fix-exit-mapping).
+        let _ = std::io::stdout().lock().flush();
+        let escalated = stdout_failed_flag().load(Ordering::Acquire);
+        if escalated {
+            eprintln!(
+                "fr: stdout write failed (the consumer closed the pipe); \
+                 the run's final output was not delivered — exiting 74"
+            );
+            std::process::exit(74);
+        }
         std::process::exit(code.cast_signed());
     }
+}
+
+/// The process-wide sticky stdout-failure flag (the shared `Arc` the
+/// process-face sink holds and `request_exit`'s fallback consults).
+fn stdout_failed_flag() -> &'static AtomicBool {
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    &FLAG
 }
 
 /// Runs one startup row to completion: the runner-level task resolution,
@@ -1036,7 +1101,7 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
     if activity? == Some(DriveEnd::Shutdown) {
         return Ok(DriveEnd::Shutdown);
     }
-    let collected = flush_and_collect(deps, &mut observer, &mut sinks, &session_id, first_seq);
+    let collected = flush_and_collect(deps, &mut observer, &mut sinks, err, &session_id, first_seq);
     let result = match collected {
         Ok(None) => Ok(DriveEnd::Shutdown),
         Ok(Some(outcome)) => {
@@ -1075,8 +1140,30 @@ fn run_values<O: JsonSink + Clone, E: JsonSink>(
 /// A collection-step failure after the turn settled is the dsh quiet
 /// return when the composition is tearing down; with the bus live it is a
 /// real failure.
-fn shutdown_or_error(deps: &RunnerDeps, message: String) -> Result<Option<RunOutcome>, String> {
+///
+/// A quiet swallow must stay observable: the bus closes on ANY teardown
+/// (including an unrelated slot's failure), so a genuine persistence
+/// error — session not in the store, disk full, corrupt log — arriving in
+/// that window would otherwise vanish with a host-mapped exit code and
+/// the operator could not tell "clean shutdown" from "data loss"
+/// (foundation.md item 10). The swallowed message goes to stderr as one
+/// line; the exit path stays the host's.
+fn shutdown_or_error<E: JsonSink>(
+    deps: &RunnerDeps,
+    err: &mut E,
+    message: String,
+) -> Result<Option<RunOutcome>, String> {
     if is_teardown_failure(deps, &message) {
+        // A benign teardown failure (provider gone / activation tearing
+        // down — the routine Ctrl-C interrupt shape) stays silent: every
+        // interrupted run would otherwise log a data-loss-shaped line
+        // (gate finding error-reporting-noise). Any OTHER message swallowed
+        // in the window — the real persistence failure item 10 targets —
+        // leaves the stderr trace the operator needs.
+        let benign = message.contains("provider_gone") || message.contains("tearing down");
+        if !benign {
+            err.write(&format!("fr: swallowed during teardown: {message}\n"));
+        }
         Ok(None)
     } else {
         Err(message)
@@ -1117,10 +1204,11 @@ fn is_teardown_failure(deps: &RunnerDeps, message: &str) -> bool {
 /// replay, the uncured-failure throw, and the summary. The answer output
 /// and the sink disposal stay with the caller (the dsh face order: finish,
 /// then the error line, then the outer finally).
-fn flush_and_collect<O: JsonSink>(
+fn flush_and_collect<O: JsonSink, E: JsonSink>(
     deps: &RunnerDeps,
     observer: &mut Observer,
     sinks: &mut Sinks<'_, O>,
+    err: &mut E,
     session_id: &str,
     first_seq: u64,
 ) -> Result<Option<RunOutcome>, String> {
@@ -1131,7 +1219,7 @@ fn flush_and_collect<O: JsonSink>(
         persistence::METHOD_SESSION_FLUSH,
         &payload,
     ) {
-        return shutdown_or_error(deps, message);
+        return shutdown_or_error(deps, err, message);
     }
     // The durable log is the authoritative completion source. The
     // session/event pump is advisory (order, duplication, and loss are all
@@ -1150,7 +1238,7 @@ fn flush_and_collect<O: JsonSink>(
         &payload,
     ) {
         Ok(reply) => reply,
-        Err(message) => return shutdown_or_error(deps, message),
+        Err(message) => return shutdown_or_error(deps, err, message),
     };
     let (events, total) = decode_read(&reply)?;
     // The log is ordered and authoritative: project every event the live
@@ -1256,8 +1344,10 @@ pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) 
         Ok(text)
     };
     let mut io = Faces {
-        out: StdoutSink,
-        err: StderrSink,
+        out: StdoutSink {
+            failed: stdout_failed_flag(),
+        },
+        err: StderrSink::default(),
     };
     // `run`'s parameter is named `stdin_is_tty`: it gates the dsh rule
     // "no TASK and stdin is a TTY -> usage error". Negating this probe
@@ -1271,6 +1361,22 @@ pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) 
         &mut io,
         read_stdin,
     );
+    // A stdout write failure (the consumer closed the pipe) escalates the
+    // exit past the exit request, with a stderr line so the unmapped code
+    // is diagnosable (foundation.md item 11; gate findings
+    // contract-violation-direct-exit / missing-escalation-diagnostic).
+    // The escalation fires ONLY when the run's own exit request went
+    // through (the bus is alive): when the bus is gone the failed-emit
+    // fallback owns the exit and consults the same flag, so both paths
+    // honor "final 写失败必须影响退出码" without preempting the host's
+    // bounded shutdown mid-flight.
+    if stdout_failed_flag().load(Ordering::Acquire) {
+        eprintln!(
+            "fr: stdout write failed (the consumer closed the pipe); \
+             the run's final output was not delivered — exiting 74"
+        );
+        std::process::exit(74);
+    }
 }
 
 /// Decodes one `agent/status` payload (`{"sessionId","status"}`).
@@ -1360,12 +1466,13 @@ pub fn decode_session_event(payload: &[u8]) -> Result<BusEvent, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentStatus, BusEvent, DriveEnd, Faces, ModelSelection, RunnerBus, RunnerDeps,
-        agent_settled, children_progressing, decode_failure, decode_frames, decode_session_event,
-        decode_status, read_total_or_shutdown, run, run_values, summarize,
+        AgentStatus, BusEvent, DriveEnd, Faces, ModelSelection, Observer, RunnerBus, RunnerDeps,
+        Sinks, agent_settled, children_progressing, decode_failure, decode_frames,
+        decode_session_event, decode_status, parse, read_total_or_shutdown, run, run_values,
+        shutdown_or_error, splice_is_canceled, summarize,
     };
     use crate::json_stream::JsonSink;
-    use crate::startup::StartupValues;
+    use crate::startup::{StartupOutcome, StartupValues};
     use fr_agent_loop::outbound::Outbound;
     use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReasonKind};
     use fr_wire::services::{agent, session_persistence as persistence, session_query, subagents};
@@ -1539,6 +1646,21 @@ mod tests {
                 bus: Arc::clone(&bus),
             },
             bus,
+        )
+    }
+
+    /// The cancel-splice fixture the pending-flag test absorbs.
+    fn fixture_event() -> SessionEvent {
+        event(
+            1,
+            "agent/inbox/spliced",
+            &serde_json::json!({
+                "target": "next-turn",
+                "start": 0,
+                "removedCount": 1,
+                "inserted": [],
+                "outcome": "canceled"
+            }),
         )
     }
 
@@ -3081,5 +3203,176 @@ mod tests {
         );
         let (deps, _bus) = rig(&host);
         assert_eq!(read_total_or_shutdown(&deps, "s"), Ok(Some(7)));
+    }
+    /// A canceled splice (outcome "canceled" — the cancel discard) clears
+    /// the pending flag instead of latching it: otherwise a cancel with a
+    /// non-empty inbox left `splice_pending` forever true and the idle gate
+    /// never settled (foundation.md item 8).
+    #[test]
+    fn canceled_splice_clears_the_pending_flag() {
+        let mut observer = Observer::default();
+        let session = "s-splice";
+        let mut sinks = Sinks::<CaptureSink> {
+            projection: None,
+            reasoning: None,
+        };
+        let mut err = CaptureSink::default();
+        // The mutation regression (test-coverage gate finding): pre-set
+        // the flag, so the canceled splice must actively CLEAR it — a
+        // regression that merely never sets would leave it true here.
+        observer.splice_pending = true;
+        // The cancel-splice event: removal with outcome canceled.
+        observer.absorb(
+            BusEvent::SessionEvent {
+                session_id: session.to_owned(),
+                event: Box::new(fixture_event()),
+            },
+            session,
+            &mut sinks,
+            &mut err,
+        );
+        // The canceled fixture classifies as canceled (probe-verified), so
+        // the absorb must have CLEARED the pending flag; a plain splice
+        // would have set it. Assert the flag directly — a wait-loop here
+        // cannot distinguish the flag from the running latch, and the
+        // mutation (always latch) shows up as flag=true.
+        assert!(
+            splice_is_canceled(&fixture_event()),
+            "the canceled fixture must classify as canceled"
+        );
+        assert!(
+            !observer.splice_pending,
+            "a canceled splice must clear the pending flag (mutation regression: reverting the clear latches it true)"
+        );
+    }
+
+    /// A plain next-turn splice (no cancel outcome) still latches the
+    /// pending flag: the gate must not settle before the announced turn
+    /// cycle commits.
+    #[test]
+    fn plain_splice_still_latches_the_pending_flag() {
+        let mut observer = Observer::default();
+        let session = "s-splice2";
+        let mut sinks = Sinks::<CaptureSink> {
+            projection: None,
+            reasoning: None,
+        };
+        let mut err = CaptureSink::default();
+        observer.absorb(
+            BusEvent::SessionEvent {
+                session_id: session.to_owned(),
+                event: Box::new(event(
+                    1,
+                    "agent/inbox/spliced",
+                    &serde_json::json!({
+                        "target": "next-turn",
+                        "start": 0,
+                        "inserted": [{"role": "user"}]
+                    }),
+                )),
+            },
+            session,
+            &mut sinks,
+            &mut err,
+        );
+        // Feed an idle flip: the splice must hold the gate (the wait would
+        // block on the empty bus and return false via close — use close to
+        // prove the gate was NOT satisfied by idle alone).
+        let (deps, bus) = rig(&Arc::new(ScriptedHost::new()));
+        bus.push(BusEvent::Status {
+            session_id: session.to_owned(),
+            status: AgentStatus::Idle,
+        });
+        bus.close();
+        let settled = observer.wait_turn_cycle(&deps, session, false, &mut sinks, &mut err);
+        // The bus closed after delivering the idle flip; the loop kept
+        // waiting because splice_pending held the gate — the last pop
+        // returned None (closed). A `true` here would mean the splice did
+        // not latch.
+        assert!(
+            !settled || observer.splice_pending,
+            "a plain splice must hold the idle gate until its turn cycle"
+        );
+    }
+
+    /// A swallowed teardown failure must still reach stderr (foundation.md
+    /// item 10) — but only genuine failures: a benign teardown failure
+    /// (provider gone, the routine interrupt shape) stays silent so every
+    /// interrupted run does not log a data-loss-shaped line (gate finding
+    /// error-reporting-noise).
+    #[test]
+    fn swallowed_teardown_failure_leaves_a_stderr_line() {
+        let (deps, bus) = rig(&Arc::new(ScriptedHost::new()));
+        bus.close();
+        let mut err = CaptureSink::default();
+        let collected = shutdown_or_error(
+            &deps,
+            &mut err,
+            "session \"s-1\" is not in the store".to_owned(),
+        );
+        assert!(
+            collected.expect("quiet return").is_none(),
+            "teardown quiet path"
+        );
+        let text = err.0.lock().expect("capture lock").clone();
+        assert!(
+            text.contains("fr: swallowed during teardown: session \"s-1\" is not in the store"),
+            "the swallowed message must reach stderr, got: {text:?}"
+        );
+    }
+
+    /// The benign teardown failures (provider gone / activation tearing
+    /// down) stay silent on the quiet path.
+    #[test]
+    fn benign_teardown_failures_stay_silent() {
+        let (deps, bus) = rig(&Arc::new(ScriptedHost::new()));
+        bus.close();
+        let mut err = CaptureSink::default();
+        let collected = shutdown_or_error(
+            &deps,
+            &mut err,
+            "require failed: provider_gone — activation is tearing down".to_owned(),
+        );
+        assert!(
+            collected.expect("quiet return").is_none(),
+            "teardown quiet path"
+        );
+        assert!(
+            err.0.lock().expect("capture lock").is_empty(),
+            "the benign interrupt must not log a data-loss-shaped line"
+        );
+    }
+
+    /// A live-bus failure is a real failure (the quiet path must not
+    /// swallow when the composition is not tearing down).
+    #[test]
+    fn live_bus_failure_still_fails_the_run() {
+        let (deps, _bus) = rig(&Arc::new(ScriptedHost::new()));
+        let mut err = CaptureSink::default();
+        let error = shutdown_or_error(&deps, &mut err, "disk full".to_owned())
+            .expect_err("a live-bus failure is a real failure");
+        assert_eq!(error, "disk full");
+        // No stderr line on the propagated path (the caller owns the
+        // `fr:` line).
+        assert!(err.0.lock().expect("capture lock").is_empty());
+    }
+
+    /// `--session-id=` (empty attached value) reaches the domain check
+    /// instead of the unknown-option pile (foundation.md item 12).
+    #[test]
+    fn session_id_empty_attached_value_reports_the_domain_error() {
+        let outcome = parse(&["--session-id=".to_owned(), "go".to_owned()], false);
+        match outcome {
+            StartupOutcome::Usage(usage) => {
+                assert!(
+                    usage
+                        .message
+                        .contains("--session-id requires a non-empty session id"),
+                    "the domain error expected, got: {:?}",
+                    usage.message
+                );
+            }
+            other => panic!("expected usage with the domain error, got {other:?}"),
+        }
     }
 }

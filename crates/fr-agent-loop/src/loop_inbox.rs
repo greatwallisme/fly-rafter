@@ -283,8 +283,22 @@ impl LoopInbox {
         None
     }
 
-    /// Applies standard splice semantics with the removed messages
-    /// discarded (dsh `splice` = `mutate(..., true)`).
+    /// Applies standard splice semantics: the removed messages are
+    /// discarded and stamped `outcome: "canceled"` (dsh `splice` =
+    /// `mutate(..., true)`). EVERY queue mutation routes through here —
+    /// inserts (`i64::MAX, 0`), `clear`'s drain, `remove`, `replace` — so
+    /// `outcome: "canceled"` means "this splice deleted ≥1 queued
+    /// message", not "the user canceled". Callers that keep the removed
+    /// payloads (claim) call `mutate(.., false)` directly.
+    ///
+    /// Deletes with `discard_removed = false` — claim's queue-drain and
+    /// the pre-step consumed-claims — stamp NO outcome, so a
+    /// `outcome: "canceled"` splice observable downstream is precisely a
+    /// discard-shaped deletion (the cancel drain is the only
+    /// `discard_removed` producer with deletes today, and headless never
+    /// cancels). The headless runner's idle gate reads this exact
+    /// distinction: a canceled splice drains queued work without a turn
+    /// following, so it must clear the pending flag.
     ///
     /// # Errors
     ///
