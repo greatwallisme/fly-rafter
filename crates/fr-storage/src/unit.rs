@@ -567,19 +567,13 @@ impl PerRecordJsonUnit {
                 path.display()
             )));
         };
-        std::fs::create_dir_all(parent).map_err(|error| {
+        create_dir_all_owner_only(parent).map_err(|error| {
             FrStorageError::malformed_medium(format!(
                 "unit '{}' cannot create '{}': {error}",
                 self.descriptor.name,
                 parent.display()
             ))
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-        Ok(())
+        })
     }
 
     fn medium_error(&self, path: &Path, error: &std::io::Error) -> FrStorageError {
@@ -589,6 +583,41 @@ impl PerRecordJsonUnit {
             path.display()
         ))
     }
+}
+
+/// `mkdir -p` where every directory this call creates is born `0700`
+/// (the dsh `mkdir(dir, { recursive: true, mode: 0o700 })`).
+///
+/// The mode is handed to `mkdir` itself: `create_dir_all` would publish
+/// each level under `0777 & ~umask` and leave a window before a
+/// follow-up `chmod`, which would also retarget a symlink swapped in
+/// between the two calls. Existing directories are left alone.
+///
+/// # Errors
+///
+/// The mkdir refusal other than `EEXIST`.
+fn create_dir_all_owner_only(dir: &Path) -> std::io::Result<()> {
+    let mut current = dir.to_path_buf();
+    let mut missing: Vec<PathBuf> = Vec::new();
+    while !current.exists() {
+        missing.push(current.clone());
+        if !current.pop() {
+            break;
+        }
+    }
+    for component in missing.into_iter().rev() {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&component) {
+            // Two racers can pass the existence probe together; the
+            // loser eats `EEXIST`, which `mkdir -p` already tolerates.
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// One opened unit over either medium layout (the domain layer's unit
@@ -945,5 +974,51 @@ mod tests {
         let zeta_at = text.find("zeta").unwrap_or_default();
         let alpha_at = text.find("alpha").unwrap_or_default();
         assert!(zeta_at < alpha_at);
+    }
+    /// Every directory created for a per-record write is born `0700`:
+    /// the mode reaches `mkdir` itself, so no level ever passes through
+    /// the umask-widened default (session.md item 8).
+    #[cfg(unix)]
+    #[test]
+    fn per_record_tables_are_created_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = scratch_root("mode-dir");
+        let unit = PerRecordJsonUnit::open(per_record_descriptor("perms"), &root)
+            .unwrap_or_else(|e| panic!("{e}"));
+        unit.put_record("sessions", "a", json!({"x": 1}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        for created in [root.join("perms"), root.join("perms").join("sessions")] {
+            let mode = std::fs::metadata(&created)
+                .unwrap_or_else(|e| panic!("{}: {e}", created.display()))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "{} was created {mode:o}", created.display());
+        }
+    }
+
+    /// The atomic temp sibling is born `0600` in the same syscall that
+    /// creates it, so it never exists under a wider mode
+    /// (session.md item 9). The temp file's create-time mode is not
+    /// observable after the rename, so the test drives the real writer
+    /// and asserts on the published file; the mode comes from the
+    /// `open` call, not from a later `chmod`, so the published mode is
+    /// the evidence.
+    #[cfg(unix)]
+    #[test]
+    fn the_atomic_temp_file_is_created_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = scratch_root("mode-temp");
+        let path = root.join("unit.json");
+        crate::atomic::write_atomic(&path, "{\"a\":1}\n").unwrap_or_else(|e| panic!("{e}"));
+        let published = std::fs::metadata(&path)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            published, 0o600,
+            "the writer must publish owner-only, independent of umask"
+        );
     }
 }

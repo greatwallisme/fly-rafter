@@ -1,6 +1,7 @@
 //! The dylib shell: the descriptor, the baked storage root, the emit
 //! wiring, and the export table (the fr-shell export shape).
 
+use std::io::Write as _;
 use std::os::raw::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -281,8 +282,26 @@ unsafe extern "C" fn teardown(handle: *mut c_void) {
     // once; the facility close drains every domain's write chain and
     // joins the worker threads before the vtable goes undefined.
     let state = unsafe { Box::from_raw(handle.cast::<StorageState>()) };
-    let _ = state.facility.close_all();
+    close_facility(&state.facility, &mut stderr_warn);
     drop(state);
+}
+
+/// Closes the facility and reports a failure through `warn`.
+///
+/// A close failure leaves domains (and their name reservations)
+/// unreleased, but nothing can consume an error at teardown: the sink
+/// carries it out instead of vanishing (the fr-session teardown shape).
+/// The sink is a parameter so the diagnostic is observable in tests
+/// without redirecting the process stderr.
+fn close_facility(facility: &DomainFacility, warn: &mut dyn FnMut(&str)) {
+    if let Err(error) = facility.close_all() {
+        warn(&format!("fr: storage: teardown: {error}"));
+    }
+}
+
+/// The production warning sink: one stderr line.
+fn stderr_warn(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 /// Export table for the fr-storage dylib artifact.
@@ -297,3 +316,41 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     on_next,
     teardown,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{DomainFacility, close_facility};
+
+    /// A teardown close failure is reported, not swallowed: the facility
+    /// whose lock is poisoned answers an error, and the sink receives it
+    /// (session.md item 10). The old `let _ =` made the same failure
+    /// indistinguishable from a clean teardown.
+    #[test]
+    fn a_teardown_close_failure_reaches_the_warning_sink() {
+        let facility = std::sync::Arc::new(DomainFacility::new());
+        // Poison the domains lock from a panicking thread; the catch
+        // keeps the harness running while the lock stays poisoned.
+        let poisoned = std::sync::Arc::clone(&facility);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.debug_poison_domains_lock();
+            panic!("poison the facility lock");
+        })
+        .join();
+        let mut lines: Vec<String> = Vec::new();
+        close_facility(&facility, &mut |line| lines.push(line.to_owned()));
+        assert_eq!(lines.len(), 1, "the failure is reported once: {lines:?}");
+        assert!(
+            lines[0].starts_with("fr: storage: teardown:"),
+            "the line names the teardown: {lines:?}"
+        );
+    }
+
+    /// A clean teardown reports nothing (the sink stays silent).
+    #[test]
+    fn a_clean_teardown_reports_nothing() {
+        let facility = std::sync::Arc::new(DomainFacility::new());
+        let mut lines: Vec<String> = Vec::new();
+        close_facility(&facility, &mut |line| lines.push(line.to_owned()));
+        assert!(lines.is_empty(), "a clean close is silent: {lines:?}");
+    }
+}

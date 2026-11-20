@@ -7,7 +7,7 @@
 - 形态：cdylib 插件（ABI v8）。
 - provide：`working-directory`。
 - inject：`session-persistence`, `session-projections`, `system-prompt`。
-- listen：无。
+- listen：`session/disposed`（摘除该会话的 slot：串行闸 + fold 水位）。
 - 服务面常量单点在 `fr_wire::services::working_directory`；消费方不得链接本插件 rlib（重复导出符号判例）。
 
 ## 关键文件
@@ -21,13 +21,15 @@
 ## 数据流与状态机
 
 - 激活：声明 durable 变更词汇、注册投影 fold 与 prompt 上下文；任一拒绝 fail-closed。
+- 启动目录：读该行 `default-directory`（相对路径 fail-closed 拒绝），缺省回退 `process.cwd()`（dsh `config.defaultDirectory ?? process.cwd()`）。
+- 变更读：`get` 按 slot 水位只读日志尾（`read_from(id, from)`），不做 reentrant `stateOf`；header 的 `(id, createdAt)` 变化即视为新日志并从零重折。
 - `ensure`/`set`：按会话串行；变更落日志 → 投影 fold 更新 → 通知对进入 agent 下一 step。
-- prompt 上下文：把当前目录渲染进 runtime-context；启动目录取 `process.cwd()`（dsh omitted-value 默认）。
+- prompt 上下文：把当前目录渲染进 runtime-context（先 `ensure` 再读提交值）。
 
 ## 失败路径与不变量
 
 - 半接线的工作目录 owner 不得存在：任何注册拒绝即拒绝激活。
-- `ensure`/`set` 按会话串行（gate）；`get`/`context` 读路径不过 gate。
+- `ensure`/`set`/`get` 按会话串行（slot 锁）；slot 随 `session/disposed` 摘除，表规模由活跃会话数界定。
 - 目录变更只经日志事件，不旁路内存。
 - 消费方跨插件只经服务面；直接链接插件 rlib 会撞 `DOUGONG_PLUGIN_EXPORTS`。
 

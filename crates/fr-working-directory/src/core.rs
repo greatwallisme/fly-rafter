@@ -12,6 +12,15 @@
 //! implements it over the `'fs'` service); the durable changes ride the
 //! `'session-persistence'` faces; the notices ride the `'agent'` inject
 //! face.
+//!
+//! The committed-directory read keeps a per-session watermark rather
+//! than asking the projections relay: this plugin registers its
+//! projection as a fold unit, and a `state-of` read with no cell yet
+//! relays the fold back into this same activation — a same-thread
+//! re-entry the kernel answers with `STATUS_REENTRANCY`. The owner
+//! therefore folds the log tail past its own watermark, which is the
+//! dsh `stateOf` cost without the cycle. Entries live exactly as long
+//! as their session: the `session/disposed` edge drops them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,13 +39,17 @@ pub const STATE_VERSION: u64 = 1;
 /// event window the self-read folds, and appends the durable change
 /// record.
 pub trait SessionLog: Send + Sync {
-    /// Reads the stored log (the dsh `read` reply shape: header +
-    /// inherited prefix + full events).
+    /// Reads one session's header plus the events from index `from`
+    /// onward (the dsh `read` reply shape: header + inherited prefix +
+    /// events).
+    ///
+    /// `from` indexes the stored event list, so a caller that already
+    /// folded a prefix asks only for the tail.
     ///
     /// # Errors
     ///
     /// The persistence refusal.
-    fn read(&self, id: &str) -> Result<ColdLog, String>;
+    fn read_from(&self, id: &str, from: u64) -> Result<ColdLog, String>;
 
     /// Appends the durable change record (`working-directory/change`).
     ///
@@ -194,6 +207,13 @@ impl DirectoryLeg for LocalDirectoryLeg {
     }
 }
 
+/// Whether `character` separates path components in this execution
+/// world (Node `path` semantics: POSIX accepts `/` alone, so a backslash
+/// is an ordinary name byte; Windows accepts both).
+const fn is_separator(character: char) -> bool {
+    character == '/' || (cfg!(windows) && character == '\\')
+}
+
 /// Lexically resolve `path` against `cwd` (the Node `path.resolve`
 /// spelling: collapse `.` and inner `..` without touching the
 /// filesystem; a leading `..` at the root has nothing to pop and is
@@ -204,13 +224,13 @@ fn lexical_resolve(cwd: &str, path: &str) -> String {
         path.to_owned()
     } else {
         let mut base = cwd.to_owned();
-        while base.ends_with('/') || base.ends_with('\\') {
+        while base.chars().next_back().is_some_and(is_separator) {
             base.pop();
         }
         format!("{base}/{path}")
     };
     let mut parts: Vec<&str> = Vec::new();
-    for component in joined.split(['/', '\\']).filter(|part| !part.is_empty()) {
+    for component in joined.split(is_separator).filter(|part| !part.is_empty()) {
         match component {
             "." => {}
             ".." => {
@@ -238,7 +258,7 @@ fn lexical_resolve(cwd: &str, path: &str) -> String {
 /// `hasParentSegment`; the display spelling keeps the physical
 /// traversal on the unix arm).
 fn has_parent_segment(raw: &str) -> bool {
-    raw.split(['/', '\\']).any(|segment| segment == "..")
+    raw.split(is_separator).any(|segment| segment == "..")
 }
 
 /// The POSIX arm of the display spelling: a raw spelling with a `..`
@@ -269,8 +289,8 @@ fn local_display_path(cwd: &str, path: &str) -> String {
 
 /// The final path segment (the `basename` helper).
 fn basename_of(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    match trimmed.rsplit(['/', '\\']).next() {
+    let trimmed = path.trim_end_matches(is_separator);
+    match trimmed.rsplit(is_separator).next() {
         Some(name) if !name.is_empty() => name.to_owned(),
         _ => trimmed.to_owned(),
     }
@@ -278,8 +298,8 @@ fn basename_of(path: &str) -> String {
 
 /// The path minus its final segment (the `dirname` helper).
 fn dirname_of(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    match trimmed.rfind(['/', '\\']) {
+    let trimmed = path.trim_end_matches(is_separator);
+    match trimmed.rfind(is_separator) {
         Some(0) => "/".to_owned(),
         Some(index) => trimmed[..index].to_owned(),
         None => ".".to_owned(),
@@ -301,6 +321,10 @@ pub struct ColdLog {
     pub inherited_event_count: u64,
     /// The preserved events in log order (the JSON array form).
     pub events: Value,
+    /// The total stored event count when the source reports one. `None`
+    /// means the source sent only the window it was asked for, so the
+    /// watermark advances by the window length instead.
+    pub total: Option<u64>,
 }
 
 /// The projection state (dsh `workingDirectory` state:
@@ -356,12 +380,37 @@ pub fn fold_from(seed: Option<&Value>, from_seq: Option<i64>, log: &ColdLog) -> 
     }
     state
 }
+
+/// One session's live entry: the folded state plus its watermark (the
+/// number of stored events already folded in). The entry is created on
+/// first use and dropped with the session (`session/disposed`), so the
+/// table is bounded by the live session count (dsh keys the same
+/// bookkeeping on the Session object, whose `WeakMap` entries die with
+/// it). Holding the entry's lock is the per-session serialization the
+/// dsh `serialize` promise chain provides.
+#[derive(Default)]
+struct SessionSlot {
+    /// The folded state, `None` until the first read.
+    state: Option<ProjectionState>,
+    /// How many stored events `state` already accounts for.
+    folded: u64,
+    /// The immutable header's `cwd` (the dsh `agent.session.header.cwd`),
+    /// captured on the first read and reused as the recovery target.
+    origin: Option<String>,
+    /// The identity of the incarnation whose log `folded` counts: the
+    /// header id plus its creation instant. A session re-created under the
+    /// same id starts a different log, and continuing from the old
+    /// watermark would fold its unrelated tail onto the previous
+    /// incarnation's state.
+    incarnation: Option<(String, i64)>,
+}
+
 /// The working-directory domain (dsh `working-directory` full arm):
 /// per-session serialized `ensure`/`set`, the committed read, the
 /// model notices, and the runtime-context text.
 pub struct WorkingDirectories {
-    /// One serialization gate per session (dsh `serialize`).
-    gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One entry per live session (the gate and the fold watermark).
+    sessions: Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>,
     log: Arc<dyn SessionLog>,
     leg: Arc<dyn DirectoryLeg>,
     inject: Arc<dyn AgentInject>,
@@ -387,12 +436,44 @@ impl WorkingDirectories {
         default_dir: String,
     ) -> Self {
         Self {
-            gates: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
             log,
             leg,
             inject,
             default_dir,
         }
+    }
+
+    /// The live entry for one session, created on first use.
+    fn slot(&self, agent: &str) -> Arc<Mutex<SessionSlot>> {
+        Arc::clone(
+            self.sessions
+                .lock()
+                .expect("session table")
+                .entry(agent.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// The number of live session entries (the table-bound pin).
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions.lock().expect("session table").len()
+    }
+
+    /// Forgets one session (the `session/disposed` edge): its gate and
+    /// watermark leave with the session, so a long-lived process does
+    /// not accumulate one entry per session ever seen.
+    ///
+    /// A concurrent `ensure`/`set` holding the slot keeps it alive until
+    /// it returns; the table forgets the name either way, so the next
+    /// use starts from a fresh fold.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the session table lock is poisoned.
+    pub fn forget_session(&self, session: &str) {
+        self.sessions.lock().expect("session table").remove(session);
     }
 
     /// Reads the committed directory without filesystem I/O (dsh
@@ -404,12 +485,14 @@ impl WorkingDirectories {
     ///
     /// # Panics
     ///
-    /// Panics when the gate-table or session-gate lock is poisoned.
+    /// Panics when the session table or session-entry lock is poisoned.
     pub fn get(&self, agent: &str) -> Result<String, String> {
-        Ok(match self.fold_self(agent)? {
-            ProjectionState::At(cwd) => cwd,
-            ProjectionState::Null => self.default_dir.clone(),
-        })
+        let slot = self.slot(agent);
+        let mut entry = slot.lock().expect("session entry");
+        self.refresh(agent, &mut entry)?;
+        let state = entry.state.clone().unwrap_or(ProjectionState::Null);
+        drop(entry);
+        Ok(committed_from(&state, &self.default_dir))
     }
 
     /// Validates the current directory and restores the original
@@ -426,32 +509,23 @@ impl WorkingDirectories {
     ///
     /// # Panics
     ///
-    /// Panics when the gate-table or session-gate lock is poisoned.
+    /// Panics when the session table or session-entry lock is poisoned.
     pub fn ensure(&self, agent: &str) -> Result<String, String> {
-        let gate = Arc::clone(
-            self.gates
-                .lock()
-                .expect("gate table")
-                .entry(agent.to_owned())
-                .or_default(),
-        );
-        let _serialized = gate.lock().expect("session gate");
-        let log = self.log.read(agent)?;
-        let original = log
-            .header
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map_or_else(|| self.default_dir.clone(), str::to_owned);
-        let state = fold(&log);
-        let current = match &state {
-            ProjectionState::At(cwd) => cwd.clone(),
-            ProjectionState::Null => self.default_dir.clone(),
-        };
+        let slot = self.slot(agent);
+        let mut entry = slot.lock().expect("session entry");
+        self.refresh(agent, &mut entry)?;
+        let state = entry.state.clone().unwrap_or(ProjectionState::Null);
+        let original = entry
+            .origin
+            .clone()
+            .unwrap_or_else(|| self.default_dir.clone());
+        let current = committed_from(&state, &self.default_dir);
         if self.directory_exists(current.as_str())? {
             // The dsh commit arm: a null projection is backfilled with
             // a change record so third-party relays converge.
             if state == ProjectionState::Null {
                 self.log.append(agent, &current)?;
+                entry.state = Some(ProjectionState::At(current.clone()));
             }
             return Ok(current);
         }
@@ -459,7 +533,8 @@ impl WorkingDirectories {
         // project, resolved against itself and inspected through the
         // same directory leg.
         let restored = self.directory(&original, &original)?;
-        self.commit(agent, &restored, true)?;
+        self.commit_locked(agent, &mut entry, &restored, true)?;
+        drop(entry);
         Ok(restored)
     }
 
@@ -475,22 +550,19 @@ impl WorkingDirectories {
     ///
     /// # Panics
     ///
-    /// Panics when the gate-table or session-gate lock is poisoned.
+    /// Panics when the session table or session-entry lock is poisoned.
     pub fn set(&self, agent: &str, path: &str) -> Result<String, String> {
-        let gate = Arc::clone(
-            self.gates
-                .lock()
-                .expect("gate table")
-                .entry(agent.to_owned())
-                .or_default(),
-        );
-        let _serialized = gate.lock().expect("session gate");
+        let slot = self.slot(agent);
+        let mut entry = slot.lock().expect("session entry");
         if path.is_empty() {
             return Err("working-directory: cd must not be empty".to_owned());
         }
-        let current = self.get(agent)?;
+        self.refresh(agent, &mut entry)?;
+        let state = entry.state.clone().unwrap_or(ProjectionState::Null);
+        let current = committed_from(&state, &self.default_dir);
         let directory = self.directory(path, &current)?;
-        self.commit(agent, &directory, false)?;
+        self.commit_locked(agent, &mut entry, &directory, false)?;
+        drop(entry);
         Ok(directory)
     }
 
@@ -505,7 +577,7 @@ impl WorkingDirectories {
     ///
     /// # Panics
     ///
-    /// Panics when the gate-table or session-gate lock is poisoned.
+    /// Panics when the session table or session-entry lock is poisoned.
     pub fn context_text(&self, agent: Option<&str>) -> Result<String, String> {
         let Some(agent) = agent else {
             return Ok(String::new());
@@ -543,12 +615,20 @@ impl WorkingDirectories {
     /// recovered/changed variant. A notice refusal never reverts the
     /// commit (the dsh warn-not-rollback judgment; the fr carrier has
     /// no logger face, so the refusal stays contained).
-    fn commit(&self, agent: &str, directory: &str, recovered: bool) -> Result<(), String> {
-        let previous = self.get(agent)?;
+    fn commit_locked(
+        &self,
+        agent: &str,
+        slot: &mut SessionSlot,
+        directory: &str,
+        recovered: bool,
+    ) -> Result<(), String> {
+        let state = slot.state.clone().unwrap_or(ProjectionState::Null);
+        let previous = committed_from(&state, &self.default_dir);
         if previous == directory {
             return Ok(());
         }
         self.log.append(agent, directory)?;
+        slot.state = Some(ProjectionState::At(directory.to_owned()));
         let notice = notice_message(&previous, directory, recovered);
         // The dsh warn-not-rollback arm: the notice refusal is
         // contained and the committed state stands.
@@ -556,11 +636,128 @@ impl WorkingDirectories {
         Ok(())
     }
 
-    /// Pulls the log tail and folds it locally (the Q110A-prime
-    /// self-read shape).
-    fn fold_self(&self, agent: &str) -> Result<ProjectionState, String> {
-        Ok(fold(&self.log.read(agent)?))
+    /// Advances one session's entry to the stored log tail: the first
+    /// read folds the whole log (header plus events), later reads ask
+    /// only for the events past the entry's watermark (the dsh
+    /// `stateOf` cost without the relay round trip).
+    ///
+    /// A shorter log than the watermark means the session was resumed
+    /// over a fresh log; the entry then folds from the start again
+    /// rather than trusting a stale watermark.
+    fn refresh(&self, agent: &str, slot: &mut SessionSlot) -> Result<(), String> {
+        let from = if slot.state.is_some() { slot.folded } else { 0 };
+        let first = self.log.read_from(agent, from);
+        // A read carries the current header, so a session re-created under
+        // the same id is visible even when its log is no shorter than the
+        // one folded here: the watermark, origin and folded prefix all
+        // belong to the log that went away (dsh never reuses a Session
+        // object, so no in-process state can go stale this way).
+        let relogged = first
+            .as_ref()
+            .is_ok_and(|log| Self::reincarnated(slot, &log.header));
+        if relogged {
+            Self::reset(slot);
+        }
+        let from = if relogged { 0 } else { from };
+        let log = match first {
+            // A tail read can also fail because the session was reattached
+            // to a log shorter than the one folded here. One read from the
+            // start settles both cases without depending on the
+            // persistence layer's error wording: the raise is either a
+            // stale watermark (recovered here) or a genuine refusal, which
+            // the restart repeats and this call then reports.
+            Err(error) if from > 0 => {
+                Self::reset(slot);
+                self.log.read_from(agent, 0).map_err(|_restart| error)?
+            }
+            Ok(log) if !relogged => log,
+            Ok(_) => self.log.read_from(agent, 0)?,
+            Err(error) => return Err(error),
+        };
+        if slot.incarnation.is_none() {
+            slot.incarnation = incarnation_of(&log.header);
+        }
+        if slot.origin.is_none() {
+            slot.origin = log
+                .header
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        // A reported total is the log's stored length, so the next read
+        // starts exactly past everything folded. Without one, the window
+        // length is the only safe advance (a reported total is never
+        // assumed, since a bare window would otherwise rewind the
+        // watermark to a value that no longer covers the folded prefix).
+        let state = fold_tail(slot.state.clone(), &log);
+        slot.state = Some(state);
+        slot.folded = log.total.unwrap_or_else(|| {
+            let window = log
+                .events
+                .as_array()
+                .and_then(|items| u64::try_from(items.len()).ok())
+                .unwrap_or_default();
+            slot.folded.saturating_add(window)
+        });
+        Ok(())
     }
+
+    /// Whether `header` names a different incarnation than the one the
+    /// entry folded: the id always matches (it arrived for this key), so
+    /// the creation instant is the discriminator.
+    fn reincarnated(slot: &SessionSlot, header: &Value) -> bool {
+        match (&slot.incarnation, incarnation_of(header)) {
+            (Some((_, seen)), Some((_, current))) => *seen != current,
+            _ => false,
+        }
+    }
+
+    /// Forgets everything the entry derived from one log.
+    fn reset(slot: &mut SessionSlot) {
+        slot.state = None;
+        slot.folded = 0;
+        slot.origin = None;
+        slot.incarnation = None;
+    }
+}
+
+/// The header's incarnation identity: the id plus its creation instant
+/// (both immutable for the life of one log).
+fn incarnation_of(header: &Value) -> Option<(String, i64)> {
+    let id = header.get("id").and_then(Value::as_str)?;
+    let created_at = header.get("createdAt").and_then(Value::as_i64)?;
+    Some((id.to_owned(), created_at))
+}
+
+/// The committed directory the state spells (the dsh
+/// `stateOf(...) ?? defaultDirectory` pair).
+fn committed_from(state: &ProjectionState, default_dir: &str) -> String {
+    match state {
+        ProjectionState::At(cwd) => cwd.clone(),
+        ProjectionState::Null => default_dir.to_owned(),
+    }
+}
+
+/// Folds `log`'s events onto an optional already-folded prefix state.
+fn fold_tail(base: Option<ProjectionState>, log: &ColdLog) -> ProjectionState {
+    let mut state = base.unwrap_or_else(|| {
+        log.header
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map_or(ProjectionState::Null, |cwd| {
+                ProjectionState::At(cwd.to_owned())
+            })
+    });
+    if let Value::Array(items) = &log.events {
+        for event in items {
+            if event.get("type") == Some(&Value::String(CHANGE_EVENT.to_owned()))
+                && let Some(cwd) = event.pointer("/data/cwd").and_then(Value::as_str)
+            {
+                state = ProjectionState::At(cwd.to_owned());
+            }
+        }
+    }
+    state
 }
 
 /// Builds the model notice (the dsh `createUserMessage` pair).
@@ -645,6 +842,12 @@ pub(crate) mod test_support {
         header: Mutex<Option<Value>>,
         seed: Mutex<Vec<String>>,
         changes: Mutex<Vec<String>>,
+        /// The `from` index of every read, so a test can prove the
+        /// committed read asks for the tail instead of the whole log.
+        reads: Mutex<Vec<u64>>,
+        /// The current incarnation's creation instant (a `reset_to` call
+        /// advances it, simulating a re-created session).
+        created_at: Mutex<i64>,
     }
 
     impl FakeLog {
@@ -672,21 +875,67 @@ pub(crate) mod test_support {
         pub fn change_count(&self) -> usize {
             self.changes.lock().expect("changes").len()
         }
+
+        /// Replaces the seeded history and appends with a fresh one (the
+        /// resume-over-a-fresh-log case).
+        ///
+        /// # Panics
+        ///
+        /// Panics when either log lock is poisoned.
+        pub fn reset_to(&self, paths: &[&str]) {
+            *self.seed.lock().expect("seed") =
+                paths.iter().map(|path| (*path).to_owned()).collect();
+            self.changes.lock().expect("changes").clear();
+            // A re-created session is a different incarnation, so its
+            // header differs even when its id and shape do not.
+            *self.created_at.lock().expect("created_at") += 1;
+        }
+
+        /// The `from` index of every read so far (the tail-read pin).
+        ///
+        /// # Panics
+        ///
+        /// Panics when the read-log lock is poisoned.
+        pub fn reads(&self) -> Vec<u64> {
+            self.reads.lock().expect("reads").clone()
+        }
     }
 
     impl SessionLog for FakeLog {
-        fn read(&self, _id: &str) -> Result<ColdLog, String> {
-            let header = self
+        fn read_from(&self, _id: &str, from: u64) -> Result<ColdLog, String> {
+            self.reads.lock().expect("reads").push(from);
+            let mut header = self
                 .header
                 .lock()
                 .expect("header")
                 .clone()
                 .unwrap_or_else(|| serde_json::json!({}));
-            let mut changes = self.changes.lock().expect("changes").clone();
-            changes.extend(self.seed.lock().expect("seed").iter().cloned());
+            if let Value::Object(fields) = &mut header {
+                let created_at = *self.created_at.lock().expect("created_at");
+                fields
+                    .entry("id")
+                    .or_insert_with(|| Value::String("s1".to_owned()));
+                fields
+                    .entry("createdAt")
+                    .or_insert_with(|| Value::from(created_at));
+            }
+            // Chronology: the seeded history precedes every append.
+            let mut changes = self.seed.lock().expect("seed").clone();
+            changes.extend(self.changes.lock().expect("changes").iter().cloned());
+            let total = u64::try_from(changes.len()).unwrap_or(u64::MAX);
+            if from > total {
+                // The session face refuses an out-of-range window; the
+                // fake mirrors that contract so the restart arm is pinned
+                // against the real refusal shape.
+                return Err(format!(
+                    "session read range {from}..{total} is outside the log (0..{total})"
+                ));
+            }
+            let skip = usize::try_from(from).unwrap_or(usize::MAX);
             let events = Value::Array(
                 changes
                     .into_iter()
+                    .skip(skip)
                     .map(|cwd| serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": cwd } }))
                     .collect(),
             );
@@ -694,6 +943,7 @@ pub(crate) mod test_support {
                 header,
                 inherited_event_count: 0,
                 events,
+                total: Some(total),
             })
         }
 
@@ -819,12 +1069,14 @@ mod tests {
                 serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": "/b" } }),
                 serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": "/c" } }),
             ]),
+            total: Some(3),
         };
         assert_eq!(fold(&log), ProjectionState::At("/c".to_owned()));
         let bare = ColdLog {
             header: serde_json::json!({}),
             inherited_event_count: 0,
             events: Value::Array(Vec::new()),
+            total: Some(0),
         };
         assert_eq!(fold(&bare), ProjectionState::Null);
     }
@@ -838,6 +1090,7 @@ mod tests {
                 serde_json::json!({ "type": CHANGE_EVENT, "seq": 1, "data": { "cwd": "/a" } }),
                 serde_json::json!({ "type": CHANGE_EVENT, "seq": 2, "data": { "cwd": "/b" } }),
             ]),
+            total: Some(2),
         };
         assert_eq!(
             fold_from(Some(&serde_json::json!("/seeded")), Some(1), &log),
@@ -1035,5 +1288,205 @@ mod tests {
         // write face exists, and the log holds only the one change
         // record.
         assert_eq!(log.change_count(), 1);
+    }
+
+    /// The committed read folds once and then asks only for the tail:
+    /// the second and third reads start at the watermark, so a long log
+    /// is not re-serialized on every filesystem tool call (session.md
+    /// item 5). The relay fallback would be a fold-unit `stateOf`, which
+    /// re-enters this activation on the same thread.
+    #[test]
+    fn committed_read_walks_the_tail_only() {
+        let (wd, log, _inject, _scratch) = domain(
+            FakeLog::with_changes(&["/a", "/b"]),
+            FakeInject::default(),
+            &[],
+        );
+        assert_eq!(wd.get("s1").expect("first get"), "/b");
+        assert_eq!(log.reads(), vec![0], "the first read folds from the start");
+        assert_eq!(wd.get("s1").expect("second get"), "/b");
+        assert_eq!(
+            log.reads(),
+            vec![0, 2],
+            "the second read starts past the two folded events"
+        );
+        // A forward change is folded from its own single-event tail.
+        wd.log.append("s1", "/c").expect("append");
+        assert_eq!(wd.get("s1").expect("third get"), "/c");
+        assert_eq!(log.reads(), vec![0, 2, 2]);
+    }
+
+    /// The session-disposed edge drops the entry (gate and watermark):
+    /// a detached session starts from a fresh fold, and the table does
+    /// not keep one entry per session ever seen (session.md items 5/7).
+    #[test]
+    fn forget_session_drops_the_entry() {
+        let (wd, log, _inject, _scratch) = domain(
+            FakeLog::with_changes(&["/a", "/b"]),
+            FakeInject::default(),
+            &[],
+        );
+        assert_eq!(wd.get("s1").expect("get"), "/b");
+        assert_eq!(log.reads(), vec![0]);
+        wd.forget_session("s1");
+        assert_eq!(wd.get("s1").expect("after forget"), "/b");
+        assert_eq!(
+            log.reads(),
+            vec![0, 0],
+            "a forgotten session folds from the start again"
+        );
+    }
+
+    /// A separator is platform-specific: on POSIX a backslash is an
+    /// ordinary name byte, so the production leg resolves a directory
+    /// named `a\\b` to itself instead of a two-level path (session.md
+    /// item 6; the probe-verified divergence from Node `path`). The
+    /// test drives the production leg, not the std-fs stand-in — the
+    /// stand-in never ran the lexical algebra the defect lived in.
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_is_an_ordinary_name_byte_on_unix() {
+        let scratch = Scratch::new("backslash");
+        let real = scratch.make("a\\b");
+        let leg = LocalDirectoryLeg;
+        let resolved = leg
+            .resolve(&real, Some("/"))
+            .expect("the production leg resolves");
+        assert_eq!(
+            resolved, real,
+            "a backslash name byte must not be split into path segments"
+        );
+        assert_eq!(leg.stat_is_directory(&resolved).expect("stat"), Some(true));
+    }
+
+    /// A header cwd that vanished restores through the captured origin:
+    /// the origin rides the first read, so the recovery never needs a
+    /// second whole-log read.
+    #[test]
+    fn recovery_target_survives_the_tail_only_reads() {
+        let (wd, log, _inject, _scratch) = domain(
+            FakeLog::with_header("/nonexistent-origin-dir"),
+            FakeInject::default(),
+            &["launch"],
+        );
+        assert_eq!(
+            wd.ensure("s1").unwrap_err(),
+            "working-directory: directory does not exist: \"/nonexistent-origin-dir\"",
+            "the refusal names the header origin, not the launch directory"
+        );
+        assert_eq!(log.reads(), vec![0], "the origin came from the first read");
+        assert_eq!(log.change_count(), 0);
+        // The projection state stays the header cwd (the dsh
+        // `init: header.cwd ?? null` fold); the launch directory is the
+        // fallback only where no header cwd exists.
+        assert_eq!(
+            wd.get("s1").expect("get"),
+            "/nonexistent-origin-dir",
+            "the failed recovery does not silently commit the launch fallback"
+        );
+    }
+
+    /// A source that reports only the requested window (no stored count)
+    /// advances the watermark by that window: assuming a total there would
+    /// rewind it and re-fold the prefix forever.
+    #[test]
+    fn a_window_only_source_advances_by_the_window() {
+        /// A log that answers with at most a two-event window and reports
+        /// no stored count (the shape whose watermark must come from the
+        /// window length).
+        struct WindowedLog {
+            events: Vec<&'static str>,
+        }
+
+        impl SessionLog for WindowedLog {
+            fn read_from(&self, _id: &str, from: u64) -> Result<ColdLog, String> {
+                let skip = usize::try_from(from).unwrap_or(usize::MAX);
+                Ok(ColdLog {
+                    header: serde_json::json!({}),
+                    inherited_event_count: 0,
+                    events: Value::Array(
+                        self.events
+                            .iter()
+                            .skip(skip)
+                            .take(2)
+                            .map(|cwd| {
+                                serde_json::json!({ "type": CHANGE_EVENT, "data": { "cwd": cwd } })
+                            })
+                            .collect(),
+                    ),
+                    total: None,
+                })
+            }
+
+            fn append(&self, _id: &str, _cwd: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let wd = WorkingDirectories::new(
+            Arc::new(WindowedLog {
+                events: vec!["/a", "/b", "/c"],
+            }),
+            Arc::new(LocalDirectoryLeg),
+            Arc::new(FakeInject::default()),
+            "/launch".to_owned(),
+        );
+        assert_eq!(wd.get("s1").expect("first"), "/b", "the first window");
+        assert_eq!(
+            wd.get("s1").expect("second"),
+            "/c",
+            "the watermark advanced by the window, so the third event arrives"
+        );
+        assert_eq!(wd.get("s1").expect("third"), "/c");
+    }
+
+    /// A session re-created under the same id starts a different log even
+    /// when it is exactly as long as the one folded here: the previous
+    /// incarnation's watermark must not be continued, or the new log's
+    /// prefix would never be folded (the length-only check could not see
+    /// this case).
+    #[test]
+    fn a_reincarnated_log_resets_the_fold_at_equal_length() {
+        let (wd, log, _inject, _scratch) = domain(
+            FakeLog::with_changes(&["/a", "/b"]),
+            FakeInject::default(),
+            &[],
+        );
+        assert_eq!(wd.get("s1").expect("first get"), "/b");
+        // A different incarnation, same id, same length, different
+        // content: the tail read past the old watermark would come back
+        // empty and quietly keep "/b".
+        log.reset_to(&["/x", "/y"]);
+        assert_eq!(
+            wd.get("s1").expect("after re-creation"),
+            "/y",
+            "the new incarnation's own events win over the old fold"
+        );
+    }
+
+    /// A resumed session over a fresh, shorter log restarts the fold
+    /// instead of trusting the stale watermark: without the restart the
+    /// owner would fold a tail that no longer lines up with its prefix.
+    #[test]
+    fn a_shorter_log_restarts_the_fold() {
+        let (wd, log, _inject, _scratch) = domain(
+            FakeLog::with_changes(&["/a", "/b"]),
+            FakeInject::default(),
+            &[],
+        );
+        assert_eq!(wd.get("s1").expect("first get"), "/b");
+        assert_eq!(log.reads(), vec![0]);
+        // The resume publishes a fresh one-event log under the same id.
+        log.reset_to(&["/fresh"]);
+        assert_eq!(
+            wd.get("s1").expect("after resume"),
+            "/fresh",
+            "the fresh log's own state wins over the stale watermark"
+        );
+        assert_eq!(
+            log.reads(),
+            vec![0, 2, 0],
+            "the reader detects the short log and re-reads from the start"
+        );
     }
 }

@@ -108,6 +108,8 @@
 
 5. **`WorkingDirectories::get` 每次都全量读日志** — `crates/fr-working-directory/src/core.rs:408`
 
+   > **已修（Phase 12）**：审核提议的 `stateOf` 在本插件上会自环——本插件注册的是 fold 型投影，无 cell 时 relay 回调本激活的 fold 端点，同线程重入 = `STATUS_REENTRANCY`（fr-sandbox 已有「never a reentrant stateOf」判例）。改用等价修法：`SessionLog::read_from(id, from)` 让 owner 只读自己水位之后的日志尾，`SessionSlot` 记 `folded` 水位；首次读全量、其后只读增量。钉测 `committed_read_walks_the_tail_only`（断言 reads == [0,2,2]），变异（`from` 恒 0）即红。
+
    `get` → `fold_self`（`core.rs:561`）→ `self.log.read(agent)`，即一次跨插件 `SESSION_READ` 返回该会话**全部**事件（`fr-session/src/service.rs:823-831` 的 `events: slice` 是 `from..to` 默认全量），再在本地 `fold` 一遍。而 `get` 的文档明写「without filesystem I/O」——只是没有文件系统 I/O，仍是整份日志的网络/序列化开销。调用面很宽：`ensure` 内部、`set` 内部、`commit` 内部、`context_text`、以及 `fr-tools-builtin` 的 fs/search/skill/terminal/persistent 各工具每次 `working_directory_ensure`。
 
    dsh 的 `get` 是 `this.ctx.sessionProjections.stateOf(session, 'workingDirectory')`——纯内存 O(1)。后果：长会话里每个文件系统工具都按日志长度线性放大延迟与内存。
@@ -115,6 +117,8 @@
    修法：`get` 走 `session-projections` 的 `METHOD_STATE_OF`（该投影已注册，`outbound.rs:301`），只在 cold/hydrate 时读日志。
 
 6. **`lexical_resolve` 在 POSIX 上按 `\\` 切分，合法目录名被改写（已实证）** — `crates/fr-working-directory/src/core.rs:202`、`:213`
+
+   > **已修（Phase 12）**：`is_separator` 按 `cfg!(windows)` 选集合（unix 只认 `/`），`lexical_resolve`/`has_parent_segment`/`basename_of`/`dirname_of` 四处对称改动。钉测 `a_backslash_is_an_ordinary_name_byte_on_unix` 用**生产** `LocalDirectoryLeg`（不是 std-fs 替身，替身绕过 lexical 代数会让变异不红），变异（`is_separator` 收回反斜杠）即红。
 
    `joined.split(['/', '\\'])` 与 `has_parent_segment`（`:240`）、`basename_of`（`:271`）、`dirname_of`（`:280`）一律把反斜杠当分隔符。POSIX 上反斜杠是普通文件名字节。探针（`/tmp/fr-review/m05/bkslash.rs`）：
 
@@ -132,6 +136,8 @@
 
 7. **`gates` 表永不收缩：每会话一条 `Arc<Mutex<()>>` 常驻** — `crates/fr-working-directory/src/core.rs:364`、`:432`、`:481`
 
+   > **已修（Phase 12）**：`gates` 与 P2-5 的水位合并为 `sessions: Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>`；descriptor 新增 `session/disposed` 监听（`EV_SESSION_DISPOSED=1`），`forget_session` 摘除条目，表的规模由活跃会话数界定。钉测 `forget_session_drops_the_entry` + `session_disposed_forgets_the_entry`（经真实 `on_event` 走一遍），变异（`forget_session` 空实现）双红。
+
    dsh 的 `pending` 是以 `Session` 为键的 `WeakMap`（`index.ts:71`），会话对象被回收时条目随之消失。fr 用 `Mutex<HashMap<String, Arc<Mutex<()>>>>`，`ensure`/`set`/`commit` 只 `.entry(agent).or_default()`，**从不 remove**。长驻 ACP 进程跑成百上千个会话后，这张表单调增长。
 
    另外 `get`（`core.rs:408`）不取 gate，所以 `set` 与并发的 `get`/`context_text` 之间没有串行保证；dsh 的 `get` 也是纯读、但读的是投影状态因此不存在「读到 commit 前/后」的窗口差异。fr 的 `get` 读日志，窗口内可能观察到 `append` 之后、`inject` 之前的中间态。
@@ -139,6 +145,8 @@
    修法：会话结束（`session/disposed`）时摘除 gate 条目；`get` 若保留日志读，应说明其非串行语义或改为投影读。
 
 8. **`create_dir_all` 后无条件 `set_permissions(0700)`，且 `set_permissions` 跟随符号链接** — `crates/fr-storage/src/unit.rs:577-581`
+
+   > **已修（Phase 12）**：改 `create_dir_all_owner_only`——`DirBuilder` + `DirBuilderExt::mode(0o700)`，模式交给 `mkdir` 自身一步生效，删除后置 chmod；`EEXIST` 容忍双 racer。钉测 `per_record_tables_are_created_owner_only`（对真实 `put_record` 建出的两层目录查 0700），变异（删 mode）即红。
 
    ```rust
    std::fs::create_dir_all(parent)...?;
@@ -151,6 +159,8 @@
 
 9. **`atomic.rs` 的 `set_owner_only` 在开放窗口内是 0600 之前的一瞬** — `crates/fr-storage/src/atomic.rs:41-47`
 
+   > **已修（Phase 12）**：改 `create_owner_only`——`OpenOptionsExt::mode(0o600)` 在 `open` 同一系统调用里定模式（dsh `open(tmp,'wx',0o600)` 对位），删除后置 `set_owner_only`。钉测 `the_atomic_temp_file_is_created_owner_only`（驱动真实 `write_atomic`，断言发布文件 0600），变异（删 mode）即红。
+
    temp 文件用 `create_new(true)` 默认权限打开（`0666 & ~umask`），随后 `set_owner_only` 才收紧到 0600。umask 为 0 时，写入与 chmod 之间其他用户可读该 temp 文件；`write_atomic` 的注释写「The dsh temp file opens with mode 0o600」，但 dsh 是 `open(tmp, 'wx', 0o600)` 一步到位。
 
    修法：`OpenOptionsExt::mode(0o600)`。
@@ -159,7 +169,11 @@
 
 10. **`fr-storage` 的 `teardown` 静默吞掉 `close_all` 失败** — `crates/fr-storage/src/plugin_shell.rs:284`：`let _ = state.facility.close_all();`。`close_all` 只在锁毒化时失败，但那时整个 store 的域名都不释放且无诊断。
 
+   > **已修（Phase 12）**：抽出 `close_facility(facility, warn)`，teardown 传入 stderr 接收端，写一行 `fr: storage: teardown: {error}`（fr-session 同形）。接收端做成注入参数，钉测无需重定向进程 stderr：`a_teardown_close_failure_reaches_the_warning_sink`（毒化 domains 锁→close_all 报错→sink 收 1 行）+ `a_clean_teardown_reports_nothing`；变异（回 `let _ =`）即红。
+
 11. **`fr-working-directory` 的 `default-directory` 声明了却从不读取** — `crates/fr-schema/src/registry.rs:744-749` 声明可选字符串键，`crates/fr-working-directory/src/plugin_shell.rs:197-201` 只做校验、`:238` 恒取 `std::env::current_dir()`。`manifest.rs:89` 传 `config: {}`，所以默认部署下无害；但用户若经 `fr.patch.yml` 为该行设 `default-directory`，schema 接受、运行期静默忽略，且 dsh 对相对路径会抛（fr 不校验绝对性）。要么接线，要么从 schema 移除该键并在契约卡写明。
+
+   > **已修（Phase 12）**：选「接线」。`setup` 从 config row 读 `default-directory`，`default_directory_from`（新纯函数）实现 dsh `config.defaultDirectory ?? process.cwd()`；相对路径在 setup 即 fail-closed 拒绝（dsh 构造器 `isAbsolute` 检查，`index.ts:78`）。钉测 `default_directory_reads_the_row_then_the_launch_directory`；变异（忽略 row）即红。
 
 ---
 

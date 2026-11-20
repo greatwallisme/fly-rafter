@@ -162,8 +162,12 @@ impl WireSessionLog {
 }
 
 impl SessionLog for WireSessionLog {
-    fn read(&self, id: &str) -> Result<ColdLog, String> {
-        let bytes = serde_json::to_vec(&serde_json::json!({ "id": id }))
+    fn read_from(&self, id: &str, from: u64) -> Result<ColdLog, String> {
+        // The tail window: the session face takes a half-open index
+        // range, so the owner's already-folded prefix never crosses the
+        // wire twice (the dsh `read` reply carries the whole log, but
+        // the fold needs only the suffix).
+        let bytes = serde_json::to_vec(&serde_json::json!({ "id": id, "from": from }))
             .map_err(|error| format!("session read encode failed: {error}"))?;
         let reply = self
             .outbound
@@ -175,16 +179,21 @@ impl SessionLog for WireSessionLog {
             .map_err(|(_, detail)| error_message(&detail))?;
         let parsed: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("session read decode failed: {error}"))?;
+        let events = parsed
+            .get("events")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new()));
+        // A reply that carries no stored count leaves the watermark to
+        // advance by the window length (see `ColdLog::total`).
+        let total = parsed.get("total").and_then(Value::as_u64);
         Ok(ColdLog {
             header: parsed.get("header").cloned().unwrap_or(Value::Null),
             inherited_event_count: parsed
                 .get("inheritedEventCount")
                 .and_then(Value::as_u64)
                 .unwrap_or_default(),
-            events: parsed
-                .get("events")
-                .cloned()
-                .unwrap_or(Value::Array(Vec::new())),
+            events,
+            total,
         })
     }
 

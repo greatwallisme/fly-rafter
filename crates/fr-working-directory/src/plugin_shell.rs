@@ -3,15 +3,17 @@
 //! registrations, and the service dispatch.
 //!
 //! The descriptor provides `working-directory`, injects the five
-//! consumed faces, and declares no listeners; the activation-time
-//! registrations cover the durable change vocabulary, the projection
-//! fold, and the prompt context.
+//! consumed faces, and declares one listener on the session lifecycle's
+//! terminal edge (the per-session entry reclamation); the
+//! activation-time registrations cover the durable change vocabulary,
+//! the projection fold, and the prompt context.
 //!
 //! The activation declines fail-closed when any registration refuses
 //! (the fr-llm-retry judgment): a half-wired working-directory owner
-//! must not exist. The launch directory bakes the dsh omitted-value
-//! default (`process.cwd()`; the dsh `defaultDirectory` config has no
-//! dylib runtime channel — the fr-shell key-table carrier judgment).
+//! must not exist. The fallback directory reads the row's
+//! `default-directory` (validated absolute, the dsh constructor check)
+//! and falls back to the launch directory (the dsh
+//! `config.defaultDirectory ?? process.cwd()` pair).
 //!
 //! This module is the crate's only dougong-abi consumer.
 
@@ -31,7 +33,8 @@ use crate::wire::{
 };
 
 /// The descriptor the loader consumes: provides `working-directory`,
-/// injects the four declared services, no listeners.
+/// injects the declared services, one listener on the session
+/// lifecycle's terminal edge.
 ///
 /// The dsh `fs` inject rides the owner's D31 grant instead of a
 /// declaration: `fs` is provided by fr-tools-builtin, which declares
@@ -45,9 +48,14 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"working-directory\"],\"inject\":[",
     "\"session-persistence\",\"session-projections\",",
-    "\"system-prompt\"],\"listen\":{}}"
+    "\"system-prompt\"],\"listen\":",
+    "{\"session/disposed\":1}}"
 )
 .as_bytes();
+
+/// The `session/disposed` crossing id (the per-session entry reclamation
+/// edge; dsh's `WeakMap` counterpart dies with the Session object).
+pub const EV_SESSION_DISPOSED: u32 = 1;
 
 /// The shell state: the owned working-directory domain.
 pub struct ShellState {
@@ -131,6 +139,20 @@ impl ShellState {
     }
 }
 
+/// The deployment fallback directory (the dsh
+/// `config.defaultDirectory ?? process.cwd()` pair): the row's
+/// `default-directory` wins when present (the caller already validated
+/// it absolute), else the launch directory.
+///
+/// The caller settles the launch read: a present row makes the launch
+/// directory irrelevant, so this function has no failure of its own.
+fn default_directory_from(config: &Value, launch: std::io::Result<std::path::PathBuf>) -> String {
+    if let Some(directory) = config.get("default-directory").and_then(Value::as_str) {
+        return directory.to_owned();
+    }
+    launch.map_or_else(|_| String::new(), |dir| dir.to_string_lossy().into_owned())
+}
+
 /// Reads one required string field (the wire request contract).
 fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
     request
@@ -145,16 +167,20 @@ fn word<'a>(request: &'a Value, field: &'a str) -> Result<&'a str, String> {
 fn fold_log(request: &Value) -> Value {
     let seed = request.get("seed").filter(|value| !value.is_null());
     let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+    let events = request
+        .get("events")
+        .cloned()
+        .unwrap_or(Value::Array(Vec::new()));
     let log = ColdLog {
         header: request.get("header").cloned().unwrap_or(Value::Null),
         inherited_event_count: request
             .get("inheritedEventCount")
             .and_then(Value::as_u64)
             .unwrap_or_default(),
-        events: request
-            .get("events")
-            .cloned()
-            .unwrap_or(Value::Array(Vec::new())),
+        total: events
+            .as_array()
+            .and_then(|items| u64::try_from(items.len()).ok()),
+        events,
     };
     match fold_from(seed, from_seq, &log) {
         ProjectionState::At(cwd) => Value::String(cwd),
@@ -186,7 +212,9 @@ pub(crate) unsafe extern "C" fn setup(
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    if !host.is_null() {
+    let config_value = if host.is_null() {
+        Value::Null
+    } else {
         let config_bytes: &[u8] = if config.is_null() {
             b"null"
         } else {
@@ -194,13 +222,24 @@ pub(crate) unsafe extern "C" fn setup(
             // for this call; absent config arrives as null.
             unsafe { std::slice::from_raw_parts(config, config_len) }
         };
-        let Ok(config_value) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
+        let Ok(parsed_config) = serde_json::from_slice::<serde_json::Value>(config_bytes) else {
             return std::ptr::null_mut();
         };
-        if fr_schema::validate_plugin_config("fr-working-directory", &config_value).is_err() {
+        if fr_schema::validate_plugin_config("fr-working-directory", &parsed_config).is_err() {
             return std::ptr::null_mut();
         }
-    }
+        // The dsh constructor's absolute check (index.ts:78): a relative
+        // deployment fallback is a configuration error, not a hint.
+        if let Some(directory) = parsed_config
+            .get("default-directory")
+            .and_then(Value::as_str)
+            && !std::path::Path::new(directory).is_absolute()
+        {
+            eprintln!("fr: working-directory: default-directory must be absolute: {directory}");
+            return std::ptr::null_mut();
+        }
+        parsed_config
+    };
     if host.is_null() {
         return std::ptr::null_mut();
     }
@@ -235,13 +274,20 @@ pub(crate) unsafe extern "C" fn setup(
         eprintln!("fr: working-directory: {error}");
         return std::ptr::null_mut();
     }
-    let default_dir = match std::env::current_dir() {
-        Ok(dir) => dir.to_string_lossy().into_owned(),
-        Err(error) => {
+    // The dsh `config.defaultDirectory ?? process.cwd()` pair: the row
+    // wins when present (already validated absolute), else the launch
+    // directory.
+    // The dsh `config.defaultDirectory ?? process.cwd()` pair: the row
+    // wins when present (already validated absolute), else the launch
+    // directory.
+    let launch = std::env::current_dir();
+    if config_value.get("default-directory").is_none() && launch.is_err() {
+        if let Err(error) = launch {
             eprintln!("fr: working-directory: launch directory: {error}");
-            return std::ptr::null_mut();
         }
-    };
+        return std::ptr::null_mut();
+    }
+    let default_dir = default_directory_from(&config_value, launch);
     let domain = WorkingDirectories::new(
         Arc::new(WireSessionLog::new(outbound)),
         Arc::new(crate::core::LocalDirectoryLeg),
@@ -293,19 +339,63 @@ pub(crate) unsafe extern "C" fn call(
     }
 }
 
-pub(crate) const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+pub(crate) unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared; the host never routes events here.
-    STATUS_FAILED
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    let payload: &[u8] = if in_len == 0 || in_data.is_null() {
+        &[]
+    } else {
+        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
+        // for `in_len` readable bytes per the host contract.
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+    };
+    // SAFETY: the handle was produced by `setup` and is valid until the
+    // matching `teardown`; the host serializes events against calls.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    let outcome = match event {
+        EV_SESSION_DISPOSED => handle_session_disposed(state, payload),
+        other => Err(format!("unknown working-directory event {other}")),
+    };
+    let (status, body) = match outcome {
+        Ok(()) => (STATUS_OK, b"{}".to_vec()),
+        Err(message) => (
+            STATUS_FAILED,
+            serde_json::json!({ "error": message })
+                .to_string()
+                .into_bytes(),
+        ),
+    };
+    // SAFETY: host buffer contract.
+    if unsafe { write_out(&body, out, cap, out_len) } {
+        status
+    } else {
+        STATUS_CAPACITY
+    }
+}
+
+/// Handles one `session/disposed` crossing: the session's entry (gate
+/// and fold watermark) leaves with it, so a long-lived process does not
+/// accumulate one entry per session ever seen.
+fn handle_session_disposed(state: &ShellState, payload: &[u8]) -> Result<(), String> {
+    let session = serde_json::from_slice::<Value>(payload)
+        .map_err(|error| format!("session/disposed payload is invalid: {error}"))?
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "session/disposed payload requires sessionId".to_owned())?
+        .to_owned();
+    state.domain.forget_session(&session);
+    Ok(())
 }
 
 pub(crate) const unsafe extern "C" fn on_next(
@@ -318,8 +408,9 @@ pub(crate) const unsafe extern "C" fn on_next(
     _cap: usize,
     _out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared; the host never routes continuations
-    // here.
+    // The declared listener runs to completion inside `on_event`; the
+    // host never routes a chain continuation here (the fr-system-prompt
+    // listener shape).
     STATUS_FAILED
 }
 
@@ -440,7 +531,8 @@ mod tests {
                 "system-prompt"
             ])
         );
-        assert_eq!(descriptor["listen"], json!({}));
+        assert_eq!(descriptor["listen"], json!({ "session/disposed": 1 }));
+        assert_eq!(super::EV_SESSION_DISPOSED, 1);
 
         let projection = projection_registration_spec();
         assert_eq!(projection["key"], json!("workingDirectory"));
@@ -709,5 +801,83 @@ mod tests {
             ..fr_wire::vtable::inert_host_exports()
         };
         let _outbound = Outbound::new(host);
+    }
+
+    /// The `session/disposed` crossing forgets the session's entry: the
+    /// next read re-folds from the start, which is what a resumed
+    /// session under a fresh log needs, and the table stops growing with
+    /// every session the process has ever served (session.md items 5/7).
+    #[test]
+    fn session_disposed_forgets_the_entry() {
+        let (state, _scratch) = state();
+        // One get creates the entry and folds the (empty) log.
+        let _: Value = serde_json::from_slice(
+            &state
+                .serve(
+                    METHOD_GET,
+                    serde_json::to_vec(&json!({ "agent": "s1" }))
+                        .unwrap()
+                        .as_slice(),
+                )
+                .expect("get"),
+        )
+        .expect("get JSON");
+        assert!(state.domain.session_count() >= 1);
+        let payload = br#"{"sessionId":"s1"}"#;
+        let handle = Box::into_raw(Box::new(state));
+        let mut out = vec![0_u8; 64];
+        let mut out_len = 0_usize;
+        // SAFETY: `handle` is the live shell state this test owns, and the
+        // buffers follow the export-table contract.
+        let status = unsafe {
+            super::on_event(
+                handle.cast::<std::os::raw::c_void>(),
+                super::EV_SESSION_DISPOSED,
+                0,
+                payload.as_ptr(),
+                payload.len(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut out_len,
+            )
+        };
+        assert_eq!(status, dougong_abi::STATUS_OK);
+        // SAFETY: the handle came from `Box::into_raw` above and this is
+        // its single reclaim.
+        let state = unsafe { *Box::from_raw(handle) };
+        assert_eq!(state.domain.session_count(), 0);
+    }
+
+    /// A disposed crossing without a session id refuses rather than
+    /// silently forgetting nothing.
+    #[test]
+    fn session_disposed_requires_the_session_id() {
+        let (state, _scratch) = state();
+        let error = super::handle_session_disposed(&state, b"{}").unwrap_err();
+        assert!(
+            error.contains("sessionId"),
+            "names the missing key: {error}"
+        );
+    }
+
+    /// The row's `default-directory` wins over the launch directory; an
+    /// omitted key falls back to it (the dsh
+    /// `config.defaultDirectory ?? process.cwd()` pair). The old code
+    /// validated the key and then ignored it, so a patched
+    /// `default-directory` never took effect (session.md item 11).
+    #[test]
+    fn default_directory_reads_the_row_then_the_launch_directory() {
+        let launch = || Ok(std::path::PathBuf::from("/launch/dir"));
+        assert_eq!(
+            super::default_directory_from(&json!({ "default-directory": "/deploy/dir" }), launch()),
+            "/deploy/dir",
+            "the row wins over the launch directory"
+        );
+        assert_eq!(
+            super::default_directory_from(&json!({}), launch()),
+            "/launch/dir",
+            "an omitted key falls back to the launch directory"
+        );
     }
 }

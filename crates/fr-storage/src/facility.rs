@@ -58,6 +58,15 @@ impl DomainFacility {
         })
     }
 
+    /// Takes the domains lock so a test can poison it (the teardown
+    /// failure arm's only source is a poisoned facility lock).
+    #[cfg(test)]
+    pub(crate) fn debug_poison_domains_lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, Domain>> {
+        self.domains.lock().expect("domains lock")
+    }
+
     /// Mounts the backend root and the change emission face.
     ///
     /// # Errors
