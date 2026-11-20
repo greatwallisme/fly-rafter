@@ -52,6 +52,6 @@ pub use message::{
     ContextSnapshotSection, KnownMessage, KnownMessageSource, Message, MessageSource, ModelSource,
     Source, SystemPromptSource, ToolSource, UserSource,
 };
-pub use stream::{AssistantStreamRecord, KnownStreamChunk, StreamChunk};
+pub use stream::{AssistantStreamRecord, KnownStreamChunk, PackedRun, StreamChunk};
 
 // Rust guideline compliant 2026-10-23

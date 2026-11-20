@@ -196,6 +196,11 @@ pub mod session_persistence {
     /// prefer the logged route over deployment config. `{}` answers an
     /// absent session (the cold-read absence shape); the selector sits past
     /// the projections band like the other persisted reads.
+    ///
+    /// Same numeric value as `session-projections::METHOD_RELEASE_BY_OWNER`
+    /// and `fs::METHOD_STREAM_TEXT`: dispatch is per service name (each
+    /// service face routes only its own selectors), so the reuse is
+    /// documented, not a conflict.
     pub const METHOD_PERSISTED_REQUEST_HEADER: u32 = 1009;
     /// `{id}` → `{"text": "..."}` or `{}` — one stored session's log
     /// serialized as canonical JSONL (the dsh `serializeSessionLog` /
@@ -751,6 +756,12 @@ pub mod session_projections {
     pub const METHOD_VIEW: u32 = 1008;
     /// Release every projection registration owned by one activation
     /// (`{owner}`; the ABI v8 `watch` delivery target).
+    ///
+    /// Same numeric value as
+    /// `session-persistence::METHOD_PERSISTED_REQUEST_HEADER` and
+    /// `fs::METHOD_STREAM_TEXT`: dispatch is per service name (each
+    /// service face routes only its own selectors), so the reuse is
+    /// documented, not a conflict.
     pub const METHOD_RELEASE_BY_OWNER: u32 = 1009;
 }
 

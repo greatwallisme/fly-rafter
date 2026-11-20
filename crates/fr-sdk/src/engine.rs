@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use crate::codec::LineBuffer;
+use crate::codec::{LineBuffer, MAX_LINE_BYTES};
 use crate::server::Server;
 use crate::sync;
 use crate::wire;
@@ -118,7 +118,15 @@ impl Inbound for StdioInbound {
                 return Err(format!("stdin read failed: {error}"));
             }
             let read = usize::try_from(read).unwrap_or(0);
-            self.ready.extend(self.buffer.push(&chunk[..read]));
+            match self.buffer.push(&chunk[..read]) {
+                Ok(lines) => self.ready.extend(lines),
+                Err(size) => {
+                    return Err(format!(
+                        "stdin line exceeds the {MAX_LINE_BYTES}-byte cap (got {size}); \
+                         the peer is not speaking the line protocol"
+                    ));
+                }
+            }
         }
     }
 }

@@ -71,11 +71,15 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>, DecodeError> {
         }
         let mut sextets = [0_u8; 4];
         let mut written = 0;
+        let mut padding_at: Option<usize> = None;
         for (offset, &byte) in window.iter().enumerate() {
             if byte == b'=' {
-                // Padding is legal only as the window's last one or two
-                // characters.
-                if offset + 1 != window.len() && offset + 2 != window.len() {
+                // Padding is legal only as the final group's last one or two
+                // characters: a padded group that is not the string's last
+                // group is concatenation ("Zg==Zm9v"), and interior
+                // positions are non-canonical outright.
+                let is_last_group = index + 4 == bytes.len();
+                if offset + 1 != window.len() && offset + 2 != window.len() || !is_last_group {
                     return Err(DecodeError {
                         position: index + offset,
                     });
@@ -87,6 +91,7 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>, DecodeError> {
                         });
                     }
                 }
+                padding_at = Some(offset);
                 break;
             }
             let Some(decoded) = value(byte) else {
@@ -96,6 +101,38 @@ pub fn decode_base64(text: &str) -> Result<Vec<u8>, DecodeError> {
             };
             sextets[written] = decoded;
             written += 1;
+        }
+        // The dropped low bits a canonical encoder always leaves zero must
+        // actually be zero (RFC 4648 non-canonical-tail rule): "Zh==" (0x68
+        // in the low 4 sextet bits) never comes out of an encoder, and
+        // accepting it would silently reinterpret concatenated payloads
+        // (foundation.md item 12).
+        match padding_at {
+            Some(2) => {
+                if sextets[1] & 0x0f != 0 {
+                    return Err(DecodeError {
+                        position: index + 1,
+                    });
+                }
+            }
+            Some(3) => {
+                if sextets[2] & 0x03 != 0 {
+                    return Err(DecodeError {
+                        position: index + 2,
+                    });
+                }
+            }
+            // The scan above already refuses pad positions that are not the
+            // last one or two characters of the final group, so padding at
+            // offset 0 or 1 of a full four-character group cannot be
+            // canonical either (it would leave no payload sextets or a
+            // one-sextet group, both non-decodable).
+            Some(0 | 1) => {
+                return Err(DecodeError {
+                    position: index + padding_at.unwrap_or(0),
+                });
+            }
+            _ => {}
         }
         match written {
             0 => {}
@@ -156,5 +193,49 @@ mod tests {
         let _ = decode_base64("Zg=").unwrap_err();
         let error = decode_base64("Zg*=Zm9v").expect_err("first bad position");
         assert_eq!(error.position, 2);
+    }
+
+    /// RFC 4648 canonical-tail rules (foundation.md item 12): padding is
+    /// legal only in the final group, a non-final group must not carry
+    /// `=`, and the dropped low bits of the final group must be zero.
+    #[test]
+    fn decode_rejects_concatenation_and_nonzero_dropped_bits() {
+        // Concatenation ("Zg==" + "Zm9v") must refuse: `=` appears inside a
+        // group that is not the string's final group. The old decoder
+        // accepted it and returned the concatenation of both payloads
+        // ([102,102,111,111]). The refusal points at the first `=`
+        // (position 2).
+        let error = decode_base64("Zg==Zm9v").expect_err("padding not in final group");
+        assert_eq!(error.position, 2);
+        // A non-final group with interior padding refuses the same way.
+        let error = decode_base64("Zm==Zm9v").expect_err("interior padding");
+        assert_eq!(error.position, 2);
+        // Nonzero dropped bits in the final group refuse: "Zh==" carries
+        // 0x8 in the low 4 sextet bits, which no encoder emits.
+        let error = decode_base64("Zh==").expect_err("nonzero dropped bits (one pad)");
+        assert_eq!(error.position, 1);
+        // One-pad form: "Zm9=" has nonzero low 2 bits on the third sextet
+        // (61 & 0x03 = 1); the canonical encoding of those bytes is "Zm8=".
+        let error = decode_base64("Zm9=").expect_err("nonzero dropped bits (two pads)");
+        assert_eq!(error.position, 2);
+        // The canonical forms still decode.
+        assert_eq!(decode_base64("Zg==").unwrap_or_default(), b"f");
+        assert_eq!(decode_base64("Zm8=").unwrap_or_default(), b"fo");
+        assert_eq!(decode_base64("Zm9v").unwrap_or_default(), b"foo");
+    }
+
+    /// Mutation check for the canonical-tail guard: every dropped bit the
+    /// decoder ignores must actually be zero in the canonical alphabet.
+    #[test]
+    fn encoder_output_always_satisfies_the_canonical_tail_guard() {
+        for len in 0..=64usize {
+            let payload: Vec<u8> = (0..len)
+                .map(|index| u8::try_from(index * 37 % 256).unwrap_or(0))
+                .collect();
+            let encoded = encode_base64(&payload);
+            let decoded = decode_base64(&encoded)
+                .unwrap_or_else(|error| panic!("{encoded} must decode: {error:?}"));
+            assert_eq!(decoded, payload);
+        }
     }
 }

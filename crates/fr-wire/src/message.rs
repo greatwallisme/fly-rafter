@@ -410,3 +410,67 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod key_order_tests {
+    use super::*;
+
+    fn user_message(extra: RawObject) -> Message {
+        Message::Known(Box::new(KnownMessage::User {
+            id: crate::ids::MessageId::new("m-1"),
+            content: vec![crate::content::ContentBlock::Known(
+                crate::content::KnownContentBlock::Text {
+                    text: "hi".to_owned(),
+                },
+            )],
+            source: MessageSource::Known(KnownMessageSource::User { extra }),
+            extra: RawObject::new(),
+        }))
+    }
+
+    /// The key-order fact (foundation.md item 11): a message carrying
+    /// producer-added fields re-encodes with those fields appended after
+    /// the fixed fields, so the encoding differs from an original write
+    /// that put them elsewhere. This is a documented `serde(flatten)`
+    /// property, not a defect: the byte-reproducibility anchor
+    /// (`golden_session`) compares field-path sets and message semantics,
+    /// not key order, so nothing misreports. This pin keeps the property
+    /// observable so a serde upgrade that silently changes it is caught.
+    #[test]
+    fn extra_fields_re_encode_after_the_fixed_fields() {
+        let mut extra = RawObject::new();
+        extra.insert("zFirst".to_owned(), serde_json::json!(1));
+        extra.insert("aSecond".to_owned(), serde_json::json!(2));
+        let json = serde_json::to_value(user_message(extra)).unwrap_or_default();
+        let keys = json
+            .as_object()
+            .expect("message encodes to an object")
+            .keys();
+        // The envelope's fixed fields lead; producer extras live inside
+        // `source` (the message-envelope fields are a closed set; extras
+        // ride the source object, where flatten appends them after the
+        // fixed `kind` in insertion order — a documented serde-flatten
+        // property, not a key-order hazard: the byte-reproducibility
+        // anchor (golden_session) compares field-path sets and message
+        // semantics, not key order, so nothing misreports. This pin keeps
+        // the property observable so a serde upgrade that silently changes
+        // it is caught.)
+        let source = json.get("source").expect("source object");
+        let source_keys: Vec<&String> = source
+            .as_object()
+            .expect("source encodes to an object")
+            .keys()
+            .collect();
+        assert_eq!(
+            source_keys,
+            ["kind", "zFirst", "aSecond"],
+            "flatten appends producer extras after the fixed fields"
+        );
+        let envelope_keys: Vec<&String> = keys.into_iter().filter(|key| *key != "source").collect();
+        assert_eq!(
+            envelope_keys,
+            ["role", "id", "content"],
+            "the message envelope carries exactly its fixed fields"
+        );
+    }
+}

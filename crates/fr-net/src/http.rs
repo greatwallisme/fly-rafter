@@ -232,16 +232,15 @@ impl UreqFetch {
     /// serves only the validated address set (dsh `requestPinned`; the
     /// agent is this request's own because pinning is how this package
     /// refuses a DNS answer that changes between validation and
-    /// connection, and it may not apply process-wide). The per-read
-    /// window defaults to `None` for the same SSE-gap reason as
-    /// [`Self::new`]; deadline-carrying callers pass the hop's window.
-    #[must_use]
-    pub fn pinned(addresses: Vec<std::net::IpAddr>) -> Self {
-        Self::pinned_with_read_window(addresses, None)
-    }
-
-    /// [`Self::pinned`] with an explicit read window (the web-fetch
-    /// provider passes each hop's remaining deadline).
+    /// connection, and it may not apply process-wide). The caller passes
+    /// the read window explicitly — the web-fetch provider passes each
+    /// hop's remaining deadline.
+    ///
+    /// The window is a required argument on purpose: a window-less
+    /// constructor invited callers into an unbounded read (no read
+    /// timeout, no total limit), and the production caller
+    /// (`web_fetch_http`) always passes the hop's remaining deadline
+    /// (foundation.md item 6).
     #[must_use]
     pub fn pinned_with_read_window(
         addresses: Vec<std::net::IpAddr>,
@@ -340,7 +339,14 @@ impl UreqFetch {
             .map(|(name, value)| {
                 (
                     name.as_str().to_owned(),
-                    value.to_str().unwrap_or("").to_owned(),
+                    // HTTP/1.1 header values allow obs-text (0x80-0xFF): a
+                    // Latin-1 Content-Disposition filename is legal wire
+                    // data. `to_str().unwrap_or("")` collapsed such a value
+                    // to the empty string, making an existing header read
+                    // as absent-with-empty-value; the lossy decode keeps
+                    // every byte visible (the gate finding, foundation.md
+                    // item 5).
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
                 )
             })
             .collect();
@@ -483,6 +489,50 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(redirect.message(), "HTTP redirect refused");
+    }
+
+    /// An obs-text header value survives the transport: HTTP/1.1 values
+    /// may carry raw bytes (0x80-0xFF, e.g. a Latin-1 Content-Disposition
+    /// filename). The former `to_str().unwrap_or("")` collapsed such a
+    /// value to the empty string; the lossy decode keeps every byte
+    /// visible (foundation.md item 5).
+    #[test]
+    fn obs_text_header_values_survive_the_transport() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for request in server.incoming() {
+                let mut socket = request.unwrap();
+                let mut buf = [0u8; 1024];
+                let _read = std::io::Read::read(&mut socket, &mut buf).unwrap_or(0);
+                // Latin-1 "café" in Content-Disposition: the é is 0xE9,
+                // an obs-text byte `HeaderValue::to_str` refuses.
+                let mut head =
+                    b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=caf\xe9.txt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec();
+                socket.write_all(&head).unwrap();
+                head.clear();
+            }
+        });
+        let response = UreqFetch::new()
+            .fetch_raw(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("http://127.0.0.1:{port}/disposition"),
+                headers: Vec::new(),
+                body: None,
+            })
+            .unwrap_or_else(|error| panic!("fetch: {}", error.message()));
+        let value = response
+            .header("content-disposition")
+            .unwrap_or_else(|| panic!("the obs-text header must survive"));
+        assert!(
+            value.contains("filename=caf\u{fffd}.txt"),
+            "the lossy decode keeps the obs-text byte visible (as U+FFFD): {value:?}"
+        );
+        assert!(
+            !value.is_empty(),
+            "an existing header must not read as the empty string: {value:?}"
+        );
     }
 
     /// A transport failure names its underlying reason.

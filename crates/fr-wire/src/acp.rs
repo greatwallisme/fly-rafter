@@ -316,8 +316,25 @@ pub fn encode_line(frame: &Value) -> String {
     line
 }
 
+/// The maximum bytes one line may occupy before the peer is treated as
+/// hostile: `16 MiB`, the same bound the host reply faces already enforce.
+///
+/// A peer that never emits a newline must not grow the resident buffer
+/// without limit (fr is a long-lived process; dsh's `LineBuffer` carries
+/// the same theoretical exposure, foundation.md item 15 documents the
+/// deliberate hardening deviation).
+pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Incremental newline splitter over a byte stream (SDK `LineBuffer`): only
 /// the newly pushed chunk is scanned, so splitting costs O(total bytes).
+///
+/// `push` refuses when the *incomplete* line exceeds [`MAX_LINE_BYTES`] with
+/// the byte count that tripped the cap: the caller answers the failure
+/// fail-closed and closes instead of buffering a peer-controlled unbounded
+/// allocation. A single complete line that arrives newline-terminated inside
+/// delivered chunks is handed through (the JSON frame layer and the reply
+/// capacity face bound that path downstream) — the cap governs the
+/// never-terminating peer, which is the unbounded-growth shape.
 #[derive(Debug, Default)]
 pub struct LineBuffer {
     /// Bytes of the current incomplete line.
@@ -327,7 +344,13 @@ pub struct LineBuffer {
 impl LineBuffer {
     /// Consumes one chunk, returning every complete line without its
     /// trailing newline.
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns the oversized byte count when the incomplete line exceeds
+    /// [`MAX_LINE_BYTES`]; the buffer keeps its state so the caller can
+    /// drain diagnostics before closing.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Vec<u8>>, usize> {
         let mut lines = Vec::new();
         let mut start = 0;
         for (index, byte) in chunk.iter().enumerate() {
@@ -342,7 +365,10 @@ impl LineBuffer {
         if start < chunk.len() {
             self.pending.extend_from_slice(&chunk[start..]);
         }
-        lines
+        if self.pending.len() > MAX_LINE_BYTES {
+            return Err(self.pending.len());
+        }
+        Ok(lines)
     }
 
     /// Returns the trailing unterminated line and resets the buffer.
@@ -928,12 +954,12 @@ pub type RequestPermissionResult = PermissionOutcome;
 mod tests {
     use super::{
         AcpContentBlock, AgentCapabilities, CancelRequestParams, FrameFailure, Id, Incoming,
-        InitializeResult, LineBuffer, McpCapabilities, McpServerDeclaration, NewSessionParams,
-        PermissionOption, PermissionOutcome, PromptCapabilities, RequestPermissionParams,
-        RequestPermissionResult, RpcError, SessionCapabilities, SessionConfigChoice,
-        SessionConfigGroup, SessionConfigOption, SessionConfigSelectOptions, SessionInfo,
-        SessionNotification, SessionUpdate, StopReason, ToolCallContent, classify, encode_line,
-        error_frame, notification_frame, request_frame, result_frame,
+        InitializeResult, LineBuffer, MAX_LINE_BYTES, McpCapabilities, McpServerDeclaration,
+        NewSessionParams, PermissionOption, PermissionOutcome, PromptCapabilities,
+        RequestPermissionParams, RequestPermissionResult, RpcError, SessionCapabilities,
+        SessionConfigChoice, SessionConfigGroup, SessionConfigOption, SessionConfigSelectOptions,
+        SessionInfo, SessionNotification, SessionUpdate, StopReason, ToolCallContent, classify,
+        encode_line, error_frame, notification_frame, request_frame, result_frame,
     };
     use serde_json::{Value, json};
 
@@ -1018,13 +1044,36 @@ mod tests {
     #[test]
     fn line_buffer_splits_across_chunks_and_flushes_the_tail() {
         let mut buffer = LineBuffer::default();
-        assert_eq!(buffer.push(b"{\"a\":"), Vec::<Vec<u8>>::new());
+        assert_eq!(buffer.push(b"{\"a\":"), Ok(Vec::<Vec<u8>>::new()));
         assert_eq!(
             buffer.push(b"1}\n\n{\"b\""),
-            vec![b"{\"a\":1}".to_vec(), Vec::new()]
+            Ok(vec![b"{\"a\":1}".to_vec(), Vec::new()])
         );
         assert_eq!(buffer.flush(), Some(b"{\"b\"".to_vec()));
         assert_eq!(buffer.flush(), None);
+    }
+
+    /// The line cap (foundation.md item 15): a peer that never emits a
+    /// newline cannot grow the buffer without bound — the push past
+    /// `MAX_LINE_BYTES` refuses with the offending size.
+    #[test]
+    fn line_buffer_refuses_an_oversized_unterminated_line() {
+        let mut buffer = LineBuffer::default();
+        // Exactly at the cap is fine; one byte past refuses.
+        let at_cap = vec![b'x'; MAX_LINE_BYTES];
+        assert_eq!(buffer.push(&at_cap), Ok(Vec::<Vec<u8>>::new()));
+        let error = buffer
+            .push(b"!")
+            .expect_err("one byte past the cap refuses");
+        assert_eq!(error, MAX_LINE_BYTES + 1);
+        // Complete lines still close before the cap trips.
+        let mut fresh = LineBuffer::default();
+        let head = vec![b'y'; MAX_LINE_BYTES];
+        let oversized_line = [head, b"\n".to_vec()].concat();
+        assert_eq!(
+            fresh.push(&oversized_line),
+            Ok(vec![vec![b'y'; MAX_LINE_BYTES]])
+        );
     }
 
     #[test]

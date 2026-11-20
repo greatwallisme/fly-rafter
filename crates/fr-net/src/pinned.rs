@@ -9,7 +9,7 @@
 //! tables (unicast only; IPv4-mapped IPv6 is classified by its embedded
 //! IPv4 address) and the NAT64 discovery follows RFC 7050's reserved
 //! `ipv4only.arpa` hostname. The transport half of this module is
-//! [`crate::http::UreqFetch::pinned`].
+//! [`crate::http::UreqFetch::pinned_with_read_window`].
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 
@@ -167,6 +167,17 @@ struct Nat64Prefix {
 }
 
 /// Discover the active DNS64 prefix set using RFC 7050's reserved hostname.
+///
+/// Deliberately uncached: every [`resolve_public_addresses_with`] call
+/// performs a real discovery lookup, so a multi-hop redirect pays it once
+/// per hop (two DNS queries per hop counting the target host). This
+/// mirrors the dsh implementation exactly (dsh `pinnedFetch` runs
+/// `discoverNat64Prefixes` inside every address resolution with no
+/// memoization); a cache would be an fr-side behavioral divergence in a
+/// security-relevant face (a stale prefix set could misclassify NAT64
+/// translations after a network change), so the cost stays and this
+/// comment documents the alignment rather than an oversight
+/// (foundation.md item 7).
 fn discover_nat64_prefixes<F>(lookup: F) -> Result<Vec<Nat64Prefix>, PinError>
 where
     F: Fn(&str) -> std::io::Result<Vec<IpAddr>>,
@@ -583,6 +594,44 @@ mod tests {
         assert_eq!(public.len(), 1);
     }
 
+    /// The discovery lookup runs once per address resolution — no
+    /// memoization. This pins the deliberate dsh alignment (foundation.md
+    /// item 7): a cache introduced here would diverge from dsh's
+    /// per-resolution discovery and must fail this test loudly.
+    #[test]
+    fn nat64_discovery_runs_once_per_resolution_without_caching() {
+        let discovery = IpAddr::from([
+            0x26, 0x00, 0x10, 0x00, 0xa5, 0x08, 0x08, 0x08, 0x00, 0x08, 0, 0, 0, 0, 0, 0,
+        ]);
+        let lookups = std::cell::RefCell::new(Vec::<String>::new());
+        let answers = |host: &str| {
+            lookups.borrow_mut().push(host.to_owned());
+            if host == IPV4ONLY_DISCOVERY_HOST {
+                return Ok(vec![discovery]);
+            }
+            Ok(vec![IpAddr::from([
+                0x26, 0x00, 0x10, 0x00, 0xa5, 0x08, 0x08, 0x08, 0x00, 0x08, 0, 0, 0, 0, 0, 0,
+            ])])
+        };
+        let first = resolve_public_addresses_with("example.invalid", answers).unwrap();
+        let after_first = lookups.borrow().len();
+        assert_eq!(after_first, 2, "one target lookup + one discovery lookup");
+        let _ = resolve_public_addresses_with("example.invalid", answers).unwrap();
+        let after_second = lookups.borrow().len();
+        assert_eq!(
+            after_second,
+            after_first + 2,
+            "the second resolution re-runs both lookups (no cache)"
+        );
+        let discovery_count = lookups
+            .borrow()
+            .iter()
+            .filter(|host| host.as_str() == IPV4ONLY_DISCOVERY_HOST)
+            .count();
+        assert_eq!(discovery_count, 2, "discovery fires once per resolution");
+        assert_eq!(first.len(), 1);
+    }
+
     /// The pinned resolver serves exactly the validated set at the URI's
     /// port, honors the config's family filter, and refuses an empty set
     /// the same way the default resolver refuses an unresolvable host.
@@ -636,7 +685,10 @@ mod tests {
             socket.write_all(response.as_bytes()).unwrap();
         });
 
-        let fetch = crate::http::UreqFetch::pinned(vec![IpAddr::from([127, 0, 0, 1])]);
+        let fetch = crate::http::UreqFetch::pinned_with_read_window(
+            vec![IpAddr::from([127, 0, 0, 1])],
+            None,
+        );
         let mut response = fetch
             .fetch(crate::http::HttpRequest {
                 method: crate::http::HttpMethod::Get,

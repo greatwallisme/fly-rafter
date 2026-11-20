@@ -99,6 +99,14 @@ pub fn assert_timer_delay(timeout_ms: f64, name: &str) -> Result<f64, TimeoutCon
 /// cap it (dsh `clampTimeout`). Supplied values must be positive and finite;
 /// zero is not a public disable-timeout sentinel.
 ///
+/// The `def` and `max` arguments are the caller's configuration-layer
+/// responsibility (dsh `clampTimeout` reads them from already-validated
+/// config the same way): the production callers assert
+/// positive-finiteness at config admission (`fr-shell` executors,
+/// `fr-ptc` config) before reaching this function. A debug assertion
+/// keeps an unvalidated `def` visible in development; release builds
+/// trust the config layer (foundation.md item 21).
+///
 /// # Errors
 ///
 /// [`TimeoutConfigError`] with the dsh message when a supplied hint is
@@ -109,6 +117,14 @@ pub fn clamp_timeout(
     max: f64,
     name: &str,
 ) -> Result<f64, TimeoutConfigError> {
+    debug_assert!(
+        def.is_finite() && def > 0.0,
+        "clamp_timeout default must be a positive finite number, got {def}"
+    );
+    debug_assert!(
+        max.is_finite() && max > 0.0,
+        "clamp_timeout max must be a positive finite number, got {max}"
+    );
     if let Some(requested) = requested
         && (!requested.is_finite() || requested <= 0.0)
     {
@@ -471,6 +487,16 @@ mod tests {
             .unwrap_err()
             .message()
             .to_owned();
+
+        // The debug-admission of `def`/`max` (foundation.md item 21): a
+        // validated caller passes; the config layer owns the refusal, so
+        // this only documents the contract shape (a release build with an
+        // unvalidated def would produce a NaN deadline, which the callers'
+        // assert_positive_finite at config admission prevents).
+        assert_eq!(
+            clamp_timeout(None, f64::MIN_POSITIVE, 500.0, "timeoutMs").unwrap(),
+            f64::MIN_POSITIVE
+        );
         assert_eq!(named, "bashTimeout must be a positive finite number");
     }
 

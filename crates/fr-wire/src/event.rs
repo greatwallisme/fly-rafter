@@ -142,7 +142,14 @@ pub enum RequestHeaderReason {
 /// Canonical session-owner metadata header (logical `SessionHeader`); kept
 /// outside the event log. The physical header line (delegationDepth always
 /// present) is a persistence-layer shape.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Deserialization admits version 4 only: the field is always 4 today, and
+/// a header carrying any other version is a foreign format the reader must
+/// refuse rather than construct (the persistence layer's
+/// `refuse_foreign_format_version` covers the physical path, this covers
+/// every non-persisted entry face — foundation.md item 14, same admission
+/// shape as the seq newtypes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHeader {
     /// Logical format version (`SESSION_FORMAT_VERSION`, always 4 today).
@@ -169,6 +176,48 @@ pub struct SessionHeader {
     /// Id of the agent preset this session's agent was composed from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_preset: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for SessionHeader {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawHeader {
+            version: u64,
+            id: SessionId,
+            created_at: i64,
+            #[serde(default)]
+            cwd: Option<String>,
+            #[serde(default)]
+            parent_session: Option<SessionId>,
+            is_seeded: bool,
+            #[serde(default)]
+            origin: Option<Origin>,
+            #[serde(default)]
+            delegation_depth: Option<u64>,
+            #[serde(default)]
+            agent_preset: Option<String>,
+        }
+        const CURRENT_FORMAT_VERSION: u64 = 4;
+        let raw = RawHeader::deserialize(deserializer)?;
+        if raw.version != CURRENT_FORMAT_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported session format version {} (this build reads version {CURRENT_FORMAT_VERSION})",
+                raw.version
+            )));
+        }
+        Ok(Self {
+            version: raw.version,
+            id: raw.id,
+            created_at: raw.created_at,
+            cwd: raw.cwd,
+            parent_session: raw.parent_session,
+            is_seeded: raw.is_seeded,
+            origin: raw.origin,
+            delegation_depth: raw.delegation_depth,
+            agent_preset: raw.agent_preset,
+        })
+    }
 }
 
 /// Coarse product classification of a session's creation origin.
@@ -1356,5 +1405,45 @@ mod tests {
         let appended = serde_json::from_value::<SurfaceOp>(serde_json::json!("append"))
             .unwrap_or_else(|_| panic!("append marker must decode"));
         assert_eq!(appended, SurfaceOp::Append(AppendOp));
+    }
+
+    /// The header's format-version admission (foundation.md item 14):
+    /// deserialization refuses any version but 4, keeping the typed face
+    /// aligned with the persistence layer's foreign-format refusal.
+    #[test]
+    fn session_header_deserialize_admits_only_version_four() {
+        let header = serde_json::json!({
+            "version": 4, "id": "s-1", "createdAt": 1, "isSeeded": false
+        });
+        let parsed: SessionHeader = serde_json::from_value(header)
+            .unwrap_or_else(|error| panic!("v4 header decodes: {error}"));
+        assert_eq!(parsed.version, 4);
+
+        for foreign in [3_u64, 5, 0] {
+            let header = serde_json::json!({
+                "version": foreign, "id": "s-1", "createdAt": 1, "isSeeded": false
+            });
+            let error = serde_json::from_value::<SessionHeader>(header)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("unsupported session format version"),
+                "foreign version {foreign} refuses with the format text, got: {error}"
+            );
+        }
+        // Round trip: the serialized shape still carries version 4 verbatim.
+        let json = serde_json::to_value(&parsed).unwrap_or_default();
+        assert_eq!(json["version"], serde_json::json!(4));
+        // Fractionally-equal 4.0: the physical face admits it (bit-equality
+        // compare, dsh `version === 4` semantics); the typed face refuses
+        // (serde's u64 visitor rejects a floating-point number). No writer
+        // produces 4.0 (both fr and dsh serialize the integer), so the
+        // asymmetry is cross-face only and lands on the refusal side of the
+        // same fail-closed posture — pinned here so a serde change that
+        // quietly admits 4.0 is caught.
+        let fractional = serde_json::json!({
+            "version": 4.0, "id": "s-1", "createdAt": 1, "isSeeded": false
+        });
+        serde_json::from_value::<SessionHeader>(fractional).unwrap_err();
     }
 }

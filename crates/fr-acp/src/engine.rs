@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use fr_wire::acp::{
-    FrameFailure, Id, Incoming, LineBuffer, NotificationFrame, RequestFrame, RpcError, classify,
-    encode_line, error_frame, notification_frame, request_frame, result_frame,
+    FrameFailure, Id, Incoming, LineBuffer, MAX_LINE_BYTES, NotificationFrame, RequestFrame,
+    RpcError, classify, encode_line, error_frame, notification_frame, request_frame, result_frame,
 };
 use serde_json::{Number, Value, json};
 
@@ -121,7 +121,15 @@ impl Inbound for StdioInbound {
                 return Err(format!("stdin read failed: {error}"));
             }
             let read = usize::try_from(read).unwrap_or(0);
-            self.ready.extend(self.buffer.push(&chunk[..read]));
+            match self.buffer.push(&chunk[..read]) {
+                Ok(lines) => self.ready.extend(lines),
+                Err(size) => {
+                    return Err(format!(
+                        "stdin line exceeds the {MAX_LINE_BYTES}-byte cap (got {size}); \
+                         the peer is not speaking the line protocol"
+                    ));
+                }
+            }
         }
     }
 }

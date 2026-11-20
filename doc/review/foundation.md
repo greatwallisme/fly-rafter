@@ -90,9 +90,15 @@
 
 5. `crates/fr-net/src/http.rs:285` — 非 UTF-8 响应头经 `to_str().unwrap_or("")` 变成空串，`HttpResponse::header` 对实际存在的头回答 `Some("")`。响应头在 HTTP/1.1 下允许 obs-text（0x80-0xFF），一旦服务端回 Latin-1 编码的 `Content-Disposition` 文件名，`web_fetch` 会看到空值而非拒绝。
 
+   > **已修（Phase 8）** `fetch_raw` 改 `String::from_utf8_lossy(value.as_bytes())`——obs-text 字节以 U+FFFD 可见保留，存在的头不再塌成空串（钉测 `obs_text_header_values_survive_the_transport`，变异回退→红）。
+
 6. `crates/fr-net/src/http.rs:201` — `pinned()` 传 `window: None`，继承 SSE-gap 裁决。生产路径 `web_fetch_http.rs:417` 已改用 `pinned_with_read_window(.., Some(remaining))`，所以无生产消费者；但公开 API 留了一个「无读超时也无总时限」的构造点，下一个调用者会踩到。建议把 `pinned` 改为 `pub(crate)` 或让它 `#[deprecated]`。
 
+   > **已修（Phase 8）** `pinned()` 构造点整体删除，`pinned_with_read_window` 成为唯一 pinned 入口（窗口必传），文档写明理由；crate 内唯一测试调用点改走显式窗口。workspace 全量构建证明无外部消费者。
+
 7. `crates/fr-net/src/pinned.rs` — `discover_nat64_prefixes` 在每次 `resolve_public_addresses` 时都对 `IPV4ONLY_DISCOVERY_HOST` 做一次真实 DNS 查询（`:137-141`），而 `resolve_public_addresses` 没有成功缓存。`web_fetch` 每个重定向 hop 都走一次，等于每个 hop 两次 DNS。dsh 侧同样如此（同构），但 fr 没有注释说明这是刻意对齐而非疏漏。
+
+   > **已修（Phase 8）** `discover_nat64_prefixes` 文档写明「刻意不缓存 = dsh 同构 + 安全面理由（过期前缀集会在网络变更后误分类 NAT64）」；钉测 `nat64_discovery_runs_once_per_resolution_without_caching` 计数 lookup（变异：插 OnceLock 缓存→红）。
 
 ## 问题清单 · fr-wire
 
@@ -139,15 +145,27 @@
 
 11. `crates/fr-wire/src/message.rs:113` 等 — `#[serde(flatten)] extra` 序列化时排在固定字段之后，所以从日志读出的消息重新编码后**键序与原写入不同**。`serde_json` 开了 `preserve_order`，键序影响逐字节对拍（`deriveMessages` 的「逐字节可重现」承诺靠锚点测试）。建议确认 golden 对拍是否会因此误报；若会，需要在读入时把 `extra` 的键合并回固定位置。
 
+   > **已核对（Phase 8，不改行为）** golden 对拍不会误报：`crates/fr/tests/golden_session.rs` 的比较是 field-path 集合（`shapes()` 走 `BTreeSet`），`fr-session` golden 测试比较 `Message` 语义相等（`PartialEq`），两者都不读键序；「逐字节可重现」锚点无字节对拍测试。实测 `serde(flatten)` 的行为（钉测 `extra_fields_re_encode_after_the_fixed_fields`）：消息信封固定字段是闭集（extras 全落在 `source` 对象内、按插入序排在 `kind` 之后），属性被钉测固化——serde 升级若悄悄改变该行为即红。
+
 12. `crates/fr-wire/src/base64.rs:90` — 解码器不校验被丢弃的低位，也不要求 padding 之后必须是字符串结尾。实证：`"Zg==Zm9v"` 解出 `[102,102,111,111]`（即 base64 **拼接**被当作合法），`"Zh=="` 解出 `[102]`（`0x68` 的低 4 位非零，标准编码器永远不会产出）。消费者包括 `fr-mcp-core/src/admission.rs:69`（附件字节）。建议：要求「`=` 必须在最后一组」且「非末组不得出现 `=`」，并校验末组的被丢弃位为 0。
+
+   > **已修（Phase 8）** 三规则齐：padding 只许出现在整串最后一组（拼接 `Zg==Zm9v` 拒绝于首个 `=`）、丢弃位必须为零（`Zh==`/`Zm9=` 拒绝，值+位置进错误）、外加编码器全量回环钉测（0-64 字节编码全部可解码）。变异回退→红。
 
 13. `crates/fr-wire/src/stream.rs:112` — `TextChunks`/`ReasoningChunks`/`ToolCallChunks` 的 `dt`/`texts`/`args` 长度在类型层无约束。消费者 `fr-llm/src/assistant_stream.rs:598-604` 做了一次 `dt.len() != fragments.len() - 1` 检查并返回 `None`，`expand_assistant_stream`（`:479-502`）做了完整校验——所以读路径是防御的。但 `AssistantStreamRecord` 是公开 wire 类型，任何第三方消费者都可能直接 `dt[i]`。建议在 `stream.rs` 提供 `struct PackedRun` 把所有三者绑成一个类型，让「一个 gap 一个成员」不可表达地违反。
 
+   > **已修（Phase 8）** `PackedRun` 落地（`bind`/`from_record`：`dt.len() == members-1` 可构造即真）；wire serde 形状不动（dsh 1:1 兄弟数组），枚举文档写明不变量与 PackedRun 的证人角色。钉测 `packed_run_binds_only_well_formed_runs`。
+
 14. `crates/fr-wire/src/event.rs:116` — `SessionHeader.version` 是裸 `u64`，文档说「always 4 today」，但类型不设限、也没有 `Deserialize` 准入。持久化层的 `refuse_foreign_format_version`（`persist/header_line.rs:103-117`）做了检查，非持久化入口没有。同第 9 条。
+
+   > **已修（Phase 8）** 手写 `Deserialize`（内部 RawHeader 解码后 version != 4 即 decode error，文案对齐持久化层的 foreign-format 拒绝形状）；钉测 `session_header_deserialize_admits_only_version_four`（3/5/0 拒绝 + v4 往返），变异回退→红。
 
 15. `crates/fr-wire/src/acp.rs:343` — `LineBuffer::push` 把未终止字节无限追加进 `self.pending`，无单行上限。`fr-acp`/`fr-sdk` 都从 stdin 喂它（`fr-acp/src/engine.rs:124`、`fr-sdk/src/engine.rs:121`），一个不吐换行的对端可以让宿主进程内存无限增长。dsh 侧（`packages/sdk/protocol/src/transport.ts:175-178`）同样无上限——同构，但 fr 是长驻进程，风险更高。建议加一个显式行上限并返回 `FrameFailure`。
 
+   > **已修（Phase 8）** 两份 `LineBuffer`（fr-wire acp 与 fr-sdk codec）各加 `MAX_LINE_BYTES = 16 MiB`（与宿主 reply 面同界）：`push` 超限返回 `Err(超限字节数)`，两消费方 engine 的读循环接住即 fail-closed（stdin 失败文本带 cap 与实际值，shutdown 退出 1）。钉测双侧（恰好 cap 缓冲、+1 拒绝、完整超限行照常闭合），变异删 cap→红。
+
 16. `crates/fr-wire/src/services.rs:547` — `session-projections::METHOD_RELEASE_BY_OWNER = 1009` 与 `session-persistence::METHOD_PERSISTED_REQUEST_HEADER = 1009` 数值相同。**核查结论：不是冲突**。两个 service 名不同，`fr-session` 的 dispatch 只路由自己的 13 个选择子、其余一律 `unknown session-persistence method`（`plugin_shell.rs:298-303`），`fr-session-projections` 独立 provide 自己的 service。数字复用有文档依据（`services.rs:504-506`、`CLAUDE.md:8`）。此候选**驳回**，但建议在 `services.rs` 的两个 1009 旁边各加一句「与另一 service 的 1009 同值，按 service 名分派，不冲突」，免得下一个读者或静态检查重复报。
+
+   > **已修（Phase 8，按建议的注释项）** 两个 1009（`session-persistence::METHOD_PERSISTED_REQUEST_HEADER` 与 `session-projections::METHOD_RELEASE_BY_OWNER`；另 `fs::METHOD_STREAM_TEXT` 同值一并注明）各加「同值按 service 名分派，不冲突」文档。
 
 ## 问题清单 · fr-schema
 
@@ -177,6 +195,8 @@
 
 19. `crates/fr-schema/src/lib.rs:48` — `validate_plugin_config` 只把 `violation.message` 拼进错误串，丢弃 `violation.path`。嵌套配置组的违规时报错是 `fr-tui config: expected string`，无法定位到是哪个键。`Violation.path` 就是为此而生的字段（`schema.rs:218-220` 的文档）。这是所有插件激活失败的共享诊断面，改一行即可（`format!("{}: {}", violation.path, violation.message)`）。
 
+   > **已修（Phase 8）** 非 path 违规改 `"{path}: {message}"`（path 空保持裸 message，不出悬空分隔符）；钉测断言 `fr-tool-lsp config: max-locations: …` 形状 + 无悬空 `: :`，变异回退→红。
+
 ## 问题清单 · fr-timeout
 
 ### P1
@@ -202,6 +222,8 @@
 ### P2
 
 21. `crates/fr-timeout/src/lib.rs:119` — `clamp_timeout` 只校验调用方 hint，不校验 `def`。若 `def` 是 `NAN`/`0`/负数，`f64::min(NAN, max)` 返回 `NAN`，`Some(NAN)` 一路传到 `Duration::from_millis`。**核查结论：生产路径已被堵住**——`fr-shell/src/executors.rs:334-345` 与 `fr-ptc/src/config.rs:189-200` 都在配置层 `assert_positive_finite` 了 `timeout_ms`/`max_timeout_ms`。所以这是「库函数语义不完整」而非可达缺陷。建议在 `clamp_timeout` 文档里明确「`def` 由调用方的配置校验负责」，或顺手加一行 `debug_assert`。
+
+   > **已修（Phase 8，按建议双管）** 文档写明「`def`/`max` 由调用方配置层负责（生产两调用方已在 config admission 校验）」+ `debug_assert!` 双断言（def/max 正有限），测试补契约形状断言。
 
 ---
 

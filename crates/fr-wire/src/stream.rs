@@ -97,6 +97,12 @@ pub enum StreamChunk {
 /// Delta chunks pack into runs (`time0` start timestamp, `dt` inter-event
 /// gaps, packed payloads); every never-packed chunk type stays a raw `chunk`
 /// record holding the exact original chunk.
+///
+/// The packed variants keep `dt` and the payload members as separate
+/// `Vec`s on the wire (dsh 1:1 shapes), so their length relationship
+/// (`dt.len() == members - 1`) is not expressible in the wire type itself;
+/// [`PackedRun`] is the constructor-side witness that binds them (and
+/// `fr-llm`'s `expand_assistant_stream` re-checks at the durable boundary).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AssistantStreamRecord {
@@ -154,6 +160,58 @@ pub enum AssistantStreamRecord {
         /// The exact original chunk.
         chunk: StreamChunk,
     },
+}
+
+/// The pack invariant of one packed run: `dt` carries exactly one gap per
+/// pair of consecutive members (`dt.len() == members - 1`).
+///
+/// The wire type cannot bind `dt` to the payload member count (dsh keeps
+/// them as sibling arrays), so third-party consumers of the public
+/// `AssistantStreamRecord` face can hold structurally-broken runs. This
+/// type makes the invariant constructible-only-when-true: build one from
+/// the record's members and the type carries the proof
+/// (foundation.md item 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedRun<'a> {
+    /// The inter-event gaps (exactly `members - 1` of them).
+    dt: &'a [i64],
+    /// The packed member count.
+    members: usize,
+}
+
+impl<'a> PackedRun<'a> {
+    /// Binds a run's gaps to its member count; `None` when the run is
+    /// structurally broken (`dt.len() != members - 1`).
+    #[must_use]
+    pub fn bind(dt: &'a [i64], members: usize) -> Option<Self> {
+        (dt.len() == members.saturating_sub(1)).then_some(Self { dt, members })
+    }
+
+    /// The validated gaps.
+    #[must_use]
+    pub const fn dt(&self) -> &'a [i64] {
+        self.dt
+    }
+
+    /// The validated member count.
+    #[must_use]
+    pub const fn members(&self) -> usize {
+        self.members
+    }
+
+    /// Binds whichever packed run the record carries; a raw `chunk` record
+    /// has no packed run and answers `None`.
+    #[must_use]
+    pub fn from_record(record: &'a AssistantStreamRecord) -> Option<Self> {
+        match record {
+            AssistantStreamRecord::TextChunks { dt, texts, .. }
+            | AssistantStreamRecord::ReasoningChunks { dt, texts, .. } => {
+                Self::bind(dt, texts.len())
+            }
+            AssistantStreamRecord::ToolCallChunks { dt, args, .. } => Self::bind(dt, args.len()),
+            AssistantStreamRecord::Chunk { .. } => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -233,5 +291,40 @@ mod tests {
             json["replayState"]["response"]["id"],
             serde_json::json!("resp-1")
         );
+    }
+
+    /// The pack invariant bind (foundation.md item 13): [`PackedRun`]
+    /// accepts exactly the dt/members pairs a packer produces and refuses
+    /// the broken shape the reader defends against.
+    #[test]
+    fn packed_run_binds_only_well_formed_runs() {
+        let good = AssistantStreamRecord::ToolCallChunks {
+            time0: 1,
+            index: 0,
+            dt: vec![0, 5],
+            id: ToolCallId::new("c-1"),
+            name: None,
+            args: vec!["{".to_owned(), "}".to_owned(), ",".to_owned()],
+        };
+        let bound = PackedRun::from_record(&good).expect("well-formed run binds");
+        assert_eq!(bound.members(), 3);
+        assert_eq!(bound.dt(), &[0, 5]);
+
+        // A structurally broken run (fewer gaps than members minus one)
+        // refuses to bind: the invariant is constructible only when true.
+        let broken = AssistantStreamRecord::TextChunks {
+            time0: 1,
+            index: 0,
+            dt: vec![0],
+            texts: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
+        };
+        assert!(PackedRun::from_record(&broken).is_none());
+
+        // A raw chunk record has no packed run.
+        let raw = AssistantStreamRecord::Chunk {
+            time: 1,
+            chunk: StreamChunk::Other(crate::content::RawObject::new()),
+        };
+        assert!(PackedRun::from_record(&raw).is_none());
     }
 }

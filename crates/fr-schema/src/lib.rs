@@ -34,7 +34,11 @@ pub use schema::{
 /// # Errors
 ///
 /// Returns the joined violation messages when the config violates the
-/// declared rail, so the activation failure carries the reason.
+/// declared rail, so the activation failure carries the reason. Each
+/// detail carries the violation's dot path when one exists, so a nested
+/// group's failure names the offending key (the `Violation.path` field
+/// exists for exactly this; dropping it made every nested failure
+/// unlocatable — foundation.md item 19).
 pub fn validate_plugin_config(plugin: &str, value: &serde_json::Value) -> Result<(), String> {
     let Some(schema) = lookup(plugin) else {
         return Ok(());
@@ -43,9 +47,59 @@ pub fn validate_plugin_config(plugin: &str, value: &serde_json::Value) -> Result
     if violations.is_empty() {
         return Ok(());
     }
-    let details: Vec<&str> = violations
+    let details: Vec<String> = violations
         .iter()
-        .map(|violation| violation.message.as_str())
+        .map(|violation| {
+            if violation.path.is_empty() {
+                violation.message.clone()
+            } else {
+                format!("{}: {}", violation.path, violation.message)
+            }
+        })
         .collect();
     Err(format!("{plugin} config: {}", details.join("; ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_plugin_config;
+
+    /// The failure text names the offending key: `Violation.path` rides in
+    /// the detail so a nested group's violation is locatable (foundation.md
+    /// item 19).
+    #[test]
+    fn config_failures_carry_the_violation_path() {
+        // fr-tool-lsp's max-locations is a number; a string value violates.
+        let error = validate_plugin_config(
+            "fr-tool-lsp",
+            &serde_json::json!({ "max-locations": "many" }),
+        )
+        .expect_err("a string where a number belongs violates");
+        assert!(
+            error.contains("fr-tool-lsp config: max-locations: "),
+            "the path prefixes the message, got: {error}"
+        );
+
+        // A root-level (pathless) violation keeps the bare message form.
+        let error = validate_plugin_config("fr-tool-lsp", &serde_json::json!({ "bogus": 1 }))
+            .expect_err("an unknown key violates");
+        assert!(
+            error.contains("fr-tool-lsp config: "),
+            "root failures keep the plugin prefix, got: {error}"
+        );
+        assert!(
+            !error.contains(": : "),
+            "an empty path must not render a dangling separator, got: {error}"
+        );
+    }
+
+    /// A clean config still passes.
+    #[test]
+    fn clean_configs_still_pass() {
+        validate_plugin_config(
+            "fr-tool-lsp",
+            &serde_json::json!({ "max-locations": 100.0 }),
+        )
+        .expect("defaults parse");
+    }
 }
