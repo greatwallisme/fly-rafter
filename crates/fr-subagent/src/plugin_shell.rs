@@ -441,11 +441,28 @@ impl ShellState {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             });
-        let depth = session_id
+        let depth = match session_id
             .as_deref()
-            .map_or(Ok(0), |id| self.runtime.manager.header_depth(id))
-            .unwrap_or(0);
-        let max_depth = self.runtime.resolve_max_depth().unwrap_or(0);
+            .map(|id| self.runtime.manager.header_depth(id))
+        {
+            // The persisted header is authoritative: its depth is what the
+            // manager's cap admission compares against.
+            Some(Ok(depth)) => depth,
+            // A refused header read is not "depth zero": reporting zero at
+            // a hard cap would tell the model it still has headroom and
+            // earn an unexplained runtime refusal later. Suppress the text
+            // and leave the failure visible on the diagnostic sink.
+            Some(Err(error)) => {
+                report_diagnostic(&format!("depth context read failed: {error}"));
+                return Value::String(String::new());
+            }
+            // No agent/session id at all is the dsh `context.agent ===
+            // undefined` arm: quiet. Reporting depth zero here would let a
+            // zero cap announce "current 0, maximum 0" to an unrelated
+            // context.
+            None => return Value::String(String::new()),
+        };
+        let max_depth = self.runtime.resolve_max_depth();
         Value::String(crate::tools::depth_context_text(
             &self.default_tool_name,
             depth,
@@ -898,17 +915,17 @@ pub(crate) unsafe extern "C" fn setup(
         },
     ));
     if let Err(error) = register_all(&outbound, &manager, row.model_selection, &row.tool_name) {
-        report_setup_failure(&error);
+        report_diagnostic(&error);
         return std::ptr::null_mut();
     }
     if let Err(error) = register_builtin_providers(&manager) {
-        report_setup_failure(&error);
+        report_diagnostic(&error);
         return std::ptr::null_mut();
     }
     // The runtime owns the manager by value; the shell reaches the
     // manager's watch-face methods through the runtime.
     let Ok(manager) = Arc::try_unwrap(manager) else {
-        report_setup_failure("manager Arc held during setup");
+        report_diagnostic("manager Arc held during setup");
         return std::ptr::null_mut();
     };
     let runtime = Runtime::new(manager, row.tool_depth, row.model_selection);
@@ -941,9 +958,9 @@ fn require_json(
     serde_json::from_slice(&reply).map_err(|error| format!("provider reply decode failed: {error}"))
 }
 
-/// The activation-failure diagnostic sink (one stderr line, the
-/// deployment warning surface).
-fn report_setup_failure(message: &str) {
+/// The plugin's diagnostic sink (one stderr line: activation failures
+/// and refused reads the model must not silently mis-read).
+fn report_diagnostic(message: &str) {
     let _ = writeln!(std::io::stderr(), "fr: subagent: {message}");
 }
 
@@ -1352,6 +1369,58 @@ mod tests {
         );
     }
 
+    /// A refused session read must not be read as "depth zero": with a
+    /// zero cap that reading prints "current 0, maximum 0", telling a model
+    /// that cannot delegate that it is exactly at its limit for no reason.
+    /// An answered read at the same cap still speaks, so the silence is
+    /// tied to the refusal rather than to the cap.
+    #[test]
+    fn the_depth_context_distinguishes_a_refused_read_from_depth_zero() {
+        let at = |shell: &super::ShellState, context: serde_json::Value| {
+            let request = serde_json::json!({ "context": context });
+            let reply = shell
+                .serve(
+                    wire::METHOD_CONTEXT_DEPTH_TEXT,
+                    &serde_json::to_vec(&request).expect("the request encodes"),
+                )
+                .expect("the context provider answers");
+            serde_json::from_slice::<serde_json::Value>(&reply).expect("the reply is JSON")
+        };
+        let observation = br#"{"source":"live","inheritedEventCount":0,"events":[]}"#;
+        // Each fixture installs its answer in the shared vtable slot, so
+        // build and query one before the next is constructed.
+        let refused = shell_over_observation_with_statuses(
+            observation,
+            dougong_abi::STATUS_FAILED,
+            crate::manager::ConfiguredDepth::Numeric(0),
+        );
+        assert_eq!(
+            at(&refused, serde_json::json!({ "sessionId": "child-1" })),
+            serde_json::json!(""),
+            "a refused read must not announce 'maximum 0'"
+        );
+        drop(refused);
+        let answered = shell_over_observation_with_statuses(
+            observation,
+            dougong_abi::STATUS_OK,
+            crate::manager::ConfiguredDepth::Numeric(0),
+        );
+        assert_eq!(
+            at(&answered, serde_json::json!({ "sessionId": "child-1" })),
+            serde_json::json!(
+                "Delegation depth for `subagent`: current 0, maximum 0, remaining levels 0. \
+                 Do not call `subagent` at this depth; carry out the work directly."
+            ),
+            "an answered read at the zero cap still speaks"
+        );
+        // An absent session id is the quiet dsh arm (no diagnostic, no text).
+        assert_eq!(
+            at(&answered, serde_json::json!({})),
+            serde_json::json!(""),
+            "no session id is quiet"
+        );
+    }
+
     #[test]
     fn list_agents_render_projects_the_entries_into_dsh_lines() {
         // The render endpoint consumes the execute arm's entry array and
@@ -1398,7 +1467,33 @@ mod tests {
     /// One shell over a fake host vtable: every service require answers
     /// an empty session observation (the listing's only seam call).
     fn test_shell() -> super::ShellState {
-        let outbound = super::Outbound::new(fake_host());
+        shell_over_observation_with_status(
+            br#"{"source":"live","inheritedEventCount":0,"events":[]}"#,
+            dougong_abi::STATUS_OK,
+        )
+    }
+
+    /// One shell whose session-observation require answers `observation`
+    /// with the given host status (a non-OK status scripts a refused read).
+    fn shell_over_observation_with_status(
+        observation: &'static [u8],
+        status: i32,
+    ) -> super::ShellState {
+        shell_over_observation_with_statuses(
+            observation,
+            status,
+            crate::manager::ConfiguredDepth::HostDefault,
+        )
+    }
+
+    /// As [`shell_over_observation_with_status`], with an explicit depth
+    /// policy so a cap can be scripted.
+    fn shell_over_observation_with_statuses(
+        observation: &'static [u8],
+        status: i32,
+        tool_depth: crate::manager::ConfiguredDepth,
+    ) -> super::ShellState {
+        let outbound = super::Outbound::new(fake_host_answering(observation, status));
         let seams: std::sync::Arc<dyn crate::manager::Seams> =
             std::sync::Arc::new(super::WireSeams::new(outbound));
         let manager = crate::manager::Manager::new(
@@ -1408,26 +1503,34 @@ mod tests {
                 max_active: 8,
             },
         );
-        let runtime = crate::runtime::Runtime::new(
-            manager,
-            crate::manager::ConfiguredDepth::HostDefault,
-            false,
-        );
+        let runtime = crate::runtime::Runtime::new(manager, tool_depth, false);
         super::ShellState {
             runtime,
             default_provider: "spawn".to_owned(),
-            tool_depth: crate::manager::ConfiguredDepth::HostDefault,
+            tool_depth,
             outbound,
             default_tool_name: "subagent".to_owned(),
         }
     }
 
-    /// A fake host whose every require answers an empty session
-    /// observation and whose other entries are inert no-ops.
-    fn fake_host() -> dougong_abi::HostExports {
-        /// The empty observation every require answers (the fake host).
-        const OBSERVATION: &[u8] = br#"{"source":"live","inheritedEventCount":0,"events":[]}"#;
+    // The answer a `fake_host_answering` fixture serves from its
+    // `extern "C"` entry (which cannot capture): the observation bytes and
+    // the host status, installed per fixture construction.
+    thread_local! {
+        static ANSWER: std::cell::RefCell<Option<(&'static [u8], i32)>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
+    /// A fake host whose session require answers `observation` with
+    /// `status` and whose other entries are inert no-ops.
+    fn fake_host_answering(observation: &'static [u8], status: i32) -> dougong_abi::HostExports {
+        // The extern "C" entry cannot capture; the answer rides a thread-local
+        // slot the shell installs for the lifetime of this fixture.
+        ANSWER.with(|slot| *slot.borrow_mut() = Some((observation, status)));
+        #[allow(
+            clippy::items_after_statements,
+            reason = "the fixture entry reads the thread-local installed above"
+        )]
         unsafe extern "C" fn fake_require(
             _host: *mut std::os::raw::c_void,
             _service: *const u8,
@@ -1439,15 +1542,20 @@ mod tests {
             cap: usize,
             out_len: *mut usize,
         ) -> i32 {
-            let written = OBSERVATION.len().min(cap);
+            let (observation, status) = ANSWER.with(|slot| {
+                slot.borrow()
+                    .map(|answer| (answer.0, answer.1))
+                    .unwrap_or((&[], dougong_abi::STATUS_FAILED))
+            });
+            let written = observation.len().min(cap);
             // SAFETY: the caller-owned buffer contract guarantees `cap`
             // writable bytes at `out_buf` and a valid `out_len` slot, and
             // `written <= cap` bounds both writes.
             unsafe {
-                std::ptr::copy_nonoverlapping(OBSERVATION.as_ptr(), out_buf, written);
+                std::ptr::copy_nonoverlapping(observation.as_ptr(), out_buf, written);
                 *out_len = written;
             }
-            dougong_abi::STATUS_OK
+            status
         }
 
         dougong_abi::HostExports {

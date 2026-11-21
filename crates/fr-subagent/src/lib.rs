@@ -47,6 +47,12 @@ pub mod catalog_gen;
 #[cfg(test)]
 mod manager_tests;
 
+// The generated catalog constants' drift gate: scripts/generate-tool-catalog.py
+// regenerates both the builtin and the subagent artifacts, so `--check`
+// here verifies the subagent half (the fr-tools-builtin judgment).
+#[cfg(test)]
+mod verify;
+
 // The dylib export table lives in its own module (the 18b CGU
 // co-location finding): the version script promotes the export symbol to
 // a GC root in every cdylib link, so its codegen unit must never share

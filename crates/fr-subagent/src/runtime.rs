@@ -39,11 +39,7 @@ impl Runtime {
     /// `resolveMaxDepth`).
     #[must_use]
     pub const fn resolve_max_depth(&self) -> Option<u64> {
-        match self.tool_depth {
-            ConfiguredDepth::ProviderManaged => None,
-            ConfiguredDepth::Numeric(value) => Some(value),
-            ConfiguredDepth::HostDefault => Some(self.manager.config().max_depth),
-        }
+        self.tool_depth.resolve(self.manager.config().max_depth)
     }
 
     /// Whether the model-selection tool mounts (dsh

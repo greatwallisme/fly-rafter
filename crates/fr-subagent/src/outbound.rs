@@ -197,7 +197,12 @@ impl WireSeams {
         let reply = self
             .outbound
             .require(service, method, &bytes)
-            .map_err(|(_, detail)| Outbound::message_of(&detail))?;
+            .map_err(|(_, detail)| {
+                format!(
+                    "require {service}.{method} failed: {}",
+                    Outbound::message_of(&detail)
+                )
+            })?;
         serde_json::from_slice(&reply).map_err(|error| format!("reply decode failed: {error}"))
     }
 

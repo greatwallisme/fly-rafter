@@ -227,6 +227,20 @@ impl Engine {
     ) -> Result<Value, RunFailure> {
         loop {
             self.check_cancel();
+            // dsh races `cancelSettled` against the pending request and
+            // settles the run `aborted` without waiting for a cooperative
+            // child. Before settling, drain frames the child has already
+            // written so a `session/request_permission` it issued is
+            // answered rather than abandoned (a client-must-answer
+            // obligation; dsh's onRequest stays live until teardown).
+            if self.cancelled.load(Ordering::Acquire) {
+                self.drain_serviced();
+                return Err(RunFailure {
+                    stage,
+                    category,
+                    cancelled: true,
+                });
+            }
             let (values, sealed) = self.pump().map_err(|_error| RunFailure {
                 stage,
                 category: "transport",
@@ -255,6 +269,23 @@ impl Engine {
                     Handled::Response(_, _) | Handled::Serviced => {}
                 }
             }
+        }
+    }
+
+    /// Answers every frame the child has already written without waiting
+    /// for a response (the cancellation drain): client requests are
+    /// serviced, notifications fold into the output, and responses are
+    /// discarded because the run is settling `aborted`. A read or parse
+    /// failure is swallowed — the cancel path never reports transport
+    /// detail over the caller's `aborted`.
+    fn drain_serviced(&mut self) {
+        let Ok((values, _sealed)) = self.pump() else {
+            return;
+        };
+        for value in values {
+            // Responses are discarded (the run settles aborted); requests
+            // and notifications are the reason to drain at all.
+            let _ = self.handle(&value);
         }
     }
 
@@ -657,5 +688,152 @@ mod tests {
         cancelled.store(true, Ordering::Release);
         let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
         assert_eq!(outcome.stop_reason, "aborted");
+    }
+
+    /// The hang this pins: a stop whose child never answers (the
+    /// `runs`-table and `resident`-table diverging leaves the manager's
+    /// `interrupt` a no-op while only the flag reaches the engine). The
+    /// engine must settle `aborted` on the flag alone rather than polling
+    /// read slices until the process dies.
+    #[test]
+    fn an_uncooperative_child_settles_aborted_on_the_flag_alone() {
+        // The child answers nothing, ever, and never seals its stream.
+        let child = ScriptedChild::new(Box::new(|_frame: &Value, _child: &ScriptedChild| {}));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let engine = Engine::new(
+            Arc::clone(&child) as Arc<dyn Child>,
+            PermissionPolicy::Reject,
+            Arc::clone(&cancelled),
+        );
+        cancelled.store(true, Ordering::Release);
+        let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
+        assert_eq!(outcome.stop_reason, "aborted");
+        assert_eq!(outcome.diagnostic, None);
+        // `session/new` never answered, so no session id exists and the
+        // cancel notification must not be sent; only request frames were
+        // written. Requests carry a non-null `id`; notifications do not.
+        let frames = child.frames();
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.get("id").is_some_and(|id| !id.is_null())),
+            "only request frames; a response-less notification has no id: {frames:?}"
+        );
+    }
+
+    /// A stop that arrives mid-flight (the flag flips after the prompt is
+    /// in flight) must still settle `aborted`, not wait for the child.
+    #[test]
+    fn a_mid_flight_stop_settles_aborted_without_a_response() {
+        let cancelled_handle: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+        let handle = Arc::clone(&cancelled_handle);
+        // Initialize and session/new answer; session/prompt seeds nothing
+        // and flips the cancel flag, so the prompt response never arrives.
+        let responder: Responder = Box::new({
+            let handle = Arc::clone(&handle);
+            move |frame: &Value, child: &ScriptedChild| {
+                let method = frame
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                match method {
+                    "initialize" => child.queue_line(
+                        json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string(),
+                    ),
+                    "session/new" => child.queue_line(
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "s-1" } })
+                            .to_string(),
+                    ),
+                    "session/prompt" => {
+                        if let Some(flag) = handle.lock().expect("flag lock").as_ref() {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let child = ScriptedChild::new(responder);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *cancelled_handle.lock().expect("flag lock") = Some(Arc::clone(&cancelled));
+        let engine = Engine::new(
+            Arc::clone(&child) as Arc<dyn Child>,
+            PermissionPolicy::Reject,
+            cancelled,
+        );
+        let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
+        assert_eq!(outcome.stop_reason, "aborted");
+        // The session exists by then, so the cancel notification is sent.
+        assert!(
+            child.frames().iter().any(|frame| {
+                frame.get("method").and_then(Value::as_str)
+                    == Some(fr_wire::acp::methods::AGENT_SESSION_CANCEL)
+            }),
+            "the in-flight stop notifies the live session"
+        );
+    }
+
+    /// A permission request the child wrote just before the stop is
+    /// answered, not abandoned: the draining settle services queued client
+    /// requests (the ACP client-must-answer obligation).
+    #[test]
+    fn a_queued_permission_request_is_answered_by_the_cancel_drain() {
+        let cancelled_handle: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+        let handle = Arc::clone(&cancelled_handle);
+        let responder: Responder = Box::new(move |frame: &Value, child: &ScriptedChild| {
+            let method = frame
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let id = frame.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => child
+                    .queue_line(json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()),
+                "session/new" => child.queue_line(
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "s-1" } })
+                        .to_string(),
+                ),
+                "session/prompt" => {
+                    // The child also queued a permission request, then the
+                    // stop lands before its response.
+                    child.queue_line(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": "perm-1",
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": "s-1",
+                                "toolCall": { "toolCallId": "c-1", "kind": "execute" },
+                                "options": [
+                                    { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
+                                ],
+                            },
+                        })
+                        .to_string(),
+                    );
+                    if let Some(flag) = handle.lock().expect("flag lock").as_ref() {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
+                _ => {}
+            }
+        });
+        let child = ScriptedChild::new(responder);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *cancelled_handle.lock().expect("flag lock") = Some(Arc::clone(&cancelled));
+        let engine = Engine::new(
+            Arc::clone(&child) as Arc<dyn Child>,
+            PermissionPolicy::Reject,
+            cancelled,
+        );
+        let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
+        assert_eq!(outcome.stop_reason, "aborted");
+        let answer = child
+            .frames()
+            .into_iter()
+            .find(|frame| frame.get("id").and_then(Value::as_str) == Some("perm-1"))
+            .expect("the queued permission request is answered during the drain");
+        assert_eq!(answer["result"]["outcome"], "cancelled");
     }
 }

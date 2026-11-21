@@ -144,13 +144,10 @@ pub struct SubagentResult {
     pub diagnostic: Option<String>,
 }
 
-/// The model-facing delegation-scope statement for every in-process
-/// child (dsh `SUBAGENT_DELEGATION_CONTEXT`, verbatim).
-pub const SUBAGENT_DELEGATION_CONTEXT: &str = "You are a delegated subagent: your permission \
-scope was fixed when you were started and cannot be widened from inside this session — \
-operations that require approval are rejected automatically. When the task needs access \
-beyond that scope, do not retry the denied operation; state the limitation in your reply so \
-the delegating agent can handle it.";
+/// The model-facing delegation-scope statement is generated from the dsh
+/// child-agent source (PRD 22: prompt constants are script-extracted, not
+/// hand-copied); the constant lives in [`crate::catalog_gen`].
+pub use crate::catalog_gen::SUBAGENT_DELEGATION_CONTEXT;
 
 /// The adjacent-Agent return guidance appended to a continuable child's
 /// initial task (dsh `withContinuableReturnGuidance`, verbatim).
@@ -322,11 +319,16 @@ mod tests {
 
     #[test]
     fn the_delegation_context_is_the_dsh_verbatim_text() {
-        assert!(SUBAGENT_DELEGATION_CONTEXT.starts_with(
+        // Full-text equality, not a prefix/suffix probe: a mid-string
+        // drift is exactly what a starts_with + ends_with pair misses.
+        assert_eq!(
+            SUBAGENT_DELEGATION_CONTEXT,
             "You are a delegated subagent: your permission scope was fixed when you were \
-                 started and cannot be widened"
-        ));
-        assert!(SUBAGENT_DELEGATION_CONTEXT.ends_with("can handle it."));
+             started and cannot be widened from inside this session — operations that require \
+             approval are rejected automatically. When the task needs access beyond that \
+             scope, do not retry the denied operation; state the limitation in your reply so \
+             the delegating agent can handle it."
+        );
     }
 
     #[test]

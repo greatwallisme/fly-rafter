@@ -377,10 +377,16 @@ pub const fn delegation_section_text() -> &'static str {
 message and continue useful work while they run."
 }
 
-/// The depth-context text at the cap (dsh `tool:subagent:depth` text,
-/// verbatim; empty below the cap).
+/// The depth-context text at the cap (dsh `tool:subagent:depth` text).
+///
+/// Empty below the cap, and empty when the provider owns the budget:
+/// dsh returns `''` for an `undefined` cap rather than announcing a cap
+/// of zero.
 #[must_use]
-pub fn depth_context_text(tool_name: &str, depth: u64, max_depth: u64) -> String {
+pub fn depth_context_text(tool_name: &str, depth: u64, max_depth: Option<u64>) -> String {
+    let Some(max_depth) = max_depth else {
+        return String::new();
+    };
     if depth < max_depth {
         return String::new();
     }
@@ -404,12 +410,7 @@ pub fn assert_provider_configuration(
     host_max_depth: u64,
     wants_model_selection: bool,
 ) -> Result<(), String> {
-    let numeric = match tool_depth {
-        ConfiguredDepth::ProviderManaged => None,
-        ConfiguredDepth::Numeric(value) => Some(value),
-        ConfiguredDepth::HostDefault => Some(host_max_depth),
-    };
-    if numeric.is_some() && !capabilities.depth_limit {
+    if tool_depth.resolve(host_max_depth).is_some() && !capabilities.depth_limit {
         return Err(format!(
             "tool-subagent: provider \"{provider_name}\" cannot enforce maxDepth (no depthLimit \
              capability) — set maxDepth: 'provider-managed' to leave the recursion budget to the \
@@ -766,5 +767,32 @@ mod tests {
             false,
         )
         .expect("a depth-capable provider passes the numeric cap");
+    }
+
+    /// The depth vocabularies were two enums each re-deriving the same
+    /// three-way mapping; this pins the single face every consumer now
+    /// shares (the runtime, the mount assertion, and the context text).
+    #[test]
+    fn the_single_depth_resolution_covers_every_policy() {
+        use crate::manager::ConfiguredDepth;
+        assert_eq!(ConfiguredDepth::HostDefault.resolve(7), Some(7));
+        assert_eq!(ConfiguredDepth::Numeric(3).resolve(7), Some(3));
+        assert_eq!(ConfiguredDepth::ProviderManaged.resolve(7), None);
+    }
+
+    /// dsh returns no depth-context text at all when the provider owns
+    /// the budget (`maxDepth === undefined`), so the cap of zero must
+    /// never reach the model as "remaining levels 0".
+    #[test]
+    fn a_provider_managed_budget_stays_silent_at_any_depth() {
+        assert_eq!(super::depth_context_text("subagent", 0, None), "");
+        assert_eq!(super::depth_context_text("subagent", 5, None), "");
+        // A numeric cap still speaks at the cap and stays quiet below it.
+        assert_eq!(super::depth_context_text("subagent", 0, Some(1)), "");
+        assert_eq!(
+            super::depth_context_text("subagent", 1, Some(1)),
+            "Delegation depth for `subagent`: current 1, maximum 1, remaining levels 0. \
+             Do not call `subagent` at this depth; carry out the work directly."
+        );
     }
 }

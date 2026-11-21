@@ -728,6 +728,52 @@ def extract_subagent_section(source):
     return head, tail
 
 
+def extract_subagent_delegation_context(source):
+    """Extracts the `SUBAGENT_DELEGATION_CONTEXT` statement: the dsh
+    child-agent runtime-context text, written as a `+`-joined chain of
+    single-quoted literals.
+
+    The anchor is line-anchored (`^export const NAME` with a statement
+    end) so a prefix sibling such as `SUBAGENT_DELEGATION_CONTEXT_UNUSED`
+    can never be matched, and every `+`-joined term must be a literal:
+    an identifier or call spliced into the chain refuses instead of being
+    silently deleted from the emitted text.
+    """
+    # The chain splitter below looks for `'\n`; a CRLF checkout must read
+    # the same statements rather than fail as "never terminates".
+    source = source.replace("\r\n", "\n")
+    anchor = re.search(r"^export const SUBAGENT_DELEGATION_CONTEXT(?=[\s=:])", source, re.M)
+    if anchor is None:
+        raise ExtractError("child-agent source carries no SUBAGENT_DELEGATION_CONTEXT")
+    equals = source.find("=", anchor.end())
+    if equals < 0:
+        raise ExtractError("SUBAGENT_DELEGATION_CONTEXT has no initializer")
+    # The chain runs to the first line whose literal ends the statement
+    # (the following trimmed line does not continue with `+`).
+    end = source.find("'\n", equals)
+    while end >= 0 and source[end + 2:].lstrip().startswith("+"):
+        end = source.find("'\n", end + 2)
+    if end < 0:
+        raise ExtractError("SUBAGENT_DELEGATION_CONTEXT never terminates")
+    chain = source[equals + 1:end + 2]
+    # Term-by-term: each `+`-joined term must be exactly one literal, so a
+    # non-literal segment cannot be dropped without failing here.
+    terms = [term.strip() for term in re.split(r"\+", chain)]
+    literals = []
+    for term in terms:
+        if not term:
+            continue
+        match = re.fullmatch(r"'((?:[^'\\]|\\.)*)'", term)
+        if match is None:
+            raise ExtractError(
+                f"SUBAGENT_DELEGATION_CONTEXT term {term[:40]!r} is not a plain string literal"
+            )
+        literals.append(ts_unescape(match.group(1)))
+    if not literals:
+        raise ExtractError("SUBAGENT_DELEGATION_CONTEXT parses no literals")
+    return "".join(literals)
+
+
 def brand_map(text):
     """The FR_ prefix ruling: the managed-variable prefix alone maps."""
     return text.replace("$env:DSH_", "$env:FR_").replace("DSH_", "FR_")
@@ -1009,6 +1055,20 @@ def emit():
     )
     subagent_blocks.append(
         f"pub const SUBAGENT_SECTION_TEXT_TAIL: &str = {raw_literal(brand_map(tail))};\n"
+    )
+    with open(
+        os.path.join(source_root, "packages", "subagent", "subagent", "src", "child-agent.ts"),
+        encoding="utf-8",
+    ) as handle:
+        child_agent = handle.read()
+    delegation_context = brand_map(extract_subagent_delegation_context(child_agent))
+    subagent_blocks.append(
+        "\n/// The `subagent:delegation` runtime-context statement every in-process"
+        " child carries (the dsh `SUBAGENT_DELEGATION_CONTEXT` constant in"
+        " child-agent.ts, source-verbatim).\n"
+    )
+    subagent_blocks.append(
+        f"pub const SUBAGENT_DELEGATION_CONTEXT: &str = {raw_literal(delegation_context)};\n"
     )
     subagent_generated = "".join(subagent_blocks)
     lsp_generated = "".join(lsp_blocks)

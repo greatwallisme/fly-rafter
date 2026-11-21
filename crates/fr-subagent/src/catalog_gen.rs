@@ -117,3 +117,6 @@ pub const SUBAGENT_SECTION_TEXT_HEAD: &str = r"Start independent delegations wit
 /// The `tool:subagent` prompt-section text after the visible-names interpolation (the dsh source template, source-verbatim).
 pub const SUBAGENT_SECTION_TEXT_TAIL: &str =
     r" together in one assistant message and continue useful work while they run.";
+
+/// The `subagent:delegation` runtime-context statement every in-process child carries (the dsh `SUBAGENT_DELEGATION_CONTEXT` constant in child-agent.ts, source-verbatim).
+pub const SUBAGENT_DELEGATION_CONTEXT: &str = r"You are a delegated subagent: your permission scope was fixed when you were started and cannot be widened from inside this session — operations that require approval are rejected automatically. When the task needs access beyond that scope, do not retry the denied operation; state the limitation in your reply so the delegating agent can handle it.";

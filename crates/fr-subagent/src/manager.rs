@@ -374,15 +374,6 @@ struct Activation {
     owned_children: std::collections::BTreeSet<String>,
 }
 
-/// The delegation-depth resolution input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DepthPolicy {
-    /// No numeric cap (the provider owns enforcement).
-    ProviderManaged,
-    /// The explicit non-negative cap.
-    Numeric(u64),
-}
-
 /// The resolved child route (dsh `resolveChildAgentOptions`).
 #[must_use]
 pub fn resolve_child_route(
@@ -685,16 +676,6 @@ impl Manager {
     #[must_use]
     pub fn is_running(&self, session_id: &str) -> bool {
         self.seams.agent_status(session_id).unwrap_or("idle") == "running"
-    }
-
-    /// Resolves the delegation tool's depth policy against the current
-    /// host setting (dsh `resolveMaxDepth`).
-    #[must_use]
-    pub const fn resolve_max_depth(&self, configured: DepthPolicy) -> Option<u64> {
-        match configured {
-            DepthPolicy::ProviderManaged => None,
-            DepthPolicy::Numeric(value) => Some(value),
-        }
     }
 
     /// Starts one continuable local child and resolves at initial inbox
@@ -2395,6 +2376,10 @@ fn current_provider(manager: &Manager, child_id: &str) -> String {
 
 /// The delegation-depth policy from the tool configuration (dsh
 /// `Config.maxDepth`: a non-negative cap or `'provider-managed'`).
+///
+/// This is the crate's single depth-policy vocabulary (the dsh
+/// `number | 'provider-managed' | undefined`); [`ConfiguredDepth::resolve`]
+/// is the one mapping onto the effective cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfiguredDepth {
     /// Read the current host setting at each delegation.
@@ -2403,6 +2388,20 @@ pub enum ConfiguredDepth {
     Numeric(u64),
     /// The provider owns the recursion budget.
     ProviderManaged,
+}
+
+impl ConfiguredDepth {
+    /// Resolves the effective recursion cap (dsh `resolveMaxDepth`): the
+    /// host default when the row omits `max-depth`, the explicit value,
+    /// or `None` when the provider owns the budget.
+    #[must_use]
+    pub const fn resolve(self, host_max_depth: u64) -> Option<u64> {
+        match self {
+            Self::ProviderManaged => None,
+            Self::Numeric(value) => Some(value),
+            Self::HostDefault => Some(host_max_depth),
+        }
+    }
 }
 
 /// One start request (dsh `SubagentActivationSpec` minus the signal;
