@@ -139,3 +139,15 @@
   - 「`file_store.rs` 的 `root.join(&reference.name)` 存在路径穿越」——`ensure_file_reference` 要求 `reference.name == file_leaf_name(Some(&reference.name))`，而 `file_leaf_name` 剥掉 `/`、`\`，把 `.`/`..` 改写成 `file`，穿越被完整阻断。
   - 「`fr-compaction` 的 `compact-now` 在 `maintenance_begin` 后若 `maintenance_poll` 失败会漏 END」——`maintenance_poll` 用 `unwrap_or(false)` 容错，不构成提前退出；真正的缺口是 panic 与 END 自身失败（P1-4）。
 - **修复切片建议顺序**：P1-2（死锁，生产默认可达）→ P0（配置投递，与 M10 P0 合并成「dylib 配置投递清账」切片）→ P1-5（与 M10 P1-4 合并成「enter-leg-final 补偿帧」切片）→ P1-3（per-session 表回收，与 M06 P1 合并）→ P1-4（MaintenanceWindow RAII）→ P2 连带项 → P3。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+1 条未修项全部处置完毕（Phase 0 盘点前已有 9 条修完、3 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-6 maintenance_end 失败被 ? 上抛，丢失「压缩结果与关闭失败」的区分 | 已修（Phase 16） | `a_window_close_refusal_preserves_the_committed_result`、`a_window_close_refusal_never_shadows_the_failure_class` |
+
+<!-- review-status:end -->

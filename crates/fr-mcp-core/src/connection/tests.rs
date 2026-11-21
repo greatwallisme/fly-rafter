@@ -188,6 +188,8 @@ impl Transport for ConnTransport {
 
 /// The scripted registration guard (the conflict arm).
 type RegisterGuard = Box<dyn Fn(&Value) -> Result<(), String> + Send>;
+/// The scripted unregister guard (the exclusive-registry arm).
+type UnregisterGuard = Box<dyn Fn(&str) -> Result<(), String> + Send>;
 /// The scripted save-image handler.
 type SaveImageHandler = Box<dyn Fn(&Value) -> Result<Value, String> + Send>;
 /// The scripted resolve-model-info handler.
@@ -215,6 +217,8 @@ struct FakeSeams {
     unsections: Mutex<Vec<String>>,
     /// The scripted registration guard (the conflict arm).
     register_tool_guard: Mutex<RegisterGuard>,
+    /// The scripted unregister guard (the exclusive-registry arm).
+    unregister_tool_guard: Mutex<UnregisterGuard>,
     /// The scripted save-image handler.
     save_image_handler: Mutex<SaveImageHandler>,
     /// The scripted resolve-model-info handler.
@@ -238,6 +242,7 @@ impl FakeSeams {
             sections: Mutex::new(Vec::new()),
             unsections: Mutex::new(Vec::new()),
             register_tool_guard: Mutex::new(Box::new(|_| Ok(()))),
+            unregister_tool_guard: Mutex::new(Box::new(|_| Ok(()))),
             save_image_handler: Mutex::new(Box::new(|_| Err("save-image not scripted".to_owned()))),
             model_info_handler: Mutex::new(Box::new(|_, _| {
                 Err("resolve-model-info not scripted".to_owned())
@@ -312,6 +317,10 @@ impl ConnSeams for FakeSeams {
     }
 
     fn unregister_tool(&self, id: &str) -> Result<(), String> {
+        (self
+            .unregister_tool_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))(id)?;
         self.unregistered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -840,7 +849,7 @@ fn reconnect_reuses_the_hub_routing_triple() {
     assert!(generation.tools.lock().is_ok_and(|tools| tools.len() == 1));
 
     // The first generation dies; a fresh one is scripted for the retry.
-    seams.queue_transport(happy_responder(single_tool_list(), None));
+    let _second = seams.queue_transport(happy_responder(single_tool_list(), None));
     first.close();
     wait_for(Duration::from_secs(5), || {
         seams
@@ -1235,15 +1244,23 @@ fn fetch_failure_keeps_old_and_conflict_rolls_back() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    assert_eq!(unregistered, ["mcp__demo__one"], "the partial set unwinds");
+    // The dsh swap order: the previous generation (one, two) disposes
+    // first, then the new registrations run and the conflicted partial
+    // set unwinds. The hub announcement stays (dsh's resync conflict
+    // path never withdraws the server).
+    assert_eq!(
+        unregistered,
+        ["mcp__demo__one", "mcp__demo__two", "mcp__demo__one"],
+        "previous disposes first, then the partial set unwinds"
+    );
     assert_eq!(
         seams
             .hub_unregistered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len(),
-        1,
-        "the hub announcement rolls back with the set"
+        0,
+        "the resync conflict never withdraws the hub announcement"
     );
     connection.dispose();
 }
@@ -1270,6 +1287,114 @@ fn duplicate_raw_name_rejects_sync() {
             "mcp-client(demo): server listed tool \"same\" more than once — invalid tool list"
         ),
         "verbatim refusal: {error}"
+    );
+    connection.dispose();
+}
+
+/// The registry is name-exclusive: a second registration of a live
+/// name refuses (fr-tools `register_scope`). The swap therefore must
+/// dispose the previous generation BEFORE registering the next one — a
+/// register-first order makes every refresh and every reconnect of the
+/// same server hit the duplicate refusal and take the whole server's
+/// tools offline. This test arms a registry-faithful guard (a name
+/// refuses while its id is still live) and drives a reconnect AND a
+/// resync of the same tool name through it.
+#[test]
+fn the_swap_disposes_the_previous_generation_before_registering() {
+    let seams = FakeSeams::new();
+    // Name-exclusivity straight from fr-tools `register_scope`: a name
+    // refuses while its registration is live, unregisters free it.
+    let live: Arc<Mutex<std::collections::BTreeSet<String>>> =
+        Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+    let guard_live = Arc::clone(&live);
+    *seams
+        .register_tool_guard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(move |registration| {
+        let name = registration["name"].as_str().unwrap_or_default().to_owned();
+        let refusal = {
+            let mut names = fr_wire::sync::lock(&guard_live);
+            if names.insert(name.clone()) {
+                None
+            } else {
+                Some(format!(
+                    "tool \"{name}\" is already registered in this scope"
+                ))
+            }
+        };
+        refusal.map_or(Ok(()), Err)
+    });
+    let free_live = Arc::clone(&live);
+    *seams
+        .unregister_tool_guard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Box::new(move |id| {
+        fr_wire::sync::lock(&free_live).remove(id);
+        Ok(())
+    });
+
+    // Reconnect: the first generation registers `alpha` and dies; the
+    // retry registers the SAME name. Only a dispose-first swap survives
+    // the exclusive registry.
+    let first = seams.queue_transport(happy_responder(single_tool_list(), None));
+    let connection = Connection::start(
+        stdio_config("demo", false, 60_000.0),
+        policy(true, 1.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    let second = seams.queue_transport(happy_responder(single_tool_list(), None));
+    first.close();
+    wait_for(Duration::from_secs(5), || {
+        seams
+            .registered_names()
+            .iter()
+            .filter(|name| name.as_str() == "mcp__demo__alpha")
+            .count()
+            >= 2
+    });
+    assert_eq!(
+        connection
+            .live_generation()
+            .expect("the reconnect came back up")
+            .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1,
+        "the reconnected generation serves the tool set through the exclusive registry"
+    );
+
+    // Resync: the refreshed list carries the same `alpha` plus `gamma`;
+    // the swap must dispose the live `alpha` before re-registering it.
+    let mut responder = second
+        .responder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *responder = Box::new(happy_responder(
+        vec![
+            json!({ "name": "alpha", "description": "", "inputSchema": { "type": "object" } }),
+            json!({ "name": "gamma", "description": "", "inputSchema": { "type": "object" } }),
+        ],
+        None,
+    ));
+    drop(responder);
+    second.push_notification(crate::protocol::NOTIFICATION_TOOLS_LIST_CHANGED, &json!({}));
+    wait_for(Duration::from_secs(5), || {
+        seams
+            .registered_names()
+            .contains(&"mcp__demo__gamma".to_owned())
+    });
+    assert!(
+        connection
+            .live_generation()
+            .expect("still live after the resync")
+            .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|tool| tool.public_name == "mcp__demo__gamma"),
+        "the refreshed set serves"
     );
     connection.dispose();
 }

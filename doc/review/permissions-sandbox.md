@@ -81,6 +81,7 @@
   3. 通道无界，`session/created` 突发（子代理 spawn 潮）时 pin 排队但不背压。
 - 失败场景：`fr` TUI 里连开 5 个子代理会话后立即 `Ctrl-C` 退出。teardown 与 5 个排队 pin 竞态；若第 2 个 pin 的 `sandbox/mode` append 在服务撤销后仍成功，会话日志出现「会话已创建但权限事实写了两遍」的重复事件，下次 resume 时 `fold_permissions` 取最后一次（无害但污染审计），若失败则只留一行 stderr。
 - 修法：`shutdown` 改为「停收新事件 + 有界等待 stdout 排空（`tx` 关闭即可）+ 报告 worker 的失败计数」；把 worker 的失败通过一条 `diagnostics` 事件或 `ShellState` 的 `Mutex<Vec<String>>` 暴露给内核；通道改 `sync_channel(N)`。
+- **（已修，2026-11-21 review-leftover-remediation Phase 19——本条在分片时漏入，收口阶段补修）**：通道改 `sync_channel(64)`，`submit` 改 `try_send`（满道即 fail-closed 拒绝，插件道绝不停车）；`shutdown` 改「drop(tx) 停收 → 2s 预算轮询 `is_finished` → 超时弃线（drop JoinHandle 分离线程）+ 诊断行」——不再依赖「post-flip require 必失败」的未承诺行为；worker 失败经 `PinFailures`（计数 + 末次 + stderr 行）记录，`teardown` 尾部打印汇总。钉测三条：`a_full_pin_lane_refuses_the_seed_rather_than_parking` / `a_pin_failure_lands_in_the_teardown_record` / `teardown_abandons_a_wedged_pin_worker_within_the_budget`（fixture 钉在 `thread::park` 挂点，非 `recv`——drop(tx) 会解锁 recv，那种形态钉不住裸 join）。变异校验三组红→绿：回退无界通道 → 满道钉测红；summary 恒 None → 记录钉测红；回裸 `join()` → 弃线钉测挂死 EXIT=124。
 
 **4. `fr-guard-timeout` 的 `budgets` 表在内层 execute 监听器短路时泄漏**
 
@@ -140,3 +141,18 @@
   - 「`fr-permission-presets` 的 `CUSTOM_PRESET` 可作为 switch target」——`command_permission`（`lib.rs:520-546`）先 `self.names().contains(&name)`，`custom` 不在 `names()` 里，正确拒绝。
   - 「`fr-sandbox` 的 `provider.rs` 对 `runner_command` 断言 full enforcement 是 fail-open」——dsh `index.ts:400-410` 同形（操作员显式声明即承担），且 `validated()` 强制 `runnerFailureSignatures` 非空（`:203-224`），非 fail-open。
 - **修复切片建议顺序**：P0（配置投递）→ P1-2（审批取消通道）→ P1-4（budgets 表）→ P1-5（runner 失败分类）→ P1-3（PinLane）→ P2 连带项（6/7/9/11 与 P0 同片修，8/10 独立）→ P3。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+4 条未修项全部处置完毕（Phase 0 盘点前已有 7 条修完、3 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P1-3 PinLane worker 在 teardown 后仍可能写日志、失败只进 stderr、通道无界 | **已修（Phase 19 补修（分片时漏入）：`sync_channel(64)` + `try_send` 满道 fail-closed、teardown 2s 预算轮询 `is_finished` 超时弃线+诊断、失败经 `PinFailures` 计数并在 teardown 汇总）** | `a_full_pin_lane_refuses_the_seed_rather_than_parking`、`a_pin_failure_lands_in_the_teardown_record`、`teardown_abandons_a_wedged_pin_worker_within_the_budget` |
+| P1-5 RunnerFailureRule 非门控签名把「命令自己打印 bwrap 字样」误分类为 runner 失败 | 已修（Phase 2） | `a_signature_only_rule_needs_an_empty_stdout_witness` |
+| P2-10 METHOD_CONTEXT_TEXT 对 agent 键的回退掩盖 sessionId 缺失，未知键静默返回空串 | 已修（Phase 18） | `context_text_refuses_an_unknown_carrier_and_reads_both_known_ones`、`the_context_key_set_is_pinned_to_the_serialized_shape` |
+| P3-12 permission-presets 的 current()/pin_initial_permission 每次全量读日志折叠 | 已修（Phase 18） | `the_self_read_folds_the_whole_log_once_and_then_only_the_tail` |
+
+<!-- review-status:end -->

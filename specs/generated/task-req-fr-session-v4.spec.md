@@ -682,7 +682,7 @@ Scenario: 空 assistant 投影为 null
   那么 该 assistant 投影为 null
 
 Scenario: canonicalHeader 空 tools 省略
-  Test: request_header_fold_last_wins_and_canonicalizes
+  Test: canonical_header_omits_empty_tools_and_adapter_defaults
   假设 世代内工具集合为空
   当 生成 canonicalHeader 时
   那么 tools 字段整体省略

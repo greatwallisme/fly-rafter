@@ -267,3 +267,18 @@ config {"bash-local":{"timeout-ms":1234}} → validate=Ok(()) → resolved timeo
 - **探针清单**：`/tmp/fr-review/m12/pgrp_probe.rs`（裸 rustc，符号反转的独立确认）；`crates/fr-shell/tests/m12_chain.rs`（两条 FAIL，真实 `subprocess::spawn` 的终止链）；`crates/fr-shell/tests/m12_probe.rs`（正负号对照，`the_group_probe_matches_a_process_group_with_a_survivor` 通过、幸存者逃逸用例 FAIL）；`crates/fr-shell/tests/m12_config_probe.rs`（FFI 探针，`resolved timeout=60000 (baseline 60000)`）。四者验证后全部删除。
 - **生产树未改**：`git status --porcelain crates/` 为空；探针残留的 `sleep` 进程已 `pkill` 清理（`pgrep -a sleep` 仅剩与本审核无关的既有项）。
 - **验证回执**：`cargo build -p fr-shell` EXIT=0；`cargo clippy -p fr-shell --all-targets -- -D warnings` EXIT=0（零警告）；`cargo test -p fr-shell` = 93 + 1 + 1 passed / 0 failed（三个测试二进制）。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+4 条未修项全部处置完毕（Phase 0 盘点前已有 8 条修完、7 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P1-1 classify_runner_failure 非门控签名把命令自带 bwrap 字样误分类为 sandbox_unavailable | 已修（Phase 2） | `a_signature_only_rule_needs_an_empty_stdout_witness` |
+| P2-1 dispose_all 清空 backends 后无重建路径 | **不修 —— 证伪（2026-11-20 用户裁定）：dsh `disposeAll` 置 `disposing` 且永不复位，re-activation 走新 registry + 新 setup，故「服务在但无 backend」不可观察** | 就地标注 |
+| P2-4 terminal_session.rs 的 expect 全在 FFI 可达栈上，锁中毒后无法自愈 | 已修（Phase 16） | `a_poisoned_session_lock_still_answers` |
+| P2-6 js_number/ms/ms_u64 三份数值转换与调用点重复的「正有限」校验 | 已修（Phase 16） | `the_millisecond_gate_rejects_non_positive_and_non_finite` |
+
+<!-- review-status:end -->

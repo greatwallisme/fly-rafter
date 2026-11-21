@@ -374,9 +374,9 @@ impl ResourceHub {
 
     /// Withdraws one server: removes the name and releases its routing
     /// ownership (the methods stop routing, but their numbers are never
-    /// reissued — [`Self::next_method`] is monotonic), detaching the
-    /// shared tools when the realm empties (the dsh last-disposer
-    /// semantics).
+    /// reissued — the private `next_method` counter is monotonic),
+    /// detaching the shared tools when the realm empties (the dsh
+    /// last-disposer semantics).
     pub fn unregister(&self, realm: RealmKey, server: &str) {
         self.unregister_scoped(realm, None, server);
     }

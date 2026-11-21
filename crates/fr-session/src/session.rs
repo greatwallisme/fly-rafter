@@ -2190,6 +2190,57 @@ mod tests {
     /// unequal — the `JSON.stringify` semantics), the tool array order is
     /// significant, and an absent tool list equals the empty canonical
     /// form.
+    /// The canonical form omits empty tool lists and an empty
+    /// adapter-defaults marker (dsh `canonicalHeader`): the generated
+    /// header carries no empty `tools: []` and no bare `adapterDefaults`
+    /// object. A non-empty tool list survives unchanged (the trim only
+    /// touches the empty shapes).
+    #[test]
+    fn canonical_header_omits_empty_tools_and_adapter_defaults() {
+        use fr_wire::call_config::{AdapterDefaults, ToolSchema};
+        use fr_wire::content::TrueOnly;
+        let config = CallConfig {
+            provider: "p".to_owned(),
+            model: "m".to_owned(),
+            controls: CallControls::default(),
+        };
+        let with_empty = EpochHeader {
+            config: config.clone(),
+            adapter_defaults: Some(AdapterDefaults::default()),
+            tools: Some(Vec::new()),
+        };
+        let canonical = canonical_header(&with_empty);
+        assert!(canonical.tools.is_none(), "empty tools become absent");
+        assert!(
+            canonical.adapter_defaults.is_none(),
+            "an empty adapterDefaults marker becomes absent"
+        );
+
+        let tool = ToolSchema {
+            defer_loading: None,
+            name: "read".to_owned(),
+            description: String::new(),
+            parameters: serde_json::from_str(r#"{"type":"object"}"#).expect("schema object"),
+        };
+        let with_tools = EpochHeader {
+            config,
+            adapter_defaults: Some(AdapterDefaults {
+                reasoning_effort: None,
+                max_tokens: Some(TrueOnly),
+            }),
+            tools: Some(vec![tool.clone()]),
+        };
+        let canonical = canonical_header(&with_tools);
+        assert_eq!(canonical.tools, Some(vec![tool]), "tools survive intact");
+        assert_eq!(
+            canonical
+                .adapter_defaults
+                .and_then(|defaults| defaults.max_tokens),
+            Some(TrueOnly),
+            "a non-empty marker keeps its values"
+        );
+    }
+
     #[test]
     fn header_equals_pins_the_dsh_comparison() {
         use fr_wire::call_config::{AdapterDefaults, ToolSchema};

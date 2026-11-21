@@ -111,3 +111,15 @@
   - `time_parts` 的 `unwrap_or(0)`：正则已限定取值范围，分支不可达。**已修（2026-11-20 Phase 16）**：改 expect 形态并在 `# Panics` 写明「stored grammar 是唯一生产者」，钉测断言截断串必须 panic（不是静默归零）。
 - 生产树未改：`crates/` 无改动（`git status --porcelain crates/` 为空）；探针只在 `/tmp/fr-review/m09/`。
 - 两 crate 的 `cargo build` 与 `cargo clippy --all-targets -D warnings` 均 EXIT=0（`/tmp/fr-review/m09/clippy.log`）；`cargo test -p fr-tools -p fr-tools-builtin` 在裸环境下为 101 + 408 passed / 1 failed，失败项是 `verify::generated_catalog_matches_the_dsh_sources` 的 `FR_DSH_SOURCE` 缺失（按设计）；带 `FR_DSH_SOURCE` 复跑为 **409 passed / 0 failed**（`/tmp/fr-review/m09/tests_with_source.log`）。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+1 条未修项全部处置完毕（Phase 0 盘点前已有 2 条修完、4 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P3-5 time_parts 的 i8::try_from(...).unwrap_or(0) 不可达分支读起来像静默降级 | 已修（Phase 16） | `time_parts_reads_the_stored_grammar_and_refuses_its_absence` |
+
+<!-- review-status:end -->

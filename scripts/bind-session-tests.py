@@ -75,7 +75,7 @@ PAIRS = [
     ("表面尾增长走增量投影", "derive_messages_skips_empty_and_log_only_and_caches_tail_growth"),
     ("contentGeneration 变化触发整表重建", "replacement_bumps_generations_and_derive_rebuilds"),
     ("空 assistant 投影为 null", "empty_assistant_projects_to_no_message"),
-    ("canonicalHeader 空 tools 省略", "request_header_fold_last_wins_and_canonicalizes"),
+    ("canonicalHeader 空 tools 省略", "canonical_header_omits_empty_tools_and_adapter_defaults"),  # Phase 19：原测试被 Phase 11 改造为写侧拒绝，改绑直测
     ("工具增删 developer 声明门控", "tool_changes_gate_the_developer_message"),  # 18f：driver 钉测取代 surface admission 钉测
     ("node-0 重写白名单", "node_zero_system_head_rejects_non_system_rewrite"),
     ("ptc-dispatch 子调用不进请求", "ptc_subcall_records_stay_out_of_derived_messages"),
@@ -202,6 +202,10 @@ AUTHORISED_OUTGOING = {
     "header_shape_guard_covers_the_whole_table",
     "text_block_round_trips_with_verbatim_type_key",
     "republishing_an_existing_log_refuses_and_keeps_bytes_identical",
+    # Phase 11 (de2fc27) repurposed this test from "fold last-wins and
+    # canonicalize" to the write-side refusal of empty tools/defaults, so
+    # the canonical-omission scenario moved to its own direct test.
+    "request_header_fold_last_wins_and_canonicalizes",
 }
 
 # Withdrawals: bindings whose Then carries an unimplemented module half go

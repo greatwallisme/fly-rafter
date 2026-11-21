@@ -20,6 +20,7 @@
 //! there.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering as AtomicOrdering;
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
@@ -244,11 +245,66 @@ impl ApprovalSetPolicy for WireApprovalSetPolicy {
 /// lock is held while they wait, which arms no wait-graph edges and
 /// cannot close the cross-lane reentrancy cycle the 2026-11-12 kernel
 /// lanes surfaced (presets pin ↔ session-persistence fold).
+///
+/// The lane is bounded and its teardown is budgeted (permissions-sandbox
+/// review item 3): the dougong ABI promises nothing about how long a
+/// wedged host `require` may park, so neither the lane depth nor the
+/// teardown wait may lean on "the pin will fail fast after the flip".
+/// A lane at capacity refuses the seed fail-closed (the kernel logs the
+/// listener failure) instead of parking the plugin lane, and a worker
+/// that has not settled within the join budget is abandoned with a
+/// diagnostic rather than wedging teardown.
+///
+/// Sessions the lane may hold. A healthy pin is a handful of fast
+/// cross-plugin calls, so this room absorbs any realistic creation
+/// burst; past it, seeding refuses rather than parking the kernel lane
+/// (the exact parking this off-lane design exists to prevent).
+const PIN_LANE_CAPACITY: usize = 64;
+
+/// The teardown wait for the pin worker. Generously above a healthy
+/// pin's few requires, far below any operator-noticeable teardown.
+const PIN_LANE_JOIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The worker-settled poll interval while the join budget runs.
+const PIN_LANE_JOIN_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The worker's failure record: every pin failure is counted, the last
+/// one is kept, and each is written to the process stderr as it happens
+/// (the only sink the ABI exposes). `teardown` reads the summary, so a
+/// run of silent session seeds cannot disappear into a scrollback.
+#[derive(Default)]
+struct PinFailures {
+    count: std::sync::atomic::AtomicU64,
+    last: std::sync::Mutex<Option<String>>,
+}
+
+impl PinFailures {
+    fn record(&self, session: &str, error: &str) {
+        self.count.fetch_add(1, AtomicOrdering::Relaxed);
+        *fr_wire::sync::lock(&self.last) = Some(format!("{session}: {error}"));
+        eprintln!("[fr-permission-presets] initial-permission pin failed for {session}: {error}");
+    }
+
+    /// The teardown summary; `None` when every pin succeeded.
+    fn summary(&self) -> Option<String> {
+        let count = self.count.load(AtomicOrdering::Relaxed);
+        if count == 0 {
+            return None;
+        }
+        let last = fr_wire::sync::lock(&self.last).clone().unwrap_or_default();
+        Some(format!(
+            "{count} initial-permission pin(s) failed during this activation; last: {last}"
+        ))
+    }
+}
+
 enum PinLane {
-    /// Production shape: one plain worker thread; teardown joins it
-    /// (bounded — post-flip session-log calls fail `provider_gone`).
+    /// Production shape: one plain worker thread over a bounded lane;
+    /// teardown stops accepting, joins within the budget, and abandons
+    /// a still-stuck worker with a diagnostic.
     Worker {
-        tx: std::sync::mpsc::Sender<String>,
+        tx: std::sync::mpsc::SyncSender<String>,
+        failures: Arc<PinFailures>,
         join: std::thread::JoinHandle<()>,
     },
     /// Test shape: the pin runs inline on the caller thread, keeping the
@@ -269,32 +325,40 @@ impl PinLane {
         log: Arc<WireSessionLog>,
         mode_read: Arc<WireSandboxModeRead>,
     ) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(PIN_LANE_CAPACITY);
+        let failures = Arc::new(PinFailures::default());
+        let worker_failures = Arc::clone(&failures);
         let join = std::thread::Builder::new()
             .name("fr-presets-pin".to_owned())
             .spawn(move || {
                 while let Ok(session) = rx.recv() {
-                    if let Err(error) = domain
-                        .pin_initial_permission(&session, log.as_ref(), mode_read.as_ref())
+                    if let Err(error) =
+                        domain.pin_initial_permission(&session, log.as_ref(), mode_read.as_ref())
                     {
                         // The synchronous listener surfaced pin failures
                         // through the kernel's listener-failure log;
-                        // off-lane the process stderr is the surface.
-                        eprintln!(
-                            "[fr-permission-presets] initial-permission pin failed for {session}: {error}"
-                        );
+                        // off-lane the record (stderr line + count) is
+                        // the surface, and teardown carries the summary.
+                        worker_failures.record(&session, &error);
                     }
                 }
             })
             .ok()?;
-        Some(Self::Worker { tx, join })
+        Some(Self::Worker { tx, failures, join })
     }
 
     fn submit(&self, session: &str) -> Result<(), String> {
         match self {
-            Self::Worker { tx, .. } => tx
-                .send(session.to_owned())
-                .map_err(|err| format!("initial-permission pin lane is closed: {err}")),
+            Self::Worker { tx, .. } => match tx.try_send(session.to_owned()) {
+                Ok(()) => Ok(()),
+                Err(std::sync::mpsc::TrySendError::Full(_)) => Err(format!(
+                    "initial-permission pin lane is full; refusing the {session} seed \
+                     (the worker is wedged or the creation burst exceeds the lane)"
+                )),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    Err("initial-permission pin lane is closed: the worker has exited".to_owned())
+                }
+            },
             #[cfg(test)]
             Self::Inline {
                 domain,
@@ -306,12 +370,39 @@ impl PinLane {
 
     fn shutdown(self) {
         match self {
-            Self::Worker { tx, join } => {
+            Self::Worker { tx, failures, join } => {
+                // Stop accepting first: a submit after this point fails
+                // closed instead of queueing behind a wedged worker.
                 drop(tx);
-                // Bounded: the loop drains its current pin, whose
-                // post-flip session-log calls fail, then exits on the
-                // closed channel.
-                let _ = join.join();
+                // Bounded wait, then abandon: the ABI promises nothing
+                // about a wedged host require, so the join must not lean
+                // on the pin failing fast. Dropping an unfinished
+                // `JoinHandle` detaches the worker — the leak-on-wedge is
+                // the announced escape hatch, and the diagnostic names it.
+                let deadline = std::time::Instant::now() + PIN_LANE_JOIN_BUDGET;
+                let mut settled = false;
+                while std::time::Instant::now() < deadline {
+                    if join.is_finished() {
+                        settled = true;
+                        break;
+                    }
+                    std::thread::sleep(PIN_LANE_JOIN_POLL);
+                }
+                if settled {
+                    // A finished thread reaps immediately; a panic in the
+                    // worker is already on stderr via the panic hook, so
+                    // the payload carries nothing the operator needs.
+                    let _ = join.join();
+                } else {
+                    let budget = PIN_LANE_JOIN_BUDGET;
+                    eprintln!(
+                        "[fr-permission-presets] pin worker did not settle within {budget:?}; \
+                         abandoning the thread"
+                    );
+                }
+                if let Some(summary) = failures.summary() {
+                    eprintln!("[fr-permission-presets] {summary}");
+                }
             }
             #[cfg(test)]
             Self::Inline { .. } => {}
@@ -812,7 +903,7 @@ mod tests {
     use crate::service::{METHOD_CATALOG, METHOD_COMMAND, METHOD_DESCRIBE, METHOD_FOLD};
     use dougong_abi::HostExports;
     use serde_json::{Value, json};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// One recorded outbound call.
     #[derive(Debug, Clone, PartialEq)]
@@ -1273,6 +1364,86 @@ mod tests {
         };
         assert_eq!(status, dougong_abi::STATUS_OK);
         assert_eq!(&out[..len], b"{}");
+    }
+
+    /// A full pin lane refuses the seed instead of parking the plugin
+    /// lane (review item 3): the bounded lane turns a wedged worker into
+    /// a fail-closed listener error the kernel logs, never an unbounded
+    /// park of the creation edge.
+    #[test]
+    fn a_full_pin_lane_refuses_the_seed_rather_than_parking() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(super::PIN_LANE_CAPACITY);
+        // Hold the receiver so nothing drains the lane.
+        std::mem::forget(rx);
+        // Fill every slot: only a saturated lane refuses.
+        for slot in 0..super::PIN_LANE_CAPACITY {
+            tx.send(format!("s-fill-{slot}"))
+                .expect("the lane holds exactly its capacity");
+        }
+        let lane = super::PinLane::Worker {
+            tx,
+            failures: Arc::new(super::PinFailures::default()),
+            join: std::thread::spawn(|| {}),
+        };
+        let refusal = lane
+            .submit("s-full")
+            .expect_err("a lane at capacity refuses");
+        assert!(
+            refusal.contains("pin lane is full"),
+            "the refusal names the wedged lane: {refusal}"
+        );
+        lane.shutdown();
+    }
+
+    /// A pin failure is recorded, not just printed: the count and the
+    /// last failure survive in the shared record, and `teardown` prints
+    /// the summary — the operator surface when a run of session seeds
+    /// fails silently off-lane.
+    #[test]
+    fn a_pin_failure_lands_in_the_teardown_record() {
+        let failures = super::PinFailures::default();
+        assert!(failures.summary().is_none(), "a clean run has no summary");
+        failures.record("s-1", "read refused");
+        failures.record("s-2", "append refused");
+        let summary = failures.summary().expect("failures are visible");
+        assert!(summary.starts_with("2 initial-permission pin(s) failed"));
+        assert!(summary.contains("s-2: append refused"), "{summary}");
+    }
+
+    /// The teardown join is budgeted: a worker wedged past the budget is
+    /// abandoned (the handle drops, the thread detaches) inside the
+    /// budget instead of parking teardown forever. The wedge must NOT
+    /// sit in `rx.recv()` — closing the sender would unblock that — so
+    /// the worker parks on an address nobody owns, the shape of a host
+    /// `require` that never returns.
+    #[test]
+    fn teardown_abandons_a_wedged_pin_worker_within_the_budget() {
+        use std::time::Instant;
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<String>(1);
+        let parked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_parked = Arc::clone(&parked);
+        let join = std::thread::spawn(move || {
+            worker_parked.store(true, std::sync::atomic::Ordering::Release);
+            loop {
+                std::thread::park();
+            }
+        });
+        while !parked.load(std::sync::atomic::Ordering::Acquire) {
+            std::hint::spin_loop();
+        }
+        let lane = super::PinLane::Worker {
+            tx,
+            failures: Arc::new(super::PinFailures::default()),
+            join,
+        };
+        let started = Instant::now();
+        lane.shutdown();
+        assert!(
+            started.elapsed() < super::PIN_LANE_JOIN_BUDGET + std::time::Duration::from_secs(1),
+            "teardown returns within the join budget, not the worker's lifetime"
+        );
+        // The abandoned worker never unparks; the detached thread dies
+        // with the process, so dropping the handle is the only reaping.
     }
 }
 

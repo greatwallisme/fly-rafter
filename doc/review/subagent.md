@@ -194,3 +194,17 @@ fr 恒输出两个名字都在的那一版，且**没有 `visible[0] !== toolNam
 - **探针**：**无**。本轮全部结论来自源码比对，P1-2/P1-3/P2-6 的证据是「dsh 与 fr 的同一函数对照」而非运行时实测。P1-1 的两处零 `remove` 由 `rg` 计数确定（`self.roots` 5 处命中全是 `lock`/`entry`，`runs` 3 处命中为 `insert`/`remove`/`take` 且 worker 无 `remove`）。**这一轮没有在真机上跑过任何 subagent 委托链**，故 P1-3 与 P2-6 的后果链条是推理而非实证，已在条目内如实标注为「行为面偏差」而非「已实证」。
 - **生产树未改**：`git status --porcelain crates/` 为空；本轮未创建任何临时文件。
 - **验证回执**：`cargo build -p fr-subagent -p fr-subagent-acp` EXIT=0；`cargo clippy -p fr-subagent -p fr-subagent-acp --all-targets -- -D warnings` EXIT=0（零警告）；`cargo test -p fr-subagent -p fr-subagent-acp` = 71 + 10 passed / 0 failed。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+3 条未修项全部处置完毕（Phase 0 盘点前已有 6 条修完、5 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-2 DepthPolicy 与 ConfiguredDepth 是同义两套枚举 | 已修（Phase 17） | `the_single_depth_resolution_covers_every_policy` |
+| P2-5 fr-subagent-acp engine 无整体运行超时（双表不同步导致悬挂） | 已修（Phase 17） | `a_mid_flight_stop_settles_aborted_without_a_response`、`an_uncooperative_child_settles_aborted_on_the_flag_alone` |
+| P3-2 SUBAGENT_DELEGATION_CONTEXT 测试只断言首尾串 | 已修（Phase 17） | `generated_subagent_catalog_matches_the_dsh_sources` |
+
+<!-- review-status:end -->

@@ -87,3 +87,12 @@ yield () => {
 - **正面判例（值得单独记）**：`fr-session-title` 是 M1 里唯一把「dsh `WeakMap` 语义」用显式接线完整复现的插件（订阅 disposed + 清表 + 锁外取消三段齐备）；`fr-session-title-first-prompt-llm` 的 `WorkFlags::retire` 在成功与失败两路径都执行。这两处应作为「WeakMap 回收清账」切片的参考实现。
 - **生产树未改**：`git status --porcelain crates/` 为空；本轮未创建任何临时文件。
 - **验证回执**：`cargo build` 六个 crate EXIT=0；`cargo clippy --all-targets -- -D warnings` 六个 crate EXIT=0（零警告）；`cargo test` 六个 crate EXIT=0，12 个测试二进制合计 **81 passed / 0 failed**（日志 `/tmp/fr-review/m12/m15_tests.log`）。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+本轮无未修项：4 条在 Phase 0 盘点前已修，5 条经审核自驳不进清单。
+
+
+<!-- review-status:end -->

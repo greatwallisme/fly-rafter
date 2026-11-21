@@ -398,7 +398,7 @@ fn identity_of(header: &Value) -> Option<(String, i64)> {
 /// default; unmatched knob values report [`CUSTOM_PRESET`], never an
 /// error.
 ///
-/// The self-read keeps one [`SessionSlot`] per live session: the first
+/// The self-read keeps one private `SessionSlot` per live session: the first
 /// read folds the whole log, later reads ask only for the tail past the
 /// watermark (the `working-directory` judgment — the relay's `stateOf`
 /// would re-enter this activation's own fold endpoint and fail with

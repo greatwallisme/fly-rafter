@@ -126,3 +126,20 @@
 - **逐行对照 vendor 源确认「不报」的部分**（这是本轮工作量的大头，必须记录）：`partial-json` 0.1.7 五个函数全部同构；`error-body.js` 的 4000 上限与摘要格式一致；`overflow.js` 的 25+3 条正则字面一致；`openai-prompt-cache.js` 的 `Array.from` 语义被正确识别为码点；`openai-completions.js:876-894` 的 id 归一化逻辑同构（差异仅在计数单位，即 P1-2）；`anthropic-messages.js:269-293` 的 `consumeLine` 与 fr anthropic 解码器语义一致；deepseek 走 `eventsource-parser`（WHATWG）因此其 `\r` 处理与 pi-ai 不同是正确的——三个 SSE 解码器各自对位各自上游，**不报为重复实现**。
 - **专门查过并驳回的候选**：`sanitizeSurrogates` 恒等（Rust `&str` 不可能含孤立代理，注释已说明）；`build_headers` 的 route header 覆盖（不含 `user-agent`，且 `authorization`/`x-api-key` 由 `KeyFace` 决定，route 头不覆盖认证）；Files 的 `redirect: 'error'`（`fr-net` 的 `max_redirects(0)` + `is_refused_redirect` 双层，正确）；`shared` 上传的 waiter 计数（与 dsh promise 皮同构）。
 - 生产树未改：`crates/` 无改动；探针只在 `/tmp/fr-review/m07/`。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+6 条未修项全部处置完毕（Phase 0 盘点前已有 2 条修完、0 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-3 upload_index 的 ensure_parent 先 create_dir_all 后 set_permissions(0700) | 已修（Phase 13） | `persistence_pins_layout_and_recovery` |
+| P2-4 json_parse.rs 头注释引用的 vendor 路径在仓内不存在 | 已修（Phase 13） | 结构性/文档类修复（无行为钉测） |
+| P2-5 多个 provider/服务 crate 各自重复 quiet_realm_spawn/realm_retire/realm_require 测试替身 | 已修（Phase 13） | 结构性/文档类修复（无行为钉测） |
+| P3-6 attribution_headers() 在 anthropic 处被 find 出来再拼 | 已修（Phase 13） | 结构性/文档类修复（无行为钉测） |
+| P3-7 upload_index 的 reusable 用 i64::try_from 兜底且缺越界钉测 | 已修（Phase 13） | `parse_index_validates_and_names` |
+| P3-8 error_body.rs 的 message_carries_body 恒为 false | 已修（Phase 13） | `normalize_drops_blank_bodies_and_pins_the_no_status_text` |
+
+<!-- review-status:end -->

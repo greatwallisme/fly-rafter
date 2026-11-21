@@ -249,3 +249,25 @@
 4. 第 9 条（seq/offset 反序列化准入）—— 两个手写 `Deserialize`。
 5. 第 17、18、19 条（`fr-schema` 三处契约面漂移）—— 第 19 条一行，17/18 各一个小改动 + 钉测。
 6. 第 1、2、4 条（`fr-net` IP 判定与错误路径）—— 第 4 条是防御性的，1/2 需要先决定「镜像 ipaddr.js 还是镜像内核行为」。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+11 条未修项全部处置完毕（Phase 0 盘点前已有 9 条修完、1 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-5 非 UTF-8 响应头被 to_str().unwrap_or 变成空串 | 已修（Phase 8） | `obs_text_header_values_survive_the_transport` |
+| P2-6 公开的 pinned() 仍构造无读窗口后端 | 已修（Phase 8） | `pinned_transport_roundtrips_loopback_with_domain_host` |
+| P2-7 NAT64 前缀发现每 hop 两次 DNS 且无刻意对齐注释 | 已修（Phase 8） | `nat64_discovery_runs_once_per_resolution_without_caching` |
+| P1-9 SessionSeq/SessionLogOffset 的 Deserialize 绕过 SAFE_INTEGER_MAX 准入 | 已修（Phase 7） | `session_seq_deserialize_admits_cap_and_rejects_beyond`、`session_log_offset_deserialize_admits_cap_and_rejects_beyond` |
+| P2-11 flatten extra 使重编码键序与原写入不同 | 已修（Phase 8） | `extra_fields_re_encode_after_the_fixed_fields` |
+| P2-12 base64 解码器不校验填充位置与非末组被丢弃位 | 已修（Phase 8） | `decode_rejects_concatenation_and_nonzero_dropped_bits` |
+| P2-13 TextChunks/ReasoningChunks/ToolCallChunks 的长度关系在类型层无约束 | 已修（Phase 8） | `packed_run_binds_only_well_formed_runs` |
+| P2-14 SessionHeader.version 为裸 u64 且无反序列化准入 | 已修（Phase 8） | `session_header_deserialize_admits_only_version_four` |
+| P2-15 LineBuffer::push 对未终止行无上限 | 已修（Phase 8） | `line_buffer_refuses_an_oversized_unterminated_line` |
+| P2-19 validate_plugin_config 丢弃 violation.path | 已修（Phase 8） | `config_failures_carry_the_violation_path` |
+| P2-21 clamp_timeout 只校验 hint 不校验 def | 已修（Phase 8） | `clamp_timeout_pins_semantics_and_text` |
+
+<!-- review-status:end -->

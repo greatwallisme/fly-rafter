@@ -197,3 +197,19 @@
 4. 第 9、7 条（`.env` 编码、`..` 折叠）—— 都影响凭证与代理这类启动期关键值。
 5. 第 4、5、6 条（`disabled` 走 `!!js`、`==` 松比较、惰性求值）—— 语义对齐，需要一次设计确认（松比较是否值得完整实现）。
 6. 第 10-14 条 —— 诊断与文档。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+5 条未修项全部处置完毕（Phase 0 盘点前已有 9 条修完、0 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-10 dump 的 # == label 不转义换行 | 已修（Phase 9） | `dump_label_newline_is_escaped_not_injected` |
+| P2-11 bootstrap 违规变量名取文件顺序而非 dsh 的排序顺序 | 已修（Phase 9） | `bootstrap_violation_names_first_in_sorted_order` |
+| P2-12 profile.yml 的 bundles 列表不查重 | 已修（Phase 9） | `manifest_schema_is_strict` |
+| P2-13 EnvBootstrap 文本自带 fr: 前缀又被调用方再加一次 | 已修（Phase 9） | 结构性/文档类修复（无行为钉测） |
+| P2-14 非有限浮点经 serde_json 变成合法 null | 已修（Phase 9） | `non_finite_config_numbers_refuse_instead_of_becoming_null` |
+
+<!-- review-status:end -->

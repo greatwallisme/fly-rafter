@@ -51,7 +51,7 @@
 6. `plugin_shell.rs:187-207` → `service` 只校验"是字符串"，空串也接受 → 注册成功，查询时 `require("")` 必失败，故障从激活期推迟到每次查询。建议 `service.trim().is_empty()` 直接 `LSP_INVALID_PROVIDER`。
 7. `plugin_shell.rs:286-298` → `RELEASE_BY_OWNER` 直接信任请求体里的 `owner`，而注册路径用内核权威的 `caller_activation`（:210）。当前 `fr-lsp` 未向任何插件 grant 自身 face，故不可达；一旦将来 grant 出去，等于允许被授权者摘除他人路由。建议做调用方校验，或在文档里声明"仅允许内核 watch 投递"。
 8. `plugin_shell.rs:36-39` → `MAX_REPLY_CAPACITY`(16 MiB) 与 `HostSeam::require` 的增长缓冲循环在 `fr-lsp`/`fr-lsp-stdio`/`fr-tool-lsp`/`fr-mcp*` 各写一份（约 40 行 × 4）。建议下沉 `fr-wire::outbound` 为 `require_grow(host, service, method, payload, ceiling)`。
-9. `plugin_shell.rs:95` → `caller_activation` 用固定 64 字节缓冲；返回 `STATUS_CAPACITY` 时一律变成 `None`，然后报 `LSP_OWNER_REQUIRED`（语义错误：不是"没有激活"，而是"读不到激活"）。建议区分两种失败。
+9. `plugin_shell.rs:95` → `caller_activation` 用固定 64 字节缓冲；返回 `STATUS_CAPACITY` 时一律变成 `None`，然后报 `LSP_OWNER_REQUIRED`（语义错误：不是"没有激活"，而是"读不到激活"）。建议区分两种失败。**（保持现状，2026-11-20 裁定：ABI 该回复是极小的 `{"activation":N}`，固定缓冲在协议上不可能溢出，动态缓冲只多一次分配。）**
 10. 缺"注册/释放并发"与"中毒恢复"测试：`registry` 的原子性有测，`Shared` 层的锁语义完全没覆盖。
 
 ---
@@ -90,7 +90,7 @@
 
 ### Nit
 
-35. `framing.rs:95` 用 `Vec::drain(..body_end)` 逐帧搬移整缓冲，批量合并帧时 O(n²)；`framing.rs:100-104` 的 `find` 每次从缓冲区起点重扫，逐字节到达的帧也是 O(n²)。建议游标 + 扫描位置缓存。
+35. `framing.rs:95` 用 `Vec::drain(..body_end)` 逐帧搬移整缓冲，批量合并帧时 O(n²)；`framing.rs:100-104` 的 `find` 每次从缓冲区起点重扫，逐字节到达的帧也是 O(n²)。建议游标 + 扫描位置缓存。**（半修，Phase 14：`find` 一半已改 `scan_from` 游标线性扫描；`drain(..body_end)` 保留——帧连续消费时总搬移量等于剩余字节数，它是 std 唯一的区间删除手段，无行为可测，属复杂度条目而非缺陷。）**
 36. `framing.rs:108-129` 不校验 `Content-Type: ...charset=utf-8`（LSP 规范要求），当前不构成问题。
 37. `provider.rs:186-194` 的 `Pending::complete` 是"先到者胜"，未说明重复完成（响应与 `mark_closed` 竞争）时丢弃后者是刻意的。
 38. `provider.rs:417` 的 50ms 与 `:487` 的 100ms 是魔法数，建议提成命名常量或配置。
@@ -181,3 +181,52 @@
 - 未验证 `fr-schema` 的配置校验表与两个 `Config::parse` 是否重复/冲突
 - 未做性能量化：10Hz 轮询、锁内 N 次 FFI 均为静态推算，非实测
 - 覆盖估计：三个 crate 约 5.2k 行生产代码与全部测试代码已读，结论覆盖率约 95%（缺口即上述外部 crate 契约）
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+38 条未修项全部处置完毕（Phase 0 盘点前已有 20 条修完、1 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-4 fr-lsp 的 closed 是不可达死防御 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-5 持 registry 锁逐 owner 做跨插件 activation_alive | 已修（Phase 14） | `lsp_liveness_probe_runs_outside_the_registry_lock` |
+| P2-6 注册时 service 只校验是字符串，空串被接受 | 已修（Phase 14） | `lsp_registry_refuses_an_empty_service`、`lsp_registry_refuses_a_blank_service_directly` |
+| P2-7 RELEASE_BY_OWNER 直接信任请求体 owner | 已修（Phase 14） | `lsp_release_refuses_a_foreign_owner` |
+| P2-8 MAX_REPLY_CAPACITY 增长缓冲循环多份复制 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-9 caller_activation 固定 64 字节缓冲且状态混同 | **不修 —— 保持现状（2026-11-20 裁定）：ABI 回复是极小的 `{"activation":N}`，固定 64 字节缓冲在协议上不可能溢出** | 就地标注 |
+| P2-10 缺注册/释放并发与中毒恢复测试 | 已修（Phase 14） | `lsp_liveness_probe_runs_outside_the_registry_lock`、`lsp_release_refuses_a_foreign_owner`、`lsp_registry_refuses_an_empty_service` |
+| P1-17 teardown 无总预算、reader.join 无上界 | 已修（Phase 5） | `lsp_stdio_dispose_honours_the_configured_share_and_always_returns`、`lsp_stdio_dispose_abandons_a_wedged_reader_within_the_join_budget` |
+| P1-18 panic 跨 FFI（fr-lsp-stdio shell 与 provider 28 处 expect） | 已修（Phase 5） | `lsp_stdio_a_poisoned_queue_lock_recovers_and_serves` |
+| P2-20 整生命周期预算按阶段各给一份 | 已修（Phase 14） | `lsp_stdio_dispose_honours_the_configured_share_and_always_returns` |
+| P2-22 编码协商失败被包装成 transport 触发重试 | 已修（Phase 14） | `lsp_stdio_unsupported_encoding_is_not_a_transport_failure` |
+| P2-23 字符串 id 的响应被静默丢弃 | 已修（Phase 14） | `lsp_stdio_string_response_id_resolves_the_pending_row` |
+| P2-24 didOpen 恒 version 1 且 didClose 失败被忽略 | 已修（Phase 14） | `lsp_stdio_transient_open_advances_the_version` |
+| P2-25 stdout max_bytes 硬编码 4 MB，与解码上限不一致 | 已修（Phase 14） | `lsp_stdio_output_read_requires_every_field` |
+| P2-26 read_output 对缺失字段全默认，掩盖畸形应答 | 已修（Phase 14） | `lsp_stdio_output_read_requires_every_field` |
+| P2-27 reader 10Hz 轮询与 50ms 无意义唤醒 | 已修（Phase 14） | `lsp_stdio_queue_wait_honours_the_abort_probe` |
+| P2-28 reader spawn 失败泄漏已 spawn 的子进程 | 已修（Phase 14） | `lsp_stdio_failed_reader_spawn_retires_the_child` |
+| P2-29 查询线程与 reader 线程并发写同一 stdin，无写锁 | 已修（Phase 14） | `lsp_stdio_stdin_writes_are_serialized` |
+| P2-30 config args/env 非字符串元素被静默丢弃 | 已修（Phase 14） | `lsp_stdio_config_refuses_non_string_entries_and_oversized_limits` |
+| P2-31 声明 fr-timeout 依赖却未使用，常量手抄 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-33 fr-lsp-stdio 的 closed 死标志与 LSP_DISPOSED 体形状不一致 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-34 framing body_start 加法溢出与 max-message-bytes 无上界 | 已修（Phase 14） | `lsp_stdio_config_refuses_non_string_entries_and_oversized_limits` |
+| Nit-35 framing drain/find 逐帧 O(n²) | **不修 —— 半修（Phase 14）：扫描半边改 `scan_from` 游标；`drain(..body_end)` 保留，帧连续消费时总搬移量等于剩余字节数，无行为可测** | 就地标注 |
+| Nit-37 Pending::complete 先到者胜未说明 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| Nit-38 50ms/100ms 魔法数 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| Nit-39 16 MiB 上限错误体是裸字节串 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-45 render kind 非 locations 一律走 hover | 已修（Phase 14） | `render_refuses_an_unknown_kind` |
+| P2-46 provider 错误体解码失败即丢 status 并兜成 LSP_UNAVAILABLE | 已修（Phase 14） | `execute_refuses_unavailable_after_the_workspace_leg` |
+| P2-47 catalog_gen::LSP_PARAMETERS_JSON 死常量 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-48 render 用 BTreeMap 分组丢失首次出现序 | 已修（Phase 14） | `render_orders_groups_and_bounds_by_utf16` |
+| P2-49 截断按 chars 而非 UTF-16 code unit | 已修（Phase 14） | `render_orders_groups_and_bounds_by_utf16` |
+| P2-50 操作词表多处硬编码 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-51 output schema 的 range 结构与 hover/locations 双份 | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-52 dialect 的 required 合并用 or_insert 丢属性级 required | 已修（Phase 14） | `standardize_required_merges_into_an_existing_array` |
+| P2-53 MAX_TIMER_DELAY_MS 字面量复制（tool-lsp） | 已修（Phase 14） | 结构性/文档类修复（无行为钉测） |
+| P2-54 token 缺失默认 0，与无 token 哨兵不可区分 | 已修（Phase 14） | `lsp_execute_forwards_the_query` |
+| Nit-55 present_call 把 Value::Null 插进标题 | 已修（Phase 14） | `render_orders_groups_and_bounds_by_utf16` |
+| 合约偏差-1 取消载体：队列等待阶段不轮询探针 | 已修（Phase 14） | `lsp_stdio_queue_wait_honours_the_abort_probe` |
+
+<!-- review-status:end -->

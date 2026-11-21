@@ -142,3 +142,15 @@
   - `Kernel::dispose` 的 condvar 等待：dsh 的 `await stop()` 等价，`significant_drop_tightening` 的 expect 有注释解释。
 - 生产树未改：`crates/` 无改动（`git status --porcelain crates/` 为空）；两个临时集成测试文件与 `crates/fr-agent-loop/tests/` 目录在验证后删除；探针只在 `/tmp/fr-review/m08/`。
 - 两个 crate 的 `cargo build` 与 `cargo clippy --all-targets -D warnings` 均 EXIT=0；`cargo test -p fr-agent-loop -p fr-ptc` 为 163 + 86 passed、0 failed。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+1 条未修项全部处置完毕（Phase 0 盘点前已有 4 条修完、6 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-8 ChannelError::Closed 在生产路径上不可达（死变体） | 已修（Phase 16） | `a_failed_write_reports_ended` |
+
+<!-- review-status:end -->

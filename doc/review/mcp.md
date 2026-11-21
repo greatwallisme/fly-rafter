@@ -88,6 +88,7 @@
 > **已修（Phase 15）** 删除形参与 `NEXT_ID`（id 由各 transport 分配）。
 29. `connection.rs:1041-1053` → instructions 超限属永久性配置/服务器缺陷，却被当瞬时错误跑满 10 次退避（默认 ~5 分钟）才 give-up。建议超限直接给不可重试终态。
 > **证伪（Phase 15）** dsh `connection.ts:320-333` 同样当普通失败退避重试，为 1:1 保留。
+> **Phase 19 补记（resync/reconnect 重复注册，Phase 15 门禁转来的真缺陷）**：fr 的 swap 原为 register-first（resync 先注册新代再注销旧代；reconnect 从不注销旧代），而 fr-tools 注册表同名即 `Duplicate` 拒绝——每次 `tools/list_changed` 刷新与每次断线重连都会注册失败 → withdraw_hub → 该服务器全部工具下线。已按 dsh `tools.ts:139-141` 的 dispose-previous-first 顺序重排 `sync_build`/`resync`/`attempt`（fetch 失败不动旧代；注册冲突回滚 partial；resync 冲突不撤 hub 公告），并根修 settle 先于 commit 的 ready 竞态（dsh `ready` 由 settling 之后的 microtask 解析，观察者必然见到已提交的 generation）。钉测 `the_swap_disposes_the_previous_generation_before_registering`（FakeSeams 加 registry 忠实的同名拒绝/释放守卫，贯通 reconnect + resync 两腿）；变异（回退 register-first）→ 红。
 30. `connection.rs:1116-1124` → `first_error` 只记第一次且永不清除：重连成功后再 `startup()` 仍返回旧错误。当前无人调用，但语义是坑。
 > **已修（Phase 15）** 改 `Snapshot.startup`，按 dsh `ready` 只在首次尝试结算一次；`first_error` 删除。
 31. `connection.rs:328-332` → 非对象 `arguments` 静默坍缩为 `{}`（合约如此裁决），但 `arguments` 缺失与 `arguments: "垃圾"` 无法区分；建议保留一次诊断。
@@ -233,3 +234,42 @@
 - 未读 dougong 内核的 waterfall / `require` / teardown 锁语义源码，只依据 CLAUDE.md 与仓库内既有用法推断
 - 未审查 `fr-wire` 的 `services::mcp_resources` 常量与 dsh 的逐字对齐
 - 未做性能量化（吞吐、分配次数）
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+28 条未修项全部处置完毕（Phase 0 盘点前已有 25 条修完、0 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| Nit-7 serialize 失败回退未应答帧 | 已修（Phase 15） | `a_refused_config_reaches_the_operator_with_its_reason` |
+| Nit-8 section 注册失败被 unwrap_or(()) 吞掉且无日志 | 已修（Phase 15） | `a_refused_config_reaches_the_operator_with_its_reason` |
+| P1-17 SSE 超时只在每次 read 之后检查 | 已修（Phase 6） | `a_stalled_sse_read_surfaces_at_the_deadline` |
+| P1-18 握手不校验 protocolVersion、不读 capabilities | 已修（Phase 6） | `an_unsupported_protocol_version_refuses_the_handshake` |
+| P1-19 字符串 id 响应丢弃 / 服务器请求被当通知 | 已修（Phase 6） | `a_string_id_response_resolves_its_request` |
+| P1-20 stdin.write_all 在 Mutex 内无超时 | 已修（Phase 6） | `a_wedged_stdin_write_consumes_the_deadline` |
+| P1-24 render_tool 忽略 args、丢 structuredContent/projectContent 语义 | **不修 —— 证伪（Phase 15）：dsh `tools.ts:261-263` 同样单 text 块、忽略 args、structuredContent 留在 canonical value，fr 逐字对应** | 就地标注 |
+| P2-27 body_error 三份与 MAX_REPLY_CAPACITY 两份 | 已修（Phase 15） | `the_reply_envelope_round_trips_both_arms`、`the_registration_carries_project_content_only_when_asked` |
+| P2-28 Transport::request 的 id 形参两实现都不用 | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+| P2-29 instructions 超限被当瞬时错误重试到 give-up | **不修 —— 证伪（Phase 15）：dsh `connection.ts:320-333` 超限同样落 catch → scheduleReconnect 退避重试，为 1:1 保留** | 就地标注 |
+| P2-30 first_error 只记首次且永不清除 | 已修（Phase 15） | `startup_settles_on_the_first_attempt_like_the_ready_promise` |
+| P2-31 非对象 arguments 静默坍缩为 {} | 已修（Phase 15） | `non_object_arguments_collapse_to_empty` |
+| P2-32 image_indexes[offset] 的对齐依赖远端不变量 | 已修（Phase 15） | `image_save_keys_by_the_blocks_own_index_not_a_parallel_vector` |
+| P2-33 let _ = connected_at 无意义语句 | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+| P2-34 测试把重复注册当期望并大量 sleep 断言 | 已修（Phase 15） | `wait_until` |
+| P2-35 FakeSeams hub_register 恒 Ok 掩盖重名拒绝 | 已修（Phase 15） | `fake_hub_refuses_a_duplicate_announcement` |
+| Nit-37 timeout_ms.max(1.0) 与 saturating_millis 的 NaN 归零注释打架 | 已修（Phase 15） | `request_timeout` |
+| P2-41 任何 >= BASE 的未知 method 与无路由回答混同 | 已修（Phase 15） | `a_below_base_method_is_outside_the_route_vocabulary`、`route_tool_distinguishes_unknown_methods_from_unowned_routes` |
+| P2-42 unregister_scoped 全表 retain 与 never reused/frees 措辞矛盾 | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+| P2-43 outbound::message_of 用字符串手术抠 error | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+| P2-44 同一段 SAFETY 注释重复两遍 | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+| P2-45 unregister 对空 server 静默成功，与 register 的 word() 不对称 | 已修（Phase 15） | `unregister_refuses_a_blank_server_like_register` |
+| P2-48 同一 session 重复 mount 不去重 | 已修（Phase 15） | `remounting_the_same_session_and_server_replaces_it` |
+| P2-49 ABI_VERSION 转发常量与导出名与另两 crate 不一致 | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+| P2-50 call 丢弃容量不足信号仍返回 STATUS_FAILED | 已修（Phase 15） | `a_fail_soft_mount_reports_every_failed_attempt` |
+| 交叉核实-1 中毒容忍的成立性与两处具体缺口 | 已修（Phase 15） | `an_abandoned_write_never_reaches_the_server` |
+| 交叉核实-2 同一服务 face 的注册文档/envelope 两套实现 | 已修（Phase 15） | `the_reply_envelope_round_trips_both_arms` |
+| 交叉核实-3 ABI 导出符号集一致但命名与转发常量小不一致 | 已修（Phase 15） | 结构性/文档类修复（无行为钉测） |
+
+<!-- review-status:end -->

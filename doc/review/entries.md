@@ -206,3 +206,18 @@ dsh 的 `/export` 产出 ZIP，内含四类条目（`archive.ts:341-400` 的 `se
 - **探针**：**无**。本轮结论全部来自源码与 dsh 对照；P1-1 与 P1-2 的后果链是推理（前者有 `decode_event` 缺 `sessionId` 与 `apply_frames` 无过滤两处硬证据，后者有 `rx.recv()` 无超时与 `ask_tx` 无界两处硬证据）。**未在真机上跑过 TUI 的子代理并发流与审批悬挂**，已在条目内标注为「推理链路」。
 - **生产树未改**：`git status --porcelain crates/` 为空；本轮未创建任何临时文件。
 - **验证回执**：`cargo build -p fr-acp -p fr-sdk -p fr-tui` EXIT=0；`cargo clippy -p fr-acp -p fr-sdk -p fr-tui --all-targets -- -D warnings` EXIT=0（零警告）；`cargo test -p fr-acp -p fr-sdk -p fr-tui` EXIT=0，59 + 47 + 113 + 66 = **285 passed / 0 failed**（日志 `/tmp/fr-review/m12/entries_tests.log`）。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+4 条未修项全部处置完毕（Phase 0 盘点前已有 6 条修完、7 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P1-2 tui-interaction 端点 rx.recv() 无超时无取消，审批/提问可永久悬挂 | 已修（Phase 3） | `a_stopped_ui_answers_the_approval_delegate_within_a_bounded_time`、`an_elapsed_wait_budget_answers_the_fail_closed_delegate` |
+| P2-5 ACP session/list 对每个持久化 header 各发一次 agent::METHOD_LIVE | 已修（Phase 18） | `list_sessions_asks_liveness_once_for_the_whole_page`、`a_refused_liveness_batch_falls_back_to_the_single_probe` |
+| P3-1 fr-acp/src/sync.rs 与 fr-sdk/src/sync.rs 逐字重复 | 已修（Phase 18） | `a_poisoned_lock_still_answers`、`a_poisoned_wait_still_answers` |
+| 撤回-2 TUI 的 show-reasoning 配置被 bake_entry_facts 覆盖（文档自述该条成立） | 已修（Phase 18） | `the_baked_facts_keep_the_declared_row_config_under_entry_config` |
+
+<!-- review-status:end -->

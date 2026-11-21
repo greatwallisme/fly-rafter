@@ -145,3 +145,12 @@
 - **P2-5 用可执行探针定案**：`/tmp/fr-review/m06/trimprobe.rs` 跑出 Rust 侧字符集，`node -e` 跑出 JS 侧，两者在 U+FEFF 上分歧确定；再由 `api_key.rs:31-32` 的 printable-ASCII 判定确认 fr 的最终行为是拒绝。
 - **明确未报的候选**（复核后驳回）：`assembler.rs` 的 max-tokens 剪枝与 envelope 剪枝（与 dsh 逐行同构，含「错位则整份丢弃」）；`error.rs` 的正则（五组逐字）；`retry_policy.rs` 的臂序（dsh 注释已说明 backoff 最后校验）；`meter.rs` 的 `consumed_events` 递增时机（与 dsh `_sync` 同构，先 fold 后 `+= 1`）。
 - 生产树未改：`crates/` 无改动；探针只在 `/tmp/fr-review/m06/`。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+本轮无未修项：5 条在 Phase 0 盘点前已修，5 条经审核自驳不进清单。
+
+
+<!-- review-status:end -->

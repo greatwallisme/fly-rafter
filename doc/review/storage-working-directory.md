@@ -185,3 +185,23 @@
   - 两个 finder 的其余候选（`put_record` 回滚、`fold_from` 的 `from_seq=-1`、`inheritedEventCount` 忽略）经本轮逐条复核后**驳回**：单写者由 `disposing` 闸与每域单 worker 保证；`fold_from` 的 `seq <= from` 跳过语义与 dsh `restore` 一致；`workingDirectory` 的 `init` 本来就不消费 `inheritedEventCount`。
 - 主审独立通读两个 crate 的全部源码，并对四条结论做了可执行验证（`atomic.rs` 的 NUL 探针、`lexical_resolve` 的反斜杠探针、`StorageDomainService` 的 `load_all`/prepared-open 泄漏探针）。`PreparedDomain` 泄漏与 `load_all` 的 `MissingKey` 是用真实 `StorageDomainService` 跑出来的，不是静态推断。
 - 生产树未改：临时集成测试 `crates/fr-storage/tests/m05_probe.rs` 验证后删除，`git status --porcelain crates/` 为空。探针源码留在 `/tmp/fr-review/m05/`。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+9 条未修项全部处置完毕（Phase 0 盘点前已有 2 条修完、0 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P1-2 PreparedDomain 没有 Drop：漏掉 commit/refuse 的 prepared open 永久占住域名 | 已修（Phase 4） | `a_never_taken_prepared_open_releases_the_name_on_drop`、`an_unconsumed_prepared_open_releases_the_name_on_drop` |
+| P1-4 fr-system-prompt 的 owner 键控释放漏掉 context | 已修（Phase 4） | `release_by_owner_also_releases_the_owners_contexts` |
+| P2-5 WorkingDirectories::get 每次都全量读日志 | 已修（Phase 12） | `committed_read_walks_the_tail_only` |
+| P2-6 lexical_resolve 在 POSIX 上按反斜杠切分 | 已修（Phase 12） | `a_backslash_is_an_ordinary_name_byte_on_unix` |
+| P2-7 gates 表永不收缩：每会话一条 Arc<Mutex<()>> 常驻 | 已修（Phase 12） | `session_disposed_forgets_the_entry` |
+| P2-8 create_dir_all 后无条件 set_permissions(0700) 且跟随符号链接 | 已修（Phase 12） | `create_dir_all_owner_only` |
+| P2-9 atomic.rs 的 set_owner_only 在开放窗口内是 0600 之前的一瞬 | 已修（Phase 12） | `the_atomic_temp_file_is_created_owner_only` |
+| P3-10 fr-storage 的 teardown 静默吞掉 close_all 失败 | 已修（Phase 12） | `a_teardown_close_failure_reaches_the_warning_sink` |
+| P3-11 fr-working-directory 的 default-directory 声明了却从不读取 | 已修（Phase 12） | `default_directory_reads_the_row_then_the_launch_directory` |
+
+<!-- review-status:end -->

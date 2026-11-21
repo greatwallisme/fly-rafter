@@ -1008,12 +1008,6 @@ impl Connection {
                 }
             }
             let outcome = self.attempt(&mut failed_attempts, &mut connected_at);
-            // Settle the startup await on the first attempt only (the dsh
-            // `ready` promise); a later attempt never rewrites it.
-            if !first_settled {
-                first_settled = true;
-                self.settle_startup(&outcome);
-            }
             match outcome {
                 AttemptOutcome::Live(live) => {
                     let mut snapshot = self
@@ -1024,6 +1018,16 @@ impl Connection {
                     snapshot.instructions.clone_from(&live.instructions);
                     drop(snapshot);
                     self.wakeup.notify_all();
+                    // Settle the startup await on the first attempt only
+                    // (the dsh `ready` promise); a later attempt never
+                    // rewrites it. The settle runs AFTER the commit: dsh
+                    // resolves `ready` from a microtask after
+                    // `connectGeneration` fully finished, so a ready
+                    // observer always sees the committed generation.
+                    if !first_settled {
+                        first_settled = true;
+                        self.settle_startup(&AttemptOutcome::Live(Arc::clone(&live)));
+                    }
                     self.wait_until_down();
                 }
                 AttemptOutcome::Failed { reason } => {
@@ -1044,6 +1048,15 @@ impl Connection {
                         ));
                     }
                     self.wakeup.notify_all();
+                    // Same ordering as the Live arm: the first attempt
+                    // settles only after this attempt's state (the log
+                    // line, the give-up when it fires) is in place.
+                    if !first_settled {
+                        first_settled = true;
+                        self.settle_startup(&AttemptOutcome::Failed {
+                            reason: reason.clone(),
+                        });
+                    }
                     if !self.schedule_or_stop(&mut failed_attempts, &mut connected_at) {
                         break;
                     }
@@ -1101,7 +1114,23 @@ impl Connection {
             return AttemptOutcome::Failed { reason };
         }
         let transport_for_sync = Arc::clone(&transport);
-        let tools = match self.sync_build(&transport_for_sync, &handshake.capabilities) {
+        // The previous generation's registrations feed the swap's
+        // dispose-first phase (dsh carries the disposers across
+        // generations the same way): on a reconnect the old set is
+        // still live in the registry, and the fetch just succeeded.
+        let previous = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation
+            .as_ref()
+            .map(|live| {
+                live.tools
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            });
+        let tools = match self.sync_build(&transport_for_sync, &handshake.capabilities, previous) {
             Ok(tools) => tools,
             Err(error) => {
                 transport.close();
@@ -1219,15 +1248,27 @@ impl Connection {
 
     /// The two-phase tool synchronization (dsh `tools.ts:113-162`):
     /// fetches the complete next generation off-registry, then swaps it
-    /// in (registration conflict rolls the partial set back).
+    /// in. The swap disposes the previous generation FIRST and registers
+    /// the next one second (dsh `tools.ts:139-141`): the registry
+    /// refuses a second registration of a live name, so a
+    /// register-before-dispose order would turn every resync and every
+    /// reconnect of the same server into a duplicate-name conflict that
+    /// withdraws the whole server's tools. A fetch-phase failure leaves
+    /// the previous generation untouched (dsh `tools.ts:96-99`); a
+    /// registration conflict after the dispose rolls the partial set
+    /// back (dsh `tools.ts:143-156`).
     ///
-    /// A server that did not declare the `tools` capability is never
-    /// asked to list tools (dsh `tools.ts:119-121`): the generation
-    /// stays live with zero tools, so its resource routing still works.
+    /// `previous` is the tool set the last generation left registered
+    /// (`None` on the initial sync); it is consumed by the swap. The
+    /// hub routing triple is allocated once per connection and reused
+    /// across reconnect and resync syncs: the hub rejects a second
+    /// announcement of the same server (`duplicate_server_error`), so
+    /// re-announcing per generation would make every reconnect fail.
     fn sync_build(
         self: &Arc<Self>,
         transport: &Arc<dyn Transport>,
         capabilities: &Value,
+        previous: Option<Vec<McpTool>>,
     ) -> Result<Vec<McpTool>, String> {
         // Phase 1: the complete next generation, built off-registry.
         let listed = if capabilities.get("tools").is_some() {
@@ -1276,12 +1317,21 @@ impl Connection {
                 raw_name,
             ));
         }
-        // Phase 2: swap — register the new set. The hub routing triple is
-        // allocated once per connection and reused across reconnect and
-        // resync syncs: the hub rejects a second announcement of the same
-        // server (`duplicate_server_error`), so re-announcing per
-        // generation would make every reconnect fail.
+        // Phase 2: swap — dispose the previous generation, then register
+        // the new set (dsh order; see the doc comment). The hub routing
+        // triple is allocated once per connection and reused across
+        // reconnect and resync syncs: the hub rejects a second
+        // announcement of the same server (`duplicate_server_error`), so
+        // re-announcing per generation would make every reconnect fail.
         let (execute_method, render_method, project_method) = self.ensure_routes()?;
+        if let Some(previous) = previous {
+            for tool in &previous {
+                let () = self
+                    .seams
+                    .unregister_tool(&tool.registration_id)
+                    .unwrap_or(());
+            }
+        }
         let mut registered: Vec<McpTool> = Vec::new();
         for (public_name, description, input_schema, structured, task_required, raw_name) in
             definitions
@@ -1313,7 +1363,6 @@ impl Connection {
                             .unregister_tool(&name.registration_id)
                             .unwrap_or(());
                     }
-                    self.withdraw_hub();
                     return Err(format!(
                         "mcp-client({}): tool registration failed, no tools registered: {error}",
                         self.config.server_name()
@@ -1326,28 +1375,25 @@ impl Connection {
 
     /// The list-changed resync (dsh `syncTools` phase 2, `tools.ts:141-162`):
     /// builds the next set off-registry, then swaps it into the live
-    /// generation — the previous set is unregistered only after the new
-    /// one registered, so a failed fetch or conflict leaves the previous
-    /// set live. The generation identity survives, so the routing
-    /// listener's guard keeps matching.
+    /// generation. The dispose of the previous set happens inside the
+    /// swap, after the fetch succeeded and before the next registrations
+    /// (dsh `tools.ts:139-141`) — the registry refuses a second
+    /// registration of a live name, so the register-first order this
+    /// resync once used would fail every refresh that kept a tool name.
+    /// A fetch failure throws before the dispose, so the previous set
+    /// stays live (dsh `tools.ts:96-99`). The generation identity
+    /// survives, so the routing listener's guard keeps matching.
     fn resync(self: &Arc<Self>, live: &Arc<LiveGeneration>) -> Result<(), String> {
-        let fresh = self.sync_build(&live.transport, &live.capabilities)?;
-        let previous = std::mem::replace(
-            &mut *live
-                .tools
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            fresh,
-        );
-        // The registry now serves the new set; withdrawing the previous
-        // registrations cannot interrupt an in-flight call (each call
-        // resolves its tool by name before the swap).
-        for tool in previous {
-            let () = self
-                .seams
-                .unregister_tool(&tool.registration_id)
-                .unwrap_or(());
-        }
+        let previous = live
+            .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let fresh = self.sync_build(&live.transport, &live.capabilities, Some(previous))?;
+        *live
+            .tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
         Ok(())
     }
 

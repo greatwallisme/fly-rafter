@@ -243,3 +243,24 @@
 
 - Finder B（`crates/fr-headless`）交付 10 条，全部经主审逐条复核：8 条保留（B1→#1、B2→#5、B3→#3、B5→#7、B6→#8、B7→#9、B9→#10、B10→#11），B4 降级为 P1→#6，B8 保留为 P3→#12。
 - Finder A（`crates/fr`）在 130 次工具调用后仍未调用 `report_findings`，被主审主动停止；其叙述中的候选由主审逐条独立复验：`final_drain`（→#2）、信号窗（→#4）、TUI `entryConfig`（→#13）确认为真，civil date / 日志泄漏 / pump cursor / parked 预算四条被驳倒（见上节）。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+10 条未修项全部处置完毕（Phase 0 盘点前已有 3 条修完、0 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P1-4 信号在 serve 首 poll 才注册，启动窗内走 OS 默认处置 | 已修（Phase 1） | `a_pending_signal_beats_a_parked_boot`、`a_real_sigterm_resolves_a_parked_boot` |
+| P1-5 --json 语法错误事件保留 error: 前缀且仍写 stderr | 已修（Phase 1） | `json_usage_error_also_emits_the_error_event` |
+| P1-6 静止闸把任何非 running 状态与解码失败读成已静止 | 已修（Phase 1） | `the_settle_gate_requires_the_idle_word` |
+| P1-7 静止循环里的 read_total(...)? 把正常关机变成失败退出 | 已修（Phase 1） | `a_settle_read_during_teardown_is_the_quiet_shutdown`、`a_provider_gone_read_is_the_quiet_shutdown_before_the_bus_closes` |
+| P2-8 splice_pending 只由 turn/end 清算 | 已修（Phase 10） | `canceled_splice_clears_the_pending_flag` |
+| P2-9 request_exit 的 emit 失败回退 process::exit 绕过宿主有界关停 | 已修（Phase 10） | `stdout_failed_flag` |
+| P2-10 shutdown_or_error 在 bus 关闭时把真实持久化失败读成成功 | 已修（Phase 10） | `swallowed_teardown_failure_leaves_a_stderr_line`、`benign_teardown_failures_stay_silent` |
+| P2-11 stdio 写错误全部被丢弃，EPIPE 后静默截断且 exit 0 | 已修（Phase 10） | `live_bus_failure_still_fails_the_run` |
+| P3-12 --session-id= 空附加值被当成未知选项 | 已修（Phase 10） | `session_id_empty_attached_value_reports_the_domain_error` |
+| P2-13 入口行声明 config 被 facts 整体替换，TUI show-reasoning 永远读默认值 | 已修（Phase 10） | `setup_reads_show_reasoning_from_a_bare_config_document` |
+
+<!-- review-status:end -->

@@ -173,3 +173,22 @@
 - 派了两个 finder：其一（persist + projections + cache，角度 B/D/G/A）交付 8 条候选，逐条复核后 P1 采纳 5 条（版本门、header 读、丢失唤醒、zstd 上限、`0700` 时序）、P1 合并 1 条（disposal 静默丢弃 → 本清单第 9 条）、P2 采纳 1 条（push 水位），另 1 条（幽灵会话）保留为 P2。
 - 另一个 finder（`fr-session` 核心，角度 A/C/E/F）跑到 97 轮、121 次工具调用仍未交付（skill 明确要求 finder 以一次 `report_findings` 终止），按纪律未重跑；其负责的 A/C/E/F 角度由本轮通读补齐——P0、P1-3、P1-8、P2-11 都出自这条内联路径。
 - 两个探针的源码留在 `/tmp/fr-review/m04/`（`vgate/` 是 `cargo` 工程，`lost_wakeup*` 为 `rustc -O` 单文件）；生产树未改，仅新建过一份临时集成测试且在验证后删除（`git status` 已确认为空）。
+
+<!-- review-status:start -->
+
+## 本轮修复状态（2026-11-21，review-leftover-remediation Phase 19 收口核对）
+
+8 条未修项全部处置完毕（Phase 0 盘点前已有 9 条修完、0 条自驳不进清单）。
+
+| 条目 | 处置 | 钉测 / 证据 |
+| --- | --- | --- |
+| P2-9 session/disposed 的 drain 失败在 Drop 里静默丢弃 | 已修（Phase 11） | `dropping_the_last_handle_reports_the_close_failure` |
+| P2-10 create_with 之后 sync_unstored_suffix 失败留下幽灵活会话 | 已修（Phase 11） | `a_failed_creation_rolls_back_so_a_same_id_retry_succeeds` |
+| P2-11 LocalSource 级 ProjectionState 只记一个会话，切回旧会话整表重建 | 已修（Phase 11） | `alternating_sessions_do_not_reseed_the_whole_log` |
+| P2-12 serve_update 无水位单调性检查 | 已修（Phase 11） | `out_of_order_updates_do_not_rewind_the_watermark` |
+| P2-13 zstd 前缀恢复与 decompress_zstd_frame 的失败语义不同源 | 已修（Phase 11） | `a_truncated_zstd_log_reads_as_absent_not_corrupt` |
+| P2-14 投影 cache 的 write 不设日志持久化屏障 | 已修（Phase 11） | `write_flushes_the_log_before_checkpointing` |
+| P3-15 Cache::hydrate/cold_snapshot 的写回用 let _ = | 已修（Phase 11） | `cold_snapshot_warns_when_the_refresh_write_back_fails` |
+| P3-16 request/header 读侧缺空 tools / adapterDefaults 拒绝 | 已修（Phase 11） | `request_header_admission_refuses_empty_tools_and_adapter_defaults` |
+
+<!-- review-status:end -->
