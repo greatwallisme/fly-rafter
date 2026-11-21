@@ -44,6 +44,9 @@ pub const EV_SESSION_CREATED: u32 = 4;
 /// The pre-step waterfall event id (the plan-mode pending-selection
 /// flush and narration continuation, the M2 `/plan` face).
 pub const EV_PRE_STEP: u32 = 5;
+/// The session-disposed event id (the per-session projection-cell
+/// reclamation edge, REQ-FR-SESSION-23).
+pub const EV_SESSION_DISPOSED: u32 = 6;
 
 /// The kernel event names this artifact listens for (the fr-shell owner
 /// crate keeps the same words; the string stays verbatim).
@@ -56,6 +59,9 @@ pub const EVENT_SESSION_EVENT: &str = fr_wire::services::events::EVENT_SESSION;
 /// The created event (the shared protocol table's word; the host pump
 /// re-emits the fr-session mirror lane under this name).
 pub const EVENT_SESSION_CREATED: &str = fr_wire::services::events::EVENT_SESSION_CREATED;
+/// The disposed event (the per-session projection-cell reclamation edge;
+/// the host pump re-emits it under the dsh `session/disposed` word).
+pub const EVENT_SESSION_DISPOSED: &str = "session/disposed";
 /// The pre-step waterfall event (the shared protocol table's word).
 pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 
@@ -65,7 +71,7 @@ pub const EVENT_PRE_STEP: &str = fr_wire::services::events::EVENT_PRE_STEP;
 /// three listened events — the spill listeners register at activation
 /// instead (the descriptor `listen` map stays a dylib event face, not a
 /// tools-pipeline registration).
-const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5}}";
+const DESCRIPTOR: &str = "{\"name\":\"fr-tools-builtin\",\"provide\":[\"builtin-tools\",\"fs\",\"user-questions\",\"plan-mode\",\"goals\",\"session-query\",\"skills\"],\"inject\":[\"tools\",\"shell\",\"jobs\",\"sandbox-policy\",\"approval\",\"session-persistence\",\"system-prompt\",\"subprocess\",\"attachments\",\"llm\",\"session-projections\",\"session-projection-cache\",\"storage-domain\",\"terminals\",\"working-directory\"],\"listen\":{\"job/settled\":1,\"agent/inbox/claimed\":2,\"session/event\":3,\"session/created\":4,\"agent/pre-step\":5,\"session/disposed\":6}}";
 
 /// One copied host vtable with the require+grant arms (the approval
 /// `HostLink` judgment shape widened by the v4 grant entry).
@@ -907,11 +913,11 @@ impl ProjectionCells {
 /// 365-380) so alternating sessions stop re-seeding the whole log on every
 /// message (session.md item 11). A cell set lives exactly as long as its
 /// session is known to the activation: it is dropped on the disposal edge
-/// (`agent/session/disposed`), never evicted while live. Evicting a live
-/// session would strand it on a stale checkpoint whose re-seed can never
-/// rejoin the registry watermark — silently wrong projection values — so
-/// the map is bounded by the session count, matching dsh's per-session
-/// lifetime ownership.
+/// (`session/disposed`, wired through [`EV_SESSION_DISPOSED`] below), never
+/// evicted while live. Evicting a live session would strand it on a stale
+/// checkpoint whose re-seed can never rejoin the registry watermark —
+/// silently wrong projection values — so the map is bounded by the session
+/// count, matching dsh's per-session lifetime ownership.
 #[derive(Default)]
 struct ProjectionState {
     sessions: std::collections::HashMap<String, ProjectionCells>,
@@ -927,6 +933,20 @@ impl ProjectionState {
     /// Inserts one freshly seeded set for a session.
     fn insert_cells(&mut self, session: String, cells: ProjectionCells) {
         self.sessions.insert(session, cells);
+    }
+
+    /// Drops one disposed session's cell set (the disposal edge). The next
+    /// event under that id re-seeds from the checkpoint, which is the
+    /// correct fold for a fresh incarnation (a disposed id that returns is
+    /// a re-created session, not a continuation).
+    fn forget_session(&mut self, session: &str) {
+        let () = self.sessions.remove(session).map_or((), |_cells| ());
+    }
+
+    /// The live cell-set count (the reclamation pin).
+    #[cfg(test)]
+    fn session_count(&self) -> usize {
+        self.sessions.len()
     }
 }
 
@@ -1298,14 +1318,29 @@ fn register_projection(link: &HostLink) -> Option<()> {
     Some(())
 }
 
+/// How many projection-push refusals the activation reports before going
+/// quiet (a persistently refused key must not flood the diagnostic sink).
+const MAX_PUSH_REFUSAL_REPORTS: usize = 3;
+
+/// The process-wide push-refusal report counter.
+static PUSH_REFUSAL_REPORTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Pushes the full four-key state map through the registry's `update`
 /// face (one require per key; the foldless registration's state face).
 ///
+/// A per-key refusal is contained, not propagated. The push set is the
+/// activation's own four keys, but the registry is a separate plugin: a
+/// registration it dropped (an unloaded domain, a schema change between
+/// builds) refuses that key while the rest stay live. Failing the whole
+/// crossing there marked the durable session event lane as failed, which
+/// is a much worse outcome than one stale cell — the next state-changing
+/// event converges it and the operator gets the diagnostic below.
+///
 /// # Errors
 ///
-/// The require refusal propagates (the setup path declines the
-/// activation; the listener path reports the contained failure and the
-/// next state-changing event converges the cell).
+/// Only a payload encode failure (unreachable: the payload is a plain JSON
+/// object) answers `None`.
 fn push_projection_states(
     link: &HostLink,
     cells: &ProjectionCells,
@@ -1319,19 +1354,32 @@ fn push_projection_states(
             .and_then(|row| row.get("seq"))
             .and_then(Value::as_i64)
             .unwrap_or(seq);
-        step(
+        let payload = serde_json::to_vec(&json!({
+            "id": id,
+            "key": key,
+            "state": state,
+            "seq": row_seq,
+        }))
+        .ok()?;
+        if step(
             link,
             fr_wire::services::session_projections::SERVICE_NAME,
             fr_wire::services::session_projections::METHOD_UPDATE,
-            serde_json::to_vec(&json!({
-                "id": id,
-                "key": key,
-                "state": state,
-                "seq": row_seq,
-            }))
-            .ok()?
-            .as_slice(),
-        )?;
+            &payload,
+        )
+        .is_none()
+        {
+            // Bounded: a persistently refused key would otherwise print one
+            // line per projected event (the same flood guard the
+            // connection's undecodable-frame reports use).
+            let seen = PUSH_REFUSAL_REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if seen < MAX_PUSH_REFUSAL_REPORTS {
+                eprintln!(
+                    "fr: tools-builtin: projection \"{key}\" update for session \"{id}\" was refused \
+                     (the cell stays stale until the next state-changing event)"
+                );
+            }
+        }
     }
     Some(())
 }
@@ -3922,6 +3970,7 @@ unsafe extern "C" fn on_event(
         EV_INBOX_CLAIMED => handle_inbox_claimed(state, payload),
         EV_SESSION_EVENT => handle_session_event(&state.link, &state.projections, payload),
         EV_SESSION_CREATED => handle_session_created(&state.link, &state.projections, payload),
+        EV_SESSION_DISPOSED => handle_session_disposed(&state.projections, payload),
         _ => Err(format!("unknown event id {event}")),
     };
     match outcome {
@@ -4279,10 +4328,18 @@ fn handle_session_created(
         (!rows.is_null()).then_some(&rows),
     )
     .ok_or_else(|| "projection state push failed".to_owned())?;
-    state
+    // The seeded or empty set is adopted only when this session has no live
+    // cell set yet. Since the per-key push containment above, a refused push
+    // no longer aborts this crossing, so an unconditional insert here would
+    // overwrite a set an event handler has already folded (losing its
+    // advanced state and watermark) with the staler checkpoint rows.
+    let mut guard = state
         .lock()
-        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?
-        .insert_cells(mirror.session_id, cells);
+        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?;
+    if guard.cells_for(&mirror.session_id).is_none() {
+        guard.insert_cells(mirror.session_id, cells);
+    }
+    drop(guard);
     Ok(())
 }
 
@@ -4335,6 +4392,36 @@ fn seed_cells(link: &HostLink, id: &str) -> Option<(ProjectionCells, Value)> {
         },
         rows,
     ))
+}
+
+/// Handles one `session/disposed` crossing: the disposed session's cell
+/// set leaves the activation's table, so a long-lived process does not
+/// accumulate one set per session ever seen (the dsh per-session lifetime
+/// ownership: the cell dies with the Session object).
+///
+/// A disposed id that later returns is a re-created session, and its first
+/// event re-seeds from the checkpoint (`handle_session_event`'s seed leg) —
+/// the natural fold for a fresh incarnation.
+///
+/// # Errors
+///
+/// The payload decode or the cell-lock poisoning.
+fn handle_session_disposed(
+    state: &std::sync::Mutex<ProjectionState>,
+    payload: &[u8],
+) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DisposedMirror {
+        session_id: String,
+    }
+    let mirror: DisposedMirror = serde_json::from_slice(payload)
+        .map_err(|error| format!("{EVENT_SESSION_DISPOSED} payload is invalid: {error}"))?;
+    state
+        .lock()
+        .map_err(|_poisoned| "projection cells lock poisoned".to_owned())?
+        .forget_session(&mirror.session_id);
+    Ok(())
 }
 
 /// Export table for the fr-tools-builtin dylib artifact.
@@ -5243,6 +5330,120 @@ mod tests {
         assert!(s2_empty, "the new session starts from empty cells");
     }
 
+    /// A disposed session's cell set leaves the activation table: the
+    /// comment on `ProjectionState` always promised this reclamation, but
+    /// neither the descriptor's listen map nor the event dispatch carried a
+    /// `session/disposed` arm, so a long-lived process accumulated one set
+    /// per session ever seen. The other sessions' cells must survive.
+    #[test]
+    fn a_disposed_session_releases_its_cells_and_leaves_the_others() {
+        let mut state = super::ProjectionState::default();
+        for id in ["s1", "s2"] {
+            state.insert_cells(id.to_owned(), super::ProjectionCells::default());
+        }
+        assert_eq!(state.session_count(), 2);
+        let cells = std::sync::Mutex::new(state);
+        super::handle_session_disposed(&cells, br#"{"sessionId":"s1"}"#)
+            .expect("the disposal edge");
+        let (released, kept, gone) = {
+            let mut state = cells.lock().expect("cells");
+            (
+                state.session_count(),
+                state.cells_for("s2").is_some(),
+                state.cells_for("s1").is_none(),
+            )
+        };
+        assert_eq!(released, 1, "the disposed set is released");
+        assert!(kept, "the other session survives");
+        assert!(gone, "the disposed session's entry is gone");
+    }
+
+    /// A `session/created` crossing must not clobber a fold an event handler
+    /// already advanced: since a refused push is contained rather than
+    /// failing the crossing, an unconditional adopt here would replace the
+    /// live (advanced) cell set with the staler seeded one, silently losing
+    /// the fold and its watermark.
+    #[test]
+    fn a_created_crossing_keeps_an_already_folded_cell_set() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(b"null".to_vec())),
+        }));
+        let link = routed_link(far);
+        let mut state = super::ProjectionState::default();
+        state.insert_cells(
+            "s1".to_owned(),
+            super::ProjectionCells {
+                todos: serde_json::json!([{ "content": "folded", "status": "completed" }]),
+                ..super::ProjectionCells::default()
+            },
+        );
+        let cells = std::sync::Mutex::new(state);
+        super::handle_session_created(&link, &cells, br#"{"sessionId":"s1"}"#)
+            .expect("the created crossing");
+        let folded = cells
+            .lock()
+            .expect("cells")
+            .cells_for("s1")
+            .map(|cells| cells.todos.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            folded,
+            serde_json::json!([{ "content": "folded", "status": "completed" }]),
+            "the live fold survives the created crossing"
+        );
+    }
+
+    /// The descriptor must carry the disposal crossing: a listen map without
+    /// it means the host never routes the edge and the reclamation above can
+    /// never run.
+    #[test]
+    fn the_descriptor_listens_to_the_disposal_edge() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(super::DESCRIPTOR).expect("descriptor json");
+        assert_eq!(
+            parsed["listen"]["session/disposed"],
+            serde_json::json!(super::EV_SESSION_DISPOSED),
+            "the disposal edge is declared with its dispatch id"
+        );
+        assert_eq!(super::EV_SESSION_DISPOSED, 6);
+    }
+
+    /// A single refused projection push must not mark the whole durable
+    /// session event lane as failed. The four keys are this activation's
+    /// own, but the registry is a separate plugin: a key it dropped refuses
+    /// while the rest stay live, and the crossing must contain that instead
+    /// of failing `handle_session_event`.
+    #[test]
+    fn a_refused_push_stays_contained_in_the_lane() {
+        let far: &'static FarSide = Box::leak(Box::new(FarSide {
+            calls: std::sync::Mutex::new(Vec::new()),
+            reply: std::sync::Mutex::new(Ok(serde_json::to_vec(&serde_json::json!({
+                "header": {
+                    "version": 4, "id": "s1", "createdAt": 1, "isSeeded": false,
+                },
+                "inheritedEventCount": 0,
+            }))
+            .expect("reply"))),
+        }));
+        let link = routed_link(far);
+        let cells = std::sync::Mutex::new(super::ProjectionState::default());
+        super::handle_session_created(&link, &cells, br#"{"sessionId":"s1"}"#)
+            .expect("the seed push");
+        // Refuse every projection update from here on (the registry dropped
+        // the registration), then send a state-changing event.
+        *far.reply.lock().expect("reply") = Err("session projection is not registered".to_owned());
+        let write = serde_json::json!({
+            "sessionId": "s1",
+            "event": {
+                "type": "todo/write", "seq": 3, "time": 3,
+                "data": { "todos": [{ "content": "a", "status": "pending" }] },
+            },
+        });
+        super::handle_session_event(&link, &cells, write.to_string().as_bytes())
+            .expect("a refused push must not fail the session event lane");
+    }
+
     /// The session-mirror listener folds every event into the four
     /// cells and pushes only on change: a `todo/write` pushes the full
     /// four-key map, an unrelated event pushes nothing, and the paired
@@ -6093,10 +6294,10 @@ mod tests {
         );
     }
 
-    /// The descriptor declares the two completion-notice events and the
-    /// session-mirror event with their dispatch ids (the fr-agent-loop
-    /// listen-map judgment), and the event ids stay paired with the
-    /// on-event dispatch constants.
+    /// The descriptor declares the two completion-notice events, the
+    /// session-mirror events, and the disposal edge with their dispatch ids
+    /// (the fr-agent-loop listen-map judgment), and the event ids stay
+    /// paired with the on-event dispatch constants.
     #[test]
     fn descriptor_declares_the_notice_events() {
         let parsed: serde_json::Value =
@@ -6109,6 +6310,7 @@ mod tests {
                 "session/event": 3,
                 "session/created": 4,
                 "agent/pre-step": 5,
+                "session/disposed": 6,
             })
         );
         assert_eq!(super::EV_JOB_SETTLED, 1);

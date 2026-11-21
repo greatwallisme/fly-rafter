@@ -31,9 +31,18 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::recover;
 use crate::terminal_session::{CloseSlot, ReadPage, SendOperation, SessionStatus, wait_close};
+
+/// The bound on awaiting one pending spawn's settlement during a dispose
+/// drain. The backend contract bounds its own setup (the session
+/// startup-readiness timeout); this outer bound covers the case where even
+/// that never reports (a PTY open wedged in the kernel), so the drain can
+/// name the runaway spawn and return instead of parking the caller — and
+/// the instance lock it holds — forever.
+const SETTLE_BUDGET: Duration = Duration::from_secs(30);
 
 /// The machine-routable PTY service failures (the dsh `TerminalErrorCode`;
 /// the variants serialize verbatim over the wire).
@@ -394,6 +403,13 @@ pub struct TerminalRegistry {
     /// Wakeups for pending-spawn settlement (outside the guarded struct so
     /// the condvar borrow never aliases the guard).
     settled_ready: Condvar,
+    /// The operator diagnostic sink for contained lifecycle failures (the
+    /// plugin shell installs stderr; tests install a capture).
+    warn: Box<dyn Fn(String) + Send + Sync>,
+    /// The bound on awaiting one pending spawn's settlement (see
+    /// [`SETTLE_BUDGET`]); injectable so a test can prove the bound without
+    /// waiting out the production value.
+    settle_budget: Duration,
 }
 
 impl fmt::Debug for TerminalRegistry {
@@ -426,7 +442,23 @@ impl TerminalRegistry {
                 disposing: false,
             }),
             settled_ready: Condvar::new(),
+            warn: Box::new(|message| eprintln!("{message}")),
+            settle_budget: SETTLE_BUDGET,
         }
+    }
+
+    /// Installs the diagnostic sink for contained lifecycle failures.
+    #[must_use]
+    pub fn with_warn(mut self, warn: Box<dyn Fn(String) + Send + Sync>) -> Self {
+        self.warn = warn;
+        self
+    }
+
+    /// Overrides the pending-spawn settlement bound (test support).
+    #[cfg(test)]
+    pub(crate) const fn with_settle_budget(mut self, budget: Duration) -> Self {
+        self.settle_budget = budget;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, RegistryState> {
@@ -1013,16 +1045,45 @@ impl TerminalRegistry {
             tokens
         };
         {
+            // The settlement wait is bounded. A backend whose spawn never
+            // settles (a PTY open wedged in the kernel) would otherwise park
+            // this call forever while it holds the caller's instance lock,
+            // dragging every other session down with it. The dsh twin awaits
+            // `Promise.all` with no bound; the bound here is the same ladder
+            // judgment the disposal budgets follow: the caller gets control
+            // back with a diagnostic naming the runaway spawn, and the row
+            // still leaves the table.
             let mut state = self.lock();
-            while state
-                .pending
-                .iter()
-                .any(|pending| tokens.contains(&pending.token) && !pending.settled)
-            {
+            let deadline = Instant::now() + self.settle_budget;
+            loop {
+                if !state
+                    .pending
+                    .iter()
+                    .any(|pending| tokens.contains(&pending.token) && !pending.settled)
+                {
+                    break;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    let aborted: Vec<u64> = state
+                        .pending
+                        .iter()
+                        .filter(|pending| tokens.contains(&pending.token) && !pending.settled)
+                        .map(|pending| pending.token)
+                        .collect();
+                    (self.warn)(format!(
+                        "fr: shell: PTY spawn settlement did not arrive within {:?} \
+                         for {aborted:?}; abandoning the wait (the unpublished session may still \
+                         be opening)",
+                        self.settle_budget
+                    ));
+                    break;
+                }
                 state = self
                     .settled_ready
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
             }
             drop(state);
         }
@@ -1135,7 +1196,6 @@ fn rollback_session(session: &Arc<dyn BackendSession>) -> Option<String> {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
-    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::inspect::ProcFs;
@@ -1877,6 +1937,105 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].session_id, spawned.session_id);
         assert!(!registry.closing_fence_for_test("a1", &fence_id));
+    }
+
+    /// A retried close after a recorded failure must start a FRESH attempt
+    /// and report that attempt's real outcome, never answer a synthetic
+    /// `Ok(())`: the old shell filled every repeat with `Ok(())`, which let
+    /// `kill` retire a session whose close had failed.
+    #[test]
+    fn a_retried_close_runs_again_and_reports_the_real_outcome() {
+        let flag = live_flag();
+        let registry = registry_with(&flag);
+        registered(
+            &registry,
+            FakeBackend {
+                backend_type: "bash".to_owned(),
+                hold: None,
+                live_flag: None,
+                result: FakeSpawnResult::Session(fake_session(None, None, Some("boom".to_owned()))),
+            },
+        );
+        let spawned = registry
+            .spawn("a1", &request("bash", None))
+            .expect("the owned spawn publishes");
+        let first = registry
+            .kill("a1", &spawned.session_id, "first")
+            .expect_err("the first close fails");
+        assert_eq!(first.message, "boom");
+        // The failing fence clears on `kill`'s retry arm; a second close
+        // must actually run again (so it fails again with the same reason,
+        // not succeed out of a cached answer).
+        let second = registry
+            .kill("a1", &spawned.session_id, "retry")
+            .expect_err("the retried close reports its own failure");
+        assert_eq!(
+            second.message, "boom",
+            "the retry reran the close instead of answering a synthetic Ok"
+        );
+        assert_eq!(
+            registry.list("a1").len(),
+            1,
+            "a still-failing close keeps the session enlisted"
+        );
+        // A third close with the same shape still fails: nothing about the
+        // failed attempts ever reads as success.
+        let third = registry
+            .kill("a1", &spawned.session_id, "again")
+            .expect_err("a still-failing close keeps failing");
+        assert_eq!(third.message, "boom");
+    }
+
+    /// A pending spawn whose backend never settles must not park the
+    /// dispose drain forever: the settlement wait is bounded and names the
+    /// runaway spawn on the diagnostic sink, while the row still leaves the
+    /// pending table.
+    #[test]
+    fn an_unsettled_pending_spawn_is_abandoned_with_a_diagnostic() {
+        let flag = live_flag();
+        let messages: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&messages);
+        let registry = Arc::new(
+            TerminalRegistry::new(Box::new(move |owner| {
+                owner.starts_with('a') && flag.load(Ordering::SeqCst)
+            }))
+            .with_warn(Box::new(move |message| recover(&sink).push(message)))
+            // A short budget keeps the test fast; the production value is
+            // the same mechanism.
+            .with_settle_budget(Duration::from_millis(30)),
+        );
+        registered(
+            &registry,
+            FakeBackend {
+                backend_type: "bash".to_owned(),
+                hold: Some(gate(false)),
+                live_flag: None,
+                result: FakeSpawnResult::Session(fake_session(None, None, None)),
+            },
+        );
+        // The spawn blocks inside the backend setup (the hold gate never
+        // opens): the pending row never settles.
+        let holder = Arc::clone(&registry);
+        std::thread::spawn(move || holder.spawn("a1", &request("bash", None)));
+        wait_until(
+            || registry.has_owner_activity("a1"),
+            "the unpublished spawn to enlist",
+        );
+        let started = Instant::now();
+        let outcome = registry.dispose_owned("a1");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the settlement wait is bounded instead of parking forever (elapsed {:?})",
+            started.elapsed()
+        );
+        let _ = outcome;
+        let named = {
+            let lines = recover(&messages);
+            lines
+                .iter()
+                .any(|line| line.contains("PTY spawn settlement did not arrive"))
+        };
+        assert!(named, "the abandoned spawn is named on the sink");
     }
 
     #[test]

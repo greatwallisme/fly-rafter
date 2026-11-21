@@ -275,9 +275,6 @@ pub(crate) unsafe extern "C" fn setup(
     // The dsh `config.defaultDirectory ?? process.cwd()` pair: the row
     // wins when present (already validated absolute), else the launch
     // directory.
-    // The dsh `config.defaultDirectory ?? process.cwd()` pair: the row
-    // wins when present (already validated absolute), else the launch
-    // directory.
     let launch = std::env::current_dir();
     if config_value.get("default-directory").is_none() && launch.is_err() {
         if let Err(error) = launch {

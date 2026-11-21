@@ -285,12 +285,34 @@ impl Engine {
     /// request's response when it is among them; every other frame is
     /// serviced on the way (client requests answered, notifications folded
     /// into the output). `None` means the child has not answered yet.
+    ///
+    /// A read failure is NOT "no answer yet": settling the run `aborted`
+    /// over a plain transport error would report a cooperative child's
+    /// failure — or a response it had already written — as a cancellation.
+    /// The failure is answered as a `transport` refusal instead, which keeps
+    /// the diagnostic (`check_cancel` already sent the cancel; the exit is
+    /// still recorded).
     fn take_buffered_response(
         &mut self,
         id: &Id,
         stage: &'static str,
     ) -> Option<Result<Value, RunFailure>> {
-        let (values, _sealed) = self.pump().ok()?;
+        let (values, _sealed) = match self.pump() {
+            Ok(pumped) => pumped,
+            Err(_error) => {
+                // A read failure is a transport fault, not a cancellation.
+                // `cancelled` stays false so the outcome keeps the category
+                // (`RunFailure::outcome` drops the diagnostic on a
+                // cancellation and would erase the fault entirely): the
+                // caller learns the drain failed rather than reading it as
+                // its own stop.
+                return Some(Err(RunFailure {
+                    stage,
+                    category: "transport",
+                    cancelled: false,
+                }));
+            }
+        };
         let mut response = None;
         for value in values {
             match self.handle(&value) {
@@ -463,6 +485,8 @@ mod tests {
         written: Mutex<Vec<String>>,
         sealed: Mutex<bool>,
         prompt_id: Mutex<Option<Value>>,
+        /// When set, every read fails (the transport-error fixture).
+        fail_reads: Mutex<bool>,
         responder: Responder,
     }
 
@@ -473,6 +497,7 @@ mod tests {
                 written: Mutex::new(Vec::new()),
                 sealed: Mutex::new(false),
                 prompt_id: Mutex::new(None),
+                fail_reads: Mutex::new(false),
                 responder,
             })
         }
@@ -505,6 +530,9 @@ mod tests {
         }
 
         fn read(&self, _from: u64, _timeout_ms: f64) -> Result<ChildRead, String> {
+            if *self.fail_reads.lock().expect("fail reads lock") {
+                return Err("scripted transport read failure".to_owned());
+            }
             let text = {
                 let mut inbound = self.inbound.lock().expect("inbound lock");
                 inbound.pop_front().unwrap_or_default()
@@ -750,6 +778,38 @@ mod tests {
         assert_eq!(
             outcome.stop_reason, "completed",
             "the delivered response outran the cancel"
+        );
+    }
+
+    /// The cancel drain must not read a transport failure as "no answer
+    /// yet". `take_buffered_response` used `pump().ok()?`, so a read error
+    /// settled the run `aborted` even though the child was unreachable for
+    /// an unrelated reason — the failure was invisible and the caller could
+    /// not tell a cancel from an I/O fault.
+    #[test]
+    fn a_cancel_drain_transport_failure_keeps_its_category() {
+        let child = ScriptedChild::new(happy_responder("late", "cancelled"));
+        *child.fail_reads.lock().expect("fail reads lock") = true;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        // Flip the flag right away: `run` reaches the cancel arm before the
+        // first pump for the prompt.
+        cancelled.store(true, Ordering::Release);
+        let handle = Arc::clone(&child);
+        let _ = &handle;
+        let engine = Engine::new(
+            Arc::clone(&child) as Arc<dyn Child>,
+            PermissionPolicy::Reject,
+            Arc::clone(&cancelled),
+        );
+        let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
+        assert_eq!(
+            outcome.stop_reason, "error",
+            "a transport fault during the cancel drain is reported as a fault, not as the caller's own stop"
+        );
+        let diagnostic = outcome.diagnostic.unwrap_or_default();
+        assert!(
+            diagnostic.contains("category: transport"),
+            "the transport failure keeps its category: {diagnostic:?}"
         );
     }
 

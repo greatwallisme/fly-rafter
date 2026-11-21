@@ -307,12 +307,21 @@ fn run_worker(job: WorkerJob<'_>, emit: &dyn Fn(&str, &Value)) {
 
 /// Stops one live run: the engine sends the session cancel, and the stdin
 /// EOF wakes any parked read slice.
+///
+/// The reply carries `settled`: `true` when the run was already removed from
+/// the live table (its worker reached `engine.run`'s return and emitted
+/// `subagents/external-settled`), `false` when the cancel only requested
+/// settlement and the worker is still converging. The dsh `requestCancel` is
+/// synchronous and returns nothing, so its callers cannot tell the two
+/// apart; the additive field gives this face the information without
+/// changing the async contract.
 fn stop(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
     let run_id = request
         .get("runId")
         .and_then(Value::as_str)
         .ok_or_else(|| "subagent-acp stop requires runId".to_owned())?;
     let entry = state.runs.lock().expect("runs lock").remove(run_id);
+    let settled = entry.is_none();
     if let Some(entry) = entry {
         // Raise the flag first and leave stdin open: the engine answers a
         // permission request and sends `session/cancel` on the way out, and
@@ -321,7 +330,8 @@ fn stop(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
         // teardown ladder closes the stream).
         entry.cancelled.store(true, Ordering::Release);
     }
-    serde_json::to_vec(&json!({})).map_err(|error| format!("reply encode failed: {error}"))
+    serde_json::to_vec(&json!({ "settled": settled }))
+        .map_err(|error| format!("reply encode failed: {error}"))
 }
 
 /// Disposes every run (teardown): cancel, terminate, and join workers.
@@ -696,6 +706,47 @@ mod tests {
                 .write("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}")
                 .is_ok(),
             "the pipe still accepts the engine's cancel writes"
+        );
+    }
+
+    /// The stop reply carries `settled`: `true` when the run was already
+    /// out of the live table (its worker settled and emitted), `false` when
+    /// the cancel only requested settlement. The dsh `requestCancel`
+    /// returns nothing, so a caller could not tell the two apart; the
+    /// additive field gives this face that information.
+    #[test]
+    fn the_stop_reply_reports_whether_the_run_already_settled() {
+        let child = ScriptedChild::new();
+        let state = super::ShellState {
+            link: Arc::new(super::BridgeLink {
+                vtable: super::CopiedVtable(fr_wire::vtable::inert_host_exports()),
+            }),
+            config: config(),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            workers: Mutex::new(Vec::new()),
+        };
+        state.runs.lock().expect("runs lock").insert(
+            "run-1".to_owned(),
+            RunEntry {
+                cancelled: Arc::new(AtomicBool::new(false)),
+                child: Arc::clone(&child) as Arc<dyn Child>,
+            },
+        );
+        let reply = super::stop(&state, &json!({ "runId": "run-1" })).expect("stop answers");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply["settled"],
+            json!(false),
+            "a live run is cancelled, not yet settled"
+        );
+        // The second stop finds no row (the run was already withdrawn): the
+        // reply now says settled.
+        let reply = super::stop(&state, &json!({ "runId": "run-1" })).expect("second stop");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply["settled"],
+            json!(true),
+            "an absent row means the run already settled"
         );
     }
 

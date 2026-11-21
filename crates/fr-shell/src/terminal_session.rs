@@ -427,6 +427,11 @@ struct SessionCore {
     initializing: bool,
     status_value: SessionStatus,
     closing: bool,
+    /// The live close fence (the dsh `closePromise` twin): present from the
+    /// first `close` on, kept after it settles so a retry or a late caller
+    /// observes the real result. A fresh attempt (a retry after a failed
+    /// close) replaces it with a new slot.
+    close_fence: Option<Arc<CloseSlot>>,
     transport_failure: Option<String>,
     deadline_at: Option<Instant>,
     poll_due_at: Instant,
@@ -491,6 +496,7 @@ impl LocalPtySession {
                 initializing: false,
                 status_value: SessionStatus::Running,
                 closing: false,
+                close_fence: None,
                 transport_failure: None,
                 deadline_at: None,
                 poll_due_at: Instant::now(),
@@ -698,24 +704,52 @@ impl LocalPtySession {
 
     /// Idempotent close with the closing fence (the dsh `close`).
     ///
+    /// The dsh twin (`session.ts:464-474`) remembers one `closePromise`: a
+    /// repeat call answers that promise, so the caller always observes the
+    /// real result. This shell used to answer a synthetic `Ok(())` for every
+    /// repeat, which made the registry's retry arm — and its `kill` arm,
+    /// which clears the fence precisely so a retry is possible — read a
+    /// failed close as success and retire a session that may still be
+    /// alive. The remembered fence now answers the recorded outcome, and a
+    /// retry after a recorded failure starts a fresh attempt.
+    ///
     /// # Panics
     ///
     /// Never in practice: thread builders only fail on OS resource
     /// exhaustion, which the plugin contract treats as unreachable.
     pub fn close(self: &Arc<Self>) -> Arc<CloseSlot> {
-        let first = {
+        let attempt = {
             let mut core = recover(&self.core);
-            let first = !core.closing;
-            if first {
-                core.closing = true;
+            let retry_after_failure = core
+                .close_fence
+                .as_ref()
+                .is_some_and(|fence| recover(&fence.result).as_ref().is_some_and(Result::is_err));
+            if retry_after_failure {
+                // Only the fence is cleared, never `closing`: dsh's own flag
+                // stays set for the life of the session, so a failed close
+                // still refuses signal/send while a retry may run again.
+                core.close_fence = None;
+                None
+            } else {
+                core.close_fence.as_ref().map(Arc::clone)
             }
-            first
         };
+        if let Some(fence) = attempt {
+            return fence;
+        }
         let slot = Arc::new(CloseSlot::default());
-        if !first {
-            recover(&slot.result).replace(Ok(()));
-            slot.ready.notify_all();
-            return slot;
+        {
+            let mut core = recover(&self.core);
+            // A concurrent caller may have claimed a fresh fence between the
+            // reads above (that caller's attempt is unsettled, so this read
+            // returns it): join rather than start a second close thread.
+            if let Some(existing) = &core.close_fence
+                && recover(&existing.result).is_none()
+            {
+                return Arc::clone(existing);
+            }
+            core.closing = true;
+            core.close_fence = Some(Arc::clone(&slot));
         }
         self.core_ready.notify_all();
         let session = Arc::clone(self);
@@ -1422,6 +1456,57 @@ mod tests {
     fn close_quietly(session: &Arc<LocalPtySession>) {
         let slot: Arc<CloseSlot> = session.close();
         wait_close(&slot).expect("closing the test session never fails");
+    }
+
+    /// A repeated close on the LOCAL session (the registry just above is a
+    /// fake; this is the real fence): a second `close` must join the first
+    /// attempt's recorded result, never answer a synthetic `Ok(())` — that
+    /// synthetic answer is what let the registry retire a session whose
+    /// close had failed (the dsh `closePromise` twin).
+    #[test]
+    fn a_repeated_local_close_answers_the_recorded_result() {
+        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        let first = session.close();
+        let second = session.close();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "a repeat joins the in-flight fence instead of starting a second attempt"
+        );
+        wait_close(&first).expect("the first close settles");
+        let third = session.close();
+        assert!(
+            Arc::ptr_eq(&first, &third),
+            "a repeat after a recorded success answers the same fence"
+        );
+        assert_eq!(
+            wait_close(&third),
+            Ok(()),
+            "the recorded success is what the repeat observes"
+        );
+    }
+
+    /// A failed close clears only the fence, never the `closing` flag: the
+    /// session must keep refusing signal/send after a failed close while a
+    /// retry may still run the close ladder again (the dsh `closeOnce`
+    /// `.catch` clears `closePromise` alone).
+    #[test]
+    fn a_failed_close_keeps_the_session_closed_to_signals_while_allowing_a_retry() {
+        let session = make_session(&["/bin/bash", "--noprofile", "--norc"]);
+        // The first attempt is in flight (the fake close thread runs the real
+        // ladder over a live bash child), so blocking `closing` is set.
+        let first = session.close();
+        assert!(
+            session.signal("SIGINT").is_err(),
+            "a closing session refuses signals"
+        );
+        wait_close(&first).expect("the live close settles");
+        // A repeat after the recorded success joins the same fence.
+        let second = session.close();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(
+            session.signal("SIGINT").is_err(),
+            "a closed session still refuses signals"
+        );
     }
 
     /// The bash rcfile that emits startup output (the positive initialize

@@ -2079,6 +2079,7 @@ fn detached_connection(seams: Arc<FakeSeams>, policy: ResolvedReconnectPolicy) -
         routes: Mutex::new(None),
         canceled: Mutex::new(HashMap::new()),
         projections: Mutex::new(HashMap::new()),
+        degraded_render_reports: AtomicUsize::new(0),
     })
 }
 
@@ -2167,6 +2168,47 @@ fn render_projects_the_empty_content_notice_with_the_tool_name() {
     assert_eq!(
         rendered,
         json!([{ "type": "text", "text": "( returned no model-visible content)" }]),
+    );
+    connection.dispose();
+}
+
+#[test]
+fn a_render_without_a_live_raw_name_reports_the_degradation() {
+    // The dsh render closes over the raw name, so it can never be absent.
+    // This wire face resolves it from the live generation: after a
+    // disconnect the tools stay registered while no generation is live, so
+    // the lookup misses. Falling back to an empty string silently produced
+    // "( returned no model-visible content)", which reads as a genuine
+    // empty result — the fallback must name itself on the diagnostic sink.
+    let seams = FakeSeams::new();
+    let transport = seams.queue_transport(happy_responder(Vec::new(), None));
+    let connection = Connection::start(
+        stdio_config("raw-name-probe", false, 60_000.0),
+        policy(true, 60_000.0, 10),
+        seams.erased(),
+    );
+    assert!(connection.startup().error.is_none());
+    crate::diagnostics::capture::start();
+    // Down the generation without disposing the connection: the tools stay
+    // registered, so a render can still arrive.
+    transport.close();
+    let rendered = connection.render_tool(&json!({
+        "args": {},
+        "value": { "content": [] },
+        "name": crate::naming::public_tool_name("raw-name-probe", "absent"),
+    }));
+    assert_eq!(
+        rendered,
+        json!([{ "type": "text", "text": "( returned no model-visible content)" }]),
+        "the degraded projection still answers one text block"
+    );
+    let lines = crate::diagnostics::capture::lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("raw-name-probe")
+                && line.contains("resolved no raw tool name")),
+        "the degraded render must name itself: {lines:?}"
     );
     connection.dispose();
 }

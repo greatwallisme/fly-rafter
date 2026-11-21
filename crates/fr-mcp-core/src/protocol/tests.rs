@@ -1372,3 +1372,113 @@ fn an_abandoned_write_never_reaches_the_server() {
     );
     let _ = std::fs::remove_file(&marker);
 }
+
+/// One protocol-level pagination walk over the mock transport: the scripted
+/// `tools/list` answers a cursor sequence until it runs out.
+fn page_walk(cursors: &'static [&'static str]) -> Arc<MockTransport> {
+    let pages = Arc::new(AtomicUsize::new(0));
+    MockTransport::new(move |method, params| {
+        assert_eq!(method, "tools/list", "only the paginated verb is walked");
+        let index = pages.fetch_add(1, Ordering::SeqCst);
+        // The cursor sequence drives termination: every page names the next
+        // one, and the last page omits `nextCursor`.
+        let reply = cursors.get(index).map_or_else(
+            || json!({ "tools": [{ "name": format!("t{index}") }] }),
+            |next| {
+                assert_eq!(
+                    params.get("cursor").and_then(Value::as_str),
+                    (index > 0).then(|| cursors[index - 1]),
+                    "page {index} must carry the previous page's cursor"
+                );
+                json!({ "tools": [{ "name": format!("t{index}") }], "nextCursor": next })
+            },
+        );
+        Ok(reply)
+    })
+}
+
+#[test]
+fn a_pagination_walk_stops_at_the_repeated_cursor() {
+    // The SDK ends a walk when a page repeats the cursor it was asked for:
+    // the next page would be identical. A server that keeps emitting the
+    // same cursor must not spin until an outer budget fires.
+    let transport = page_walk(&["same", "same", "same", "same"]);
+    let tools = list_tools(
+        transport.as_ref(),
+        5_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .expect("a repeated cursor ends the walk, it is not an error");
+    assert_eq!(tools.len(), 2, "page 1 plus the repeated page: {tools:?}");
+}
+
+#[test]
+fn a_pagination_walk_is_capped_by_the_page_limit() {
+    // A server that never terminates its pagination must not accumulate
+    // pages without bound: the walk stops at the SDK's page cap and reports
+    // the overrun instead of returning a partial list as if it were whole.
+    static CURSORS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        (0..super::MAX_LIST_PAGES + 8)
+            .map(|index| format!("cursor-{index}"))
+            .collect()
+    });
+    let pages = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&pages);
+    let transport = MockTransport::new(move |method, params| {
+        assert_eq!(method, "tools/list");
+        let index = counted.fetch_add(1, Ordering::SeqCst);
+        let next = CURSORS
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| format!("overflow-{index}"));
+        assert_eq!(
+            params.get("cursor").and_then(Value::as_str),
+            (index > 0).then(|| CURSORS[index - 1].as_str()),
+            "each page carries the cursor the previous page issued"
+        );
+        Ok(json!({ "tools": [], "nextCursor": next }))
+    });
+    let error = list_tools(
+        transport.as_ref(),
+        5_000.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .expect_err("a non-terminating walk is a failure, not an empty list");
+    let text = error.to_string();
+    assert!(
+        text.contains("exceeded 64 pages"),
+        "the overrun names the cap: {text}"
+    );
+    assert_eq!(
+        pages.load(Ordering::SeqCst),
+        super::MAX_LIST_PAGES,
+        "the walk stops exactly at the cap"
+    );
+}
+
+#[test]
+fn a_non_decimal_string_id_never_shadows_a_numeric_request_id() {
+    // The client allocates numeric ids from 1 and only increments. A
+    // string id that is not the decimal echo of one maps onto a
+    // fingerprint, which must stay inside its own half of the u64 space:
+    // masking the hash below the space start would let a fingerprint land
+    // on a live request id and steal its reply.
+    for text in ["a", "srv-1", "\u{0}", &"long-string-id".repeat(8)] {
+        let fingerprint = super::response_id(&json!(text)).expect("a string id maps");
+        assert!(
+            fingerprint >= super::STRING_ID_SPACE_START,
+            "\"{text}\" fingerprinted into the numeric id range: {fingerprint}"
+        );
+        assert!(fingerprint >= (1 << 63), "the space start is 2^63");
+    }
+    // A canonical decimal echo still maps onto its own number.
+    assert_eq!(super::response_id(&json!("17")), Some(17));
+    assert_eq!(super::response_id(&json!(17)), Some(17));
+    // A non-canonical decimal string ("017") is not an echo: it takes the
+    // fingerprint space, never the live row for id 17.
+    let non_canonical = super::response_id(&json!("017")).expect("a string id maps");
+    assert!(
+        non_canonical >= super::STRING_ID_SPACE_START,
+        "a non-canonical decimal must not answer the numeric row"
+    );
+}

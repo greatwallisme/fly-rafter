@@ -141,6 +141,27 @@ pub trait SessionSeam: Send + Sync {
     }
 }
 
+/// Classifies one liveness-probe answer (the dsh `sessions.get(session.id)
+/// === session` twin).
+///
+/// Only the store's own detach refusal means "not live": every other
+/// failure (a transient busy, an unreachable service, a decode refusal) is a
+/// real error. Folding them into "not live" made the write skip the
+/// durability flush and still checkpoint the cut — the cache would then
+/// cite a seq the log never stored. The refusal text is the persistence
+/// face's verbatim wording (`session "X" is not live in this store`).
+///
+/// # Errors
+///
+/// The probe failure when it is not the detach refusal.
+pub(crate) fn classify_liveness(answer: Result<(), String>) -> Result<bool, String> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(reason) if reason.contains("is not live in this store") => Ok(false),
+        Err(reason) => Err(format!("session liveness probe failed: {reason}")),
+    }
+}
+
 /// The cache service over the three seams.
 pub struct Cache {
     storage: Arc<dyn StorageSeam>,
@@ -780,6 +801,33 @@ mod tests {
         );
     }
 
+    /// A sessions seam whose liveness probe fails with a non-detach reason
+    /// (a transient busy or an unreachable service): `is_live` must surface
+    /// that as an error instead of reading it as "disposed", or the write
+    /// would skip the durability flush and still checkpoint a seq the log
+    /// never stored.
+    struct FlakyLiveSessions {
+        flushed: Mutex<Vec<String>>,
+    }
+
+    impl SessionSeam for FlakyLiveSessions {
+        fn view(&self, _id: &str) -> Result<Option<SessionView>, String> {
+            Ok(Some(SessionView {
+                header: header(),
+                inherited_event_count: 0,
+            }))
+        }
+
+        fn is_live(&self, _id: &str) -> Result<bool, String> {
+            Err("session liveness probe failed: service busy".to_owned())
+        }
+
+        fn flush(&self, id: &str) -> Result<(), String> {
+            self.flushed.lock().expect("lock").push(id.to_owned());
+            Ok(())
+        }
+    }
+
     /// A sessions seam whose session is not live (the disposed shape) and
     /// which records any flush attempt.
     #[derive(Default)]
@@ -905,6 +953,112 @@ mod tests {
             *sessions.flushed.lock().expect("lock"),
             Vec::<String>::new(),
             "a non-live session is not flushed"
+        );
+    }
+
+    /// A sessions seam whose flush fails (the durability barrier refuses
+    /// after the cut was taken): the checkpoint must NOT land, because its
+    /// rows cite a seq the log never durably stored.
+    struct FailingFlushSessions;
+
+    impl SessionSeam for FailingFlushSessions {
+        fn view(&self, _id: &str) -> Result<Option<SessionView>, String> {
+            Ok(Some(SessionView {
+                header: header(),
+                inherited_event_count: 0,
+            }))
+        }
+
+        fn flush(&self, _id: &str) -> Result<(), String> {
+            Err("durability barrier refused".to_owned())
+        }
+    }
+
+    /// The cut is taken before the flush, so a flush failure must abort the
+    /// write: the rows already name a seq the log did not durably store, and
+    /// landing them would put the cache ahead of the log (phantom values on
+    /// replay).
+    #[test]
+    fn a_flush_failure_aborts_the_checkpoint() {
+        struct CountingStorage(std::sync::Arc<Mutex<usize>>);
+        impl StorageSeam for CountingStorage {
+            fn get(&self, _key: &str) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+            fn put(&self, _key: &str, _value: Value) -> Result<(), String> {
+                *self.0.lock().expect("lock") += 1;
+                Ok(())
+            }
+        }
+        let puts = std::sync::Arc::new(Mutex::new(0_usize));
+        let sessions = std::sync::Arc::new(FailingFlushSessions);
+        let cache = Cache::new(
+            std::sync::Arc::new(CountingStorage(std::sync::Arc::clone(&puts))),
+            std::sync::Arc::new(FakeProjections {
+                rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
+                hydrated: Mutex::new(Vec::new()),
+            }),
+            std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
+        );
+        let error = cache
+            .write("s1")
+            .expect_err("a flush failure aborts the write");
+        assert!(error.contains("durability barrier refused"), "{error}");
+        assert_eq!(
+            *puts.lock().expect("lock"),
+            0,
+            "no checkpoint row lands when the flush failed"
+        );
+    }
+
+    /// The liveness classifier: only the store's detach refusal is "not
+    /// live"; every other failure is a real error. This is the pure rule the
+    /// wire seam applies, so the pin does not depend on the plugin feature.
+    #[test]
+    fn liveness_classification_keeps_transient_failures_as_errors() {
+        assert_eq!(super::classify_liveness(Ok(())), Ok(true));
+        assert_eq!(
+            super::classify_liveness(Err("session \"s1\" is not live in this store".to_owned())),
+            Ok(false),
+            "the store's own detach refusal is the disposal edge"
+        );
+        let transient = super::classify_liveness(Err("session-persistence is busy".to_owned()))
+            .expect_err("a transient failure is an error");
+        assert!(transient.contains("liveness probe failed"), "{transient}");
+        assert!(
+            !transient.is_empty(),
+            "the error keeps the probe's cause so the operator can act"
+        );
+    }
+
+    /// A liveness probe that fails for a reason OTHER than the detach
+    /// refusal must surface as an error, never as "not live": reading it as
+    /// "disposed" skipped the flush and still checkpointed the cut, which
+    /// lets the cache cite a seq the log never stored.
+    #[test]
+    fn write_surfaces_a_transient_liveness_failure_instead_of_skipping_the_flush() {
+        let sessions = std::sync::Arc::new(FlakyLiveSessions {
+            flushed: Mutex::new(Vec::new()),
+        });
+        let cache = Cache::new(
+            std::sync::Arc::new(FakeStorage::default()),
+            std::sync::Arc::new(FakeProjections {
+                rows: json!({"todos": {"ver": 2, "seq": 3, "val": []}}),
+                hydrated: Mutex::new(Vec::new()),
+            }),
+            std::sync::Arc::clone(&sessions) as std::sync::Arc<dyn SessionSeam>,
+        );
+        let error = cache
+            .write("s1")
+            .expect_err("a transient liveness failure is an error, not a disposal");
+        assert!(
+            error.contains("liveness probe failed"),
+            "the error keeps the probe's cause: {error}"
+        );
+        assert_eq!(
+            *sessions.flushed.lock().expect("lock"),
+            Vec::<String>::new(),
+            "no checkpoint lands past a failed liveness probe"
         );
     }
 }

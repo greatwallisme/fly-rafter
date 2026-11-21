@@ -654,6 +654,24 @@ impl Connection {
             .map_err(ProviderError::transport)
     }
 
+    /// The graceful teardown leg (the dsh `tearDown` shutdown/exit pair):
+    /// the `shutdown` request with a zero cancel-grace (a server that never
+    /// answers gets no second wait — the kill ladder is the bounded
+    /// response), then the `exit` notification.
+    ///
+    /// Runs on its own thread from [`Connection::dispose`] so a wedged
+    /// stdin write cannot park the whole ladder.
+    fn run_graceful_shutdown(&self, timeout: Duration) {
+        let _ = self.request_with_grace(
+            "shutdown",
+            &Value::Null,
+            timeout,
+            None,
+            Some(Duration::ZERO),
+        );
+        let _ = self.notify("exit", &Value::Null);
+    }
+
     fn dispose(&self) {
         // The whole ladder is bounded by the operator's own configured
         // budgets plus the reader-join bound — never a hard-coded ceiling
@@ -669,20 +687,49 @@ impl Connection {
         // falls through to `killGraceMs`); clamping it under a shared
         // timer made the configured graceful budget dead and shortened
         // the ladder for large servers.
-        let timeout = self.state.shutdown_timeout_ms.max(1);
-        // The shutdown request carries a zero cancel-grace: a server that
-        // never answers `shutdown` gets no second wait — the kill ladder
-        // right below this call is the bounded response. (The grace is
-        // captured when the request starts, so a `remaining`-based cap
-        // would equal the request budget and double the wait.)
-        let _ = self.request_with_grace(
-            "shutdown",
-            &Value::Null,
-            Duration::from_millis(timeout),
-            None,
-            Some(Duration::ZERO),
-        );
-        let _ = self.notify("exit", &Value::Null);
+        //
+        // The graceful leg also runs on its own thread behind a join
+        // bound. Its first step is a stdin write, and a write blocked on a
+        // full pipe never consults the request deadline (the deadline only
+        // starts once the frame is out), so awaiting it inline would park
+        // teardown indefinitely while holding `write_lock` — the kill
+        // ladder below would never start. A wedged leg is abandoned with a
+        // diagnostic, exactly like the reader join.
+        let timeout = Duration::from_millis(self.state.shutdown_timeout_ms.max(1));
+        let graceful = Self {
+            state: Arc::clone(&self.state),
+            reader: Mutex::new(None),
+        };
+        let spawned = std::thread::Builder::new()
+            .name("fr-lsp-graceful-shutdown".to_owned())
+            .spawn(move || graceful.run_graceful_shutdown(timeout));
+        match spawned {
+            Ok(handle) => {
+                let join_deadline =
+                    Instant::now() + timeout + Duration::from_millis(READER_JOIN_BUDGET_MS);
+                while !handle.is_finished() {
+                    if Instant::now() >= join_deadline {
+                        crate::diagnostics::line(format!(
+                            "lsp-stdio graceful shutdown for {} did not settle within {:?}; \
+                             proceeding to the kill ladder (a wedged stdin write is expected \
+                             when the server stopped draining its pipe)",
+                            self.state.handle,
+                            timeout + Duration::from_millis(READER_JOIN_BUDGET_MS)
+                        ));
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if handle.is_finished() {
+                    let _ = handle.join();
+                }
+            }
+            Err(error) => crate::diagnostics::line(format!(
+                "lsp-stdio graceful shutdown thread for {} could not start ({error}); \
+                 proceeding to the kill ladder",
+                self.state.handle
+            )),
+        }
         self.state.stop.store(true, Ordering::Release);
         let _ = self
             .state
@@ -1293,6 +1340,9 @@ mod tests {
         /// When set, every `read_output` parks past the reader-join
         /// budget (the wedged-server fixture for the bounded join).
         pub wedge_reads: Arc<Mutex<bool>>,
+        /// When set, the first `write_stdin` after arming parks the whole
+        /// graceful-shutdown leg (a full pipe the server never drains).
+        pub wedge_writes: Arc<Mutex<bool>>,
         /// Writes currently in flight; a value above one means two callers
         /// reached the pipe concurrently (the interleaving hazard).
         concurrent_writes: Arc<Mutex<usize>>,
@@ -1312,12 +1362,18 @@ mod tests {
                 fail_writes: Arc::new(Mutex::new(0)),
                 probe_unavailable: Arc::new(Mutex::new(false)),
                 wedge_reads: Arc::new(Mutex::new(false)),
+                wedge_writes: Arc::new(Mutex::new(false)),
                 concurrent_writes: Arc::new(Mutex::new(0)),
                 max_concurrent_writes: Arc::new(Mutex::new(0)),
             })
         }
 
         fn write_stdin_inner(&self, handle: &str, data: &[u8]) -> Result<(), String> {
+            if *self.wedge_writes.lock().expect("wedge writes lock") {
+                // A full pipe the server never drains: the write parks past
+                // any request deadline (the dispose-shutdown fixture).
+                std::thread::sleep(Duration::from_secs(30));
+            }
             let failing = {
                 let mut remaining = self.fail_writes.lock().expect("fail writes lock");
                 if *remaining > 0 {
@@ -2157,6 +2213,37 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(5),
             "disposal with a wedged reader ran {} ms; the join must abandon              within its budget instead of blocking until the reader wakes",
+            elapsed.as_millis()
+        );
+    }
+
+    /// The graceful teardown leg writes `shutdown` first, and a write
+    /// blocked on a full pipe never consults the request deadline. Running
+    /// that leg inline parked the whole dispose ladder (the kill never
+    /// started) while holding `write_lock`; it now runs on its own thread
+    /// behind a join bound, so disposal still returns.
+    #[test]
+    fn lsp_stdio_dispose_does_not_park_on_a_wedged_stdin_write() {
+        let faces = FakeFaces::new(capable(json!(null)));
+        let connection = Connection::spawn(
+            "fake-ls",
+            &server_config(),
+            &Workspace {
+                target_key: "/ws".to_owned(),
+                canonical_path: "/ws".to_owned(),
+                file_url: "file:///ws".to_owned(),
+            },
+            Arc::clone(&faces) as Arc<dyn SubprocessFace>,
+        )
+        .expect("spawn");
+        let _reset = ResetOnDrop(&faces.wedge_writes);
+        let started = Instant::now();
+        *faces.wedge_writes.lock().expect("wedge writes lock") = true;
+        connection.dispose();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "disposal with a fully wedged stdin ran {} ms; the graceful leg must be bounded",
             elapsed.as_millis()
         );
     }

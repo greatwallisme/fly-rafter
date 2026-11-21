@@ -8,7 +8,7 @@
 //! `notifications/tools/list_changed` subscription, caller cancellation,
 //! and per-request timeouts.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -49,6 +49,15 @@ pub const METHOD_NOT_FOUND_MESSAGE: &str = "Method not found";
 /// The ceiling on concurrently queued server-request answers (a flooding
 /// server must not spawn threads without bound).
 pub const MAX_CONCURRENT_ANSWERS: usize = 16;
+/// The hard page cap for one aggregated `tools/list` walk.
+///
+/// This is the `@modelcontextprotocol/client` 2.2.0 `DEFAULT_LIST_MAX_PAGES`
+/// the dsh bridge inherits: `listTools` throws `LIST_PAGINATION_EXCEEDED`
+/// once the walk reaches it. A server that keeps emitting a fresh
+/// `nextCursor` would otherwise accumulate pages until some outer budget
+/// expires, so the cap is the client-side safety bound rather than a
+/// server-imposed one.
+pub const MAX_LIST_PAGES: usize = 64;
 
 /// How many undecodable stdout lines one generation reports before going
 /// quiet (a non-protocol server must not flood the diagnostic sink).
@@ -201,9 +210,15 @@ pub fn handshake(transport: &dyn Transport) -> Result<Handshake, ProtocolError> 
 /// pagination loop, dsh `tools.ts:121-123`): pages follow `nextCursor`
 /// until the server stops emitting one.
 ///
+/// The walk is bounded twice. A cursor the walk already consumed ends it
+/// (the SDK's "same items and cursor as the previous page" arm: the next
+/// page would repeat), and [`MAX_LIST_PAGES`] caps the page count (the SDK
+/// `listMaxPages` default). Without them a server that never terminates
+/// its pagination accumulates pages until some outer budget fires.
+///
 /// # Errors
 ///
-/// Any page's transport/RPC refusal.
+/// Any page's transport/RPC refusal, or the pagination overrun.
 pub fn list_tools(
     transport: &dyn Transport,
     timeout_ms: f64,
@@ -211,7 +226,10 @@ pub fn list_tools(
 ) -> Result<Vec<Value>, ProtocolError> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pages = 0_usize;
     loop {
+        pages += 1;
         let mut params = json!({});
         if let Some(cursor) = &cursor {
             params["cursor"] = Value::String(cursor.clone());
@@ -220,13 +238,23 @@ pub fn list_tools(
         if let Some(page) = reply.get("tools").and_then(Value::as_array) {
             tools.extend(page.iter().cloned());
         }
-        cursor = reply
+        let Some(next) = reply
             .get("nextCursor")
             .and_then(Value::as_str)
-            .map(str::to_owned);
-        if cursor.is_none() {
+            .map(str::to_owned)
+        else {
+            return Ok(tools);
+        };
+        // A cursor the walk already consumed repeats the same page forever.
+        if !seen.insert(next.clone()) {
             return Ok(tools);
         }
+        if pages >= MAX_LIST_PAGES {
+            return Err(ProtocolError::Framing(format!(
+                "tools/list: exceeded {MAX_LIST_PAGES} pages; server pagination did not terminate"
+            )));
+        }
+        cursor = Some(next);
     }
 }
 
@@ -1261,14 +1289,7 @@ fn response_id(id: &Value) -> Option<u64> {
             .parse::<u64>()
             .ok()
             .filter(|parsed| parsed.to_string() == text.as_str())
-            .or_else(|| {
-                let hash = hash_string_id(text);
-                // The fingerprint space starts above the numeric one;
-                // the wrapping add cannot collide across the u64
-                // boundary in practice (a server would need ~2^64
-                // distinct non-decimal string ids).
-                Some(STRING_ID_SPACE_START.wrapping_add(hash))
-            }),
+            .or_else(|| Some(STRING_ID_SPACE_START | (hash_string_id(text) & STRING_ID_HASH_MASK))),
         _ => None,
     })
 }
@@ -1281,7 +1302,13 @@ fn response_matches(frame: &Value, id: u64) -> bool {
 
 /// The disjoint string-id space start (dsh listen ids use the same
 /// prefixing trick: `'listen:' + N`); numeric ids live below it.
-const STRING_ID_SPACE_START: u64 = u64::MAX / 2;
+const STRING_ID_SPACE_START: u64 = 1 << 63;
+/// The fingerprint's own bit width inside that space: masking the hash to
+/// 63 bits before the OR keeps every fingerprint at or above
+/// [`STRING_ID_SPACE_START`], so a fingerprint can never wrap down into
+/// the numeric id range the client allocates from (ids start at 1 and only
+/// increment, so reaching the space start would take 2^63 allocations).
+const STRING_ID_HASH_MASK: u64 = (1 << 63) - 1;
 
 /// One stable u64 fingerprint of a string id (FNV-1a: order-sensitive,
 /// allocation-free, and adequate to keep distinct server ids apart).

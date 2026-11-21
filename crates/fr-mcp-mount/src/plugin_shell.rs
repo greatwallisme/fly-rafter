@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
-use fr_mcp_core::config::{ServerConfig, resolve_reconnect_policy, validate_server_name};
+use fr_mcp_core::config::{
+    ResolvedReconnectPolicy, ServerConfig, resolve_reconnect_policy, validate_server_name,
+};
 use fr_mcp_core::connection::{ConnSeams, Connection};
 use fr_mcp_core::wire_seams::WireSeams;
 use serde_json::{Value, json};
@@ -38,10 +40,21 @@ const DESCRIPTOR: &[u8] = concat!(
 
 /// The activation-owned state behind the opaque setup handle.
 struct ShellState {
-    /// The copied vtable seams every connection shares.
-    seams: WireSeams,
+    /// The seams every connection shares (the wire vtable in production;
+    /// a scripted implementation in tests, which is the only way to reach
+    /// a live connection end to end).
+    seams: Arc<dyn ConnSeams>,
     /// The live connections per owning session (the mount order).
     sessions: Mutex<HashMap<String, Vec<Arc<Connection>>>>,
+    /// The last configuration each surviving connection was mounted with,
+    /// keyed by `(session, server name)`. A refused replacement cannot
+    /// restore the disposed connection object (disposal joins its
+    /// supervisor), so it rebuilds a fresh one from these facts instead of
+    /// leaving the session with no tools for a server it had. The key is
+    /// per session because two sessions may mount the same server name with
+    /// independent configurations, and the entry is dropped with the
+    /// session (see `unmount` / `dispose_all`).
+    last_mounted: Mutex<HashMap<(String, String), (ServerConfig, ResolvedReconnectPolicy)>>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -57,6 +70,10 @@ impl ShellState {
     /// Disposes every connection of every session (teardown and the
     /// session unmount share this order: connections in mount order).
     fn dispose_all(&self) {
+        self.last_mounted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         let sessions = {
             let mut sessions = self
                 .sessions
@@ -93,6 +110,85 @@ fn serve(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, Str
     serde_json::to_vec(&reply).map_err(|error| format!("reply encode failed: {error}"))
 }
 
+/// Removes one session's connection for a server (the idempotent re-mount's
+/// displaced connection), leaving the session's other connections in place.
+fn take_previous(state: &ShellState, session: &str, name: &str) -> Option<Arc<Connection>> {
+    state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(session)
+        .and_then(|connections| {
+            let position = connections
+                .iter()
+                .position(|connection| connection.server_name() == name)?;
+            Some(connections.remove(position))
+        })
+}
+
+/// Puts a connection back into a session's table (the refused-replacement
+/// recovery): only one connection may carry a server name.
+fn install_connection(state: &ShellState, session: &str, connection: Arc<Connection>) {
+    let name = connection.server_name().to_owned();
+    let mut guard = state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let connections = guard.entry(session.to_owned()).or_default();
+    connections.retain(|existing| existing.server_name() != name);
+    connections.push(connection);
+    drop(guard);
+}
+
+/// Rebuilds the previously mounted connection for one server after a refused
+/// replacement (see [`mount`]). The disposed connection object cannot be
+/// reused — disposal joins its supervisor — but the session must keep
+/// serving a server it had before the failing re-mount, so a fresh
+/// connection is started from the facts the last successful mount recorded.
+///
+/// Answers `true` when a connection was actually reinstalled.
+fn restore_previous(state: &ShellState, session: &str, name: &str) -> bool {
+    let previous = state
+        .last_mounted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(session.to_owned(), name.to_owned()))
+        .cloned();
+    let Some((config, policy)) = previous else {
+        return false;
+    };
+    let connection = Connection::start_scoped(
+        config,
+        policy,
+        Arc::clone(&state.seams),
+        Some(session.to_owned()),
+    );
+    let outcome = connection.startup();
+    if outcome.error.is_some() {
+        // The old server is down too: the replacement attempt already
+        // reported the failure, so the connection is dropped rather than
+        // parked on a retry ladder the caller never asked for. The mount
+        // failure stands either way.
+        connection.dispose();
+        return false;
+    }
+    if !connection.instructions().is_empty()
+        && let Err(reason) =
+            state
+                .seams
+                .register_section(name, &connection.instructions(), Some(session))
+    {
+        // The disposed connection withdrew its section; the rebuilt one must
+        // republish it, or the session silently loses the `mcp:<server>`
+        // instructions while keeping the tools.
+        fr_mcp_core::diagnostics::line(format!(
+            "fr: mcp-client({name}): restored connection's instructions section was refused: {reason}"
+        ));
+    }
+    let () = install_connection(state, session, connection);
+    true
+}
+
 /// Mounts one session's validated MCP server configurations; a refused
 /// startup with `fail-on-startup-error` rolls back the partial mounts.
 fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
@@ -121,39 +217,35 @@ fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
         let fail_on_startup_error = config.fail_on_startup_error();
         let policy = resolve_reconnect_policy(config.reconnect(), &name)?;
         // Idempotent re-mount: a session that already mounts this server
-        // replaces it. The hub reserves the name until the old connection
-        // is disposed, so the old one must be released *before* the fresh
-        // connection announces the same name; otherwise the fresh startup
-        // hits the duplicate refusal. The previous connection is stashed
-        // so a refused re-mount can restore it.
-        // The previous connection is released (disposed) here: the hub
-        // reserves the server name until that disposal, so leaving it live
-        // would make the fresh connection's announcement hit the duplicate
-        // refusal. Disposal joins the old supervisor, so there is no dead
-        // connection to "restore" if the replacement then fails — a refused
-        // re-mount reports the failure and the caller closes the session.
-        let previous = state
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_mut(session)
-            .and_then(|connections| {
-                let position = connections
-                    .iter()
-                    .position(|connection| connection.server_name() == name)?;
-                Some(connections.remove(position))
-            });
+        // replaces it. The hub reserves the server name until the old
+        // connection is disposed, so the old one must be released before the
+        // fresh attempt announces the same name. Disposal joins the old
+        // supervisor, so the old connection object can never be "restored";
+        // the swap instead records the last successful configuration and
+        // rebuilds from it when the replacement fails (see
+        // [`restore_previous`]) — a failing re-mount must not leave the
+        // session with no tools for a server it was serving.
+        let previous = take_previous(state, session, &name);
+        let replaced = previous.is_some();
         if let Some(previous) = previous {
+            // The hub reserves the server name until the old connection is
+            // disposed, so a fresh connection cannot announce the same name
+            // while the old one is live. Release it first; the fresh attempt
+            // then owns the name. Disposal joins the old supervisor, so the
+            // old OBJECT can never come back — a failed replacement rebuilds
+            // a fresh connection from the recorded configuration instead
+            // (see [`restore_previous`]).
             previous.dispose();
         }
         // A server repeated inside this one request would stack a second
         // connection under a name the previous iteration just mounted (or
         // is about to); the per-request dedupe keeps the last config.
         mounted.retain(|previous| previous.server_name() != name);
+        let config_for_record = config.clone();
         let connection = Connection::start_scoped(
             config,
             policy,
-            Arc::new(state.seams),
+            Arc::clone(&state.seams),
             Some(session.to_owned()),
         );
         // A refused first attempt fails the mount only under
@@ -167,10 +259,28 @@ fn mount(state: &ShellState, request: &Value) -> Result<Value, String> {
             for previous in &mounted {
                 previous.dispose();
             }
+            if replaced && restore_previous(state, session, &name) {
+                fr_mcp_core::diagnostics::line(format!(
+                    "fr: mcp-client({name}): the re-mount failed; the previously mounted server \
+                     was restarted from its recorded configuration"
+                ));
+            }
             return Err(format!(
                 "mcp-client({name}): initial connection or tool synchronization failed"
             ));
         }
+        // Record the facts a future refused replacement rebuilds from. A
+        // fail-soft connection on its retry ladder records its desired
+        // configuration: the recovery would start the same target.
+        let () = state
+            .last_mounted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                (session.to_owned(), name.clone()),
+                (config_for_record, policy),
+            )
+            .map_or((), |_previous| ());
         if !connection.instructions().is_empty() {
             // Advisory like the per-server shell: a refusal keeps the
             // connection serving, but the operator must see why its
@@ -216,6 +326,14 @@ fn unmount(state: &ShellState, request: &Value) -> Result<Value, String> {
     for connection in connections {
         connection.dispose();
     }
+    // The recorded mount facts die with the session, like the connections
+    // (a long-lived process must not accumulate one row per session ever
+    // seen).
+    state
+        .last_mounted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(owner, _server), _facts| owner != session);
     Ok(json!({}))
 }
 
@@ -325,8 +443,9 @@ pub(crate) unsafe extern "C" fn setup(
     // setup; the vtable is copied by value (the v3 contract).
     let vtable = unsafe { *host };
     Box::into_raw(Box::new(ShellState {
-        seams: WireSeams::new(vtable),
+        seams: Arc::new(WireSeams::new(vtable)),
         sessions: Mutex::new(HashMap::new()),
+        last_mounted: Mutex::new(HashMap::new()),
     }))
     .cast::<std::ffi::c_void>()
 }
@@ -470,7 +589,7 @@ mod tests {
     use fr_mcp_core::wire_seams::WireSeams;
     use serde_json::{Value, json};
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     fn state() -> ShellState {
         let host = dougong_abi::HostExports {
@@ -485,8 +604,9 @@ mod tests {
             ..fr_wire::vtable::inert_host_exports()
         };
         ShellState {
-            seams: WireSeams::new(host),
+            seams: Arc::new(WireSeams::new(host)) as Arc<dyn fr_mcp_core::connection::ConnSeams>,
             sessions: Mutex::new(HashMap::new()),
+            last_mounted: Mutex::new(HashMap::new()),
         }
     }
 
@@ -617,6 +737,279 @@ mod tests {
             .map_or(0, Vec::len);
         assert_eq!(count, 1, "the re-mount replaces, it does not stack");
         state.dispose_all();
+    }
+
+    /// A scripted seams bundle: answers a live handshake + tool sync over an
+    /// in-memory transport, and mirrors the real hub's name reservation so a
+    /// second announcement of a live name is refused. This is the only way
+    /// to drive `mount` to a live connection (the production vtable is the
+    /// host's, unreachable from a test).
+    struct ScriptedSeams {
+        live: std::sync::Mutex<std::collections::BTreeSet<String>>,
+        /// Servers whose spawn must fail (the refused-replacement fixture).
+        dead: std::sync::Mutex<std::collections::BTreeSet<String>>,
+        spawn_label: std::sync::Mutex<Option<String>>,
+    }
+
+    impl ScriptedSeams {
+        fn new(dead: &[&str]) -> Arc<Self> {
+            Arc::new(Self {
+                live: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                dead: std::sync::Mutex::new(dead.iter().map(|name| (*name).to_owned()).collect()),
+                spawn_label: std::sync::Mutex::new(None),
+            })
+        }
+    }
+
+    impl fr_mcp_core::connection::ConnSeams for ScriptedSeams {
+        fn register_tool(
+            &self,
+            _registration: &Value,
+            _scope: Option<&str>,
+        ) -> Result<String, String> {
+            Ok("registered".to_owned())
+        }
+
+        fn unregister_tool(&self, _id: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn hub_register(
+            &self,
+            server: &str,
+            _scope: Option<&str>,
+        ) -> Result<(u32, u32, u32), String> {
+            if !self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(server.to_owned())
+            {
+                return Err(format!(
+                    "mcp-client: serverName \"{server}\" is already in use by another mcp-client instance"
+                ));
+            }
+            Ok((100, 101, 102))
+        }
+
+        fn hub_unregister(&self, server: &str, _scope: Option<&str>) -> Result<(), String> {
+            self.live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(server);
+            Ok(())
+        }
+
+        fn register_section(
+            &self,
+            _server: &str,
+            _text: &str,
+            _scope: Option<&str>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn unregister_section(&self, _server: &str, _scope: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn spawn_stdio(
+            &self,
+            command: &str,
+            _args: &[String],
+            _env: &std::collections::HashMap<String, String>,
+            _cwd: Option<&str>,
+            label: &str,
+        ) -> Result<Arc<dyn fr_mcp_core::protocol::Transport>, String> {
+            *self
+                .spawn_label
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(label.to_owned());
+            if self
+                .dead
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(command)
+            {
+                return Err("spawn refused (scripted)".to_owned());
+            }
+            Ok(Arc::new(ScriptedTransport))
+        }
+
+        fn open_http(
+            &self,
+            _url: &str,
+            _headers: &std::collections::BTreeMap<String, String>,
+        ) -> Result<Arc<dyn fr_mcp_core::protocol::Transport>, String> {
+            Ok(Arc::new(ScriptedTransport))
+        }
+
+        fn save_image(&self, _input: &Value) -> Result<Value, String> {
+            Err("save-image not scripted".to_owned())
+        }
+
+        fn resolve_model_info(&self, _provider: &str, _model: &str) -> Result<Value, String> {
+            Err("resolve-model-info not scripted".to_owned())
+        }
+
+        fn abort_state(&self, _token: u64) -> (bool, Option<String>) {
+            (false, None)
+        }
+    }
+
+    /// The in-memory transport behind [`ScriptedSeams`].
+    struct ScriptedTransport;
+
+    impl fr_mcp_core::protocol::Transport for ScriptedTransport {
+        fn request(
+            &self,
+            method: &str,
+            _params: Value,
+            _timeout: std::time::Duration,
+            _canceled: &Arc<std::sync::atomic::AtomicBool>,
+        ) -> Result<Value, fr_mcp_core::protocol::ProtocolError> {
+            match method {
+                "initialize" => Ok(json!({
+                    "protocolVersion": fr_mcp_core::protocol::PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "serverInfo": { "name": "scripted", "version": "1" },
+                })),
+                _ => Ok(json!({})),
+            }
+        }
+
+        fn notify(
+            &self,
+            _method: &str,
+            _params: Value,
+        ) -> Result<(), fr_mcp_core::protocol::ProtocolError> {
+            Ok(())
+        }
+
+        fn set_listener(&self, _listener: fr_mcp_core::protocol::NotificationListener) {}
+
+        fn set_down_hook(&self, _hook: Box<dyn FnOnce() + Send>) {}
+
+        fn close(&self) {}
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    /// A refused re-mount must not leave the session with no tools for a
+    /// server it was serving. Disposal joins the old supervisor, so the old
+    /// connection object cannot be restored; the mount records each
+    /// successful mount's facts and rebuilds from them when the replacement
+    /// fails.
+    #[test]
+    fn a_refused_strict_remount_restores_a_connection_for_the_server() {
+        let seams = ScriptedSeams::new(&["break-now-cli"]);
+        let state = ShellState {
+            seams: Arc::clone(&seams) as Arc<dyn fr_mcp_core::connection::ConnSeams>,
+            sessions: Mutex::new(HashMap::new()),
+            last_mounted: Mutex::new(HashMap::new()),
+        };
+        let working = json!({
+            "sessionId": "s1",
+            "servers": [{
+                "transport": "stdio",
+                "server-name": "keep",
+                "command": "/bin/true",
+                "reconnect": { "max-attempts": 1 },
+            }],
+        })
+        .to_string();
+        serve(&state, METHOD_MOUNT, working.as_bytes()).expect("the initial live mount");
+        assert_eq!(connection_count(&state, "s1"), 1);
+        // A strict re-mount whose spawn refuses: the mount fails, but the
+        // session must keep a served connection for the same name.
+        let broken = json!({
+            "sessionId": "s1",
+            "servers": [{
+                "transport": "stdio",
+                "server-name": "keep",
+                "command": "break-now-cli",
+                "fail-on-startup-error": true,
+                "reconnect": { "max-attempts": 1 },
+            }],
+        })
+        .to_string();
+        serve(&state, METHOD_MOUNT, broken.as_bytes()).expect_err("the strict replacement refuses");
+        assert_eq!(
+            connection_count(&state, "s1"),
+            1,
+            "the refused re-mount restored a live connection for the server"
+        );
+        state.dispose_all();
+    }
+
+    /// The session's connection count for one server name (the swap pins).
+    fn connection_count(state: &super::ShellState, session: &str) -> usize {
+        state
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .map_or(0, |connections| {
+                connections
+                    .iter()
+                    .filter(|connection| connection.server_name() == "keep")
+                    .count()
+            })
+    }
+
+    /// The recorded mount facts are per (session, server) and die with the
+    /// session: two sessions mounting the same server name keep independent
+    /// entries, and unmounting one leaves the other's intact (a global key
+    /// would let one session's configuration drive the other's recovery).
+    #[test]
+    fn mount_facts_are_per_session_and_released_on_unmount() {
+        let seams = ScriptedSeams::new(&[]);
+        let state = ShellState {
+            seams: Arc::clone(&seams) as Arc<dyn fr_mcp_core::connection::ConnSeams>,
+            sessions: Mutex::new(HashMap::new()),
+            last_mounted: Mutex::new(HashMap::new()),
+        };
+        for (session, command) in [("s1", "/bin/one"), ("s2", "/bin/two")] {
+            let payload = json!({
+                "sessionId": session,
+                "servers": [{
+                    "transport": "stdio",
+                    "server-name": "shared",
+                    "command": command,
+                    "reconnect": { "max-attempts": 1 },
+                }],
+            })
+            .to_string();
+            serve(&state, METHOD_MOUNT, payload.as_bytes()).expect("each session mounts");
+        }
+        let depth = |state: &ShellState| {
+            state
+                .last_mounted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        };
+        assert_eq!(depth(&state), 2, "one entry per session");
+        let recorded = |state: &ShellState, session: &str| {
+            state
+                .last_mounted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&(session.to_owned(), "shared".to_owned()))
+                .map(|(config, _)| match config {
+                    fr_mcp_core::config::ServerConfig::Stdio { command, .. } => command.clone(),
+                    fr_mcp_core::config::ServerConfig::StreamableHttp { .. } => String::new(),
+                })
+        };
+        assert_eq!(recorded(&state, "s1").as_deref(), Some("/bin/one"));
+        assert_eq!(recorded(&state, "s2").as_deref(), Some("/bin/two"));
+        serve(&state, METHOD_UNMOUNT, br#"{"sessionId":"s1"}"#).expect("unmount s1");
+        assert_eq!(depth(&state), 1, "the session's facts left with it");
+        assert_eq!(recorded(&state, "s2").as_deref(), Some("/bin/two"));
+        state.dispose_all();
+        assert_eq!(depth(&state), 0, "teardown clears the table");
     }
 
     #[test]

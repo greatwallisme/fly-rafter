@@ -8,7 +8,7 @@
 //! event listeners) read the live generation snapshot.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -39,6 +39,11 @@ const ABORT_WATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// its own project-content route; the bound keeps abandoned executions
 /// from growing the table without limit.
 const MAX_STAGED_PROJECTIONS: usize = 64;
+
+/// How many degraded renders one connection reports before going quiet (a
+/// long disconnect renders once per tool result; the sink must not flood
+/// with the same line).
+const MAX_DEGRADED_RENDER_REPORTS: usize = 3;
 
 /// The seams the connection consumes (the fr-subagent `FakeSeams`
 /// judgment: unit tests script every seam).
@@ -244,6 +249,10 @@ pub struct Connection {
     /// `projections` `WeakMap` twin, served once by the project-content
     /// route).
     projections: Mutex<std::collections::HashMap<u64, StagedProjection>>,
+    /// How many degraded renders already named themselves on the diagnostic
+    /// sink (bounded diagnostics: a long disconnect can see one render per
+    /// tool result, and the sink must not flood).
+    degraded_render_reports: AtomicUsize,
 }
 
 impl std::fmt::Debug for Connection {
@@ -324,6 +333,7 @@ impl Connection {
             routes: Mutex::new(None),
             canceled: Mutex::new(std::collections::HashMap::new()),
             projections: Mutex::new(std::collections::HashMap::new()),
+            degraded_render_reports: AtomicUsize::new(0),
         });
         let worker = Arc::clone(&connection);
         let handle = std::thread::spawn(move || worker.run());
@@ -508,18 +518,39 @@ impl Connection {
     /// generation's tool table lookup; the frame's top-level `name` —
     /// the public name the registry registered — locates the raw name
     /// the dsh render closes over).
+    ///
+    /// The dsh render closes over the raw name, so it can never be absent.
+    /// This wire face resolves it from the live generation instead, and a
+    /// render that lands while the generation is down (the tools stay
+    /// registered through a reconnect) or for a name the current generation
+    /// no longer lists has no raw name to close over. A silent empty string
+    /// produced `( returned no model-visible content)`, which reads as a
+    /// genuine empty result; the fallback now reports itself on the
+    /// diagnostic sink so the degraded line stays attributable.
     fn raw_name_for(self: &Arc<Self>, public_name: &str) -> String {
-        self.live_generation()
-            .and_then(|generation| {
-                generation
-                    .tools
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .find(|tool| tool.public_name == public_name)
-                    .map(|tool| tool.raw_name.clone())
-            })
-            .unwrap_or_default()
+        let resolved = self.live_generation().and_then(|generation| {
+            generation
+                .tools
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|tool| tool.public_name == public_name)
+                .map(|tool| tool.raw_name.clone())
+        });
+        resolved.unwrap_or_else(|| {
+            // Bounded like the undecodable-frame reports: a long disconnect
+            // renders once per tool result, and an unbounded sink would
+            // flood stderr with the same line.
+            let seen = self.degraded_render_reports.fetch_add(1, Ordering::Relaxed);
+            if seen < MAX_DEGRADED_RENDER_REPORTS {
+                crate::diagnostics::line(format!(
+                    "fr: mcp-client({}): render for \"{public_name}\" resolved no raw tool name \
+                     (the live generation does not list it); the projected text is degraded",
+                    self.config.server_name()
+                ));
+            }
+            String::new()
+        })
     }
 
     /// Serves one render route (`{"args", "value", "name"}`): the value

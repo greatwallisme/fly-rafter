@@ -639,6 +639,15 @@ fn project_event<O: JsonSink>(event: &SessionEvent, sinks: &mut Sinks<'_, O>) {
 /// cancellation (`outcome: "canceled"`): that splice consumes the queued
 /// followup instead of promising one, so it must clear the pending flag
 /// (foundation.md item 8).
+///
+/// The word is stamped by every discarding deletion, which includes the
+/// driver's own pre-step instruction sweep (`driver.rs`'s `remove`). That is
+/// safe here only because the settle gate also reads the agent service's
+/// `status`, which folds a non-empty pending inbox into `running`
+/// (`fr-agent-loop` `METHOD_STATUS`): clearing this flag mid-turn cannot
+/// settle the run early while the inbox still holds work. If that status
+/// fold is ever removed, this predicate must learn to distinguish the
+/// driver sweep from the user cancel.
 fn splice_is_canceled(event: &SessionEvent) -> bool {
     let SessionEventData::Unknown(unknown) = &event.data else {
         return false;
@@ -819,21 +828,18 @@ impl JsonSink for StdoutSink {
     }
 }
 
-/// The process stderr face. Write failures are sticky for the same
-/// consumer-gone reason but never escalate the exit code (stderr losing a
-/// diagnostic must not turn a successful run into a failure).
+/// The process stderr face. A write failure is deliberately not tracked:
+/// the diagnostic channel is the only place such a failure could be
+/// reported, so a sticky flag here would be state no reader can act on
+/// (stderr loss must never escalate the exit code, and the caller that
+/// would print the escalation has nowhere to print it).
 #[derive(Clone, Default)]
-struct StderrSink {
-    failed: Arc<AtomicBool>,
-}
+struct StderrSink;
 
 impl JsonSink for StderrSink {
     fn write(&mut self, chunk: &str) {
         let mut out = std::io::stderr().lock();
-        let result = out.write_all(chunk.as_bytes()).and_then(|()| out.flush());
-        if result.is_err() {
-            self.failed.store(true, Ordering::Release);
-        }
+        let _ = out.write_all(chunk.as_bytes()).and_then(|()| out.flush());
     }
 }
 
@@ -912,6 +918,13 @@ pub const EXIT_EVENT: &str = "headless/exit";
 /// false across a status vocabulary change or a malformed reply), so a
 /// false gate parks for this interval and re-probes.
 const SETTLE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The total budget one settlement-probe read retries a non-teardown
+/// failure before the run reports it. The probe rides a live bus where the
+/// loop itself is still being woken by events, so a transient busy reply
+/// there is a hiccup, not a run failure; a persistent refusal still fails
+/// the run once the budget runs out.
+const SETTLE_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Requests the process exit through the exit event (the plugin-to-host
 /// push face). A failed emit means the bus is already gone (the host is
@@ -1175,14 +1188,28 @@ fn shutdown_or_error<E: JsonSink>(
 /// failed run. The settle loop used to propagate with `?`, so a require
 /// that failed inside the exit window turned a supervisor's stop request
 /// into `fr: <message>` plus exit 1 racing the host's mapped exit code.
+///
+/// A failure that is NOT teardown is retried at the settle backoff rate
+/// until [`SETTLE_PROBE_BUDGET`] runs out. The probe is a cross-plugin
+/// `require` issued from the settle loop, where the bus is demonstrably
+/// live (the loop's own `pop_wait_timeout` keeps answering) — a single busy
+/// or transiently failing reply there used to propagate, turning an already
+/// completed turn into "run failed" and dropping the final frame. Only a
+/// failure that persists past the budget is a real run failure.
 fn read_total_or_shutdown(deps: &RunnerDeps, session_id: &str) -> Result<Option<u64>, String> {
-    match read_total(deps, session_id) {
-        Ok(total) => Ok(Some(total)),
-        Err(message) => {
-            if is_teardown_failure(deps, &message) {
-                Ok(None)
-            } else {
-                Err(message)
+    let deadline = std::time::Instant::now() + SETTLE_PROBE_BUDGET;
+    loop {
+        match read_total(deps, session_id) {
+            Ok(total) => return Ok(Some(total)),
+            Err(message) if is_teardown_failure(deps, &message) => return Ok(None),
+            Err(message) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(message);
+                }
+                // A delivery is absorbed (never dropped): the wakeup that
+                // ends the backoff belongs to the observer, so this probe
+                // takes a plain sleep and re-reads.
+                std::thread::sleep(SETTLE_BACKOFF);
             }
         }
     }
@@ -1347,7 +1374,7 @@ pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) 
         out: StdoutSink {
             failed: stdout_failed_flag(),
         },
-        err: StderrSink::default(),
+        err: StderrSink,
     };
     // `run`'s parameter is named `stdin_is_tty`: it gates the dsh rule
     // "no TASK and stdin is a TTY -> usage error". Negating this probe
@@ -1467,9 +1494,9 @@ pub fn decode_session_event(payload: &[u8]) -> Result<BusEvent, String> {
 mod tests {
     use super::{
         AgentStatus, BusEvent, DriveEnd, Faces, ModelSelection, Observer, RunnerBus, RunnerDeps,
-        Sinks, agent_settled, children_progressing, decode_failure, decode_frames,
-        decode_session_event, decode_status, parse, read_total_or_shutdown, run, run_values,
-        shutdown_or_error, splice_is_canceled, summarize,
+        SETTLE_PROBE_BUDGET, Sinks, agent_settled, children_progressing, decode_failure,
+        decode_frames, decode_session_event, decode_status, parse, read_total_or_shutdown, run,
+        run_values, shutdown_or_error, splice_is_canceled, summarize,
     };
     use crate::json_stream::JsonSink;
     use crate::startup::{StartupOutcome, StartupValues};
@@ -1477,6 +1504,7 @@ mod tests {
     use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReasonKind};
     use fr_wire::services::{agent, session_persistence as persistence, session_query, subagents};
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
 
     /// The scripted host: `(service, method)` handlers plus the recorded
@@ -3188,6 +3216,64 @@ mod tests {
             read_total_or_shutdown(&deps, "s"),
             Ok(None),
             "a provider_gone read is the teardown window, not a failed run"
+        );
+    }
+
+    /// The settle probe runs on a demonstrably live bus: a transient
+    /// non-teardown failure there is a hiccup, not a run failure. It used to
+    /// propagate on the first refusal, turning an already completed turn
+    /// into "run failed" and dropping the final frame.
+    #[test]
+    fn a_transient_settle_read_failure_is_retried_then_reported() {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let host = Arc::new(ScriptedHost::new());
+        host.on(
+            persistence::SERVICE_NAME,
+            persistence::METHOD_SESSION_READ,
+            move |_| {
+                // The first two reads fail transiently; the third answers.
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                if attempt < 2 {
+                    Err("session-persistence is busy".to_owned())
+                } else {
+                    Ok(br#"{"events":[],"total":9}"#.to_vec())
+                }
+            },
+        );
+        let (deps, _bus) = rig(&host);
+        assert!(!deps.bus.is_closed(), "the bus stays live in this window");
+        assert_eq!(
+            read_total_or_shutdown(&deps, "s"),
+            Ok(Some(9)),
+            "a transient failure is retried, not propagated"
+        );
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 3,
+            "the probe actually retried: {}",
+            attempts.load(Ordering::SeqCst)
+        );
+    }
+
+    /// A persistent non-teardown failure still fails the run once the
+    /// retry budget runs out: the bound is a deadline, not a swallow.
+    #[test]
+    fn a_persistent_settle_read_failure_is_reported_after_the_budget() {
+        let host = Arc::new(ScriptedHost::new());
+        host.on(
+            persistence::SERVICE_NAME,
+            persistence::METHOD_SESSION_READ,
+            |_| Err("session-persistence is busy".to_owned()),
+        );
+        let (deps, _bus) = rig(&host);
+        let started = std::time::Instant::now();
+        let error =
+            read_total_or_shutdown(&deps, "s").expect_err("a persistent failure is a run failure");
+        assert!(error.contains("busy"), "{error}");
+        assert!(
+            started.elapsed() >= SETTLE_PROBE_BUDGET,
+            "the probe spends its budget before failing (elapsed {:?})",
+            started.elapsed()
         );
     }
 

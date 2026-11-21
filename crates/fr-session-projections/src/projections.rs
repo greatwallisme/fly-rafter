@@ -335,21 +335,35 @@ impl Projections {
         // dropped): the producer's change-triggered push never retries, so
         // erasing it behind an Ok would lose a genuine transition (gate
         // finding repair-surface).
-        if let Some(existing) = self.cells.get(&id).and_then(|cells| cells.get(&key))
-            && seq < existing.observed_seq
-        {
-            return Err(format!(
-                "session projection {} update for \"{id}\" is stale: seq {seq} is behind the \
-folded watermark {}",
-                quote(&key),
-                existing.observed_seq
-            ));
-        }
+        //
+        // `seq = -1` is the "no watermark" value a push carries when its
+        // producer has no seq to cite (the seed adoption leg and the
+        // session-created push both send it). Comparing it against a folded
+        // watermark would refuse every such push forever once any event has
+        // folded — the producer would then never advance past its seed. The
+        // legacy sentinel therefore bypasses the ordering check and adopts
+        // the existing watermark, so it neither rewinds nor blocks.
+        let watermark = self
+            .cells
+            .get(&id)
+            .and_then(|cells| cells.get(&key))
+            .map(|cell| cell.observed_seq);
+        let stored_seq = match watermark {
+            Some(existing) if seq >= 0 && seq < existing => {
+                return Err(format!(
+                    "session projection {} update for \"{id}\" is stale: seq {seq} is behind the \
+folded watermark {existing}",
+                    quote(&key)
+                ));
+            }
+            Some(existing) if seq < 0 => existing,
+            _ => seq,
+        };
         self.cells.entry(id).or_default().insert(
             key,
             Cell {
                 state,
-                observed_seq: seq,
+                observed_seq: stored_seq,
             },
         );
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
@@ -1180,5 +1194,50 @@ mod tests {
             "the checkpoint watermark stays at the newer seq"
         );
         assert_eq!(rows["rows"]["todos"]["val"]["seq"], json!(50));
+    }
+
+    /// The legacy `seq = -1` sentinel means "this producer has no seq to
+    /// cite" (the seed-adoption leg and the session-created push both send
+    /// it). Comparing it against a folded watermark refused every such push
+    /// forever once any event had folded, so the producer could never
+    /// advance past its seed; the sentinel must adopt the existing
+    /// watermark instead — neither rewinding it nor being refused.
+    #[test]
+    fn a_legacy_minus_one_seq_adopts_the_folded_watermark() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        let push = |seq: i64, state: &str| {
+            json!({ "id": "s1", "key": "todos", "seq": seq, "state": state }).to_string()
+        };
+        service
+            .serve(METHOD_UPDATE, push(40, "folded").as_bytes())
+            .expect("the first push lands");
+        // A producer without a seq pushes the sentinel: it must be accepted
+        // and must not disturb the folded watermark.
+        service
+            .serve(METHOD_UPDATE, push(-1, "seedless").as_bytes())
+            .expect("the legacy sentinel push must not be refused");
+        let rows = service
+            .serve(
+                METHOD_CHECKPOINT,
+                json!({ "id": "s1" }).to_string().as_bytes(),
+            )
+            .expect("checkpoint");
+        let rows: Value = serde_json::from_slice(&rows).expect("json");
+        assert_eq!(
+            rows["rows"]["todos"]["seq"],
+            json!(40),
+            "the sentinel adopts the folded watermark instead of rewinding it"
+        );
+        assert_eq!(
+            rows["rows"]["todos"]["val"],
+            json!("seedless"),
+            "the state still advances"
+        );
+        // A real stale push after that is still refused.
+        let stale = service
+            .serve(METHOD_UPDATE, push(10, "late").as_bytes())
+            .expect_err("a genuine straggler is still refused");
+        assert!(stale.contains("stale"), "{stale}");
     }
 }

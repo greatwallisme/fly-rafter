@@ -876,6 +876,13 @@ pub(crate) mod test_support {
             self.changes.lock().expect("changes").len()
         }
 
+        /// Replaces the header (a re-created incarnation can record a
+        /// different original project).
+        pub fn set_header_cwd(&self, cwd: &str) {
+            *self.header.lock().expect("header") =
+                Some(serde_json::json!({ "cwd": cwd.to_owned() }));
+        }
+
         /// Replaces the seeded history and appends with a fresh one (the
         /// resume-over-a-fresh-log case).
         ///
@@ -1461,6 +1468,41 @@ mod tests {
             wd.get("s1").expect("after re-creation"),
             "/y",
             "the new incarnation's own events win over the old fold"
+        );
+    }
+
+    /// A re-created session stores a different header `cwd` (the immutable
+    /// header carries the original project). The recovery target must follow
+    /// the NEW incarnation's header: a stale origin from the log that went
+    /// away would refuse a recovery the new incarnation could complete.
+    #[test]
+    fn a_reincarnation_recovers_from_its_own_header_origin() {
+        let (wd, log, _inject, scratch) =
+            domain(FakeLog::default(), FakeInject::default(), &["here"]);
+        // The first incarnation: header cwd is missing, and its log moved to
+        // another missing directory, so the recovery target (the header
+        // origin) is the only candidate and it is missing too -> refuse.
+        log.set_header_cwd("/gone-one");
+        log.reset_to(&["/gone-two"]);
+        assert_eq!(
+            wd.ensure("s1").unwrap_err(),
+            "working-directory: directory does not exist: \"/gone-one\"",
+            "the first incarnation refuses through its own origin"
+        );
+        // A re-created session under the same id: a NEW header cwd that
+        // exists, and a fresh log whose latest value does not.
+        log.set_header_cwd(&scratch.path("here"));
+        log.reset_to(&["/gone-three"]);
+        let ensured = wd
+            .ensure("s1")
+            .expect("the new incarnation's origin exists");
+        assert_eq!(
+            ensured,
+            std::fs::canonicalize(scratch.path("here")).map_or_else(
+                |_| scratch.path("here"),
+                |path| path.to_string_lossy().into_owned()
+            ),
+            "the recovery follows the new incarnation's header origin, not the stale one"
         );
     }
 
