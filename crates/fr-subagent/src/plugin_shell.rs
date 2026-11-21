@@ -430,17 +430,13 @@ impl ShellState {
     /// session's persisted depth against the resolved cap.
     fn depth_context_text(&self, request: &Value) -> Value {
         let context = request.get("context").cloned().unwrap_or_else(|| json!({}));
-        let agent = context.get("agent");
+        // The assembling session id is the only carrier: the wire `agent`
+        // fact is `{provider, model}`, so a `agent.sessionId` fallback could
+        // never fire and would only mislead the next reader.
         let session_id = context
             .get("sessionId")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| {
-                agent
-                    .and_then(|agent| agent.get("sessionId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
+            .map(str::to_owned);
         let depth = match session_id
             .as_deref()
             .map(|id| self.runtime.manager.header_depth(id))

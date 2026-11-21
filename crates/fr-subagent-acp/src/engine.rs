@@ -234,7 +234,16 @@ impl Engine {
             // answered rather than abandoned (a client-must-answer
             // obligation; dsh's onRequest stays live until teardown).
             if self.cancelled.load(Ordering::Acquire) {
-                self.drain_serviced();
+                // dsh races `cancelSettled` against the pending request, so
+                // a response the transport already delivered wins over the
+                // later cancel. Read what the child has already written and
+                // prefer our response when it is there; otherwise service
+                // queued client requests (a permission request must be
+                // answered, dsh's onRequest stays live until teardown) and
+                // settle `aborted`.
+                if let Some(response) = self.take_buffered_response(id, stage) {
+                    return response;
+                }
                 return Err(RunFailure {
                     stage,
                     category,
@@ -272,21 +281,34 @@ impl Engine {
         }
     }
 
-    /// Answers every frame the child has already written without waiting
-    /// for a response (the cancellation drain): client requests are
-    /// serviced, notifications fold into the output, and responses are
-    /// discarded because the run is settling `aborted`. A read or parse
-    /// failure is swallowed — the cancel path never reports transport
-    /// detail over the caller's `aborted`.
-    fn drain_serviced(&mut self) {
-        let Ok((values, _sealed)) = self.pump() else {
-            return;
-        };
+    /// Reads the frames the child has already written and returns this
+    /// request's response when it is among them; every other frame is
+    /// serviced on the way (client requests answered, notifications folded
+    /// into the output). `None` means the child has not answered yet.
+    fn take_buffered_response(
+        &mut self,
+        id: &Id,
+        stage: &'static str,
+    ) -> Option<Result<Value, RunFailure>> {
+        let (values, _sealed) = self.pump().ok()?;
+        let mut response = None;
         for value in values {
-            // Responses are discarded (the run settles aborted); requests
-            // and notifications are the reason to drain at all.
-            let _ = self.handle(&value);
+            match self.handle(&value) {
+                Ok(Handled::Response(response_id, outcome)) if &response_id == id => {
+                    response = Some(outcome.map_err(|_error| RunFailure {
+                        stage,
+                        category: "protocol",
+                        cancelled: false,
+                    }));
+                }
+                // Another request's response, a serviced notification, or
+                // a frame the strict classifier refuses: none of them is
+                // this request's answer, and the cancel path never reports
+                // their detail over the caller's stop.
+                Ok(Handled::Response(_, _) | Handled::Serviced) | Err(_) => {}
+            }
         }
+        response
     }
 
     /// Sends the session cancel notification once after the flag flips
@@ -676,8 +698,67 @@ mod tests {
         }
     }
 
+    /// A response the child had already written wins over a cancel that
+    /// lands afterwards — dsh's `Promise.race` resolves on whichever
+    /// settles first, and the response was there first. Without this the
+    /// engine reports `aborted` and discards a completed answer.
     #[test]
-    fn canonical_cancel_flag_sends_one_session_cancel() {
+    fn a_response_already_written_wins_over_a_later_cancel() {
+        let cancelled_handle: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+        let handle = Arc::clone(&cancelled_handle);
+        let responder: Responder = Box::new(move |frame: &Value, child: &ScriptedChild| {
+            let method = frame
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let id = frame.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => child
+                    .queue_line(json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()),
+                "session/new" => child.queue_line(
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "s-1" } })
+                        .to_string(),
+                ),
+                "session/prompt" => {
+                    // The child answers first, then the stop lands, so the
+                    // answer is already in the read queue when the engine
+                    // next looks at the flag.
+                    child.queue_line(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "stopReason": "end_turn" },
+                        })
+                        .to_string(),
+                    );
+                    if let Some(flag) = handle.lock().expect("flag lock").as_ref() {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
+                _ => {}
+            }
+        });
+        let child = ScriptedChild::new(responder);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *cancelled_handle.lock().expect("flag lock") = Some(Arc::clone(&cancelled));
+        let engine = Engine::new(
+            Arc::clone(&child) as Arc<dyn Child>,
+            PermissionPolicy::Reject,
+            cancelled,
+        );
+        let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
+        assert_eq!(
+            outcome.stop_reason, "completed",
+            "the delivered response outran the cancel"
+        );
+    }
+
+    /// A cancel that lands before any session exists must not emit a
+    /// `session/cancel` (there is no id to address), and must still settle
+    /// `aborted`. The test's old name promised "sends one session cancel"
+    /// while asserting only the stop reason — it pinned neither arm.
+    #[test]
+    fn a_cancel_before_a_session_sends_no_cancel_notification() {
         let child = ScriptedChild::new(happy_responder("late", "cancelled"));
         let cancelled = Arc::new(AtomicBool::new(false));
         let engine = Engine::new(
@@ -688,6 +769,15 @@ mod tests {
         cancelled.store(true, Ordering::Release);
         let outcome = engine.run("/repo", &[json!({ "type": "text", "text": "x" })]);
         assert_eq!(outcome.stop_reason, "aborted");
+        let notifications: Vec<Value> = child
+            .frames()
+            .into_iter()
+            .filter(|frame| frame.get("id").is_none_or(Value::is_null))
+            .collect();
+        assert!(
+            notifications.is_empty(),
+            "no session existed, so no cancel is addressed: {notifications:?}"
+        );
     }
 
     /// The hang this pins: a stop whose child never answers (the

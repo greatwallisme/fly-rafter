@@ -314,8 +314,12 @@ fn stop(state: &ShellState, request: &Value) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "subagent-acp stop requires runId".to_owned())?;
     let entry = state.runs.lock().expect("runs lock").remove(run_id);
     if let Some(entry) = entry {
+        // Raise the flag first and leave stdin open: the engine answers a
+        // permission request and sends `session/cancel` on the way out, and
+        // those writes need the pipe. Deriving EOF from the cancel would
+        // silently drop both (dsh's requestCancel notifies, and only the
+        // teardown ladder closes the stream).
         entry.cancelled.store(true, Ordering::Release);
-        entry.child.close_stdin();
     }
     serde_json::to_vec(&json!({})).map_err(|error| format!("reply encode failed: {error}"))
 }
@@ -544,7 +548,7 @@ pub const fn descriptor_bytes() -> &'static [u8] {
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, VecDeque};
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
@@ -571,6 +575,9 @@ mod tests {
     struct ScriptedChild {
         inbound: Mutex<VecDeque<String>>,
         written: Mutex<Vec<String>>,
+        /// Whether stdin was closed (a closed pipe refuses writes, as the
+        /// real `subprocess` service does).
+        stdin_closed: AtomicBool,
     }
 
     impl ScriptedChild {
@@ -578,6 +585,7 @@ mod tests {
             Arc::new(Self {
                 inbound: Mutex::new(VecDeque::new()),
                 written: Mutex::new(Vec::new()),
+                stdin_closed: AtomicBool::new(false),
             })
         }
 
@@ -591,6 +599,9 @@ mod tests {
 
     impl Child for ScriptedChild {
         fn write(&self, text: &str) -> Result<(), String> {
+            if self.stdin_closed.load(Ordering::Acquire) {
+                return Err("subprocess handle has no streamed stdin".to_owned());
+            }
             self.written
                 .lock()
                 .expect("written lock")
@@ -627,7 +638,9 @@ mod tests {
             })
         }
 
-        fn close_stdin(&self) {}
+        fn close_stdin(&self) {
+            self.stdin_closed.store(true, Ordering::Release);
+        }
         fn wait_exit(&self, _timeout_ms: f64) -> bool {
             true
         }
@@ -650,6 +663,42 @@ mod tests {
     /// table holds live runs only, so a long ACP session cannot
     /// accumulate one entry per delegation (the dsh run map dies with
     /// the settlement path).
+    /// `stop` raises the flag and leaves the pipe open: the engine's
+    /// cancellation still has to write the `session/cancel` notification
+    /// and answer a queued permission request. Closing stdin from `stop`
+    /// (as the first version did) makes both writes fail silently, and a
+    /// fake whose `close_stdin` is a no-op cannot see it.
+    #[test]
+    fn stop_leaves_stdin_open_for_the_engines_cancel_writes() {
+        let child = ScriptedChild::new();
+        let state = super::ShellState {
+            link: Arc::new(super::BridgeLink {
+                vtable: super::CopiedVtable(fr_wire::vtable::inert_host_exports()),
+            }),
+            config: config(),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            workers: Mutex::new(Vec::new()),
+        };
+        state.runs.lock().expect("runs lock").insert(
+            "run-1".to_owned(),
+            RunEntry {
+                cancelled: Arc::new(AtomicBool::new(false)),
+                child: Arc::clone(&child) as Arc<dyn Child>,
+            },
+        );
+        super::stop(&state, &json!({ "runId": "run-1" })).expect("stop answers");
+        assert!(
+            !child.stdin_closed.load(Ordering::Acquire),
+            "stop must not close stdin; the cancel notification needs it"
+        );
+        assert!(
+            child
+                .write("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}")
+                .is_ok(),
+            "the pipe still accepts the engine's cancel writes"
+        );
+    }
+
     #[test]
     fn a_settled_run_retires_its_own_row() {
         let child = ScriptedChild::new();
