@@ -170,12 +170,10 @@ impl ApprovalService {
                     .map_err(|error| format!("context-text payload must be JSON: {error}"))?;
                 // dsh reads `context.agent.session`; the assemble context
                 // carries it as `sessionId`, while direct callers may pass
-                // the legacy string `agent`.
-                let agent = request
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .or_else(|| request.get("sessionId").and_then(Value::as_str));
-                let text = self.domain.context_text(agent)?;
+                // the legacy string `agent`. The shared reader refuses a key
+                // the context shape does not define (the sandbox twin).
+                let agent = fr_wire::context::context_session(&request)?;
+                let text = self.domain.context_text(agent.as_deref())?;
                 // The registry's context resolve reads the provider reply
                 // as the bare text (the dsh context text fn returns a
                 // string; the first real assemble caught the wrap).
@@ -460,6 +458,19 @@ mod tests {
                 .expect("the bare text")
                 .starts_with("Approval policy: ask."),
         );
+        // The canonical carrier resolves the same text; an undefined key
+        // refuses instead of reading agentless (the `fr_wire::context`
+        // shared reader).
+        let canonical =
+            call(&service, METHOD_CONTEXT_TEXT, &json!({ "sessionId": "s1" })).expect("canonical");
+        assert_eq!(canonical, reply);
+        let error = call(
+            &service,
+            METHOD_CONTEXT_TEXT,
+            &json!({ "environment": "s1" }),
+        )
+        .expect_err("an unknown carrier refuses");
+        assert!(error.contains("unknown key \"environment\""), "{error}");
     }
 
     #[test]

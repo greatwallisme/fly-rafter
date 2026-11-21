@@ -25,7 +25,10 @@ pub mod notify;
 pub mod plugin_shell;
 pub mod server;
 pub mod session;
-pub mod sync;
 pub mod wire;
+
+/// Poison-tolerant lock helpers (one definition in `fr-wire`; the two
+/// entry crates used to carry byte-identical private copies).
+pub use fr_wire::sync;
 
 mod export;

@@ -164,8 +164,8 @@ mod tests {
             Err("no appends in this test".to_owned())
         }
 
-        fn read_all(&self, _session: &str) -> Result<Vec<Value>, String> {
-            Ok(Vec::new())
+        fn read_from(&self, _session: &str, _from: u64) -> Result<crate::ColdLog, String> {
+            Ok(crate::ColdLog::default())
         }
     }
 

@@ -96,12 +96,16 @@ Ok(rx.recv().map_or_else(
 2. **ACP 的 `session/prompt` 在取消后仍会等 `cancellationDone`**（`session.rs:790-830` 的 `settle_cancelled`）：`inflight.message_queued` 为真时，它会进入一个 `loop { if !snapshot.running || snapshot.closed { break } seen = wait_advance(seen, &|| false) }`——**这里的 cancelled 谓词是 `&|| false`**，即该内层循环**不响应后续取消**，只等 running 翻 false 或 closed。这与 dsh 的 `cancellationDone`（等被取消的活动到 idle）语义一致，但 `fr-acp` 的 `close_once` 也走同一个 `wait` 且传 `&|| false`（`:881-889`），所以一次 agent 永不进入 idle 的情形会让 `session/close` 永久挂着（且 `close` 的单飞闸会让后续 close 一起 park）。dsh 侧同样无超时，故**忠实移植**；但结合 M04 的「`detach` 零调用者」，这条路径没有后备释放。记录为「与 dsh 同形但无后备」。
 3. **ACP 无创建去重，SDK 有**：`fr-acp/src/server.rs:375-460` 的 `new_session` 直接把 `agent::METHOD_CREATE` 发出去，靠 `state.activating` 集合（`list_sessions` 里读、`new_session` 里写）防重入，但两个并发的 `session/new` 携带**同一** `session_id` 时，第二个会等第一个？——不会：`activating` 只被 `list_sessions` 用来过滤，`new_session` 没有「同 id 已被 activating」的检查。`fr-sdk` 的 `CreationSlot` 则正确地让 racer park 在同一个 outcome 上（`server.rs:602-632`）。ACP 的 `session/new` 通常由不同客户端生成不同 id，所以风险低；但 ACP 协议允许客户端指定 id（`NewSessionParams` 无 id 字段则由服务端分配），实际不可达。记为**结构性不对称**而非缺陷。
 4. **TUI 的 `render/markdown.rs`（1448 行）与 `render/diff.rs`（302 行）带 shadow-tui 出处头**（`CLAUDE.md` 的「`src/render/` — markdown/diff 渲染（带 shadow-tui 出处头）」）。本轮未逐行读这两块（属渲染保真度而非协议/状态机），只抽读了 `markdown.rs` 的表格与代码块边界处理。若需要渲染层级别的对照，应单独立项对位 shadow-tui 而非 dsh。
-5. **`fr-acp/src/server.rs:590-604` 的 `agent_live` 每次 `session/list` 对**每个**持久化 header 调一次 `agent::METHOD_LIVE`**。一个含 500 个会话的 home 目录会让 `session/list` 发出 500 次跨插件 require（每次带实例锁与 JSON 编解码）。dsh 的 `listSessions` 读的是 `ctx.sessions.get(id)` 的同步注册表。建议改为一次批量查询或让 agent 服务提供 `live-set` 方法。
+5. **~~`fr-acp/src/server.rs:590-604` 的 `agent_live` 每次 `session/list` 对**每个**持久化 header 调一次 `agent::METHOD_LIVE`~~**。一个含 500 个会话的 home 目录会让 `session/list` 发出 500 次跨插件 require（每次带实例锁与 JSON 编解码）。dsh 的 `listSessions` 读的是 `ctx.sessions.get(id)` 的同步注册表。建议改为一次批量查询或让 agent 服务提供 `live-set` 方法。
 6. **SDK 的 `initialize` 校验 route 但 ACP 的 `initialize` 不校验 selection**：`fr-sdk/src/server.rs:256-348` 的 `initialize` 会拒绝空 effort、非正 `maxTokens`、未列出的 provider、模型不声明的 effort（四条各有逐字文案）；`fr-acp` 的 `initialize`（`server.rs:324-358`）只回 capabilities 与 agentInfo。这与 dsh 一致（ACP 的 model selection 走 `session/set_config_option` 而非 initialize），但两个入口对「route 合法性」的把关强度差异值得在文档里注明，免得被误读为 ACP 的缺漏。
+
+   > **已修（Phase 18，2026-11-21）**：`agent` 服务新增 `METHOD_LIVE_SET`（18，`{sessionIds}` → `{live: {id: bool}}`），`fr-acp` 的 `list_sessions` 先做本地过滤，再把候选按 `LIVE_SET_CHUNK`（64）分块批量探活；某块被拒时**只对块内 id 回落单点探针**，因此一次批量失败不会让整页 fail-open。钉测 `list_sessions_asks_liveness_once_for_the_whole_page`（断言批量面恰一次、单点面零次，且批量负载只含候选 id）与 `a_refused_liveness_batch_falls_back_to_the_single_probe`；agent-loop 侧 `live_set_answers_the_whole_candidacy_list_without_mailboxes` 钉批量面与单点面同一判据且不建邮箱。变异：回退逐 header 探活 → 红；删回落 → 红。
 
 ## P3 四条
 
-1. **`fr-acp/src/sync.rs` 与 `fr-sdk/src/sync.rs` 是逐字重复的两份**（各约 30 行，`lock` + 毒容忍）。`fr-tui` 没有第三份（它用 `Mutex::lock()` + `let Ok(...) else`）。建议提到 `fr-wire` 或一个共享 rlib。
+1. **~~`fr-acp/src/sync.rs` 与 `fr-sdk/src/sync.rs` 是逐字重复的两份~~（各约 30 行，`lock` + 毒容忍）。`fr-tui` 没有第三份（它用 `Mutex::lock()` + `let Ok(...) else`）。建议提到 `fr-wire` 或一个共享 rlib。
+
+   > **已修（Phase 18，2026-11-21）**：两份副本删除，收为 `fr_wire::sync`（`lock` + `wait`），`fr-acp`/`fr-sdk` 改为 `pub use fr_wire::sync`。随共享面补两条钉测：`a_poisoned_lock_still_answers`（中毒锁仍返回内部值）与 `a_poisoned_wait_still_answers`（中毒 condvar 的 `wait` 仍返回 guard；用「先持锁再起通知线程」保证通知不丢、测试不挂死）。
 2. **`fr-acp/src/config.rs`（138 行）与 `fr-sdk/src/config.rs`（102 行）都存在，但 `fr-tui` 的配置解析在 `plugin_shell.rs:1430` 的 `resolve_show_reasoning`**。三个入口的配置读取形状不统一；TUI 只有一个键（`show-reasoning`，PRD 19.2 item 52），故不算缺陷，但降低了三个入口的可比性。
 3. **`fr-tui/src/ui.rs`（1155 行）的退化尺寸处理**在 `CLAUDE.md` 里被列为不变量（「退化尺寸不得 panic」），但没有找到针对 0×0 / 1×1 的显式测试名（`tests/scenarios.rs` 里搜 `degenerate`/`tiny` 无命中）。建议补一条。
 4. **`fr-sdk/src/engine.rs:355-370` 的 `object_params`** 把数组/标量/null 全折成 `{}`（注释称「the dsh `objectParams` twin」）。dsh 的 `transport.ts` 对非对象 params 的处理是直接透传还是折叠，本轮未逐字核对到那一行；若 dsh 是透传则这是一处语义差。**标记为待核**而非缺陷。
@@ -125,6 +129,8 @@ Ok(rx.recv().map_or_else(
    **这正是 M03 的 P1-5**（「入口行的声明 config 被 facts 文档整体替换」）在 TUI 侧的后果：TUI **确实**从 `setup` 的 config 读，但那个 config 已经不含用户声明。`assembly.rs:296` 的注释「headless and TUI ignore the key」说的是 `entryConfig` 子键（声明 config 在 facts 里的存放位置），而 TUI **没有**去读 `entryConfig`——`fr-acp`/`fr-sdk` 读了（各自 `Config::parse` 从 `entryConfig` 取）。所以正确的修法是 TUI 的 `setup` 从 `value.pointer("/entryConfig")` 读 `show-reasoning`，与 ACP/SDK 一致。
 
    **M03 的 P1-5 结论因此不变**，本条不再算撤回（本轮为一次自我纠错：最初的撤回判断是错的，已在覆盖声明中如实记录）。
+
+   > **已修（Phase 10 P2-13；Phase 18 补装配链路回归钉测）**：`fr-tui` 的 `setup` 已改为从 facts 文档的 `entryConfig` 读 `show-reasoning`（`crates/fr-tui/src/plugin_shell.rs` 的 `setup` 分支），裸配置文档（无 `app` 键）仍按原样消费。Phase 18 补的钉测钉在**装配链**而非 TUI 分支上：`the_baked_facts_keep_the_declared_row_config_under_entry_config` 经生产 `entry_facts` 构造 facts，断言槽位 `config` 整体等于 facts、声明 config 落在 `entryConfig` 下、顶层键消失。变异：删 `entryConfig` 腿 → 红。
 
 ## P1-3（用户指出，已实现修复）TUI 的四条人机功效缺失
 

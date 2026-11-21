@@ -30,6 +30,9 @@
 //! time (the batch 2a fr-wire placement judgment), so each consumer
 //! carries its own copy with this cross-reference.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
 use serde_json::Value;
 
 pub mod plugin_shell;
@@ -244,8 +247,8 @@ pub fn fold_permissions_from(
     Ok(state)
 }
 
-/// The session-log seam: append one typed event, read one session's full
-/// log (the same shape the approval shell carries).
+/// The session-log seam: append one typed event, read one session's event
+/// window (the same shape the approval shell carries).
 pub trait SessionLog: Send + Sync {
     /// Appends one typed event.
     ///
@@ -254,12 +257,34 @@ pub trait SessionLog: Send + Sync {
     /// Returns the append refusal text.
     fn append(&self, session: &str, type_name: &str, data: Value) -> Result<(), String>;
 
-    /// Reads one session's full event list in log order.
+    /// Reads one session's stored events from index `from` onward.
+    ///
+    /// `from` indexes the stored event list, so a caller that already
+    /// folded a prefix asks only for the tail (the `working-directory`
+    /// `read_from` twin: the owner's watermark keeps the read cost at the
+    /// tail instead of the whole log).
     ///
     /// # Errors
     ///
-    /// Returns the read refusal text.
-    fn read_all(&self, session: &str) -> Result<Vec<Value>, String>;
+    /// Returns the read refusal text (including a `from` past the log's
+    /// end).
+    fn read_from(&self, session: &str, from: u64) -> Result<ColdLog, String>;
+}
+
+/// One cold read of a session's stored event window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColdLog {
+    /// The stored events from the requested index onward, in log order.
+    pub events: Vec<Value>,
+    /// The log's total stored event count when the source reports one.
+    /// `None` means the source sent only the window it was asked for, so
+    /// the watermark advances by the window length instead.
+    pub total: Option<u64>,
+    /// The session header the reply carried (an absent header on a
+    /// source that does not report one). The fold watermark belongs to
+    /// one log incarnation, so a header naming a different incarnation
+    /// (`identity_of`) resets the sideways entry.
+    pub header: Value,
 }
 
 /// The live sandbox-mode read seam (dsh `ctx.shell.sandboxMode`; the
@@ -336,15 +361,60 @@ pub struct PermissionCatalog {
     pub default_preset: String,
 }
 
+/// One session's folded permission state plus its watermark (the number
+/// of stored events already folded in). The entry is created on first use
+/// and dropped at the `session/disposed` edge, so the table is bounded by
+/// the live session count.
+#[derive(Debug, Clone, Default)]
+struct SessionSlot {
+    /// The folded state; `None` until the first read.
+    state: Option<PermissionProjectionState>,
+    /// How many stored events `state` already accounts for.
+    folded: u64,
+    /// The identity of the log incarnation whose events `folded` counts
+    /// (the header id plus its creation instant). A session re-created
+    /// under the same id starts a different log, and continuing from the
+    /// old watermark would fold its unrelated tail onto the previous
+    /// incarnation's state.
+    incarnation: Option<(String, i64)>,
+}
+
+/// The fold-identity of one stored log: the header's id and creation
+/// instant (`None` when the source reports no usable header, which leaves
+/// the entry trusting its watermark exactly as before).
+///
+/// Both fields are required (the `working-directory` `incarnation_of`
+/// twin): a header that omits the creation instant cannot distinguish two
+/// incarnations, so it must not claim one — a defaulted instant would make
+/// every later header that does report one look like a re-creation.
+fn identity_of(header: &Value) -> Option<(String, i64)> {
+    let id = header.get("id").and_then(Value::as_str)?.to_owned();
+    let created = header.get("createdAt").and_then(Value::as_i64)?;
+    Some((id, created))
+}
+
 /// Owns the deployment's configured permission presets and their write
 /// path. Requires a confining sandbox policy seam and the approval
 /// default; unmatched knob values report [`CUSTOM_PRESET`], never an
 /// error.
+///
+/// The self-read keeps one [`SessionSlot`] per live session: the first
+/// read folds the whole log, later reads ask only for the tail past the
+/// watermark (the `working-directory` judgment — the relay's `stateOf`
+/// would re-enter this activation's own fold endpoint and fail with
+/// `STATUS_REENTRANCY`, so the owner keeps the watermark itself).
 #[derive(Debug, Clone)]
 pub struct PermissionPresets {
     presets: Vec<(String, PresetSpec)>,
     default_preset: Option<String>,
     approval_default: ApprovalPolicy,
+    /// One entry per live session, behind an `Arc` so a clone shares the
+    /// fold watermark the original accumulated. The table lock is held only
+    /// to look the entry up. The per-session lock IS held across the log
+    /// read: that is what serializes two concurrent folds of one session
+    /// (the `working-directory` `SessionSlot` shape), and it cannot
+    /// re-enter — the fold endpoint this crate serves takes no slot lock.
+    sessions: Arc<Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>>,
 }
 
 impl PermissionPresets {
@@ -394,6 +464,7 @@ configure defaultPreset explicitly"
             presets,
             default_preset: Some(default_preset),
             approval_default,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -495,7 +566,7 @@ configure defaultPreset explicitly"
         log: &dyn SessionLog,
         mode_read: &dyn SandboxModeRead,
     ) -> Result<String, String> {
-        let state = Self::projection_state(session, log)?;
+        let state = self.projection_state(session, log)?;
         let mode = mode_read.sandbox_mode()?;
         Ok(self.derive(&state.knobs, &mode))
     }
@@ -568,7 +639,7 @@ configure defaultPreset explicitly"
         log: &dyn SessionLog,
         mode_read: &dyn SandboxModeRead,
     ) -> Result<(), String> {
-        let state = Self::projection_state(session, log)?;
+        let state = self.projection_state(session, log)?;
         if state.knobs.preset.as_deref() == Some(AUTO_PRESET) {
             // The admission call that would follow needs the Q98-B-absent
             // Auto hook, so a stored Auto identity always refuses here.
@@ -639,7 +710,7 @@ configure defaultPreset explicitly"
         set_approval: &dyn ApprovalSetPolicy,
     ) -> Result<(), String> {
         let spec = self.resolve(name)?.clone();
-        let knobs = Self::projection_state(session, log)?.knobs;
+        let knobs = self.projection_state(session, log)?.knobs;
         let mode = mode_read.sandbox_mode()?;
         let current = self.derive(&knobs, &mode);
         if current != name {
@@ -662,15 +733,164 @@ configure defaultPreset explicitly"
         Ok(())
     }
 
+    /// Forgets one session's fold watermark (the `session/disposed`
+    /// edge): the entry leaves with the session, so a long-lived process
+    /// does not accumulate one per session ever seen.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the session table lock is poisoned.
+    pub fn forget_session(&self, session: &str) {
+        self.sessions.lock().expect("session table").remove(session);
+    }
+
+    /// The live entry for one session, created on first use.
+    ///
+    /// The returned `Arc` identifies the incarnation of the entry: a
+    /// failure handler compares it against the table before reclaiming, so
+    /// it can never drop an entry a concurrent fold already replaced.
+    fn slot(&self, session: &str) -> Arc<Mutex<SessionSlot>> {
+        Arc::clone(
+            self.sessions
+                .lock()
+                .expect("session table")
+                .entry(session.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// The number of live session entries (the table-bound pin).
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions.lock().expect("session table").len()
+    }
+
     /// Folds one session's log into the projection state (the Q110′A′
     /// self-read; the registration this crate files at setup makes the
     /// same fold reachable for third parties through the relay).
+    ///
+    /// The first read folds the whole log; later reads ask only for the
+    /// events past this session's watermark. A shorter log than the
+    /// watermark means the session was re-created under the same id, so
+    /// the entry folds from the start again rather than trusting a stale
+    /// watermark.
     fn projection_state(
+        &self,
         session: &str,
         log: &dyn SessionLog,
     ) -> Result<PermissionProjectionState, String> {
-        let events = log.read_all(session)?;
-        fold_permissions(&events)
+        let slot = self.slot(session);
+        let mut entry = slot.lock().expect("session entry");
+        let window = match Self::read_window(session, &mut entry, log) {
+            Ok(window) => window,
+            Err(error) => return Err(self.abandon_cold_entry(session, &slot, entry, error)),
+        };
+        let seed = entry
+            .state
+            .as_ref()
+            .and_then(|state| serde_json::to_value(state).ok());
+        let state = match fold_permissions_from(seed.as_ref(), None, &window.events) {
+            Ok(state) => state,
+            Err(error) => return Err(self.abandon_cold_entry(session, &slot, entry, error)),
+        };
+        entry.folded = window.total.unwrap_or_else(|| {
+            entry
+                .folded
+                .saturating_add(u64::try_from(window.events.len()).unwrap_or_default())
+        });
+        entry.state = Some(state.clone());
+        drop(entry);
+        Ok(state)
+    }
+
+    /// Reclaims the entry of a fold that never landed and returns the error
+    /// to propagate.
+    ///
+    /// A cold entry exists only to hold a fold that succeeded, so a failed
+    /// cold fold must not leave one behind: the pin lane can run after the
+    /// `session/disposed` edge already forgot the session (a create/dispose
+    /// race), and its failing read would otherwise re-create an entry that
+    /// nothing ever forgets — the table would grow by one per such race
+    /// instead of staying bounded by the live sessions.
+    ///
+    /// The reclaim is identity-checked: this call's `slot` must still be
+    /// the table's current entry, so a concurrent fold that replaced it is
+    /// never evicted. The in-flight generation is kept in a token that is
+    /// only computed on the failure path (the success path never locks the
+    /// table again).
+    fn abandon_cold_entry(
+        &self,
+        session: &str,
+        slot: &Arc<Mutex<SessionSlot>>,
+        entry: MutexGuard<'_, SessionSlot>,
+        error: String,
+    ) -> String {
+        let cold = entry.state.is_none() && entry.folded == 0;
+        drop(entry);
+        if cold {
+            let mut table = self.sessions.lock().expect("session table");
+            if table
+                .get(session)
+                .is_some_and(|current| Arc::ptr_eq(current, slot))
+            {
+                table.remove(session);
+            }
+        }
+        error
+    }
+
+    /// Reads the window a fold must apply: the tail past the watermark on
+    /// a warm entry, the whole log on a cold one, and a fresh read from the
+    /// start when the reply reveals a different log incarnation (a shrunk
+    /// log or a new header identity).
+    fn read_window(
+        session: &str,
+        slot: &mut SessionSlot,
+        log: &dyn SessionLog,
+    ) -> Result<ColdLog, String> {
+        // A watermark only counts once a state was folded against it; an
+        // entry that never folded has nothing to trust yet.
+        let from = if slot.state.is_some() { slot.folded } else { 0 };
+        let window = match log.read_from(session, from) {
+            Ok(window) => window,
+            // A tail read past the end means the log shrank (a re-created
+            // id): fold from the start and let a genuine refusal surface.
+            Err(_error) if from > 0 => {
+                Self::reset(slot);
+                log.read_from(session, 0)?
+            }
+            Err(error) => return Err(error),
+        };
+        // A header naming another incarnation resets the entry even when
+        // its log is no shorter than the one the watermark counted: the
+        // window just read overlaps the old incarnation only past the
+        // watermark, so restart from the start. The entry then adopts the
+        // new identity, so the NEXT read asks for a tail again instead of
+        // re-reading the whole log forever.
+        let identity = identity_of(&window.header);
+        if slot.incarnation.is_some() && identity != slot.incarnation {
+            Self::reset(slot);
+            let fresh = log.read_from(session, 0)?;
+            // Adopt the new incarnation on the reset path too: without this
+            // the entry stays anchored to the log that went away and every
+            // later read re-detects a re-creation (a whole-log read each
+            // time — the cost this cache exists to remove).
+            slot.incarnation = identity;
+            return Ok(fresh);
+        }
+        if slot.incarnation.is_none() {
+            slot.incarnation = identity;
+        }
+        Ok(window)
+    }
+
+    /// Forgets everything the entry derived from one log (the
+    /// `working-directory` `reset` twin, incarnation included: the identity
+    /// belonged to the log that went away).
+    fn reset(slot: &mut SessionSlot) {
+        slot.state = None;
+        slot.folded = 0;
+        slot.incarnation = None;
     }
 }
 
@@ -824,22 +1044,57 @@ mod tests {
         .expect("assembles")
     }
 
-    /// A recording log: appends land in one vector, reads replay a seed.
+    /// A recording log: appends land in one vector, reads replay a seed
+    /// (windowed by the requested `from`) and record every window.
     struct FakeLog {
         appends: Mutex<Vec<(String, String, Value)>>,
-        seed: Vec<Value>,
+        reads: Mutex<Vec<u64>>,
+        seed: Mutex<Vec<Value>>,
+        /// The header instant this fixture reports: every `FakeLog` is a
+        /// distinct log incarnation (the production header's `createdAt`
+        /// discriminator), so reusing one service across fixtures resets
+        /// the watermark exactly as a re-created session does.
+        created_at: i64,
+        /// Whether every read refuses (the `gone()` fixture).
+        gone: bool,
     }
 
     impl FakeLog {
         fn new(seed: Vec<Value>) -> Self {
+            use std::sync::atomic::{AtomicI64, Ordering};
+            static NEXT: AtomicI64 = AtomicI64::new(1);
             Self {
                 appends: Mutex::new(Vec::new()),
-                seed,
+                reads: Mutex::new(Vec::new()),
+                seed: Mutex::new(seed),
+                created_at: NEXT.fetch_add(1, Ordering::Relaxed),
+                gone: false,
             }
         }
 
         fn recorded(&self) -> Vec<(String, String, Value)> {
             self.appends.lock().expect("lock").clone()
+        }
+
+        /// The `from` index of every read, in call order.
+        fn reads(&self) -> Vec<u64> {
+            self.reads.lock().expect("lock").clone()
+        }
+
+        /// Appends one event to the fixture's stored log.
+        fn seed_push(&self, event: Value) {
+            self.seed.lock().expect("seed lock").push(event);
+        }
+
+        /// A log that refuses every read (the session left the store).
+        fn gone() -> Self {
+            Self {
+                seed: Mutex::new(Vec::new()),
+                reads: Mutex::new(Vec::new()),
+                appends: Mutex::new(Vec::new()),
+                created_at: 0,
+                gone: true,
+            }
         }
     }
 
@@ -853,8 +1108,22 @@ mod tests {
             Ok(())
         }
 
-        fn read_all(&self, _session: &str) -> Result<Vec<Value>, String> {
-            Ok(self.seed.clone())
+        fn read_from(&self, _session: &str, from: u64) -> Result<super::ColdLog, String> {
+            self.reads.lock().expect("lock").push(from);
+            if self.gone {
+                return Err(format!("session is not live in this store (from {from})"));
+            }
+            let seed = self.seed.lock().expect("seed lock");
+            let start = usize::try_from(from).unwrap_or(usize::MAX);
+            if start > seed.len() {
+                return Err(format!("from {from} is past the log end"));
+            }
+            let total = u64::try_from(seed.len()).ok();
+            Ok(super::ColdLog {
+                events: seed[start..].to_vec(),
+                total,
+                header: json!({ "id": "s1", "createdAt": self.created_at }),
+            })
         }
     }
 
@@ -1362,6 +1631,140 @@ mod tests {
                 .current("s1", &log, &FixedMode(SandboxMode::WorkspaceWrite))
                 .expect("current"),
             "danger-full-access"
+        );
+    }
+
+    /// The self-read folds the whole log once and then only the tail: the
+    /// second `current` asks the log for the events past the watermark
+    /// (permissions-sandbox P3-12). The `stateOf` the review proposed would
+    /// re-enter this activation's own fold endpoint (`STATUS_REENTRANCY`),
+    /// so the owner keeps the watermark itself.
+    #[test]
+    fn the_self_read_folds_the_whole_log_once_and_then_only_the_tail() {
+        let service = service();
+        let log = FakeLog::new(vec![event("sandbox/mode", &json!({ "mode": "read-only" }))]);
+        let mode = FixedMode(SandboxMode::WorkspaceWrite);
+        assert_eq!(
+            service.current("s1", &log, &mode).expect("first"),
+            "read-only"
+        );
+        assert_eq!(log.reads(), vec![0], "the first read covers the whole log");
+        // Two more knob events arrive; the second read asks for the tail
+        // only and folds them onto the retained state.
+        log.seed_push(event("sandbox/mode", &json!({ "mode": "workspace-write" })));
+        log.seed_push(event("approval/policy", &json!({ "policy": "ask" })));
+        assert_eq!(
+            service.current("s1", &log, &mode).expect("second"),
+            "workspace-write"
+        );
+        assert_eq!(
+            log.reads(),
+            vec![0, 1],
+            "the warm read starts past the folded prefix (one event was folded)"
+        );
+        assert_eq!(service.session_count(), 1, "one entry per live session");
+    }
+
+    /// A `session/disposed` forgets the session's fold entry.
+    #[test]
+    fn forget_session_drops_the_fold_entry() {
+        let service = service();
+        let mode = FixedMode(SandboxMode::WorkspaceWrite);
+        let log = FakeLog::new(vec![event("sandbox/mode", &json!({ "mode": "read-only" }))]);
+        service.current("s1", &log, &mode).expect("current");
+        assert_eq!(service.session_count(), 1);
+        service.forget_session("s1");
+        assert_eq!(service.session_count(), 0);
+    }
+
+    /// A pin whose read fails after the session was already disposed must
+    /// not leave a cache entry behind: the create/dispose race would
+    /// otherwise grow the table by one entry per race instead of keeping it
+    /// bounded by the live sessions.
+    #[test]
+    fn a_failed_cold_fold_does_not_leave_an_entry_behind() {
+        let service = service();
+        let mode = FixedMode(SandboxMode::WorkspaceWrite);
+        // The session is gone from the store: both reads refuse.
+        let gone = FakeLog::gone();
+        service
+            .current("s1", &gone, &mode)
+            .expect_err("the read refuses");
+        assert_eq!(
+            service.session_count(),
+            0,
+            "a fold that never landed keeps no entry"
+        );
+        // A warm entry whose refresh fails is reset and then dropped too:
+        // the failed tail read discards the prefix it could not extend, so
+        // the next use folds from the start instead of trusting a fold that
+        // no longer matches the store.
+        let log = FakeLog::new(vec![event("sandbox/mode", &json!({ "mode": "read-only" }))]);
+        service.current("s1", &log, &mode).expect("warm");
+        assert_eq!(service.session_count(), 1, "the warm fold landed");
+        service
+            .current("s1", &FakeLog::gone(), &mode)
+            .expect_err("the tail read refuses");
+        assert_eq!(
+            service.session_count(),
+            0,
+            "a refresh that had to restart and failed leaves nothing"
+        );
+    }
+
+    /// A header naming another incarnation resets a sideways entry even
+    /// when the new log is no shorter than the old watermark.
+    #[test]
+    fn a_recreated_session_resets_the_fold_instead_of_trusting_the_watermark() {
+        let service = service();
+        let mode = FixedMode(SandboxMode::WorkspaceWrite);
+        let first = FakeLog::new(vec![event("sandbox/mode", &json!({ "mode": "read-only" }))]);
+        assert_eq!(
+            service.current("s1", &first, &mode).expect("first"),
+            "read-only"
+        );
+        // A different incarnation under the same id: its head events must
+        // reach the state, so the entry folds them from the start.
+        let second = FakeLog::new(vec![
+            event("sandbox/mode", &json!({ "mode": "danger-full-access" })),
+            event("approval/policy", &json!({ "policy": "never" })),
+        ]);
+        assert_eq!(
+            service.current("s1", &second, &mode).expect("second"),
+            "danger-full-access",
+            "the re-created log's head events are folded"
+        );
+        assert_eq!(
+            second.reads(),
+            vec![1, 0],
+            "the tail probe overruns, then the reset reads the new log from its start"
+        );
+        // The entry adopted the new identity: the NEXT read is a tail read
+        // again, not a permanent whole-log re-read (the cost the fix
+        // exists to remove).
+        second.seed_push(event("approval/policy", &json!({ "policy": "never" })));
+        assert_eq!(
+            service.current("s1", &second, &mode).expect("third"),
+            "danger-full-access"
+        );
+        assert_eq!(
+            second.reads(),
+            vec![1, 0, 2],
+            "the warm read after a reset asks only for the tail"
+        );
+        // A THIRD incarnation whose log is longer than the watermark: the
+        // entry must recognise it by identity (the adoption above), or it
+        // would fold only the tail onto the previous incarnation's state.
+        let third = FakeLog::new(vec![
+            event("sandbox/mode", &json!({ "mode": "read-only" })),
+            event("approval/policy", &json!({ "policy": "ask" })),
+            event("approval/policy", &json!({ "policy": "never" })),
+            event("approval/policy", &json!({ "policy": "ask" })),
+        ]);
+        assert_eq!(
+            service.current("s1", &third, &mode).expect("third"),
+            "read-only",
+            "the third incarnation folds from its own head"
         );
     }
 

@@ -71,6 +71,10 @@ fn selection_for(logged: Option<&Value>, fallback: Option<Selection>) -> Option<
     })
 }
 
+/// The most ids one batch liveness call carries: the request and its reply
+/// stay small enough that a large store degrades a chunk, never the page.
+const LIVE_SET_CHUNK: usize = 64;
+
 /// One `session/list` continuation key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cursor {
@@ -488,44 +492,24 @@ impl Server {
             None => None,
         };
         let headers = self.persisted_headers()?;
-        let mut entries: Vec<ListEntry> = Vec::new();
-        for header in headers {
-            let Some(session_id) = header.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if self.session(session_id).is_some()
-                || crate::sync::lock(&self.state)
-                    .activating
-                    .contains(session_id)
-                || self.agent_live(session_id)
-                || header.get("origin").and_then(Value::as_str) == Some("subagent")
-                || header
-                    .get("parentSession")
-                    .and_then(Value::as_str)
-                    .is_some_and(|parent| !parent.is_empty())
-            {
-                continue;
-            }
-            let Some(cwd) = header.get("cwd").and_then(Value::as_str) else {
-                continue;
-            };
-            if !Path::new(cwd).is_absolute() {
-                continue;
-            }
-            if let Some(filter) = &params.cwd
-                && !same_directory(Some(cwd), filter)
-            {
-                continue;
-            }
-            let Some(created_at) = header.get("createdAt").and_then(Value::as_i64) else {
-                continue;
-            };
-            entries.push(ListEntry {
-                session_id: session_id.to_owned(),
-                cwd: cwd.to_owned(),
-                created_at,
-            });
-        }
+        // The local filters run first, so the batch liveness read below only
+        // carries the plausible rows: the per-header probe it replaced cost
+        // one cross-plugin round trip per stored row, and probing every
+        // stored id would also grow the request without bound.
+        let candidates: Vec<ListEntry> = headers
+            .iter()
+            .filter_map(|header| self.list_entry_of(header, params.cwd.as_deref()))
+            .collect();
+        let live = self.agent_live_set(
+            &candidates
+                .iter()
+                .map(|entry| entry.session_id.clone())
+                .collect::<Vec<_>>(),
+        );
+        let mut entries: Vec<ListEntry> = candidates
+            .into_iter()
+            .filter(|entry| !live.get(&entry.session_id).copied().unwrap_or(false))
+            .collect();
         entries.sort_by(|left, right| {
             right
                 .created_at
@@ -588,6 +572,44 @@ impl Server {
             .collect())
     }
 
+    /// The listing entry one stored header contributes, or `None` when the
+    /// header is not a recoverable root session of this process (owned
+    /// here, activating, a subagent or child, missing an absolute cwd,
+    /// outside the `cwd` filter, or missing its creation instant).
+    ///
+    /// Liveness is not decided here: the caller batches that read over the
+    /// returned candidates.
+    fn list_entry_of(&self, header: &Value, filter: Option<&str>) -> Option<ListEntry> {
+        let session_id = header.get("id").and_then(Value::as_str)?;
+        if self.session(session_id).is_some()
+            || crate::sync::lock(&self.state)
+                .activating
+                .contains(session_id)
+            || header.get("origin").and_then(Value::as_str) == Some("subagent")
+            || header
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .is_some_and(|parent| !parent.is_empty())
+        {
+            return None;
+        }
+        let cwd = header.get("cwd").and_then(Value::as_str)?;
+        if !Path::new(cwd).is_absolute() {
+            return None;
+        }
+        if let Some(filter) = filter
+            && !same_directory(Some(cwd), filter)
+        {
+            return None;
+        }
+        let created_at = header.get("createdAt").and_then(Value::as_i64)?;
+        Some(ListEntry {
+            session_id: session_id.to_owned(),
+            cwd: cwd.to_owned(),
+            created_at,
+        })
+    }
+
     /// Whether one session is live in this process (`agent LIVE`).
     fn agent_live(&self, session_id: &str) -> bool {
         self.link
@@ -599,6 +621,41 @@ impl Server {
             .ok()
             .and_then(|reply| reply.get("live").and_then(Value::as_bool))
             .unwrap_or(false)
+    }
+
+    /// The batch liveness read (`agent LIVE_SET`): one round trip for a
+    /// bounded chunk of candidate ids.
+    ///
+    /// Chunking keeps one request under [`LIVE_SET_CHUNK`] ids, so the
+    /// request and its reply stay bounded by the page rather than by the
+    /// store. A failed chunk falls back to the per-id probe for its ids only
+    /// — one bad chunk can never turn the whole listing fail-open. An id the
+    /// reply omits reads as not live (the single-probe shape).
+    fn agent_live_set(&self, session_ids: &[String]) -> std::collections::HashMap<String, bool> {
+        let mut live = std::collections::HashMap::with_capacity(session_ids.len());
+        for chunk in session_ids.chunks(LIVE_SET_CHUNK) {
+            match self.link.require(
+                agent::SERVICE_NAME,
+                agent::METHOD_LIVE_SET,
+                &json!({ "sessionIds": chunk }),
+            ) {
+                Ok(reply) => {
+                    if let Some(map) = reply.get("live").and_then(Value::as_object) {
+                        for (id, flag) in map {
+                            if let Some(flag) = flag.as_bool() {
+                                live.insert(id.clone(), flag);
+                            }
+                        }
+                    }
+                }
+                Err(_error) => {
+                    for id in chunk {
+                        live.insert(id.clone(), self.agent_live(id));
+                    }
+                }
+            }
+        }
+        live
     }
 
     /// `session/resume`: restore one inactive persistent root session.
@@ -1009,6 +1066,7 @@ mod tests {
     use crate::link::ScriptedLink;
     use fr_wire::acp::Id;
     use fr_wire::services::{agent, llm, mcp, session_persistence, subagents};
+    use serde_json::Value;
 
     /// One scripted host for the server handlers: creation, flush,
     /// listing, resume, mounts, and the live probe.
@@ -1025,6 +1083,21 @@ mod tests {
             | (mcp::SERVICE_NAME, mcp::METHOD_MOUNT | mcp::METHOD_UNMOUNT)
             | (subagents::SERVICE_NAME, subagents::METHOD_DRAIN_DESCENDANTS) => Ok(json!({})),
             (agent::SERVICE_NAME, agent::METHOD_LIVE) => Ok(json!({ "live": false })),
+            (agent::SERVICE_NAME, agent::METHOD_LIVE_SET) => {
+                // Every asked id is dead: the batch arm answers the same
+                // shape the single probe's "not live" does.
+                let live = payload
+                    .get("sessionIds")
+                    .and_then(Value::as_array)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter_map(Value::as_str)
+                            .map(|id| (id.to_owned(), Value::Bool(false)))
+                            .collect::<serde_json::Map<String, Value>>()
+                    })
+                    .unwrap_or_default();
+                Ok(json!({ "live": live }))
+            }
             (session_persistence::SERVICE_NAME, session_persistence::METHOD_SESSION_FLUSH) => {
                 Ok(json!({ "participated": true }))
             }
@@ -1179,6 +1252,118 @@ mod tests {
             ])
         );
         tie_server.shutdown();
+    }
+
+    /// The listing filters live sessions with ONE batch liveness call:
+    /// the per-header probe it replaced cost a cross-plugin round trip per
+    /// stored row.
+    #[test]
+    fn list_sessions_asks_liveness_once_for_the_whole_page() {
+        let rows = json!([
+            { "header": { "id": "s-live", "cwd": "/w", "createdAt": 30 } },
+            { "header": { "id": "s-dead", "cwd": "/w", "createdAt": 20 } },
+            { "header": { "id": "s-also-dead", "cwd": "/w", "createdAt": 10 } }
+        ]);
+        let link = ScriptedLink::new(move |service, method, payload| {
+            match (service, method) {
+                (agent::SERVICE_NAME, agent::METHOD_LIVE_SET) => {
+                    // One id is live; the other two are not.
+                    let live = payload
+                        .get("sessionIds")
+                        .and_then(Value::as_array)
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(Value::as_str)
+                                .map(|id| (id.to_owned(), Value::Bool(id == "s-live")))
+                                .collect::<serde_json::Map<String, Value>>()
+                        })
+                        .unwrap_or_default();
+                    Ok(json!({ "live": live }))
+                }
+                (session_persistence::SERVICE_NAME, session_persistence::METHOD_PERSISTED_LIST) => {
+                    Ok(json!({ "sessions": rows }))
+                }
+                _ => Err(format!("unscripted {service}/{method}")),
+            }
+        });
+        let (server, _writer) = server_with(Arc::clone(&link));
+        let page = server.list_sessions(&json!({})).expect("the listing");
+        assert_eq!(
+            page["sessions"],
+            json!([
+                { "sessionId": "s-dead", "cwd": "/w" },
+                { "sessionId": "s-also-dead", "cwd": "/w" }
+            ]),
+            "the live session is filtered out of the listing"
+        );
+        let calls = link.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(service, method, _)| {
+                    service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE_SET
+                })
+                .count(),
+            1,
+            "the batch arm answers the whole page"
+        );
+        assert!(
+            !calls.iter().any(|(service, method, _)| {
+                service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE
+            }),
+            "no per-header probe remains"
+        );
+        let batch = calls
+            .iter()
+            .find(|(service, method, _)| {
+                service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE_SET
+            })
+            .map(|(_, _, payload)| payload)
+            .expect("the batch call");
+        assert_eq!(
+            batch["sessionIds"],
+            json!(["s-live", "s-dead", "s-also-dead"]),
+            "the batch carries the plausible candidates in stored order"
+        );
+        server.shutdown();
+    }
+
+    /// A refused batch chunk falls back to the per-id probe for its ids, so
+    /// one failed call cannot fail the whole listing open (a live session
+    /// would otherwise be listed as resumable).
+    #[test]
+    fn a_refused_liveness_batch_falls_back_to_the_single_probe() {
+        let rows = json!([
+            { "header": { "id": "s-live", "cwd": "/w", "createdAt": 30 } },
+            { "header": { "id": "s-dead", "cwd": "/w", "createdAt": 20 } }
+        ]);
+        let link = ScriptedLink::new(move |service, method, payload| match (service, method) {
+            (agent::SERVICE_NAME, agent::METHOD_LIVE_SET) => {
+                Err("live-set is not served by this host".to_owned())
+            }
+            (agent::SERVICE_NAME, agent::METHOD_LIVE) => {
+                let live = payload["sessionId"] == "s-live";
+                Ok(json!({ "live": live }))
+            }
+            (session_persistence::SERVICE_NAME, session_persistence::METHOD_PERSISTED_LIST) => {
+                Ok(json!({ "sessions": rows }))
+            }
+            _ => Err(format!("unscripted {service}/{method}")),
+        });
+        let (server, _writer) = server_with(Arc::clone(&link));
+        let page = server.list_sessions(&json!({})).expect("the listing");
+        assert_eq!(
+            page["sessions"],
+            json!([{ "sessionId": "s-dead", "cwd": "/w" }]),
+            "the live session is still filtered out through the fallback probe"
+        );
+        assert!(
+            link.calls().iter().any(|(service, method, _)| {
+                service == agent::SERVICE_NAME && *method == agent::METHOD_LIVE
+            }),
+            "the fallback probe ran"
+        );
+        server.shutdown();
     }
 
     #[test]

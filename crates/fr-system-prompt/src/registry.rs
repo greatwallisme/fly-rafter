@@ -934,6 +934,30 @@ mod tests {
         }
     }
 
+    /// The assemble context's serialized key set is exactly the closed set
+    /// the runtime-context text endpoints accept (`fr-wire`'s shared
+    /// reader): a new context field must be added there too, or every
+    /// `sandbox-policy`/`approval`/`working-directory` context resolve
+    /// would refuse the payload.
+    #[test]
+    fn the_context_key_set_is_pinned_to_the_serialized_shape() {
+        let full = super::WireAssembleContext {
+            session_id: Some("s1".to_owned()),
+            agent: Some(super::WireAgentFacts {
+                provider: Some("p".to_owned()),
+                model: Some("m".to_owned()),
+            }),
+        };
+        let serialized = serde_json::to_value(&full).expect("the full context encodes");
+        let keys: Vec<&str> = serialized
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, fr_wire::context::CONTEXT_KEYS);
+    }
+
     /// Session-scoped sections are visible only to their own session, the
     /// same name is free across sessions and beside a global section, and
     /// the scoped disposer removes only its own entry.

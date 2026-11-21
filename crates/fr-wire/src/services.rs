@@ -108,6 +108,16 @@ pub mod agent {
     /// The same fold-call face for the `inbox` registration; one
     /// endpoint per registration because the request names no key.
     pub const METHOD_FOLD_INBOX: u32 = 17;
+    /// `{sessionIds: [string]}` → `{live: {sessionId: bool}}` — the batch
+    /// liveness read.
+    ///
+    /// One round trip answers a whole candidacy list, so a consumer that
+    /// filters many stored headers (the ACP `session/list` page) issues one
+    /// cross-plugin call instead of one per header. Every id is resolved
+    /// with the single [`METHOD_LIVE`] rule (a registered realm at the
+    /// parent, an attached driver at a child) and never creates a mailbox;
+    /// an id absent from the reply is simply not live.
+    pub const METHOD_LIVE_SET: u32 = 18;
 }
 
 /// The `'session-persistence'` service face (owner crate `fr-session`).

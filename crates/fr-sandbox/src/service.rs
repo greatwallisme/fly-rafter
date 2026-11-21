@@ -168,12 +168,10 @@ impl SandboxPolicyService {
                     .map_err(|error| format!("context-text payload must be JSON: {error}"))?;
                 // dsh reads `context.agent.session`; the assemble context
                 // carries it as `sessionId`, while direct callers may pass
-                // the legacy string `agent`.
-                let agent = request
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .or_else(|| request.get("sessionId").and_then(Value::as_str))
-                    .map(str::to_owned);
+                // the legacy string `agent`. The shared reader refuses a key
+                // the context shape does not define instead of answering an
+                // empty policy text (the typo-swallowing regression).
+                let agent = fr_wire::context::context_session(&request)?;
                 let Some(agent) = agent else {
                     // A bare context assembly (no agent) states nothing.
                     // The registry's context resolve reads the reply as
@@ -438,6 +436,31 @@ mod tests {
 DSH file sandbox may modify files under the session workspace: \"/ws\". Some platform \
 temporary areas may also be writable."
         );
+    }
+
+    /// The context-text endpoint refuses a key the assemble context does not
+    /// define instead of answering an empty policy text (the shared
+    /// `fr_wire::context` reader); the canonical `sessionId` carrier and
+    /// the legacy `agent` string both still resolve.
+    #[test]
+    fn context_text_refuses_an_unknown_carrier_and_reads_both_known_ones() {
+        let service = service_with(
+            SandboxMode::WorkspaceWrite,
+            "/fallback",
+            vec![("s1", Some("/ws"), vec![])],
+        );
+        let error = call(
+            &service,
+            METHOD_CONTEXT_TEXT,
+            &json!({ "environment": "s1" }),
+        )
+        .expect_err("an unknown carrier refuses");
+        assert!(error.contains("unknown key \"environment\""), "{error}");
+        let canonical = call(&service, METHOD_CONTEXT_TEXT, &json!({ "sessionId": "s1" }))
+            .expect("canonical text");
+        let legacy =
+            call(&service, METHOD_CONTEXT_TEXT, &json!({ "agent": "s1" })).expect("legacy text");
+        assert_eq!(canonical, legacy, "both carriers resolve the same session");
     }
 
     #[test]

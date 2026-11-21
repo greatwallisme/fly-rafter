@@ -389,14 +389,26 @@ fn loader_config(
     model_facts: &serde_json::Value,
     declared: &serde_json::Value,
 ) -> Result<Config, String> {
-    let facts = json!({
-        "app": { "argv": invocation.app_argv() },
-        "model": model_facts,
-        "entryConfig": declared,
-    });
+    let facts = entry_facts(invocation, model_facts, declared);
     let doc = bake_entry_facts(compiled_doc, entry_row_id(entry), &facts)
         .map_err(|error| format!("fr: cannot bake the entry facts: {error}"))?;
     Config::parse(&doc).map_err(|error| format!("fr: loader document rejected: {error}"))
+}
+
+/// The host-owned facts document the entry slot's config becomes: the argv
+/// snapshot, the model selection, and the DECLARED row config preserved
+/// under `entryConfig` (the key every entry shell reads its declared
+/// settings from; entries.md "撤回-2").
+fn entry_facts(
+    invocation: &BootInvocation,
+    model_facts: &serde_json::Value,
+    declared: &serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "app": { "argv": invocation.app_argv() },
+        "model": model_facts,
+        "entryConfig": declared,
+    })
 }
 
 /// Bakes the entry facts document into the compiled loader document's
@@ -420,6 +432,13 @@ fn bake_entry_facts(
         .iter_mut()
         .find(|slot| slot.get("name").and_then(serde_json::Value::as_str) == Some(entry_slot))
         .ok_or_else(|| format!("the entry slot {entry_slot} is absent"))?;
+    // Entry-facts bake (headless spec decision line): the host-owned facts
+    // document (argv snapshot, model selection, the DECLARED row config under
+    // `entryConfig`) replaces the entry slot's config wholesale. Entry shells
+    // that read a declared key must therefore read it from
+    // `config.entryConfig` — the top-level key is intentionally absent
+    // (entries.md "撤回-2": the TUI show-reasoning gate read the top level and
+    // always answered its default).
     slot["config"] = facts.clone();
     serde_json::to_string(&document)
         .map_err(|error| format!("loader document encode failed: {error}"))
@@ -910,7 +929,7 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::model_facts;
+    use super::{bake_entry_facts, model_facts};
     use fr_config::FlatRow;
     use serde_json::json;
 
@@ -955,5 +974,42 @@ mod tests {
         let facts = model_facts(&rows);
         assert_eq!(facts["provider"], "deepseek-official");
         assert_eq!(facts["model"], "deepseek-flash");
+    }
+
+    /// The baked facts document replaces the entry slot's config wholesale
+    /// and preserves the DECLARED row config under `entryConfig` — the shape
+    /// the TUI shell reads its `show-reasoning` gate from (entries.md
+    /// "撤回-2": reading the top-level key alone always answered the
+    /// default `true`, so a user patch never took effect).
+    #[test]
+    fn the_baked_facts_keep_the_declared_row_config_under_entry_config() {
+        let doc = json!({
+            "plugins": [{ "name": "fr-tui", "config": { "show-reasoning": true } }]
+        })
+        .to_string();
+        let declared = json!({ "show-reasoning": false });
+        // The facts come from the production builder, so deleting the
+        // `entryConfig` leg there fails this test too.
+        let facts = super::entry_facts(
+            &super::BootInvocation::new("tui", None, Vec::new()),
+            &json!({ "provider": "p", "model": "m" }),
+            &declared,
+        );
+        let baked = bake_entry_facts(&doc, "fr-tui", &facts).expect("the entry slot bakes");
+        let document: serde_json::Value = serde_json::from_str(&baked).expect("document JSON");
+        let slot = &document["plugins"][0]["config"];
+        assert_eq!(slot, &facts, "the whole slot config is the facts document");
+        assert_eq!(
+            slot["entryConfig"], declared,
+            "the production facts builder keeps the declared row config"
+        );
+        assert_eq!(
+            slot["entryConfig"]["show-reasoning"], false,
+            "the declared row config survives under entryConfig"
+        );
+        assert!(
+            slot.get("show-reasoning").is_none(),
+            "the top-level key does not survive the bake"
+        );
     }
 }

@@ -54,9 +54,9 @@ use crate::session_reads::SessionReadsClient;
 /// link); the re-exports keep this path stable.
 pub use crate::agent_service::{
     METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX,
-    METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
-    METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS,
-    METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
+    METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN,
+    METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME,
+    METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
 };
 
 /// The dylib artifact's plugin name.
@@ -910,6 +910,13 @@ struct SessionRequest {
     session_id: String,
 }
 
+/// `live-set` payload: the batch liveness candidacy list.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveSetRequest {
+    session_ids: Vec<String>,
+}
+
 /// `maintenance-poll` / `maintenance-end` payload: the window's
 /// capability token echo.
 #[derive(Deserialize)]
@@ -1165,6 +1172,7 @@ fn dispatch_lifecycle(
             _ => parent_lifecycle_arm(state, payload, LifecycleArm::Resume),
         }),
         METHOD_LIVE => Some(live_probe(state, payload)),
+        METHOD_LIVE_SET => Some(live_set(state, payload)),
         METHOD_REALM_ADOPT => Some(realm_adopt_handshake(state, payload)),
         METHOD_DISPOSE => Some(match current_role(&state.shared) {
             Role::Child => dispose_local_session(state, payload),
@@ -1763,20 +1771,47 @@ fn guard_realm_registry(shared: &Shared, session_id: &str) -> Result<(), String>
 /// Returns the payload decode refusal.
 fn live_probe(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: SessionRequest = parse(payload, "live")?;
-    let live = match current_role(&state.shared) {
+    let live = session_is_live(state, &request.session_id);
+    Ok(serde_json::to_vec(&serde_json::json!({ "live": live })).unwrap_or_default())
+}
+
+/// The batch liveness arm (the ACP `session/list` filter): one round trip
+/// answers every candidate id with the single [`live_probe`] rule.
+///
+/// The request carries `sessionIds`; the reply carries `live` as an object
+/// keyed by every asked id. Like the single probe it never mints a mailbox.
+///
+/// # Errors
+///
+/// Returns the payload decode refusal.
+fn live_set(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: LiveSetRequest = parse(payload, "live-set")?;
+    let mut live = serde_json::Map::with_capacity(request.session_ids.len());
+    for id in &request.session_ids {
+        live.insert(
+            id.clone(),
+            serde_json::Value::Bool(session_is_live(state, id)),
+        );
+    }
+    Ok(serde_json::to_vec(&serde_json::json!({ "live": live })).unwrap_or_default())
+}
+
+/// Whether one session is live at this activation: a registered realm at
+/// the parent, an attached driver at a child (the dsh `agents.get` read).
+fn session_is_live(state: &ShellState, session_id: &str) -> bool {
+    match current_role(&state.shared) {
         Role::Child => state
             .drivers
             .lock()
             .expect("driver registry lock poisoned")
-            .contains_key(&request.session_id),
+            .contains_key(session_id),
         _ => state
             .shared
             .realms
             .lock()
             .expect("realm registry lock poisoned")
-            .contains_key(&request.session_id),
-    };
-    Ok(serde_json::to_vec(&serde_json::json!({ "live": live })).unwrap_or_default())
+            .contains_key(session_id),
+    }
 }
 
 /// Handles one `llm/chunk-ready` notification (the on-event fast path:
@@ -2326,12 +2361,12 @@ mod export;
 mod tests {
     use super::{
         CancelCause, InboundCommand, LifecycleArm, METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE,
-        METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_MAINTENANCE_BEGIN,
-        METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME,
-        METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, PLUGIN_NAME, SessionMap,
-        ShellState, dispatch, dispatch_lifecycle, dispatch_routed, handle_chunk_ready,
-        handle_tools_settled, parent_lifecycle_arm, realm_adopt_handshake, session_mailbox,
-        shutdown_and_join,
+        METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET,
+        METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
+        METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
+        METHOD_STEER, PLUGIN_NAME, SessionMap, ShellState, dispatch, dispatch_lifecycle,
+        dispatch_routed, handle_chunk_ready, handle_tools_settled, parent_lifecycle_arm,
+        realm_adopt_handshake, session_mailbox, shutdown_and_join,
     };
     use crate::driver::AgentOptions;
     use crate::inbox::InboxTarget;
@@ -3259,6 +3294,34 @@ mod tests {
                 .lock()
                 .expect("session map lock")
                 .is_empty()
+        );
+    }
+
+    /// The batch liveness arm answers every asked id with the single
+    /// probe's rule and mints no mailbox either.
+    #[test]
+    fn live_set_answers_the_whole_candidacy_list_without_mailboxes() {
+        let state = ShellState::new(quiet_outbound());
+        let reply = dispatch_lifecycle(
+            METHOD_LIVE_SET,
+            br#"{"sessionIds":["ghost","other"]}"#,
+            &state,
+        )
+        .expect("the live-set arm serves")
+        .expect("the live-set arm succeeds");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("live-set json");
+        assert_eq!(
+            reply["live"],
+            serde_json::json!({ "ghost": false, "other": false })
+        );
+        assert!(
+            state
+                .sessions
+                .sessions
+                .lock()
+                .expect("session map lock")
+                .is_empty(),
+            "the batch probe creates no mailbox"
         );
     }
 

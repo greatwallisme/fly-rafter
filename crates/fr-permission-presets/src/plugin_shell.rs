@@ -28,9 +28,9 @@ use serde_json::{Value, json};
 
 use crate::service::{self, PresetService};
 use crate::{
-    ApprovalPolicy, ApprovalSetPolicy, PROJECTION_KEY, PROJECTION_STATE_VERSION, PermissionPresets,
-    PresetSpec, SandboxMode, SandboxModeRead, SessionLog, baked_default_approval_policy,
-    baked_default_preset, baked_presets,
+    ApprovalPolicy, ApprovalSetPolicy, ColdLog, PROJECTION_KEY, PROJECTION_STATE_VERSION,
+    PermissionPresets, PresetSpec, SandboxMode, SandboxModeRead, SessionLog,
+    baked_default_approval_policy, baked_default_preset, baked_presets,
 };
 
 /// The dylib artifact's plugin name.
@@ -42,6 +42,13 @@ pub const EVENT_SESSION_CREATED: u32 = 1;
 /// The `session/created` event name (the Q43-A pump's mirror edge).
 pub const EVENT_SESSION_CREATED_NAME: &str = "session/created";
 
+/// The `session/disposed` event id in the descriptor listen map (the
+/// per-session fold-entry reclamation; the working-directory twin).
+pub const EVENT_SESSION_DISPOSED: u32 = 2;
+
+/// The `session/disposed` event name.
+pub const EVENT_SESSION_DISPOSED_NAME: &str = "session/disposed";
+
 /// The descriptor the loader consumes: provides `permission-presets`,
 /// injects the four consumed services (Q104′A), and listens for the
 /// session-created mirror edge.
@@ -50,7 +57,7 @@ const DESCRIPTOR: &[u8] = concat!(
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"permission-presets\"],\"inject\":[\"sandbox-policy\",",
     "\"approval\",\"session-persistence\",\"session-projections\"],",
-    "\"listen\":{\"session/created\":1}}"
+    "\"listen\":{\"session/created\":1,\"session/disposed\":2}}"
 )
 .as_bytes();
 
@@ -162,8 +169,10 @@ impl SessionLog for WireSessionLog {
             .map(|_| ())
     }
 
-    fn read_all(&self, session: &str) -> Result<Vec<Value>, String> {
-        let payload = json!({ "id": session });
+    fn read_from(&self, session: &str, from: u64) -> Result<ColdLog, String> {
+        // The tail window: the session face takes a half-open index range,
+        // so the owner's already-folded prefix never crosses the wire twice.
+        let payload = json!({ "id": session, "from": from });
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("permission read encode failed: {error}"))?;
         let reply = self.link.require(
@@ -173,11 +182,15 @@ impl SessionLog for WireSessionLog {
         )?;
         let reply: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("permission read reply decode failed: {error}"))?;
-        Ok(reply
-            .get("events")
-            .cloned()
-            .and_then(|events| events.as_array().cloned())
-            .unwrap_or_default())
+        Ok(ColdLog {
+            events: reply
+                .get("events")
+                .cloned()
+                .and_then(|events| events.as_array().cloned())
+                .unwrap_or_default(),
+            total: reply.get("total").and_then(Value::as_u64),
+            header: reply.get("header").cloned().unwrap_or(Value::Null),
+        })
     }
 }
 
@@ -553,15 +566,23 @@ impl ShellState {
     ///
     /// Returns the failure the host logs for the listener.
     fn serve_event(&self, event: u32, payload: &[u8]) -> Result<(), String> {
-        if event != EVENT_SESSION_CREATED {
-            return Err(format!("unexpected event id {event}"));
-        }
-        let payload: Value = serde_json::from_slice(payload)
-            .map_err(|error| format!("session/created decode: {error}"))?;
+        let name = match event {
+            EVENT_SESSION_CREATED => EVENT_SESSION_CREATED_NAME,
+            EVENT_SESSION_DISPOSED => EVENT_SESSION_DISPOSED_NAME,
+            other => return Err(format!("unexpected event id {other}")),
+        };
+        let payload: Value =
+            serde_json::from_slice(payload).map_err(|error| format!("{name} decode: {error}"))?;
         let session = payload
             .get("sessionId")
             .and_then(Value::as_str)
-            .ok_or_else(|| "session/created payload requires a sessionId".to_owned())?;
+            .ok_or_else(|| format!("{name} payload requires a sessionId"))?;
+        if event == EVENT_SESSION_DISPOSED {
+            // The session's fold entry leaves with it (the table is bounded
+            // by the live session count, not by every session ever seen).
+            self.domain.forget_session(session);
+            return Ok(());
+        }
         self.pin.submit(session)
     }
 }
@@ -992,10 +1013,22 @@ mod tests {
             ])
         );
         let listen = parsed["listen"].as_object().expect("listen map");
-        assert_eq!(listen.len(), 1);
-        let (name, id) = listen.iter().next().expect("one entry");
-        assert_eq!(name, super::EVENT_SESSION_CREATED_NAME);
-        assert_eq!(*id, json!(super::EVENT_SESSION_CREATED));
+        assert_eq!(
+            listen,
+            &{
+                let mut map = serde_json::Map::new();
+                map.insert(
+                    super::EVENT_SESSION_CREATED_NAME.to_owned(),
+                    json!(super::EVENT_SESSION_CREATED),
+                );
+                map.insert(
+                    super::EVENT_SESSION_DISPOSED_NAME.to_owned(),
+                    json!(super::EVENT_SESSION_DISPOSED),
+                );
+                map
+            },
+            "seeding on created and reclaiming on disposed"
+        );
     }
 
     #[test]

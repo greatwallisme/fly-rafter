@@ -115,14 +115,12 @@ impl ShellState {
             METHOD_CONTEXT_TEXT => {
                 // dsh reads `context.agent.session`; the assemble context
                 // carries it as `sessionId`, while direct callers may pass
-                // the legacy string `agent`.
-                let agent = request
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .or_else(|| request.get("sessionId").and_then(Value::as_str));
+                // the legacy string `agent`. The shared reader refuses a key
+                // the context shape does not define (the sandbox twin).
+                let agent = fr_wire::context::context_session(&request)?;
                 let text = self
                     .domain
-                    .context_text(agent)
+                    .context_text(agent.as_deref())
                     .map_err(|error| format!("context-text failure: {error}"))?;
                 // The registry's context resolve reads the provider reply
                 // as the bare text (the dsh context text fn returns a
@@ -652,6 +650,30 @@ mod tests {
         )
         .expect("empty context JSON");
         assert_eq!(empty, json!(""));
+        // The canonical carrier resolves the same text; an undefined key
+        // refuses instead of reading agentless (the `fr_wire::context`
+        // shared reader).
+        let canonical: Value = serde_json::from_slice(
+            &state
+                .serve(
+                    METHOD_CONTEXT_TEXT,
+                    serde_json::to_vec(&json!({ "sessionId": "s1" }))
+                        .unwrap()
+                        .as_slice(),
+                )
+                .expect("canonical context"),
+        )
+        .expect("canonical context JSON");
+        assert_eq!(canonical, reply);
+        let error = state
+            .serve(
+                METHOD_CONTEXT_TEXT,
+                serde_json::to_vec(&json!({ "environment": "s1" }))
+                    .unwrap()
+                    .as_slice(),
+            )
+            .expect_err("an unknown carrier refuses");
+        assert!(error.contains("unknown key \"environment\""), "{error}");
     }
 
     /// An unknown method refuses (the describe triple is the only

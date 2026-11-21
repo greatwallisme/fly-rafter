@@ -21,6 +21,7 @@ pub mod acp;
 pub mod base64;
 pub mod call_config;
 pub mod content;
+pub mod context;
 pub mod event;
 pub mod ids;
 pub mod mcp;
@@ -28,6 +29,7 @@ pub mod message;
 pub mod outbound;
 pub mod services;
 pub mod stream;
+pub mod sync;
 pub mod vtable;
 
 pub use call_config::{
