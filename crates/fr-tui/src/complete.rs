@@ -357,59 +357,145 @@ pub fn fuzzy_score(name: &str, query: &str) -> Option<i64> {
     Some(score)
 }
 
+/// Directory basenames never offered or traversed (contract 142).
+///
+/// The dsh `DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES` list, verbatim:
+/// version control, dependency stores, and build-output names. `lib` is
+/// deliberately absent — Ruby gems and npm packages keep sources there, and
+/// excluding it would make `@` miss those sources silently.
+pub const EXCLUDED_DIRECTORIES: [&str; 15] = [
+    ".git",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "target",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".gradle",
+];
+
+/// Whether one directory basename stays out of the candidate universe.
+#[must_use]
+pub fn is_excluded_directory(name: &str) -> bool {
+    EXCLUDED_DIRECTORIES.contains(&name)
+}
+
+/// Whether a path may surface for a BARE (no `/`) query (contract 142).
+///
+/// The dsh `visibleForGlobalQuery` gate: a query that itself starts with
+/// `.` or contains `/.` opts into hidden segments; any other query never
+/// matches a path carrying one.
+#[must_use]
+pub fn visible_for_global_query(path: &str, query: &str) -> bool {
+    if query.starts_with('.') || query.contains("/.") {
+        return true;
+    }
+    !path.split('/').any(|segment| segment.starts_with('.'))
+}
+
+/// Case-insensitive subsequence gap score (the dsh `subsequenceScore`):
+/// every query char must appear in order in the target; the score decays by
+/// one per skipped char and floors at 0.
+fn subsequence_score(target: &str, query: &str) -> Option<i64> {
+    let chars: Vec<char> = target.chars().collect();
+    let mut cursor = 0_usize;
+    let mut gap = 0_i64;
+    for qc in query.chars() {
+        let found = cursor + chars[cursor..].iter().position(|&tc| tc == qc)?;
+        gap += i64::try_from(found - cursor).unwrap_or(i64::MAX);
+        cursor = found + 1;
+    }
+    Some((100 - gap).max(0))
+}
+
 /// File-candidate score for one query (contract 142).
 ///
-/// Exact file name 100 > file-name prefix 80 > file-name substring 50 >
-/// full-path substring 30, with a +10 directory bonus so drill-down targets
-/// surface first. Zero means no match.
+/// The dsh `scoreCandidate` table: exact name 1000 > name prefix 900 > name
+/// substring 700 > full-path substring 500 > subsequence 300 + gap decay,
+/// with a +25 directory bonus so drill-down targets surface first. `None`
+/// means no match.
 #[must_use]
-pub fn score_path(path: &str, query: &str) -> i64 {
+pub fn score_candidate(path: &str, is_dir: bool, query: &str) -> Option<i64> {
     if query.is_empty() {
-        return 1;
+        return Some(0);
     }
     let lowered = path.to_lowercase();
-    let query_lowered = query.to_lowercase();
-    let file_name = lowered.rsplit('/').next().unwrap_or(&lowered);
-    let is_dir = path.ends_with('/');
-    let base = if file_name == query_lowered {
-        100
-    } else if file_name.starts_with(&query_lowered) {
-        80
-    } else if file_name.contains(&query_lowered) {
-        50
-    } else if lowered.contains(&query_lowered) {
-        30
-    } else {
-        return 0;
-    };
-    base + if is_dir { 10 } else { 0 }
+    let needle = query.to_lowercase();
+    let name = lowered.rsplit('/').next().unwrap_or(&lowered);
+    let bonus = i64::from(is_dir) * 25;
+    if name == needle {
+        return Some(1_000 + bonus);
+    }
+    if name.starts_with(&needle) {
+        return Some(900 + bonus);
+    }
+    if name.contains(&needle) {
+        return Some(700 + bonus);
+    }
+    if lowered.contains(&needle) {
+        return Some(500 + bonus);
+    }
+    subsequence_score(&lowered, &needle).map(|subsequence| 300 + subsequence + bonus)
+}
+
+/// The path-string face of [`score_candidate`]: a trailing `/` marks a
+/// directory (the collected-candidate spelling), no match scores 0.
+#[must_use]
+pub fn score_path(path: &str, query: &str) -> i64 {
+    score_candidate(path, path.ends_with('/'), query).unwrap_or(0)
 }
 
 /// How many file candidates survive ranking (contract 142 decision).
 pub const MAX_FILE_CANDIDATES: usize = 20;
 
-/// Ranks project paths against one `@` query: matched paths only, best
-/// score first (stable for equal scores), capped at
-/// [`MAX_FILE_CANDIDATES`].
+/// Ranks project paths against one `@` query (contract 142): matched paths
+/// only, best score first, capped at [`MAX_FILE_CANDIDATES`].
+///
+/// The dsh `rankCandidates` tie chain decides equal scores: a directory
+/// before a file, then the shorter path first (bare queries only — an empty
+/// query matches everything and length carries no signal), then
+/// lexicographic.
 #[must_use]
 pub fn rank_files(paths: &[String], query: &str) -> Vec<String> {
-    let mut scored: Vec<(i64, &String)> = paths
+    let query_is_empty = query.is_empty();
+    let mut scored: Vec<(i64, bool, usize, &String)> = paths
         .iter()
         .filter_map(|path| {
-            let score = score_path(path, query);
-            (score > 0).then_some((score, path))
+            let is_dir = path.ends_with('/');
+            let score = score_candidate(path, is_dir, query)?;
+            Some((score, is_dir, path.chars().count(), path))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| {
+                if query_is_empty {
+                    std::cmp::Ordering::Equal
+                } else {
+                    a.2.cmp(&b.2)
+                }
+            })
+            .then_with(|| a.3.cmp(b.3))
+    });
     scored.truncate(MAX_FILE_CANDIDATES);
-    scored.into_iter().map(|(_, path)| path.clone()).collect()
+    scored.into_iter().map(|(.., path)| path.clone()).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    // The empty-result assertions ARE the test's point (a dropped mention
+    // must yield an empty list), so the clippy lint is expected here.
     #![expect(
         clippy::assert_is_empty,
-        reason = "the empty-result assertions are the test's point"
+        reason = "an empty candidate list is exactly what these tests assert"
     )]
     use super::*;
 
@@ -740,21 +826,54 @@ mod tests {
 
     #[test]
     fn test_score_path_table() {
-        // The reference score table (contract 142): exact name > prefix >
-        // substring > full-path, directory bonus additive.
-        assert_eq!(score_path("main.rs", "main.rs"), 100);
-        assert_eq!(score_path("main.rs", "main"), 80);
-        assert_eq!(score_path("my_main_helper.rs", "main"), 50);
-        assert_eq!(score_path("src/lib/main.rs", "lib/main"), 30);
-        assert_eq!(score_path("src/", ""), 1, "empty query matches neutrally");
-        // A scanned directory entry carries the trailing slash, so its
-        // full-path branch matches its own prefix query plus the dir bonus.
+        // The dsh scoreCandidate table (contract 142): exact name > prefix >
+        // substring > full-path > subsequence, directory bonus additive.
+        assert_eq!(score_path("main.rs", "main.rs"), 1_000);
+        assert_eq!(score_path("main.rs", "main"), 900);
+        assert_eq!(score_path("my_main_helper.rs", "main"), 700);
+        assert_eq!(score_path("src/lib/main.rs", "lib/main"), 500);
+        assert_eq!(score_path("src/", ""), 0, "empty query matches neutrally");
         // A scanned directory entry carries the trailing slash, so its
         // file-name slot is empty and the match lands on the full-path
         // branch plus the dir bonus.
-        assert_eq!(score_path("src/", "src"), 40);
+        assert_eq!(score_path("src/", "src"), 525);
         assert_eq!(score_path("src", "src/"), 0, "no path ends before a /");
         assert_eq!(score_path("README.md", "zzz"), 0);
+        // The subsequence arm: every char in order, gap decay floored at 0.
+        // "readme.md": r at 0, m at 4 → gap 3 → 300 + 97.
+        assert_eq!(score_path("README.md", "rm"), 397);
+        assert_eq!(
+            score_candidate("a.b", false, "ab"),
+            Some(399),
+            "no gap keeps the full subsequence score"
+        );
+        // "main.rs": m at 0, r at 5 (gap 4), s at 6 (gap 0) → 300 + 96.
+        assert_eq!(
+            score_path("main.rs", "MRs"),
+            396,
+            "case folds before the subsequence walk"
+        );
+    }
+
+    #[test]
+    fn test_directory_kind_rank_and_hidden_gate() {
+        // The dsh rankCandidates tie chain: a directory sorts before a file
+        // at the same score, and a hidden segment stays invisible to a bare
+        // query unless the query itself opts in.
+        let ranked = rank_files(&["doc/readme.md".to_owned(), "doc/".to_owned()], "doc");
+        assert_eq!(ranked.first().map(String::as_str), Some("doc/"));
+        assert!(
+            !visible_for_global_query("doc/.hidden.md", "hid"),
+            "a hidden segment never matches a bare query"
+        );
+        assert!(visible_for_global_query("doc/.hidden.md", ".hid"));
+        assert!(visible_for_global_query("a/./b.rs", "./b"));
+        assert!(visible_for_global_query("doc/ok.md", "ok"));
+        for name in EXCLUDED_DIRECTORIES {
+            assert!(is_excluded_directory(name));
+        }
+        assert!(!is_excluded_directory("lib"));
+        assert!(!is_excluded_directory("docs"));
     }
 
     #[test]
@@ -772,15 +891,16 @@ mod tests {
         .collect();
         let ranked = rank_files(&paths, "main");
         // Scores: "main" is the FILE-NAME PREFIX of main.rs / main.rs.bak /
-        // docs/main.md alike (80 — exact equality would need a bare
-        // `main`), so those three tie and break alphabetically;
-        // my_main_helper.rs only contains (50).
+        // docs/main.md alike (900 — exact equality would need a bare
+        // `main`), so those three tie on score and kind; the tie then breaks
+        // by the shorter path first: "main.rs" (7) < "main.rs.bak" (11) <
+        // "docs/main.md" (12). my_main_helper.rs only contains (700).
         assert_eq!(
             ranked,
             vec![
-                "docs/main.md".to_owned(),
                 "main.rs".to_owned(),
                 "main.rs.bak".to_owned(),
+                "docs/main.md".to_owned(),
                 "my_main_helper.rs".to_owned(),
             ]
         );

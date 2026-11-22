@@ -97,17 +97,12 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     } else {
         u16::try_from(delegations.len().min(6) + 2).unwrap_or(0)
     };
-    let completion_height = if short {
-        0
-    } else {
-        u16::try_from(
-            model
-                .completion
-                .as_ref()
-                .map_or(0, |menu| menu.items.len().min(8)),
-        )
-        .unwrap_or(0)
-    };
+    // The completion menu is an OVERLAY above the input band, not a
+    // band-stack row: a menu row in the chrome made the content band resize
+    // twice per keystroke (wipe on edit, re-open after the debounce), which
+    // bounced the whole frame. With the overlay the menu opens and closes
+    // without moving any other band, so no completion constraint exists in
+    // the stack at all.
     let chrome = 2
         + dock_height
         + subagent_height
@@ -117,7 +112,6 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         + input_height
         + rule_height
         + queue_height
-        + completion_height
         + help_height
         + footer_height;
     let content_height = area.height.saturating_sub(chrome).max(1);
@@ -133,7 +127,6 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         Constraint::Length(input_height),
         Constraint::Length(rule_height),
         Constraint::Length(queue_height),
-        Constraint::Length(completion_height),
         Constraint::Length(help_height),
         Constraint::Length(footer_height),
     ];
@@ -145,9 +138,8 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
     let activity_area = sections[6];
     let input_area = sections[8];
     let queue_area = sections[10];
-    let completion_area = sections[11];
-    let help_area = sections[12];
-    let footer_area = sections[13];
+    let help_area = sections[11];
+    let footer_area = sections[12];
 
     // Header. The folded session title renders as the dim subtitle segment
     // between the brand and the session id (the dsh HeaderComponent
@@ -232,14 +224,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
         frame.set_cursor_position(Position::new(input_area.x + column, input_area.y + row));
     }
 
-    // Completion menu (the `/` and `@` candidates). The window follows the
-    // selection: the catalog can be wider than the menu (the built-in
-    // commands plus every skill), and a fixed first-page-only view would
-    // hide everything past row eight with no way to reach it.
-    if completion_height > 0
-        && let Some(menu) = &model.completion
+    // Completion menu (the `/` and `@` candidates) as an overlay directly
+    // above the input band: at most eight rows, cleared background so the
+    // timeline rows underneath do not bleed through, and the window follows
+    // the selection (the catalog can be wider than the menu). A stale menu
+    // keeps rendering — replacing its rows is what the debounce is for.
+    if let Some(menu) = &model.completion
+        && !short
     {
-        let height = usize::from(completion_height);
+        let height = menu.items.len().min(8);
         let (first, end) = menu.viewport(height);
         let lines: Vec<Line> = menu.items[first..end]
             .iter()
@@ -258,6 +251,15 @@ pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: Color
                 ])
             })
             .collect();
+        let overlay_top = input_area
+            .y
+            .saturating_sub(u16::try_from(height).unwrap_or(8));
+        let completion_area = Rect {
+            y: overlay_top,
+            height: u16::try_from(height).unwrap_or(8),
+            ..input_area
+        };
+        frame.render_widget(Clear, completion_area);
         frame.render_widget(Paragraph::new(lines), completion_area);
     }
 

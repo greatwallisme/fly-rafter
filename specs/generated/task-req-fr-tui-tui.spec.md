@@ -556,6 +556,24 @@ Scenario: skill 目录取不到时可见而非静默
   当 计算 `/` 候选时
   那么 返回一条含 `skill catalog` 的诊断交由 UI 提示，且命令行仍然保留（一个坏的选择子不清空整个菜单）
 
+Scenario: `@` 目录级查询列出该目录的直接子文件
+  Test: a_directory_query_lists_its_direct_children
+  假设 项目树某目录下同时存在子目录与文件，且全树路径总量远超候选索引预算
+  当 输入 `@<目录>/` 触发文件补全时
+  那么 候选包含该目录的全部直接子目录与直接子文件——目录级查询按 dsh file-reference-local 走实时目录列表，不得经全局候选索引截断（2026-11-22 用户报障 `@doc/` 只见文件夹不见文件的根修钉）
+
+Scenario: `@` 裸词查询的候选索引不被目录项挤占
+  Test: deep_files_survive_the_candidate_universe_budget
+  假设 项目树深层目录含可模糊命中的文件，且全树路径总量超过候选索引预算
+  当 输入 `@<裸词>` 触发文件补全时
+  那么 候选索引按广度优先收录目录与文件且预算内深层文件不被浅层目录项挤掉，构建输出与版本控制目录按排除清单不收录
+
+Scenario: 键入期间菜单保持且 band 布局不跳
+  Test: typing_keeps_the_menu_and_the_band_layout_stable
+  假设 文件补全菜单已打开且操作者继续键入查询字符
+  当 每次键入使查询变化时
+  那么 菜单保持显示既有候选（标陈旧、不闪没）、输入行与 footer 的行位不变（菜单为输入行上方覆盖层、不占 band-stack chrome），陈旧菜单上的 Tab 不应用候选，新候选就绪后菜单恢复可应用
+
 Scenario: 帮助面板含本地命令提示行
   Test: help_panel_carries_the_local_command_hints
   当 渲染帮助面板时

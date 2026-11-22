@@ -11,8 +11,9 @@
 //! capability (the D31 pattern). The serve arms park on the UI thread and
 //! reply with the user's decision.
 
+use std::collections::VecDeque;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,7 +26,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::bus::{BoundedQueue, Pop};
 
-use crate::complete::{CompletionItem, fuzzy_score, rank_files};
+use crate::complete::{
+    CompletionItem, MAX_FILE_CANDIDATES, fuzzy_score, is_excluded_directory, rank_files,
+    score_candidate, visible_for_global_query,
+};
 use crate::details::{LocalEffect, settle_command_line};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
@@ -1519,7 +1523,7 @@ impl UiCore {
 
     /// Routes one key and settles the modal reply lanes.
     fn apply_key(&mut self, key: crossterm::event::KeyEvent, now_ms: i64) -> KeyAction {
-        let action = handle_key(&mut self.model, key);
+        let action = handle_key(&mut self.model, key, now_ms);
         match &action {
             KeyAction::ArmExit => {
                 self.model.exit_armed = true;
@@ -1797,10 +1801,35 @@ fn skill_completion_rows(
     (rows, None)
 }
 
-/// The bounded project-file universe ranked for one `@` query.
+/// The maximum entries retained in one workspace candidate index (the dsh
+/// `DEFAULT_FILE_SEARCH_MAX_ENTRIES`).
+const MAX_INDEX_ENTRIES: usize = 50_000;
+
+/// The ranked candidate menu for one `@` query (the dsh `WorkspaceFileSearch`
+/// two routes): a query carrying `/` lists ONE live directory, a bare word
+/// ranks the bounded workspace index. The split is the root fix for the
+/// reported `@doc/` defect — a directory-level query must never depend on
+/// what survived a whole-tree budget. The `_for_tests` twin exists for the
+/// integration suite; the production caller is `completion_items`.
 fn file_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
-    let paths = collect_project_paths(root, 4, 2_000);
-    rank_files(&paths, query)
+    let items = if query.contains('/') {
+        let (directory, fragment) = match query.rsplit_once('/') {
+            Some((directory, fragment)) => (directory, fragment),
+            None => ("", query),
+        };
+        list_directory_candidates(root, directory, fragment)
+    } else {
+        let paths = collect_project_paths(root);
+        rank_files(
+            &paths
+                .iter()
+                .filter(|path| visible_for_global_query(path, query))
+                .cloned()
+                .collect::<Vec<_>>(),
+            query,
+        )
+    };
+    items
         .into_iter()
         .map(|path| CompletionItem {
             label: path,
@@ -1809,42 +1838,124 @@ fn file_completion_items(root: &Path, query: &str) -> Vec<CompletionItem> {
         .collect()
 }
 
-/// Walks one project tree with a depth and count bound (the completion
-/// candidate universe; VCS and build output dirs stay out).
-fn collect_project_paths(root: &Path, max_depth: usize, limit: usize) -> Vec<String> {
+/// The integration-suite face of the `@` candidate ranking.
+///
+/// The unit tests drive the same function in-crate; the scenarios suite is
+/// a separate crate and cannot see a private item, so this public twin
+/// forwards.
+#[must_use]
+pub fn file_completion_items_for_tests(root: &Path, query: &str) -> Vec<CompletionItem> {
+    file_completion_items(root, query)
+}
+
+/// Lists ONE live directory for a `@dir/fragment` query (the dsh
+/// `listDirectory` route): direct children only, ranked by the shared score
+/// table. A hidden child (dot segment) surfaces only when the fragment
+/// itself starts with a dot; excluded directory names never surface. The
+/// directory must resolve INSIDE the root — any `..` or absolute escape
+/// answers nothing rather than listing the host filesystem.
+fn list_directory_candidates(root: &Path, directory: &str, fragment: &str) -> Vec<String> {
+    if directory.split('/').any(is_excluded_directory) {
+        return Vec::new();
+    }
+    // The display prefix keeps the trailing slash the query carried, so the
+    // applied rows read `doc/prd.md`, not `docprd.md`.
+    let prefix = format!("{directory}/");
+    let mut absolute = root.to_path_buf();
+    for segment in directory.split('/').filter(|segment| !segment.is_empty()) {
+        if segment == ".." {
+            return Vec::new();
+        }
+        absolute.push(segment);
+    }
+    let Ok(entries) = std::fs::read_dir(&absolute) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let fragment_hidden = fragment.starts_with('.');
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && !fragment_hidden {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if is_excluded_directory(&name) {
+                continue;
+            }
+            rows.push(format!("{prefix}{name}/"));
+        } else if kind.is_file() {
+            rows.push(format!("{prefix}{name}"));
+        }
+    }
+    let mut scored: Vec<(i64, usize, &String)> = rows
+        .iter()
+        .filter_map(|path| {
+            let score = score_candidate(path, path.ends_with('/'), fragment)?;
+            Some((score, path.chars().count(), path))
+        })
+        .collect();
+    let fragment_is_empty = fragment.is_empty();
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| {
+            // The dsh rankCandidates length key neuters on an empty
+            // query (a bare `@doc/` lists; length carries no signal).
+            if fragment_is_empty {
+                std::cmp::Ordering::Equal
+            } else {
+                a.2.cmp(b.2)
+            }
+        })
+    });
+    scored.truncate(MAX_FILE_CANDIDATES);
+    scored.into_iter().map(|(.., path)| path.clone()).collect()
+}
+
+/// Walks one project tree breadth-first into the bare-query candidate index
+/// (the dsh `scanWorkspace`): entries sorted per directory, directories and
+/// files share the entry budget with no depth cap, excluded directory names
+/// are never traversed or offered. An unreadable branch contributes nothing.
+fn collect_project_paths(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), 0_usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if out.len() >= limit {
+    let mut queue: VecDeque<(PathBuf, String)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), String::new()));
+    while let Some((dir, relative)) = queue.pop_front() {
+        if out.len() >= MAX_INDEX_ENTRIES {
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if matches!(name.as_str(), ".git" | "target" | "node_modules") {
-                continue;
+        let mut rows: Vec<(std::fs::DirEntry, String)> = entries
+            .flatten()
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (entry, name)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.1.cmp(&b.1));
+        for (entry, name) in rows {
+            if out.len() >= MAX_INDEX_ENTRIES {
+                break;
             }
-            let path = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let path = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
             if kind.is_dir() {
-                out.push(format!("{relative}/"));
-                if depth + 1 < max_depth {
-                    stack.push((path, depth + 1));
+                if is_excluded_directory(&name) {
+                    continue;
                 }
+                out.push(format!("{path}/"));
+                queue.push_back((entry.path(), path));
             } else if kind.is_file() {
-                out.push(relative);
-            }
-            if out.len() >= limit {
-                break;
+                out.push(path);
             }
         }
     }
@@ -1935,7 +2046,10 @@ async fn ui_loop(
             Some(event) = key_rx.recv() => {
                 dirty = true;
                 match event {
-                    UiEvent::Paste(text) => handle_paste(&mut core.model, &text),
+                    UiEvent::Paste(text) => {
+                        let now = now_ms();
+                        handle_paste(&mut core.model, &text, now);
+                    }
                     UiEvent::Scroll(delta) => core.model.scroll_by(delta),
                     UiEvent::Key(key) => {
                         let action = core.apply_key(key, now_ms());
@@ -2037,7 +2151,15 @@ async fn ui_loop(
                         // like an empty catalog.
                         core.model.notice(diagnostic, Level::Warn);
                     }
-                    core.model.set_completion(items);
+                    if items.is_empty() && query.kind == CompletionKind::File {
+                        // A directory route can legitimately answer nothing
+                        // mid-word (`@doc/deep/nest` names no directory YET);
+                        // dsh keeps the directory mention open, so the menu
+                        // parks on its stale rows instead of flashing shut.
+                        core.model.defer_completion(query, now);
+                    } else {
+                        core.model.set_completion(items);
+                    }
                 }
                 // Running turns advance visible clocks; an open completion
                 // menu stays repaintable. Otherwise the tick only quantizes
@@ -2565,8 +2687,9 @@ mod tests {
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
         LOCAL_COMMANDS, ShellState, UiCore, adopt_session, coalesce_bus, collect_project_paths,
-        command_completion_items, cycle_preset, decode_event, export_session, local_command_row,
-        parse_args, resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
+        command_completion_items, cycle_preset, decode_event, export_session,
+        file_completion_items, local_command_row, parse_args, resolve_show_reasoning,
+        serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
@@ -3993,13 +4116,121 @@ mod tests {
         std::fs::write(root.join("target/skip.rs"), "skip").expect("target file");
         std::fs::write(root.join(".git/skip"), "skip").expect("git file");
 
-        let paths = collect_project_paths(&root, 4, 2_000);
+        let paths = collect_project_paths(&root);
         assert!(paths.contains(&"src/main.rs".to_owned()));
         assert!(paths.contains(&"README.md".to_owned()));
         assert!(paths.contains(&"src/".to_owned()));
         assert!(!paths.iter().any(|path| path.starts_with("target/")));
         assert!(!paths.iter().any(|path| path.starts_with(".git/")));
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    /// Removes the fixture root even when an assertion panics: a leaked
+    /// temp directory fails the workspace residue gate on every later run.
+    struct TempRoot(std::path::PathBuf);
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_directory_query_lists_its_direct_children() {
+        // The reported `@doc/` defect shape: the directory-level route reads
+        // the LIVE directory, so its files surface no matter how the
+        // whole-tree index is budgeted.
+        let root = std::env::temp_dir().join(format!("fr-tui-at-dir-{}", uuid::Uuid::new_v4()));
+        let _root_guard = TempRoot(root.clone());
+        std::fs::create_dir_all(root.join("doc/deep/nested")).expect("nested dir");
+        std::fs::write(root.join("doc/prd.md"), "prd").expect("doc file");
+        std::fs::write(root.join("doc/binding-audit.md"), "audit").expect("second doc file");
+        std::fs::write(root.join("doc/deep/nested/inner.rs"), "x").expect("deep file");
+        std::fs::write(root.join("doc/.hidden.md"), "h").expect("hidden file");
+
+        let items = file_completion_items(&root, "doc/");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"doc/prd.md"), "{labels:?}");
+        assert!(labels.contains(&"doc/binding-audit.md"), "{labels:?}");
+        assert!(labels.contains(&"doc/deep/"), "{labels:?}");
+        assert!(
+            !labels.contains(&"doc/.hidden.md"),
+            "a hidden child stays behind a dotless fragment: {labels:?}"
+        );
+        assert!(
+            labels.iter().all(|label| label.starts_with("doc/")),
+            "only direct children, never deeper rows: {labels:?}"
+        );
+        // The no-slash form decides the ROUTE split: `doc` rides the bare
+        // BFS index, ranks the directory ahead of its file (the dsh tie
+        // chain), and never lists deeper rows.
+        let bare = file_completion_items(&root, "doc");
+        let bare_labels: Vec<&str> = bare.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(bare_labels.first(), Some(&"doc/"), "{bare_labels:?}");
+        assert!(
+            bare_labels.contains(&"doc/prd.md"),
+            "the bare route still reaches the file: {bare_labels:?}"
+        );
+        assert!(
+            bare_labels.last() == Some(&"doc/deep/nested/inner.rs"),
+            "the deep row ranks LAST (deeper = longer = weaker tie chain): {bare_labels:?}"
+        );
+        // The hidden opt-in: a fragment starting with a dot sees dotfiles.
+        let hidden_items = file_completion_items(&root, "doc/.h");
+        assert!(
+            hidden_items
+                .iter()
+                .any(|item| item.label == "doc/.hidden.md"),
+            "{:?}",
+            hidden_items
+                .iter()
+                .map(|item| &item.label)
+                .collect::<Vec<_>>()
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn deep_files_survive_the_candidate_universe_budget() {
+        // The second half of the reported defect: a bare-word query ranks
+        // the BFS index, where a shallow directory flood must not starve
+        // deep files, and build/VCS names are never traversed.
+        let root = std::env::temp_dir().join(format!("fr-tui-at-deep-{}", uuid::Uuid::new_v4()));
+        let _root_guard = TempRoot(root.clone());
+        let deep = root.join("a/b/c/d/e/f");
+        std::fs::create_dir_all(&deep).expect("deep tree");
+        std::fs::create_dir_all(root.join("target")).expect("build dir");
+        std::fs::write(deep.join("needle.rs"), "n").expect("deep file");
+        std::fs::write(root.join("target/needle.rs"), "t").expect("excluded twin");
+        let items = file_completion_items(&root, "needle");
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a/b/c/d/e/f/needle.rs"],
+            "the deep file ranks through the bare-word route"
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_directory_query_never_escapes_the_root() {
+        let root = std::env::temp_dir().join(format!("fr-tui-at-esc-{}", uuid::Uuid::new_v4()));
+        let _root_guard = TempRoot(root.clone());
+        std::fs::create_dir_all(root.join("doc")).expect("doc dir");
+        std::fs::write(root.join("doc/inside.md"), "i").expect("inside file");
+        std::fs::write(std::env::temp_dir().join("fr-tui-escape-canary"), "outside")
+            .expect("outside file");
+        let items = file_completion_items(&root, "../");
+        assert!(
+            items.is_empty(),
+            "a parent escape lists nothing: {:?}",
+            items.iter().map(|item| &item.label).collect::<Vec<_>>()
+        );
+        let inside = file_completion_items(&root, "doc/");
+        assert!(inside.iter().any(|item| item.label == "doc/inside.md"));
+        std::fs::remove_dir_all(&root).expect("cleanup");
+        let _ = std::fs::remove_file(std::env::temp_dir().join("fr-tui-escape-canary"));
     }
 
     #[test]

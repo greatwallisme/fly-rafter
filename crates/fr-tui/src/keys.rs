@@ -61,7 +61,7 @@ pub enum KeyAction {
     clippy::too_many_lines,
     reason = "the single key router mirrors the PRD 18.2 table"
 )]
-pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
+pub fn handle_key(model: &mut Model, key: KeyEvent, now_ms: i64) -> KeyAction {
     if key.kind == crossterm::event::KeyEventKind::Release {
         return KeyAction::None;
     }
@@ -86,7 +86,12 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 return KeyAction::None;
             }
             KeyCode::Tab => {
-                let _applied = model.apply_completion();
+                // A stale menu answers an older query: applying one of its
+                // rows would splice text from a query the operator already
+                // left behind. Up/Down still browse, Esc still closes.
+                if !model.completion_stale {
+                    let _applied = model.apply_completion();
+                }
                 return KeyAction::None;
             }
             KeyCode::Esc => {
@@ -140,16 +145,16 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Enter if is_newline_enter(key) => {
-            insert_newline(model, key.modifiers.contains(KeyModifiers::ALT));
+            insert_newline(model, key.modifiers.contains(KeyModifiers::ALT), now_ms);
             KeyAction::None
         }
         KeyCode::Enter if model.caret == model.input.len() && model.input.ends_with('\\') => {
-            insert_newline(model, true);
+            insert_newline(model, true, now_ms);
             KeyAction::None
         }
         KeyCode::Enter => submit(model),
         KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            insert(model, '\n');
+            insert(model, '\n', now_ms);
             KeyAction::None
         }
         KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -166,15 +171,15 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
                 .map_or(0, |index| index + 1);
             model.input.replace_range(line_start..model.caret, "");
             model.caret = line_start;
-            model.invalidate_completion();
+            model.edit_invalidated_completion(now_ms);
             KeyAction::None
         }
         KeyCode::Backspace => {
-            delete_before(model);
+            delete_before(model, now_ms);
             KeyAction::None
         }
         KeyCode::Delete => {
-            delete_at(model);
+            delete_at(model, now_ms);
             KeyAction::None
         }
         KeyCode::Left => {
@@ -208,7 +213,7 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
             KeyAction::None
         }
         KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            insert(model, ch);
+            insert(model, ch, now_ms);
             KeyAction::None
         }
         _ => KeyAction::None,
@@ -216,13 +221,13 @@ pub fn handle_key(model: &mut Model, key: KeyEvent) -> KeyAction {
 }
 
 /// Inserts one plain-text paste chunk.
-pub fn handle_paste(model: &mut Model, text: &str) {
+pub fn handle_paste(model: &mut Model, text: &str, now_ms: i64) {
     if model.question.is_some() || model.approval.is_some() {
         return;
     }
     model.input.insert_str(model.caret, text);
     model.caret += text.len();
-    model.invalidate_completion();
+    model.edit_invalidated_completion(now_ms);
 }
 
 /// Whether this Enter variant means a newline.
@@ -232,12 +237,12 @@ fn is_newline_enter(key: KeyEvent) -> bool {
 }
 
 /// Inserts a newline (a trailing backslash is consumed with it).
-fn insert_newline(model: &mut Model, eat_backslash: bool) {
+fn insert_newline(model: &mut Model, eat_backslash: bool, now_ms: i64) {
     if eat_backslash && model.input[..model.caret].ends_with('\\') {
         model.input.remove(model.caret - 1);
         model.caret -= 1;
     }
-    insert(model, '\n');
+    insert(model, '\n', now_ms);
 }
 
 /// Submits the buffer: a slash line becomes a command, plain text a prompt.
@@ -254,28 +259,28 @@ fn submit(model: &Model) -> KeyAction {
 }
 
 /// Inserts one character at the caret.
-fn insert(model: &mut Model, ch: char) {
+fn insert(model: &mut Model, ch: char, now_ms: i64) {
     model.input.insert(model.caret, ch);
     model.caret += ch.len_utf8();
-    model.invalidate_completion();
+    model.edit_invalidated_completion(now_ms);
 }
 
 /// Deletes the character before the caret (a grapheme boundary is enough).
-fn delete_before(model: &mut Model) {
+fn delete_before(model: &mut Model, now_ms: i64) {
     let previous = previous_boundary(&model.input, model.caret);
     if previous < model.caret {
         model.input.replace_range(previous..model.caret, "");
         model.caret = previous;
-        model.invalidate_completion();
+        model.edit_invalidated_completion(now_ms);
     }
 }
 
 /// Deletes the character at the caret.
-fn delete_at(model: &mut Model) {
+fn delete_at(model: &mut Model, now_ms: i64) {
     let next = next_boundary(&model.input, model.caret);
     if next > model.caret {
         model.input.replace_range(model.caret..next, "");
-        model.invalidate_completion();
+        model.edit_invalidated_completion(now_ms);
     }
 }
 
@@ -333,7 +338,6 @@ fn history_next(model: &mut Model) {
         }
     }
 }
-
 /// Toggles the latest tool card's expansion.
 fn toggle_latest_tool(model: &mut Model) {
     for block in model.blocks.iter_mut().rev() {
@@ -648,13 +652,13 @@ mod tests {
         model.input = "hello".to_owned();
         model.caret = 5;
         assert_eq!(
-            handle_key(&mut model, key(KeyCode::Enter)),
+            handle_key(&mut model, key(KeyCode::Enter), 0),
             KeyAction::Submit("hello".to_owned())
         );
         model.input = "/compact".to_owned();
         model.caret = 8;
         assert_eq!(
-            handle_key(&mut model, key(KeyCode::Enter)),
+            handle_key(&mut model, key(KeyCode::Enter), 0),
             KeyAction::Command("/compact".to_owned())
         );
     }
@@ -663,11 +667,11 @@ mod tests {
     fn idle_ctrl_c_arms_then_exits_and_running_ctrl_c_interrupts() {
         let mut model = Model::new("s", "/w");
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(handle_key(&mut model, ctrl_c), KeyAction::ArmExit);
+        assert_eq!(handle_key(&mut model, ctrl_c, 0), KeyAction::ArmExit);
         model.exit_armed = true;
-        assert_eq!(handle_key(&mut model, ctrl_c), KeyAction::Exit(0));
+        assert_eq!(handle_key(&mut model, ctrl_c, 0), KeyAction::Exit(0));
         model.running = true;
-        assert_eq!(handle_key(&mut model, ctrl_c), KeyAction::Interrupt);
+        assert_eq!(handle_key(&mut model, ctrl_c, 0), KeyAction::Interrupt);
     }
 
     #[test]
@@ -682,7 +686,7 @@ mod tests {
             agent: "s".to_owned(),
         });
         assert_eq!(
-            handle_key(&mut model, key(KeyCode::Char('a'))),
+            handle_key(&mut model, key(KeyCode::Char('a')), 0),
             KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
         );
         assert_eq!(model.allow_session, vec!["cargo test".to_owned()]);
@@ -695,12 +699,12 @@ mod tests {
         model.history = vec!["one".to_owned(), "two".to_owned()];
         model.input = "draft".to_owned();
         model.caret = 5;
-        handle_key(&mut model, key(KeyCode::Up));
+        handle_key(&mut model, key(KeyCode::Up), 0);
         assert_eq!(model.input, "two");
-        handle_key(&mut model, key(KeyCode::Up));
+        handle_key(&mut model, key(KeyCode::Up), 0);
         assert_eq!(model.input, "one");
-        handle_key(&mut model, key(KeyCode::Down));
-        handle_key(&mut model, key(KeyCode::Down));
+        handle_key(&mut model, key(KeyCode::Down), 0);
+        handle_key(&mut model, key(KeyCode::Down), 0);
         assert_eq!(model.input, "draft");
     }
 }

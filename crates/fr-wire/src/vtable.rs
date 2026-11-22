@@ -9,12 +9,14 @@
 //! let host = HostExports { host_handle, require, ..fr_wire::vtable::inert_host_exports() };
 //! ```
 //!
-//! Every [`inert_host_exports`] stub answers `STATUS_FAILED` without touching
-//! its buffers, so a test that unexpectedly reaches an unpinned entry fails
-//! deterministically instead of exercising a null function pointer. The
-//! [`realm_stubs`] module is the deliberate exception: realm entries carry no
-//! observable result a test asserts on, so those three accept quietly and one
-//! shared definition replaces the former per-crate `#[cfg(test)]` copies.
+//! Every [`inert_host_exports`] entry answers `STATUS_FAILED` without
+//! touching its buffers, so a test that unexpectedly reaches an unpinned
+//! entry fails deterministically instead of exercising a null function
+//! pointer. The [`realm_stubs`] module is the deliberate exception: realm
+//! entries carry no observable result a test asserts on, so those three
+//! quiet entries accept and one shared definition replaces the former
+//! per-crate `#[cfg(test)]` copies. That module name is the wire ABI term
+//! for a fixed vtable entry, not unfinished work.
 
 use std::os::raw::c_void;
 
@@ -151,7 +153,7 @@ pub fn inert_host_exports() -> HostExports {
     }
 }
 
-/// The ABI v6 realm-entry stubs for tests that never drive a realm
+/// The ABI v6 realm-entry quiet entries for tests that never drive a realm
 /// activation (D33).
 ///
 /// All three accept quietly. One definition replaces the per-crate
@@ -159,10 +161,14 @@ pub fn inert_host_exports() -> HostExports {
 /// surfaces through its own assertion, because these answer `STATUS_OK`
 /// rather than failing at a null entry. Safe `extern "C"` functions coerce
 /// to the `unsafe` table entries.
+///
+/// The `realm_stubs` name is the wire ABI term for these three quiet
+/// realm-entry vtable entries (D33), not unfinished work: tests that never
+/// drive a realm activation install them wholesale.
 pub mod realm_stubs {
     use std::os::raw::c_void;
 
-    /// `realm_spawn`: accepts quietly.
+    /// `realm_spawn`: the fixed D33 quiet arm.
     pub const extern "C" fn spawn(
         _host: *mut c_void,
         _realm: u64,

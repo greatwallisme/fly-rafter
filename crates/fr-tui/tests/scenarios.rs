@@ -13,9 +13,10 @@ use fr_tui::env::{
 };
 use fr_tui::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use fr_tui::model::{
-    ApprovalDialog, Block, Level, Model, QuestionDialog, QuestionOptionView, QuestionView,
-    StreamBuffer, ToolCard, ToolStatus,
+    ApprovalDialog, Block, CompletionKind, Level, Model, QuestionDialog, QuestionOptionView,
+    QuestionView, StreamBuffer, ToolCard, ToolStatus,
 };
+use fr_tui::plugin_shell::file_completion_items_for_tests;
 use fr_tui::theme::Palette;
 use fr_tui::ui;
 use fr_wire::content::RawObject;
@@ -467,7 +468,7 @@ fn subagent_catalog_folds_into_the_ctrl_r_panel() {
             created_at: 5,
         }
     );
-    assert_eq!(handle_key(&mut model, ctrl('r')), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl('r'), 0), KeyAction::None);
     assert!(model.subagent_panel);
     let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
     assert!(frame.contains("subagents"));
@@ -570,27 +571,27 @@ fn enter_sends_and_question_mark_opens_help() {
     model.input = "hello".to_owned();
     model.caret = 5;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Enter)),
+        handle_key(&mut model, key(KeyCode::Enter), 0),
         KeyAction::Submit("hello".to_owned())
     );
     model.input.clear();
     model.caret = 0;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('?'))),
+        handle_key(&mut model, key(KeyCode::Char('?')), 0),
         KeyAction::None
     );
     assert!(model.help);
     let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
     assert!(frame.contains(ui::HELP_ROWS[0]));
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('?'))),
+        handle_key(&mut model, key(KeyCode::Char('?')), 0),
         KeyAction::None
     );
     assert!(!model.help);
     model.input = "text".to_owned();
     model.caret = 4;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('?'))),
+        handle_key(&mut model, key(KeyCode::Char('?')), 0),
         KeyAction::None
     );
     assert_eq!(model.input, "text?", "a non-empty input types the literal");
@@ -599,17 +600,20 @@ fn enter_sends_and_question_mark_opens_help() {
 #[test]
 fn multiline_keys_and_whole_paste() {
     let mut model = Model::new("s1", "/work");
-    handle_key(&mut model, ctrl('j'));
+    handle_key(&mut model, ctrl('j'), 0);
     assert_eq!(model.input, "\n");
-    handle_key(&mut model, alt(KeyCode::Enter));
+    handle_key(&mut model, alt(KeyCode::Enter), 0);
     assert_eq!(model.input, "\n\n");
     model.input.clear();
     model.caret = 0;
     model.input = "abc\\".to_owned();
     model.caret = 4;
-    assert_eq!(handle_key(&mut model, key(KeyCode::Enter)), KeyAction::None);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter), 0),
+        KeyAction::None
+    );
     assert_eq!(model.input, "abc\n", "the trailing backslash is consumed");
-    handle_paste(&mut model, "line one\nline two");
+    handle_paste(&mut model, "line one\nline two", 0);
     assert!(model.input.contains("line one\nline two"));
     assert_eq!(model.input.lines().count(), 3);
     assert_eq!(ui::measure_input_rows(&model.input, 40), 3);
@@ -623,26 +627,26 @@ fn readline_editing_moves_the_caret() {
     let mut model = Model::new("s1", "/work");
     model.input = "hello".to_owned();
     model.caret = 5;
-    handle_key(&mut model, key(KeyCode::Home));
+    handle_key(&mut model, key(KeyCode::Home), 0);
     assert_eq!(model.caret, 0);
-    handle_key(&mut model, key(KeyCode::End));
+    handle_key(&mut model, key(KeyCode::End), 0);
     assert_eq!(model.caret, 5);
-    handle_key(&mut model, key(KeyCode::Left));
+    handle_key(&mut model, key(KeyCode::Left), 0);
     assert_eq!(model.caret, 4);
-    handle_key(&mut model, key(KeyCode::Right));
+    handle_key(&mut model, key(KeyCode::Right), 0);
     assert_eq!(model.caret, 5);
-    handle_key(&mut model, ctrl('a'));
+    handle_key(&mut model, ctrl('a'), 0);
     assert_eq!(model.caret, 0);
-    handle_key(&mut model, ctrl('e'));
+    handle_key(&mut model, ctrl('e'), 0);
     assert_eq!(model.caret, 5);
-    handle_key(&mut model, key(KeyCode::Backspace));
+    handle_key(&mut model, key(KeyCode::Backspace), 0);
     assert_eq!(model.input, "hell");
     model.caret = 0;
-    handle_key(&mut model, key(KeyCode::Delete));
+    handle_key(&mut model, key(KeyCode::Delete), 0);
     assert_eq!(model.input, "ell");
     model.input = "abc".to_owned();
     model.caret = 3;
-    handle_key(&mut model, ctrl('u'));
+    handle_key(&mut model, ctrl('u'), 0);
     assert_eq!(model.input, "");
 }
 
@@ -652,18 +656,21 @@ fn history_flips_only_on_the_first_and_last_lines() {
     model.history = vec!["one".to_owned(), "two".to_owned()];
     model.input = "draft".to_owned();
     model.caret = 5;
-    handle_key(&mut model, key(KeyCode::Up));
-    handle_key(&mut model, key(KeyCode::Up));
+    handle_key(&mut model, key(KeyCode::Up), 0);
+    handle_key(&mut model, key(KeyCode::Up), 0);
     assert_eq!(model.input, "one");
-    handle_key(&mut model, key(KeyCode::Down));
-    handle_key(&mut model, key(KeyCode::Down));
+    handle_key(&mut model, key(KeyCode::Down), 0);
+    handle_key(&mut model, key(KeyCode::Down), 0);
     assert_eq!(model.input, "draft", "the draft is restored");
     model.input = "a\nb".to_owned();
     model.caret = 3;
-    assert_eq!(handle_key(&mut model, key(KeyCode::Up)), KeyAction::None);
+    assert_eq!(handle_key(&mut model, key(KeyCode::Up), 0), KeyAction::None);
     assert_eq!(model.input, "a\nb", "not on the first line");
     model.caret = 0;
-    assert_eq!(handle_key(&mut model, key(KeyCode::Down)), KeyAction::None);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Down), 0),
+        KeyAction::None
+    );
     assert_eq!(model.input, "a\nb", "not on the last line");
 }
 
@@ -675,9 +682,9 @@ fn pageup_pagedown_and_wheel_scroll_by_five_and_one() {
     }
     let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
     let bottom = model.max_scroll;
-    handle_key(&mut model, key(KeyCode::PageUp));
+    handle_key(&mut model, key(KeyCode::PageUp), 0);
     assert_eq!(model.scroll, bottom.saturating_sub(5));
-    handle_key(&mut model, key(KeyCode::PageDown));
+    handle_key(&mut model, key(KeyCode::PageDown), 0);
     assert_eq!(model.scroll, bottom);
     model.scroll_by(-1);
     assert_eq!(
@@ -693,12 +700,12 @@ fn ctrl_c_interrupts_while_running_and_double_tap_exits_idle() {
     model.running = true;
     model.input = "draft".to_owned();
     model.caret = 5;
-    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Interrupt);
+    assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::Interrupt);
     assert_eq!(model.input, "draft", "the draft survives the interrupt");
     model.running = false;
-    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::ArmExit);
+    assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::ArmExit);
     model.exit_armed = true;
-    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Exit(0));
+    assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::Exit(0));
 }
 
 #[test]
@@ -706,12 +713,12 @@ fn shift_tab_cycles_only_when_idle() {
     let mut model = Model::new("s1", "/work");
     model.running = true;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::BackTab)),
+        handle_key(&mut model, key(KeyCode::BackTab), 0),
         KeyAction::None
     );
     model.running = false;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::BackTab)),
+        handle_key(&mut model, key(KeyCode::BackTab), 0),
         KeyAction::CyclePreset
     );
 }
@@ -730,14 +737,14 @@ fn ctrl_o_t_r_toggle_the_three_panels() {
         result: None,
         expanded: false,
     }));
-    assert_eq!(handle_key(&mut model, ctrl('o')), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl('o'), 0), KeyAction::None);
     let Block::Tool(card) = &model.blocks[0] else {
         panic!("the first block must be a tool card");
     };
     assert!(card.expanded);
-    assert_eq!(handle_key(&mut model, ctrl('t')), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl('t'), 0), KeyAction::None);
     assert!(model.task_panel);
-    assert_eq!(handle_key(&mut model, ctrl('r')), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl('r'), 0), KeyAction::None);
     assert!(model.subagent_panel);
 }
 
@@ -746,7 +753,7 @@ fn dsh_pi_tui_controls_are_not_fr_acceptance() {
     let mut model = Model::new("s1", "/work");
     // The deleted dsh TUI bound Ctrl+L to a repaint and cycled the tool
     // card on Ctrl+O; the fr key table binds neither.
-    assert_eq!(handle_key(&mut model, ctrl('l')), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl('l'), 0), KeyAction::None);
     assert_eq!(model.input, "");
     model.blocks.push(Block::Tool(ToolCard {
         call_id: "c1".to_owned(),
@@ -759,7 +766,7 @@ fn dsh_pi_tui_controls_are_not_fr_acceptance() {
         result: None,
         expanded: false,
     }));
-    assert_eq!(handle_key(&mut model, ctrl('o')), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl('o'), 0), KeyAction::None);
     let Block::Tool(card) = &model.blocks[0] else {
         panic!("the first block must be a tool card");
     };
@@ -774,7 +781,7 @@ fn kitty_probe_degrades_to_the_legacy_key_encoding() {
     assert!(!csi_u_response_supported(b""));
     let mut model = Model::new("s1", "/work");
     let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
-    assert_eq!(handle_key(&mut model, ctrl_enter), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl_enter, 0), KeyAction::None);
     assert_eq!(model.input, "\n", "Ctrl+Enter still inserts a newline");
 }
 
@@ -784,7 +791,7 @@ fn enter_submits_the_input() {
     model.input = "run it".to_owned();
     model.caret = 6;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Enter)),
+        handle_key(&mut model, key(KeyCode::Enter), 0),
         KeyAction::Submit("run it".to_owned())
     );
 }
@@ -793,16 +800,19 @@ fn enter_submits_the_input() {
 fn ctrl_enter_and_alt_enter_insert_newlines() {
     let mut model = Model::new("s1", "/work");
     let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
-    assert_eq!(handle_key(&mut model, ctrl_enter), KeyAction::None);
+    assert_eq!(handle_key(&mut model, ctrl_enter, 0), KeyAction::None);
     assert_eq!(model.input, "\n");
-    assert_eq!(handle_key(&mut model, alt(KeyCode::Enter)), KeyAction::None);
+    assert_eq!(
+        handle_key(&mut model, alt(KeyCode::Enter), 0),
+        KeyAction::None
+    );
     assert_eq!(model.input, "\n\n");
 }
 
 #[test]
 fn ctrl_j_inserts_a_newline() {
     let mut model = Model::new("s1", "/work");
-    handle_key(&mut model, ctrl('j'));
+    handle_key(&mut model, ctrl('j'), 0);
     assert_eq!(model.input, "\n");
 }
 
@@ -811,7 +821,10 @@ fn trailing_backslash_enter_inserts_a_newline() {
     let mut model = Model::new("s1", "/work");
     model.input = "line\\".to_owned();
     model.caret = model.input.len();
-    assert_eq!(handle_key(&mut model, key(KeyCode::Enter)), KeyAction::None);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Enter), 0),
+        KeyAction::None
+    );
     assert_eq!(model.input, "line\n");
 }
 
@@ -820,10 +833,10 @@ fn backspace_and_delete_remove_characters() {
     let mut model = Model::new("s1", "/work");
     model.input = "abc".to_owned();
     model.caret = 3;
-    handle_key(&mut model, key(KeyCode::Backspace));
+    handle_key(&mut model, key(KeyCode::Backspace), 0);
     assert_eq!(model.input, "ab");
     model.caret = 0;
-    handle_key(&mut model, key(KeyCode::Delete));
+    handle_key(&mut model, key(KeyCode::Delete), 0);
     assert_eq!(model.input, "b");
 }
 
@@ -832,9 +845,9 @@ fn left_and_right_move_the_caret() {
     let mut model = Model::new("s1", "/work");
     model.input = "abc".to_owned();
     model.caret = 3;
-    handle_key(&mut model, key(KeyCode::Left));
+    handle_key(&mut model, key(KeyCode::Left), 0);
     assert_eq!(model.caret, 2);
-    handle_key(&mut model, key(KeyCode::Right));
+    handle_key(&mut model, key(KeyCode::Right), 0);
     assert_eq!(model.caret, 3);
 }
 
@@ -843,9 +856,9 @@ fn home_and_end_move_within_the_line() {
     let mut model = Model::new("s1", "/work");
     model.input = "ab\ncd".to_owned();
     model.caret = 5;
-    handle_key(&mut model, key(KeyCode::Home));
+    handle_key(&mut model, key(KeyCode::Home), 0);
     assert_eq!(model.caret, 3);
-    handle_key(&mut model, key(KeyCode::End));
+    handle_key(&mut model, key(KeyCode::End), 0);
     assert_eq!(model.caret, 5);
 }
 
@@ -854,9 +867,9 @@ fn ctrl_a_and_e_move_the_caret() {
     let mut model = Model::new("s1", "/work");
     model.input = "abc".to_owned();
     model.caret = 3;
-    handle_key(&mut model, ctrl('a'));
+    handle_key(&mut model, ctrl('a'), 0);
     assert_eq!(model.caret, 0);
-    handle_key(&mut model, ctrl('e'));
+    handle_key(&mut model, ctrl('e'), 0);
     assert_eq!(model.caret, 3);
 }
 
@@ -865,7 +878,7 @@ fn ctrl_u_clears_the_line() {
     let mut model = Model::new("s1", "/work");
     model.input = "abc".to_owned();
     model.caret = 3;
-    handle_key(&mut model, ctrl('u'));
+    handle_key(&mut model, ctrl('u'), 0);
     assert_eq!(model.input, "");
 }
 
@@ -875,18 +888,18 @@ fn up_and_down_browse_prompt_history() {
     model.history = vec!["one".to_owned(), "two".to_owned()];
     model.input = "draft".to_owned();
     model.caret = 5;
-    handle_key(&mut model, key(KeyCode::Up));
+    handle_key(&mut model, key(KeyCode::Up), 0);
     assert_eq!(model.input, "two");
-    handle_key(&mut model, key(KeyCode::Down));
+    handle_key(&mut model, key(KeyCode::Down), 0);
     assert_eq!(model.input, "draft");
 }
 
 #[test]
 fn question_mark_toggles_help_on_empty_input() {
     let mut model = Model::new("s1", "/work");
-    handle_key(&mut model, key(KeyCode::Char('?')));
+    handle_key(&mut model, key(KeyCode::Char('?')), 0);
     assert!(model.help);
-    handle_key(&mut model, key(KeyCode::Char('?')));
+    handle_key(&mut model, key(KeyCode::Char('?')), 0);
     assert!(!model.help);
 }
 
@@ -910,9 +923,9 @@ fn pageup_pagedown_page_by_five() {
     }
     let _ = screen(&mut model, 40, 20, ColorMode::None, 0);
     let bottom = model.max_scroll;
-    handle_key(&mut model, key(KeyCode::PageUp));
+    handle_key(&mut model, key(KeyCode::PageUp), 0);
     assert_eq!(model.scroll, bottom.saturating_sub(5));
-    handle_key(&mut model, key(KeyCode::PageDown));
+    handle_key(&mut model, key(KeyCode::PageDown), 0);
     assert_eq!(model.scroll, bottom);
 }
 
@@ -920,7 +933,7 @@ fn pageup_pagedown_page_by_five() {
 fn shift_tab_signals_the_preset_cycle() {
     let mut model = Model::new("s1", "/work");
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::BackTab)),
+        handle_key(&mut model, key(KeyCode::BackTab), 0),
         KeyAction::CyclePreset
     );
 }
@@ -929,11 +942,11 @@ fn shift_tab_signals_the_preset_cycle() {
 fn ctrl_c_interrupts_or_arms_exit() {
     let mut model = Model::new("s1", "/work");
     model.running = true;
-    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Interrupt);
+    assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::Interrupt);
     model.running = false;
-    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::ArmExit);
+    assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::ArmExit);
     model.exit_armed = true;
-    assert_eq!(handle_key(&mut model, ctrl('c')), KeyAction::Exit(0));
+    assert_eq!(handle_key(&mut model, ctrl('c'), 0), KeyAction::Exit(0));
 }
 
 #[test]
@@ -941,7 +954,7 @@ fn esc_interrupts_a_running_turn() {
     let mut model = Model::new("s1", "/work");
     model.running = true;
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Esc)),
+        handle_key(&mut model, key(KeyCode::Esc), 0),
         KeyAction::Interrupt
     );
 }
@@ -960,7 +973,7 @@ fn ctrl_o_toggles_the_latest_tool() {
         result: None,
         expanded: false,
     }));
-    handle_key(&mut model, ctrl('o'));
+    handle_key(&mut model, ctrl('o'), 0);
     let Block::Tool(card) = &model.blocks[0] else {
         panic!("the first block must be a tool card");
     };
@@ -970,14 +983,14 @@ fn ctrl_o_toggles_the_latest_tool() {
 #[test]
 fn ctrl_t_toggles_the_task_panel() {
     let mut model = Model::new("s1", "/work");
-    handle_key(&mut model, ctrl('t'));
+    handle_key(&mut model, ctrl('t'), 0);
     assert!(model.task_panel);
 }
 
 #[test]
 fn ctrl_r_toggles_the_subagent_panel() {
     let mut model = Model::new("s1", "/work");
-    handle_key(&mut model, ctrl('r'));
+    handle_key(&mut model, ctrl('r'), 0);
     assert!(model.subagent_panel);
 }
 
@@ -990,25 +1003,25 @@ fn approval_y_a_n_are_single_key_decisions() {
     let mut model = Model::new("s1", "/work");
     model.approval = Some(approval("cargo test", 0));
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('y'))),
+        handle_key(&mut model, key(KeyCode::Char('y')), 0),
         KeyAction::AnswerApproval(ApprovalChoice::AllowedOnce)
     );
     assert!(model.approval.is_none());
     model.approval = Some(approval("cargo test", 0));
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('a'))),
+        handle_key(&mut model, key(KeyCode::Char('a')), 0),
         KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
     );
     assert_eq!(model.allow_session, vec!["cargo test".to_owned()]);
     model.approval = Some(approval("cargo test", 0));
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('n'))),
+        handle_key(&mut model, key(KeyCode::Char('n')), 0),
         KeyAction::AnswerApproval(ApprovalChoice::Rejected)
     );
     model.approval = Some(approval("cargo test", 0));
-    handle_key(&mut model, key(KeyCode::Down));
+    handle_key(&mut model, key(KeyCode::Down), 0);
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Enter)),
+        handle_key(&mut model, key(KeyCode::Enter), 0),
         KeyAction::AnswerApproval(ApprovalChoice::AllowedSession)
     );
 }
@@ -1018,7 +1031,7 @@ fn esc_and_ctrl_c_always_close_the_approval_modal() {
     let mut model = Model::new("s1", "/work");
     model.approval = Some(approval("cargo test", 0));
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Esc)),
+        handle_key(&mut model, key(KeyCode::Esc), 0),
         KeyAction::AnswerApproval(ApprovalChoice::Rejected)
     );
     assert!(model.approval.is_none());
@@ -1028,7 +1041,7 @@ fn esc_and_ctrl_c_always_close_the_approval_modal() {
     // cancellation rather than a denial — the audit pair must not claim a
     // refusal the user never made.
     assert_eq!(
-        handle_key(&mut model, ctrl('c')),
+        handle_key(&mut model, ctrl('c'), 0),
         KeyAction::AnswerApproval(ApprovalChoice::Cancelled)
     );
     assert!(model.approval.is_none());
@@ -1109,7 +1122,7 @@ fn question_digits_select_and_single_questions_submit() {
         "q1",
         vec![option("Red"), option("Blue")],
     )]));
-    let action = handle_key(&mut model, key(KeyCode::Char('1')));
+    let action = handle_key(&mut model, key(KeyCode::Char('1')), 0);
     let KeyAction::AnswerQuestion(batch) = action else {
         panic!("a single-select key must submit the answer");
     };
@@ -1138,18 +1151,18 @@ fn question_pages_space_and_review() {
     let mut model = Model::new("s1", "/work");
     model.question = Some(question_dialog(vec![first, second]));
 
-    handle_key(&mut model, key(KeyCode::Char(' ')));
+    handle_key(&mut model, key(KeyCode::Char(' ')), 0);
     let dialog = model.question.as_ref().expect("open");
     assert!(dialog.selected[0][0], "space toggles the multi-select row");
-    handle_key(&mut model, key(KeyCode::Tab));
+    handle_key(&mut model, key(KeyCode::Tab), 0);
     assert_eq!(model.question.as_ref().expect("open").page, 1);
-    handle_key(&mut model, key(KeyCode::BackTab));
+    handle_key(&mut model, key(KeyCode::BackTab), 0);
     assert_eq!(model.question.as_ref().expect("open").page, 0);
-    handle_key(&mut model, key(KeyCode::Right));
-    handle_key(&mut model, key(KeyCode::Char('1')));
+    handle_key(&mut model, key(KeyCode::Right), 0);
+    handle_key(&mut model, key(KeyCode::Char('1')), 0);
     let dialog = model.question.as_ref().expect("open");
     assert!(dialog.on_review(), "two questions end on the review page");
-    let action = handle_key(&mut model, key(KeyCode::Enter));
+    let action = handle_key(&mut model, key(KeyCode::Enter), 0);
     let KeyAction::AnswerQuestion(batch) = action else {
         panic!("the review enter key must submit the answers");
     };
@@ -1161,12 +1174,12 @@ fn question_pages_space_and_review() {
 fn question_other_row_takes_free_text() {
     let mut model = Model::new("s1", "/work");
     model.question = Some(question_dialog(vec![question("q1", vec![option("A")])]));
-    handle_key(&mut model, key(KeyCode::Char('2')));
+    handle_key(&mut model, key(KeyCode::Char('2')), 0);
     assert!(model.question.as_ref().expect("open").editing_other);
     for ch in "custom".chars() {
-        handle_key(&mut model, key(KeyCode::Char(ch)));
+        handle_key(&mut model, key(KeyCode::Char(ch)), 0);
     }
-    let action = handle_key(&mut model, key(KeyCode::Enter));
+    let action = handle_key(&mut model, key(KeyCode::Enter), 0);
     let KeyAction::AnswerQuestion(batch) = action else {
         panic!("the other row must submit the custom answer");
     };
@@ -1178,7 +1191,7 @@ fn question_escape_rejects() {
     let mut model = Model::new("s1", "/work");
     model.question = Some(question_dialog(vec![question("q1", vec![option("A")])]));
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Esc)),
+        handle_key(&mut model, key(KeyCode::Esc), 0),
         KeyAction::CancelQuestion
     );
     assert!(model.question.is_none());
@@ -1198,7 +1211,7 @@ fn plan_review_approve_and_reject() {
 
     let mut model = Model::new("s1", "/work");
     model.question = Some(build());
-    let action = handle_key(&mut model, key(KeyCode::Char('1')));
+    let action = handle_key(&mut model, key(KeyCode::Char('1')), 0);
     let KeyAction::AnswerQuestion(batch) = action else {
         panic!("the approve digit must submit the answer");
     };
@@ -1210,7 +1223,7 @@ fn plan_review_approve_and_reject() {
     let mut model = Model::new("s1", "/work");
     model.question = Some(build());
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Char('2'))),
+        handle_key(&mut model, key(KeyCode::Char('2')), 0),
         KeyAction::CancelQuestion,
         "request changes cancels the review"
     );
@@ -1218,18 +1231,18 @@ fn plan_review_approve_and_reject() {
     let mut model = Model::new("s1", "/work");
     model.question = Some(build());
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Esc)),
+        handle_key(&mut model, key(KeyCode::Esc), 0),
         KeyAction::CancelQuestion
     );
 
     let mut model = Model::new("s1", "/work");
     model.question = Some(build());
-    handle_key(&mut model, key(KeyCode::Char('3')));
+    handle_key(&mut model, key(KeyCode::Char('3')), 0);
     for ch in "change".chars() {
-        handle_key(&mut model, key(KeyCode::Char(ch)));
+        handle_key(&mut model, key(KeyCode::Char(ch)), 0);
     }
     assert_eq!(
-        handle_key(&mut model, key(KeyCode::Enter)),
+        handle_key(&mut model, key(KeyCode::Enter), 0),
         KeyAction::CancelQuestion,
         "a custom plan-review answer is also a rejection"
     );
@@ -1392,8 +1405,14 @@ fn completion_debounce_ranks_command_and_file_candidates() {
     let frame = screen(&mut model, 60, 30, ColorMode::None, 0);
     assert!(frame.contains("/compact"));
     assert!(frame.contains("/copy"));
-    assert_eq!(handle_key(&mut model, key(KeyCode::Down)), KeyAction::None);
-    assert_eq!(handle_key(&mut model, key(KeyCode::Tab)), KeyAction::None);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Down), 0),
+        KeyAction::None
+    );
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Tab), 0),
+        KeyAction::None
+    );
     assert_eq!(model.input, "/copy ");
 
     model.input = "see @src/comp".to_owned();
@@ -1469,7 +1488,10 @@ fn the_slash_menu_scrolls_past_its_first_page() {
 
     // Walk the selection to the last item; the window must follow it.
     for _ in 0..10 {
-        assert_eq!(handle_key(&mut model, key(KeyCode::Down)), KeyAction::None);
+        assert_eq!(
+            handle_key(&mut model, key(KeyCode::Down), 0),
+            KeyAction::None
+        );
     }
     let frame = screen(&mut model, 100, 30, ColorMode::None, 0);
     assert!(
@@ -1482,7 +1504,10 @@ fn the_slash_menu_scrolls_past_its_first_page() {
     );
 
     // Tab applies the scrolled-to row, not the first page's top row.
-    assert_eq!(handle_key(&mut model, key(KeyCode::Tab)), KeyAction::None);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Tab), 0),
+        KeyAction::None
+    );
     assert_eq!(model.input, "/rust-guidelines ");
 }
 
@@ -1811,4 +1836,122 @@ fn draw_survives_degenerate_frames() {
             "the frame is exactly {width}x{height}: {out:?}"
         );
     }
+}
+
+/// Typing with the menu open must keep the menu on screen (marked stale)
+/// and keep every band in place: the menu is an overlay above the input,
+/// so its open/close cycle cannot resize the content band or bounce the
+/// frame. The keystrokes run through the real `handle_key` path — a key
+/// edit keeps the open menu (marked stale via the edit arm), Tab on a
+/// stale menu applies nothing, and the recompute restores applicability.
+#[test]
+fn typing_keeps_the_menu_and_the_band_layout_stable() {
+    let mut model = Model::new("s1", "/work");
+    model.input = "@doc/".to_owned();
+    model.caret = model.input.len();
+    model.refresh_completion(1_000);
+    let query = model.poll_completion(1_120).expect("due after debounce");
+    assert_eq!(query.kind, CompletionKind::File);
+    model.set_completion(vec![
+        CompletionItem {
+            label: "doc/prd.md".to_owned(),
+            description: String::new(),
+        },
+        CompletionItem {
+            label: "doc/review/".to_owned(),
+            description: String::new(),
+        },
+    ]);
+    assert!(!model.completion_stale);
+
+    // The operator keeps typing through the REAL key router: the menu must
+    // stay (marked stale), the input and footer must sit on the SAME rows.
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Char('p')), 1_200),
+        KeyAction::None
+    );
+    assert_eq!(model.input, "@doc/p");
+    assert_eq!(model.caret, model.input.len());
+    assert!(
+        model.completion_stale,
+        "an edit with an open menu marks it stale"
+    );
+    assert!(
+        model.completion.is_some(),
+        "the menu never disappears mid-word"
+    );
+    let frame_stale = screen(&mut model, 80, 30, ColorMode::None, 1_200);
+    assert!(
+        frame_stale.contains("doc/prd.md"),
+        "the stale menu keeps rendering its rows: {frame_stale}"
+    );
+    // Tab on a stale menu applies nothing.
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Tab), 1_250),
+        KeyAction::None
+    );
+    assert_eq!(model.input, "@doc/p");
+    // The recompute replaces the stale rows and restores applicability. The
+    // loop face is: keystroke re-armed the debounce (due = edit+120), the
+    // next tick publishes the new query with a fresh window, and the poll
+    // answers once THAT window elapses.
+    model.refresh_completion(1_250);
+    assert_eq!(model.poll_completion(1_300), None, "still debouncing");
+    let query = model
+        .poll_completion(1_371)
+        .expect("the stale menu no longer blocks the recompute");
+    assert_eq!(query.query, "doc/p");
+    model.set_completion(vec![CompletionItem {
+        label: "doc/prd.md".to_owned(),
+        description: String::new(),
+    }]);
+    assert!(!model.completion_stale);
+    assert_eq!(
+        handle_key(&mut model, key(KeyCode::Tab), 1_350),
+        KeyAction::None
+    );
+    assert_eq!(model.input, "@doc/prd.md ");
+
+    // Band stability: with the menu open the footer row sits exactly where
+    // it sits with the menu closed (the overlay owns no band-stack row).
+    let mut closed = Model::new("s1", "/work");
+    closed.input = "plain text".to_owned();
+    closed.caret = closed.input.len();
+    let frame_closed = screen(&mut closed, 80, 30, ColorMode::None, 0);
+    let footer_of = |frame: &str| frame.lines().next_back().unwrap_or("").to_owned();
+    assert_eq!(
+        footer_of(&frame_stale),
+        footer_of(&frame_closed),
+        "the footer row must not move when the menu opens: {frame_stale}"
+    );
+}
+
+/// The bare-route hidden gate: a bare word never ranks a path carrying a
+/// hidden segment; a query that itself starts with a dot opts in (the dsh
+/// `visibleForGlobalQuery` contract).
+#[test]
+fn a_bare_query_hides_hidden_segments_unless_it_opts_in() {
+    struct TempRoot(std::path::PathBuf);
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = std::env::temp_dir().join(format!("fr-tui-at-hidden-{}", uuid::Uuid::new_v4()));
+    let _root_guard = TempRoot(root.clone());
+    std::fs::create_dir_all(root.join(".secret")).expect("hidden dir");
+    std::fs::write(root.join(".secret/keys.env"), "k").expect("hidden file");
+    std::fs::write(root.join("README.md"), "r").expect("open file");
+
+    let bare = file_completion_items_for_tests(&root, "keys");
+    assert!(
+        bare.is_empty(),
+        "a bare word never surfaces a hidden segment: {:?}",
+        bare.iter().map(|item| &item.label).collect::<Vec<_>>()
+    );
+    let opted = file_completion_items_for_tests(&root, ".secret/k");
+    assert!(
+        opted.iter().any(|item| item.label == ".secret/keys.env"),
+        "a dot-prefixed query opts into hidden segments: {opted:?}"
+    );
 }
