@@ -180,7 +180,21 @@ fly-rafter/
     fr-tui              # TUI 入口插件（ratatui 纯投影层）
     fr-acp              # ACP 服务器入口插件
     fr-sdk              # JSON-RPC 服务器入口插件
+    fr-web              # [入口插件] Web 入口（webserver + web-runtime + frontend-static；2026-11-22 M5 B 案）
+    fr-web-connection   # [Web 专项插件] connection（auth/trust/bridge/peer；/api + /connect）
+    fr-web-gateway      # [Web 专项插件] Typert Gateway（mux/schema gate/$events/api-remotes）
+    fr-web-api          # [Web 专项插件] Typert RPC 适配器（session/commands/goals/settings/... + /api/file/upload/export/deliverables）
+    fr-remote-access    # [领域插件] 远程访问策略（dsh api/remote-access 1:1）
+    fr-settings         # [领域插件] 设置服务（dsh api/settings-controller 服务面 1:1；M5 新建）
+    fr-workspace        # [领域插件] 工作区/工作区文件（dsh workspace-controller + workspace-files 1:1）
+    fr-schedule         # [领域插件] 排程（dsh schedule 1:1）
+    fr-agent-preset     # [领域插件] Agent preset 注册表（dsh agent-preset-registry 1:1）
+    fr-feedback         # [领域插件] 消息/会话反馈（dsh message-feedback + command-feedback 1:1）
+    fr-office-to-pdf    # [领域插件] Office→PDF（dsh office-to-pdf 1:1）
+    fr-plugin-inventory # [领域插件] patch/profile 行只读/写 + pluginManager RPC 后端（无 npm）
 ```
+
+依赖方向补充（2026-11-22 M5 B 案）：`fr-web` 是入口；`fr-web-connection`/`fr-web-gateway`/`fr-web-api` 为 Web 专项插件（非入口，领域 crate 不依赖它们）；`fr-remote-access`/`fr-settings`/`fr-workspace`/`fr-schedule`/`fr-agent-preset`/`fr-feedback`/`fr-office-to-pdf`/`fr-plugin-inventory` 为领域插件。
 
 依赖方向：`crates/` 下除 `fr`、`fr-config`、`fr-wire`、`fr-timeout`、`fr-schema`、`fr-mcp-core`、`fr-session-title-llm` 外**全部为 cdylib 插件工件**（`fr-timeout`/`fr-schema` 为既有宿主无关库补记，`fr-session-title-llm` 为标题族纯库，2026-11-10 决策 50）（内核家族仅依赖 `dougong-abi`，五步契约经 descriptor 表达）；`fr` 只依赖 `fr-config` 与入口插件（经 dylib 工件装载）；任何领域 crate 不得依赖入口 crate；fr-config/fr-wire 为普通 rlib；`fr-mcp-core` 为 2026-11-10 Q11A 用户裁决增设的唯一插件共用 rlib（仅承载 MCP 连接核心，fr-mcp 与 fr-mcp-mount 复用，不依赖 dougong 内核服务）；插件之间只经服务缝与事件解耦。
 
@@ -631,9 +645,11 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 **不提供官方客户端 SDK**（2026-10-21 用户裁决）：协议即契约，调用方按需自行封装；不交付 Python SDK。
 服务器细则：请求 id 由客户端生成（`req_<uuid>` 格式，dsh protocol/src/transport.ts:122），服务端义务为原样回显；params 非对象（数组/标量）坍缩为 `{}`；subagent.finished 仅 info.local 子女；status 映射 completed→ok、max-tokens 仅 maxTokensAsSuccess 才 ok（默认 false；shipped sdk profile 经 bundle patch 把环境变量映射为 unset→true，fr 采同语义、env 名按 FR_ 前缀规则转写，2026-11-10 裁决 48）；initialize 校验 reasoningEffort 非空串与 maxTokens 正安全整数，且为就绪边界——等待装配 settle 后才应答、未完成前 prompt/resume/工作目录三族一律拒绝，无适配器时仅 provider=='deepseek-official' 允许惰性挂载并预检路由、已注册适配器不重挂、非 deepseek 无适配器直接拒绝；同一会话并发 prompt 的创建去重合并、重叠 prompt 排队不互相阻塞；working-directory get/set 对未知 id 同样惰性创建且不启动模型 turn；通知全量转发不过滤（过滤=客户端职责）、已提交通知先于 session/wait 响应、resume 历史不补发、status 转发不归属 turn 结果、未知事件类型按信封透传不拒不解释；wait 从不创建会话、退出有 failure 则抛；shutdown 单飞：等全部在途创建→清 map→逆序 pop disposers→drainDescendants→并行 dispose→失败聚合，竞速关停只退出一次、在途 resume 先完成再释放（dsh sdk/server/src/server.ts、index.ts；2026-11-10 源码级勘补，见决策记录 48）。
 
-### 18.5 Web（能力清单级，M5；动工前另出详案附录）
+### 18.5 Web（M5；详案附录 v3）
 
 能力清单（对齐 dsh web profile 的用户可见面）：本地 HTTP 服务器默认 `127.0.0.1:3080`；会话列表与续用；对话时间线（流式 markdown、工具卡、reasoning）；附件上传/拖拽/粘贴（图片草稿预览）；审批与 ask_user_question 界面；斜杠命令；plan mode 与 goal 面板；会话 fork；设置。技术栈在详案附录定（Rust 侧服务器 + 前端框架选型），本 PRD 不约束实现细节。
+
+详案附录 v3（`doc/appendix-web-v3.md`，2026-11-22）为动工前置物，已按用户六项裁决落稿：①装配 B 案（`fr-web` 只保留 webserver+web-runtime 两行合并，connection/gateway/api/领域服务分层）；②dsh web roster 全量移植（terminal/job/workspace/files/schedule/subagents/directory-picker/message-feedback/session-feedback/session-reference/office-to-pdf/plugin-manager）；③前端组件真源 = 静态样本页 v3；④新建 settings 服务（`fr-settings`）；⑤附件上传（`fileUploads.upload` + `/api/session/uploadFileBinary` + `/api/file`）；⑥命令形态 `fr --profile web`。范围 = 九项 + roster 全量 + settings/upload/export/deliverables；19.1 排除项与 account/dynamic-cordis/product-analytics 不在 M5。附录 §13 的九条验收标准与本条共同构成 M5 验收基线。
 
 ---
 
@@ -723,8 +739,10 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 42. profile 多 bundle 栈的测试面缺席（2026-11-09 22d 裁决 A，结构 N-A，非行为偏差）：M1 仅内置 headless 一个命名 bundle（profile 模板 bundles 为空列表），`profile.yml` 的 `[a, b]` 多 bundle 按序叠加载体已实现但无第二个内置 bundle 可测；随后续里程碑新增内置 bundle 时补测。清单序逐层叠加的机制已被单 bundle 与空列表路径覆盖。
 43. dylib 镜像驻留的运行时面缺席（2026-11-09 22d 裁决 A，结构 N-A）：dougong D5/R1 规定宿主永不 dlclose 插件镜像（换版本即重启进程），fr 无任何卸载调用；场景「变更补丁行并 reconcile 后镜像驻留」依赖 live patch reconcile，而 fr M1 为启动期一次装配（PRD 6.1 层栈在 boot 完成），无运行时可观察面。fr 不实现 live reload。
 44. isolate 变更语义的载体缺席（2026-11-09 22d 裁决 A，结构 N-A）：fr M1 装配产物 isolate 恒 null（`host_boot` 钉 `spec.isolate.is_none()`，18a 声明面），「isolate 变更触发 retire 加重插」无运行时载体；台账保持，随会话级 realm 装配需求再启。
-45. 默认装配名单与 dsh base 的差集（2026-11-09 22d 裁决 A，M1 范围锚点；2026-11-10 决策 50 标题族入列勘误）：fr M1 默认装配 = 20 个 bundle 行（llm-primary/llm-openai/llm-anthropic/approval-policy/sandbox/permission-presets/session-persistence/session-projection-cache/agent-loop/system-prompt/tools/tools-builtin/shell/compaction/mcp-resources/ptc/subagent/session-title/session-title-llm/headless-entry）+ 宿主 manifest 设施行（net/attachment/storage/llm/token-meter/guard-timeout/guard-repeat-reminder/llm-retry/working-directory）；该 id 集由 `default_assembly_matches_the_frozen_m1_manifest` 冻结。dsh base 96 个 id 中，M1 未设对应行的 23 个逐条登记如下——19.1 排除（遥测/插件市场/HMR/远程访问）：otel、session-telemetry-otel、plugin-manager、tool-plugin-manager、hmr、remote-access；M2+ 映射 backlog（交互式凭证/设置面/命令族/workflow/timer）：credentials、deepseek-account、llm-deepseek-account、settings、config-editor、authorization、commands、command-feedback、command-goal、command-compact、workflow-ptc、tool-workflow、plugin-package-inventory-deepseek、timer；dsh 内部设施结构性缺席：typert、typert-loader、typert-gateway。其余 dsh 包由 M1 合并行覆盖（如 tool-bash/tool-pwsh/jobs 并入 fr-shell 与 fr-tools-builtin，compaction/spill 并入 fr-compaction，web 组并入 fr-tools-builtin）。M2+ 全量品牌映射以本条为逐条对账基线。（2026-11-14 36f 回填：`credentials` 已落地为 fr-credentials 服务缝+fr-credentials-local 本地存储，挂 tui bundle；headless/SDK 不挂交互式凭证库见 4.3 鉴权行，故 M1 默认装配名单不变。）
+45. 默认装配名单与 dsh base 的差集（2026-11-09 22d 裁决 A，M1 范围锚点；2026-11-10 决策 50 标题族入列勘误）：fr M1 默认装配 = 20 个 bundle 行（llm-primary/llm-openai/llm-anthropic/approval-policy/sandbox/permission-presets/session-persistence/session-projection-cache/agent-loop/system-prompt/tools/tools-builtin/shell/compaction/mcp-resources/ptc/subagent/session-title/session-title-llm/headless-entry）+ 宿主 manifest 设施行（net/attachment/storage/llm/token-meter/guard-timeout/guard-repeat-reminder/llm-retry/working-directory）；该 id 集由 `default_assembly_matches_the_frozen_m1_manifest` 冻结。dsh base 96 个 id 中，M1 未设对应行的 23 个逐条登记如下——19.1 排除（遥测/插件市场/HMR）：otel、session-telemetry-otel、hmr；19.2 条 26 baked OFF：plugin-manager、tool-plugin-manager；M5 Web 入口随行补齐（2026-11-22 裁定，非 19.1 排除）：remote-access；M2+ 映射 backlog（交互式凭证/设置面/命令族/workflow/timer）：credentials、deepseek-account、llm-deepseek-account、settings、config-editor、authorization、commands、command-feedback、command-goal、command-compact、workflow-ptc、tool-workflow、plugin-package-inventory-deepseek、timer；dsh 内部设施结构性缺席：typert、typert-loader、typert-gateway。其余 dsh 包由 M1 合并行覆盖（如 tool-bash/tool-pwsh/jobs 并入 fr-shell 与 fr-tools-builtin，compaction/spill 并入 fr-compaction，web 组并入 fr-tools-builtin）。M2+ 全量品牌映射以本条为逐条对账基线。（2026-11-14 36f 回填：`credentials` 已落地为 fr-credentials 服务缝+fr-credentials-local 本地存储，挂 tui bundle；headless/SDK 不挂交互式凭证库见 4.3 鉴权行，故 M1 默认装配名单不变。）
 46. /feedback 不产生匿名用户 ID（2026-11-09 M2 用户裁 6A，偏离 dsh）：dsh command-feedback 的成功文案为 `Feedback recorded for session <id>\nAnonymous user: <id>.`，匿名 ID 由 dsh-anonymous-user-id（Node `node:crypto`/`node:fs`/`node:path`、`$DSH_HOME/.anonymous-user-id`）生成；PRD 19.1 已排除匿名用户 ID，且 fr 无反馈上传面、匿名 ID 无消费方，故 fr 的成功文案为 `Feedback recorded for session <id>.`；`feedback/record` 事件仍逐字记录（`{text?, category?}`，log-only）。
+
+47. M5 Web 入口装配拆分（2026-11-22 用户裁 B 案，结构裁决）：dsh web 面按 B 案拆分——`fr-web` 只保留 `webserver` + `web-runtime`（+ `frontend-static` child，既裁两行合并）；`connection` / `typert-gateway` / `api-remotes` / `session-controller` / `file-upload` / `session-log-download` 各自成 Web 专项插件或模块（`fr-web-connection` / `fr-web-gateway` / `fr-web-api`）；`remote-access` / `settings` / `workspace` / `schedule` / `agent-preset` / `feedback` / `office-to-pdf` / `plugin-inventory` 为领域服务插件。理由 = PRD 4.5 依赖方向与“一切皆插件”；A 案（单 crate 全合并）否决。`web` profile 行与 4.5 布局同步（4.5 增 12 行）；`fr-web` 与 `fr-web-connection` 的 webServer/connection 互消费用惰性 `ctx.inject`，descriptor 无静态 inject 环。
 
 ### 19.3 wire 层声明
 
@@ -740,7 +758,7 @@ fr headless [TASK] [--session-id <id>] [--json] [--help]
 | **M2 TUI** | fr-tui 全量（18.2） | 1. 18.2 键位表逐项有 TestBackend 测试；2. 审批卡 y/a/n、问题对话框数字直选实测通过；3. 流式 markdown 与 holdback 渲染测试；4. `tmux capture-pane` 实机验证脚本入库；5. 四搬运模块保留出处头注释 |
 | **M3 ACP** | fr-acp + subagent-acp 桥 | 1. 以标准 ACP 客户端完成 initialize/new/prompt/update/permission/close 全流程；2. session/list 分页与 resume 语义测试；3. 委派桥端到端用例 |
 | **M4 SDK** | fr-sdk | 1. 协议帧/错误码/通知逐条符合 18.4 表；2. `session/wait` 覆盖子孙会话 |
-| **M5 web** | 详案附录先行，评审后再动工 | 附录另行评审 |
+| **M5 web** | 详案附录 v3（B 案）先行，评审后再动工 | 附录 v3 §13 九条 + roster 全量 |
 
 每个里程碑收尾：更新生成式文档（tool-catalog / config-catalog 等价物）并与 dsh 同名目录 diff 评审。
 

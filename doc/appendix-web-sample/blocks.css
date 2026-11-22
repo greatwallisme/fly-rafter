@@ -1,0 +1,498 @@
+/* 块级原语：CodeBlock(markdown) + TerminalBlock + DiffBlock + SearchBlock +
+ * ReadBlock + JsonTree 的逐值移植。 */
+
+/* ---------- CodeBlock（markdown 代码块 + sticky banner） ---------- */
+
+.codeBlock {
+  --dsl-code-block-banner-background-color: var(--dsw-alias-markdown-code-block-banner);
+  --dsl-code-block-border-radius: var(--dsw-radius-lg);
+  --dsl-code-block-banner-font: 11px/18px var(--dsw-font-family);
+  --dsl-code-block-content-font: var(--dsw-font-markdown-code-block);
+  --dsl-code-block-background: var(--dsw-alias-markdown-code-block);
+
+  position: relative;
+  margin: 16px 0;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsl-code-block-background);
+  border-radius: var(--dsl-code-block-border-radius);
+}
+
+.codeBlock:not(:last-child) {
+  margin-bottom: 11px;
+}
+
+.codeBlockBannerWrap {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background-color: var(--dsw-alias-bg-base);
+  border-top-left-radius: var(--dsl-code-block-border-radius);
+  border-top-right-radius: var(--dsl-code-block-border-radius);
+}
+
+.codeBlockBanner {
+  background: var(--dsl-code-block-banner-background-color);
+  padding: 9px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font: var(--dsl-code-block-banner-font);
+  border-top-left-radius: var(--dsl-code-block-border-radius);
+  border-top-right-radius: var(--dsl-code-block-border-radius);
+}
+
+.codeBlockInfostring {
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 18px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codeBlockCopy {
+  background-color: rgb(255 255 255 / 0);
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.codeBlock pre {
+  font: var(--dsl-code-block-content-font);
+  padding: 16px;
+  margin: 0 !important;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--dsl-code-block-background);
+  border-bottom-left-radius: var(--dsl-code-block-border-radius);
+  border-bottom-right-radius: var(--dsl-code-block-border-radius);
+}
+
+.codeBlock pre code {
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+
+/* ---------- TerminalBlock ---------- */
+
+.terminalBlock {
+  --dsl-terminal-radius: var(--dsw-radius-lg);
+  --dsl-terminal-line-height: 22px;
+  --dsl-terminal-font: var(--dsw-font-markdown-code-block);
+  --dsl-terminal-gutter: 30px;
+
+  position: relative;
+  margin: 16px 0;
+  padding-left: var(--dsl-terminal-gutter);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-markdown-code-block);
+  border-radius: var(--dsl-terminal-radius);
+  overflow: hidden;
+}
+
+.terminalHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-left: calc(-1 * var(--dsl-terminal-gutter));
+  padding: 9px 14px 9px var(--dsl-terminal-gutter);
+  border-top-left-radius: var(--dsl-terminal-radius);
+  border-top-right-radius: var(--dsl-terminal-radius);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.terminalBlock[data-body] .terminalHeader {
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.terminalHeader::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.terminalHeader::-webkit-scrollbar-track {
+  margin: 6px;
+}
+
+.terminalPrompt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  font: var(--dsl-terminal-font);
+}
+
+.terminalPromptLine {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: var(--dsl-terminal-line-height);
+}
+
+.terminalRunState {
+  position: absolute;
+  left: calc(-1 * var(--dsl-terminal-gutter) + 8px);
+  top: calc(var(--dsl-terminal-line-height) / 2);
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+}
+
+.terminalRunState[data-state='running'] { background: var(--dsw-alias-state-business-primary); }
+.terminalRunState[data-state='ok'] { background: var(--dsw-alias-state-success-primary); }
+.terminalRunState[data-state='error'] { background: var(--dsw-alias-state-error-primary); }
+.terminalRunState[data-state='stopped'] { background: var(--dsw-alias-state-warn-primary); }
+
+.terminalCwd {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.terminalCommand {
+  color: var(--dsw-alias-label-primary);
+}
+
+.terminalStatus {
+  flex: none;
+  position: sticky;
+  top: 0;
+  height: var(--dsl-terminal-line-height);
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xs-13);
+  line-height: var(--dsl-terminal-line-height);
+}
+
+.terminalCopy {
+  flex: none;
+  position: sticky;
+  top: 0;
+  background-color: var(--dsw-alias-markdown-code-block);
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  font: var(--dsw-font-xs-13);
+  line-height: var(--dsl-terminal-line-height);
+}
+
+.terminalOutput {
+  max-height: var(--dsl-terminal-output-max-height, none);
+  padding: 12px 14px 12px 0;
+  font: var(--dsl-terminal-font);
+  overflow-x: auto;
+  overflow-y: auto;
+}
+
+.terminalOutput::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.terminalOutput::-webkit-scrollbar-track {
+  margin: 6px;
+}
+
+.terminalLine {
+  min-height: var(--dsl-terminal-line-height);
+  white-space: pre;
+  overflow-wrap: anywhere;
+}
+
+.terminalEmpty {
+  padding: 12px 14px 12px 0;
+  font: var(--dsl-terminal-font);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ---------- DiffBlock ---------- */
+
+.diffBlock {
+  overflow: hidden;
+  background: var(--dsw-alias-markdown-code-block);
+  border-radius: var(--dsw-radius-lg);
+  margin: 16px 0;
+}
+
+.diffBody {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
+  padding: 6px 0 20px;
+  font: var(--dsw-font-markdown-code-block);
+  overflow-x: auto;
+}
+
+.diffLine {
+  box-sizing: border-box;
+  min-height: 1lh;
+  padding: 0 22px;
+  white-space: pre;
+}
+
+.diffPath {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.diffGap {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.diffLine.del::before {
+  content: '- ';
+}
+
+.diffLine.del {
+  color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-code-diff-deleted);
+  box-shadow: inset 3px 0 0 var(--dsw-alias-state-error-primary);
+}
+
+.diffLine.add::before {
+  content: '+ ';
+}
+
+.diffLine.add {
+  color: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-code-diff-added);
+  box-shadow: inset 3px 0 0 var(--dsw-alias-state-success-primary);
+}
+
+.diffLine.ctx {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.diffExpand {
+  display: block;
+  width: 100%;
+  padding: 0 22px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.diffExpand:hover {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* ---------- SearchBlock ---------- */
+
+.searchBlock {
+  --dsl-search-radius: var(--dsw-radius-lg);
+  --dsl-search-line-height: 22px;
+
+  position: relative;
+  margin: 16px 0;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-markdown-code-block);
+  border-radius: var(--dsl-search-radius);
+}
+
+.searchHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  background: var(--dsw-alias-markdown-code-block-banner);
+  border-top-left-radius: var(--dsl-search-radius);
+  border-top-right-radius: var(--dsl-search-radius);
+}
+
+.searchSummary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.searchCopy {
+  flex: none;
+  background-color: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  font: var(--dsw-font-xs-13);
+}
+
+.searchBody {
+  padding: 8px 14px 12px 0;
+  font: var(--dsw-font-markdown-code-block);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.searchLine {
+  min-height: var(--dsl-search-line-height);
+  padding-left: 14px;
+  white-space: pre;
+}
+
+.searchLineNumber {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchFileHeader {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding-left: 14px;
+  min-height: var(--dsl-search-line-height);
+  font: var(--dsw-font-markdown-code-block);
+}
+
+.searchPath {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.searchCount {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ---------- ReadBlock ---------- */
+
+.readBlock {
+  background: var(--dsw-alias-markdown-code-block);
+  border-radius: var(--dsw-radius-lg);
+  margin: 16px 0;
+  padding: 12px 14px;
+  font: var(--dsw-font-markdown-code-block);
+  overflow-x: auto;
+}
+
+.readLine {
+  display: flex;
+  min-height: 1lh;
+  white-space: pre;
+}
+
+.readGutter {
+  flex: none;
+  width: 34px;
+  margin-right: 12px;
+  text-align: right;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+}
+
+.readContent {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+}
+
+.readExpand {
+  display: block;
+  width: 100%;
+  padding: 0 0 0 calc(34px + 12px);
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.readExpand:hover {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* ---------- JsonBlock / JsonTree ---------- */
+
+.jsonTree {
+  --json-tree-property: #881391;
+  --json-tree-string: #c41a16;
+  --json-tree-number: #1c00cf;
+  --json-tree-keyword: #1c00cf;
+  --json-tree-punctuation: #202124;
+  --json-tree-icon: #5f6368;
+  --json-tree-hover: rgb(60 64 67 / 4%);
+
+  min-width: 0;
+  overflow: auto;
+  position: relative;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  font: 12px/16px var(--ds-font-family-code);
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+}
+
+body[data-ds-dark-theme] .jsonTree {
+  --json-tree-property: #5db0d7;
+  --json-tree-string: #f28b82;
+  --json-tree-number: #99c8ff;
+  --json-tree-keyword: #99c8ff;
+  --json-tree-punctuation: #e8eaed;
+  --json-tree-icon: #9aa0a6;
+  --json-tree-hover: rgb(232 234 237 / 5%);
+}
+
+.jsonTreeContainer {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 8px 8px 8px;
+  white-space: pre;
+}
+
+.jsonTreeRow {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 16px;
+  margin: 0;
+  padding: 0 0 0 10px;
+  list-style: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.jsonChildren {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jsonKey { color: var(--json-tree-property); }
+.jsonStr { color: var(--json-tree-string); }
+.jsonNum { color: var(--json-tree-number); }
+.jsonKeyword { color: var(--json-tree-keyword); }
+.jsonPunct { color: var(--json-tree-punctuation); }
+
+.jsonBlockWrap {
+  margin: 4px 0 4px 4px;
+}
+
+.jsonBlockLabel {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  margin-bottom: 2px;
+}
+
+/* 披露行展开体（bindDisclosures 以 hidden 属性切换） */
+.disclosureBody { min-width: 0; }

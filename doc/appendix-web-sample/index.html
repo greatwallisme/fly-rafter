@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fly Rafter</title>
+    <link rel="stylesheet" href="./tokens.css" />
+    <link rel="stylesheet" href="./theme.css" />
+    <link rel="stylesheet" href="./layout.css" />
+    <link rel="stylesheet" href="./sidebar.css" />
+    <link rel="stylesheet" href="./conversation.css" />
+    <link rel="stylesheet" href="./chat.css" />
+    <link rel="stylesheet" href="./composer.css" />
+    <link rel="stylesheet" href="./tool.css" />
+    <link rel="stylesheet" href="./blocks.css" />
+    <link rel="stylesheet" href="./logview.css" />
+    <link rel="stylesheet" href="./modals.css" />
+  </head>
+  <body>
+    <div id="root">
+      <div class="frame" id="frame">
+        <!-- ============ sidebar column ============ -->
+        <div class="sidebarCol">
+          <div class="sbRoot" id="sidebarRoot">
+            <div class="logoRow" id="logoRow">
+              <button type="button" class="brand brandWide" id="brandNewSession" aria-label="新会话">
+                <span class="brandIdentity" aria-hidden="true">
+                  <span class="brandMark">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M22.4 0.57c-0.26-0.09-0.33 0.15-0.46 0.28-0.05 0.05-0.09 0.1-0.12 0.15-0.31 0.42-0.7 0.72-1.24 0.77-0.76 0.1-1.37 0.48-1.88 1.19-0.18-0.73-0.6-1.12-1.2-1.33-0.31-0.12-0.63-0.25-0.85-0.56-0.16-0.23-0.2-0.48-0.28-0.74-0.05-0.15-0.1-0.31-0.26-0.33-0.18-0.03-0.25 0.13-0.32 0.27-0.28 0.55-0.4 1.16-0.39 1.78 0.03 1.38 0.61 2.48 1.78 3.23 0.14 0.08 0.17 0.17 0.13 0.3-0.07 0.28-0.16 0.56-0.25 0.83-0.05 0.18-0.13 0.22-0.32 0.15-0.65-0.26-1.2-0.65-1.69-1.12-0.83-0.8-1.57-1.68-2.51-2.37-0.22-0.16-0.44-0.31-0.66-0.46-0.95-0.92 0.12-1.68 0.37-1.77 0.26-0.09 0.09-0.42-0.75-0.41-0.84 0-1.61 0.29-2.59 0.66-0.15 0.06-0.3 0.1-0.45 0.13-0.89-0.17-1.82-0.2-2.78-0.1-1.82 0.21-3.27 1.06-4.34 2.53C-0.22 5.41-0.52 7.42-0.15 9.51c0.39 2.2 1.51 4.03 3.24 5.45 1.79 1.48 3.86 2.21 6.21 2.07 1.43-0.08 3.02-0.27 4.82-1.79 0.45 0.23 0.93 0.31 1.72 0.38 0.61 0.06 1.19-0.03 1.65-0.12 0.7-0.15 0.66-0.81 0.4-0.93-2.08-0.97-1.62-0.58-2.03-0.9 1.05-1.25 2.67-3.47 3.21-6.58 0.06-0.39 0.12-0.92 0.11-1.23-0.01-0.19 0.03-0.26 0.22-0.31 0.52-0.14 1.01-0.38 1.45-0.75 1.24-0.98 1.63-2.25 1.58-3.71-0.01-0.22-0.06-0.44-0.31-0.53ZM11.18 14.45c-2.02-1.72-3-2.36-3.4-2.38-0.38-0.02-0.31 0.44-0.23 0.74 0.09 0.3 0.2 0.51 0.36 0.77 0.11 0.18 0.19 0.43-0.11 0.58-0.65 0.33-1.78-0.35-1.83-0.39-1.32-0.92-2.41-2-3.18-3.4-0.75-1.34-1.19-2.79-1.26-4.32-0.02-0.38 0.09-0.51 0.46-0.58 0.49-0.09 0.99-0.11 1.48-0.04 2.05 0.3 3.81 1.24 5.27 2.89 0.84 0.97 1.47 2.1 2.13 3.17 0.69 1.1 1.44 2.11 2.39 2.92 0.34 0.3 0.6 0.52 0.86 0.67-0.77 0.09-2.06 0.1-2.94-0.44l0 0.01Z"/>
+                      <circle cx="12.14" cy="8.26" r="0.3"/>
+                    </svg>
+                  </span>
+                  <span class="brandName">Fly Rafter</span>
+                </span>
+              </button>
+              <button type="button" class="iconButton toggle" id="sidebarToggle" aria-label="收起侧边栏">
+                <svg class="panelIcon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+                  <path d="M6 2.5v11"/>
+                </svg>
+              </button>
+            </div>
+
+            <button type="button" class="newSession" id="newSessionBtn">
+              <span class="newSessionLabelMask"><span class="newSessionContent">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M7 2.5v9M2.5 7h9" stroke-linecap="round"/>
+                </svg>
+                <span class="newSessionLabel newSessionLabelWide">新会话</span>
+              </span></span>
+              <span class="newSessionShortcut" aria-hidden="true"><kbd class="keyCap">⌘</kbd><kbd class="keyCap">N</kbd></span>
+            </button>
+
+            <nav class="panelList" aria-label="全局面板">
+              <button type="button" class="panelRow panelActive" data-panel="chat" aria-current="page">
+                <span class="panelGlyph" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M13.5 8.2c0 2.7-2.46 4.8-5.5 4.8-.62 0-1.22-.09-1.78-.26L3 14l.62-2.1C2.6 11.05 2 9.7 2 8.2 2 5.5 4.46 3.4 7.5 3.4s6 2.1 6 4.8Z" stroke-linejoin="round"/></svg>
+                </span>
+                <span class="panelTitle wide">对话</span>
+              </button>
+              <button type="button" class="panelRow" data-panel="trajectory">
+                <span class="panelGlyph" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 3h11M2.5 8h8M2.5 13h5.5" stroke-linecap="round"/></svg>
+                </span>
+                <span class="panelTitle wide">轨迹</span>
+              </button>
+              <button type="button" class="panelRow" data-panel="log">
+                <span class="panelGlyph" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M3 2.5h10v11H3z" stroke-linejoin="round"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3" stroke-linecap="round"/></svg>
+                </span>
+                <span class="panelTitle wide">日志</span>
+              </button>
+              <button type="button" class="panelRow" data-panel="settings">
+                <span class="panelGlyph" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" stroke-linecap="round"/></svg>
+                </span>
+                <span class="panelTitle wide">设置</span>
+              </button>
+            </nav>
+
+            <!-- ============ workspace / session browser ============ -->
+            <div class="regionArea">
+              <div class="wbRoot" id="wbRoot">
+                <div class="sectionHeader">
+                  <span class="sectionLabel">工作区</span>
+                  <div class="searchSlot searchSlotExpanded">
+                    <div class="search searchExpanded">
+                      <button type="button" class="searchButton" aria-label="搜索会话">
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="6.2" cy="6.2" r="3.9"/><path d="m9.4 9.4 2.6 2.6" stroke-linecap="round"/></svg>
+                      </button>
+                      <input class="searchInput" id="sessionSearch" type="text" placeholder="搜索会话名称" />
+                      <button type="button" class="clearButton hidden" id="searchClear" aria-label="清除搜索">
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="m3 3 6 6M9 3l-6 6" stroke-linecap="round"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="headerActions">
+                    <button type="button" class="iconButton" aria-label="视图选项" title="视图选项">
+                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2 4h10M2 7h10M2 10h10" stroke-linecap="round"/></svg>
+                    </button>
+                    <button type="button" class="iconButton" aria-label="添加工作区" title="添加工作区">
+                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9" stroke-linecap="round"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="listArea">
+                  <div class="treeBody">
+                    <div class="list" id="sessionList"><!-- rows rendered by app.js --></div>
+                    <div class="fade" aria-hidden="true"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="footArea">
+              <div class="footerActions"></div>
+              <div class="settingsArea">
+                <button type="button" class="panelRow" data-panel="settings" style="width:100%">
+                  <span class="panelGlyph" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" stroke-linecap="round"/></svg>
+                  </span>
+                  <span class="panelTitle wide">设置</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ center column ============ -->
+        <div class="centerCol">
+          <!-- conversation main panel -->
+          <div class="convRoot" id="convRoot" data-phase="active">
+            <header class="header" id="convHeader">
+              <div class="headerLeading"></div>
+              <div class="titleRow">
+                <div class="titleCluster">
+                  <nav class="crumbs" aria-label="会话层级">
+                    <span class="crumbSeg"><span class="crumb crumbCurrent" id="crumbTitle">重做 Web 样本页</span></span>
+                  </nav>
+                  <div class="headerActions"></div>
+                </div>
+                <div class="headerUtilities"></div>
+                <div class="headerCorner"></div>
+              </div>
+              <div class="tabs" role="tablist" data-conversation-tabs="">
+                <button type="button" class="tab tabActive" role="tab" aria-selected="true" data-view="chat">对话</button>
+                <button type="button" class="tab" role="tab" aria-selected="false" data-view="trajectory">轨迹</button>
+              </div>
+            </header>
+
+            <div class="body">
+              <div class="scrollBody" data-conversation-scroll="" id="convScroll">
+                <!-- ============ CHAT VIEW ============ -->
+                <div class="viewArea chatFrame" id="viewChat">
+                  <div class="chatRoot">
+                    <div class="chatScroll">
+                      <div class="chatColumn" data-chat-flow="" id="chatColumn"><!-- rows by app.js --></div>
+                      <div class="turnSpacer" data-chat-turn-spacer aria-hidden="true"></div>
+                    </div>
+                  </div>
+                  <div class="toBottomSlot" id="toBottomSlot" hidden>
+                    <button type="button" class="toBottom" aria-label="回到底部" id="toBottomBtn">
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- ============ TRAJECTORY VIEW ============ -->
+                <div class="viewArea trajSplit" id="viewTrajectory" hidden>
+                  <div class="trajTablePane">
+                    <div class="trajToolbar">
+                      <div class="trajToolbarInner">
+                        <div class="trajActions">
+                          <button type="button" class="trajToggle" aria-pressed="true">时间戳</button>
+                          <button type="button" class="trajToggle" aria-pressed="true">用量</button>
+                          <button type="button" class="trajToggle" aria-pressed="false">换行</button>
+                        </div>
+                      </div>
+                    </div>
+                    <div id="trajBody"><!-- turn blocks by app.js --></div>
+                  </div>
+                </div>
+
+                <!-- ============ LOG VIEW (session JSONL) ============ -->
+                <div class="viewArea" id="viewLog" hidden>
+                  <div class="logPane">
+                    <div class="logToolbar">
+                      <div class="trajToolbarInner">
+                        <span class="logFileLabel" id="logFileName">~/.fly-rafter/sessions/2026-11-22-sample.jsonl</span>
+                        <div class="trajActions" style="margin-left:auto">
+                          <div class="search searchExpanded" style="width:220px;border:0.5px solid var(--dsw-alias-border-l4)">
+                            <input class="searchInput" id="logSearch" type="text" placeholder="全文搜索" style="opacity:1;pointer-events:auto;position:static" />
+                          </div>
+                          <button type="button" class="trajToggle" id="logPrettyToggle" aria-pressed="false">Pretty JSON</button>
+                          <button type="button" class="trajToggle" id="logDownload">下载</button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="logTypeBar" id="logTypeBar"><!-- type filter chips by app.js --></div>
+                    <div class="logList" id="logList"><!-- lines by app.js --></div>
+                  </div>
+                </div>
+
+                <!-- ============ SETTINGS VIEW (placeholder page) ============ -->
+                <div class="viewArea" id="viewSettings" hidden>
+                  <div class="pmPage">
+                    <div class="pageHead">
+                      <div class="pageHeading">
+                        <h1 class="pageTitle">设置</h1>
+                        <p class="pageIntro">外观、模型与审批行为在此配置（样本仅示意布局）</p>
+                      </div>
+                    </div>
+                    <div class="pmCards">
+                      <div class="card pmCardRow">
+                        <div class="cardIcon">
+                          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18M4.3 4.3l1.7 1.7M14 14l1.7 1.7M15.7 4.3 14 6M6 14l-1.7 1.7" stroke-linecap="round"/></svg>
+                        </div>
+                        <div class="cardMain">
+                          <div class="titleRow"><span class="cardTitle">外观</span></div>
+                          <div class="cardDesc">主题（浅色 / 深色）、正文字号、代码字号、字体族</div>
+                        </div>
+                        <div class="cardEnd">
+                          <label class="switchRow">
+                            <span class="switchLabel">深色模式</span>
+                            <span class="switch"><input type="checkbox" id="darkSwitch" checked /><span class="switchThumb"></span></span>
+                          </label>
+                        </div>
+                      </div>
+                      <div class="card pmCardRow">
+                        <div class="cardIcon">
+                          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="M6 8.5h8M6 11.5h5" stroke-linecap="round"/></svg>
+                        </div>
+                        <div class="cardMain">
+                          <div class="titleRow"><span class="cardTitle">模型</span></div>
+                          <div class="cardDesc">提供方与模型的默认选择、超时与重试策略</div>
+                        </div>
+                      </div>
+                      <div class="card pmCardRow">
+                        <div class="cardIcon">
+                          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M10 2.5 3.5 6v8L10 17.5 16.5 14V6L10 2.5Z" stroke-linejoin="round"/><path d="M10 8v4M8 10h4" stroke-linecap="round"/></svg>
+                        </div>
+                        <div class="cardMain">
+                          <div class="titleRow"><span class="cardTitle">审批</span></div>
+                          <div class="cardDesc">会话内审批预设（只读 / 接受编辑 / 全部）；拒绝即不可用，绝不静默放行</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- ============ COMPOSER SEAT (sticky) ============ -->
+                <div class="composerSeat" data-composer-seat="">
+                  <div class="composerStack" id="composerStack">
+                    <!-- approval takeover sample -->
+                    <div class="qcFrame" id="approvalCard" hidden>
+                      <div class="qcCard">
+                        <div class="qcHeader">
+                          <div class="qcHeadingBlock">
+                            <div class="qcEyebrow">审批请求</div>
+                            <h3 class="qcTitle">允许执行命令？</h3>
+                            <p class="qcDetail" style="margin:0 2px 8px"><code class="qcCode">cargo test -p fr-web</code></p>
+                          </div>
+                          <div class="qcHeaderActions">
+                            <button type="button" class="iconButton qcIconBtn" aria-label="最小化">
+                              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 7h8" stroke-linecap="round"/></svg>
+                            </button>
+                            <button type="button" class="iconButton qcIconBtn" id="approvalDismiss" aria-label="稍后处理">
+                              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7" stroke-linecap="round"/></svg>
+                            </button>
+                          </div>
+                        </div>
+                        <div class="qcOptions">
+                          <button type="button" class="qcOption qcOptionActive" data-approval="allow">
+                            <span class="qcOptionMark qcOptionRadio"></span>
+                            <span class="qcOptionMain"><span class="qcOptionTitle">允许一次</span><span class="qcOptionDesc">仅本条命令获得 ‘allowed-once’ 授予；无持久 allow-list</span></span>
+                          </button>
+                          <button type="button" class="qcOption" data-approval="reject">
+                            <span class="qcOptionMark qcOptionRadio"></span>
+                            <span class="qcOptionMain"><span class="qcOptionTitle">拒绝</span><span class="qcOptionDesc">应答链缺席或失败时按 ‘unavailable’ 处理（fail-closed）</span></span>
+                          </button>
+                        </div>
+                        <div class="qcFooter">
+                          <span class="qcProgress">1 / 1</span>
+                          <div class="qcFooterActions">
+                            <button type="button" class="button buttonOutline qcBtn">取消</button>
+                            <button type="button" class="button buttonPrimary qcBtn" data-approval="allow">提交</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- todo dock -->
+                    <div class="todoDock" id="todoDock">
+                      <button type="button" class="todoHeader" id="todoHeader">
+                        <span class="lead" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="m2.5 7.5 3 3 6-7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                        <span class="todoTitle">任务</span>
+                        <span class="todoProgress">2 已完成 · 1 进行中 · 1 待处理</span>
+                        <span class="chevron" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3.5 5.5 3.5 3.5 3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                      </button>
+                      <ul class="todoList" id="todoList">
+                        <li class="todoItem"><span class="todoMark todoDone" aria-hidden="true"></span><span class="todoText todoTextDone">重建 dsh 令牌表（static / alias / specific / 字体阶梯）</span></li>
+                        <li class="todoItem"><span class="todoMark todoDone" aria-hidden="true"></span><span class="todoText todoTextDone">三栏框架 + 侧栏（AppFrame 列解算 264/280/420/56、1024 自动收起）</span></li>
+                        <li class="todoItem"><span class="todoMark todoActive" aria-hidden="true"></span><span class="todoText">对话视图 + 输入卡（工具行 / 思考 / IN-OUT 卡 / 终端卡 / diff 卡）</span></li>
+                        <li class="todoItem"><span class="todoMark todoPending" aria-hidden="true"></span><span class="todoText">右栏面板（文件树 / 终端 / 交接卡）与拖拽手柄</span></li>
+                      </ul>
+                    </div>
+
+                    <!-- input card -->
+                    <div class="inputBarRoot">
+                      <div class="inputCard" id="inputCard">
+                        <div class="inputScroll">
+                          <div class="inputGrow">
+                            <div class="input" id="composerInput" contenteditable="true" role="textbox" aria-multiline="true" aria-label="消息输入"></div>
+                            <div class="placeholder" id="composerPlaceholder">发消息或创建任务, / 调用指令, @ 文件或对话</div>
+                          </div>
+                        </div>
+                        <div class="row">
+                          <div class="tools">
+                            <button type="button" class="add" aria-label="添加文件或调用指令">
+                              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9" stroke-linecap="round"/></svg>
+                            </button>
+                            <button type="button" class="chip" aria-label="Plan 模式">Plan</button>
+                            <button type="button" class="chip" aria-label="只读模式">只读</button>
+                          </div>
+                          <div class="trailing">
+                            <span class="statsPill" id="ctxMeter" title="上下文已用">
+                              <svg class="ctxRing" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                                <circle class="track" cx="8" cy="8" r="6.4"></circle>
+                                <circle class="fill" id="ctxArc" cx="8" cy="8" r="6.4" stroke-dasharray="40.2" stroke-dashoffset="18.1"></circle>
+                              </svg>
+                              上下文 55%
+                            </span>
+                            <span class="statsPill" id="statsPill" title="会话统计">
+                              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2 11.5h10M3.5 9V6.5M7 9V3.5M10.5 9v-4" stroke-linecap="round"/></svg>
+                              3 轮 7 步 · 缓存命中 86%
+                            </span>
+                            <button type="button" class="primary" id="sendBtn" aria-label="发送消息" disabled>
+                              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 13V3.5M3.8 7.2 8 3l4.2 4.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="widthHandle" data-side="left" aria-hidden="true"></div>
+              <div class="widthHandle" data-side="right" aria-hidden="true"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ rightbar column (track) ============ -->
+        <div class="rightbarCol">
+          <div class="srPanel" id="rightPanel" hidden>
+            <div class="tabStrip">
+              <button type="button" class="srt srtActive">文件</button>
+              <button type="button" class="srt">终端</button>
+              <button type="button" class="srt">交接</button>
+              <div style="flex:1"></div>
+              <button type="button" class="iconButton" id="rightFullscreen" aria-label="全屏面板">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 5.5v-3h3M11.5 8.5v3h-3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <button type="button" class="iconButton" id="rightClose" aria-label="关闭面板">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3.5 3.5 7 7M10.5 3.5l-7 7" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <div class="filesHeader">
+              <span class="pathLabel">~/project/fly-rafter</span>
+              <div style="flex:1"></div>
+              <button type="button" class="iconButton" aria-label="重新加载">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M11.5 7a4.5 4.5 0 1 1-1.3-3.2M11.5 2v2.5H9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+            <div class="filesBody">
+              <ul class="level">
+                <li class="item"><button type="button" class="row"><span class="slotIcon chev" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M3 1.5 7.5 5 3 8.5Z"/></svg></span><span class="slotIcon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" stroke-linejoin="round"/></svg></span><span class="rowText">crates</span></button>
+                  <ul class="level">
+                    <li class="item"><button type="button" class="row"><span class="slotIcon chevOpen" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M3 1.5 7.5 5 3 8.5Z"/></svg></span><span class="slotIcon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" stroke-linejoin="round"/></svg></span><span class="rowText">fr-web</span></button>
+                      <ul class="level">
+                        <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="slotIcon fileIcon-rs" aria-hidden="true">RS</span><span class="rowText">plugin.rs</span></button></li>
+                        <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="slotIcon fileIcon-rs" aria-hidden="true">RS</span><span class="rowText">assets.rs</span></button></li>
+                        <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="fileIconHtml" aria-hidden="true">&lt;&gt;</span><span class="rowText">index.html</span></button></li>
+                      </ul>
+                    </li>
+                    <li class="item"><button type="button" class="row"><span class="slotIcon chev" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M3 1.5 7.5 5 3 8.5Z"/></svg></span><span class="slotIcon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" stroke-linejoin="round"/></svg></span><span class="rowText">fr-agent-loop</span></button></li>
+                  </ul>
+                </li>
+                <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="fileIconMd" aria-hidden="true">MD</span><span class="rowText">CLAUDE.md</span></button></li>
+                <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="slotIcon fileIcon-rs" aria-hidden="true">RS</span><span class="rowText">Cargo.toml</span></button></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- drag handles -->
+        <div class="handle" data-side="sidebar" id="handleSidebar" style="left:280px" aria-hidden="true"></div>
+        <div class="handle" data-side="rightbar" id="handleRightbar" aria-hidden="true"></div>
+      </div>
+    </div>
+
+    <!-- toast -->
+    <div class="toastWrap" id="toastWrap" aria-live="polite"></div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
