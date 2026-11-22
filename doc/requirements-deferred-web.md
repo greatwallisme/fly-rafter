@@ -1,7 +1,6 @@
-# 延后需求块（暂不导入 KLL）
+# 延后需求块（已导入 KLL，2026-11-22）
 
-REQ-FR-WEB（Web 入口）——用户裁决 2026-10-21（Q2 B）：本期不导入 knowledge/requirements；M5 详案附录定稿后再补导入。
-原始草稿块保留如下，届时移回 doc/requirements-intake.md 走 import 管线。
+REQ-FR-WEB（Web 入口）——原用户裁决 2026-10-21（Q2 B）：本期不导入；M5 详案附录定稿后再补导入。**2026-11-22 附录 v3 评审通过，本块已移回 doc/requirements-intake.md 走 import 管线并导入 knowledge/requirements（Open Questions 两项已由附录 v3 回答并写入需求体）。本文件仅存档。**
 
 <!-- agent-spec:requirement id=REQ-FR-WEB title="Web 入口" tags=web,entry source=doc/prd.md -->
 ## Problem
