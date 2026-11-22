@@ -19,6 +19,7 @@ tags: [builtin-tools, tools]
 - [REQ-FR-BUILTIN-TOOLS-4] ask 类工具（ask_user_question 等）在 headless 下 MUST fail-closed。
 - [REQ-FR-BUILTIN-TOOLS-5] MUST NOT 实现 plugin_market。
 - [REQ-FR-BUILTIN-TOOLS-6] web_search 与 web_fetch MUST 支持 provider 可换（deepseek-official / exa / perplexity / http 适配位）。
+- [REQ-FR-BUILTIN-TOOLS-7] attachments 服务面文件宿主路径选择子 MUST（2026-11-22 缺陷修复补遗，dsh attachment fileHostPath 对位）：`attachments` face 暴露 `METHOD_FILE_HOST_PATH`（fr-wire 方法号 9；既有 1-8 不动）——`{ref: FileAttachmentRef}` → `{path: string|null}`，返回存储根内该逐字文件对象的宿主路径（fr-attachment `LocalFileStore::file_host_path` 已有实现，本条款补 wire 暴露义务）；无效引用拒绝为 ATTACHMENT_NOT_FOUND 族错误（与 READ_FILE 同族）；owner 侧本地选择子以等值钉测绑定 fr-wire 表；消费者（provider adapter 投影链）经该选择子 + fs face `processPathFromHostPath` 完成 file 句柄文本路径解析（REQ-FR-LLM-14）。
 
 ## Scenarios
 
@@ -51,6 +52,23 @@ Rule: REQ-FR-BUILTIN-TOOLS-3 — ripgrep 解析
   假设 FR_RIPGREP 指向一个 rg 可执行文件
   当 调用 grep 工具时
   那么 使用该指认的 rg 执行并返回结果
+
+Rule: REQ-FR-BUILTIN-TOOLS-7 — attachments 文件宿主路径选择子
+
+场景: fileHostPath 返回存储路径
+  假设 一个逐字文件对象已由 saveFile 提交（digest 内容寻址）
+  当 以其 FileAttachmentRef require attachments 面 METHOD_FILE_HOST_PATH 时
+  那么 回包 path 为存储根内该对象的真实宿主路径
+
+场景: fileHostPath 无效引用拒绝
+  假设 digest 与字节不对应的畸形引用
+  当 require attachments 面 METHOD_FILE_HOST_PATH 时
+  那么 拒绝为 ATTACHMENT_NOT_FOUND 族错误而非回空路径
+
+场景: fileHostPath 方法号与 fr-wire 表等值
+  假设 fr-attachment 本地选择子常量
+  当 与 fr-wire services 表 METHOD_FILE_HOST_PATH 比对时
+  那么 两值等值（等值钉测绑定）
 
 Rule: REQ-FR-BUILTIN-TOOLS-4 — ask 类 fail-closed
 
@@ -2088,6 +2106,7 @@ Rule: REQ-FR-BUILTIN-TOOLS-1 — 工具目录逐行枚举（catalog 生成）
 - doc/prd.md#17: 内置工具清单与关键语义；参数级 schema 权威来源 docs/tool-catalog.md
 - doc/prd.md#22: ripgrep 分发对策
 - confidence: high（清单级；参数级以 catalog 为权威）
+- BUILTIN-TOOLS-7（2026-11-22 缺陷修复补遗）：dsh packages/attachment/attachment/src/index.ts fileHostPath + attachment-local storedFilePath；fr 侧 LocalFileStore::file_host_path（fr-attachment local.rs）已实现未暴露，本条款补 wire 暴露义务
 
 ## Open Questions
 

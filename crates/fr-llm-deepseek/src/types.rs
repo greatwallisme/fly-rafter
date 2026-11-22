@@ -248,6 +248,14 @@ pub type ResolveAuthCallback =
 /// `resolveImageAccess`).
 pub type ImageAccessCallback =
     Arc<dyn Fn(&ImageAttachmentRef) -> Option<ImageAttachmentAccess> + Send + Sync>;
+/// Execution-world path resolution for one durable file reference (the
+/// dsh `fileReadPath` closure).
+///
+/// The chain is attachments `fileHostPath` + the fs face's
+/// `processPathFromHostPath`; `None` keeps the no-path handle arm — a
+/// failed resolution never fails the request.
+pub type FileReadPathCallback =
+    Arc<dyn Fn(&fr_wire::FileAttachmentRef) -> Option<String> + Send + Sync>;
 /// Plugin-contributed request-field preparation (dsh `prepareExtensions`;
 /// the no-op default applies when `None`).
 pub type PrepareExtensionsCallback =
@@ -291,6 +299,10 @@ pub struct Dependencies {
     /// Execution-world access resolution shared with serialization (dsh
     /// `resolveImageAccess`; `None` projects offload text without paths).
     pub image_access: Option<ImageAccessCallback>,
+    /// Durable file path resolution behind the file-consumption
+    /// projection (dsh `fileReadPath`; `None` answers every reference
+    /// with the no-path handle arm).
+    pub file_read_path: Option<FileReadPathCallback>,
     /// Prepare the official API's plugin-contributed top-level fields;
     /// `None` is the no-op production default.
     pub prepare_extensions: Option<PrepareExtensionsCallback>,
@@ -323,6 +335,7 @@ impl Dependencies {
             resolve_files: None,
             attachments: None,
             image_access: None,
+            file_read_path: None,
             prepare_extensions: None,
             fetch,
             now_ms: Arc::new(|| {
@@ -357,6 +370,7 @@ impl std::fmt::Debug for Dependencies {
             .field("resolve_files", &self.resolve_files.is_some())
             .field("attachments", &self.attachments.is_some())
             .field("image_access", &self.image_access.is_some())
+            .field("file_read_path", &self.file_read_path.is_some())
             .field("prepare_extensions", &self.prepare_extensions.is_some())
             .finish_non_exhaustive()
     }

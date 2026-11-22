@@ -697,6 +697,12 @@ fn transport_error(message: &str) -> LlmError {
 /// the caller (Q84-B2: order, duplication, and loss are all harmless).
 pub type Notify = Arc<dyn Fn(Option<&str>, &str) + Send + Sync>;
 
+/// Execution-world path resolution for one durable file reference (the
+/// dsh `fileReadPath` closure behind `file_request_text` and the
+/// dispatch projection; `None` keeps the no-path handle arm).
+pub type FileReadPathResolver =
+    Arc<dyn Fn(&fr_wire::content::FileAttachmentRef) -> Option<String> + Send + Sync>;
+
 /// A notification sink that drops every notification (tests and the
 /// no-vtable arm).
 #[must_use]
@@ -1503,6 +1509,10 @@ pub struct GenerationService {
     prepared: Arc<Mutex<HashMap<String, Arc<PreparedBinding>>>>,
     prepared_counter: AtomicU64,
     hub: GenerationHub,
+    /// Durable file path resolution behind `file_request_text` (the dsh
+    /// `fileReadPath` closure; `None` answers every reference with the
+    /// no-path handle arm).
+    file_read_path: Option<FileReadPathResolver>,
 }
 
 /// The registry size for the Debug face (a poisoned lock still reports).
@@ -1530,7 +1540,15 @@ impl GenerationService {
             prepared: Arc::clone(&prepared),
             prepared_counter: AtomicU64::new(0),
             hub: GenerationHub::new(notify, prepared),
+            file_read_path: None,
         }
+    }
+
+    /// Installs the durable file path resolver behind `file_request_text`
+    /// (the dsh `fileReadPath` closure). The shell installs the wire
+    /// chain at activation; tests may install a stub.
+    pub fn set_file_read_path(&mut self, resolve: FileReadPathResolver) {
+        self.file_read_path = Some(resolve);
     }
 
     /// Registers one route's source (the channel-side registration
@@ -1657,14 +1675,18 @@ impl GenerationService {
     }
 
     /// Resolves the exact file handle text one durable file occurrence
-    /// contributes to requests (the dsh `fileRequestText`). The
-    /// attachments path resolver is not wired into dispatch yet, so the
-    /// face answers the no-path arm — the same text the unwired
-    /// projection would send; the wiring slice upgrades the answer and
-    /// the meter follows automatically.
+    /// contributes to requests (the dsh `fileRequestText`). The resolver
+    /// is the same execution-world chain the dispatch projection uses
+    /// (`file_read_path`), so the meter prices the text the requests
+    /// actually carry; a `None` answer keeps the no-path arm (dsh
+    /// `fileReadPath` undefined).
     #[must_use]
     pub fn file_request_text(&self, reference: &fr_wire::content::FileAttachmentRef) -> String {
-        crate::projection::file_handle_text(reference, None)
+        let readonly_path = self
+            .file_read_path
+            .as_ref()
+            .and_then(|resolve| resolve(reference));
+        crate::projection::file_handle_text(reference, readonly_path.as_deref())
     }
 
     /// Starts one generation and returns its id.
@@ -3030,10 +3052,11 @@ mod tests {
     }
 
     /// The token-meter's file-text face answers the no-path handle at
-    /// the service level too (the dispatch projection is not wired).
+    /// the service level when no resolver is installed (the dsh
+    /// `fileReadPath` undefined arm), and the resolved arm when one is.
     #[test]
     fn file_request_text_serves_the_no_path_handle() {
-        let service = GenerationService::new(crate::generation::quiet_notify());
+        let mut service = GenerationService::new(crate::generation::quiet_notify());
         let reference = fr_wire::content::FileAttachmentRef {
             attachment_id: fr_wire::ids::AttachmentId::new("a1"),
             name: "report.txt".to_owned(),
@@ -3046,6 +3069,16 @@ mod tests {
         assert_eq!(
             parsed["text"],
             crate::projection::file_handle_text(&reference, None)
+        );
+
+        // The resolver installed, the same face answers the resolved arm
+        // (the meter prices the text the requests actually carry).
+        service.set_file_read_path(Arc::new(|_reference| Some("/exec/notes.txt".to_owned())));
+        let reply = serve(&service, METHOD_FILE_REQUEST_TEXT, &payload).expect("file text");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["text"],
+            crate::projection::file_handle_text(&reference, Some("/exec/notes.txt"))
         );
     }
 

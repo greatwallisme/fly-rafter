@@ -193,6 +193,36 @@ pub fn wire_image_access(host: HostExports) -> crate::types::ImageAccessCallback
     })
 }
 
+/// Builds the wire-backed durable file path resolver (the dsh
+/// `fileReadPath` closure: attachments `fileHostPath` + the fs face's
+/// `processPathFromHostPath`).
+///
+/// The runtime-registry slice installs the returned callback on the
+/// adapter's [`crate::types::Dependencies`].
+///
+/// Every failure answers `None` — the dsh closure's `undefined` — so the
+/// file-consumption projection keeps the no-path handle arm and the
+/// request never fails on resolution (dsh index.ts fileReadPath catch
+/// arm).
+#[must_use]
+pub fn wire_file_read_path(host: HostExports) -> crate::types::FileReadPathCallback {
+    let link = AccessLink { host };
+    std::sync::Arc::new(move |reference: &fr_wire::FileAttachmentRef| {
+        let payload = serde_json::json!({ "ref": reference });
+        let bytes = serde_json::to_vec(&payload).ok()?;
+        let reply = link
+            .require(
+                fr_wire::services::attachments::SERVICE_NAME,
+                fr_wire::services::attachments::METHOD_FILE_HOST_PATH,
+                &bytes,
+            )
+            .ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
+        let host_path = parsed.get("path")?.as_str()?;
+        link.process_path_from_host_path(host_path)
+    })
+}
+
 /// Serves one method invocation against the shell state: a pure
 /// (JSON-in, JSON-out) function so the shell surface stays testable.
 ///
@@ -366,6 +396,7 @@ fn production_dependencies(
         std::sync::Arc::new(fr_net::http::UreqFetch::new()),
     );
     dependencies.image_access = Some(wire_image_access(host));
+    dependencies.file_read_path = Some(wire_file_read_path(host));
     Ok(dependencies)
 }
 

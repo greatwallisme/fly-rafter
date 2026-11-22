@@ -1098,6 +1098,15 @@ pub mod attachments {
     /// re-verifies it so a log naming a corrupted or substituted object
     /// fails instead of exporting forged bytes.
     pub const METHOD_READ_FILE: u32 = 8;
+    /// `{ref}` → `{path: string | null}` — the stored file object's host
+    /// path (the dsh `fileHostPath`; `null` when this backend is not
+    /// host-file-backed).
+    ///
+    /// The provider adapters' file-consumption projection resolves this
+    /// path (then maps it into the execution world through the `fs`
+    /// face) to build the deterministic handle text for `file` content
+    /// blocks before dispatch (REQ-FR-LLM-14).
+    pub const METHOD_FILE_HOST_PATH: u32 = 9;
 }
 
 /// The `'storage-domain'` service face (the Q16c-3B fr-storage seam).

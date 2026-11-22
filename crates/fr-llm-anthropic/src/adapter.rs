@@ -128,6 +128,14 @@ pub type ImageAccessCallback = Arc<
     dyn Fn(&ImageAttachmentRef) -> Option<fr_llm::projection::ImageAttachmentAccess> + Send + Sync,
 >;
 
+/// Execution-world path resolution for one durable file reference (the
+/// dsh `fileReadPath` closure).
+///
+/// `None` keeps the no-path handle arm — a failed resolution never
+/// fails the request.
+pub type FileReadPathCallback =
+    Arc<dyn Fn(&fr_wire::FileAttachmentRef) -> Option<String> + Send + Sync>;
+
 /// The adapter's wall clock (request-deadline arithmetic).
 pub type NowMsCallback = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -147,6 +155,10 @@ pub struct AnthropicAdapterOptions {
     pub attachments: Option<Arc<dyn AttachmentRead + Send + Sync>>,
     /// The offloaded-image access facts for the stand-in text.
     pub image_access: Option<ImageAccessCallback>,
+    /// Durable file path resolution behind the file-consumption
+    /// projection (the dsh `fileReadPath` closure; `None` answers every
+    /// reference with the no-path handle arm).
+    pub file_read_path: Option<FileReadPathCallback>,
     /// The adapter's wall clock.
     pub now_ms: NowMsCallback,
 }
@@ -159,6 +171,7 @@ impl std::fmt::Debug for AnthropicAdapterOptions {
             .field("fetch", &"<seam>")
             .field("attachments", &self.attachments.is_some())
             .field("image_access", &self.image_access.is_some())
+            .field("file_read_path", &self.file_read_path.is_some())
             .field("now_ms", &"<callback>")
             .finish()
     }
@@ -886,6 +899,20 @@ fn prepare_history(
     ),
     RequestFailure,
 > {
+    // Files are never dispatched natively: every route receives handle
+    // text (dsh adapterStream, llm/src/index.ts:1096-1100). The resolver
+    // answers None on any face failure, so the projection degrades that
+    // occurrence to the no-path arm instead of failing the request.
+    let resolve_file_path = |reference: &fr_wire::FileAttachmentRef| {
+        options
+            .file_read_path
+            .as_ref()
+            .and_then(|resolve| resolve(reference))
+    };
+    let request = GenerateOptions {
+        messages: fr_llm::projection::project_files_to_text(&request.messages, &resolve_file_path),
+        ..request.clone()
+    };
     let contains_image = request
         .messages
         .iter()
@@ -1736,6 +1763,7 @@ mod tests {
             fetch,
             attachments: None,
             image_access: None,
+            file_read_path: None,
             now_ms: Arc::new(|| {
                 u64::try_from(
                     std::time::SystemTime::now()
@@ -1845,6 +1873,119 @@ mod tests {
         assert!(chunks.len() > 1, "the recorded run flows");
         let last = serde_json::to_value(&chunks[chunks.len() - 1]).expect("last chunk json");
         assert_eq!(last["type"], "finish", "terminal settlement lands");
+    }
+
+    /// The bound scenario (LLM-14): a `file` content block in the request
+    /// history is projected to its deterministic handle text before the
+    /// wire conversion — the posted messages body names the read-only
+    /// copy path and carries no `file` block (dsh adapterStream
+    /// unconditional projection, one behavior across every route).
+    #[test]
+    fn anthropic_projects_file_blocks_to_handle_text_before_dispatch() {
+        let fetch = FakeFetch::with(
+            200,
+            sse_body(&[
+                START,
+                TEXT_BLOCK,
+                TEXT_DELTA,
+                TEXT_STOP,
+                END_TURN,
+                MESSAGE_STOP,
+            ]),
+        );
+        let base_url = "https://api.anthropic.com".to_owned();
+        let fetch_for_options = Arc::clone(&fetch) as Arc<dyn Fetch>;
+        let adapter = AnthropicAdapter::new(AnthropicAdapterOptions {
+            profiles: Arc::new(move || profiles(&base_url)),
+            resolve_api_key: Arc::new(|_p, _r| Ok(Some("sk-test".to_owned()))),
+            fetch: fetch_for_options,
+            attachments: None,
+            image_access: None,
+            file_read_path: Some(Arc::new(|_reference| Some("/exec/notes.md".to_owned()))),
+            now_ms: Arc::new(|| 0),
+        });
+        let mut stream_request = request("claude-test");
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "e".repeat(64)),
+            "name": "notes.md",
+            "bytes": 128,
+        }))
+        .expect("reference");
+        stream_request.messages = vec![RequestMessage::UserInput {
+            content: vec![
+                ContentBlock::Known(KnownContentBlock::Text {
+                    text: "review this".to_owned(),
+                }),
+                ContentBlock::Known(KnownContentBlock::File {
+                    attachment: reference,
+                }),
+            ],
+        }];
+        let chunks = collect(adapter.stream(stream_request));
+        let last = serde_json::to_value(&chunks[chunks.len() - 1]).expect("last chunk json");
+        assert_eq!(
+            last["type"], "finish",
+            "the projected request still settles"
+        );
+
+        let posted = fetch.single_request();
+        let body = String::from_utf8(posted.body.expect("POST carries a body")).expect("utf-8");
+        assert!(
+            !body.contains(r#""type":"file""#),
+            "no file block on the wire: {body}"
+        );
+        assert!(
+            body.contains("verbatim read-only copy saved at \\\"/exec/notes.md\\\""),
+            "the handle text names the execution-world path: {body}"
+        );
+        assert!(
+            body.contains("review this"),
+            "the sibling text block survives: {body}"
+        );
+    }
+
+    /// The no-store degrade (LLM-14): without a resolver every file
+    /// occurrence keeps the no-path handle arm and the request still
+    /// completes.
+    #[test]
+    fn file_projection_without_attachment_store_answers_no_path_text() {
+        let fetch = FakeFetch::with(
+            200,
+            sse_body(&[
+                START,
+                TEXT_BLOCK,
+                TEXT_DELTA,
+                TEXT_STOP,
+                END_TURN,
+                MESSAGE_STOP,
+            ]),
+        );
+        let adapter = AnthropicAdapter::new(options(
+            Arc::clone(&fetch) as Arc<dyn Fetch>,
+            "https://api.anthropic.com",
+            Some("sk-test"),
+        ));
+        let mut stream_request = request("claude-test");
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "f".repeat(64)),
+            "name": "notes.md",
+            "bytes": 128,
+        }))
+        .expect("reference");
+        stream_request.messages = vec![RequestMessage::UserInput {
+            content: vec![ContentBlock::Known(KnownContentBlock::File {
+                attachment: reference,
+            })],
+        }];
+        let chunks = collect(adapter.stream(stream_request));
+        let last = serde_json::to_value(&chunks[chunks.len() - 1]).expect("last chunk json");
+        assert_eq!(last["type"], "finish", "the degraded request still settles");
+        let posted = fetch.single_request();
+        let body = String::from_utf8(posted.body.expect("POST carries a body")).expect("utf-8");
+        assert!(
+            body.contains("cannot access a readable path"),
+            "the no-path arm: {body}"
+        );
     }
 
     #[test]
@@ -2175,6 +2316,7 @@ mod tests {
             fetch,
             attachments: None,
             image_access: None,
+            file_read_path: None,
             now_ms: Arc::new(|| 0),
         });
         let chunks = collect(adapter.stream(request("claude-test")));
@@ -2205,6 +2347,7 @@ mod tests {
             fetch,
             attachments: None,
             image_access: None,
+            file_read_path: None,
             now_ms: Arc::new(|| {
                 u64::try_from(
                     std::time::SystemTime::now()
@@ -2307,6 +2450,7 @@ mod tests {
             fetch: fetch as Arc<dyn Fetch>,
             attachments: Some(Arc::new(NoopAttachments)),
             image_access: None,
+            file_read_path: None,
             now_ms: Arc::new(|| 0),
         });
         let mut stream_request = request("claude-test");

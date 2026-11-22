@@ -166,6 +166,7 @@ impl ShellState {
             fetch: Arc::new(fr_net::http::UreqFetch::new()),
             attachments: None,
             image_access: Some(wire_image_access(host)),
+            file_read_path: Some(wire_file_read_path(host)),
             now_ms: Arc::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -317,6 +318,32 @@ pub fn wire_image_access(host: HostExports) -> crate::adapter::ImageAccessCallba
         let host_path = link.image_host_path(reference)?;
         let readonly_path = link.process_path_from_host_path(&host_path)?;
         Some(fr_llm::projection::ImageAttachmentAccess { readonly_path })
+    })
+}
+
+/// Builds the wire-backed durable file path resolver (the dsh
+/// `fileReadPath` closure: attachments `fileHostPath` + the fs face's
+/// `processPathFromHostPath`).
+///
+/// Every failure answers `None` — the dsh closure's `undefined` — so the
+/// file-consumption projection keeps the no-path handle arm and the
+/// request never fails on resolution.
+#[must_use]
+pub fn wire_file_read_path(host: HostExports) -> crate::adapter::FileReadPathCallback {
+    let link = AccessLink { host };
+    Arc::new(move |reference: &fr_wire::FileAttachmentRef| {
+        let payload = serde_json::json!({ "ref": reference });
+        let bytes = serde_json::to_vec(&payload).ok()?;
+        let reply = link
+            .require(
+                fr_wire::services::attachments::SERVICE_NAME,
+                fr_wire::services::attachments::METHOD_FILE_HOST_PATH,
+                &bytes,
+            )
+            .ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
+        let host_path = parsed.get("path")?.as_str()?;
+        link.process_path_from_host_path(host_path)
     })
 }
 

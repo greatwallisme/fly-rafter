@@ -27,6 +27,7 @@ tags: [llm, provider]
 - [REQ-FR-LLM-11] 其余 provider 适配语义 MUST：适配层永不中途 throw，错误以 usage + finish(kind error/aborted) 事件收尾；toolcall_end 将已解析参数 stringify 回原始串（与 deepseek 逐段拼接同契约）；toolUpdate 能力三 provider 均无声明（2026-10-27 A2 裁决勘误）：anthropic in-history 需双 compat 旗标（ANTHROPIC_COMPAT_GATE withhold，手声明路由不可配）+内置 catalog（fr 无，19.2 条 20）结构性不可达；fr-llm-openai 两协议维持 Q74-B 无能力判定（COMPLETIONS/RESPONSES_COMPAT_GATE 双 withhold）；一律基线折叠语义（工具全集每请求重发），延迟装载不可用（真源 llm-pi-ai models.ts:75-92、anthropic-messages.ts:1141-1142；原 Q59-a 引证 stream.ts:202-227 有误系 toStreamChunks error→finish 段）。
 - [REQ-FR-LLM-12] 三 provider 形态与命名 MUST（2026-10-25 Q56A/Q57B/Q58 裁决，PRD 决策 37）：三 crate 平切维持（fr-llm-deepseek/fr-llm-openai/fr-llm-anthropic；1:1 口径=行为与协议对齐，不镜像 dsh TS 包结构——dsh 真实形态为 llm-deepseek 直连 + llm-pi-ai 库背书多路由）；fr-llm-openai MUST 实现 openai-completions 与 openai-responses 两协议，fr-llm-anthropic 实现 anthropic-messages；fr-llm-deepseek 保留 dsh 自有 DEFAULT_MODELS 内置目录（2 条目逐字），fr-llm-openai 与 fr-llm-anthropic 第一天 MUST NOT 内置模型 catalog——路由 models 全手声明、请求引用未声明模型即报错（fail-closed，19.2 条 20）；attribution User-Agent MUST 为 `fly-rafter/<version> (+<url>)` 格式（version 取 CARGO_PKG_VERSION；url = 'https://github.com/greatwallisme/fly-rafter'，2026-10-25 用户给定，去 .git 对齐 dsh attribution.ts:43 主页形态）且缺省不可抑制；重放信封 response.kind：deepseek 侧 'deepseek-messages' 逐字保留、openai 族 'fr-openai'、anthropic 族 'fr-anthropic'、不可用重放降级哨兵 'fr-foreign'（adapter 私有 durable 元数据值域=自有命名，非会话 v4 结构字段）；fr-llm-deepseek Files 上传文件名前缀逐字 'dsh-'（同 endpoint+key 命名空间与 dsh 共享上传池，配额回收互通，用户裁决接受），upload-index 路径 <FR_HOME>/llm-deepseek/files-v3.json（formatVersion 3）。
 - [REQ-FR-LLM-13] 重试策略解析诊断 MUST（2026-10-25 Q60-A 裁决，PRD 决策 38）：resolveRetryPolicy/resolveBackoff 全部八条拒绝消息与 dsh retry-policy.ts:128-193 逐字同文——形 `{path}.{field} must be ...`，backoff 臂路径带 `.backoff` 中段（调用方传完整 path 前缀，对齐 dsh config.ts:500/327 调用形）；normal 臂校验顺序 maxRetries→retryableCodes→backoff 同 dsh 臂内顺序；dsh mode 臂与 validateKeys unknown-key 臂由 fr 类型层与 provider 反序列化层承载（无运行时文本，非缺口）。
+- [REQ-FR-LLM-14] file 块消费投影 MUST（2026-11-22 缺陷修复补遗，dsh llm/src/index.ts:1096-1100 + content.ts:136-208 真源；2026-11-22 用户裁定补条款）：请求派发前（dsh 对位=runtime adapterStream，fr 对位=各 provider adapter 请求准备最前部）对整个请求历史做无条件 file→handle 文本投影——`contentHasFile` 命中即 `projectFilesToText`，每个 `{type:"file"}` 块替换为 text 块 `fileHandleText(ref, readonlyPath)`，块序与其余块不动；投影对三 provider 全路由生效（no provider receives file blocks natively），无 file 块的历史零改动原样返回；句柄文本逐字对齐 dsh content.ts:151-159 两臂——有路径 `[File "<name>" (<bytes> bytes, sha256:<digest 前 8 hex>): verbatim read-only copy saved at "<path>". Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]`、无路径（attachments 解析拒绝或 fs 面不可达，降级不抛错对齐 dsh fileReadPath catch 臂）`[File "<name>" (<bytes> bytes, sha256:<digest 前 8 hex>) was uploaded, but the current execution environment cannot access a readable path. Report that limitation if its contents are needed; do not claim to have read it.]`；digest 取 attachmentId `sha256:` 前缀后 8 hex、名称以 dsh quoted 形包裹；路径解析链 = attachments face `fileHostPath`（fr-wire 方法号 9，dsh attachment fileHostPath 对位）→ fs face `processPathFromHostPath`；任一段缺席/拒绝该次投影降级 no-path 臂，请求不得因此失败；投影后历史中不得残留任何 file 块（Messages 序列化器对 file 的 unsupported 拒绝仅为防御性不变量，正常路径不可达）。
 ## Scenarios
 
 Rule: REQ-FR-LLM-1 — adapter 契约
@@ -231,6 +232,38 @@ Rule: REQ-FR-LLM-13 — 重试策略解析诊断
   当 resolveRetryPolicy 拒绝时
   那么 输出八条消息与 dsh retry-policy.ts:128-193 逐字同文（含 .backoff 路径中段）、normal 臂校验顺序 maxRetries 先于 retryableCodes 先于 backoff
 
+Rule: REQ-FR-LLM-14 — file 块消费投影
+
+场景: file 块派发前投影为句柄文本
+  假设 请求历史含 {type:"file"} 块且 attachments fileHostPath 与 fs 面均可达
+  当 任一 provider adapter 准备请求时
+  那么 发往序列化层的历史无任何 file 块，原位为 text 块句柄文本（含文件名、字节数、digest 前 8 hex 与 verbatim read-only copy saved at 路径），块序与其余块逐字不动
+
+场景: 无 file 块零投影
+  假设 请求历史不含 file 块
+  当 准备请求时
+  那么 历史原样返回，无任何块替换或消息拷贝
+
+场景: attachments 解析拒绝降级 no-path 臂
+  假设 请求历史含 file 块且 attachments face 拒绝该引用
+  当 准备请求时
+  那么 请求不失败，句柄文本降级为 cannot access a readable path 臂逐字文案
+
+场景: fs 面不可达降级 no-path 臂
+  假设 请求历史含 file 块且 fs face processPathFromHostPath 拒绝
+  当 准备请求时
+  那么 请求不失败，句柄文本降级为 cannot access a readable path 臂逐字文案
+
+场景: 毒化历史 resume 后可正常回合
+  假设 会话日志含 file 块（投影接线前提交的会话）
+  当 resume 后 deriveMessages 重建历史并发起新 turn
+  那么 请求派发前投影生效，turn 正常完成且不再报 UNSUPPORTED_CONTENT
+
+场景: 无 attachments store 时投影降级
+  假设 装配不含 attachment store 且请求历史含 file 块
+  当 准备请求时
+  那么 请求不失败，句柄文本为 no-path 臂逐字文案
+
 ## Dependencies
 
 - REQ-FR-CONFIG
@@ -244,6 +277,7 @@ Rule: REQ-FR-LLM-13 — 重试策略解析诊断
 - doc/dsh-source-notes.md: 源码级技术关键点（file:line 证据）
 - doc/prd.md#13.2（2026-10-25 Q56A/Q57B/Q58 裁决段）+ PRD 决策 37 + 19.2 条 20：三 crate 平切/catalog 缺位/attribution/重放 kind/Files 前缀与索引路径
 - Q58-1a url 已给定回填（2026-10-25，去 .git 对齐 dsh 主页形态）；Q59-a 已勘误落条款；Q60-A 已落 LLM-13 与场景（retry 诊断逐字）——本块无悬置
+- LLM-14（2026-11-22 缺陷修复补遗）：dsh packages/llm/llm/src/index.ts:1096-1100（adapterStream 派发前无条件 projectFilesToText）+ content.ts:136-208（contentHasFile/fileHandleText 两臂/projectFilesToText）+ llm-deepseek serialize.ts:65-79（input() 对 file 的 unsupported 仅防御）；fr 侧 project_files_to_text/file_handle_text 已移植未接线（fr-llm projection.rs），本条款补消费接线义务
 
 ## Open Questions
 

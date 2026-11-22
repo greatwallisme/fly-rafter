@@ -26,6 +26,7 @@ satisfies: [REQ-FR-BUILTIN-TOOLS]
 - skills 面接线 MUST（2026-11-09 22h 用户裁选项1）：fr-tools-builtin 移除 `agent` 声明 inject；fr-agent-loop descriptor 声明 `skills`，并在 setup 以 D31 grant 把 `agent` 授予 builtin-tools（完成通知消费）。grant 目标未提交时 setup 按既有失败路径 fail-closed。
 
 - 2026-11-15 用户裁 F3=C（内核 effect 化）：激活的跨插件注册由 ABI v8 `watch` 回滚——setup 先登记三个 `RELEASE_BY_OWNER` 交付目标，再执行 section/投影/工具注册；本地可失败构造前移、vocabulary ensure 与存储域打开置末、插件自有 worker 最后 spawn。失败 setup 的 effect 回滚由内核投递释放，无需手写补偿日志。成功 teardown 在 join 调度 worker 后向 storage-domain 发 `METHOD_CLOSE {domain: schedule}`；域名的 on_close 释放使同进程再激活可重开。
+- BUILTIN-TOOLS-7 attachments 文件宿主路径选择子（2026-11-22 缺陷修复补遗）：`attachments` face 增 `METHOD_FILE_HOST_PATH`(9)（fr-wire services.rs，既有 1-8 不动）——`{ref: FileAttachmentRef}` → `{path: string|null}`，宿主路径来自 fr-attachment `LocalFileStore::file_host_path`（dsh attachment fileHostPath 对位）；无效引用拒绝 ATTACHMENT_NOT_FOUND 族（READ_FILE 同族）；fr-attachment 本地选择子与 fr-wire 表等值钉测绑定；消费方为 provider adapter 的 file 句柄文本投影链（REQ-FR-LLM-14）。
 
 ## Boundaries
 
@@ -91,6 +92,26 @@ Scenario: FR_RIPGREP 指认生效
   假设 FR_RIPGREP 指向一个 rg 可执行文件
   当 调用 grep 工具时
   那么 使用该指认的 rg 执行
+
+### Rule: attachments-file-host-path — attachments 文件宿主路径选择子（BUILTIN-TOOLS-7）
+
+Scenario: fileHostPath 返回存储路径
+  Test: file_host_path_resolves_and_refuses
+  假设 一个逐字文件对象已由 saveFile 提交（digest 内容寻址）
+  当 以其 FileAttachmentRef require attachments 面 METHOD_FILE_HOST_PATH 时
+  那么 回包 path 为存储根内该对象的真实宿主路径
+
+Scenario: fileHostPath 无效引用拒绝
+  Test: file_host_path_resolves_and_refuses
+  假设 digest 与字节不对应的畸形引用
+  当 require attachments 面 METHOD_FILE_HOST_PATH 时
+  那么 拒绝为 ATTACHMENT_NOT_FOUND 族错误而非回空路径
+
+Scenario: fileHostPath 方法号与 fr-wire 表等值
+  Test: file_host_path_selector_equals_the_wire_table
+  假设 fr-attachment 本地选择子常量
+  当 与 fr-wire services 表 METHOD_FILE_HOST_PATH 比对时
+  那么 两值等值（等值钉测绑定）
 
 Scenario: headless 下 ask 工具 fail-closed
   Test: ask_execute_fails_closed_on_the_wire

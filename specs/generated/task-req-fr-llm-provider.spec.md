@@ -42,6 +42,7 @@ satisfies: [REQ-FR-LLM]
 - 2026-10-27 切片 6 批 0 裁决（用户 A1/A2 通过 + D15=(a) OAuth stealth 值检测面 1:1 移植（sk-ant-oat 值检测切 Bearer/claude-cli UA/x-app: cli/Claude Code system 首块/工具名 17 词表双向归一/claude-code+oauth 两 beta）+ D16-D24/C1 追认；PRD 决策 45）：A1 采样参数 Then 增 anthropic 臂（透传 temperature/max_tokens、拒绝 stop UNSUPPORTED_OPTION）；A2 toolUpdate 勘误——fr-llm-anthropic 的 in-history 结构性不可达（双 withhold 旗标 + Q57-B 无 catalog），三 provider 一律基线折叠，延迟装载/双占位符/inline-tools beta/tool_addition·tool_removal wire 块不实现（死臂注释载明真源）；D16 pi-ai provider-auth env 链（AUTH_TOKEN/OAUTH_TOKEN/API_KEY/federation 五 env，catalog 路由专属）不移植，鉴权=api-key-env 单路缺省名 ANTHROPIC_API_KEY、无 key 报 'No API key for provider: anthropic' 逐字（D10 同构）；D17 github-copilot 分支不移植；D18 retryProviderRequest=maxRetries 0 单次直通+signal aborted→'Request aborted' 映射（重试归 recovery 层，D11 同构）；D19 X-Stainless 头族对发（19.2 条 23 增 anthropic 臂：X-Stainless-Timeout 恒发秒截断缺省 '600' 与 openai 条件发系 SDK 真源差异；Retry-Count 恒 0）；D20 会话亲和头恒不发（双 withhold+非 openrouter 默认 false），sessionId 无 wire 面；D21 cacheRetention 全语义移植（short 缺省/long→ttl '1h' 条件 supportsLongCacheRetention/none 不发；system+末 tool+末消息末块三点位）；D22 thinking 可达臂全移植（budget 链+adaptive=forceAdaptiveThinking offer+effort 五级 low..max+thinkingBudgets profile 键+off→disabled 条件 thinkingLevelMap.off!==null+interleaved-thinking beta+fine-grained beta 条件默认不发），不可达臂死臂注释（managed-effort/server-side-fallback/inline-tools）；D23 strict tools（supportsStrictTools offer 默认 false+11 关键字+minItems 0/1+format 白名单 10+legacy input_schema 归一）；D24 显式 anthropic-beta 头覆写路径保留；C1 协议无关件复制进 crate（slice 5 先例）+cdylib/rlib 双输出。批 0 真源备案：三层=壳+pi-ai anthropic-messages.ts 1639 行+@anthropic-ai/sdk 0.129.0（vendor sha256 dafba13…，无 dsh 补丁）；betas 为头非体（SDK resources/beta/messages/messages.ts:91/:126）；URL 恒 /v1/messages?beta=true；非 2xx 在 SDK fetch 层抛 APIError（'${status} ${error.message}' 文案族）。
 - 2026-10-27 Q84-B2 裁决（用户批准，fr-agent-loop 切片 7 消费面；PRD 决策 46）：'llm' 服务面流式消费三方法 + 通知事件——begin（启 generation：冻结请求快照、provider 自有 worker 线程发起传输、立即返回 generation_id，call 内零网络等待）/drain（非阻塞：返回 {session_id, generation_id, chunks, done} 批量拉走 per-generation FIFO 缓冲，空即空批）/abort（置 abort 标志即返，worker 线程异步取消传输并按 dsh caller-abort 语义结算）+ 通知事件 `llm/chunk-ready` 载荷 {session_id, generation_id}（极小；乱序/重复/丢失皆无害；每次缓冲追加含终态结算时发射）。快路径不变量随载：三方法全部内存操作级，网络流恒在 worker 线程。共享实现落 fr-llm rlib 助手（三 crate 已链接 fr-llm，零新依赖边），逐 provider plugin_shell 挂接；1:1 口径：chunk 序/结算/abort 行为面逐字对齐 dsh（adapter stream() 的 ChannelStream 消费面为进程内对应物），方法名与事件名属 fr 自有织物命名（snake/kebab），非协议 wire 层。仅 Decisions 增行，40 场景与钉测零触碰（B2 为加法性服务层）。
 - 2026-11-09 22h 用户裁选项1/A/A/A（provider 生产接线）：fr-llm-openai / fr-llm-anthropic 壳 descriptor provide `llm-openai`/`llm-anthropic`、inject `llm/attachments/fs`；setup 解析 `providers` 配置并注册 adapter、`REGISTER_ROUTE`、grant；缺省路由键 `openai`/`anthropic`；默认 headless bundle 含两行 dormant（`providers: {}`），默认 `llm-primary` 仍为 deepseek；空配置/无 key 不得启动失败（key 请求期解析，MISSING_CREDENTIAL）；真实 fr 装配 e2e 走 mock SSE。Boundaries 增 fr-config bundle / fr-schema registry / fr assembly / fr tests（cross-spec 允许面）。
+- LLM-14 file 块消费投影（2026-11-22 缺陷修复补遗）：三 provider adapter 请求准备最前部对整个历史无条件执行 `project_files_to_text`（dsh adapterStream 判例，llm/src/index.ts:1096-1100）；路径解析链 = attachments face `METHOD_FILE_HOST_PATH`(9) + fs face `METHOD_PROCESS_PATH_FROM_HOST_PATH`，任一段缺席/拒绝降级 no-path 臂（dsh fileReadPath catch 臂判例），请求不得因投影失败；句柄文本两臂逐字对齐 dsh content.ts:151-159（fr-llm `file_handle_text` 已移植）；投影后历史无 file 块——Messages 序列化器的 unsupported file 拒绝仅为防御不变量。投影点在 provider 面（非 fr-llm runtime 面）：fr 的 runtime 注册表仅承载 begin/drain/abort 三方法（Q84-B2），无 per-request 消息改写臂，三 provider 均已 inject attachments/fs，最小接线即最对位。
 
 ## Boundaries
 
@@ -219,6 +220,44 @@ satisfies: [REQ-FR-LLM]
   假设 保留图片的字节与计数表示超出路由预算
   当 计算所需卸载量时
   那么 返回最老出现计数且不自行卸载任何图片，adapter 以 IMAGE_OFFLOAD_REQUIRED 携带该计数失败
+
+### Rule: file-consumption-projection — file 块消费投影（LLM-14）
+
+场景: file 块派发前投影为句柄文本
+  测试: deepseek_projects_file_blocks_to_handle_text_before_dispatch
+  假设 请求历史含 {type:"file"} 块且 attachments fileHostPath 与 fs 面均可达
+  当 任一 provider adapter 准备请求时
+  那么 发往序列化层的历史无任何 file 块，原位为 text 块句柄文本（含文件名、字节数、digest 前 8 hex 与 verbatim read-only copy saved at 路径），块序与其余块逐字不动
+
+场景: 无 file 块零投影
+  测试: file_projection_is_identity_without_file_blocks
+  假设 请求历史不含 file 块
+  当 准备请求时
+  那么 历史原样返回，无任何块替换或消息拷贝
+
+场景: attachments 解析拒绝降级 no-path 臂
+  测试: file_projection_degrades_to_no_path_when_attachment_lookup_refuses
+  假设 请求历史含 file 块且 attachments face 拒绝该引用
+  当 准备请求时
+  那么 请求不失败，句柄文本降级为 cannot access a readable path 臂逐字文案
+
+场景: fs 面不可达降级 no-path 臂
+  测试: file_projection_degrades_to_no_path_when_fs_face_refuses
+  假设 请求历史含 file 块且 fs face processPathFromHostPath 拒绝
+  当 准备请求时
+  那么 请求不失败，句柄文本降级为 cannot access a readable path 臂逐字文案
+
+场景: 毒化历史 resume 后可正常回合
+  测试: poisoned_history_with_file_block_resumes_into_working_turns
+  假设 会话日志含 file 块（投影接线前提交的会话）
+  当 resume 后 deriveMessages 重建历史并发起新 turn
+  那么 请求派发前投影生效，turn 正常完成且不再报 UNSUPPORTED_CONTENT
+
+场景: 无 attachments store 时投影降级
+  测试: file_projection_without_attachment_store_answers_no_path_text
+  假设 装配不含 attachment store 且请求历史含 file 块
+  当 准备请求时
+  那么 请求不失败，句柄文本为 no-path 臂逐字文案
 
 ### Rule: error-taxonomy — 错误分类学与凭据校验
 

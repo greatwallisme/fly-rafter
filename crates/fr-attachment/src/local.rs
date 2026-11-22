@@ -441,13 +441,24 @@ impl LocalAttachmentStore {
 
     /// The stored file's host path (dsh `fileHostPath`).
     ///
+    /// A reference whose object is absent refuses `ATTACHMENT_NOT_FOUND`
+    /// (the consumer's projection degrades that occurrence to the no-path
+    /// handle instead of failing the request).
+    ///
     /// # Errors
-    /// The invalid-reference refusal.
+    /// The invalid-reference refusal and the missing-object refusal.
     pub fn file_host_path(
         &self,
         reference: &fr_wire::FileAttachmentRef,
     ) -> Result<PathBuf, AttachmentError> {
-        crate::file_store::stored_file_path(&self.root, reference)
+        let path = crate::file_store::stored_file_path(&self.root, reference)?;
+        if !path.is_file() {
+            return Err(AttachmentError::new(
+                "File attachment object is missing.",
+                crate::error::ATTACHMENT_NOT_FOUND_CODE,
+            ));
+        }
+        Ok(path)
     }
 
     /// Generates or reuses one request image under the single-flight

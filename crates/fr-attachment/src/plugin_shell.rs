@@ -254,6 +254,35 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             }))
             .map_err(|error| format!("read-file reply encode failed: {error}"))?)
         }
+        face::METHOD_FILE_HOST_PATH => {
+            let request: serde_json::Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("attachments payload must be JSON: {error}"))?;
+            let reference: fr_wire::FileAttachmentRef = serde_json::from_value(
+                request
+                    .get("ref")
+                    .cloned()
+                    .ok_or_else(|| "file-host-path payload requires ref".to_owned())?,
+            )
+            .map_err(|error| {
+                serde_json::json!({
+                    "attachmentError": {
+                        "message": format!("durable reference decode failed: {error}"),
+                        "code": "ATTACHMENT_INVALID_REFERENCE",
+                    },
+                })
+                .to_string()
+            })?;
+            let path = state.store.file_host_path(&reference).map_err(|error| {
+                serde_json::json!({
+                    "attachmentError": { "message": error.message(), "code": error.code() },
+                })
+                .to_string()
+            })?;
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "path": path.to_string_lossy(),
+            }))
+            .map_err(|error| format!("file-host-path reply encode failed: {error}"))?)
+        }
         _ => Err(format!("unknown fr-attachment method {method}")),
     }
 }
@@ -668,9 +697,9 @@ mod tests {
     #[test]
     fn unknown_methods_fail_with_text() {
         assert!(
-            dispatch(&state().0, 9, b"{}")
+            dispatch(&state().0, 10, b"{}")
                 .expect_err("unknown method")
-                .contains("unknown fr-attachment method 9")
+                .contains("unknown fr-attachment method 10")
         );
     }
 
@@ -974,6 +1003,81 @@ mod tests {
         assert_eq!(parsed["provide"], serde_json::json!(["attachments"]));
         assert_eq!(parsed["inject"], serde_json::json!([]));
         assert_eq!(parsed["listen"], serde_json::json!({}));
+    }
+
+    /// The file host-path face resolves the stored verbatim object's path
+    /// for one saved reference and refuses an unknown one (the dsh
+    /// `fileHostPath` pair behind the file-consumption projection).
+    #[test]
+    fn file_host_path_resolves_and_refuses() {
+        let (service, home) = state();
+        let saved = dispatch(
+            &service,
+            face::METHOD_SAVE_FILE,
+            serde_json::to_vec(&serde_json::json!({
+                "data": fr_wire::base64::encode_base64(b"handle text source\n"),
+                "name": "notes.txt",
+            }))
+            .expect("encodes")
+            .as_slice(),
+        )
+        .expect("saves");
+        let reference: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+
+        let reply = dispatch(
+            &service,
+            face::METHOD_FILE_HOST_PATH,
+            serde_json::to_vec(&serde_json::json!({ "ref": reference }))
+                .expect("encodes")
+                .as_slice(),
+        )
+        .expect("resolves");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        let path = reply["path"].as_str().expect("path");
+        let id = reference["attachmentId"].as_str().expect("id");
+        let hash = id.strip_prefix("sha256:").expect("sha256 id");
+        assert!(
+            path.contains(home.0.to_str().expect("utf-8 home")),
+            "the resolved path stays under the injected home: {path}"
+        );
+        assert!(
+            path.ends_with(&format!(
+                "files/{}/{}/{}",
+                &hash[..2],
+                hash,
+                reference["name"].as_str().expect("name")
+            )),
+            "content-addressed file layout: {path}"
+        );
+
+        let body = dispatch(
+            &service,
+            face::METHOD_FILE_HOST_PATH,
+            serde_json::to_vec(&serde_json::json!({
+                "ref": {
+                    "attachmentId": format!("sha256:{}", "1".repeat(64)),
+                    "name": "absent.bin",
+                    "bytes": 7,
+                },
+            }))
+            .expect("encodes")
+            .as_slice(),
+        )
+        .expect_err("refuses");
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(parsed["attachmentError"]["code"], "ATTACHMENT_NOT_FOUND");
+    }
+
+    /// The local selector equals the fr-wire table (the owner-side
+    /// equivalence pin; a drifted method number would silently answer the
+    /// wrong arm on the wire).
+    #[test]
+    fn file_host_path_selector_equals_the_wire_table() {
+        assert_eq!(
+            face::METHOD_FILE_HOST_PATH,
+            fr_wire::services::attachments::METHOD_FILE_HOST_PATH
+        );
+        assert_eq!(face::METHOD_FILE_HOST_PATH, 9);
     }
 }
 // Rust guideline compliant 2026-10-27

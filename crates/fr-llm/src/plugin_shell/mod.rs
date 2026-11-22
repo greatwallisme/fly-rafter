@@ -20,6 +20,7 @@ mod export;
 
 use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// The provided-service name consumers inject (PRD :336 `inject llm`).
 pub const SERVICE_NAME: &str = "llm";
@@ -80,17 +81,46 @@ impl ShellState {
             vtable.notify_seam()
         });
         let registry = std::sync::Arc::new(channel::ChannelRegistry::new());
+        let mut service = crate::generation::GenerationService::new(notify);
         // The vtable copy was taken by value at the `setup` boundary (the
         // sanctioned pattern, dylib-plugin.md); raw_host() hands the same
         // copy to the channel require link.
         if let Some(vtable) = host {
             let host = vtable.raw_host();
             registry.install_link(host);
+            // The meter's file handle text rides the same execution-world
+            // chain the dispatch projection uses (dsh `fileRequestText` =
+            // `fileHandleText(ref, fileReadPath(ref))`); every face
+            // failure keeps the no-path arm.
+            let link = channel::RequireLink::new(host);
+            service.set_file_read_path(Arc::new(
+                move |reference: &fr_wire::content::FileAttachmentRef| {
+                    let payload = serde_json::json!({ "ref": reference });
+                    let bytes = serde_json::to_vec(&payload).ok()?;
+                    let reply = link
+                        .call(
+                            fr_wire::services::attachments::SERVICE_NAME,
+                            fr_wire::services::attachments::METHOD_FILE_HOST_PATH,
+                            &bytes,
+                        )
+                        .ok()?;
+                    let parsed: serde_json::Value = serde_json::from_slice(&reply).ok()?;
+                    let host_path = parsed.get("path")?.as_str()?.to_owned();
+                    let map_payload = serde_json::json!({ "hostPath": host_path });
+                    let map_bytes = serde_json::to_vec(&map_payload).ok()?;
+                    let mapped = link
+                        .call(
+                            fr_wire::services::fs::SERVICE_NAME,
+                            fr_wire::services::fs::METHOD_PROCESS_PATH_FROM_HOST_PATH,
+                            &map_bytes,
+                        )
+                        .ok()?;
+                    let mapped: serde_json::Value = serde_json::from_slice(&mapped).ok()?;
+                    mapped.get("path")?.as_str().map(str::to_owned)
+                },
+            ));
         }
-        Self {
-            service: crate::generation::GenerationService::new(notify),
-            registry,
-        }
+        Self { service, registry }
     }
 
     /// The hosted service (tests register sources and drive the trio).
@@ -468,8 +498,9 @@ mod tests {
         assert_eq!(super::METHOD_REGISTER_ROUTE, wire::METHOD_REGISTER_ROUTE);
     }
 
-    /// The meter's file-text face routes through the shell and answers
-    /// the no-path handle (the dispatch projection is not wired yet).
+    /// The meter's file-text face routes through the shell; without a
+    /// host (the quiet state) both resolution faces fail and the answer
+    /// keeps the no-path arm (the dsh `fileReadPath` undefined arm).
     #[test]
     fn file_request_text_answers_the_no_path_handle() {
         use fr_wire::content::FileAttachmentRef;
@@ -492,6 +523,106 @@ mod tests {
                 .as_str()
                 .is_some_and(|text| text.contains("cannot access a readable path")),
             "the no-path arm names the limitation: {:?}",
+            reply["text"]
+        );
+    }
+
+    /// The meter's file-text face rides the same execution-world chain
+    /// the dispatch projection uses: both faces resolve and the answer
+    /// names the execution-world path (the dsh `fileRequestText` with a
+    /// resolvable `fileReadPath`).
+    #[test]
+    fn file_request_text_answers_the_resolved_path_handle() {
+        use fr_wire::content::FileAttachmentRef;
+        use std::collections::HashMap as StdHashMap;
+        use std::sync::Mutex as StdMutex;
+
+        struct AccessHost {
+            replies: StdMutex<StdHashMap<String, Vec<u8>>>,
+        }
+
+        impl AccessHost {
+            fn handle(&self) -> *mut std::os::raw::c_void {
+                std::ptr::from_ref(self)
+                    .cast::<std::ffi::c_void>()
+                    .cast_mut()
+            }
+        }
+
+        unsafe extern "C" fn routed_require(
+            host: *mut std::os::raw::c_void,
+            service: *const u8,
+            service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the handle is the leaked `AccessHost` this test set.
+            let host = unsafe { &*host.cast::<AccessHost>() };
+            // SAFETY: the name buffer is valid for `service_len` per the
+            // vtable contract.
+            let service = unsafe {
+                String::from_utf8_lossy(std::slice::from_raw_parts(service, service_len))
+                    .into_owned()
+            };
+            let reply = host
+                .replies
+                .lock()
+                .expect("lock")
+                .get(&service)
+                .cloned()
+                .unwrap_or_default();
+            // SAFETY: caller-owned out-buffer contract.
+            if unsafe { write_out(&reply, out, cap, out_len) } {
+                STATUS_OK
+            } else {
+                STATUS_CAPACITY
+            }
+        }
+
+        let mut replies: StdHashMap<String, Vec<u8>> = StdHashMap::new();
+        replies.insert(
+            fr_wire::services::attachments::SERVICE_NAME.to_owned(),
+            serde_json::json!({ "path": "/host/files/no/notes.txt" })
+                .to_string()
+                .into_bytes(),
+        );
+        replies.insert(
+            fr_wire::services::fs::SERVICE_NAME.to_owned(),
+            serde_json::json!({ "path": "/exec/notes.txt" })
+                .to_string()
+                .into_bytes(),
+        );
+        let host_state = Box::leak(Box::new(AccessHost {
+            replies: StdMutex::new(replies),
+        }));
+        let host = HostExports {
+            host_handle: host_state.handle(),
+            require: routed_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::new(Some(crate::generation::EmitVtable::new(host)));
+        let reference = FileAttachmentRef {
+            attachment_id: fr_wire::ids::AttachmentId::new("6f0a3f6c8f6c4b9fb5d1d0a3f6c8f6c4"),
+            name: "report.txt".to_owned(),
+            bytes: 128,
+        };
+        let payload = serde_json::json!({ "ref": reference }).to_string();
+        let reply =
+            dispatch(&state, METHOD_FILE_REQUEST_TEXT, payload.as_bytes()).expect("file text");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply["text"],
+            crate::projection::file_handle_text(&reference, Some("/exec/notes.txt"))
+        );
+        assert!(
+            reply["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(r#"saved at "/exec/notes.txt""#)),
+            "the resolved arm names the execution-world path: {:?}",
             reply["text"]
         );
     }

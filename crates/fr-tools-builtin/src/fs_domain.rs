@@ -608,7 +608,12 @@ impl FsDomain {
                 json!({ "path": Self::process_path(&target) })
             }
             face::METHOD_PROCESS_PATH_FROM_HOST_PATH => {
-                let path = require_str(request, "host_path")?;
+                // The wire contract names the key in camelCase (the dsh
+                // `processPathFromHostPath` payload; every consumer sends
+                // `hostPath`), so the snake_case spelling would silently
+                // refuse every call and degrade every host-path chain to
+                // its no-path arm.
+                let path = require_str(request, "hostPath")?;
                 json!({ "path": Self::process_path_from_host_path(path) })
             }
             face::METHOD_FILE_URL => {
@@ -1189,6 +1194,20 @@ mod tests {
             .expect("describe");
         let describe: Value = serde_json::from_slice(&describe).expect("json");
         assert_eq!(describe["service"], "fs");
+
+        let host_path_payload = serde_json::to_vec(&json!({
+            "hostPath": "/host/some/note.txt",
+        }))
+        .expect("encode");
+        let mapped = domain
+            .serve(face::METHOD_PROCESS_PATH_FROM_HOST_PATH, &host_path_payload)
+            .expect("maps");
+        let mapped: Value = serde_json::from_slice(&mapped).expect("json");
+        assert_eq!(
+            mapped["path"], "/host/some/note.txt",
+            "the camelCase wire key (the dsh processPathFromHostPath payload; \
+             every consumer sends hostPath) resolves absolute spellings"
+        );
 
         let payload = serde_json::to_vec(&json!({ "path": "a.txt" })).expect("encode");
         let resolved = domain

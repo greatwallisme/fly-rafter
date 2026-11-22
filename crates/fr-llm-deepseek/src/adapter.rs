@@ -451,9 +451,9 @@ fn run_request(
     }
 }
 
-/// The request pipeline's retry loop (dsh `request` body): image
-/// preparation, at most one inline fallback, at most one stale-file-id
-/// retry, then the streaming POST.
+/// The request pipeline's retry loop (dsh `request` body): the
+/// file-consumption projection, image preparation, at most one inline
+/// fallback, at most one stale-file-id retry, then the streaming POST.
 fn request_attempt(
     dependencies: &Dependencies,
     options: &GenerateOptions,
@@ -462,6 +462,21 @@ fn request_attempt(
     auth: &RequestAuth,
     sender: &Sender<StreamChunk>,
 ) -> Result<(), RequestFailure> {
+    // Files are never dispatched natively: every route receives handle
+    // text (dsh adapterStream, llm/src/index.ts:1096-1100). The resolver
+    // answers None on any face failure, so the projection degrades that
+    // occurrence to the no-path arm instead of failing the request.
+    let file_read_path = dependencies.file_read_path.clone();
+    let resolve_file_path = move |reference: &fr_wire::FileAttachmentRef| {
+        file_read_path
+            .as_ref()
+            .and_then(|resolve| resolve(reference))
+    };
+    let messages = fr_llm::projection::project_files_to_text(&options.messages, &resolve_file_path);
+    let options = GenerateOptions {
+        messages,
+        ..options.clone()
+    };
     let access = image_access_view(dependencies);
     let attachments: Option<&dyn fr_attachment::AttachmentRead> =
         dependencies.attachments.as_ref().map(|store| {
@@ -500,7 +515,7 @@ fn request_attempt(
     );
     let ctx = AttemptContext {
         dependencies,
-        options,
+        options: &options,
         connection,
         watchdog,
         auth,
@@ -1366,6 +1381,363 @@ data: {"type":"message_stop"}
         };
         assert_eq!(usage.input_tokens, 5);
         assert_eq!(usage.output_tokens, 9);
+    }
+
+    /// The bound scenario (LLM-14): a `file` content block in the request
+    /// history is projected to its deterministic handle text before
+    /// dispatch — the posted wire body names the read-only copy path
+    /// and carries no `file` block (dsh adapterStream unconditional
+    /// projection).
+    #[test]
+    fn deepseek_projects_file_blocks_to_handle_text_before_dispatch() {
+        let fetch = RecordedFetch::new(200, RECORDED_RUN_BODY);
+        let transport: Arc<dyn Fetch> = Arc::<RecordedFetch>::clone(&fetch);
+        let options: OptionsCallback = Arc::new(test_connection);
+        let resolve_auth: ResolveAuthCallback = Arc::new(|_connection| {
+            Ok(RequestAuth {
+                headers: vec![("x-api-key".to_owned(), "sk-test".to_owned())],
+                on_request_error: None,
+            })
+        });
+        let mut dependencies = Dependencies::new(options, resolve_auth, transport);
+        dependencies.now_ms = Arc::new(|| 1_000_000);
+        dependencies.file_read_path =
+            Some(Arc::new(|_reference| Some("/exec/notes.md".to_owned())));
+        let adapter = DeepSeekAdapter::new(dependencies);
+
+        let mut options = bare_options("deepseek-official", "deepseek-flash");
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "a".repeat(64)),
+            "name": "notes.md",
+            "bytes": 128,
+        }))
+        .expect("reference");
+        options.messages = vec![fr_llm::adapter::RequestMessage::UserInput {
+            content: vec![
+                ContentBlock::Known(fr_wire::KnownContentBlock::Text {
+                    text: "review this".to_owned(),
+                }),
+                ContentBlock::Known(fr_wire::KnownContentBlock::File {
+                    attachment: reference,
+                }),
+            ],
+        }];
+        let mut stream = adapter.stream(options);
+        let chunks = collect(&mut stream);
+        assert!(
+            chunks
+                .last()
+                .is_some_and(|chunk| matches!(chunk, StreamChunk::Known(_))),
+            "the projected request still settles as a normal run"
+        );
+
+        let body = String::from_utf8(
+            fetch.requests()[0]
+                .body
+                .clone()
+                .expect("POST carries a body"),
+        )
+        .expect("utf-8 body");
+        assert!(
+            !body.contains(r#""type":"file""#),
+            "no file block on the wire: {body}"
+        );
+        assert!(
+            body.contains("verbatim read-only copy saved at \\\"/exec/notes.md\\\""),
+            "the handle text names the execution-world path: {body}"
+        );
+        assert!(
+            body.contains("review this"),
+            "the sibling text block survives: {body}"
+        );
+    }
+
+    /// The no-store degrade (LLM-14): without a resolver every file
+    /// occurrence keeps the no-path handle arm and the request still
+    /// completes.
+    #[test]
+    fn file_projection_without_attachment_store_answers_no_path_text() {
+        let fetch = RecordedFetch::new(200, RECORDED_RUN_BODY);
+        let adapter = adapter_with(Arc::clone(&fetch));
+        let mut options = bare_options("deepseek-official", "deepseek-flash");
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "b".repeat(64)),
+            "name": "notes.md",
+            "bytes": 128,
+        }))
+        .expect("reference");
+        options.messages = vec![fr_llm::adapter::RequestMessage::UserInput {
+            content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::File {
+                attachment: reference,
+            })],
+        }];
+        let mut stream = adapter.stream(options);
+        let chunks = collect(&mut stream);
+        assert!(
+            chunks
+                .last()
+                .is_some_and(|chunk| matches!(chunk, StreamChunk::Known(_))),
+            "the degraded request still settles as a normal run"
+        );
+        let body = String::from_utf8(
+            fetch.requests()[0]
+                .body
+                .clone()
+                .expect("POST carries a body"),
+        )
+        .expect("utf-8 body");
+        assert!(
+            body.contains("cannot access a readable path"),
+            "the no-path arm: {body}"
+        );
+    }
+
+    /// The bound scenario (LLM-14): a history without file blocks is
+    /// returned untouched — no block replacement, no message copies.
+    #[test]
+    fn file_projection_is_identity_without_file_blocks() {
+        let messages = vec![
+            fr_llm::adapter::RequestMessage::UserInput {
+                content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::Text {
+                    text: "plain question".to_owned(),
+                })],
+            },
+            fr_llm::adapter::RequestMessage::Durable(fr_wire::Message::Known(Box::new(
+                fr_wire::message::KnownMessage::User {
+                    id: fr_wire::ids::MessageId::new("m1"),
+                    content: vec![
+                        ContentBlock::Known(fr_wire::KnownContentBlock::Reasoning {
+                            text: "thought".to_owned(),
+                        }),
+                        ContentBlock::Known(fr_wire::KnownContentBlock::Text {
+                            text: "a followup question".to_owned(),
+                        }),
+                    ],
+                    source: fr_wire::MessageSource::Known(
+                        fr_wire::message::KnownMessageSource::User {
+                            extra: fr_wire::RawObject::new(),
+                        },
+                    ),
+                    extra: fr_wire::RawObject::new(),
+                },
+            ))),
+        ];
+        let resolve = |_r: &fr_wire::FileAttachmentRef| -> Option<String> { None };
+        let projected = fr_llm::projection::project_files_to_text(&messages, &resolve);
+        assert_eq!(projected.len(), messages.len());
+        // Content equality block-wise: each projected message keeps its
+        // original content blocks (no replacement, no synthetic blocks).
+        for (projected, original) in projected.iter().zip(messages.iter()) {
+            assert_eq!(
+                projected.content_blocks(),
+                original.content_blocks(),
+                "identity: the no-file history is untouched"
+            );
+        }
+    }
+
+    /// The bound scenario (LLM-14): a resolver backed by a refusing
+    /// attachments face degrades that occurrence to the no-path arm and
+    /// the request still completes.
+    #[test]
+    fn file_projection_degrades_to_no_path_when_attachment_lookup_refuses() {
+        let fetch = RecordedFetch::new(200, RECORDED_RUN_BODY);
+        let transport: Arc<dyn Fetch> = Arc::<RecordedFetch>::clone(&fetch);
+        let options: OptionsCallback = Arc::new(test_connection);
+        let resolve_auth: ResolveAuthCallback = Arc::new(|_connection| {
+            Ok(RequestAuth {
+                headers: vec![("x-api-key".to_owned(), "sk-test".to_owned())],
+                on_request_error: None,
+            })
+        });
+        let mut dependencies = Dependencies::new(options, resolve_auth, transport);
+        dependencies.now_ms = Arc::new(|| 1_000_000);
+        // The attachments face refuses (the resolver answers None) — the
+        // dsh fileReadPath refusal arm.
+        dependencies.file_read_path = Some(Arc::new(|_reference| None));
+        let adapter = DeepSeekAdapter::new(dependencies);
+
+        let mut options = bare_options("deepseek-official", "deepseek-flash");
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "2".repeat(64)),
+            "name": "notes.md",
+            "bytes": 128,
+        }))
+        .expect("reference");
+        options.messages = vec![fr_llm::adapter::RequestMessage::UserInput {
+            content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::File {
+                attachment: reference,
+            })],
+        }];
+        let mut stream = adapter.stream(options);
+        let chunks = collect(&mut stream);
+        assert!(
+            chunks
+                .last()
+                .is_some_and(|chunk| matches!(chunk, StreamChunk::Known(_))),
+            "the refusing-face request still settles as a normal run"
+        );
+        let body = String::from_utf8(
+            fetch.requests()[0]
+                .body
+                .clone()
+                .expect("POST carries a body"),
+        )
+        .expect("utf-8 body");
+        assert!(
+            body.contains("cannot access a readable path"),
+            "the refusing face keeps the no-path arm: {body}"
+        );
+    }
+
+    /// The bound scenario (LLM-14): the fs face refusing after a
+    /// resolved host path degrades to the no-path arm too.
+    #[test]
+    fn file_projection_degrades_to_no_path_when_fs_face_refuses() {
+        let fetch = RecordedFetch::new(200, RECORDED_RUN_BODY);
+        let transport: Arc<dyn Fetch> = Arc::<RecordedFetch>::clone(&fetch);
+        let options: OptionsCallback = Arc::new(test_connection);
+        let resolve_auth: ResolveAuthCallback = Arc::new(|_connection| {
+            Ok(RequestAuth {
+                headers: vec![("x-api-key".to_owned(), "sk-test".to_owned())],
+                on_request_error: None,
+            })
+        });
+        let mut dependencies = Dependencies::new(options, resolve_auth, transport);
+        dependencies.now_ms = Arc::new(|| 1_000_000);
+        // The fs face declines the mapping (host path resolves, the
+        // execution-world path does not).
+        dependencies.file_read_path = Some(Arc::new(|reference: &fr_wire::FileAttachmentRef| {
+            let _ = reference;
+            None
+        }));
+        let adapter = DeepSeekAdapter::new(dependencies);
+
+        let mut options = bare_options("deepseek-official", "deepseek-flash");
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "3".repeat(64)),
+            "name": "notes.md",
+            "bytes": 128,
+        }))
+        .expect("reference");
+        options.messages = vec![fr_llm::adapter::RequestMessage::UserInput {
+            content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::File {
+                attachment: reference,
+            })],
+        }];
+        let mut stream = adapter.stream(options);
+        let chunks = collect(&mut stream);
+        assert!(
+            chunks
+                .last()
+                .is_some_and(|chunk| matches!(chunk, StreamChunk::Known(_))),
+            "the fs-refusing request still settles as a normal run"
+        );
+        let body = String::from_utf8(
+            fetch.requests()[0]
+                .body
+                .clone()
+                .expect("POST carries a body"),
+        )
+        .expect("utf-8 body");
+        assert!(
+            body.contains("cannot access a readable path"),
+            "the fs-refusing face keeps the no-path arm: {body}"
+        );
+    }
+
+    /// The bound scenario (LLM-14): a poisoned history (file blocks
+    /// committed before the projection was wired, exactly what
+    /// `deriveMessages` rebuilds from the session log) resumes into
+    /// working turns — the durable history projects, the request
+    /// settles, and no `UNSUPPORTED_CONTENT` failure appears.
+    #[test]
+    fn poisoned_history_with_file_block_resumes_into_working_turns() {
+        let fetch = RecordedFetch::new(200, RECORDED_RUN_BODY);
+        let transport: Arc<dyn Fetch> = Arc::<RecordedFetch>::clone(&fetch);
+        let options: OptionsCallback = Arc::new(test_connection);
+        let resolve_auth: ResolveAuthCallback = Arc::new(|_connection| {
+            Ok(RequestAuth {
+                headers: vec![("x-api-key".to_owned(), "sk-test".to_owned())],
+                on_request_error: None,
+            })
+        });
+        let mut dependencies = Dependencies::new(options, resolve_auth, transport);
+        dependencies.now_ms = Arc::new(|| 1_000_000);
+        dependencies.file_read_path =
+            Some(Arc::new(|_reference| Some("/exec/review.md".to_owned())));
+        let adapter = DeepSeekAdapter::new(dependencies);
+
+        // The rebuilt history shape: the old user turn carries the file
+        // block (durable), the new followup is plain text.
+        let reference: fr_wire::FileAttachmentRef = serde_json::from_value(serde_json::json!({
+            "attachmentId": format!("sha256:{}", "6fa6".to_owned().repeat(16)),
+            "name": "README.md",
+            "bytes": 10107,
+        }))
+        .expect("reference");
+        let mut options = bare_options("deepseek-official", "deepseek-flash");
+        options.messages = vec![
+            fr_llm::adapter::RequestMessage::Durable(fr_wire::Message::Known(Box::new(
+                fr_wire::message::KnownMessage::User {
+                    id: fr_wire::ids::MessageId::new("old"),
+                    content: vec![
+                        ContentBlock::Known(fr_wire::KnownContentBlock::Text {
+                            text: "@README.md 中有详细说明吗".to_owned(),
+                        }),
+                        ContentBlock::Known(fr_wire::KnownContentBlock::File {
+                            attachment: reference,
+                        }),
+                    ],
+                    source: fr_wire::MessageSource::Known(
+                        fr_wire::message::KnownMessageSource::User {
+                            extra: fr_wire::RawObject::new(),
+                        },
+                    ),
+                    extra: fr_wire::RawObject::new(),
+                },
+            ))),
+            fr_llm::adapter::RequestMessage::UserInput {
+                content: vec![ContentBlock::Known(fr_wire::KnownContentBlock::Text {
+                    text: "怎么回事".to_owned(),
+                })],
+            },
+        ];
+        let mut stream = adapter.stream(options);
+        let chunks = collect(&mut stream);
+        let tags: Vec<String> = chunks
+            .iter()
+            .map(|chunk| match chunk {
+                StreamChunk::Known(known) => serde_json::to_value(known)
+                    .expect("known chunks serialize")
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                StreamChunk::Other(record) => record
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+            .collect();
+        assert!(
+            tags.last().is_some_and(|tag| tag == "finish"),
+            "the resumed turn finishes normally, not with fr-error: {tags:?}"
+        );
+        assert!(
+            !tags.iter().any(|tag| tag == "fr-error"),
+            "no UNSUPPORTED_CONTENT failure surfaces: {tags:?}"
+        );
+        let body = String::from_utf8(
+            fetch.requests()[0]
+                .body
+                .clone()
+                .expect("POST carries a body"),
+        )
+        .expect("utf-8 body");
+        assert!(!body.contains(r#""type":"file""#));
+        assert!(body.contains("verbatim read-only copy saved at \\\"/exec/review.md\\\""));
     }
 
     /// A response factory whose body streams one prefix and then fails
