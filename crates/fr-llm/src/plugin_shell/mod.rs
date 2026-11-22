@@ -45,9 +45,17 @@ pub use crate::generation::{
 };
 
 /// The descriptor the loader consumes: the `llm` service over the dynamic
-/// channel, no injected dependencies, one listener for the provider
-/// faces' pull-now notification. The version is sourced from crate
-/// metadata so it cannot drift from the artifact.
+/// channel, no listeners, no injected dependencies. The meter's file
+/// handle-text resolver (the dsh `fileReadPath` chain) requires the
+/// `attachments` and `fs` services at request time, but a static inject
+/// would close the declaration cycle fr-llm -> attachments/fs ->
+/// fr-tools-builtin -> llm -> fr-llm (fr-tools-builtin provides `fs`
+/// and injects `llm`) and park both activations in `Pending` forever —
+/// the 2026-11-05 18d ruling's exact shape. The capability therefore
+/// rides the D31 grants fr-tools-builtin hands this activation at its
+/// own setup (grants bind activation identities, not declarations).
+/// The version is sourced from crate metadata so it cannot drift from
+/// the artifact.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-llm\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
@@ -468,6 +476,10 @@ mod tests {
         assert_eq!(parsed["name"], PLUGIN_NAME);
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["provide"][0], "llm");
+        // No static inject: the resolver's attachments/fs capability is
+        // the fr-tools-builtin D31 grant — a declared inject would close
+        // the declaration cycle fr-llm -> fs -> fr-tools-builtin -> llm
+        // (the boot Pending that cycle shape produces).
         assert_eq!(parsed["inject"], serde_json::json!([]));
         assert_eq!(
             parsed["listen"],

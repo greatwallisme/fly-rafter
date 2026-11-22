@@ -51,6 +51,12 @@ fn content_chars(content: &[ContentBlock]) -> f64 {
                 KnownContentBlock::Text { text } | KnownContentBlock::Reasoning { text },
             ) => utf16_len(text),
             ContentBlock::Known(KnownContentBlock::Image { .. }) => ESTIMATED_IMAGE_CHARS,
+            // The no-path arm is the floor: the dispatch projection may
+            // still resolve the path and send the longer resolved handle,
+            // so pricing the resolved arm here would need the resolver in
+            // the estimator. The projection runs before the clamp in the
+            // adapter, so a projected request carries text blocks — this
+            // arm only answers direct/unprojected callers.
             ContentBlock::Known(KnownContentBlock::File { attachment }) => {
                 utf16_len(&file_handle_text(attachment, None))
             }

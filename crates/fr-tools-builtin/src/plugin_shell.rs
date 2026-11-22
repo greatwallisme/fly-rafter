@@ -2910,6 +2910,23 @@ impl BuiltinState {
         // working-directory inject gates this setup on the target's
         // commit, so the grant's target is committed here.
         link.grant("working-directory", "fs").ok()?;
+        // The 2026-11-22 file-consumption meter ruling: fr-llm's
+        // file_request_text resolver needs `fs` (this crate provides it)
+        // at request time, and a static inject on fr-llm would close the
+        // declaration cycle fr-llm -> fs -> fr-tools-builtin -> llm ->
+        // fr-llm (the boot Pending that shape produces). The capability
+        // rides this grant — granting a provided service is kernel-legal
+        // (the `attachments` leg lives in fr-attachment, the only owner).
+        // A refused grant refuses the activation loudly (stderr, per the
+        // memory note dougong-setup-null-has-no-refusal-text): fr-llm
+        // would fold every refused require to the no-path arm invisibly.
+        if link
+            .grant(fr_wire::services::llm::SERVICE_NAME, "fs")
+            .is_err()
+        {
+            eprintln!("fr-tools-builtin: fr-llm fs grant refused");
+            return None;
+        }
         // The 2026-11-05 first-real-turn ruling (user-approved; the
         // mechanism per this file's own D31 judgments): the prompt
         // assembly requires the registered sections' textProvider

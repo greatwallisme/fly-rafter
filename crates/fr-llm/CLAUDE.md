@@ -6,7 +6,7 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 
 - 形态：cdylib 插件（ABI v8）+ rlib 行为库。
 - provide：`llm`。
-- inject：无。
+- inject：无（meter 面 `file_request_text` 的解析链能力由 fr-tools-builtin 的 D31 grant 对 `attachments`+`fs` 授予；静态 inject 会闭合成环 fr-llm→attachments/fs→fr-tools-builtin→llm→fr-llm，双激活 Pending）。
 - listen：`llm/provider-chunk-ready`。
 - 路由注册：provider 插件在 `setup` 时把路由注册进 `llm` 运行时（通道侧注册协议）。
 
@@ -21,7 +21,7 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 - `src/projection.rs` — 请求装配的内容块投影（文件/图片路由替换文本）。
 - `src/attribution.rs` — 发往 provider 的静态应用身份（无秘密/路径/会话 id）。
 - `src/api_key.rs` — API key 合法性唯一判定。
-- `src/plugin_shell/mod.rs` — dylib 壳与 `llm` 服务面。
+- `src/plugin_shell/mod.rs` — dylib 壳与 `llm` 服务面（含 meter 的 file_request_text 解析链：attachments fileHostPath → fs processPathFromHostPath）。
 
 ## 数据流与状态机
 

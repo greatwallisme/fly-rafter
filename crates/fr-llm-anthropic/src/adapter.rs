@@ -1005,6 +1005,8 @@ fn run_request(
     watchdog: &IdleWatchdog,
     sender: &Sender<StreamChunk>,
 ) -> Result<(), RequestFailure> {
+    // The projection feeds assemble_wire (its clamp must read the
+    // projected text); the versions feed the image conversion seam.
     let (projected_request, versions) = prepare_history(options, request, plan)?;
     // The effective credential (pi-ai `assertRequestAuth` over
     // `hasRequestAuth`): the resolved key (either face), an auth header
@@ -1338,9 +1340,7 @@ fn run_anthropic(
         plan.profile.cache_retention,
         std::env::var(PI_CACHE_RETENTION_ENV).ok().as_deref(),
     );
-    let wire = assemble_wire(
-        plan, request, projected, versions, *compat, is_oauth, retention,
-    );
+    let wire = assemble_wire(plan, projected, versions, *compat, is_oauth, retention);
     let headers = build_headers(
         key_face,
         is_oauth,
@@ -1392,7 +1392,6 @@ struct Wire {
 /// the request options, the cache stamps, the tools, and the betas.
 fn assemble_wire(
     plan: &RequestPlan,
-    request: &GenerateOptions,
     projected: &GenerateOptions,
     versions: &HashMap<AttachmentId, fr_attachment::request_image::RequestImageAttachment>,
     compat: crate::compat::AnthropicCompat,
@@ -1419,10 +1418,15 @@ fn assemble_wire(
         images: &images,
     };
     let mut messages = convert_messages(&turns, &convert_ctx);
+    // The clamp prices the projected history: the dispatch projection
+    // replaces file blocks with their handle text (the resolved arm where
+    // the path resolved), so the estimate must read the same text the
+    // wire carries — the dsh adapterStream projects before any capacity
+    // arithmetic (index.ts:1096-1118).
     let request_options = build_request_options(
         &plan.model,
         &compat,
-        request,
+        projected,
         plan.effort,
         plan.profile.thinking_budgets.as_ref(),
         retention,
@@ -1433,7 +1437,10 @@ fn assemble_wire(
     if let Some(cache_control) = &system_cache {
         crate::convert::stamp_trailing_cache_control(&mut messages, cache_control);
     }
-    let tools = request
+    // The projection replaces only content blocks, never the tool set:
+    // the tools ride the original request unchanged (both callers share
+    // one `tools` slice).
+    let tools = projected
         .tools
         .as_deref()
         .map(|tools| convert_tools(tools, &convert_ctx, system_cache.as_ref()));
@@ -1457,7 +1464,7 @@ fn assemble_wire(
         &compat,
         plan.model.reasoning,
         &request_options,
-        request
+        projected
             .tools
             .as_ref()
             .is_some_and(|tools| !tools.is_empty()),

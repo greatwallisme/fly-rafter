@@ -1368,7 +1368,12 @@ fn run_completions(
         plan.model.context_window.cast_signed(),
         request.max_tokens,
         plan.model.max_tokens,
-        request,
+        // The clamp prices the projected history: the dispatch projection
+        // replaces file blocks with their handle text (the resolved arm
+        // where the path resolved), so the estimate must read the same
+        // text the wire carries — the dsh adapterStream projects before
+        // any capacity arithmetic (index.ts:1096-1118).
+        projected,
     );
     let params = build_params(
         &plan.model,
@@ -1479,7 +1484,9 @@ fn run_responses(
         plan.model.context_window.cast_signed(),
         request.max_tokens,
         plan.model.max_tokens,
-        request,
+        // The clamp prices the projected history (see run_completions):
+        // the estimate must read the text the wire carries.
+        projected,
     );
     let omit_unsupported_fields = is_chat_gpt_sign_in(
         plan.model.provider.as_str(),

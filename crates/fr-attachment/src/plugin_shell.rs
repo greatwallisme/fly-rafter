@@ -26,12 +26,20 @@ pub const PROVIDED_SERVICE: &str = "attachments";
 pub const PLUGIN_NAME: &str = "fr-attachment";
 
 /// The descriptor the loader consumes: the `attachments` service provided,
-/// nothing injected, no listeners in this slice. The version is sourced
-/// from crate metadata so it cannot drift from the artifact.
+/// nothing else injected, one listener-less slice. The `llm` inject is
+/// the 2026-11-22 file-consumption meter ruling: the D31 grant this
+/// setup hands `llm` (the meter's file handle-text resolver reads
+/// `attachments` `METHOD_FILE_HOST_PATH`; a static inject on fr-llm would
+/// close the cycle fr-llm -> attachments -> fr-tools-builtin -> llm)
+/// requires the target to be committed, and the declared inject is what
+/// gates this setup on `llm`'s commit — a null-host activation (tests)
+/// or an uncommitted target must not silently strip the meter's
+/// resolver down to the no-path arm. The version is sourced from crate
+/// metadata so it cannot drift from the artifact.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-attachment\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
-    "\",\"provide\":[\"attachments\"],\"inject\":[],\"listen\":{}}"
+    "\",\"provide\":[\"attachments\"],\"inject\":[\"llm\"],\"listen\":{}}"
 )
 .as_bytes();
 
@@ -449,7 +457,7 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 // and copying it would extend its lifetime toward the documented UB window
 // past `teardown`.
 unsafe extern "C" fn setup(
-    _host: *const HostExports,
+    host: *const HostExports,
     config: *const u8,
     config_len: usize,
 ) -> *mut std::os::raw::c_void {
@@ -476,6 +484,49 @@ unsafe extern "C" fn setup(
         // configuration must not exist half-wired.
         return std::ptr::null_mut();
     };
+    // The 2026-11-22 file-consumption meter ruling: fr-llm's
+    // file_request_text resolver (the dsh `fileRequestText` face behind
+    // the token meter) requires `attachments` METHOD_FILE_HOST_PATH at
+    // request time, but a static inject on fr-llm would close the
+    // declaration cycle fr-llm -> attachments -> ... (fr-tools-builtin
+    // provides `fs` and injects `llm`), parking both activations. The
+    // capability rides the D31 grant from this activation — the only
+    // owner of the `attachments` name (the kernel refuses granting a
+    // service outside the granter's provide list). The timing holds:
+    // this crate is committed before its setup body runs, and the
+    // providers' `grant(llm, face)` calls (fr-llm-deepseek
+    // plugin_shell.rs:346) prove the `llm` activation commits when the
+    // inject chain reaches this crate. A refused grant refuses the
+    // activation loudly (stderr; the kernel has no refusal-text channel
+    // for a null setup) because fr-llm would fold every refused require
+    // to the no-path arm invisibly — pricing silently drifting from
+    // dispatch is worse than a boot failure.
+    if !host.is_null() {
+        // SAFETY: the vtable contract guarantees the `host` pointer is
+        // valid for this setup call and copy-by-value is the sanctioned
+        // pattern (dylib-plugin.md); both service names are valid UTF-8
+        // `&'static str` constants, read for their lengths inside the call.
+        let exports = unsafe { *host };
+        // SAFETY: the grant entry follows the same outbound vtable
+        // contract as the require arm (both names are `'static` UTF-8
+        // constants; the copied vtable is live for this setup call per
+        // the export-table contract).
+        let grant_status = unsafe {
+            (exports.grant)(
+                exports.host_handle,
+                fr_wire::services::llm::SERVICE_NAME.as_ptr(),
+                fr_wire::services::llm::SERVICE_NAME.len(),
+                fr_wire::services::attachments::SERVICE_NAME.as_ptr(),
+                fr_wire::services::attachments::SERVICE_NAME.len(),
+            )
+        };
+        if grant_status != STATUS_OK {
+            eprintln!(
+                "fr-attachment: fr-llm attachments grant refused with host status {grant_status}"
+            );
+            return std::ptr::null_mut();
+        }
+    }
     Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()
 }
 
@@ -1001,7 +1052,11 @@ mod tests {
         assert_eq!(parsed["name"], PLUGIN_NAME);
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(parsed["provide"], serde_json::json!(["attachments"]));
-        assert_eq!(parsed["inject"], serde_json::json!([]));
+        // The `llm` inject gates this setup on the target's commit so the
+        // D31 grant (attachments -> llm, the meter resolver's capability)
+        // never races an uncommitted target (the 2026-11-22 ruling; the
+        // declaration adds no cycle — fr-llm injects nothing).
+        assert_eq!(parsed["inject"], serde_json::json!(["llm"]));
         assert_eq!(parsed["listen"], serde_json::json!({}));
     }
 

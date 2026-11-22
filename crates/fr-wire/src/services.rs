@@ -1179,8 +1179,11 @@ pub mod llm {
     /// The exact file handle text the request dispatch uses
     /// (`{ref}` → `{text}`; the dsh `fileRequestText`).
     ///
-    /// Until the attachments path resolver wires into dispatch (the
-    /// projection is not wired today), the face answers the no-path arm.
+    /// The face resolves the same execution-world chain the dispatch
+    /// projection uses (`fileReadPath`: attachments `fileHostPath` then
+    /// the fs face's `processPathFromHostPath`), so the answer is the
+    /// resolved arm whenever that chain succeeds and the no-path arm
+    /// otherwise — the meter prices the text the requests actually carry.
     pub const METHOD_FILE_REQUEST_TEXT: u32 = 8;
     /// `{provider, service}` → `{}` — register one provider route.
     ///

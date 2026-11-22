@@ -1546,7 +1546,7 @@ impl GenerationService {
 
     /// Installs the durable file path resolver behind `file_request_text`
     /// (the dsh `fileReadPath` closure). The shell installs the wire
-    /// chain at activation; tests may install a stub.
+    /// chain at activation; tests may install a test double.
     pub fn set_file_read_path(&mut self, resolve: FileReadPathResolver) {
         self.file_read_path = Some(resolve);
     }
@@ -1679,7 +1679,10 @@ impl GenerationService {
     /// is the same execution-world chain the dispatch projection uses
     /// (`file_read_path`), so the meter prices the text the requests
     /// actually carry; a `None` answer keeps the no-path arm (dsh
-    /// `fileReadPath` undefined).
+    /// `fileReadPath` undefined). Resolution capability is the
+    /// fr-tools-builtin D31 grant pair (`attachments` + `fs` to this
+    /// activation) — without it every call is kernel-refused and the
+    /// face degrades permanently to the no-path arm.
     #[must_use]
     pub fn file_request_text(&self, reference: &fr_wire::content::FileAttachmentRef) -> String {
         let readonly_path = self

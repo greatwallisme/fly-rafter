@@ -731,6 +731,31 @@ async fn rearm_parked(
         .collect();
     let mut stuck: Vec<String> = Vec::new();
     for name in parked {
+        let entry = &reconciler.live()[&name];
+        // The 2026-11-22 owner-grant arm: a slot that already FAILED its
+        // first setup (a D31 grant whose target was not yet committed —
+        // fr-attachment grants `attachments` to `llm` and can lose the
+        // ordering race) never re-arms by itself: it declares nothing, so
+        // no provide notification will ever touch it, and a Failed fiber
+        // keeps its error until `restart` clears it. This restart is safe
+        // by construction: the refusal fired before the slot handed out
+        // any grant or registration that others could have bound to, so
+        // there are no stale bindings to invalidate (the 2026-11-11
+        // delegate-run hazard only covers slots that ACTIVATED once).
+        // `restart` clears the error, gets a fresh retry budget, and
+        // re-runs setup against the now-committed tree; the deadline
+        // still bounds it. REQUIRED slots only: a non-required row's
+        // refusal is often a deterministic configuration judgment (the
+        // subagent-acp mount-time depth gate) whose restart would fail
+        // identically and turn a tolerated decline into a boot fatal —
+        // those stay on the parked arm below.
+        if is_required_row(kind, &name)
+            && entry.handle.state() == dougong::FiberState::Failed
+            && let Err(error) = entry.handle.restart().await
+        {
+            stuck.push(format!("{name}: restart failed: {error}"));
+            continue;
+        }
         // Non-required parked slots are tolerated immediately (the PRD 6.3
         // missing-inject policy): waiting would burn the whole failsafe
         // budget on a slot that legitimately never activates.
@@ -740,18 +765,6 @@ async fn rearm_parked(
             ));
             continue;
         }
-        let entry = &reconciler.live()[&name];
-        // The snapshot can name a required slot that converges while this
-        // loop reaches it (earlier waits let commits land in the
-        // background); the state wait itself re-checks. A restart is
-        // deliberately NOT used: re-activating a slot mid-commit-wave
-        // would create a fresh activation and invalidate the D31 grant
-        // bindings every dependent committed against (the 2026-11-11
-        // delegate run: the sweep restarted system-prompt and the
-        // subagent's section grants died with the old activation). The
-        // kernel's commit notification is the convergence carrier
-        // (dougong 0.6.1 fixed the lost-wake class; 0.8.0 carries the
-        // state-transition notify).
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let wait_until = deadline.min(tokio::time::Instant::now() + remaining);
         let state = entry.handle.wait_active(wait_until).await;
