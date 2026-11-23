@@ -10,6 +10,7 @@
 
 pub mod addr;
 pub mod config;
+pub mod connection_link;
 pub mod documents;
 pub mod endpoints;
 pub mod gzip;

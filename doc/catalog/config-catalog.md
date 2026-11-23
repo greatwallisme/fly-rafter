@@ -539,9 +539,19 @@ Plugins: 39.
 
 - 配置行 id：`web-connection`
 - 出现于 profile：`web`
-- dump 状态：`absent`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `trusted-hosts` | array 或 null 或 表达式（!!js） | 否 | — | — | Non-loopback authorities this deployment serves (exact host:port, or port-less host on any port); loopback and the bind literal are always accepted. |
+| `cookie-max-age-days` | integer 或 null 或 表达式（!!js） | 否 | 30 | — | Absolute browser and API cookie lifetime in days. |
+| `max-request-body-bytes` | integer 或 null 或 表达式（!!js） | 否 | 314572800 | — | Maximum buffered JSON body for every /api request (300 MiB default). |
+| `recovery` | object 或 null 或 表达式（!!js） | 否 | — | — | Browser reconnect timing injected into the served page. |
+| `recovery.backoff-base-ms` | integer 或 null 或 表达式（!!js） | 否 | 500 | — | Initial reconnect backoff in milliseconds. |
+| `recovery.backoff-factor` | integer 或 null 或 表达式（!!js） | 否 | 2 | — | Exponential backoff factor between reconnect attempts. |
+| `recovery.backoff-max-ms` | integer 或 null 或 表达式（!!js） | 否 | 10000 | — | Ceiling for the reconnect backoff in milliseconds. |
+| `recovery.generation-ready-warn-ms` | integer 或 null 或 表达式（!!js） | 否 | 3000 | — | Delay before warning that a new client generation is not ready (it never cancels). |
+| `recovery.generation-ready-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 15000 | — | Deadline for a new client generation to become ready before aborting. |
 
 ## `fr-web-gateway`
 

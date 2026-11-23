@@ -44,23 +44,41 @@ pub fn content_type_for(path: &Path) -> &'static str {
         .map_or("application/octet-stream", |(_, mime)| *mime)
 }
 
-/// One static outcomel: an answer the listener writes verbatim.
+/// One static outcome: an answer the listener writes verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticResponse {
     /// The HTTP status.
     pub status: u16,
-    /// The `content-type` value.
-    pub content_type: &'static str,
+    /// The response header rows in wire order.
+    pub headers: Vec<(String, String)>,
     /// The response body bytes.
     pub body: Vec<u8>,
 }
 
 impl StaticResponse {
-    const fn plain(status: u16) -> Self {
+    pub(crate) const fn plain(status: u16) -> Self {
         Self {
             status,
-            content_type: "text/plain; charset=utf-8",
+            headers: Vec::new(),
             body: Vec::new(),
+        }
+    }
+
+    /// One header's first value by case-insensitive name.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// One typed body response.
+    fn typed(status: u16, content_type: &str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".to_owned(), content_type.to_owned())],
+            body,
         }
     }
 }
@@ -128,9 +146,18 @@ pub fn resolve_target(root: &Path, pathname: &str) -> PathBuf {
     target
 }
 
-/// The authorization hook reads before any index bytes: `true` admits the
-/// index response, `false` refuses it (the caller writes the auth refusal).
-pub type AuthorizeIndex<'a> = &'a dyn Fn() -> bool;
+/// The index-authorization verdict: the connection link either admits the
+/// index or owns the whole response (a `303` mint, a `401`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexVerdict {
+    /// Serve the index bytes.
+    Serve,
+    /// Write this response instead of the index (the auth owns the socket).
+    Respond(StaticResponse),
+}
+
+/// The authorization hook reads before any index bytes.
+pub type AuthorizeIndex<'a> = &'a dyn Fn() -> IndexVerdict;
 
 /// The index render hook: structured injection rows, then the raw taps, then
 /// the `<base href="./">` insertion.
@@ -154,24 +181,15 @@ pub fn serve_static(
         return Ok(StaticResponse::plain(403));
     }
     if target == config.root || target == config.index {
-        if !authorize_index() {
-            // The hook writes no bytes of its own in the fallback seat: an
-            // unauthenticated index is a bodiless 401.
-            return Ok(StaticResponse::plain(401));
+        match authorize_index() {
+            IndexVerdict::Serve => {}
+            IndexVerdict::Respond(response) => return Ok(response),
         }
         let body = render_index()?;
-        return Ok(StaticResponse {
-            status: 200,
-            content_type: HTML_MIME,
-            body: body.into_bytes(),
-        });
+        return Ok(StaticResponse::typed(200, HTML_MIME, body.into_bytes()));
     }
     match std::fs::read(&target) {
-        Ok(body) => Ok(StaticResponse {
-            status: 200,
-            content_type: content_type_for(&target),
-            body,
-        }),
+        Ok(body) => Ok(StaticResponse::typed(200, content_type_for(&target), body)),
         Err(error) => classify_read_error(&error),
     }
 }
@@ -261,7 +279,7 @@ mod tests {
     fn static_traversal_is_403_and_missing_is_404() {
         let dist = dist();
         let config = dist.config();
-        let allow = || true;
+        let allow = || super::IndexVerdict::Serve;
         let render = || Ok::<_, super::StaticFailure>("<html></html>".to_owned());
         let traversal = serve_static(&config, "/../escape", &allow, &render).expect("403");
         assert_eq!(traversal.status, 403);
@@ -269,14 +287,14 @@ mod tests {
         assert_eq!(missing.status, 404);
         let index = serve_static(&config, "/", &allow, &render).expect("200");
         assert_eq!(index.status, 200);
-        assert_eq!(index.content_type, super::HTML_MIME);
+        assert_eq!(index.header("content-type"), Some(super::HTML_MIME));
     }
 
     #[test]
     fn static_serves_whitelisted_mime() {
         let dist = dist();
         let config = dist.config();
-        let allow = || true;
+        let allow = || super::IndexVerdict::Serve;
         let render = || Ok::<_, super::StaticFailure>("<html></html>".to_owned());
         let rows: [(&str, &str); 4] = [
             ("/app.js", "text/javascript; charset=utf-8"),
@@ -287,7 +305,7 @@ mod tests {
         for (path, mime) in rows {
             let response = serve_static(&config, path, &allow, &render).expect("served");
             assert_eq!(response.status, 200, "{path}");
-            assert_eq!(response.content_type, mime, "{path}");
+            assert_eq!(response.header("content-type"), Some(mime), "{path}");
         }
     }
 
@@ -295,7 +313,7 @@ mod tests {
     fn static_405_and_index_authorization_gate() {
         let dist = dist();
         let config = dist.config();
-        let deny = || false;
+        let deny = || super::IndexVerdict::Respond(super::StaticResponse::plain(401));
         let render = || Ok::<_, super::StaticFailure>("<html></html>".to_owned());
         let refused = serve_static(&config, "/", &deny, &render).expect("auth refusal");
         assert_eq!(refused.status, 401);

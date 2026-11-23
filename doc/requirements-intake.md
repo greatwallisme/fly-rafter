@@ -8284,7 +8284,6 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 ## Requirements
 
 - [REQ-FR-WEB-1] HTTP 载体 MUST：`fr-web::httpd`（附录 §3）阻塞式 HTTP/1.1 + RFC6455 载体栈（httparse/chunked_transfer/tungstenite 同步内核/rustls/flate2，手写只留 accept 循环、线程池、keep-alive/派发、路由双表、响应头拼装、`Expect: 100-continue` 应答）；路由双表 exact/prefix（最长前缀胜出、重复 `(kind,path)` 注册即错误）、fallback 单席位、upgrade 注册表精确路径（未注册路径 upgrade 直接销毁 socket）；index 注入表（activation 序收集 global/script/script-src/script-preload/style/html + placement head/body、raw html→html tap 序、`<base href="./">` 由 static 追加、尾部 `__FR_BOOT_READY__` settle 脚本）；gzip（web profile 行固定 `gzip/1/1024`；content-range 与 text/event-stream 不压、multipart/form-data 强制可压、`Accept-Encoding` 协商 `gzip|identity`）；bind 校验拒绝域名与通配地址（0.0.0.0/::/IPv4-mapped any，文案 `webserver: host "<value>" is an unspecified (wildcard) address, which is not supported: binding every interface would expose remote code execution to the network; bind one concrete IPv4 or IPv6 address of a local interface instead`）、`::0.0.0.1` 十六进制尾改写为 `::1` 后再解析、`%zone` 只属接口选择；TLS 材料激活前一次性读取（不可读/空文件/PEM 非法/密钥不配对 → 初始化拒绝 fail-closed，文案族 `webserver: cannot read tls.cert-file <path>: ...`；材料永不重读）；每请求兜底 handler 内失败单请求 400 不杀进程（headers 已发则 destroy）；默认监听 `127.0.0.1:3080`（port 0=OS 分配）。
-- [REQ-FR-WEB-2] connection 安全面 MUST（附录 §4，fr-web-connection 承载）：trust fence 每请求先过（Host 三选一=loopback 主机名/等于 listener bind IP 字面量任意端口/命中 `trusted-hosts` 精确 `host:port`；条目必须经受 WHATWG 规范形解析不变——path/userinfo/空白/悬挂冒号/零填充端口/非规范拼写（`0x7f.0.0.1`、百分号编码、不 bracket 的 IPv6）一律装载期拒绝 fail-loud；`Origin` 存在必须与 Host 同 authority、按 Origin scheme 解析、WHATWG 默认端口归一、`sec-fetch-site: cross-site` 拒、`Origin: null` 拒；失败 403 与「信任但未认证」401 两通道分离）；auth=进程启动铸造随机 launch token（`?token=` 仅收 `GET /` 与 `/connect` 两处、拒绝 Authorization 头通道、非根路径 index 不收 token）、`GET /` 带 token → 写 HMAC-SHA256（32 字节密钥、base64url、timing-safe 比较）签名 cookie 后 **303** 到干净 `./`、cookie 属性 host-only/`Path=/`/`HttpOnly`/`SameSite=Strict`/HTTPS 时 `Secure`（只看接住请求的 listener 协议）、默认 30 天（`cookie-max-age-days`）、cookie 名与签名 audience 均含 scheme（HTTP cookie 认证不了同 host:port 的 TLS listener）、payload v1（浏览器）/v2（API 加 PeerId）分道、密钥=credentials 存储 `web-connection/browser-session` 记录；Peer=principal+`interactions: 'answer'|'none'`（缺省 answer、非页面 API caller 默认 none、非法/重复声明 400）+abort signal+唯一 UUID、`GET /connect?token=...&interactions=...` **302** 返回 `./api/remote.mux`+签名 API cookie、一个 API socket 持清场权（重复挂接 409、关闭即移除 Peer、此后该 cookie 的 HTTP 拒绝）、处置检查先于载荷读取（`gateway/peer-disposed` 四路同判）；bridge=`/api` 前缀每 exact 路由装载前声明 buffered/streaming（buffered 双帽 300 MiB → 413+`connection: close`；streaming 响应开始时请求未读完 → 响应头加 `connection: close`；断连检测挂响应侧 close+writableEnded；响应写出尊重背压）。
 - [REQ-FR-WEB-3] gateway mux MUST（附录 §6.1，fr-web-gateway 承载）：WS `/api/remote.mux`；浏览器上行四型 `{type:'open',streamId,endpoint,payload}`/`{type:'item',streamId,value?}`/`{type:'end',streamId}`/`{type:'cancel',streamId}`、Host 下行三型 `{type:'item',streamId,value?}`/`{type:'error',streamId,error:{code,message,details}}`/`{type:'end',streamId}`，全部 JSON 文本帧（binary 帧 `close(1003,'text messages required')`；非 JSON/非法帧/重复 open `close(1008,'invalid Remote stream request')`）；每逻辑流独立可取消、downlink 完成即归还 uplink、已结束流的 item/end/cancel 静默丢弃；uplink 预算每流 `stream-inbox-bytes` 262144（整条 WS 文本帧 UTF-8 字节计），溢出 `gateway/uplink-overflow`、`end` 后 item `gateway/protocol`（均以 error 帧下发、socket 不断）；`$events` 内部端点 payload 必须恰为 `{args:{}}`（否则 `gateway/arguments-invalid`）、首帧 `{type:'ready',clientId,host:{home}}` 先于一切事件、下行 `{type:'emit',event,args}`/`{type:'waterfall',event,eventId,agentId,request}`/`{type:'cancel',eventId}`、`$events` 与 `$events/result` 都要求 `peer.interactions==='answer'`（否则 `gateway/interactions-forbidden`）、waterfall 应答 `{clientId,eventId,outcome:{kind:'next'}|{kind:'result',value?}|{kind:'rejected',error:{name,message,code?,details?}}}` 且校验函数逐字（parseRemoteEventResult）、回执必须来自持有该事件流的同一 Peer；心跳 Host 每 `websocket-heartbeat-interval-ms`（默认 2000）发 Ping、Pong/任一收帧/一次「先进本地发送缓冲再完成」的下行写算活动、`MAX_MISSED_HEARTBEATS=2`、第 2 次未响应后的下一 tick `terminate()`。
 - [REQ-FR-WEB-4] schema gate 与 access MUST（附录 §6.2–§6.3、§7）：每 RPC 端点以 fr-schema 声明描述符、exact named args（收到对象按描述符白名单剔除未声明字段再逐字段 codec 校验；失败 `gateway/input-invalid` 带 field 路径）；`lookup:agent`/`lookup:session` 按 wire 的 `agentId`/`sessionId` 由 Host 解析（浏览器不传对象；SRC dev-fallback 臂不移植）；取消感知方法的 `signal` 由 mux 注入最后参数（非 wire 字段）；access decide 在 codec 解码后、lookup 解析前（拒绝的调用不激活任何 lookup；`action = "<namespace>/<method>"`；拒绝 → `remote-access/denied` details `{action,reason}`；owner 恒 allow、`remoteAccess/follow` 恒 allow）；fr-remote-access 单策略 per principal kind（二次注册即错误）、`bindings()` 每次决策重算不缓存、bindings/condition/explain 抛错 → `policy-failed`（同策略后续失败静默直至 invalidate）、资源解析三优先级（方法 resources reader > lookup 参数 provider 声明 > `typert.resources` 默认字段；无资源 → `global`；`global` 授权不外推；无效资源 → `resource-invalid` 不经 decide 直接拒）；事件帧动作名 `event:<name>` 按转发条目整帧决策（拒则对该流丢弃、payload 永不修剪）；`snapshotFor` baseline + `remoteAccess/follow` 流（仅 invalidate 与策略注册/移除后重算；owner baseline=`{type:'baseline',owner:true}`）；index 注入恒发 `__FR_REMOTE_ACCESS__` 全局行。
 - [REQ-FR-WEB-5] RPC 方法面与精确路由 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming，multipart/form-data 或原始字节）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；`/api/file`（path 必须非空绝对且无 NUL；`FS_NOT_FOUND`→404、`FS_NOT_REGULAR_FILE`/`FS_PERMISSION_DENIED`/`FS_SANDBOX_DENIED`→403、`FS_TOO_LARGE`→413、`FS_ABORTED`→499；HEAD 只回 Content-Length 与类型；`nosniff`+CSP `sandbox`）；`/api/session.export`（sessionId 必带非空、includeDescendants 可选、违规 400、依赖缺席 500 不回显宿主路径、未找到 404、活跃会话先 flush、ZIP 流式、条目=日志正文+`files/<prefix>/<digest>/<name>`+`media/<attachmentId>.<ext>`、文件名 `fr-session-<安全段(id)>.zip`、HEAD 取消 body）；deliverables 五路由 `/api/present.host|present.open|changes.summary|changes.open|changes.diff`；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；HEAD 同路由同状态取消 body。
@@ -8330,43 +8329,6 @@ Rule: REQ-FR-WEB-1 — httpd 载体与硬化
   假设 handler 内 panic/错误、请求 `/missing.png`（dist 内不存在）、`/../etc/passwd` 解码后越界、`.gz` 资产
   当 派发时
   那么 handler 失败单请求 400（headers 已发则 destroy）；ENOENT/EISDIR/ENOTDIR→404；traversal→403；`.gz`=application/gzip 自身字节绝不当 Content-Encoding；index 请求过 authorizeIndex 后才读字节，其余资产公开
-
-Rule: REQ-FR-WEB-2 — trust/auth/peer/bridge
-
-场景: Host fence 三选一与 rebinding 防护
-  假设 请求 Host 分别为 `localhost:3080`、`127.0.0.2:3080`、`[::1]:3080`、bind 字面量 `192.168.1.10:9000`、`evil.example:3080`
-  当 过 fence 时
-  那么 前四者过（loopback 四段判定/任意端口 bind 字面量）、`evil.example` 403；HTTP 下浏览器读请求不带 Origin 时 Host 是唯一信任锚
-
-场景: trusted-hosts 规范形七拒
-  假设 trusted-hosts 条目分别含 path、userinfo、空白、悬挂冒号、零填充端口、`0x7f.0.0.1`、不 bracket 的 IPv6
-  当 装载时
-  那么 全部装载期拒绝 fail-loud；`app.example`（无 port 通配）与 `app.example:8443`（精确）合法
-
-场景: Origin/sec-fetch-site 通道
-  假设 请求分别带同 authority Origin、异 authority Origin、`sec-fetch-site: cross-site`、`Origin: null`
-  当 过 fence 时
-  那么 仅同 authority 过（HTTPS 代理走 HTTP 上游时 Host 按 Origin scheme 解析、默认端口归一）；cross-site 与 null 拒 403；信任但未认证 401（两通道钉测分开）
-
-场景: 启动令牌两处与 303
-  假设 `?token=` 分别出现在 `GET /`、`/connect`、`GET /assets/app.js`、非根路径 index、Authorization 头
-  当 请求时
-  那么 仅前两处收；`GET /` 带 token 写签名 cookie 后 **303** 到干净 `./`（token 从地址栏消失）；其余拒绝通道；cookie 属性 host-only/Path=//HttpOnly/SameSite=Strict/HTTPS 时 Secure
-
-场景: cookie 校验与 scheme 隔离
-  假设 cookie 分别过期、缺失、畸形、authority 不符、由 HTTP listener 签发而请求打在同 host:port 的 TLS listener
-  当 authorizeIndex 时
-  那么 前四者 401；scheme 隔离臂同样 401（cookie 名与签名 audience 均含 scheme）；index 字节读取前完成认证
-
-场景: /connect Peer 生命周期
-  假设 API caller 分别以合法 token、无效 token、重复 interactions、同一 cookie 二次挂接、关闭 socket 后再用该 cookie 打 HTTP
-  当 走 `/connect` 与后续请求时
-  那么 合法=**302** `./api/remote.mux`+v2 API cookie；无效/重复声明 400；重复挂接 409；关闭即移除 Peer、此后该 cookie 拒绝；处置检查先于载荷读取（`gateway/peer-disposed` 在 unary/streams/$events/$events/result 四路同判）
-
-场景: bridge 帽与断连
-  假设 buffered 路由收 300 MiB+1 字节（Content-Length 预检与累计计数两臂）、streaming 路由响应开始时请求未读完、客户端在响应中途消失
-  当 bridge 处理时
-  那么 超帽 413+`connection: close`（双帽都钉）；streaming 响应头加 `connection: close` 并在完成后销毁请求侧；断连即 abort handler signal；响应写出尊重背压（写满等 drain、close 也解除等待）
 
 Rule: REQ-FR-WEB-3 — mux 帧协议与心跳
 
@@ -8498,6 +8460,71 @@ Rule: REQ-FR-WEB-9 — 前端与恢复梯
 None.
 <!-- /agent-spec:requirement -->
 
+<!-- agent-spec:requirement id=REQ-FR-WEB-CONNECTION title="Web 连接安全面（M5 W1-b 切片模型）" tags=web,entry,connection source=doc/appendix-web-v3.md#4 -->
+## Problem
+
+Web 入口的连接安全面（附录 v3 §4 与 §12 W1-b）：每个 `/api` 请求先过 trust fence（防 DNS rebinding 与跨站），再以启动令牌/HMAC 签名 cookie 完成浏览器与 API 两种主体的认证，Peer 承载 principal/interactions/abort 生命周期，`/api` 前缀桥把请求体按每路由声明的 buffered/streaming 方式交给下层并用 300 MiB 双帽与响应侧断连保护进程。本需求是 M5 能力需求 `REQ-FR-WEB` 的安全切片——拆出为独立需求，使 W1-b 合同恰好对应一个就绪工作单元（agent-spec 的 `requirement-multiple-specs` 规则），其合同为 `task-req-fr-web-w1b-connection.spec.md`。
+
+## Requirements
+
+- [REQ-FR-WEB-CONNECTION-1] connection 安全面 MUST（附录 §4，fr-web-connection 承载）：trust fence 每请求先过（Host 三选一=loopback 主机名/等于 listener bind IP 字面量任意端口/命中 `trusted-hosts` 精确 `host:port`；条目必须经受 WHATWG 规范形解析不变——path/userinfo/空白/悬挂冒号/零填充端口/非规范拼写（`0x7f.0.0.1`、百分号编码、不 bracket 的 IPv6）一律装载期拒绝 fail-loud；`Origin` 存在必须与 Host 同 authority、按 Origin scheme 解析、WHATWG 默认端口归一、`sec-fetch-site: cross-site` 拒、`Origin: null` 拒；失败 403 与「信任但未认证」401 两通道分离）；auth=进程启动铸造随机 launch token（`?token=` 仅收 `GET /` 与 `/connect` 两处、拒绝 Authorization 头通道、非根路径 index 不收 token）、`GET /` 带 token → 写 HMAC-SHA256（32 字节密钥、base64url、timing-safe 比较）签名 cookie 后 **303** 到干净 `./`、cookie 属性 host-only/`Path=/`/`HttpOnly`/`SameSite=Strict`/HTTPS 时 `Secure`（只看接住请求的 listener 协议）、默认 30 天（`cookie-max-age-days`）、cookie 名与签名 audience 均含 scheme（HTTP cookie 认证不了同 host:port 的 TLS listener）、payload v1（浏览器）/v2（API 加 PeerId）分道、密钥=credentials 存储 `web-connection/browser-session` 记录；Peer=principal+`interactions: 'answer'|'none'`（缺省 answer、非页面 API caller 默认 none、非法/重复声明 400）+abort signal+唯一 UUID、`GET /connect?token=...&interactions=...` **302** 返回 `./api/remote.mux`+签名 API cookie、一个 API socket 持清场权（重复挂接 409、关闭即移除 Peer、此后该 cookie 的 HTTP 拒绝）、处置检查先于载荷读取（`gateway/peer-disposed` 四路同判）；bridge=`/api` 前缀每 exact 路由装载前声明 buffered/streaming（buffered 双帽 300 MiB → 413+`connection: close`；streaming 响应开始时请求未读完 → 响应头加 `connection: close`；断连检测挂响应侧 close+writableEnded；响应写出尊重背压）。
+
+## Scenarios
+
+Rule: REQ-FR-WEB-CONNECTION-1 — trust/auth/peer/bridge
+
+场景: Host fence 三选一与 rebinding 防护
+  假设 请求 Host 分别为 `localhost:3080`、`127.0.0.2:3080`、`[::1]:3080`、bind 字面量 `192.168.1.10:9000`、`evil.example:3080`
+  当 过 fence 时
+  那么 前四者过（loopback 四段判定/任意端口 bind 字面量）、`evil.example` 403；HTTP 下浏览器读请求不带 Origin 时 Host 是唯一信任锚
+
+场景: trusted-hosts 规范形七拒
+  假设 trusted-hosts 条目分别含 path、userinfo、空白、悬挂冒号、零填充端口、`0x7f.0.0.1`、不 bracket 的 IPv6
+  当 装载时
+  那么 全部装载期拒绝 fail-loud；`app.example`（无 port 通配）与 `app.example:8443`（精确）合法
+
+场景: Origin/sec-fetch-site 通道
+  假设 请求分别带同 authority Origin、异 authority Origin、`sec-fetch-site: cross-site`、`Origin: null`
+  当 过 fence 时
+  那么 仅同 authority 过（HTTPS 代理走 HTTP 上游时 Host 按 Origin scheme 解析、默认端口归一）；cross-site 与 null 拒 403；信任但未认证 401（两通道钉测分开）
+
+场景: 启动令牌两处与 303
+  假设 `?token=` 分别出现在 `GET /`、`/connect`、`GET /assets/app.js`、非根路径 index、Authorization 头
+  当 请求时
+  那么 仅前两处收；`GET /` 带 token 写签名 cookie 后 **303** 到干净 `./`（token 从地址栏消失）；其余拒绝通道；cookie 属性 host-only/Path=//HttpOnly/SameSite=Strict/HTTPS 时 Secure
+
+场景: cookie 校验与 scheme 隔离
+  假设 cookie 分别过期、缺失、畸形、authority 不符、由 HTTP listener 签发而请求打在同 host:port 的 TLS listener
+  当 authorizeIndex 时
+  那么 前四者 401；scheme 隔离臂同样 401（cookie 名与签名 audience 均含 scheme）；index 字节读取前完成认证
+
+场景: /connect Peer 生命周期
+  假设 API caller 分别以合法 token、无效 token、重复 interactions、同一 cookie 二次挂接、关闭 socket 后再用该 cookie 打 HTTP
+  当 走 `/connect` 与后续请求时
+  那么 合法=**302** `./api/remote.mux`+v2 API cookie；无效/重复声明 400；重复挂接 409；关闭即移除 Peer、此后该 cookie 拒绝；处置检查先于载荷读取（`gateway/peer-disposed` 在 unary/streams/$events/$events/result 四路同判）
+
+场景: bridge 帽与断连
+  假设 buffered 路由收 300 MiB+1 字节（Content-Length 预检与累计计数两臂）、streaming 路由响应开始时请求未读完、客户端在响应中途消失
+  当 bridge 处理时
+  那么 超帽 413+`connection: close`（双帽都钉）；streaming 响应头加 `connection: close` 并在完成后销毁请求侧；断连即 abort handler signal；响应写出尊重背压（写满等 drain、close 也解除等待）
+
+## Dependencies
+
+- REQ-FR-WEB
+- REQ-FR-CREDENTIALS
+
+## Source Trace
+
+- doc/appendix-web-v3.md §4（trust/auth/peer/bridge 全量移植）、§9.1（fr-web-connection 装配行）、§12 W1-b
+- dsh 检出 687f282e8625c6b8d11ff58211a90524be2e4317：packages/client/connection/src/{api-request-trust,browser-auth,peer,http-bridge,connect-protocol,api-path,rpc-host}.ts
+- 拆出于 REQ-FR-WEB（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）
+- PRD 19.2 条 2（品牌替换：fr-auth- cookie 前缀、web-connection credentials scope）
+- confidence: high（附录 v3 定稿；dsh host 半源码逐函数锚定）
+
+## Open Questions
+
+None.
+<!-- /agent-spec:requirement -->
 <!-- agent-spec:requirement id=REQ-FR-WEB-ASSEMBLY title="Web 入口装配与 CLI（M5 W0 切片模型）" tags=web,entry,assembly source=doc/appendix-web-v3.md#9 -->
 ## Problem
 

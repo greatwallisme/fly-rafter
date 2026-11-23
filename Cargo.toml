@@ -97,6 +97,12 @@ notify = "8"
 regex = "1.13"
 indexmap = { version = "2", features = ["serde"] }
 sha2 = "0.10.9"
+# M5 W1-b connection cookie signing (appendix v3 §4.2): HMAC-SHA256 over the
+# base64url body plus a constant-time comparison; both crates already sit in
+# the lock via the rustls/aws-lc-rs and ACP lines.
+hmac = "0.12"
+subtle = "2.6"
+getrandom = "0.3"
 sha1 = "0.10"
 # The M3 ACP acceptance e2e validates every wire frame against the frozen
 # @agentclientprotocol/sdk@1.4.0 schema fixture (test-only dependency).

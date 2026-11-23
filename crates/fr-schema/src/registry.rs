@@ -732,6 +732,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
         ("fr-web", web_row()),
+        ("fr-web-connection", web_connection_row()),
     ]
 }
 
@@ -814,6 +815,79 @@ fn web_row() -> Schema {
             true,
             "Contribute the runtime surface context.",
         ),
+    ])
+}
+
+/// The `fr-web-connection` declaration (appendix v3 §9.2): the trust fence's
+/// `trusted-hosts`, the cookie lifetime, the `/api` body cap, and the recovery
+/// timing injected into the served page.
+fn web_connection_row() -> Schema {
+    let recovery = Schema::Object {
+        properties: Properties::try_from(vec![
+            integer_property(
+                "backoff-base-ms",
+                0,
+                Some(MAX_SAFE_INTEGER),
+                500,
+                "Initial reconnect backoff in milliseconds.",
+            ),
+            integer_property(
+                "backoff-factor",
+                1,
+                Some(100),
+                2,
+                "Exponential backoff factor between reconnect attempts.",
+            ),
+            integer_property(
+                "backoff-max-ms",
+                0,
+                Some(MAX_SAFE_INTEGER),
+                10_000,
+                "Ceiling for the reconnect backoff in milliseconds.",
+            ),
+            integer_property(
+                "generation-ready-warn-ms",
+                0,
+                Some(MAX_SAFE_INTEGER),
+                3_000,
+                "Delay before warning that a new client generation is not ready (it never cancels).",
+            ),
+            integer_property(
+                "generation-ready-timeout-ms",
+                0,
+                Some(MAX_SAFE_INTEGER),
+                15_000,
+                "Deadline for a new client generation to become ready before aborting.",
+            ),
+        ])
+        .expect("the recovery group carries unique keys"),
+        additional_properties: false,
+        description: Some("Browser reconnect timing injected into the served page.".to_owned()),
+    };
+    object(vec![
+        optional_string_array_property(
+            "trusted-hosts",
+            "Non-loopback authorities this deployment serves (exact host:port, or port-less host on any port); loopback and the bind literal are always accepted.",
+        ),
+        integer_property(
+            "cookie-max-age-days",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            30,
+            "Absolute browser and API cookie lifetime in days.",
+        ),
+        integer_property(
+            "max-request-body-bytes",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            314_572_800,
+            "Maximum buffered JSON body for every /api request (300 MiB default).",
+        ),
+        Property {
+            name: "recovery".to_owned(),
+            required: false,
+            schema: recovery,
+        },
     ])
 }
 

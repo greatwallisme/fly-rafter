@@ -22,12 +22,15 @@ use super::body::{BodyLimits, read_body};
 use super::head::{Head, HeadLimits, HeadRead, decode_path, read_head, split_target};
 use super::response::{Response, write_response};
 use crate::config::ListenerConfig;
-use crate::documents::RouteRequest;
-use crate::endpoints::{Caller, authorize_index, call_route, call_rows, call_tap};
+use crate::connection_link::{Admit, ConnectionLink, IndexAuth, now_millis, request_document};
+use crate::documents::{RouteReply, RouteRequest};
+use crate::endpoints::{Caller, call_route, call_rows, call_tap};
 use crate::gzip::GzipConfig;
 use crate::index_inject::render_index_injections;
 use crate::routes::RouteTables;
-use crate::static_files::{DistConfig, StaticFailure, insert_base_href, serve_static};
+use crate::static_files::{
+    DistConfig, IndexVerdict, StaticFailure, insert_base_href, serve_static,
+};
 use crate::stream::Stream;
 
 /// The per-connection request loop budgets.
@@ -92,6 +95,11 @@ struct Shared {
     tls: Option<Arc<rustls::ServerConfig>>,
     active: Arc<AtomicUsize>,
     diagnostics: Arc<dyn Diagnostics>,
+    /// The carrier's one-directional link to the `connection` service, once
+    /// the attach grants it. Absent, the listener serves public assets only
+    /// and the index has no auth gate. Behind a mutex so a post-bind attach
+    /// reaches the already-spawned workers (the accept loop clones `Shared`).
+    connection: Arc<Mutex<Option<Arc<ConnectionLink>>>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -183,6 +191,7 @@ impl Listener {
             tls,
             active: Arc::new(AtomicUsize::new(0)),
             diagnostics,
+            connection: Arc::new(Mutex::new(None)),
         };
         let accept_thread = spawn_accept_loop(
             listener,
@@ -265,6 +274,26 @@ impl Listener {
     #[must_use]
     pub const fn dist(&self) -> Option<&DistConfig> {
         self.shared.dist.as_ref()
+    }
+
+    /// Installs the `connection` link (the attach face). Idempotent wholesale
+    /// replace.
+    pub fn install_connection(&mut self, link: Arc<ConnectionLink>) {
+        *self
+            .shared
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link);
+    }
+
+    /// The installed `connection` link, if any (a live snapshot).
+    #[must_use]
+    pub fn connection(&self) -> Option<Arc<ConnectionLink>> {
+        self.shared
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -353,6 +382,15 @@ impl Shared {
     fn warn(&self, line: &str) {
         self.diagnostics.line(line);
     }
+
+    /// The current connection link snapshot (a live read: a post-bind attach
+    /// reaches the already-spawned workers).
+    fn connection_snapshot(&self) -> Option<Arc<ConnectionLink>> {
+        self.connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// Serves one connection: the TLS handshake (when configured), then the
@@ -419,8 +457,39 @@ fn request_loop(stream: &mut Stream, shared: &Shared, buffer: &mut Vec<u8>) -> R
                 .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
                 .map_err(|error| format!("continue write: {error}"))?;
         }
+        // The /api fence/auth runs BEFORE any body byte is read (appendix v3
+        // §4): an unauthenticated or untrusted caller never gets its payload
+        // buffered, and the buffered cap precheck answers 413 before the read.
+        // The gate is expressed on the head alone (the handler body is read
+        // after the admit passes). Only the /api prefix is gated here: the
+        // `/connect` exchange and the index gate carry their own auth.
+        if is_api_path(&decoded)
+            && let Some(early) = early_api_gate(shared, &head, &decoded, query)
+        {
+            match early {
+                Dispatch::Detached => return Ok(()),
+                Dispatch::Reply(response) => {
+                    write_response(stream, &head, shared.config.gzip.as_ref(), response)
+                        .map_err(|error| format!("response write: {error}"))?;
+                }
+            }
+            if !keep_alive {
+                return Ok(());
+            }
+            continue;
+        }
         stream.set_read_timeout(Some(shared.limits.keep_alive));
-        let body = match read_body(stream, buffer, framing, &shared.limits.body) {
+        // The /api bridge buffers under the connection row's cap (300 MiB by
+        // default), not the W1-a route ceiling; every other seat keeps the
+        // small buffered ceiling.
+        let mut body_limits = shared.limits.body;
+        if is_api_path(&decoded)
+            && let Some(link) = shared.connection_snapshot()
+            && let Ok(limits) = link.limits()
+        {
+            body_limits.max_bytes = limits.max_request_body_bytes;
+        }
+        let body = match read_body(stream, buffer, framing, &body_limits) {
             Ok(body) => body,
             Err(error) => {
                 write_error(stream, error.status, shared)?;
@@ -451,7 +520,7 @@ fn request_loop(stream: &mut Stream, shared: &Shared, buffer: &mut Vec<u8>) -> R
 /// seat.
 fn dispatch(shared: &Shared, head: &Head, request: &RouteRequest, stream: &mut Stream) -> Dispatch {
     let snapshot = shared.tables.snapshot();
-    let (pathname, _query) = split_target(&head.target);
+    let (pathname, query) = split_target(&head.target);
     if head.wants_upgrade() {
         if snapshot.upgrade(pathname).is_none() {
             // An unregistered upgrade path destroys the socket (no protocol
@@ -464,6 +533,17 @@ fn dispatch(shared: &Shared, head: &Head, request: &RouteRequest, stream: &mut S
         // socket is negotiated and closed, so a bad client never hangs.
         let _ = write_error(stream, 501, shared);
         return Dispatch::Detached;
+    }
+    // The /api prefix and the /connect route admit through the connection link
+    // before any dispatch (fence then auth, 403 vs 401 separated). A carrier
+    // with no link serves neither.
+    if shared.connection_snapshot().is_some() {
+        if pathname == crate::connection_link::mux_connect_path() {
+            return Dispatch::Reply(connect_route(shared, request, pathname, query));
+        }
+        if is_api_path(pathname) {
+            return Dispatch::Reply(api_route(shared, head, request, pathname, query));
+        }
     }
     if let Some(route) = snapshot.match_route(pathname) {
         // The per-request containment face: a handler failure (or a reply
@@ -488,15 +568,12 @@ fn dispatch(shared: &Shared, head: &Head, request: &RouteRequest, stream: &mut S
     let Some(dist) = shared.dist.as_ref() else {
         return Dispatch::Reply(Response::status_only(404));
     };
-    let authorize = || authorize_index(shared.caller.as_ref(), &fallback, request);
+    let authorize = || index_verdict(shared, request);
     let render = || render_index(shared, dist, &fallback);
     match serve_static(dist, &request.path, &authorize, &render) {
         Ok(static_response) => Dispatch::Reply(Response {
             status: static_response.status,
-            headers: vec![(
-                "content-type".to_owned(),
-                static_response.content_type.to_owned(),
-            )],
+            headers: static_response.headers,
             body: static_response.body,
         }),
         // A filesystem failure other than a missing target reaches the
@@ -506,6 +583,156 @@ fn dispatch(shared: &Shared, head: &Head, request: &RouteRequest, stream: &mut S
             Dispatch::Reply(Response::status_only(400))
         }
     }
+}
+
+/// Whether a pathname falls under the `/api` prefix (the bridge seat).
+fn is_api_path(pathname: &str) -> bool {
+    pathname == "/api" || pathname.starts_with("/api/")
+}
+
+/// Serves the `/connect` exchange through the connection link (`302` + cookie,
+/// `400`, `401`, `403`). A carrier with no link answers `404`.
+fn connect_route(shared: &Shared, request: &RouteRequest, pathname: &str, query: &str) -> Response {
+    let Some(link) = shared.connection_snapshot() else {
+        return Response::status_only(404);
+    };
+    let document = connection_document(request, pathname, query);
+    match link.connect(&document) {
+        Ok(reply) => response_of(reply),
+        Err(message) => {
+            shared.warn(&format!("webserver: connect face failed: {message}"));
+            Response::status_only(401)
+        }
+    }
+}
+
+/// The pre-body `/api` gate: fence/auth (403/401) and the buffered-cap
+/// precheck (413) run on the request head BEFORE any body byte is read. Returns
+/// `Some(dispatch)` when the request is refused (the caller writes it and
+/// skips the body); `None` when admitted (the caller then reads the body and
+/// dispatches to `api_route`). A carrier with no connection link is not an
+/// `/api` seat (the caller already checks `connection_snapshot`).
+fn early_api_gate(shared: &Shared, head: &Head, pathname: &str, query: &str) -> Option<Dispatch> {
+    let link = shared.connection_snapshot()?;
+    let document = request_document(
+        &head.method,
+        pathname,
+        query,
+        &head.headers,
+        crate::connection_link::query_token(query).as_deref(),
+        now_millis(),
+    );
+    match link.admit(&document) {
+        Ok(Admit::Forbidden) => Some(Dispatch::Reply(Response::status_only(403))),
+        Ok(Admit::Unauthenticated) => Some(Dispatch::Reply(Response::status_only(401))),
+        Ok(Admit::Peer(_)) => {
+            if let Ok(limits) = link.limits() {
+                let declared = head
+                    .header("content-length")
+                    .and_then(|value| value.trim().parse::<usize>().ok());
+                if crate::connection_link::precheck(declared, limits.max_request_body_bytes) {
+                    let mut response = Response::status_only(413);
+                    response
+                        .headers
+                        .push(("connection".to_owned(), "close".to_owned()));
+                    return Some(Dispatch::Reply(response));
+                }
+            }
+            None
+        }
+        Err(message) => {
+            shared.warn(&format!("webserver: admit face failed: {message}"));
+            Some(Dispatch::Reply(Response::status_only(401)))
+        }
+    }
+}
+
+/// Admits then dispatches one `/api` request through the connection link: the
+/// fence/auth run before any body read; a settled request is answered by the
+/// registered `/api` route handler (the bridge). A carrier with no link
+/// answers `404`.
+fn api_route(
+    shared: &Shared,
+    _head: &Head,
+    request: &RouteRequest,
+    pathname: &str,
+    _query: &str,
+) -> Response {
+    // The admit/limit gate already ran in `early_api_gate` before the body was
+    // read; here the request is admitted, so the /api exact route handler
+    // (W1-d) answers. An unregistered path is a 404 (never a silent pass).
+    let snapshot = shared.tables.snapshot();
+    let Some(route) = snapshot.match_route(pathname) else {
+        return Response::status_only(404);
+    };
+    match call_route(shared.caller.as_ref(), &route.handler, request).and_then(response_from_reply)
+    {
+        Ok(response) => response,
+        Err(message) => {
+            shared.warn(&format!("webserver: api handler failed: {message}"));
+            Response::status_only(400)
+        }
+    }
+}
+
+/// The connection request document for a route request (query split off the
+/// pathname the listener already decoded).
+fn connection_document(request: &RouteRequest, pathname: &str, query: &str) -> serde_json::Value {
+    request_document(
+        &request.method,
+        pathname,
+        query,
+        &request.headers,
+        crate::connection_link::query_token(query).as_deref(),
+        now_millis(),
+    )
+}
+
+/// The index gate: the connection link authorizes (a `303`/`401` owns the
+/// response), or, with no link, the W1-a bool gate (the static seat's default).
+fn index_verdict(shared: &Shared, request: &RouteRequest) -> IndexVerdict {
+    let Some(link) = shared.connection_snapshot() else {
+        // No connection row: the W1-a bool gate on the fallback endpoint owns
+        // the index (a refused gate answers a bodiless 401).
+        if let Some(fallback) = shared.tables.snapshot().fallback().cloned()
+            && !crate::endpoints::authorize_index(shared.caller.as_ref(), &fallback, request)
+        {
+            return IndexVerdict::Respond(crate::static_files::StaticResponse::plain(401));
+        }
+        return IndexVerdict::Serve;
+    };
+    let document = connection_document(request, &request.path, &request.query);
+    match link.authorize_index(&document) {
+        Ok(IndexAuth::Serve) => IndexVerdict::Serve,
+        Ok(IndexAuth::Respond(reply)) => match response_from_reply(reply) {
+            Ok(response) => IndexVerdict::Respond(crate::static_files::StaticResponse {
+                status: response.status,
+                headers: response.headers,
+                body: response.body,
+            }),
+            Err(message) => {
+                shared.warn(&format!("webserver: index auth reply failed: {message}"));
+                IndexVerdict::Respond(crate::static_files::StaticResponse {
+                    status: 401,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            }
+        },
+        Err(message) => {
+            shared.warn(&format!("webserver: index auth face failed: {message}"));
+            IndexVerdict::Respond(crate::static_files::StaticResponse {
+                status: 401,
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+        }
+    }
+}
+
+/// Builds one [`Response`] from a route reply document.
+fn response_of(reply: RouteReply) -> Response {
+    response_from_reply(reply).unwrap_or_else(|_error| Response::status_only(400))
 }
 
 /// Renders the dist index: the raw body through the boot-ready tail, then the

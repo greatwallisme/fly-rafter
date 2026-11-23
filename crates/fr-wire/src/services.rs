@@ -1652,14 +1652,42 @@ pub mod web_app {
     pub const METHOD_DESCRIBE: u32 = 0;
 }
 
-/// The `'connection'` service face (owner crate `fr-web-connection`,
-/// appendix v3 §9.1: trust/auth/peer/bridge).
+/// The `'connection'` service face (owner crate `fr-web-connection`, §9.1).
+///
+/// One direction only: the carrier (`fr-web`) calls these on each request;
+/// `connection` never calls back into `fr-web` inside a request (a dylib
+/// instance call is closed to re-entry, `reentrancy_cycle`).
 pub mod connection {
     /// The provided service name consumers call.
     pub const SERVICE_NAME: &str = "connection";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{headers, method, path, query, token?, nowMillis}` → the admit verdict:
+    /// `{status: 403|401}` or `{peer: {id, principal, interactions, ...}}`.
+    pub const METHOD_ADMIT: u32 = 1;
+    /// The same request shape → the index outcome: `{"serve": true}` or a
+    /// response `{status, headers, body(base64)}` (a `303` mint, a `401`).
+    pub const METHOD_AUTHORIZE_INDEX: u32 = 2;
+    /// The same request shape → the `/connect` response
+    /// `{status, headers, body(base64)}` (`302` + API cookie, `400`, `401`).
+    pub const METHOD_AUTHORIZE_CONNECT: u32 = 3;
+    /// The upgrade request shape → the socket admission:
+    /// `{browser: <peer>}` | `{peer, releaseId}` | `{status: 401|403|409}`.
+    pub const METHOD_ADMIT_SOCKET: u32 = 4;
+    /// `{peerId}` → `{}` — release one API mux socket (idempotent).
+    pub const METHOD_RELEASE_SOCKET: u32 = 5;
+    /// `{}` → `{maxRequestBodyBytes, scheme, authenticatedUrlBase?}` — the
+    /// carrier reads the bridge cap and the listener scheme once per request.
+    pub const METHOD_LIMITS: u32 = 6;
 }
+
+/// The `web/connection/attach` event name.
+///
+/// `fr-web` emits it once after every row commits, so `fr-web-connection` can
+/// `grant` its endpoints to the now-committed `webServer` owner — the
+/// activation-time lazy wiring the W0 descriptor pins without a static inject
+/// edge.
+pub const WEB_ATTACH_EVENT: &str = "web/connection/attach";
 
 /// The `'typertGateway'` service face (owner crate `fr-web-gateway`,
 /// appendix v3 §9.1: mux/schema/events).

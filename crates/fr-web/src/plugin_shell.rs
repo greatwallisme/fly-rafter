@@ -93,12 +93,22 @@ pub struct ShellState {
     facts: Mutex<Option<Value>>,
     /// The listener slot.
     listener: Mutex<ListenerSlot>,
+    /// The declared row config captured at setup (the attach reads the
+    /// listener scheme and surface from it before any facts relay).
+    setup_config: Value,
+    /// The connection link built at attach (installed into a later-bound
+    /// listener, and consulted per request when one exists).
+    connection: Mutex<Option<std::sync::Arc<crate::connection_link::ConnectionLink>>>,
 }
 
 impl ShellState {
     /// An empty shell: no facts relayed yet (the pre-relay arm).
     #[must_use]
-    pub const fn new(host: Option<HostExports>) -> Self {
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "the constructor stores a null config Value and a Mutex; keeping it                   non-const matches the other shells and the config-carrying sibling"
+    )]
+    pub fn new(host: Option<HostExports>) -> Self {
         Self {
             host,
             facts: Mutex::new(None),
@@ -106,7 +116,17 @@ impl ShellState {
                 listener: None,
                 tables: None,
             }),
+            setup_config: Value::Null,
+            connection: Mutex::new(None),
         }
+    }
+
+    /// An empty shell carrying the declared row config (the setup capture).
+    #[must_use]
+    pub fn with_config(host: Option<HostExports>, setup_config: Value) -> Self {
+        let mut state = Self::new(host);
+        state.setup_config = setup_config;
+        state
     }
 
     /// Stores the facts snapshot (wholesale replace, the adopt semantics).
@@ -142,6 +162,88 @@ impl ShellState {
         self.listener
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Emits one host event through the copied vtable (the attach signal).
+    ///
+    /// # Errors
+    ///
+    /// A missing vtable or a refused emit fails (the attach is mandatory: a
+    /// silently un-emitted attach would leave the /api face ungranted).
+    fn emit(&self, event: &str, payload: &Value) -> Result<(), String> {
+        let host = self.host.ok_or("fr-web emit: no host vtable copied")?;
+        let body = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
+        // SAFETY: the copied vtable is live until teardown; both buffers are
+        // read-only for the call.
+        let status = unsafe {
+            (host.emit)(
+                host.host_handle,
+                event.as_ptr(),
+                event.len(),
+                body.as_ptr(),
+                body.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "fr-web emit {event} failed with host status {status}"
+            ))
+        }
+    }
+
+    /// Builds the attach payload from the captured setup config: the listener
+    /// scheme, the bind IP literal, the advertised surface root, and the row
+    /// config the connection row reads.
+    ///
+    /// # Errors
+    ///
+    /// Surfaces a malformed setup config (the listen face reports the same
+    /// refusal).
+    fn attach_payload(&self) -> Value {
+        let section = crate::config::row_section(&self.setup_config).unwrap_or(&Value::Null);
+        let scheme = if section.get("tls").is_some_and(|tls| !tls.is_null()) {
+            "https:"
+        } else {
+            "http:"
+        };
+        let bind_host = section.get("host").and_then(Value::as_str);
+        let surface = crate::config::parse_runtime(&self.setup_config);
+        // The advertised root only when declared; otherwise the connection row
+        // mints its token URL lazily once the listener origin is known.
+        let surface_root = surface.public_url;
+        // The connection row reads its own declared config from ITS setup
+        // document (only the entry row receives the boot facts), so the attach
+        // carries only the carrier-side listener facts.
+        json!({
+            "scheme": scheme,
+            "bindHost": bind_host,
+            "surface": surface_root,
+        })
+    }
+
+    /// Builds the one-directional connection link and stores it once the attach
+    /// has granted the endpoints. Absent a bound listener the link is stored on
+    /// the shell and installed into the next listener bind.
+    ///
+    /// # Errors
+    ///
+    /// A missing vtable fails (the link needs the endpoint caller).
+    fn install_connection_link(&self) -> Result<(), String> {
+        let host = self.host.ok_or("fr-web attach: no host vtable copied")?;
+        let caller: std::sync::Arc<dyn Caller> = std::sync::Arc::new(VtableCaller { host });
+        let link = std::sync::Arc::new(crate::connection_link::ConnectionLink::new(
+            caller,
+            crate::connection_link::ConnectionEndpoints::wire(
+                fr_wire::services::connection::SERVICE_NAME,
+            ),
+        ));
+        *self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link);
+        Ok(())
     }
 }
 
@@ -265,15 +367,46 @@ fn describe() -> Result<Vec<u8>, String> {
 fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let facts: Value = decode(payload)?;
     state.adopt(&facts)?;
+    // The whole tree is joined and re-armed here (the host relays facts only
+    // after `join_tree` + `rearm_parked`): this is the entry's one serving
+    // moment, so the carrier self-binds its listener from the setup config
+    // (nobody calls an explicit `listen`; the W1-a tests keep that face for
+    // scripted bindings). A bind failure is fatal here — the Web entry cannot
+    // serve without its listener.
+    // The self-drive serves the real entry only: a host vtable and a declared
+    // listener config mark that arm. A bare unit-test state (no vtable, null
+    // config) records the facts and stops — the W1-a tests drive the explicit
+    // `listen`/registration faces instead.
+    if state.host.is_some() && crate::config::row_section(&state.setup_config).is_some() {
+        // Emit the attach so the connection row grants its face to this
+        // now-committed webServer owner, then build the one-directional link
+        // the carrier calls per request.
+        let attach = state.attach_payload();
+        state.emit(fr_wire::services::WEB_ATTACH_EVENT, &attach)?;
+        state.install_connection_link()?;
+        // The entry's one serving moment: self-bind the listener from the setup
+        // config. Binding after the link is stored lets `bind_listener` install
+        // it in one step. A bind failure is fatal — the Web entry cannot serve
+        // without its listener.
+        if state.slot().listener.is_none() {
+            bind_listener(state, &state.setup_config)?;
+        }
+    }
     serde_json::to_vec(&json!({ "adopted": true }))
         .map_err(|error| format!("adopt reply encode: {error}"))
 }
 
 fn listen(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let document: Value = decode(payload)?;
+    bind_listener(state, &document)
+}
+
+/// Binds the listener from one activation document (the explicit `listen`
+/// face and the self-bind at adopt both call it).
+fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String> {
     let config =
-        crate::config::parse_listener(&document).map_err(|error| error.message().to_owned())?;
-    let runtime = crate::config::parse_runtime(&document);
+        crate::config::parse_listener(document).map_err(|error| error.message().to_owned())?;
+    let runtime = crate::config::parse_runtime(document);
     let tls = match &config.tls {
         Some(paths) => Some(crate::tls::load_server_config(paths)?),
         None => None,
@@ -289,7 +422,7 @@ fn listen(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             return Err("fr-web listen: a listener is already bound".to_owned());
         }
     }
-    let listener = Listener::bind(
+    let mut listener = Listener::bind(
         config,
         tls,
         dist,
@@ -297,6 +430,16 @@ fn listen(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         caller,
         LoopLimits::DEFAULT,
     )?;
+    // An attach that already ran (facts relayed before listen) installed the
+    // link; carry it into this listener so /api and the index gate are live.
+    let attached_link = state
+        .connection
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(link) = attached_link {
+        listener.install_connection(link);
+    }
     let origin = listener.origin().ok();
     let port = listener.port();
     let protocol = listener.protocol().to_owned();
@@ -454,8 +597,8 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     let host = if host.is_null() {
         None
@@ -464,7 +607,17 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(unsafe { *host })
     };
-    Box::into_raw(Box::new(ShellState::new(host))).cast::<std::ffi::c_void>()
+    // The declared row config rides the setup document (the entry facts doc
+    // carries it under `entryConfig`); capture it so the self-bind at adopt
+    // reads the listener keys without any host-driven `listen` call.
+    let setup_config = if config.is_null() || config_len == 0 {
+        Value::Null
+    } else {
+        // SAFETY: the loader-owned config buffer is valid for `setup`.
+        let bytes = unsafe { std::slice::from_raw_parts(config, config_len) };
+        serde_json::from_slice(bytes).unwrap_or(Value::Null)
+    };
+    Box::into_raw(Box::new(ShellState::with_config(host, setup_config))).cast::<std::ffi::c_void>()
 }
 
 unsafe extern "C" fn call(
