@@ -914,3 +914,126 @@ button.crumb:hover {
 }
 
 .todoMark.todoPending { /* 待处理：默认描边即 pending 态，无需覆写 */ }
+
+/* ---------- Goal dock（GoalBar：lint 行 dock，与 todoDock 同列） ---------- */
+/* 逐值来源：packages/client/ui-goal/src/client/GoalBar.tsx:89-173 与 GoalBar.module.css */
+
+.goalDock {
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px) - 4 * var(--dsh-composer-dock-inset, 8px));
+  max-width: calc(var(--dsh-composer-card-max-width, 100%) - 4 * var(--dsh-composer-dock-inset, 8px));
+  margin: 0 auto;
+}
+
+.goalBar {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  height: 36px;
+  padding: 4px 5px 4px 12px;
+  border-radius: var(--dsw-radius-md);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.goalBar::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-color: var(--dsw-specific-menu);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  content: '';
+}
+
+.goalGlyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.goalLabel {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.goalObjective {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary-dimmed);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goalError {
+  overflow: hidden;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goalActions {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  align-items: center;
+}
+
+.goalIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.goalIconBtn:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.goalIconBtn:disabled {
+  opacity: 0.4;
+}
+
+.goalEditBar {
+  height: auto;
+  min-height: 36px;
+  align-items: flex-end;
+}
+
+.goalInlineEditor {
+  flex: 1;
+  min-height: 28px;
+  max-height: 127px;
+  padding: 3px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm);
+  outline: none;
+  background-color: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  resize: none;
+}
+
+.goalInlineEditor:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+}

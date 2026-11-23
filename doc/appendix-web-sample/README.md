@@ -73,6 +73,24 @@ modals.css              右栏面板 + QuestionComposer + Button + pmPage + File
 app.js                  静态样本逻辑（列解算逐值、折叠、quietBars、审批、日志、轨迹）
 ```
 
-## v3 待补（2026-11-22 附录 v3 裁决）
+## v3 补齐（2026-11-22 附录 v3 裁决⑦：全 roster 面进样本）
 
-按 `doc/appendix-web-v3.md` §10，W1-e 前样本必须补：plan 面板、goal 面板、fork 入口、附件上传/拖拽/粘贴/草稿预览、斜杠命令菜单；roster 面（terminal/jobs/workspace/files/schedule/subagents/settings/pluginManager/deliverables）按 W4–W5 逐步补。当前 v2 样本不含这些面，不能作为对应切片的组件真源。
+五面 + 全 roster 面已于 2026-11-22 补齐（W0 前置），逐值来源为转写表（dsh 检出 687f282e）：
+
+| 面 | 样本落点 | dsh 真源 |
+|---|---|---|
+| plan 面板 | `chat.css` `.planCards/.planCard*`（turn 尾卡）+ `composer.css` `.planChip*`（输入行 chip） | ui-plan PlanCard / PlanModeControl |
+| goal 面板 | `conversation.css` `.goalDock/.goalBar*/.goalInlineEditor` + `chat.css` 回显气泡族复用 | ui-goal GoalBar / GoalCommandInputView |
+| fork 入口 | `chat.css` `.turnTail/.iconActions/.iconAction`（复制 + 在新对话中分支） | ui-chat MessageIconActions / TurnTailNodeView |
+| 附件面 | `composer.css` `.attRail/.fileCard*/.dropMask*`（上传/拖拽/草稿预览/移除） | ui-attachment ComposerAttachments / AttachmentRail / FileCard / DropOverlay |
+| 斜杠命令菜单 | `composer.css` `.slashMenu/.slashItem*/.cmdSelect*` | ui-input-trigger MenuView / ui-commands PopupSelectView |
+| 终端 | `roster.css` `.dkStrip/.dkTab*/.termRoot/.termScreen/.termStatus`；右栏「终端」页 | ui-sidebar-terminal + ui-dockkit |
+| 任务 | `roster.css` `.jobTrigger/.jobMenu/.jobRow*`；header 触发器 | ui-jobs JobListAction |
+| 定时 | `roster.css` `.schedTrigger/.schedMenu/.schedRow*/.delivery*/.schedCreateCard`；header 触发器 + turn 尾卡 | ui-schedule ScheduleCatalogAction / DeliveryHistory / ScheduleCreateCard |
+| 子代理 | `roster.css` `.subagentComposer/.subagentBadge`；header 谱系徽标 | ui-subagent SubagentHeaderLineage / SubagentReadOnlyComposer |
+| 交付物 | `roster.css` `.presentedCard*/.changedFiles*/.reviewHeader`；右栏「变更」页 + turn 尾卡 | ui-deliverables PresentedFileCard / ChangedFiles / ReviewTab |
+| 反馈 | `roster.css` `.fbAction/.fbDialog/.fbChip*`；响应行图标 + 弹窗 | ui-message-feedback MessageFeedbackActions / FeedbackDialog |
+| 设置/插件清单 | `roster.css` `.inv*`；设置页卡片 | ui-settings-plugin-inventory PluginInventorySettingsTab |
+
+令牌缺口（未编造，按转写表声明）：`--dsw-alias-fill-l1/l2`、`--dsw-alias-bg-l1/l2` 在 dsh 检出内
+无定义（上游 theme 提供）；样本按最近同义令牌映射并在 roster.css 使用处注释。

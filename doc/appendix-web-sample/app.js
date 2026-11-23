@@ -183,7 +183,7 @@
       b.classList.toggle('panelActive', b.dataset.panel === id)
       b.setAttribute('aria-current', b.dataset.panel === id ? 'page' : 'false')
     })
-    const views = { chat: 'viewChat', trajectory: 'viewTrajectory', log: 'viewLog', settings: 'viewSettings' }
+    const views = { chat: 'viewChat', trajectory: 'viewTrajectory', log: 'viewLog', settings: 'viewSettings', schedule: 'viewSchedule' }
     for (const [panel, viewId] of Object.entries(views)) {
       $(viewId).hidden = panel !== id
     }
@@ -334,6 +334,37 @@
       `<div class="flowItem"><button type="button" class="turnProcess" data-open="true" disabled><span class="turnProcessLabel">已完成，用时 <span class="durationNumber">1</span>分<span class="durationNumber">24</span>秒 · 5 步 · 5 次工具调用</span></button></div>`,
       `<div class="flowItem chatRunning"><span class="runningDivider" aria-hidden="true"></span><span class="runningContent"><span class="runningIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M22.4 0.57c-0.26-.09-.33.15-.46.28-.05.05-.09.1-.12.15-.31.42-.7.72-1.24.77-.76.1-1.37.48-1.88 1.19-.18-.73-.6-1.12-1.2-1.33-.31-.12-.63-.25-.85-.56-.16-.23-.2-.48-.28-.74-.05-.15-.1-.31-.26-.33-.18-.03-.25.13-.32.27-.28.55-.4 1.16-.39 1.78.03 1.38.61 2.48 1.78 3.23.14.08.17.17.13.3-.07.28-.16.56-.25.83-.05.18-.13.22-.32.15-.65-.26-1.2-.65-1.69-1.12-.83-.8-1.57-1.68-2.51-2.37-.22-.16-.44-.31-.66-.46-.95-.92.12-1.68.37-1.77.26-.09.09-.42-.75-.41-.84 0-1.61.29-2.59.66-.15.06-.3.1-.45.13-.89-.17-1.82-.2-2.78-.1-1.82.21-3.27 1.06-4.34 2.53C-.22 5.41-.52 7.42-.15 9.51c.39 2.2 1.51 4.03 3.24 5.45 1.79 1.48 3.86 2.21 6.21 2.07 1.43-.08 3.02-.27 4.82-1.79.45.23.93.31 1.72.38.61.06 1.19-.03 1.65-.12.7-.15.66-.81.4-.93-2.08-.97-1.62-.58-2.03-.9 1.05-1.25 2.67-3.47 3.21-6.58.06-.39.12-.92.11-1.23-.01-.19.03-.26.22-.31.52-.14 1.01-.38 1.45-.75 1.24-.98 1.63-2.25 1.58-3.71-.01-.22-.06-.44-.31-.53Z"/></svg></span><span class="runningText shimmer" data-shimmer="true"><span class="shimmerContent">深度求索中，用时 12秒 ···</span><span class="shimmerDecoration" aria-hidden="true" inert=""><span class="shimmerSweep"><span class="shimmerContent shimmerHighlight">深度求索中，用时 12秒 ···</span></span></span></span></span></div>`,
       `<div class="flowItem">${disclosure(toolSvgs.search, '日志', '<span class="toolSep" data-shimmer-decoration aria-hidden="true"></span><span class="toolSummary toolErrorSummary">会话日志写入失败：磁盘已满（ENOSPC）</span>', `<div class="ioCard"><div class="ioSection"><span class="ioLabel">输入</span><span class="ioText">log append · 2026-11-22-session.jsonl</span></div><span class="ioDivider" aria-hidden="true"></span><div class="ioSection"><span class="ioLabel">输出</span><span class="ioText" data-error="true">Error: ENOSPC: no space left on device, write</span></div></div>`, { titleClass: 'disclosureTitle toolTitle' })}</div>`,
+      // plan 产物卡（ui-plan PlanCard）
+      `<div class="flowItem"><div class="planCards" data-plan-artifacts>` +
+        `<button type="button" class="planCard" aria-label="打开计划文档">` +
+        `<span class="planCardIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M5 2.5h7l3 3v12H5z" stroke-linejoin="round"/><path d="M12 2.5v3h3M7.5 8h5M7.5 10.5h5M7.5 13h3" stroke-linecap="round"/></svg></span>` +
+        `<span class="planCardDetails"><span class="planCardTitle">M5 Web 入口实施计划</span><span class="planCardDesc">计划 · Markdown</span></span>` +
+        `<span class="planCardOpen">打开</span></button></div></div>`,
+      // 定时卡（ui-schedule ScheduleCreateCard）
+      `<div class="flowItem"><div class="schedTurnList"><div class="schedCreateCard">` +
+        `<div class="schedCreateRow"><span class="schedCreateLeading" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="9" cy="9" r="6.4"/><path d="M9 5.6v3.6l2.5 1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>` +
+        `<span class="schedCreateBody"><span class="schedCreateTitle">每天早上 9:00 检查 M5 切片进度</span><span class="schedCreateFrequency">每天 09:00 · 原会话投递</span></span>` +
+        `<button type="button" class="planCardOpen">打开</button></div></div></div></div>`,
+      // 交付物卡（ui-deliverables PresentedFileCard + ChangedFiles）
+      `<div class="flowItem"><div class="planCards">` +
+        `<div class="presentedCard"><span class="presentedCardIcon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 2.5h6l3 3v10h-9z" stroke-linejoin="round"/><path d="M10.5 2.5v3h3" stroke-linejoin="round"/></svg></span>` +
+        `<span class="presentedFileBody"><span class="presentedFileName">附录 A · M5 Web 入口 v3</span><span class="presentedFileDesc">交付物 · Markdown</span></span>` +
+        `<span class="presentedCardActions"><button type="button" class="planCardOpen">打开</button></span></div>` +
+        `<div class="changedFilesCard"><div class="changedFilesHeader"><span class="changedFilesTile" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 2.5h6l3 3v10h-9z" stroke-linejoin="round"/><path d="M10.5 2.5v3h3" stroke-linejoin="round"/></svg></span>` +
+        `<span class="changedFilesTitles"><span class="changedFilesTitle">3 个文件已变更</span><span class="changedFilesStat"><span class="added">+112</span> <span class="deleted">-6</span></span></span></div>` +
+        `<div class="changedFilesList"><div class="changedFileRow"><span class="changedFilePath">doc/appendix-web-v3.md</span><span class="changedFileCounts"><span class="added">+98</span><span class="deleted">-2</span></span></div>` +
+        `<div class="changedFileRow"><span class="changedFilePath">crates/fr-web/src/httpd.rs</span><span class="changedFileCounts"><span class="added">+12</span><span class="deleted">-3</span></span></div></div>` +
+        `<button type="button" class="changedFilesToggle">展开其余 7 个 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3.5 5.5 3.5 3.5 3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>` +
+        `</div></div>`,
+      // turn 尾图标动作行（ui-chat MessageIconActions：复制 + 在新对话中分支）
+      `<div class="flowItem turnTail"><div class="turnTailActions"><div class="iconActions">` +
+        `<button type="button" class="iconAction" aria-label="复制" title="复制"><svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5" y="5" width="7.5" height="7.5" rx="1.5"/><path d="M9.5 5V3.5A1.5 1.5 0 0 0 8 2H3.5A1.5 1.5 0 0 0 2 3.5V8a1.5 1.5 0 0 0 1.5 1.5H5" stroke-linejoin="round"/></svg></button>` +
+        `<button type="button" class="iconAction" aria-label="在新对话中分支" title="在新对话中分支"><svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="4" cy="3.5" r="1.6"/><circle cx="4" cy="11.5" r="1.6"/><circle cx="11" cy="7.5" r="1.6"/><path d="M4 5.1v4.8M5.6 3.6c3 .3 4 1.3 4 3.9" stroke-linecap="round"/></svg></button>` +
+        `<span class="iconActionTime">14:04</span>` +
+        `</div></div>` +
+        `<!-- 子代理只读 composer（ui-subagent SubagentReadOnlyComposer） -->` +
+        `<div class="subagentComposer"><span class="subagentBadge">子代理</span>由父会话只读接管 · 输入 <strong>Esc</strong> 返回父会话</div>` +
+        `</div>`,
     ].join('')
     bindDisclosures(chatColumn)
   }
@@ -362,6 +393,8 @@
   }
   composerInput.addEventListener('input', syncComposer)
   composerInput.addEventListener('keydown', (e) => {
+    const slashOpen = document.getElementById('slashMenu')
+    if (slashOpen && !slashOpen.hidden) return /* 斜杠菜单打开时 Enter/Tab/方向键归菜单处理 */
     if (e.key === 'Enter' && !e.shiftKey && !composerInput.getAttribute('data-composer-composing')) {
       e.preventDefault()
       const text = composerInput.textContent.trim()
@@ -432,10 +465,22 @@
     applyColumns()
   })
 
+  /* 右栏页签：文件 / 终端 / 变更（三页各自完整 DOM，页签只切可见性） */
+  const SR_PANES = { files: null, terminal: 'rightTerminal', changes: 'rightChanges' }
+  function showRightPane(name) {
+    for (const [pane, id] of Object.entries(SR_PANES)) {
+      if (id) $(id).hidden = pane !== name
+    }
+    /* 文件页 = srPanel 的 filesHeader/filesBody 两块 */
+    const filesHeader = rightPanel.querySelector('.filesHeader')
+    const filesBody = rightPanel.querySelector('.filesBody')
+    if (filesHeader) filesHeader.hidden = name !== 'files'
+    if (filesBody) filesBody.hidden = name !== 'files'
+  }
   document.querySelectorAll('.tabStrip .srt').forEach((tab) => {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.tabStrip .srt').forEach((t) => t.classList.toggle('srtActive', t === tab))
-      showToast(`右栏页签：${tab.textContent}（样本仅文件页有内容）`)
+      showRightPane(tab.dataset.srt || 'files')
     })
   })
 
@@ -635,6 +680,234 @@
     window.setTimeout(() => { el.remove(); }, 2600)
   }
 
+  /* ============ roster 面交互（W0 样本：静态语义演示） ============ */
+
+  /* 任务菜单（JobListAction：header trigger → popover） */
+  const jobTrigger = $('jobTrigger')
+  const jobMenu = $('jobMenu')
+  jobTrigger.addEventListener('click', () => {
+    const open = jobMenu.hidden
+    jobMenu.hidden = !open
+    jobTrigger.setAttribute('aria-expanded', open ? 'true' : 'false')
+    jobTrigger.classList.toggle('jobTriggerOpen', open)
+    if (open) positionPopover(jobMenu, jobTrigger)
+  })
+  document.querySelectorAll('#jobMenu .jobStop').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (!btn.classList.contains('jobStopArmed')) {
+        btn.classList.add('jobStopArmed')
+        btn.innerHTML = '<span class="jobStopLabel">确认停止</span>'
+        window.setTimeout(() => {
+          if (btn.classList.contains('jobStopArmed')) {
+            btn.classList.remove('jobStopArmed')
+            btn.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/></svg>'
+          }
+        }, 3000) /* KILL_ARM_MS=3000 */
+      } else {
+        showToast('停止任务（样本：不调用 job.kill）')
+      }
+    })
+  })
+
+  /* 定时任务目录（ScheduleCatalogAction） */
+  const scheduleTrigger = $('scheduleTrigger')
+  const scheduleMenu = $('scheduleMenu')
+  scheduleTrigger.addEventListener('click', () => {
+    const open = scheduleMenu.hidden
+    scheduleMenu.hidden = !open
+    scheduleTrigger.setAttribute('aria-expanded', open ? 'true' : 'false')
+    if (open) positionPopover(scheduleMenu, scheduleTrigger)
+  })
+
+  /* popover 定位：锚下方 gap 5/16 + 视口安全距 12（VIEWPORT_MARGIN/MENU_GAP） */
+  function positionPopover(menu, anchor) {
+    const rect = anchor.getBoundingClientRect()
+    const VIEWPORT_MARGIN = 12
+    const MENU_GAP = 5
+    menu.style.top = `${Math.round(rect.bottom + MENU_GAP)}px`
+    const maxRight = window.innerWidth - VIEWPORT_MARGIN
+    const left = Math.min(Math.round(rect.right - menu.offsetWidth), maxRight - menu.offsetWidth)
+    menu.style.left = `${Math.max(VIEWPORT_MARGIN, left)}px`
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!jobMenu.hidden && !jobMenu.contains(e.target) && !jobTrigger.contains(e.target)) {
+      jobMenu.hidden = true
+      jobTrigger.setAttribute('aria-expanded', 'false')
+      jobTrigger.classList.remove('jobTriggerOpen')
+    }
+    if (!scheduleMenu.hidden && !scheduleMenu.contains(e.target) && !scheduleTrigger.contains(e.target)) {
+      scheduleMenu.hidden = true
+      scheduleTrigger.setAttribute('aria-expanded', 'false')
+    }
+  })
+
+  /* 斜杠命令菜单：combobox 语义（焦点留输入区；行 mouse 拾取） */
+  const slashMenu = $('slashMenu')
+  function filterSlashMenu(queryText) {
+    const q = queryText.toLowerCase()
+    let any = false
+    slashMenu.querySelectorAll('.slashItem').forEach((item) => {
+      const name = item.querySelector('.slashItemName').textContent.toLowerCase()
+      const alias = item.querySelector('.slashItemAlias').textContent.toLowerCase()
+      const show = q === '' || name.includes(q) || alias.includes(q)
+      item.hidden = !show
+      if (show) any = true
+    })
+    return any
+  }
+  function setSlashActive(item) {
+    slashMenu.querySelectorAll('.slashItem').forEach((i) => {
+      i.classList.toggle('slashItemActive', i === item)
+      i.setAttribute('aria-selected', i === item ? 'true' : 'false')
+    })
+  }
+  composerInput.addEventListener('input', () => {
+    const text = composerInput.textContent
+    const active = text.trimStart().startsWith('/') && !text.includes('\n')
+    if (active) {
+      const queryText = text.trimStart().slice(1)
+      const any = filterSlashMenu(queryText)
+      slashMenu.hidden = !any
+      const first = slashMenu.querySelector('.slashItem:not([hidden])')
+      setSlashActive(first)
+    } else {
+      slashMenu.hidden = true
+    }
+  })
+  composerInput.addEventListener('keydown', (e) => {
+    if (slashMenu.hidden) return
+    const items = [...slashMenu.querySelectorAll('.slashItem:not([hidden])')]
+    if (items.length === 0) return
+    const idx = items.findIndex((i) => i.classList.contains('slashItemActive'))
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setSlashActive(items[(idx + 1) % items.length])
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSlashActive(items[(idx - 1 + items.length) % items.length])
+    } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+      e.preventDefault()
+      const picked = items[Math.max(idx, 0)]
+      composerInput.textContent = picked.querySelector('.slashItemAlias').textContent + ' '
+      slashMenu.hidden = true
+      syncComposer()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      slashMenu.hidden = true
+    }
+  })
+  slashMenu.querySelectorAll('.slashItem').forEach((item) => {
+    item.addEventListener('mousedown', (e) => {
+      e.preventDefault() /* combobox：不抢输入区焦点 */
+      composerInput.textContent = item.querySelector('.slashItemAlias').textContent + ' '
+      slashMenu.hidden = true
+      syncComposer()
+    })
+  })
+
+  /* 计划 chip：hover 显退出图标（CSS 已实现），点击示意 */
+  document.querySelector('.planChip').addEventListener('click', () => {
+    showToast('计划模式切换（样本：不调用 session 方法）')
+  })
+
+  /* 附件移除 */
+  document.querySelectorAll('.attRail .attRemove, .attRail .fileCardRemove').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      btn.closest('.attItem').remove()
+      showToast('已移除附件（样本：不调用上传接口）')
+    })
+  })
+
+  /* 拖拽遮罩（DropOverlay：拖入窗口时显示） */
+  const dropMask = document.createElement('div')
+  dropMask.className = 'dropMask'
+  dropMask.hidden = true
+  dropMask.innerHTML =
+    '<div class="dropWrap"><svg class="dropIllustration" viewBox="0 0 115 84" fill="none" aria-hidden="true">' +
+    '<rect x="22" y="16" width="71" height="52" rx="8" stroke="var(--dsw-alias-label-tertiary)" stroke-width="1.5" stroke-dasharray="5 4"/>' +
+    '<path d="M57.5 30v20M50 40l7.5-7.5L65 40" stroke="var(--dsw-alias-label-tertiary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '</svg><div class="dropTitle">松开以添加附件</div>' +
+    '<div class="dropDesc">图片与文件会先上传并生成草稿预览，发送时再由 prompt 认领 receipt</div></div>'
+  document.body.appendChild(dropMask)
+  let dragDepth = 0
+  window.addEventListener('dragenter', (e) => {
+    if (![...(e.dataTransfer?.types ?? [])].includes('Files')) return
+    dragDepth += 1
+    dropMask.hidden = false
+  })
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1)
+    if (dragDepth === 0) dropMask.hidden = true
+  })
+  window.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault()
+  })
+  window.addEventListener('drop', (e) => {
+    e.preventDefault()
+    dragDepth = 0
+    dropMask.hidden = true
+    if (e.dataTransfer?.files?.length) showToast(`已接收 ${e.dataTransfer.files.length} 个文件（样本：不实际上传）`)
+  })
+
+  /* 复制 / 在新对话中分支 图标动作 */
+  chatColumn.addEventListener('click', (e) => {
+    const action = e.target.closest('.iconAction')
+    if (!action) return
+    const label = action.getAttribute('aria-label') || ''
+    if (label === '复制') {
+      showToast('复制成功')
+    } else if (label.startsWith('在新对话中分支')) {
+      showToast('在新对话中分支（样本：不调用 session.fork）')
+    }
+  })
+
+  /* 消息反馈（MessageFeedbackActions + FeedbackDialog）——在 renderChat() 之后绑定 */
+  function bindMessageFeedback() {
+  document.querySelectorAll('.flowItemResponse').forEach((row) => {
+    const actions = document.createElement('div')
+    actions.className = 'iconActions'
+    actions.innerHTML =
+      '<button type="button" class="fbAction" data-fb="up" aria-label="有帮助" title="有帮助" aria-pressed="false">' +
+      '<svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 6.5 7 2.5c1.2 0 1.8.8 1.6 2l-.3 1.5h2.6c.9 0 1.5.7 1.3 1.6l-.7 4.2c-.1.7-.7 1.2-1.4 1.2H4.5M4.5 6.5v6.5H2.5V6.5h2Z" stroke-linejoin="round"/></svg></button>' +
+      '<button type="button" class="fbAction" data-fb="down" aria-label="需要改进" title="需要改进" aria-pressed="false">' +
+      '<svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M10.5 8.5 8 12.5c-1.2 0-1.8-.8-1.6-2l.3-1.5H4.1c-.9 0-1.5-.7-1.3-1.6l.7-4.2c.1-.7.7-1.2 1.4-1.2h5v6.5M10.5 8.5V2h2v6.5h-2Z" stroke-linejoin="round"/></svg></button>'
+    row.appendChild(actions)
+  })
+  const fbModal = document.createElement('div')
+  fbModal.className = 'fbModal'
+  fbModal.hidden = true
+  fbModal.innerHTML =
+    '<div class="fbDialog" role="dialog" aria-label="会话反馈">' +
+    '<div class="fbCategories">' +
+    ['回答不准确', '遗漏上下文', '工具使用不当', '过度冗长', '风格不符', '其它'].map((label) =>
+      `<button type="button" class="fbChip">${label}</button>`).join('') +
+    '</div>' +
+    '<textarea class="fbDetail" placeholder="补充说明（可选）"></textarea>' +
+    '<button type="button" class="fbSubmit">提交反馈</button></div>'
+  document.body.appendChild(fbModal)
+  fbModal.addEventListener('click', (e) => {
+    if (e.target === fbModal) fbModal.hidden = true
+    const chip = e.target.closest('.fbChip')
+    if (chip) {
+      fbModal.querySelectorAll('.fbChip').forEach((c) => c.classList.toggle('fbChipActive', c === chip))
+    }
+    const submit = e.target.closest('.fbSubmit')
+    if (submit) {
+      fbModal.hidden = true
+      showToast('反馈已提交（样本：不调用 messageFeedback.put）')
+    }
+  })
+  chatColumn.addEventListener('click', (e) => {
+    const fb = e.target.closest('.fbAction')
+    if (!fb) return
+    const pressed = fb.getAttribute('aria-pressed') === 'true'
+    fb.setAttribute('aria-pressed', pressed ? 'false' : 'true')
+    fbModal.hidden = false
+  })
+  }
+
   /* ============ 视口 ============ */
   const resizeObserver = new ResizeObserver(() => {
     const viewport = frame.getBoundingClientRect().width
@@ -648,6 +921,7 @@
   /* ============ 启动 ============ */
   renderList()
   renderChat()
+  bindMessageFeedback()
   renderLogTypeBar()
   syncComposer()
   applyColumns()

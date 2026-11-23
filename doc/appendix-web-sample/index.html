@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="./blocks.css" />
     <link rel="stylesheet" href="./logview.css" />
     <link rel="stylesheet" href="./modals.css" />
+    <link rel="stylesheet" href="./roster.css" />
   </head>
   <body>
     <div id="root">
@@ -138,10 +139,20 @@
                 <div class="titleCluster">
                   <nav class="crumbs" aria-label="会话层级">
                     <span class="crumbSeg"><span class="crumb crumbCurrent" id="crumbTitle">重做 Web 样本页</span></span>
+                    <span class="subagentBadge" title="子会话 · 父会话：重做 Web 样本页">子代理</span>
                   </nav>
                   <div class="headerActions"></div>
                 </div>
-                <div class="headerUtilities"></div>
+                <div class="headerUtilities">
+                  <button type="button" class="jobTrigger" id="jobTrigger" aria-expanded="false" aria-label="在跑任务 2 个">
+                    <span class="stateDot dotRunning jobTriggerDot" aria-hidden="true"></span>
+                    <span class="jobCount">2</span>
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m3 4.5 3 3 3-3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" class="schedTrigger" id="scheduleTrigger" aria-expanded="false" aria-label="定时任务 2 个" title="定时任务">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 5v3.2l2.2 1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </div>
                 <div class="headerCorner"></div>
               </div>
               <div class="tabs" role="tablist" data-conversation-tabs="">
@@ -246,12 +257,160 @@
                           <div class="cardDesc">会话内审批预设（只读 / 接受编辑 / 全部）；拒绝即不可用，绝不静默放行</div>
                         </div>
                       </div>
+
+                      <!-- 插件清单（PluginInventorySettingsTab：fr 装配行只读快照） -->
+                      <div class="card pmCardRow">
+                        <div class="cardMain" style="width:100%">
+                          <div class="invSectionHead">
+                            <div>
+                              <div class="titleRow"><span class="cardTitle">插件</span></div>
+                              <div class="cardDesc">fr 装配行只读快照；安装/移除按 PRD 19.2 条 26 返回结构化拒绝（无 npm 载体）</div>
+                            </div>
+                            <span class="invStatus">14 行 · 12 web 行</span>
+                          </div>
+                          <div class="invCatalog" style="margin-top:12px">
+                            <label class="invSearch">
+                              <svg class="invSearchIcon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="6.2" cy="6.2" r="3.9"/><path d="m9.4 9.4 2.6 2.6" stroke-linecap="round"/></svg>
+                              <input type="text" placeholder="搜索插件" aria-label="搜索插件" />
+                            </label>
+                            <div class="invCards">
+                              <div class="invCard"><div class="invCardContent">
+                                <div class="invCardMainRow"><span class="invCardTitle">fr-web</span><span class="invPhaseDot"><span class="stateDot dotRunning" aria-hidden="true"></span>启用</span></div>
+                                <div class="invCardDescription">入口：httpd + static + runtime glue（webserver 行合并保留）</div>
+                                <div class="invCardMeta"><code class="invCardIdentity">webServer · webApp</code></div>
+                              </div></div>
+                              <div class="invCard"><div class="invCardContent">
+                                <div class="invCardMainRow"><span class="invCardTitle">fr-web-connection</span><span class="invPhaseDot"><span class="stateDot dotRunning" aria-hidden="true"></span>启用</span></div>
+                                <div class="invCardDescription">trust / auth / peer / bridge；静态 inject 仅 credentials</div>
+                                <div class="invCardMeta"><code class="invCardIdentity">connection</code></div>
+                              </div></div>
+                              <div class="invCard"><div class="invCardContent">
+                                <div class="invCardMainRow"><span class="invCardTitle">fr-web-gateway</span><span class="invPhaseDot"><span class="stateDot dotRunning" aria-hidden="true"></span>启用</span></div>
+                                <div class="invCardDescription">remote.mux / schema gate / $events</div>
+                                <div class="invCardMeta"><code class="invCardIdentity">typertGateway</code></div>
+                              </div></div>
+                              <div class="invCard"><div class="invCardContent">
+                                <div class="invCardMainRow"><span class="invCardTitle">fr-web-api</span><span class="invPhaseDot"><span class="stateDot dotIdle" aria-hidden="true"></span>W1-d 待落</span></div>
+                                <div class="invCardDescription">RPC 适配器聚合 + exact routes</div>
+                                <div class="invCardMeta"><code class="invCardIdentity">webApi</code></div>
+                              </div></div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- ============ SCHEDULE TASK MANAGER VIEW（列表 + 交付历史） ============ -->
+                <div class="viewArea" id="viewSchedule" hidden>
+                  <div class="tmPage">
+                    <div class="tmPageScroll">
+                      <div class="tmPageContent">
+                        <div class="tmPageHeading">
+                          <h1 class="tmPageTitle">定时任务</h1>
+                          <button type="button" class="tmNewButton">新建定时任务</button>
+                        </div>
+                        <div class="tmFilters">
+                          <button type="button" class="tmFilterTab tmFilterTabActive">全部</button>
+                          <button type="button" class="tmFilterTab">启用中</button>
+                          <button type="button" class="tmFilterTab">已完成</button>
+                        </div>
+                        <input class="tmSearch" type="text" placeholder="搜索定时任务" aria-label="搜索定时任务" />
+                        <div class="tmRows">
+                          <button type="button" class="tmRow">
+                            <span class="tmRowGlyph" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.8"/><path d="M8 5v3.2l2.2 1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                            <span class="tmRowContent"><span class="tmRowTitle">每天早上 9:00 检查 M5 切片进度</span><span class="tmRowSummary">每天 09:00 · 下次运行 明天 09:00 · 已投递 12 次</span></span>
+                          </button>
+                          <button type="button" class="tmRow">
+                            <span class="tmRowGlyph" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.8"/><path d="M8 5v3.2l2.2 1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                            <span class="tmRowContent"><span class="tmRowTitle">每周一汇总 code-review 门禁结果</span><span class="tmRowSummary">每周一 10:00 · 逾期 2 小时 · 已投递 4 次</span></span>
+                          </button>
+                        </div>
+                        <h2 class="tmRecordTitle">交付历史</h2>
+                        <div class="deliveryHistory">
+                          <div class="deliveryRetentionEnd">
+                            <div class="deliveryRetentionLine"><span>历史保留 30 天，逾期记录自动清理</span></div>
+                          </div>
+                          <div class="delivery">
+                            <span class="deliveryGlyph" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m2.5 7.5 3 3 6-7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                            <span class="deliveryBody">
+                              <span class="deliveryHead"><span class="deliveryTime">今天 09:00</span></span>
+                              <p class="deliveryPrompt">检查 M5 切片进度：W0 装配骨架是否已过四关？</p>
+                            </span>
+                          </div>
+                          <div class="delivery">
+                            <span class="deliveryGlyph" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m2.5 7.5 3 3 6-7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                            <span class="deliveryBody">
+                              <span class="deliveryHead"><span class="deliveryTime">昨天 09:00</span></span>
+                              <p class="deliveryPrompt">检查 M5 切片进度：REQ-FR-WEB 导入管线是否已收口？</p>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 <!-- ============ COMPOSER SEAT (sticky) ============ -->
                 <div class="composerSeat" data-composer-seat="">
+                  <!-- 任务菜单（JobListAction popover） -->
+                  <div class="jobMenu" id="jobMenu" hidden role="dialog" aria-label="在跑任务">
+                    <ul class="jobMenuBody">
+                      <li class="jobSectionHeader" aria-hidden="true">在跑</li>
+                      <li class="jobRowLine">
+                        <div class="jobRow">
+                          <span class="stateDot dotRunning jobRowDot" aria-hidden="true"></span>
+                          <span class="jobMain">
+                            <span class="jobPrimary"><span class="jobLabel" title="cargo test -p fr-web">cargo test -p fr-web</span></span>
+                            <span class="jobSecondary">
+                              <span class="jobKind">bash</span>
+                              <span class="jobStatus">运行中</span>
+                              <span class="jobDuration">1分12秒</span>
+                            </span>
+                          </span>
+                          <span class="jobChevronBox" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3 4.5 3 3 3-3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                        </div>
+                        <button type="button" class="jobStop" aria-label="停止 cargo test -p fr-web" title="停止任务">
+                          <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/></svg>
+                        </button>
+                      </li>
+                      <li class="jobRowLine">
+                        <div class="jobRow">
+                          <span class="stateDot dotCompleted jobRowDot" aria-hidden="true"></span>
+                          <span class="jobMain">
+                            <span class="jobPrimary"><span class="jobLabel" title="cargo clippy -- -D warnings">cargo clippy -- -D warnings</span></span>
+                            <span class="jobSecondary">
+                              <span class="jobKind">bash</span>
+                              <span class="jobStatus">完成</span>
+                              <span class="jobDuration">4.3秒</span>
+                            </span>
+                          </span>
+                        </div>
+                      </li>
+                    </ul>
+                  </div>
+                  <!-- 定时任务目录（ScheduleCatalogAction popover） -->
+                  <ul class="schedMenu" id="scheduleMenu" hidden aria-label="定时任务">
+                    <li class="schedRow schedRowTask">
+                      <span class="schedBody">
+                        <span class="schedTitle">每天早上 9:00 检查 M5 切片进度</span>
+                        <span class="schedMetadata"><span>每天 09:00</span><span>下次运行 </span><time datetime="2026-11-23T09:00:00+08:00">明天 09:00</time><span class="schedNextRunRelative">· 10 小时后</span></span>
+                      </span>
+                      <button type="button" class="schedDeleteButton" aria-label="删除定时任务" title="删除">
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 4h9M5.5 4V2.8h3V4M3.5 4l.6 7.2h5.8l.6-7.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                    </li>
+                    <li class="schedRow schedRowTask schedRowOverdue">
+                      <span class="schedBody">
+                        <span class="schedTitle">每周一汇总 code-review 门禁结果</span>
+                        <span class="schedMetadata schedMetadataOverdue"><span>每周一 10:00</span><span>下次运行 </span><time datetime="2026-11-23T10:00:00+08:00">明天 10:00</time><span class="schedNextRunRelative">· 逾期 2 小时</span></span>
+                      </span>
+                      <button type="button" class="schedDeleteButton" aria-label="删除定时任务" title="删除">
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 4h9M5.5 4V2.8h3V4M3.5 4l.6 7.2h5.8l.6-7.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                    </li>
+                  </ul>
                   <div class="composerStack" id="composerStack">
                     <!-- approval takeover sample -->
                     <div class="qcFrame" id="approvalCard" hidden>
@@ -311,9 +470,134 @@
                       </ul>
                     </div>
 
+                    <!-- goal dock（GoalBar：长期目标条） -->
+                    <div class="goalDock">
+                      <div class="goalBar" title="">
+                        <span class="goalGlyph" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><circle cx="7" cy="7" r="1.6"/></svg>
+                        </span>
+                        <span class="goalLabel">进行中的目标</span>
+                        <span class="goalObjective">实现 M5 Web 入口：W0 装配骨架 → W1 httpd/connection/gateway/api → W2–W5 方法面</span>
+                        <div class="goalActions">
+                          <button type="button" class="goalIconBtn" aria-label="暂停目标" title="暂停目标">
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 3.5v7M9 3.5v7" stroke-linecap="round"/></svg>
+                          </button>
+                          <button type="button" class="goalIconBtn" aria-label="编辑目标" title="编辑目标">
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="m8.5 2.5 3 3L5 12H2v-3l6.5-6.5Z" stroke-linejoin="round"/></svg>
+                          </button>
+                          <button type="button" class="goalIconBtn" aria-label="清除目标" title="清除目标">
+                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 4h9M5.5 4V2.8h3V4M3.5 4l.6 7.2h5.8l.6-7.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 附件轨道（ComposerAttachments：草稿预览） -->
+                    <div class="attRail" id="attRail">
+                      <div class="attItem">
+                        <button type="button" class="attThumb" aria-label="预览 screenshot.png">
+                          <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="var(--dsw-alias-bg-layer-2)"/><path d="M12 44 24 30l8 9 6-6 14 11" stroke="var(--dsw-alias-label-tertiary)" stroke-width="1.5" fill="none"/><circle cx="42" cy="20" r="4" fill="var(--dsw-alias-label-tertiary)" opacity="0.6"/></svg>
+                        </button>
+                        <button type="button" class="attRemove" aria-label="移除 screenshot.png">
+                          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2.5 2.5 5 5M7.5 2.5l-5 5" stroke-linecap="round"/></svg>
+                        </button>
+                      </div>
+                      <div class="attItem">
+                        <div class="fileCard">
+                          <span class="fileCardIcon" aria-hidden="true">
+                            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z" stroke-linejoin="round"/><path d="M12 2.5v3h3" stroke-linejoin="round"/></svg>
+                          </span>
+                          <span class="fileCardBody">
+                            <span class="fileCardName">appendix-web-v3.md</span>
+                            <span class="fileCardMeta">64.2 KB</span>
+                          </span>
+                          <button type="button" class="fileCardRemove" aria-label="移除 appendix-web-v3.md">
+                            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2.5 2.5 5 5M7.5 2.5l-5 5" stroke-linecap="round"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="attItem">
+                        <div class="fileCard">
+                          <span class="fileCardIcon" aria-hidden="true"><span class="fileCardSpinner"></span></span>
+                          <span class="fileCardBody">
+                            <span class="fileCardName">trace.zip</span>
+                            <span class="fileCardMeta">上传中…</span>
+                          </span>
+                          <span class="fileCardProgressTrack"><span class="fileCardProgress"></span></span>
+                        </div>
+                      </div>
+                    </div>
+
                     <!-- input card -->
                     <div class="inputBarRoot">
                       <div class="inputCard" id="inputCard">
+                        <div class="overlayAnchor" id="overlayAnchor">
+                          <!-- 斜杠命令菜单（combobox 语义：焦点留输入区，行 mousedown 拾取） -->
+                          <div class="slashMenu" id="slashMenu" role="listbox" hidden>
+                            <div class="slashViewport">
+                              <div class="slashSectionTitle">添加</div>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M8.5 1.8v4.4l4.4 2.6a1 1 0 0 1 0 1.7l-4.4 2.6V8.7L3.3 11.6a1.2 1.2 0 0 1-1.6-1V3.9a1.2 1.2 0 0 1 1.6-1l5.2 2.9" stroke-linejoin="round"/></svg></span>
+                                <span class="slashItemName">文件</span>
+                                <span class="slashItemAlias">/file</span>
+                                <span class="slashItemDesc">附加文件或截图</span>
+                              </button>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><circle cx="7" cy="7" r="1.6"/></svg></span>
+                                <span class="slashItemName">目标</span>
+                                <span class="slashItemAlias">/goal</span>
+                                <span class="slashItemDesc">设置或查看长期任务目标</span>
+                              </button>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M3 2.5h8v9H3z" stroke-linejoin="round"/><path d="M5 5h4M5 7h4M5 9h2.5" stroke-linecap="round"/></svg></span>
+                                <span class="slashItemName">计划</span>
+                                <span class="slashItemAlias">/plan</span>
+                                <span class="slashItemDesc">进入或退出计划模式</span>
+                              </button>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M7 1.8a3 3 0 0 1 3 3v2.4l1.2 2.3H2.8L4 7.2V4.8a3 3 0 0 1 3-3Z" stroke-linejoin="round"/><path d="M5.8 11.6a1.3 1.3 0 0 0 2.4 0" stroke-linecap="round"/></svg></span>
+                                <span class="slashItemName">反馈</span>
+                                <span class="slashItemAlias">/feedback</span>
+                                <span class="slashItemDesc">对本次会话提交反馈</span>
+                              </button>
+                              <div class="slashSectionTitle">指令</div>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 3.5h9M2.5 7h9M2.5 10.5h5" stroke-linecap="round"/></svg></span>
+                                <span class="slashItemName">压缩</span>
+                                <span class="slashItemAlias">/compact</span>
+                                <span class="slashItemDesc">压缩以上对话内容</span>
+                              </button>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M7 1.8 2.2 4.4v3.2c0 2.6 2 4.6 4.8 5.6 2.8-1 4.8-3 4.8-5.6V4.4L7 1.8Z" stroke-linejoin="round"/></svg></span>
+                                <span class="slashItemName">权限</span>
+                                <span class="slashItemAlias">/permission</span>
+                                <span class="slashItemDesc">切换权限预设（沙箱模式与审批策略）</span>
+                              </button>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M7 2v7M4 6l3 3 3-3M2.5 11.5h9" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                                <span class="slashItemName">下载日志</span>
+                                <span class="slashItemAlias">/export</span>
+                                <span class="slashItemDesc">将当前会话内容导出为 ZIP</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                          <!-- 会话引用候选菜单（ui-reference / context/session-reference 的 @ 面） -->
+                          <div class="slashMenu refMenu" id="refMenu" role="listbox" hidden>
+                            <div class="slashViewport">
+                              <div class="slashSectionTitle">会话</div>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M13 8.2c0 2.4-2.3 4.3-5.2 4.3-.6 0-1.1-.1-1.7-.3L3.5 13.6l.6-2c-.9-.7-1.5-1.9-1.5-3.4C2.6 5.8 4.9 4 7.8 4s5.2 1.8 5.2 4.2Z" stroke-linejoin="round"/></svg></span>
+                                <span class="slashItemName">fr-web 插件骨架与 WIT 面梳理</span>
+                                <span class="slashItemDesc">12 分钟前 · fly-rafter</span>
+                              </button>
+                              <button type="button" class="slashItem" role="option" aria-selected="false">
+                                <span class="slashItemIcon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M13 8.2c0 2.4-2.3 4.3-5.2 4.3-.6 0-1.1-.1-1.7-.3L3.5 13.6l.6-2c-.9-.7-1.5-1.9-1.5-3.4C2.6 5.8 4.9 4 7.8 4s5.2 1.8 5.2 4.2Z" stroke-linejoin="round"/></svg></span>
+                                <span class="slashItemName">审批链 fail-closed 行为核对</span>
+                                <span class="slashItemDesc">1 小时前 · fly-rafter</span>
+                              </button>
+                            </div>
+                          </div>
                         <div class="inputScroll">
                           <div class="inputGrow">
                             <div class="input" id="composerInput" contenteditable="true" role="textbox" aria-multiline="true" aria-label="消息输入"></div>
@@ -327,6 +611,15 @@
                             </button>
                             <button type="button" class="chip" aria-label="Plan 模式">Plan</button>
                             <button type="button" class="chip" aria-label="只读模式">只读</button>
+                            <span class="planChipWrap">
+                              <button type="button" class="planChip" aria-label="计划模式已开启，点击退出" title="计划模式">
+                                <span class="planChipGlyph" aria-hidden="true">
+                                  <svg class="planRest" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h8v9H3z" stroke-linejoin="round"/><path d="M5 5h4M5 7h4M5 9h2.5" stroke-linecap="round"/></svg>
+                                  <svg class="planExit" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="7" cy="7" r="5"/><path d="m4.8 4.8 4.4 4.4M9.2 4.8l-4.4 4.4" stroke-linecap="round"/></svg>
+                                </span>
+                                计划
+                              </button>
+                            </span>
                           </div>
                           <div class="trailing">
                             <span class="statsPill" id="ctxMeter" title="上下文已用">
@@ -360,9 +653,9 @@
         <div class="rightbarCol">
           <div class="srPanel" id="rightPanel" hidden>
             <div class="tabStrip">
-              <button type="button" class="srt srtActive">文件</button>
-              <button type="button" class="srt">终端</button>
-              <button type="button" class="srt">交接</button>
+              <button type="button" class="srt srtActive" data-srt="files">文件</button>
+              <button type="button" class="srt" data-srt="terminal">终端</button>
+              <button type="button" class="srt" data-srt="changes">变更</button>
               <div style="flex:1"></div>
               <button type="button" class="iconButton" id="rightFullscreen" aria-label="全屏面板">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2.5 5.5v-3h3M11.5 8.5v3h-3" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -395,6 +688,61 @@
                 <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="fileIconMd" aria-hidden="true">MD</span><span class="rowText">CLAUDE.md</span></button></li>
                 <li class="item"><button type="button" class="row"><span class="slotIcon"></span><span class="slotIcon fileIcon-rs" aria-hidden="true">RS</span><span class="rowText">Cargo.toml</span></button></li>
               </ul>
+            </div>
+            <!-- 终端页（TerminalBody：dockkit 页签族形状已在 roster.css） -->
+            <div id="rightTerminal" hidden>
+              <div class="dkStrip">
+                <button type="button" class="dkTab dkTabActive"><span class="dkTabTitle">bash</span></button><span class="dkTabClose" role="button" tabindex="0" aria-label="关闭终端"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3 3 6 6M9 3l-6 6" stroke-linecap="round"/></svg></span>
+                <button type="button" class="dkTab"><span class="dkTabTitle">构建</span></button><span class="dkTabClose" role="button" tabindex="0" aria-label="关闭终端"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3 3 6 6M9 3l-6 6" stroke-linecap="round"/></svg></span>
+                <span class="dkStripFill"></span>
+                <div class="dkStripChrome">
+                  <button type="button" class="dkAddTab" aria-label="新建终端"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M7 2.5v9M2.5 7h9" stroke-linecap="round"/></svg></button>
+                  <button type="button" class="dkIconBtn" aria-label="终端菜单"><svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M7.5 3v9M3 7.5h9" stroke-linecap="round"/></svg></button>
+                </div>
+              </div>
+              <div class="termRoot">
+                <div class="termScreen">$ cargo test -p fr-web
+running 42 tests
+test httpd::routes::tests::exact_prefix_longest ... ok
+test httpd::bind::tests::wildcard_refused ... ok
+...
+test result: ok. 42 passed; 0 failed
+$ cargo clippy -- -D warnings
+    Checking fr-web v0.1.0
+    Finished dev [unoptimized] target(s) in 4.32s
+$<span class="termCursor" aria-hidden="true">▍</span></div>
+                <div class="termStatus">
+                  <span>bash · 工作目录 ~/project/fly-rafter</span>
+                  <button type="button" class="button buttonOutline" style="height:24px;padding:0 8px;font-size:12px">重连</button>
+                </div>
+              </div>
+            </div>
+            <!-- 变更页（ChangedFiles + ReviewTab） -->
+            <div id="rightChanges" hidden>
+              <div class="reviewHeader">
+                <div class="reviewSelectorButton">工作区变更 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3 4.5 3 3 3-3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+                <div style="flex:1"></div>
+                <button type="button" class="reviewTool" aria-label="对比模式" title="对比">
+                  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5v10M12 2.5v10M3 5h9M3 10h9" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+              <div class="changedFilesCard" style="margin:12px">
+                <div class="changedFilesHeader">
+                  <span class="changedFilesTile" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 2.5h6l3 3v10h-9z" stroke-linejoin="round"/><path d="M10.5 2.5v3h3" stroke-linejoin="round"/></svg>
+                  </span>
+                  <span class="changedFilesTitles">
+                    <span class="changedFilesTitle">3 个文件已变更</span>
+                    <span class="changedFilesStat"><span class="added">+112</span> <span class="deleted">-6</span></span>
+                  </span>
+                </div>
+                <div class="changedFilesList">
+                  <div class="changedFileRow"><span class="changedFilePath">doc/appendix-web-v3.md</span><span class="changedFileCounts"><span class="added">+98</span><span class="deleted">-2</span></span></div>
+                  <div class="changedFileRow"><span class="changedFilePath">crates/fr-web/src/httpd.rs</span><span class="changedFileCounts"><span class="added">+12</span><span class="deleted">-3</span></span></div>
+                  <div class="changedFileRow"><span class="changedFilePath">web/src/App.tsx</span><span class="changedFileCounts"><span class="added">+2</span><span class="deleted">-1</span></span></div>
+                </div>
+                <button type="button" class="changedFilesToggle">展开其余 7 个 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m3.5 5.5 3.5 3.5 3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+              </div>
             </div>
           </div>
         </div>
