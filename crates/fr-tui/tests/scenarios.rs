@@ -1263,6 +1263,20 @@ fn unclosed_table_is_held_back_until_closed() {
     let held = screen(&mut model, 60, 30, ColorMode::None, 0);
     assert!(held.contains("before the table"));
     assert!(!held.contains("hidden"), "the half table stays off screen");
+    // A header row streamed before its `|---|` separator never enters
+    // pulldown-cmark's table mode; the raw `|`-prefixed line must still be
+    // withheld so it never flashes mid-stream.
+    model.stream = Some(StreamBuffer {
+        attempt_id: "a1".to_owned(),
+        text: "before the table\n| head | value".to_owned(),
+        reasoning: String::new(),
+    });
+    let header_only = screen(&mut model, 60, 30, ColorMode::None, 0);
+    assert!(header_only.contains("before the table"));
+    assert!(
+        !header_only.contains("| head | value"),
+        "the header-only half table stays off screen"
+    );
     model.stream = Some(StreamBuffer {
         attempt_id: "a1".to_owned(),
         text: "before the table\n| head | value |\n| --- | --- |\n| a | b |\n".to_owned(),

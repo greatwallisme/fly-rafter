@@ -259,6 +259,32 @@ satisfies: [REQ-FR-LLM]
   当 准备请求时
   那么 请求不失败，句柄文本为 no-path 臂逐字文案
 
+### Rule: provider-stream-incrementality — provider 流式增量交付（LLM-15）
+
+场景: 每次 send 唤醒已 park 的消费者
+  测试: every_send_wakes_the_parked_consumer
+  假设 消费者已 park 于空 channel 且注册了唤醒计数的 waker
+  当 worker 每次 send 一个 chunk 时
+  那么 每次 send 恰好唤醒一次，被唤醒的消费者复查即取到该 chunk（增量交付）
+
+场景: chunk 增量交付后关闭
+  测试: chunks_are_delivered_incrementally_then_closed
+  假设 消费者已 park 于空 channel
+  当 连续 send 三个 chunk 后 drop 最后一个 sender 时
+  那么 三次 send 各唤醒一次、drop 再唤醒一次；drain 顺序取到三 chunk 后下次 poll 报关闭
+
+场景: 末次 sender 关闭先于唤醒
+  测试: the_final_drop_closes_before_it_wakes
+  假设 消费者已 park 且 channel 注册其 waker
+  当 最后一个 sender 句柄 drop 时
+  那么 drop 先释放内层 Sender 再唤醒；被唤醒的消费者同步复查即见关闭（Ready(None)），不得对着存活 sender 得 Empty 再 park（丢失唤醒）
+
+场景: worker 未结束时 hub 已能取到前缀 chunk
+  测试: generation_hub_surfaces_chunks_before_the_worker_finishes
+  假设 provider 响应的 SSE 体在首个 delta 后阻塞于未闭合的 gate
+  当 hub 的 drain 在 gate 打开前轮询该 generation 时
+  那么 在 worker 结束前即取到非空前缀批次且 done 为 false（增量交付，非结算整批）
+
 ### Rule: error-taxonomy — 错误分类学与凭据校验
 
 场景: LlmError 构造校验拒绝非法字段

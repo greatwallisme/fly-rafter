@@ -63,20 +63,66 @@ pub fn render_markdown_with(source: &str, colors: MdColors, width: u16) -> Markd
     result.table_open = table_open;
     if let Some(start) = held_table {
         result.lines.truncate(start);
+    } else if table_open {
+        // A header row streamed before its `|---|` separator: pulldown-cmark
+        // never enters table mode without the separator, so `table_start`
+        // stayed unset and the rows rendered as a plain paragraph (each row
+        // a line beginning with `|`). Hold that trailing run off screen so
+        // the half table never flashes before the closing chunk arrives.
+        while result.lines.last().is_some_and(|line| {
+            let plain: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            plain.trim_start().starts_with('|')
+        }) {
+            result.lines.pop();
+        }
     }
     result
 }
 
 /// True when `source` ends inside a table: the last non-blank line starts
 /// with `|` but does not end with one (a table row / separator row still
-/// being streamed — a complete row is closed by its trailing `|`).
+/// being streamed — a complete row is closed by its trailing `|`). A line
+/// inside an unterminated fenced code block is never a table row, so the
+/// predicate tracks fence state and answers `false` when the trailing line
+/// sits inside an open fence (e.g. streamed code `| grep foo`).
 #[must_use]
 fn source_ends_in_table(source: &str) -> bool {
-    source
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|last| last.trim_start().starts_with('|') && !last.trim_end().ends_with('|'))
+    let mut in_fence = false;
+    let mut last_non_blank: Option<&str> = None;
+    let mut last_in_fence = false;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            // The fence marker line itself is not table content.
+            if !line.trim().is_empty() {
+                last_non_blank = Some(line);
+                last_in_fence = in_fence;
+            }
+            continue;
+        }
+        if !line.trim().is_empty() {
+            last_non_blank = Some(line);
+            last_in_fence = in_fence;
+        }
+    }
+    // A fence marker as the final line opens (or closes) a block, never a
+    // table row; only a non-blank line OUTSIDE a fence can be a streamed row.
+    let Some(last) = last_non_blank else {
+        return false;
+    };
+    let is_fence_marker = {
+        let t = last.trim_start();
+        t.starts_with("```") || t.starts_with("~~~")
+    };
+    !is_fence_marker
+        && !last_in_fence
+        && last.trim_start().starts_with('|')
+        && !last.trim_end().ends_with('|')
 }
 
 /// The 4-semantic-color vocabulary shared with the render layer.
@@ -996,6 +1042,39 @@ mod tests {
         assert!(
             mid_separator.table_open,
             "a table whose separator row is incomplete is held back"
+        );
+        // A header row streamed before its separator never enters table
+        // mode: pulldown-cmark renders it as a plain paragraph, but the
+        // raw `|`-prefixed line must still be withheld (the header-only
+        // half table). Without this the streaming screen flashes
+        // `| half | table` before the separator and data rows arrive.
+        let header_only = render_markdown("Here is the table:\n| half | table");
+        assert!(
+            header_only.table_open,
+            "the header-only half table is a table in progress"
+        );
+        assert!(
+            header_only
+                .lines
+                .iter()
+                .all(|line| !text(line).contains("| half | table")),
+            "the raw header row is withheld until the table closes"
+        );
+
+        // An unterminated fenced code block whose last line starts with `|`
+        // is code, not a table: the predicate is fence-aware, so the code
+        // line is neither reported as a table nor truncated away.
+        let open_fence = render_markdown("run:\n```\n| grep foo\n");
+        assert!(
+            !open_fence.table_open,
+            "a line inside an open code fence is not a streamed table"
+        );
+        assert!(
+            open_fence
+                .lines
+                .iter()
+                .any(|line| text(line).contains("grep foo")),
+            "the code line survives: {open_fence:?}"
         );
     }
 

@@ -12,6 +12,7 @@ pub mod api_key;
 pub mod assembler;
 pub mod assistant_stream;
 pub mod attribution;
+pub mod chunk_channel;
 pub mod error;
 pub mod generation;
 pub mod js_string;

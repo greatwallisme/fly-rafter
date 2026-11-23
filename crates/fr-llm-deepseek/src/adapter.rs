@@ -47,6 +47,7 @@ use fr_llm::adapter::{
     LlmAdapter, LlmCallConfig, LlmModelInfo, PreparedAdapterCall, ProviderInfo, ResolvedModelInfo,
 };
 use fr_llm::attribution::attribution_headers;
+use fr_llm::chunk_channel::{ChunkSender, chunk_channel};
 use fr_llm::error::{ABORTED_CODE, EMPTY_RESPONSE_CODE, LlmError, TIMEOUT_CODE, TRANSPORT_CODE};
 use fr_llm::retry_policy::RetryPolicy;
 use fr_net::http::{HttpMethod, HttpRequest, is_refused_redirect};
@@ -57,9 +58,7 @@ use futures_core::Stream;
 use std::collections::HashSet;
 use std::io::Read;
 use std::pin::Pin;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
 
 /// The Messages transport's idle-watchdog code (dsh `'MESSAGES_IDLE'`).
 const MESSAGES_IDLE: &str = "MESSAGES_IDLE";
@@ -235,17 +234,18 @@ impl LlmAdapter for DeepSeekAdapter {
 }
 
 /// Run one generation's request on a plugin-owned worker thread (Q69-B)
-/// and stream its chunks from the receiver. The worker owns the full
-/// `Result` channel of the execution and, on failure, sends the terminal
-/// fr-error record before closing the channel (Q73-A).
+/// and stream its chunks from the shared chunk channel. The worker owns
+/// the full `Result` channel of the execution and, on failure, sends the
+/// terminal fr-error record before closing the channel (Q73-A). Every
+/// chunk and the close wake the consumer
+/// ([`chunk_channel`] contract), so reasoning and text stream
+/// incrementally instead of batching at settlement.
 fn spawn_generation(
     dependencies: Dependencies,
     options: GenerateOptions,
     connection: ConnectionOptions,
 ) -> Pin<Box<dyn Stream<Item = StreamChunk> + Send>> {
-    let (sender, receiver) = channel::<StreamChunk>();
-    let signal: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
-    let wake_signal = Arc::clone(&signal);
+    let (sender, stream) = chunk_channel();
     let worker_sender = sender.clone();
     let spawned = std::thread::Builder::new()
         .name("fr-llm-deepseek".to_owned())
@@ -255,68 +255,19 @@ fn spawn_generation(
                 let _ = worker_sender.send(fr_error_record(&error));
             }
             drop(worker_sender);
-            wake(&wake_signal);
         });
     if spawned.is_err() {
         let _ = sender.send(fr_error_record(&transport_wrapped()));
-        drop(sender);
     }
-    Box::pin(ChannelStream {
-        receiver,
-        signal,
-        closed: false,
-    })
+    stream
 }
 
 /// A stream that carries one refusal or transport-start failure record.
 fn terminal_error_stream(error: &LlmError) -> Pin<Box<dyn Stream<Item = StreamChunk> + Send>> {
-    let (sender, receiver) = channel();
+    let (sender, stream) = chunk_channel();
     let _ = sender.send(fr_error_record(error));
     drop(sender);
-    Box::pin(ChannelStream {
-        receiver,
-        signal: Arc::new(Mutex::new(None)),
-        closed: false,
-    })
-}
-
-/// The `futures_core::Stream` face of one worker's chunk channel: each
-/// poll registers the waker before a `try_recv`, so a chunk sent (or the
-/// channel close) after a `Pending` return re-wakes the consumer.
-struct ChannelStream {
-    receiver: Receiver<StreamChunk>,
-    signal: Arc<Mutex<Option<Waker>>>,
-    closed: bool,
-}
-
-impl Stream for ChannelStream {
-    type Item = StreamChunk;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<StreamChunk>> {
-        let this = self.get_mut();
-        if this.closed {
-            return Poll::Ready(None);
-        }
-        if let Ok(mut slot) = this.signal.lock() {
-            *slot = Some(cx.waker().clone());
-        }
-        match this.receiver.try_recv() {
-            Ok(chunk) => Poll::Ready(Some(chunk)),
-            Err(TryRecvError::Empty) => Poll::Pending,
-            Err(TryRecvError::Disconnected) => {
-                this.closed = true;
-                Poll::Ready(None)
-            }
-        }
-    }
-}
-
-fn wake(signal: &Mutex<Option<Waker>>) {
-    if let Ok(mut slot) = signal.lock()
-        && let Some(waker) = slot.take()
-    {
-        waker.wake();
-    }
+    stream
 }
 
 /// The adapter-private terminal error record (Q73-A): the field names are
@@ -397,7 +348,7 @@ fn run_stream(
     dependencies: &Dependencies,
     options: &GenerateOptions,
     connection: &ConnectionOptions,
-    sender: &Sender<StreamChunk>,
+    sender: &ChunkSender,
 ) -> Result<(), LlmError> {
     let watchdog = idle_watchdog(None, connection.stream_idle_timeout_ms, MESSAGES_IDLE)
         .map_err(|_rejected| transport_wrapped())?;
@@ -431,7 +382,7 @@ fn run_request(
     options: &GenerateOptions,
     connection: &ConnectionOptions,
     watchdog: &IdleWatchdog,
-    sender: &Sender<StreamChunk>,
+    sender: &ChunkSender,
 ) -> Result<(), RequestFailure> {
     if caller_aborted(options) {
         return Err(RequestFailure::Other("request aborted".to_owned()));
@@ -460,7 +411,7 @@ fn request_attempt(
     connection: &ConnectionOptions,
     watchdog: &IdleWatchdog,
     auth: &RequestAuth,
-    sender: &Sender<StreamChunk>,
+    sender: &ChunkSender,
 ) -> Result<(), RequestFailure> {
     // Files are never dispatched natively: every route receives handle
     // text (dsh adapterStream, llm/src/index.ts:1096-1100). The resolver
@@ -535,7 +486,7 @@ struct AttemptContext<'a> {
     connection: &'a ConnectionOptions,
     watchdog: &'a IdleWatchdog,
     auth: &'a RequestAuth,
-    sender: &'a Sender<StreamChunk>,
+    sender: &'a ChunkSender,
     access: &'a dyn Fn(&ImageAttachmentRef) -> Option<fr_llm::projection::ImageAttachmentAccess>,
     messages: &'a [fr_llm::adapter::RequestMessage],
     versions: &'a std::collections::HashMap<
@@ -767,7 +718,7 @@ fn consume_response(
     body: Box<dyn Read + Send>,
     options: &GenerateOptions,
     watchdog: &IdleWatchdog,
-    sender: &Sender<StreamChunk>,
+    sender: &ChunkSender,
 ) -> Result<(), RequestFailure> {
     let mut reader = body;
     let mut translator = Translator::new(options.model.clone());
@@ -866,7 +817,7 @@ fn feed_text(
     parser: &mut SseParser,
     translator: &mut Translator,
     watchdog: &IdleWatchdog,
-    sender: &Sender<StreamChunk>,
+    sender: &ChunkSender,
     dependencies: &Dependencies,
 ) -> Result<(), RequestFailure> {
     for output in parser.feed(text) {
@@ -887,7 +838,7 @@ fn feed_text(
 fn dispatch_frame(
     frame: &SseFrame,
     translator: &mut Translator,
-    sender: &Sender<StreamChunk>,
+    sender: &ChunkSender,
     dependencies: &Dependencies,
 ) -> Result<(), RequestFailure> {
     let raw: serde_json::Value = serde_json::from_str(&frame.data).map_err(|_invalid_json| {
@@ -1072,6 +1023,8 @@ mod tests {
     };
     use fr_wire::{KnownContentBlock, KnownStreamChunk};
     use std::io::Cursor;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
     /// A recorded dsh response body: heartbeat comments between frames and
@@ -1381,6 +1334,171 @@ data: {"type":"message_stop"}
         };
         assert_eq!(usage.input_tokens, 5);
         assert_eq!(usage.output_tokens, 9);
+    }
+
+    /// A response body that releases its first frame, blocks on a gate,
+    /// then releases the rest — so the consumer's incremental delivery is
+    /// observable: the first chunk must reach the hub while the worker is
+    /// still parked on the gate. On the settlement-batched defect (the
+    /// sender waking only at worker exit) the hub sees nothing until the
+    /// gate opens, so `received_before_release` is empty and the test
+    /// times out waiting for a chunk.
+    struct GatedBody {
+        prefix: Vec<u8>,
+        suffix: Vec<u8>,
+        position: usize,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        prefix_done: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Read for GatedBody {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.position < self.prefix.len() {
+                let take = (self.prefix.len() - self.position).min(buf.len());
+                buf[..take].copy_from_slice(&self.prefix[self.position..self.position + take]);
+                self.position += take;
+                if self.position == self.prefix.len() {
+                    self.prefix_done
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Ok(take);
+            }
+            // The prefix is delivered; block until the test releases the
+            // suffix so the gap between frames is a real park window.
+            let (lock, condvar) = &*self.gate;
+            let mut open = lock.lock().expect("gate lock");
+            while !*open {
+                open = condvar.wait(open).expect("gate wait");
+            }
+            drop(open);
+            let suffix = &self.suffix;
+            let remaining = suffix.len() - (self.position - self.prefix.len());
+            let take = remaining.min(buf.len());
+            let offset = self.position - self.prefix.len();
+            buf[..take].copy_from_slice(&suffix[offset..offset + take]);
+            self.position += take;
+            Ok(take)
+        }
+    }
+
+    /// Serves the recorded SSE split at the first text-delta frame; the
+    /// remainder releases when the test opens the gate.
+    struct GatedFetch {
+        prefix: Vec<u8>,
+        suffix: Vec<u8>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        prefix_done: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Fetch for GatedFetch {
+        fn fetch(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: Box::new(GatedBody {
+                    prefix: self.prefix.clone(),
+                    suffix: self.suffix.clone(),
+                    position: 0,
+                    gate: Arc::clone(&self.gate),
+                    prefix_done: Arc::clone(&self.prefix_done),
+                }),
+            })
+        }
+    }
+
+    /// The incrementality contract (REQ-FR-LLM-15): the hub surfaces a
+    /// chunk the worker produced while the response is still open, before
+    /// the worker's terminal settlement. The body splits the recorded SSE
+    /// after the first text-delta and parks; the test drains the first
+    /// chunk, asserts it arrives while the gate is still closed, then
+    /// opens the gate and drains the settlement.
+    #[test]
+    fn generation_hub_surfaces_chunks_before_the_worker_finishes() {
+        // Split the recorded body just after the first text-delta frame so
+        // the prefix ends mid-stream (no terminal settlement yet).
+        let split_at = RECORDED_RUN_BODY
+            .find("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}")
+            .expect("the text block closes after the first delta");
+        let prefix = RECORDED_RUN_BODY.as_bytes()[..split_at].to_vec();
+        let suffix = RECORDED_RUN_BODY.as_bytes()[split_at..].to_vec();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let prefix_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fetch = Arc::new(GatedFetch {
+            prefix,
+            suffix,
+            gate: Arc::clone(&gate),
+            prefix_done: Arc::clone(&prefix_done),
+        });
+        let transport: Arc<dyn Fetch> = Arc::<GatedFetch>::clone(&fetch);
+        let options: OptionsCallback = Arc::new(test_connection);
+        let resolve_auth: ResolveAuthCallback = Arc::new(|_connection| {
+            Ok(RequestAuth {
+                headers: vec![("x-api-key".to_owned(), "sk-test".to_owned())],
+                on_request_error: None,
+            })
+        });
+        let mut dependencies = Dependencies::new(options, resolve_auth, transport);
+        dependencies.now_ms = Arc::new(|| 1_000_000);
+        let adapter = Arc::new(DeepSeekAdapter::new(dependencies));
+        let service =
+            fr_llm::generation::GenerationService::new(fr_llm::generation::quiet_notify());
+        service.register_source(
+            "deepseek-official",
+            Arc::new(fr_llm::generation::AdapterSource::new(adapter)),
+        );
+        let id = service
+            .begin(bare_options("deepseek-official", "deepseek-flash"), None)
+            .expect("begin starts without waiting on the network");
+
+        // Wait for the worker to consume the prefix, then drain: the
+        // prefix's chunks must arrive while the gate is still closed (the
+        // worker is parked mid-response). The final wire chunk is withheld
+        // until the test opens the gate.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut batched_before_release = false;
+        while !prefix_done.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker never consumed the prefix"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Drain for up to ~5s without ever opening the gate.
+        let probe_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < probe_deadline {
+            let batch = service.drain(&id).expect("drain settles");
+            if !batch.chunks.is_empty() {
+                batched_before_release = true;
+                assert!(
+                    !batch.done,
+                    "the prefix chunks must arrive before the terminal settlement, while the worker is still parked"
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            batched_before_release,
+            "the hub surfaced no chunk from the open response: the producer woke only at settlement (the batch-at-close defect)"
+        );
+
+        // Release the rest and drain to the terminal settlement.
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().expect("gate lock") = true;
+            condvar.notify_all();
+        }
+        let settle_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut settled = false;
+        while std::time::Instant::now() < settle_deadline {
+            let batch = service.drain(&id).expect("drain settles");
+            if batch.done {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(settled, "the generation settles after the gate opens");
     }
 
     /// The bound scenario (LLM-14): a `file` content block in the request

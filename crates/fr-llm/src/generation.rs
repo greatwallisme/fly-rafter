@@ -882,8 +882,11 @@ fn lock_notified(gate: &WakeGate) -> std::sync::MutexGuard<'_, bool> {
 /// Drives one boxed stream to completion on the calling worker thread:
 /// every chunk goes to `on_chunk`, the terminal settlement to
 /// `on_finish`. A `Pending` poll parks on the gate's condvar until the
-/// stream's registered waker fires (the three first-party streams are
-/// channel-backed: their own senders wake on every chunk and on close).
+/// stream's registered waker fires; a stream must wake that waker on
+/// every item and on close for chunks to reach the consumer incrementally
+/// (the first-party adapters stream through
+/// [`crate::chunk_channel::chunk_channel`], whose senders do exactly
+/// that).
 fn drive_stream(
     mut stream: Pin<Box<dyn Stream<Item = StreamChunk> + Send>>,
     mut on_chunk: impl FnMut(StreamChunk),
@@ -2011,7 +2014,6 @@ mod tests {
     use futures_core::Stream;
     use std::collections::VecDeque;
     use std::pin::Pin;
-    use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, Waker};
     use std::thread::sleep;
@@ -2050,72 +2052,16 @@ mod tests {
         })
     }
 
-    /// The channel-backed interactive stream (the three providers'
-    /// `ChannelStream` shape: waker registered, then `try_recv`).
-    struct TestChannelStream {
-        receiver: Receiver<StreamChunk>,
-        waker: Arc<Mutex<Option<Waker>>>,
-        closed: bool,
-    }
-
-    impl Stream for TestChannelStream {
-        type Item = StreamChunk;
-
-        fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<StreamChunk>> {
-            let this = self.get_mut();
-            if this.closed {
-                return Poll::Ready(None);
-            }
-            if let Ok(mut slot) = this.waker.lock() {
-                *slot = Some(cx.waker().clone());
-            }
-            match this.receiver.try_recv() {
-                Ok(chunk) => Poll::Ready(Some(chunk)),
-                Err(TryRecvError::Empty) => Poll::Pending,
-                Err(TryRecvError::Disconnected) => {
-                    this.closed = true;
-                    Poll::Ready(None)
-                }
-            }
-        }
-    }
-
-    /// The send half of [`channel_stream`]: every push and the close wake
-    /// the stream's registered waker, mirroring the production senders'
-    /// contract ("their own senders wake on every chunk and on close").
-    /// Without the wake, a worker that polls before the first send parks on
-    /// the drive gate forever — the lost wakeup that flaked
-    /// `begin_drain_round_trips_in_order` under load.
-    struct TestSender {
-        sender: Sender<StreamChunk>,
-        waker: Arc<Mutex<Option<Waker>>>,
-    }
-
-    impl TestSender {
-        fn send(&self, chunk: StreamChunk) {
-            // A failed send means the receiver is already gone; the wake
-            // still fires and the consumer's settle loop converges on the
-            // close, so the result carries no test-relevant information.
-            let _ = self.sender.send(chunk);
-            wake(&self.waker);
-        }
-    }
-
-    impl Drop for TestSender {
-        fn drop(&mut self) {
-            wake(&self.waker);
-        }
-    }
-
-    fn channel_stream() -> (TestSender, Pin<Box<dyn Stream<Item = StreamChunk> + Send>>) {
-        let (sender, receiver) = channel();
-        let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
-        let stream = Box::pin(TestChannelStream {
-            receiver,
-            waker: Arc::clone(&waker),
-            closed: false,
-        });
-        (TestSender { sender, waker }, stream)
+    /// The channel-backed interactive stream, backed by the real
+    /// [`crate::chunk_channel::chunk_channel`] the production senders use:
+    /// the test no longer hand-rolls a per-chunk-waking double that hid the
+    /// batch-at-close defect from the hub tests. Any change to the send
+    /// contract now moves both the tests and the providers together.
+    fn channel_stream() -> (
+        crate::chunk_channel::ChunkSender,
+        Pin<Box<dyn Stream<Item = StreamChunk> + Send>>,
+    ) {
+        crate::chunk_channel::chunk_channel()
     }
 
     fn wake(waker: &Arc<Mutex<Option<Waker>>>) {
@@ -2276,7 +2222,7 @@ mod tests {
         source.push(stream);
         service.register_source("p", source);
 
-        sender.send(StreamChunk::Other({
+        let _ = sender.send(StreamChunk::Other({
             let mut record = serde_json::Map::new();
             record.insert(
                 "type".to_owned(),
@@ -2335,9 +2281,9 @@ mod tests {
         assert_eq!(first.chunks, Vec::<StreamChunk>::new());
         assert!(!first.done);
 
-        sender.send(text("a"));
-        sender.send(text("b"));
-        sender.send(finish());
+        let _ = sender.send(text("a"));
+        let _ = sender.send(text("b"));
+        let _ = sender.send(finish());
         drop(sender);
         let batch = drain_until_done(&service, &id);
         assert_eq!(
@@ -2529,7 +2475,7 @@ mod tests {
         let id = service
             .begin(request(), Some(&prepared_id))
             .expect("dispatch");
-        sender.send(text("partial"));
+        let _ = sender.send(text("partial"));
         sleep(Duration::from_millis(20));
         let first = service.drain(&id).expect("drain the prefix");
         assert_eq!(first.chunks, vec![text("partial")]);

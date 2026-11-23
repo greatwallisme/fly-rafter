@@ -28,6 +28,7 @@ tags: [llm, provider]
 - [REQ-FR-LLM-12] 三 provider 形态与命名 MUST（2026-10-25 Q56A/Q57B/Q58 裁决，PRD 决策 37）：三 crate 平切维持（fr-llm-deepseek/fr-llm-openai/fr-llm-anthropic；1:1 口径=行为与协议对齐，不镜像 dsh TS 包结构——dsh 真实形态为 llm-deepseek 直连 + llm-pi-ai 库背书多路由）；fr-llm-openai MUST 实现 openai-completions 与 openai-responses 两协议，fr-llm-anthropic 实现 anthropic-messages；fr-llm-deepseek 保留 dsh 自有 DEFAULT_MODELS 内置目录（2 条目逐字），fr-llm-openai 与 fr-llm-anthropic 第一天 MUST NOT 内置模型 catalog——路由 models 全手声明、请求引用未声明模型即报错（fail-closed，19.2 条 20）；attribution User-Agent MUST 为 `fly-rafter/<version> (+<url>)` 格式（version 取 CARGO_PKG_VERSION；url = 'https://github.com/greatwallisme/fly-rafter'，2026-10-25 用户给定，去 .git 对齐 dsh attribution.ts:43 主页形态）且缺省不可抑制；重放信封 response.kind：deepseek 侧 'deepseek-messages' 逐字保留、openai 族 'fr-openai'、anthropic 族 'fr-anthropic'、不可用重放降级哨兵 'fr-foreign'（adapter 私有 durable 元数据值域=自有命名，非会话 v4 结构字段）；fr-llm-deepseek Files 上传文件名前缀逐字 'dsh-'（同 endpoint+key 命名空间与 dsh 共享上传池，配额回收互通，用户裁决接受），upload-index 路径 <FR_HOME>/llm-deepseek/files-v3.json（formatVersion 3）。
 - [REQ-FR-LLM-13] 重试策略解析诊断 MUST（2026-10-25 Q60-A 裁决，PRD 决策 38）：resolveRetryPolicy/resolveBackoff 全部八条拒绝消息与 dsh retry-policy.ts:128-193 逐字同文——形 `{path}.{field} must be ...`，backoff 臂路径带 `.backoff` 中段（调用方传完整 path 前缀，对齐 dsh config.ts:500/327 调用形）；normal 臂校验顺序 maxRetries→retryableCodes→backoff 同 dsh 臂内顺序；dsh mode 臂与 validateKeys unknown-key 臂由 fr 类型层与 provider 反序列化层承载（无运行时文本，非缺口）。
 - [REQ-FR-LLM-14] file 块消费投影 MUST（2026-11-22 缺陷修复补遗，dsh llm/src/index.ts:1096-1100 + content.ts:136-208 真源；2026-11-22 用户裁定补条款）：请求派发前（dsh 对位=runtime adapterStream，fr 对位=各 provider adapter 请求准备最前部）对整个请求历史做无条件 file→handle 文本投影——`contentHasFile` 命中即 `projectFilesToText`，每个 `{type:"file"}` 块替换为 text 块 `fileHandleText(ref, readonlyPath)`，块序与其余块不动；投影对三 provider 全路由生效（no provider receives file blocks natively），无 file 块的历史零改动原样返回；句柄文本逐字对齐 dsh content.ts:151-159 两臂——有路径 `[File "<name>" (<bytes> bytes, sha256:<digest 前 8 hex>): verbatim read-only copy saved at "<path>". Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]`、无路径（attachments 解析拒绝或 fs 面不可达，降级不抛错对齐 dsh fileReadPath catch 臂）`[File "<name>" (<bytes> bytes, sha256:<digest 前 8 hex>) was uploaded, but the current execution environment cannot access a readable path. Report that limitation if its contents are needed; do not claim to have read it.]`；digest 取 attachmentId `sha256:` 前缀后 8 hex、名称以 dsh quoted 形包裹；路径解析链 = attachments face `fileHostPath`（fr-wire 方法号 9，dsh attachment fileHostPath 对位）→ fs face `processPathFromHostPath`；任一段缺席/拒绝该次投影降级 no-path 臂，请求不得因此失败；投影后历史中不得残留任何 file 块（Messages 序列化器对 file 的 unsupported 拒绝仅为防御性不变量，正常路径不可达）。
+- [REQ-FR-LLM-15] provider 流式增量交付 MUST（2026-11-23 缺陷修复补遗，bug.md 根因闭环）：三 provider 的 chunk 通道 MUST 在 worker 尚未结束时增量交付——sender 每次入队后唤醒消费者（复用 `fr-llm::chunk_channel::chunk_channel`，每 `ChunkSender::send` 唤醒一次），且关闭时先释放内层 `Sender` 再唤醒（否则被唤醒的消费者对着仍存活的 sender 复查得 Empty 再次 park，形成丢失唤醒、终态永不结算；dsh 对位=AsyncIterable 每 yield 即交付）；禁令：senders MUST NOT 只在 worker 结束处唤醒一次（该形态使第 2 个 chunk 起全部滞留至整段响应结束才一次性 drain，四入口（TUI/headless/ACP/SDK）全部失去增量输出，思考与正文在结算帧整段闪现）；回归钉测 MUST 覆盖「worker 仍 park 于未闭合响应时 hub 已能 drain 出前缀 chunk」与「末次 drop 先关闭后唤醒」两点。
 ## Scenarios
 
 Rule: REQ-FR-LLM-1 — adapter 契约
@@ -264,6 +265,18 @@ Rule: REQ-FR-LLM-14 — file 块消费投影
   当 准备请求时
   那么 请求不失败，句柄文本为 no-path 臂逐字文案
 
+Rule: REQ-FR-LLM-15 — provider 流式增量交付
+
+场景: worker 未结束时 hub 已能取到前缀 chunk
+  假设 provider 响应的 SSE 体在首个 delta 后阻塞于未闭合的 gate
+  当 hub 的 drain 在 gate 打开前轮询该 generation 时
+  那么 在 worker 结束前即取到非空前缀批次且 done 为 false（增量交付，非结算整批）
+
+场景: 末次 sender 关闭先于唤醒
+  假设 消费者已 park 在 gate 上且 channel 已注册其 waker
+  当 最后一个 sender 句柄 drop 时
+  那么 drop 先释放内层 Sender 再唤醒；被唤醒的消费者复查即见关闭（Ready(None)），不得对着存活 sender 得 Empty 再 park（丢失唤醒）
+
 ## Dependencies
 
 - REQ-FR-CONFIG
@@ -278,6 +291,7 @@ Rule: REQ-FR-LLM-14 — file 块消费投影
 - doc/prd.md#13.2（2026-10-25 Q56A/Q57B/Q58 裁决段）+ PRD 决策 37 + 19.2 条 20：三 crate 平切/catalog 缺位/attribution/重放 kind/Files 前缀与索引路径
 - Q58-1a url 已给定回填（2026-10-25，去 .git 对齐 dsh 主页形态）；Q59-a 已勘误落条款；Q60-A 已落 LLM-13 与场景（retry 诊断逐字）——本块无悬置
 - LLM-14（2026-11-22 缺陷修复补遗）：dsh packages/llm/llm/src/index.ts:1096-1100（adapterStream 派发前无条件 projectFilesToText）+ content.ts:136-208（contentHasFile/fileHandleText 两臂/projectFilesToText）+ llm-deepseek serialize.ts:65-79（input() 对 file 的 unsupported 仅防御）；fr 侧 project_files_to_text/file_handle_text 已移植未接线（fr-llm projection.rs），本条款补消费接线义务
+- LLM-15（2026-11-23 缺陷修复补遗，bug.md）：三 provider 的 ChannelStream + worker 线程 mpsc 自初始即「只在 worker 结束 wake 一次」，第 2 个 chunk 起全部滞留至整段响应结束才一次性 drain——四入口失去增量输出（非近期回归，形如 fr-llm-deepseek 初引入即带缺陷）；dsh 对位=AsyncIterable 每 yield 即交付；修复收敛为 fr-llm chunk_channel 唯一共享实现（每 send 唤醒）并纠正 drive_stream 抢占式唤醒前提；末次 drop 先释放 Sender 后唤醒以杜绝丢失唤醒
 
 ## Open Questions
 
