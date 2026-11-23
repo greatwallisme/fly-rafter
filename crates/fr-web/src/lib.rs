@@ -4,8 +4,10 @@
 //! W1-a lands the httpd carrier (appendix v3 §3): bind validation and the URL
 //! form, the route tables and endpoint registry, the index injection table,
 //! TLS material loading, gzip negotiation, the static dist seat, and the
-//! blocking listener with its protocol hardening. The connection, gateway, and
-//! RPC faces land with their own slices (W1-b..W5), each under its own
+//! blocking listener with its protocol hardening. W1-b adds the connection
+//! bridge; W1-c adds the `/api/remote.mux` WebSocket carrier half (the mux loop,
+//! its heartbeat machine, and the raw-frame handoff to `fr-web-gateway`). The
+//! RPC method faces land with their own slices (W1-d..W5), each under its own
 //! seven-step contract.
 
 pub mod addr;
@@ -14,8 +16,10 @@ pub mod connection_link;
 pub mod documents;
 pub mod endpoints;
 pub mod gzip;
+pub mod heartbeat;
 pub mod http;
 pub mod index_inject;
+pub mod mux;
 pub mod plugin_shell;
 pub mod routes;
 pub mod static_files;

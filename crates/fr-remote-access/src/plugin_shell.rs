@@ -1,12 +1,22 @@
 // Rust guideline compliant 2026-11-23
-//! The C-ABI dylib plugin shell for `fr-remote-access` (W0 skeleton).
+//! The C-ABI dylib plugin shell for `fr-remote-access` (appendix v3 §7/§9.1).
 //!
-//! The fr-remote-access artifact surface: the single-policy-per-principal mechanism, per-decision bindings recomputation (no cross-decision cache), policy-failed containment, the three resource-resolution priorities, `snapshotFor`/follow streams, and the `__FR_REMOTE_ACCESS__` index injection row. M5 ships the mechanism only; business policies are separately ruled.
+//! The artifact provides `remoteAccess` and answers the gateway's three faces
+//! over the dynamic channel: `decide` (the codec-decoded, lookup-unresolved
+//! access ask), `snapshot-for` (a page's opening baseline), and `allows` (the
+//! list-filter check). M5 ships the mechanism only — no business policy is
+//! registered here, so every non-owner ask denies `no-allow` until a business
+//! package registers one per principal kind (the deferred ruling).
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde_json::json;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::policy::{PolicyRequest, Principal, RemoteAccess};
+use crate::resource::Resource;
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-remote-access";
@@ -19,6 +29,12 @@ pub const INJECTED_SERVICES: &[&str] = &[];
 
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
+/// Method selector: the `decide` face.
+pub const METHOD_DECIDE: u32 = fr_wire::services::remote_access::METHOD_DECIDE;
+/// Method selector: the snapshot baseline face.
+pub const METHOD_SNAPSHOT_FOR: u32 = fr_wire::services::remote_access::METHOD_SNAPSHOT_FOR;
+/// Method selector: the list-filter face.
+pub const METHOD_ALLOWS: u32 = fr_wire::services::remote_access::METHOD_ALLOWS;
 
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
@@ -32,11 +48,13 @@ fn descriptor_json() -> String {
     .to_string()
 }
 
-/// The shell state; the W0 skeleton carries no service logic yet.
+/// The shell state: the copied vtable and the policy registry.
 #[derive(Debug)]
 pub struct ShellState {
-    /// One copied host vtable (kept for the slice implementations).
+    /// One copied host vtable (kept for later faces).
     pub host: Option<HostExports>,
+    /// The access registry (mechanism only in M5).
+    registry: RemoteAccess,
 }
 
 /// Dispatches one inbound method call.
@@ -44,7 +62,7 @@ pub struct ShellState {
 /// # Errors
 ///
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec<u8>, String> {
+pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     match method {
         METHOD_DESCRIBE => serde_json::to_vec(&json!({
             "name": PLUGIN_NAME,
@@ -52,10 +70,70 @@ pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec
             "abiVersion": ABI_VERSION,
         }))
         .map_err(|error| format!("describe encode: {error}")),
-        other => Err(format!(
-            "unknown {PLUGIN_NAME} method {other} (skeleton state)"
-        )),
+        METHOD_DECIDE => decide(state, payload),
+        METHOD_SNAPSHOT_FOR => snapshot_for(state, payload),
+        METHOD_ALLOWS => allows(state, payload),
+        other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
+}
+
+/// One `decide` payload.
+#[derive(Deserialize)]
+struct DecidePayload {
+    principal: Principal,
+    action: String,
+    #[serde(default)]
+    resources: Vec<Resource>,
+    #[serde(default)]
+    args: Option<Value>,
+}
+
+fn decide(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: DecidePayload =
+        serde_json::from_slice(payload).map_err(|error| format!("decide decode: {error}"))?;
+    let request = PolicyRequest {
+        principal: &document.principal,
+        action: &document.action,
+        resources: &document.resources,
+        args: document.args.as_ref(),
+    };
+    let decision = state.registry.decide(&request);
+    let reply = decision.reason.map_or_else(
+        || json!({"allow": true}),
+        |reason| json!({"deny": true, "reason": reason}),
+    );
+    serde_json::to_vec(&reply).map_err(|error| format!("decide reply encode: {error}"))
+}
+
+/// One snapshot payload.
+#[derive(Deserialize)]
+struct SnapshotPayload {
+    principal: Principal,
+}
+
+fn snapshot_for(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: SnapshotPayload =
+        serde_json::from_slice(payload).map_err(|error| format!("snapshot decode: {error}"))?;
+    let frame = state.registry.snapshot_for(&document.principal);
+    serde_json::to_vec(&frame).map_err(|error| format!("snapshot reply encode: {error}"))
+}
+
+/// One list-filter payload.
+#[derive(Deserialize)]
+struct AllowsPayload {
+    principal: Principal,
+    action: String,
+    resource: Resource,
+}
+
+fn allows(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: AllowsPayload =
+        serde_json::from_slice(payload).map_err(|error| format!("allows decode: {error}"))?;
+    let allowed = state
+        .registry
+        .allows(&document.principal, &document.action, &document.resource);
+    serde_json::to_vec(&json!({ "allow": allowed }))
+        .map_err(|error| format!("allows reply encode: {error}"))
 }
 
 unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
@@ -90,7 +168,11 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(unsafe { *host })
     };
-    Box::into_raw(Box::new(ShellState { host })).cast::<std::ffi::c_void>()
+    Box::into_raw(Box::new(ShellState {
+        host,
+        registry: RemoteAccess::new(),
+    }))
+    .cast::<std::ffi::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -186,18 +268,74 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch};
+    use super::{
+        INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch,
+    };
 
     fn bare_state() -> ShellState {
-        ShellState { host: None }
+        ShellState {
+            host: None,
+            registry: super::RemoteAccess::new(),
+        }
     }
 
     #[test]
-    fn descriptor_declares_the_w0_row_shape() {
+    fn descriptor_declares_the_row_shape() {
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
+        assert_eq!(value["inject"], serde_json::json!(INJECTED_SERVICES));
+    }
+
+    #[test]
+    fn no_business_policy_means_non_owner_decide_is_no_allow() {
+        let reply = dispatch(
+            &bare_state(),
+            super::METHOD_DECIDE,
+            br#"{"principal":{"kind":"guest","id":"g1"},"action":"session/list","resources":[{"kind":"global"}]}"#,
+        )
+        .expect("decide answers");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("decide JSON");
+        assert_eq!(value["deny"], true);
+        assert_eq!(value["reason"], "no-allow");
+    }
+
+    #[test]
+    fn owner_decide_allows_and_snapshot_is_the_owner_baseline() {
+        let state = bare_state();
+        let reply = dispatch(
+            &state,
+            super::METHOD_DECIDE,
+            br#"{"principal":{"kind":"owner"},"action":"session/list","resources":[{"kind":"global"}]}"#,
+        )
+        .expect("decide answers");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("decide JSON");
+        assert_eq!(value["allow"], true);
+
+        let reply = dispatch(
+            &state,
+            super::METHOD_SNAPSHOT_FOR,
+            br#"{"principal":{"kind":"owner"}}"#,
+        )
+        .expect("snapshot answers");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("snapshot JSON");
+        assert_eq!(
+            value,
+            serde_json::json!({"type": "baseline", "owner": true})
+        );
+    }
+
+    #[test]
+    fn allows_is_false_for_a_non_owner_without_a_policy() {
+        let reply = dispatch(
+            &bare_state(),
+            super::METHOD_ALLOWS,
+            br#"{"principal":{"kind":"guest","id":"g1"},"action":"session/list","resource":{"kind":"global"}}"#,
+        )
+        .expect("allows answers");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("allows JSON");
+        assert_eq!(value["allow"], false);
     }
 
     #[test]

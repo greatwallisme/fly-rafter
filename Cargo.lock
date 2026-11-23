@@ -1567,6 +1567,7 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-wire",
+ "serde",
  "serde_json",
 ]
 
@@ -1909,7 +1910,9 @@ name = "fr-web-gateway"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-schema",
  "fr-wire",
+ "serde",
  "serde_json",
 ]
 

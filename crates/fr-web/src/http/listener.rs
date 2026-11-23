@@ -397,7 +397,7 @@ impl Shared {
 /// request loop.
 fn serve_connection(socket: TcpStream, shared: &Shared) {
     shared.active.fetch_add(1, Ordering::AcqRel);
-    let mut stream = match &shared.tls {
+    let stream = match &shared.tls {
         Some(server_config) => {
             match Stream::accept_tls(
                 socket,
@@ -415,18 +415,31 @@ fn serve_connection(socket: TcpStream, shared: &Shared) {
         None => Stream::Plain(socket),
     };
     let mut buffer = Vec::new();
-    if let Err(error) = request_loop(&mut stream, shared, &mut buffer) {
+    let mut slot = Some(stream);
+    if let Err(error) = request_loop(&mut slot, shared, &mut buffer) {
         // The per-request containment face: log the diagnostic (never leak it
         // to the peer) and close the connection.
         shared.warn(&format!("webserver: connection closed: {error}"));
     }
-    stream.shutdown();
+    // An upgrade takes the stream into its own loop; a plain close leaves it
+    // here.
+    if let Some(stream) = slot {
+        stream.shutdown();
+    }
     shared.active.fetch_sub(1, Ordering::AcqRel);
 }
 
-/// The keep-alive request loop for one connection.
-fn request_loop(stream: &mut Stream, shared: &Shared, buffer: &mut Vec<u8>) -> Result<(), String> {
+/// The keep-alive request loop for one connection. The stream sits in `slot`
+/// so an upgrade can take it (the mux loop then owns the socket).
+fn request_loop(
+    slot: &mut Option<Stream>,
+    shared: &Shared,
+    buffer: &mut Vec<u8>,
+) -> Result<(), String> {
     loop {
+        let Some(stream) = slot.as_mut() else {
+            return Ok(());
+        };
         stream.set_read_timeout(Some(shared.limits.keep_alive));
         let head = match read_head(stream, buffer, &shared.limits.head) {
             Ok(HeadRead::Head(head)) => head,
@@ -503,13 +516,17 @@ fn request_loop(stream: &mut Stream, shared: &Shared, buffer: &mut Vec<u8>) -> R
             headers: head.headers.clone(),
             body: base64_encode(&body),
         };
-        match dispatch(shared, &head, &request, stream) {
-            Dispatch::Detached => return Ok(()),
-            Dispatch::Reply(response) => {
-                write_response(stream, &head, shared.config.gzip.as_ref(), response)
-                    .map_err(|error| format!("response write: {error}"))?;
-            }
-        }
+        // `stream` is borrowed for the request read above; re-borrow it after
+        // the dispatch (which may have taken it into an upgrade loop).
+        let reply = dispatch(shared, &head, &request, slot);
+        let Dispatch::Reply(response) = reply else {
+            return Ok(());
+        };
+        let Some(stream) = slot.as_mut() else {
+            return Ok(());
+        };
+        write_response(stream, &head, shared.config.gzip.as_ref(), response)
+            .map_err(|error| format!("response write: {error}"))?;
         if !keep_alive {
             return Ok(());
         }
@@ -517,21 +534,28 @@ fn request_loop(stream: &mut Stream, shared: &Shared, buffer: &mut Vec<u8>) -> R
 }
 
 /// Dispatches one request: an upgrade route, a named route, or the fallback
-/// seat.
-fn dispatch(shared: &Shared, head: &Head, request: &RouteRequest, stream: &mut Stream) -> Dispatch {
+/// seat. The stream sits in `slot` so an upgrade can take it into its own loop.
+fn dispatch(
+    shared: &Shared,
+    head: &Head,
+    request: &RouteRequest,
+    slot: &mut Option<Stream>,
+) -> Dispatch {
     let snapshot = shared.tables.snapshot();
     let (pathname, query) = split_target(&head.target);
     if head.wants_upgrade() {
-        if snapshot.upgrade(pathname).is_none() {
+        let Some(upgrade) = snapshot.upgrade(pathname).cloned() else {
             // An unregistered upgrade path destroys the socket (no protocol
             // owner for this path); the connection is done either way.
-            let _ = write_error(stream, 404, shared);
+            if let Some(stream) = slot.as_mut() {
+                let _ = write_error(stream, 404, shared);
+            }
             return Dispatch::Detached;
-        }
-        // W1-a owns negotiation and the frame limits; the W1-c mux protocol
-        // owns the message loop after the 101. Until that slice lands the
-        // socket is negotiated and closed, so a bad client never hangs.
-        let _ = write_error(stream, 501, shared);
+        };
+        run_upgrade(shared, head, &upgrade.handler, slot);
+        return Dispatch::Detached;
+    }
+    if slot.as_mut().is_none() {
         return Dispatch::Detached;
     }
     // The /api prefix and the /connect route admit through the connection link
@@ -582,6 +606,49 @@ fn dispatch(shared: &Shared, head: &Head, request: &RouteRequest, stream: &mut S
             shared.warn(&format!("webserver: static seat failed: {message}"));
             Dispatch::Reply(Response::status_only(400))
         }
+    }
+}
+
+/// Runs one registered upgrade: the RFC6455 handshake, then the mux loop the
+/// registered endpoint owns (W1-c: the remote.mux frame protocol).
+///
+/// The socket is handed to the upgrade owner for the rest of its life; the
+/// worker returns `Detached` and never writes an HTTP response on it. Only the
+/// gateway mux endpoint is wired here; any other registered handler is refused
+/// `501` (an unowned protocol never hangs a client).
+fn run_upgrade(
+    shared: &Shared,
+    head: &Head,
+    handler: &crate::routes::Endpoint,
+    slot: &mut Option<Stream>,
+) {
+    let Some(stream) = slot.as_mut() else {
+        return;
+    };
+    let is_mux = handler.service == fr_wire::services::typert_gateway::SERVICE_NAME
+        && handler.method == fr_wire::services::typert_gateway::METHOD_MUX_FRAME;
+    if !is_mux {
+        let _ = write_error(stream, 501, shared);
+        return;
+    }
+    // The socket moves into the mux loop (a TLS session is single-owner, so the
+    // loop takes the stream by value). The listener's tracked `TcpStream` clone
+    // still observes the shutdown.
+    let Some(owned) = slot.take() else {
+        return;
+    };
+    // The heartbeat interval is the gateway row's config (read once from the
+    // gateway face); an unreachable gateway falls back to the default.
+    let heartbeat = crate::mux::read_heartbeat(shared.caller.as_ref());
+    let end = crate::mux::run_mux(
+        owned,
+        head.wire.clone(),
+        crate::ws::WsLimits::DEFAULT,
+        shared.caller.as_ref(),
+        &heartbeat,
+    );
+    if let crate::mux::MuxEnd::Failed(error) = end {
+        shared.warn(&format!("webserver: mux connection ended: {error}"));
     }
 }
 
@@ -784,6 +851,7 @@ fn write_error(stream: &mut Stream, status: u16, shared: &Shared) -> Result<(), 
         target: "/".to_owned(),
         minor_version: 1,
         headers: Vec::new(),
+        wire: Vec::new(),
     };
     write_response(
         stream,

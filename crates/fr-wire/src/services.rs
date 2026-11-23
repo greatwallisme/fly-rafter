@@ -1691,11 +1691,45 @@ pub const WEB_ATTACH_EVENT: &str = "web/connection/attach";
 
 /// The `'typertGateway'` service face (owner crate `fr-web-gateway`,
 /// appendix v3 §9.1: mux/schema/events).
+///
+/// The carrier (`fr-web`) owns every socket, so the gateway never holds one:
+/// the carrier hands it one text frame per call and the gateway answers the
+/// downlink frames plus an optional close instruction (appendix v3 §6.1, the
+/// W1-c contract decision). The generic route/upgrade registration and the
+/// index-injection faces ride the `webServer` service, not this one.
 pub mod typert_gateway {
     /// The provided service name consumers call.
     pub const SERVICE_NAME: &str = "typertGateway";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// One text frame round trip: `{text, bytes}` → `{downlinks: [frame],
+    /// close?: {code, reason}}`.
+    pub const METHOD_MUX_FRAME: u32 = 1;
+    /// Register one RPC endpoint descriptor the schema gate validates against
+    /// (`{namespace, method, mode, parameters, resources?, cancellation?}`).
+    pub const METHOD_REGISTER_ENDPOINT: u32 = 2;
+    /// Register the forwarded-event back end the `$events` stream reads.
+    pub const METHOD_REGISTER_EVENTS: u32 = 3;
+    /// `{event, args, resources?}` → the emit downlinks (one per answering
+    /// event stream).
+    pub const METHOD_BROADCAST_EVENT: u32 = 4;
+    /// `{clientId,eventId,outcome}` → `{}` — the `$events/result` unary face.
+    pub const METHOD_EVENT_RESULT: u32 = 5;
+    /// `{}` → `{live}` — whether an owner answering event stream is open.
+    pub const METHOD_HAS_LIVE_CLIENT: u32 = 6;
+    /// The Gateway-internal logical stream carrying forwarded events (verbatim
+    /// dsh `REMOTE_EVENT_STREAM_ENDPOINT`).
+    pub const EVENTS_ENDPOINT: &str = "$events";
+    /// The carrier reports one mux socket's end.
+    ///
+    /// Payload `{streamIds: [...]}` names the `$events` streams that socket
+    /// opened, so each generation closes and its pending waterfalls settle (a
+    /// closed socket must never leave a generation or a pending waterfall
+    /// behind).
+    pub const METHOD_MUX_CLOSE: u32 = 7;
+    /// `{}` → `{heartbeatIntervalMs, streamInboxBytes}` — the transport tuning
+    /// the carrier arms its mux socket from (the gateway row's config).
+    pub const METHOD_MUX_CONFIG: u32 = 8;
 }
 
 /// The `'webApi'` marker service face (owner crate `fr-web-api`,
@@ -1715,8 +1749,17 @@ pub mod remote_access {
     pub const SERVICE_NAME: &str = "remoteAccess";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{principal, action, resources, args?}` → `{allow}` or
+    /// `{deny, reason}` — the gateway's `decide` face.
+    pub const METHOD_DECIDE: u32 = 1;
+    /// `{principal}` → the opening snapshot baseline frame.
+    pub const METHOD_SNAPSHOT_FOR: u32 = 2;
+    /// `{principal, action, resource}` → `{allow}` — the list-filter face.
+    pub const METHOD_ALLOWS: u32 = 3;
     /// The always-allow follow action name (verbatim dsh wire word).
     pub const ACTION_FOLLOW: &str = "remoteAccess/follow";
+    /// The index injection row key (`__FR_REMOTE_ACCESS__`).
+    pub const SNAPSHOT_KEY: &str = "__FR_REMOTE_ACCESS__";
 }
 
 /// The `'settings'` service face (owner crate `fr-settings`, appendix v3

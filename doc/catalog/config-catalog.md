@@ -557,9 +557,12 @@ Plugins: 39.
 
 - 配置行 id：`web-gateway`
 - 出现于 profile：`web`
-- dump 状态：`absent`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `websocket-heartbeat-interval-ms` | integer 或 null 或 表达式（!!js） | 否 | 2000 | — | Interval between WebSocket Ping control frames in milliseconds. |
+| `stream-inbox-bytes` | integer 或 null 或 表达式（!!js） | 否 | 262144 | — | Buffered uplink frame bytes one logical stream may hold before it fails with gateway/uplink-overflow. |
 
 ## `fr-workspace`
 

@@ -14,8 +14,6 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 ## Requirements
 
 - [REQ-FR-WEB-1] HTTP 载体 MUST：`fr-web::httpd`（附录 §3）阻塞式 HTTP/1.1 + RFC6455 载体栈（httparse/chunked_transfer/tungstenite 同步内核/rustls/flate2，手写只留 accept 循环、线程池、keep-alive/派发、路由双表、响应头拼装、`Expect: 100-continue` 应答）；路由双表 exact/prefix（最长前缀胜出、重复 `(kind,path)` 注册即错误）、fallback 单席位、upgrade 注册表精确路径（未注册路径 upgrade 直接销毁 socket）；index 注入表（activation 序收集 global/script/script-src/script-preload/style/html + placement head/body、raw html→html tap 序、`<base href="./">` 由 static 追加、尾部 `__FR_BOOT_READY__` settle 脚本）；gzip（web profile 行固定 `gzip/1/1024`；content-range 与 text/event-stream 不压、multipart/form-data 强制可压、`Accept-Encoding` 协商 `gzip|identity`）；bind 校验拒绝域名与通配地址（0.0.0.0/::/IPv4-mapped any，文案 `webserver: host "<value>" is an unspecified (wildcard) address, which is not supported: binding every interface would expose remote code execution to the network; bind one concrete IPv4 or IPv6 address of a local interface instead`）、`::0.0.0.1` 十六进制尾改写为 `::1` 后再解析、`%zone` 只属接口选择；TLS 材料激活前一次性读取（不可读/空文件/PEM 非法/密钥不配对 → 初始化拒绝 fail-closed，文案族 `webserver: cannot read tls.cert-file <path>: ...`；材料永不重读）；每请求兜底 handler 内失败单请求 400 不杀进程（headers 已发则 destroy）；默认监听 `127.0.0.1:3080`（port 0=OS 分配）。
-- [REQ-FR-WEB-3] gateway mux MUST（附录 §6.1，fr-web-gateway 承载）：WS `/api/remote.mux`；浏览器上行四型 `{type:'open',streamId,endpoint,payload}`/`{type:'item',streamId,value?}`/`{type:'end',streamId}`/`{type:'cancel',streamId}`、Host 下行三型 `{type:'item',streamId,value?}`/`{type:'error',streamId,error:{code,message,details}}`/`{type:'end',streamId}`，全部 JSON 文本帧（binary 帧 `close(1003,'text messages required')`；非 JSON/非法帧/重复 open `close(1008,'invalid Remote stream request')`）；每逻辑流独立可取消、downlink 完成即归还 uplink、已结束流的 item/end/cancel 静默丢弃；uplink 预算每流 `stream-inbox-bytes` 262144（整条 WS 文本帧 UTF-8 字节计），溢出 `gateway/uplink-overflow`、`end` 后 item `gateway/protocol`（均以 error 帧下发、socket 不断）；`$events` 内部端点 payload 必须恰为 `{args:{}}`（否则 `gateway/arguments-invalid`）、首帧 `{type:'ready',clientId,host:{home}}` 先于一切事件、下行 `{type:'emit',event,args}`/`{type:'waterfall',event,eventId,agentId,request}`/`{type:'cancel',eventId}`、`$events` 与 `$events/result` 都要求 `peer.interactions==='answer'`（否则 `gateway/interactions-forbidden`）、waterfall 应答 `{clientId,eventId,outcome:{kind:'next'}|{kind:'result',value?}|{kind:'rejected',error:{name,message,code?,details?}}}` 且校验函数逐字（parseRemoteEventResult）、回执必须来自持有该事件流的同一 Peer；心跳 Host 每 `websocket-heartbeat-interval-ms`（默认 2000）发 Ping、Pong/任一收帧/一次「先进本地发送缓冲再完成」的下行写算活动、`MAX_MISSED_HEARTBEATS=2`、第 2 次未响应后的下一 tick `terminate()`。
-- [REQ-FR-WEB-4] schema gate 与 access MUST（附录 §6.2–§6.3、§7）：每 RPC 端点以 fr-schema 声明描述符、exact named args（收到对象按描述符白名单剔除未声明字段再逐字段 codec 校验；失败 `gateway/input-invalid` 带 field 路径）；`lookup:agent`/`lookup:session` 按 wire 的 `agentId`/`sessionId` 由 Host 解析（浏览器不传对象；SRC dev-fallback 臂不移植）；取消感知方法的 `signal` 由 mux 注入最后参数（非 wire 字段）；access decide 在 codec 解码后、lookup 解析前（拒绝的调用不激活任何 lookup；`action = "<namespace>/<method>"`；拒绝 → `remote-access/denied` details `{action,reason}`；owner 恒 allow、`remoteAccess/follow` 恒 allow）；fr-remote-access 单策略 per principal kind（二次注册即错误）、`bindings()` 每次决策重算不缓存、bindings/condition/explain 抛错 → `policy-failed`（同策略后续失败静默直至 invalidate）、资源解析三优先级（方法 resources reader > lookup 参数 provider 声明 > `typert.resources` 默认字段；无资源 → `global`；`global` 授权不外推；无效资源 → `resource-invalid` 不经 decide 直接拒）；事件帧动作名 `event:<name>` 按转发条目整帧决策（拒则对该流丢弃、payload 永不修剪）；`snapshotFor` baseline + `remoteAccess/follow` 流（仅 invalidate 与策略注册/移除后重算；owner baseline=`{type:'baseline',owner:true}`）；index 注入恒发 `__FR_REMOTE_ACCESS__` 全局行。
 - [REQ-FR-WEB-5] RPC 方法面与精确路由 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming，multipart/form-data 或原始字节）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；`/api/file`（path 必须非空绝对且无 NUL；`FS_NOT_FOUND`→404、`FS_NOT_REGULAR_FILE`/`FS_PERMISSION_DENIED`/`FS_SANDBOX_DENIED`→403、`FS_TOO_LARGE`→413、`FS_ABORTED`→499；HEAD 只回 Content-Length 与类型；`nosniff`+CSP `sandbox`）；`/api/session.export`（sessionId 必带非空、includeDescendants 可选、违规 400、依赖缺席 500 不回显宿主路径、未找到 404、活跃会话先 flush、ZIP 流式、条目=日志正文+`files/<prefix>/<digest>/<name>`+`media/<attachmentId>.<ext>`、文件名 `fr-session-<安全段(id)>.zip`、HEAD 取消 body）；deliverables 五路由 `/api/present.host|present.open|changes.summary|changes.open|changes.diff`；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；HEAD 同路由同状态取消 body。
 - [REQ-FR-WEB-6] 事件白名单与桥 MUST（附录 §11.8 全 28 条审计为准）：`approval/request` 与 `user-questions/request` 是 waterfall-only（fr-approval 当前 service answerer、fr-tools-builtin user-questions 需新增事件桥：answerer 请求经 `$events` 下发、等 `$events/result` 应答，fail-closed——应答链断裂 → `'unavailable'`）；`userQuestions.answer`（unary）+`attachWait`（stream）负责 continued 路径（超时 `ASK_TIMED_OUT` 同语义）；api-session/* 五事件、settings/document-updated、schedule/changed 由 fr 侧新发射；`llm/adapters-updated` 在 fr-llm 新增 emit（W3 钉测）或经用户裁决登记死源；死源/排除条目（agent-preset/selected 落地前、deepseek-account/*、cordis/*、permission-presets/catalog-changed、plugin-manager/*、plugin-market/changed）不写进客户端类型、不伪造发射。
 - [REQ-FR-WEB-7] settings/credentials/llm/agentPresets 面 MUST（附录 §8.4）：`fr-settings` 新建（describe 返回命名空间/字段/版本；update/replace/mutate 带 `expectedRevision` 乐观并发；openSettingsDocument；`settings/document-updated` 写入后发射；命名空间覆盖 general/models/agent-loop/shell/subagent/web-search/session-log/plugins——具体清单 W3 合同定）；credentials describe(掩码)/set/unset；llm listProviders/listConfigurableProviders/remoteDiscoverModels；agentPresets（fr 无 preset 注册表时该 namespace 为死源如实、不写进 M5 验收）。
@@ -59,55 +57,6 @@ Rule: REQ-FR-WEB-1 — httpd 载体与硬化
   假设 handler 内 panic/错误、请求 `/missing.png`（dist 内不存在）、`/../etc/passwd` 解码后越界、`.gz` 资产
   当 派发时
   那么 handler 失败单请求 400（headers 已发则 destroy）；ENOENT/EISDIR/ENOTDIR→404；traversal→403；`.gz`=application/gzip 自身字节绝不当 Content-Encoding；index 请求过 authorizeIndex 后才读字节，其余资产公开
-
-Rule: REQ-FR-WEB-3 — mux 帧协议与心跳
-
-场景: 上行四型与下行三型
-  假设 浏览器依次发 open/item/end/cancel 四型与对 streamId 的重复 open
-  当 mux 处理时
-  那么 前四型按逻辑流转发（Host 侧只见 item/error/end 三型下行）；重复 open `close(1008,'invalid Remote stream request')`；binary 帧 `close(1003,'text messages required')`
-
-场景: uplink 预算与静默丢弃
-  假设 某流单帧 262145 UTF-8 字节（含 frame overhead）、`end` 后再发 item、已取消流后再发 cancel
-  当 mux 计费时
-  那么 溢出以 `gateway/uplink-overflow` error 帧失败（socket 不断）；`end` 后 item 以 `gateway/protocol` 失败；已结束/已取消流的后续帧静默丢弃
-
-场景: $events 生命周期
-  假设 客户端 open `$events`（payload 分别为 `{args:{}}`、`{args:{x:1}}`）、interactions=none 的 Peer open `$events`、waterfall 应答来自另一 Peer
-  当 处理时
-  那么 合法=首帧 `{type:'ready',clientId,host:{home}}` 先于一切事件、下行 emit/waterfall/cancel 帧；payload 非法 `gateway/arguments-invalid`；interactions 不足 `gateway/interactions-forbidden`；应答 Peer 不符拒绝；`$events/result` outcome 三形校验逐字（parseRemoteEventResult）
-
-场景: 心跳断死
-  假设 客户端对 Ping 分别回应 Pong、以数据帧代答、连续两间隔无任何活动
-  当 心跳计时
-  那么 Pong/收帧/一次「先进本地发送缓冲再完成」的下行写都重置活动计数；`MAX_MISSED_HEARTBEATS=2` 第 2 次未响应后的下一 tick `terminate()`；`websocket-heartbeat-interval-ms` 默认 2000 可配
-
-Rule: REQ-FR-WEB-4 — schema gate 与 access
-
-场景: exact named args 与错误码
-  假设 调用分别携带未声明字段、缺必填、类型错、codec 可解码载荷
-  当 schema gate 校验时
-  那么 未声明字段剔除后派发；缺必填/类型错 `gateway/input-invalid` 带 field 路径；校验产物即派发入参；SRC dev-fallback 臂不存在
-
-场景: access 时序与拒绝细节
-  假设 非 owner 调用分别命中 allow 策略、deny 策略、无效资源、未解析 lookup
-  当 gateway 派发时
-  那么 decide 在 decode 后 lookup 前（deny 的调用不激活任何 lookup）；deny → `remote-access/denied` details `{action,reason}`；无效资源 → `resource-invalid` 不经 decide；owner 恒 allow、`remoteAccess/follow` 恒 allow（动作名 camelCase 逐字）
-
-场景: bindings 时态与策略失败
-  假设 策略 bindings() 首调抛错、随后再次决策、invalidate 后再决策；同一决策内两次 bindings()
-  当 决策时
-  那么 首错 → `policy-failed`（首失败日志）、同策略后续失败静默直至 invalidate；每次决策重算 bindings 不跨决策缓存（两次结果可不同）
-
-场景: 快照与 follow 流
-  假设 owner 与非 owner 分别请求快照；策略 invalidate 时非 owner 有活 follow 流
-  当 产生快照/事件时
-  那么 owner baseline=`{type:'baseline',owner:true}`；非 owner=资源→可 allow 动作序集（`event:` 动作不入快照、空集无行）；follow 流=baseline+upsert/remove（仅 invalidate 与策略注册/移除后重算；signal 中止或服务卸载即终）
-
-场景: 事件帧级决策与注入
-  假设 转发条目 `event:approval/request`（waterfall）、`event:api-session/activity`（emit，resources=session）
-  当 事件到达时
-  那么 每事件按转发条目 reader 命名的资源整帧决策（拒则对该流丢弃、payload 永不修剪）；index 注入恒发 `__FR_REMOTE_ACCESS__` 全局行=owner baseline
 
 Rule: REQ-FR-WEB-5 — 方法面与精确路由
 

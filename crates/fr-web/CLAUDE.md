@@ -25,12 +25,15 @@ Web 入口载体：httpd + static + runtime（附录 v3 §3/§5/§9.1 B 案第 1
 - `src/http/listener.rs` — 阻塞监听器（accept 线程 + 每连接 worker、keep-alive 派发、upgrade、teardown join）。
 - `src/stream.rs` — 连接流（plain / rustls `StreamOwned`）与 RFC6455 握手座。
 - `src/ws.rs` — WS 单帧/单消息上限。
+- `src/heartbeat.rs` — 心跳状态机（2000ms 间隔、`MAX_MISSED_HEARTBEATS=2`、活动清零）。
+- `src/mux.rs` — `/api/remote.mux` 物理半：握手后逐帧 `require(typertGateway#mux-frame, {text, bytes})`、下行帧写出、binary→1003、网关 close 指令、超时 Ping 节拍。
 - `src/endpoints.rs` — 端点调用面（`Caller` trait；route/rows/tap/index-gate）。
 - `src/documents.rs` — 线文档（`RouteRequest`/`RouteReply`，body base64）。
 
 ## 数据流与状态机
 
 - 每请求：accept → (TLS 握手) → `read_head`（预算/硬化）→ `read_body`（1 MiB 帽）→ 路由派发（upgrade → exact/最长前缀 → fallback 静态）→ `write_response`（gzip/HEAD）→ keep-alive 或关闭。
+- upgrade：`Head.wire` 原始头字节交 `WsSeat::accept` 握手；注册的 mux 升级把 `Stream` 从 worker 的 `Option` 槽 `take()` 进 mux 循环（TLS 单所有者，不能 clone），worker 返回 `Detached`；其它注册升级答 501。
 - 端点派发：worker 线程 `require(endpoint, document)`（`VtableCaller` 走 copied host vtable，growable buffer 协议），失败 → 每请求 400。
 - index 渲染：每次按注册序 `require` contributors 取当前行 → `render_index_injections` → taps → `<base href="./">`。
 - teardown：停 accept、销毁在册连接（含 upgrade/TLS 握手中）、join worker（ABI v3 线程纪律）。
@@ -50,4 +53,5 @@ Web 入口载体：httpd + static + runtime（附录 v3 §3/§5/§9.1 B 案第 1
 - 单元测试：`addr`/`config`/`gzip`/`index_inject`/`routes`/`http/*`/`static_files`/`tls`/`endpoints`/`plugin_shell`（每模块内联）。
 - 集成测试：`tests/listener.rs`（真 TCP/TLS 监听器：路由优先级、站点席位、index 注入、硬化族、TLS、gzip、管线化、100-continue、WS 上限、teardown）。
 - TLS 夹具：`tests/fixtures/`（自签 CA + `localhost` 叶证书，月签一份；客户端以 `tls-ca.pem` 为唯一信任锚）。
-- 落地面：W1-a 落载体栈与静态面；W1-b connection（trust/auth/peer/bridge）、W1-c mux、W1-d RPC 面、runtime URL 行分别归后续切片。
+- 集成测试：`tests/mux_wiring.rs`（真 WS 客户端：单文本帧往返、binary→1003、网关 close 指令、客户端关闭后监听器继续服务）。
+- 落地面：W1-a 载体栈与静态面；W1-b connection；W1-c mux 物理半（握手/逐帧往返/心跳/close 码）+ `tests/mux_wiring.rs`；W1-d RPC 面、runtime URL 行分别归后续切片。

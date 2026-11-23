@@ -733,6 +733,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-tui", tui_row()),
         ("fr-web", web_row()),
         ("fr-web-connection", web_connection_row()),
+        ("fr-web-gateway", web_gateway_row()),
     ]
 }
 
@@ -821,6 +822,25 @@ fn web_row() -> Schema {
 /// The `fr-web-connection` declaration (appendix v3 §9.2): the trust fence's
 /// `trusted-hosts`, the cookie lifetime, the `/api` body cap, and the recovery
 /// timing injected into the served page.
+fn web_gateway_row() -> Schema {
+    object(vec![
+        integer_property(
+            "websocket-heartbeat-interval-ms",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            2_000,
+            "Interval between WebSocket Ping control frames in milliseconds.",
+        ),
+        integer_property(
+            "stream-inbox-bytes",
+            1,
+            Some(MAX_SAFE_INTEGER),
+            262_144,
+            "Buffered uplink frame bytes one logical stream may hold before it fails with gateway/uplink-overflow.",
+        ),
+    ])
+}
+
 fn web_connection_row() -> Schema {
     let recovery = Schema::Object {
         properties: Properties::try_from(vec![

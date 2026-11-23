@@ -40,6 +40,10 @@ pub struct Head {
     pub minor_version: u8,
     /// The headers in wire order (names lowercased).
     pub headers: Vec<(String, String)>,
+    /// The exact request-head bytes the peer sent (the upgrade handshake
+    /// re-reads them verbatim, which must preserve the wire casing of the
+    /// `Sec-WebSocket-*` names the RFC6455 validator inspects).
+    pub wire: Vec<u8>,
 }
 
 impl Head {
@@ -318,6 +322,7 @@ fn build_head(bytes: &[u8]) -> Result<Head, HeadError> {
         target,
         minor_version: version,
         headers,
+        wire: bytes.to_vec(),
     })
 }
 
