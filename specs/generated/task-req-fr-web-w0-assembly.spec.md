@@ -1,7 +1,7 @@
 spec: task
 name: "M5 W0 装配骨架（web profile + 12 工件 + 装配探点）"
 tags: [requirements, web, assembly, w0]
-satisfies: [REQ-FR-WEB]
+satisfies: [REQ-FR-WEB-ASSEMBLY]
 ---
 
 ## Intent

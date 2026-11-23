@@ -102,6 +102,20 @@ sha1 = "0.10"
 # @agentclientprotocol/sdk@1.4.0 schema fixture (test-only dependency).
 jsonschema = "0.61"
 uuid = { version = "1", features = ["v4"] }
+# M5 W1-a httpd carrier stack (appendix v3 §3): blocking protocol micro-crates
+# with hand-written accept/pool/router glue; no new async runtime.
+httparse = "1.10"
+chunked_transfer = "1.5"
+# The synchronous RFC6455 core (handshake/masking/fragmentation/control
+# frames/close codes); `handshake` only — no TLS features, because the listener
+# owns the rustls stream beneath it.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The listener's TLS on the workspace's existing rustls 0.23 + aws-lc-rs line
+# (ureq/reqwest already select it; the same provider serves the server side).
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "logging", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+flate2 = "1.1"
+base64 = "0.23"
 # Slice 4 facility rulings (PRD decision 41): ureq blocking client (rustls
 # default), image codecs, and libwebp advanced API (method=0 ladder effort).
 ureq = "3.5"

@@ -1,13 +1,30 @@
 // Rust guideline compliant 2026-11-23
-//! The C-ABI dylib plugin shell for `fr-web` (W0 skeleton).
+//! The C-ABI dylib plugin shell for `fr-web`.
 //!
-//! The fr-web artifact surface: the httpd carrier (`httparse`/`chunked_transfer`/`tungstenite`/`rustls`/`flate2` + hand-written accept/pool/router glue), the static asset fallback (traversal guard, MIME whitelist, index injection table), and the runtime URL-line glue. The connection service is consumed lazily via activation-time ctx.inject, so the descriptor carries no static edge back to fr-web-connection (W0 assembly probe pins the cycle-free wiring).
+//! The fr-web artifact surface, three provide faces on one artifact:
+//!
+//! - `web-startup` (the first provide, the host's entry facts relay target —
+//!   the headless precedent),
+//! - `webServer` (the httpd carrier control face: bind, register, serve),
+//! - `webApp` (the runtime glue face; the URL line and browser open land with
+//!   the runtime slice).
+//!
+//! The connection service is consumed lazily at activation time, so the
+//! descriptor carries no static edge back to `fr-web-connection` (the W0
+//! assembly probe pins the cycle-free wiring).
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::sync::Mutex;
+
+use crate::endpoints::Caller;
+use crate::http::listener::{Listener, LoopLimits};
+use crate::routes::{
+    Endpoint, IndexTap, InjectionContributor, Route, RouteKind, RouteTables, UpgradeRoute,
+};
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-web";
@@ -25,6 +42,35 @@ pub const METHOD_DESCRIBE: u32 = 0;
 /// into the entry service; headless precedent).
 pub const METHOD_ADOPT_FACTS: u32 = 2;
 
+/// Method selector (`webServer`): bind the listener and start serving.
+pub const METHOD_LISTEN: u32 = 10;
+/// Method selector (`webServer`): the bound port, origin, and protocol.
+pub const METHOD_INFO: u32 = 11;
+/// Method selector (`webServer`): register one named route.
+pub const METHOD_REGISTER_ROUTE: u32 = 12;
+/// Method selector (`webServer`): register one exact-path upgrade route.
+pub const METHOD_REGISTER_UPGRADE: u32 = 13;
+/// Method selector (`webServer`): claim the fallback seat.
+pub const METHOD_CLAIM_FALLBACK: u32 = 14;
+/// Method selector (`webServer`): release the fallback seat.
+pub const METHOD_RELEASE_FALLBACK: u32 = 15;
+/// Method selector (`webServer`): append one index contributor.
+pub const METHOD_ADD_CONTRIBUTOR: u32 = 16;
+/// Method selector (`webServer`): append one raw index tap.
+pub const METHOD_ADD_TAP: u32 = 17;
+/// Method selector (`webServer`): render one index body (the structured rows
+/// and taps, without the static base tag).
+pub const METHOD_RENDER_INDEX: u32 = 18;
+/// Method selector (`webServer`): stop the listener (idempotent).
+pub const METHOD_STOP: u32 = 19;
+
+/// The one listener the shell owns (W1-a serves one bind per activation).
+#[derive(Debug, Default)]
+struct ListenerSlot {
+    listener: Option<Listener>,
+    tables: Option<std::sync::Arc<RouteTables>>,
+}
+
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
     json!({
@@ -37,17 +83,16 @@ fn descriptor_json() -> String {
     .to_string()
 }
 
-/// The shell state; the W0 skeleton carries the adopted facts only.
-///
-/// Fields: the facts mutex covers the adopt-then-read sequence across the
-/// boundary's dispatch threads (headless precedent); the vtable copy is
-/// kept for the slice implementations.
+/// The shell state: the adopted boot facts, the host link, and the listener.
 #[derive(Debug)]
 pub struct ShellState {
-    /// One copied host vtable (kept for the slice implementations).
+    /// One copied host vtable (the endpoint caller rides it).
     pub host: Option<HostExports>,
-    /// The boot-window facts snapshot (argv + model facts), adopted once.
-    facts: Mutex<Option<serde_json::Value>>,
+    /// The boot-window facts snapshot (argv + model facts + declared row
+    /// config), adopted once.
+    facts: Mutex<Option<Value>>,
+    /// The listener slot.
+    listener: Mutex<ListenerSlot>,
 }
 
 impl ShellState {
@@ -57,6 +102,10 @@ impl ShellState {
         Self {
             host,
             facts: Mutex::new(None),
+            listener: Mutex::new(ListenerSlot {
+                listener: None,
+                tables: None,
+            }),
         }
     }
 
@@ -66,7 +115,7 @@ impl ShellState {
     ///
     /// Surfaces the lock-poison error text; the Result keeps the dispatch
     /// face total.
-    pub fn adopt(&self, facts: &serde_json::Value) -> Result<(), String> {
+    pub fn adopt(&self, facts: &Value) -> Result<(), String> {
         match self.facts.lock() {
             Ok(mut slot) => {
                 *slot = Some(facts.clone());
@@ -76,17 +125,109 @@ impl ShellState {
         }
     }
 
-    /// The adopted facts snapshot (the W1-a runtime URL-line glue reads it).
+    /// The adopted facts snapshot.
     ///
     /// # Errors
     ///
     /// Surfaces the lock-poison error text.
-    pub fn facts_snapshot(&self) -> Result<Option<serde_json::Value>, String> {
+    pub fn facts_snapshot(&self) -> Result<Option<Value>, String> {
         match self.facts.lock() {
             Ok(slot) => Ok(slot.clone()),
             Err(error) => Err(format!("{PLUGIN_NAME} facts mutex poisoned: {error}")),
         }
     }
+
+    /// The listener slot guard.
+    fn slot(&self) -> std::sync::MutexGuard<'_, ListenerSlot> {
+        self.listener
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The endpoint caller over the copied host vtable: `require` into the
+/// registered endpoint, answering the reply bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct VtableCaller {
+    host: HostExports,
+}
+
+// SAFETY: the ABI vtable contract allows `require` from any plugin thread,
+// concurrently, with host-side panic containment; the copy stays valid until
+// this activation's `teardown` returns, and the shell joins every worker
+// (which holds a copy) before then.
+unsafe impl Send for VtableCaller {}
+// SAFETY: sharing one copy across threads only issues concurrent vtable calls,
+// which the same contract explicitly allows.
+unsafe impl Sync for VtableCaller {}
+
+impl Caller for VtableCaller {
+    fn require(&self, endpoint: &Endpoint, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
+        loop {
+            let mut buffer = vec![0_u8; cap];
+            let mut len = 0_usize;
+            // SAFETY: buffers are caller-owned per the export-table contract;
+            // the copied vtable is live until this activation's teardown.
+            let status = unsafe {
+                (self.host.require)(
+                    self.host.host_handle,
+                    endpoint.service.as_ptr(),
+                    endpoint.service.len(),
+                    endpoint.method,
+                    payload.as_ptr(),
+                    payload.len(),
+                    buffer.as_mut_ptr(),
+                    buffer.len(),
+                    &raw mut len,
+                )
+            };
+            if status == dougong_abi::STATUS_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "endpoint {}#{} reply exceeds the {} byte ceiling",
+                        endpoint.service,
+                        endpoint.method,
+                        fr_wire::outbound::MAX_REPLY_CAPACITY
+                    ));
+                }
+                cap = cap.saturating_mul(2);
+                continue;
+            }
+            buffer.truncate(len);
+            if status == STATUS_OK {
+                return Ok(buffer);
+            }
+            return Err(String::from_utf8_lossy(&buffer).into_owned());
+        }
+    }
+}
+
+/// One route registration payload.
+#[derive(Debug, Deserialize)]
+struct RouteRequest {
+    kind: String,
+    path: String,
+    handler: Endpoint,
+}
+
+/// One upgrade registration payload.
+#[derive(Debug, Deserialize)]
+struct UpgradeRequest {
+    path: String,
+    handler: Endpoint,
+}
+
+fn parse_kind(kind: &str) -> Result<RouteKind, String> {
+    match kind {
+        "exact" => Ok(RouteKind::Exact),
+        "prefix" => Ok(RouteKind::Prefix),
+        other => Err(format!("unknown route kind {other:?} (exact|prefix)")),
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(payload).map_err(|error| format!("payload decode: {error}"))
 }
 
 /// Dispatches one inbound method call.
@@ -96,22 +237,198 @@ impl ShellState {
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
 pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     match method {
-        METHOD_DESCRIBE => serde_json::to_vec(&json!({
-            "name": PLUGIN_NAME,
-            "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
-            "abiVersion": ABI_VERSION,
-        }))
-        .map_err(|error| format!("describe encode: {error}")),
-        METHOD_ADOPT_FACTS => {
-            let facts: serde_json::Value =
-                serde_json::from_slice(payload).map_err(|error| format!("adopt: {error}"))?;
-            state.adopt(&facts)?;
-            serde_json::to_vec(&json!({ "adopted": true }))
-                .map_err(|error| format!("adopt reply encode: {error}"))
+        METHOD_DESCRIBE => describe(),
+        METHOD_ADOPT_FACTS => adopt(state, payload),
+        METHOD_LISTEN => listen(state, payload),
+        METHOD_INFO => info(state),
+        METHOD_STOP => stop(state),
+        METHOD_REGISTER_ROUTE
+        | METHOD_REGISTER_UPGRADE
+        | METHOD_CLAIM_FALLBACK
+        | METHOD_RELEASE_FALLBACK
+        | METHOD_ADD_CONTRIBUTOR
+        | METHOD_ADD_TAP
+        | METHOD_RENDER_INDEX => registration(state, method, payload),
+        other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
+    }
+}
+
+fn describe() -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&json!({
+        "name": PLUGIN_NAME,
+        "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
+        "abiVersion": ABI_VERSION,
+    }))
+    .map_err(|error| format!("describe encode: {error}"))
+}
+
+fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let facts: Value = decode(payload)?;
+    state.adopt(&facts)?;
+    serde_json::to_vec(&json!({ "adopted": true }))
+        .map_err(|error| format!("adopt reply encode: {error}"))
+}
+
+fn listen(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value = decode(payload)?;
+    let config =
+        crate::config::parse_listener(&document).map_err(|error| error.message().to_owned())?;
+    let runtime = crate::config::parse_runtime(&document);
+    let tls = match &config.tls {
+        Some(paths) => Some(crate::tls::load_server_config(paths)?),
+        None => None,
+    };
+    let dist = std::env::var_os("FR_WEB_DIST")
+        .map(|path| crate::static_files::DistConfig::from_index(std::path::PathBuf::from(path)));
+    let host = state.host.ok_or("fr-web listen: no host vtable copied")?;
+    let caller = std::sync::Arc::new(VtableCaller { host });
+    let tables = std::sync::Arc::new(RouteTables::new());
+    {
+        let slot = state.slot();
+        if slot.listener.is_some() {
+            return Err("fr-web listen: a listener is already bound".to_owned());
         }
-        other => Err(format!(
-            "unknown {PLUGIN_NAME} method {other} (skeleton state)"
-        )),
+    }
+    let listener = Listener::bind(
+        config,
+        tls,
+        dist,
+        std::sync::Arc::clone(&tables),
+        caller,
+        LoopLimits::DEFAULT,
+    )?;
+    let origin = listener.origin().ok();
+    let port = listener.port();
+    let protocol = listener.protocol().to_owned();
+    {
+        let mut slot = state.slot();
+        slot.listener = Some(listener);
+        slot.tables = Some(tables);
+    }
+    serde_json::to_vec(&json!({
+        "port": port,
+        "protocol": protocol,
+        "origin": origin,
+        "open-browser": runtime.open_browser,
+        "print-url": runtime.print_url,
+        "public-url": runtime.public_url,
+        "surface-context": runtime.surface_context,
+    }))
+    .map_err(|error| format!("listen reply encode: {error}"))
+}
+
+fn info(state: &ShellState) -> Result<Vec<u8>, String> {
+    let slot = state.slot();
+    let listener = slot
+        .listener
+        .as_ref()
+        .ok_or("fr-web info: no listener is bound")?;
+    let reply = json!({
+        "port": listener.port(),
+        "protocol": listener.protocol(),
+        "origin": listener.origin().ok(),
+    });
+    drop(slot);
+    serde_json::to_vec(&reply).map_err(|error| format!("info reply encode: {error}"))
+}
+
+fn stop(state: &ShellState) -> Result<Vec<u8>, String> {
+    {
+        // Dropping the listener stops the accept loop and joins its threads
+        // (the ABI v3 thread discipline) before the next bind.
+        let mut slot = state.slot();
+        slot.listener = None;
+        slot.tables = None;
+    }
+    serde_json::to_vec(&json!({ "stopped": true }))
+        .map_err(|error| format!("stop reply encode: {error}"))
+}
+
+/// The registration faces (routes, upgrade, fallback, contributors, taps,
+/// render).
+fn registration(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    match method {
+        METHOD_REGISTER_ROUTE => {
+            let request: RouteRequest = decode(payload)?;
+            let kind = parse_kind(&request.kind)?;
+            state
+                .tables()?
+                .register(Route {
+                    kind,
+                    path: request.path,
+                    handler: request.handler,
+                })
+                .map_err(|error| error.message().to_owned())?;
+            encode_ok("registered")
+        }
+        METHOD_REGISTER_UPGRADE => {
+            let request: UpgradeRequest = decode(payload)?;
+            state
+                .tables()?
+                .register_upgrade(UpgradeRoute {
+                    path: request.path,
+                    handler: request.handler,
+                })
+                .map_err(|error| error.message().to_owned())?;
+            encode_ok("registered")
+        }
+        METHOD_CLAIM_FALLBACK => {
+            let handler: Endpoint = decode(payload)?;
+            state
+                .tables()?
+                .claim_fallback(handler)
+                .map_err(|error| error.message().to_owned())?;
+            encode_ok("claimed")
+        }
+        METHOD_RELEASE_FALLBACK => {
+            state.tables()?.release_fallback();
+            encode_ok("released")
+        }
+        METHOD_ADD_CONTRIBUTOR => {
+            let rows: Endpoint = decode(payload)?;
+            state
+                .tables()?
+                .add_contributor(InjectionContributor { rows });
+            encode_ok("added")
+        }
+        METHOD_ADD_TAP => {
+            let transform: Endpoint = decode(payload)?;
+            state.tables()?.add_tap(IndexTap { transform });
+            encode_ok("added")
+        }
+        METHOD_RENDER_INDEX => render(state, payload),
+        other => Err(format!("unknown {PLUGIN_NAME} registration method {other}")),
+    }
+}
+
+fn encode_ok(field: &str) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&json!({ field: true }))
+        .map_err(|error| format!("registration reply encode: {error}"))
+}
+
+fn render(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let mut rendered: String = decode(payload)?;
+    let host = state.host.ok_or("fr-web render: no host vtable copied")?;
+    let caller = VtableCaller { host };
+    let snapshot = state.tables()?.snapshot();
+    for contributor in snapshot.contributors() {
+        let rows = crate::endpoints::call_rows(&caller, &contributor.rows)?;
+        rendered = crate::index_inject::render_index_injections(&rendered, &rows);
+    }
+    for tap in snapshot.taps() {
+        rendered = crate::endpoints::call_tap(&caller, &tap.transform, &rendered)?;
+    }
+    serde_json::to_vec(&json!({ "html": rendered }))
+        .map_err(|error| format!("render reply encode: {error}"))
+}
+
+impl ShellState {
+    /// The route tables of the bound listener (the registration face).
+    fn tables(&self) -> Result<std::sync::Arc<RouteTables>, String> {
+        self.slot()
+            .tables
+            .clone()
+            .ok_or_else(|| "fr-web: no listener is bound".to_owned())
     }
 }
 
@@ -203,7 +520,7 @@ const unsafe extern "C" fn on_event(
     _cap: usize,
     _out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared in the W0 skeleton.
+    // No listeners are declared (the registration face replaces the emit).
     STATUS_FAILED
 }
 
@@ -225,6 +542,9 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
+    // Dropping the state drops any listener, which stops the accept loop and
+    // joins its threads (the ABI v3 thread discipline) before the state (and
+    // the copied vtable) is released.
     drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
 }
 
@@ -243,7 +563,10 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch};
+    use super::{
+        METHOD_ADOPT_FACTS, METHOD_CLAIM_FALLBACK, METHOD_LISTEN, METHOD_REGISTER_ROUTE,
+        METHOD_STOP, PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch,
+    };
 
     fn bare_state() -> ShellState {
         ShellState::new(None)
@@ -269,5 +592,53 @@ mod tests {
     fn unknown_methods_fail_loud() {
         let error = dispatch(&bare_state(), 99, b"").expect_err("unknown method fails");
         assert!(error.contains("unknown"), "{error}");
+    }
+
+    #[test]
+    fn adopting_facts_then_reading_them_round_trips() {
+        let state = bare_state();
+        let payload = br#"{"app":{"argv":["--help"]}}"#;
+        dispatch(&state, METHOD_ADOPT_FACTS, payload).expect("adopt");
+        let facts = state.facts_snapshot().expect("facts").expect("adopted");
+        assert_eq!(facts["app"]["argv"][0], "--help");
+    }
+
+    #[test]
+    fn listen_without_a_host_vtable_or_a_wildcard_refuses() {
+        // No vtable copied: listen cannot reach endpoints.
+        let state = bare_state();
+        let payload = br#"{"host":"127.0.0.1","port":0}"#;
+        let error = dispatch(&state, METHOD_LISTEN, payload).expect_err("no vtable");
+        assert!(error.contains("no host vtable"), "{error}");
+
+        // A wildcard host refuses before any bind.
+        let error = dispatch(&state, METHOD_LISTEN, br#"{"host":"0.0.0.0","port":0}"#)
+            .expect_err("wildcard");
+        assert!(error.contains("unspecified"), "{error}");
+    }
+
+    #[test]
+    fn registration_requires_a_bound_listener() {
+        let state = bare_state();
+        let payload = br#"{"kind":"exact","path":"/x","handler":{"service":"s","method":1}}"#;
+        let error = dispatch(&state, METHOD_REGISTER_ROUTE, payload).expect_err("no listener");
+        assert!(error.contains("no listener is bound"), "{error}");
+        let error = dispatch(
+            &state,
+            METHOD_CLAIM_FALLBACK,
+            br#"{"service":"s","method":1}"#,
+        )
+        .expect_err("no listener");
+        assert!(error.contains("no listener is bound"), "{error}");
+        let reply = dispatch(&state, METHOD_STOP, b"").expect("stop is idempotent");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("stop reply");
+        assert_eq!(value["stopped"], true);
+    }
+
+    #[test]
+    fn route_kind_parsing_is_closed() {
+        super::parse_kind("exact").expect("exact parses");
+        super::parse_kind("prefix").expect("prefix parses");
+        super::parse_kind("other").expect_err("an unknown kind refuses");
     }
 }

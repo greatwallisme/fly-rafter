@@ -13,9 +13,21 @@ categories.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64.workspace = true
+chunked_transfer.workspace = true
 dougong-abi.workspace = true
+flate2.workspace = true
 fr-wire.workspace = true
+httparse.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tungstenite.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

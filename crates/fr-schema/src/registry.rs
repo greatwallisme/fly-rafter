@@ -731,7 +731,90 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-acp", acp_row()),
         ("fr-sdk", sdk_row()),
         ("fr-tui", tui_row()),
+        ("fr-web", web_row()),
     ]
+}
+
+/// The `fr-web` declaration (appendix v3 §3/§9.2): the listener keys plus the
+/// runtime keys. `host` and `port` are required (the web profile bundle
+/// supplies defaults `127.0.0.1`/`3080`); an omitted `tls` serves plain HTTP,
+/// and an explicit `tls` carries both material paths.
+fn web_row() -> Schema {
+    let tls = Schema::Object {
+        properties: Properties::try_from(vec![
+            required_string_property(
+                "cert-file",
+                "Certificate chain file, leaf certificate first, PEM.",
+            ),
+            required_string_property(
+                "key-file",
+                "Private key file for the chain's leaf certificate, unencrypted PEM.",
+            ),
+        ])
+        .expect("the tls group carries unique keys"),
+        additional_properties: false,
+        description: Some("TLS material; an explicit pair serves HTTPS.".to_owned()),
+    };
+    object(vec![
+        required_string_property(
+            "host",
+            "Listen address: one concrete IPv4 or IPv6 literal of a local interface (a domain name and a wildcard address are refused).",
+        ),
+        Property {
+            name: "port".to_owned(),
+            required: true,
+            schema: Schema::Integer {
+                min: Some(0),
+                max: Some(65_535),
+                default: None,
+                description: Some("Listen port; zero requests an OS-assigned port.".to_owned()),
+            },
+        },
+        Property {
+            name: "tls".to_owned(),
+            required: false,
+            schema: tls,
+        },
+        string_property(
+            "compression",
+            &["none", "gzip"],
+            "none",
+            "Response compression for socket-backed HTTP responses.",
+        ),
+        integer_property(
+            "compression-level",
+            0,
+            Some(9),
+            1,
+            "Gzip DEFLATE level from 0 through 9.",
+        ),
+        integer_property(
+            "compression-threshold-bytes",
+            0,
+            Some(MAX_SAFE_INTEGER),
+            1024,
+            "Minimum known response length eligible for gzip; unknown-length streams are eligible.",
+        ),
+        boolean_default_property(
+            "open-browser",
+            true,
+            "Open a browser at the listening URL on startup.",
+        ),
+        boolean_default_property(
+            "print-url",
+            true,
+            "Print the URL line after the composition settles.",
+        ),
+        optional_string_property(
+            "public-url",
+            "Advertised root URL; absent uses the listener's origin.",
+        ),
+        boolean_default_property(
+            "surface-context",
+            true,
+            "Contribute the runtime surface context.",
+        ),
+    ])
 }
 
 /// The `fr-working-directory` declaration (dsh
@@ -2271,6 +2354,80 @@ mod tests {
         assert_eq!(violations.len(), 1, "{violations:?}");
         let violations = validate(schema, &serde_json::json!({"max-tokens-as-success": true}));
         assert_eq!(violations.len(), 0, "{violations:?}");
+    }
+
+    #[test]
+    fn web_rail_declares_the_listener_and_runtime_keys() {
+        let schema = lookup("fr-web").expect("the web rail declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the web declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "host",
+                "port",
+                "tls",
+                "compression",
+                "compression-level",
+                "compression-threshold-bytes",
+                "open-browser",
+                "print-url",
+                "public-url",
+                "surface-context",
+            ]
+        );
+        // Host and port are required (the web bundle supplies defaults).
+        let host = properties.iter().find(|p| p.name == "host").expect("host");
+        assert!(host.required);
+        let port = properties.iter().find(|p| p.name == "port").expect("port");
+        assert!(port.required);
+
+        // A wildcard host is a *value* the plugin refuses, not a schema
+        // violation: the schema accepts the literal and the row parser rejects
+        // the wildcard. The schema still refuses an undeclared key.
+        let violations = validate(
+            schema,
+            &serde_json::json!({"host": "127.0.0.1", "port": 3080, "extra": 1}),
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.message.contains("unknown key `extra`")),
+            "{violations:?}"
+        );
+        let valid = validate(
+            schema,
+            &serde_json::json!({
+                "host": "127.0.0.1",
+                "port": 3080,
+                "compression": "gzip",
+                "compression-level": 1,
+                "compression-threshold-bytes": 1024,
+                "tls": {"cert-file": "c.pem", "key-file": "k.pem"},
+            }),
+        );
+        assert!(valid.is_empty(), "{valid:?}");
+        // A partial tls pair is a schema violation (both fields required).
+        let partial = validate(
+            schema,
+            &serde_json::json!({
+                "host": "127.0.0.1",
+                "port": 3080,
+                "tls": {"cert-file": "c.pem"},
+            }),
+        );
+        assert!(!partial.is_empty(), "a partial tls pair refuses");
     }
 
     #[test]

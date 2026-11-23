@@ -38,6 +38,7 @@ fn no_family_residue_under_temp_dir() {
         "fr-sdk-",
         "fr-tui-",
         "fr-smoke-",
+        "fr-web-",
     ]);
     assert!(
         hits.is_empty(),

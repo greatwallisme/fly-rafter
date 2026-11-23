@@ -1,9 +1,23 @@
 // Rust guideline compliant 2026-11-23
 //! M5 Web entry carrier: HTTP/1.1 + RFC6455 host + static assets + runtime glue (appendix v3 §3/§5/§9.1 B-case row 1).
 //!
-//! W0 skeleton (appendix v3 §12): the artifact registers its provide/inject
-//! shape through the loader descriptor and answers the describe method. The
-//! functional faces land with their own slices (W1-a..W5), each under its own
+//! W1-a lands the httpd carrier (appendix v3 §3): bind validation and the URL
+//! form, the route tables and endpoint registry, the index injection table,
+//! TLS material loading, gzip negotiation, the static dist seat, and the
+//! blocking listener with its protocol hardening. The connection, gateway, and
+//! RPC faces land with their own slices (W1-b..W5), each under its own
 //! seven-step contract.
 
+pub mod addr;
+pub mod config;
+pub mod documents;
+pub mod endpoints;
+pub mod gzip;
+pub mod http;
+pub mod index_inject;
 pub mod plugin_shell;
+pub mod routes;
+pub mod static_files;
+pub mod stream;
+pub mod tls;
+pub mod ws;

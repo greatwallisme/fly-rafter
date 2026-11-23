@@ -1,7 +1,7 @@
 ---
 kind: requirement
 id: REQ-FR-WEB
-title: "Web 入口（M5）"
+title: "Web 入口（M5：httpd 载体 + 静态面 + RPC/事件/前端）"
 status: accepted
 liveness: auto
 tags: [web, entry]
@@ -20,7 +20,6 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 - [REQ-FR-WEB-5] RPC 方法面与精确路由 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming，multipart/form-data 或原始字节）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；`/api/file`（path 必须非空绝对且无 NUL；`FS_NOT_FOUND`→404、`FS_NOT_REGULAR_FILE`/`FS_PERMISSION_DENIED`/`FS_SANDBOX_DENIED`→403、`FS_TOO_LARGE`→413、`FS_ABORTED`→499；HEAD 只回 Content-Length 与类型；`nosniff`+CSP `sandbox`）；`/api/session.export`（sessionId 必带非空、includeDescendants 可选、违规 400、依赖缺席 500 不回显宿主路径、未找到 404、活跃会话先 flush、ZIP 流式、条目=日志正文+`files/<prefix>/<digest>/<name>`+`media/<attachmentId>.<ext>`、文件名 `fr-session-<安全段(id)>.zip`、HEAD 取消 body）；deliverables 五路由 `/api/present.host|present.open|changes.summary|changes.open|changes.diff`；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；HEAD 同路由同状态取消 body。
 - [REQ-FR-WEB-6] 事件白名单与桥 MUST（附录 §11.8 全 28 条审计为准）：`approval/request` 与 `user-questions/request` 是 waterfall-only（fr-approval 当前 service answerer、fr-tools-builtin user-questions 需新增事件桥：answerer 请求经 `$events` 下发、等 `$events/result` 应答，fail-closed——应答链断裂 → `'unavailable'`）；`userQuestions.answer`（unary）+`attachWait`（stream）负责 continued 路径（超时 `ASK_TIMED_OUT` 同语义）；api-session/* 五事件、settings/document-updated、schedule/changed 由 fr 侧新发射；`llm/adapters-updated` 在 fr-llm 新增 emit（W3 钉测）或经用户裁决登记死源；死源/排除条目（agent-preset/selected 落地前、deepseek-account/*、cordis/*、permission-presets/catalog-changed、plugin-manager/*、plugin-market/changed）不写进客户端类型、不伪造发射。
 - [REQ-FR-WEB-7] settings/credentials/llm/agentPresets 面 MUST（附录 §8.4）：`fr-settings` 新建（describe 返回命名空间/字段/版本；update/replace/mutate 带 `expectedRevision` 乐观并发；openSettingsDocument；`settings/document-updated` 写入后发射；命名空间覆盖 general/models/agent-loop/shell/subagent/web-search/session-log/plugins——具体清单 W3 合同定）；credentials describe(掩码)/set/unset；llm listProviders/listConfigurableProviders/remoteDiscoverModels；agentPresets（fr 无 preset 注册表时该 namespace 为死源如实、不写进 M5 验收）。
-- [REQ-FR-WEB-8] 装配与 CLI MUST（附录 §9，B 案）：12 crate 分层（`fr-web` 入口 cdylib provide webServer/webApp；`fr-web-connection` provide connection、descriptor 静态 inject 仅 credentials；`fr-web-gateway` provide typertGateway inject webServer/connection/remoteAccess；`fr-web-api` provide webApi marker inject connection/typertGateway+领域服务；`fr-remote-access`/`fr-settings`/`fr-workspace`/`fr-schedule`/`fr-agent-preset`/`fr-feedback`/`fr-office-to-pdf`/`fr-plugin-inventory` 为领域服务 cdylib）；`fr-web` 与 `fr-web-connection` 互消费用激活期 `ctx.inject` 惰性挂接（descriptor 无静态 inject 环，W0 装配探点钉死）；配置面按 crate 分开 kebab-case（fr-web：host/port/tls/compression/compression-level/compression-threshold-bytes/open-browser/print-url/public-url/surface-context；fr-web-connection：trusted-hosts/cookie-max-age-days/max-request-body-bytes/recovery 四键；fr-web-gateway：websocket-heartbeat-interval-ms/stream-inbox-bytes；fr-web-api：export-compression-level/upload-max-bytes）；web profile bundle 层 1 恒在、用户 patch 照常叠加；CLI 旗标 `--host <具体 IPv4/IPv6>`/`--port <0=OS 分配>`/`--tls-cert <file>`+`--tls-key <file>`（成对、只给一个=用法错误）/`--public-url <url>`/`--trusted-host <authority...>`（变参可重复）/`--no-open`；**没有 `fr web` 子命令、没有 `--no-print-url`**；`--public-url` 只管广告不给信任（ASCII 空白/控制字符拒、绝对 http(s)、query/fragment 拒、userinfo 拒、空 authority 拒、pathname 尾斜杠归一）；非 loopback 暴露警告只按 listener 协议判（明文 HTTP 非 loopback 即警告）；URL 行=Loader settle 后打印 `fr web: <authenticatedUrl>`；`FR_WEB_URL` bash 运行时变量；SSH 启动打印 URL 但抑制开浏览器。
 - [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13）：`web/` 工程 React 18 + Vite 6 + TypeScript（产物 `web/dist`、生产入口 `FR_WEB_DIST`）；组件真源=静态样本页（doc/appendix-web-sample/，DOM/令牌/几何逐值、样本不得引入 dsh 没有的交互语义、实现不得偏离样本几何与令牌）；传输客户端=fetch POST RPC+WS mux+恢复梯（500ms→1s→2s→4s→8s→10s 封顶持续、50–100% jitter、ready warn 3s 不取消、timeout 15s abort、`$events` 唯一 generation 源、ended/错误/非 ready 开场/畸形帧任一 → generation 失效重连）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
 
 ## Scenarios
@@ -193,23 +192,6 @@ Rule: REQ-FR-WEB-7 — settings 面
   假设 `settings.update` 分别带正确 expectedRevision、过期 revision、缺 revision；`settings.mutate` 带 ops 数组
   当 调用时
   那么 正确=写入并 bump revision、写入后发射 `settings/document-updated`；过期=结构化冲突拒绝；`describe` 返回命名空间/字段/版本；`openSettingsDocument` 打开底层文档
-
-Rule: REQ-FR-WEB-8 — 装配与 CLI
-
-场景: W0 装配探点（无静态环）
-  假设 web profile 真实装载（12 crate 工件 + 既有域行）
-  当 装配完成时
-  那么 webServer 与 connection 两端服务经惰性 ctx.inject 均可用；descriptor 无静态 inject 环（fr-web-connection 静态 inject 仅 credentials）；依赖方向合规（领域 crate 不依赖入口 crate）
-
-场景: CLI 形状
-  假设 `fr --profile web --help`、`fr web --help`、`--tls-cert` 单给、`--host 0.0.0.0`、`--public-url` 带 query、无 `--no-print-url`
-  当 解析时
-  那么 `--help` 打印旗标面不绑端口；`fr web` 不存在（profile 简写同样不展开 web 入口语义）；单给 tls 一件=用法错误；通配 host 两层拒；public-url query 拒；`--no-print-url` 不存在（print-url 只走配置）
-
-场景: URL 行与广告面
-  假设 默认启动、`--public-url https://app.example/ --trusted-host app.example`、明文 HTTP 绑非 loopback、SSH 会话启动
-  当 Loader settle 后
-  那么 打印 `fr web: <authenticatedUrl>`（广告 root+`?token=...`）；public-url 只管广告不给信任；非 loopback 明文警告；SSH 打印 URL 抑制开浏览器；`FR_WEB_URL` 注入 bash 运行时
 
 Rule: REQ-FR-WEB-9 — 前端与恢复梯
 

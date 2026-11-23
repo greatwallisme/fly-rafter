@@ -200,3 +200,17 @@
 - fr-config stack.rs 落地（装载/名字校验/清单/初始化/装配 + 11 tests），tests 26→37，四关全绿。
 
 （第八节续，2026-10-22 Q6）代码评审发现 insert 行相对路径锚定缺口并经用户裁决 Q6A 落地：dsh `anchorInsertedPluginNames`（app-boot index.ts:550-561）在补丁解析期把 insert 行 name 为 `./`/`../` 相对路径者锚定到补丁文件所在目录（覆盖行 name 为匹配器不解析）；fr 于装载期对齐实现（词法归一，不做符号链接解析；入口内置 bundle 全为 slug 名不受影响；无前缀含分隔符 name 保持字面路径）。PRD 6.2 勘误 + 19.2 条 8 + 23 决策 19；intake CONFIG-2 条款扩充 + 2 新场景（管线复跑全绿，场景 1210→1212）；stack.rs 锚定实现 + 2 钉测，tests 37→40，四关全绿。
+
+## 九、M5 Web 逐切片需求拆分（2026-11-23）
+
+W1-a 合同落地时，`agent-spec requirements plan --gate` 暴露既有破口 `requirement-multiple-specs`：REQ-FR-WEB 被三份任务合同同时 `satisfies`（需求草稿 + W0 + W1-a），而 agent-spec 要求一个就绪工作单元恰好一份任务合同。该破口自 W0 提交（aaeba15）即存在——W0 记的「知识三门全绿」只覆盖了 import 提交，plan 门在 W0 后即红。
+
+用户裁定（2026-11-23）：按「逐切片需求」模型收口——把已切片的条款从其伞需求中拆出为独立需求，使每份切片合同各自对应一个就绪 REQ。
+
+落地：
+
+- 新增 `REQ-FR-WEB-ASSEMBLY`（装配与 CLI 切片，承载原 REQ-FR-WEB-8 条款 + Rule 8 场景），源块写入 `doc/requirements-intake.md`，走 `requirements import` 生成 `knowledge/requirements/req-fr-web-assembly-web-cli-m5-w0.md`，transition accepted。
+- `REQ-FR-WEB` 收缩为伞层功能需求（条款 1–7、9：httpd 载体、connection、gateway、schema/access、RPC 方法面、事件桥、settings、前端），文件重塑为 `req-fr-web-web-m5-httpd-rpc.md`，保持 accepted。
+- 绑定边重定向：`task-req-fr-web-w0-assembly.spec.md` → `satisfies: [REQ-FR-WEB-ASSEMBLY]`；`task-req-fr-web-w1a-httpd.spec.md` → `satisfies: [REQ-FR-WEB]`。删除生成的伞层草稿 `task-req-fr-web-web-m5.spec.md`（未交付、非合同）。
+- 门禁回执：`lint-knowledge --gate` 0 errors、`requirements graph --gate` 0、`requirements plan --gate` 0 diagnostics；W0 lifecycle 8/8、W1-a lifecycle 24/24。
+- 后续切片（W1-b..W6）各自新增独立 REQ（`REQ-FR-WEB-CONNECTION`/`-GATEWAY`/`-API`/`-FRONTEND`/…）并在其合同上绑定，避免再次触发同一条目。

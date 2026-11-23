@@ -6,7 +6,7 @@ composed assemblies (`fr dump-config-schema`) and verified in --check mode.
 The dump needs the built host binary: run `cargo build --workspace` first
 (the same prerequisite as the e2e suites).
 
-The catalog merges the four shipped profiles so every plugin config row a
+The catalog merges the five shipped profiles so every plugin config row a
 deployment can set is covered; a plugin whose schema is identical across
 profiles renders once.
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT = REPO_ROOT / "doc" / "catalog" / "config-catalog.md"
-PROFILES = ("headless", "tui", "acp", "sdk")
+PROFILES = ("headless", "tui", "acp", "sdk", "web")
 DOC_REF = "doc/catalog/config-catalog.md"
 
 
@@ -156,7 +156,7 @@ def rows(schema, prefix: str = "", depth: int = 2) -> list[tuple]:
 
 
 def collect_entries() -> dict:
-    """Groups entries by plugin name across the four shipped profiles."""
+    """Groups entries by plugin name across the shipped profiles."""
     collected: dict = {}
     for profile in PROFILES:
         document = dump(profile)
