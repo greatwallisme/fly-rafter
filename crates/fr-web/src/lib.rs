@@ -21,6 +21,7 @@ pub mod http;
 pub mod index_inject;
 pub mod mux;
 pub mod plugin_shell;
+pub mod reply_body;
 pub mod routes;
 pub mod static_files;
 pub mod stream;

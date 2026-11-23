@@ -32,6 +32,7 @@ pub mod services;
 pub mod stream;
 pub mod sync;
 pub mod vtable;
+pub mod web;
 
 pub use call_config::{
     AdapterDefaults, CallConfig, CallControls, Failure, FinishReason, ReplayEnvelope, ToolHistory,

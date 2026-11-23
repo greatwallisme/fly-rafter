@@ -212,11 +212,11 @@ fn api_and_connect_routes_admit_before_dispatch() {
     });
     let tables = RouteTables::new();
     tables
-        .register(Route {
-            kind: RouteKind::Exact,
-            path: "/api/probe".to_owned(),
-            handler: endpoint(77),
-        })
+        .register(Route::buffered(
+            RouteKind::Exact,
+            "/api/probe".to_owned(),
+            endpoint(77),
+        ))
         .expect("api route");
     let listener = bound_with_link(Arc::clone(&caller), tables, None);
     let port = listener.port();

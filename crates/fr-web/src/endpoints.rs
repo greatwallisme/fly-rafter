@@ -213,6 +213,7 @@ mod tests {
             status: 201,
             headers: vec![("x".to_owned(), "y".to_owned())],
             body: "AA==".to_owned(),
+            body_stream: None,
         };
         let bytes = serde_json::to_vec(&reply).expect("encode");
         let back: RouteReply = serde_json::from_slice(&bytes).expect("decode");

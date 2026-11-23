@@ -86,6 +86,46 @@ pub const fn is_bodyless_status(status: u16) -> bool {
     matches!(status, 100..=199 | 204 | 304)
 }
 
+/// Writes one response's status line and headers only, for a body the caller
+/// streams afterwards (the `bodyStream` chunk pull; appendix v3 §4.4).
+///
+/// The gzip path is skipped: a streamed body is already produced by the
+/// handler (the export ZIP is pre-compressed and an `/api/file` read carries its
+/// own type, neither eligible for transport gzip under the listener's rules).
+/// `content-length` is taken verbatim from the reply (the handler knows its
+/// size); a missing value writes no length, so the stream is implicitly
+/// close-delimited.
+///
+/// # Errors
+///
+/// A socket write failure surfaces the io diagnostic; the caller destroys the
+/// connection.
+pub fn write_head_only(
+    stream: &mut impl Write,
+    request: &Head,
+    response: &Response,
+) -> std::io::Result<()> {
+    let _ = request;
+    let mut head = String::with_capacity(256);
+    head.push_str("HTTP/1.1 ");
+    head.push_str(&response.status.to_string());
+    let phrase = reason_phrase(response.status);
+    if !phrase.is_empty() {
+        head.push(' ');
+        head.push_str(phrase);
+    }
+    head.push_str("\r\n");
+    for (name, value) in &response.headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.flush()
+}
+
 /// Writes one response over the connection.
 ///
 /// `request` supplies the method (a HEAD suppresses the body but keeps the

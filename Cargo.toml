@@ -122,6 +122,9 @@ rustls = { version = "0.23", default-features = false, features = ["std", "aws_l
 rustls-pki-types = { version = "1", features = ["std"] }
 flate2 = "1.1"
 base64 = "0.23"
+# M5 W1-d session-log export ZIP (appendix v3 §8.2): the mature streaming ZIP
+# writer (deflate via the workspace flate2); no hand-rolled ZIP framing.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Slice 4 facility rulings (PRD decision 41): ureq blocking client (rustls
 # default), image codecs, and libwebp advanced API (method=0 ladder effort).
 ureq = "3.5"

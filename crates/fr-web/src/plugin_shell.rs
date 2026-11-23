@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use crate::endpoints::Caller;
 use crate::http::listener::{Listener, LoopLimits};
 use crate::routes::{
-    Endpoint, IndexTap, InjectionContributor, Route, RouteKind, RouteTables, UpgradeRoute,
+    BodyMode, Endpoint, IndexTap, InjectionContributor, Route, RouteKind, RouteTables, UpgradeRoute,
 };
 
 /// The dylib artifact's plugin name.
@@ -47,20 +47,20 @@ pub const METHOD_LISTEN: u32 = 10;
 /// Method selector (`webServer`): the bound port, origin, and protocol.
 pub const METHOD_INFO: u32 = 11;
 /// Method selector (`webServer`): register one named route.
-pub const METHOD_REGISTER_ROUTE: u32 = 12;
+pub const METHOD_REGISTER_ROUTE: u32 = fr_wire::services::web_server::METHOD_REGISTER_ROUTE;
 /// Method selector (`webServer`): register one exact-path upgrade route.
-pub const METHOD_REGISTER_UPGRADE: u32 = 13;
+pub const METHOD_REGISTER_UPGRADE: u32 = fr_wire::services::web_server::METHOD_REGISTER_UPGRADE;
 /// Method selector (`webServer`): claim the fallback seat.
-pub const METHOD_CLAIM_FALLBACK: u32 = 14;
+pub const METHOD_CLAIM_FALLBACK: u32 = fr_wire::services::web_server::METHOD_CLAIM_FALLBACK;
 /// Method selector (`webServer`): release the fallback seat.
-pub const METHOD_RELEASE_FALLBACK: u32 = 15;
+pub const METHOD_RELEASE_FALLBACK: u32 = fr_wire::services::web_server::METHOD_RELEASE_FALLBACK;
 /// Method selector (`webServer`): append one index contributor.
-pub const METHOD_ADD_CONTRIBUTOR: u32 = 16;
+pub const METHOD_ADD_CONTRIBUTOR: u32 = fr_wire::services::web_server::METHOD_ADD_CONTRIBUTOR;
 /// Method selector (`webServer`): append one raw index tap.
-pub const METHOD_ADD_TAP: u32 = 17;
+pub const METHOD_ADD_TAP: u32 = fr_wire::services::web_server::METHOD_ADD_TAP;
 /// Method selector (`webServer`): render one index body (the structured rows
 /// and taps, without the static base tag).
-pub const METHOD_RENDER_INDEX: u32 = 18;
+pub const METHOD_RENDER_INDEX: u32 = fr_wire::services::web_server::METHOD_RENDER_INDEX;
 /// Method selector (`webServer`): stop the listener (idempotent).
 pub const METHOD_STOP: u32 = 19;
 
@@ -242,7 +242,14 @@ impl ShellState {
         *self
             .connection
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(std::sync::Arc::clone(&link));
+        // A listener already bound before this attach (the adopt order binds
+        // first) receives the link now; the listener's shared slot reaches the
+        // already-spawned workers.
+        if let Some(listener) = self.slot().listener.as_mut() {
+            listener.install_connection(link);
+        }
         Ok(())
     }
 }
@@ -311,6 +318,21 @@ struct RouteRequest {
     kind: String,
     path: String,
     handler: Endpoint,
+    /// The `buffered`/`streaming` body-mode declaration (defaults to
+    /// `buffered`, appendix v3 §4.4).
+    #[serde(default, rename = "bodyMode")]
+    body_mode: Option<String>,
+}
+
+impl RouteRequest {
+    /// The declared body mode, or the `buffered` default.
+    fn body_mode(&self) -> Result<BodyMode, String> {
+        match self.body_mode.as_deref() {
+            None | Some("buffered") => Ok(BodyMode::Buffered),
+            Some("streaming") => Ok(BodyMode::Streaming),
+            Some(other) => Err(format!("unknown body-mode {other:?} (buffered|streaming)")),
+        }
+    }
 }
 
 /// One upgrade registration payload.
@@ -378,19 +400,27 @@ fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     // config) records the facts and stops — the W1-a tests drive the explicit
     // `listen`/registration faces instead.
     if state.host.is_some() && crate::config::row_section(&state.setup_config).is_some() {
+        // The entry's one serving moment: self-bind the listener from the setup
+        // config FIRST, so the route tables exist before any consumer registers
+        // a route. Binding before the attach emits lets `install_connection_link`
+        // hand the link to the already-bound listener, and lets the
+        // `web/api/attach` handler's `register-route` calls find the tables. A
+        // bind failure is fatal — the Web entry cannot serve without its
+        // listener.
+        if state.slot().listener.is_none() {
+            bind_listener(state, &state.setup_config)?;
+        }
         // Emit the attach so the connection row grants its face to this
         // now-committed webServer owner, then build the one-directional link
         // the carrier calls per request.
         let attach = state.attach_payload();
         state.emit(fr_wire::services::WEB_ATTACH_EVENT, &attach)?;
         state.install_connection_link()?;
-        // The entry's one serving moment: self-bind the listener from the setup
-        // config. Binding after the link is stored lets `bind_listener` install
-        // it in one step. A bind failure is fatal — the Web entry cannot serve
-        // without its listener.
-        if state.slot().listener.is_none() {
-            bind_listener(state, &state.setup_config)?;
-        }
+        // Emit the API attach so `fr-web-api` grants its face and registers the
+        // exact routes on this now-committed webServer owner (the same lazy
+        // pattern; the api row carries no static webServer edge). The listener
+        // is already bound, so the handler's `register-route` calls succeed.
+        state.emit(fr_wire::services::WEB_API_ATTACH_EVENT, &json!({}))?;
     }
     serde_json::to_vec(&json!({ "adopted": true }))
         .map_err(|error| format!("adopt reply encode: {error}"))
@@ -494,12 +524,14 @@ fn registration(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_REGISTER_ROUTE => {
             let request: RouteRequest = decode(payload)?;
             let kind = parse_kind(&request.kind)?;
+            let body_mode = request.body_mode()?;
             state
                 .tables()?
                 .register(Route {
                     kind,
                     path: request.path,
                     handler: request.handler,
+                    body_mode,
                 })
                 .map_err(|error| error.message().to_owned())?;
             encode_ok("registered")

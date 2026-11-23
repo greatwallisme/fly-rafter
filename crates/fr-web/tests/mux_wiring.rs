@@ -107,14 +107,14 @@ fn bind(caller: Arc<dyn Caller>) -> Listener {
     // A liveness probe seat, so the listener is provably still serving after
     // a mux socket ends.
     tables
-        .register(Route {
-            kind: RouteKind::Exact,
-            path: "/alive".to_owned(),
-            handler: Endpoint {
+        .register(Route::buffered(
+            RouteKind::Exact,
+            "/alive".to_owned(),
+            Endpoint {
                 service: "test".to_owned(),
                 method: 99,
             },
-        })
+        ))
         .expect("alive route");
     Listener::bind(config(0), None, None, tables, caller, fast_limits()).expect("listener binds")
 }

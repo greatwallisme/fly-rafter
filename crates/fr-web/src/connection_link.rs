@@ -174,6 +174,7 @@ impl ConnectionLink {
             status,
             headers,
             body,
+            body_stream: None,
         }))
     }
 
@@ -246,6 +247,7 @@ fn response_from_value(value: &Value) -> Result<RouteReply, String> {
         status,
         headers,
         body,
+        body_stream: None,
     })
 }
 

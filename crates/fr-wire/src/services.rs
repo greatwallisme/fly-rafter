@@ -1642,6 +1642,20 @@ pub mod web_server {
     pub const SERVICE_NAME: &str = "webServer";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// Register one named route (`{kind, path, handler, bodyMode?}`).
+    pub const METHOD_REGISTER_ROUTE: u32 = 12;
+    /// Register one exact-path upgrade route (`{path, handler}`).
+    pub const METHOD_REGISTER_UPGRADE: u32 = 13;
+    /// Claim the fallback seat (`Endpoint`).
+    pub const METHOD_CLAIM_FALLBACK: u32 = 14;
+    /// Release the fallback seat.
+    pub const METHOD_RELEASE_FALLBACK: u32 = 15;
+    /// Append one index-injection contributor (`Endpoint`).
+    pub const METHOD_ADD_CONTRIBUTOR: u32 = 16;
+    /// Append one raw index tap (`Endpoint`).
+    pub const METHOD_ADD_TAP: u32 = 17;
+    /// Render one index body (the structured rows and taps).
+    pub const METHOD_RENDER_INDEX: u32 = 18;
 }
 
 /// The `'webApp'` service face (owner crate `fr-web`, appendix v3 §9.1).
@@ -1734,12 +1748,57 @@ pub mod typert_gateway {
 
 /// The `'webApi'` marker service face (owner crate `fr-web-api`,
 /// appendix v3 §9.1: RPC adapter aggregate + exact routes).
+///
+/// W1-d adds the exact-route dispatch face the carrier reaches per `/api`
+/// request, the chunk-pull face a large response body rides (the dougong 16 MiB
+/// single-reply ceiling), the streaming request-body face a `streaming` route
+/// receives chunk by chunk, and the body-cursor cancellation face. The RPC
+/// method registry lands with W2.
 pub mod web_api {
     /// The provided service name consumers call.
     pub const SERVICE_NAME: &str = "webApi";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// One exact-route dispatch: the `RouteRequest` document in, one
+    /// `RouteReply` out (whose `bodyStream` cursor a large body is pulled from).
+    pub const METHOD_DISPATCH: u32 = 1;
+    /// `{chunkId}` → `{data: base64, end}` — pull one response-body chunk.
+    pub const METHOD_BODY_CHUNK: u32 = 2;
+    /// `{chunkId}` → `{}` — release one response-body cursor (the carrier's
+    /// write failed or the client went away).
+    pub const METHOD_CANCEL_BODY: u32 = 3;
+    /// One streaming request-body frame: `{route, seq, chunk: base64, end}` →
+    /// `{ack, response?}` (a `streaming` route's handler face).
+    pub const METHOD_BODY_FRAME: u32 = 4;
+    /// Register the exact routes this artifact owns on the carrier's
+    /// `webServer` (the attach handshake; `{}` → `{registered: n}`).
+    pub const METHOD_REGISTER_ROUTES: u32 = 5;
+    /// The path `/api/file` (the inline file/image read).
+    pub const PATH_FILE: &str = "/api/file";
+    /// The path `/api/session.export` (the session-log ZIP).
+    pub const PATH_SESSION_EXPORT: &str = "/api/session.export";
+    /// The path `/api/present.host` (the deliverables desktop metadata).
+    pub const PATH_PRESENT_HOST: &str = "/api/present.host";
+    /// The path `/api/present.open` (open a presented file).
+    pub const PATH_PRESENT_OPEN: &str = "/api/present.open";
+    /// The path `/api/changes.summary` (one announced change summary).
+    pub const PATH_CHANGES_SUMMARY: &str = "/api/changes.summary";
+    /// The path `/api/changes.open` (open a changed file).
+    pub const PATH_CHANGES_OPEN: &str = "/api/changes.open";
+    /// The path `/api/changes.diff` (one file's comparison).
+    pub const PATH_CHANGES_DIFF: &str = "/api/changes.diff";
+    /// The response-body chunk ceiling (256 KiB; each `body-chunk` reply stays
+    /// far below the 16 MiB single-reply cap).
+    pub const BODY_CHUNK_BYTES: usize = 256 * 1024;
 }
+
+/// The `web/api/attach` event name.
+///
+/// `fr-web` emits it once after every row commits (the W1-b
+/// `web/connection/attach` precedent), so `fr-web-api` can register its exact
+/// routes on the now-committed `webServer` owner — the activation-time lazy
+/// wiring the W0 descriptor pins without a static `webServer` edge.
+pub const WEB_API_ATTACH_EVENT: &str = "web/api/attach";
 
 /// The `'remoteAccess'` service face (owner crate `fr-remote-access`,
 /// appendix v3 §7). The action verb `remoteAccess/follow` is camelCase

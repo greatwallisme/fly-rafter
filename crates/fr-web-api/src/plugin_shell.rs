@@ -1,12 +1,39 @@
 // Rust guideline compliant 2026-11-23
-//! The C-ABI dylib plugin shell for `fr-web-api` (W0 skeleton).
+//! The C-ABI dylib plugin shell for `fr-web-api` (appendix v3 §8.2/§9.1 B-case
+//! row 4).
 //!
-//! The fr-web-api artifact surface: the RPC adapter aggregate (session namespace 19 methods, commands.execute, goals seven, userQuestions answer/attachWait, skills/fileReferences lists) and the exact HTTP routes (/api/file, /api/session.export, uploadFileBinary, five deliverables routes). Domain services are injected per their own rows.
+//! The artifact provides `webApi`, statically injects `connection` and
+//! `typertGateway` plus the domain reads it needs (`fs`, `attachments`,
+//! `session-persistence`) — appendix §9.1's row — and listens for the
+//! `web/api/attach` event the `fr-web` entry emits after every row is
+//! committed. On that event it `grant`s the `webApi` service to the now-committed
+//! `webServer` owner and registers its exact routes, so the carrier can reach
+//! the handlers one direction per request (a dylib instance call is closed to
+//! re-entry, so the carrier never calls back from inside one request).
+//!
+//! The faces the carrier calls: `dispatch` (one request document → one reply,
+//! whose `bodyStream` cursor a large body is pulled from), `body-chunk` /
+//! `cancel-body` (the cursor pull and release), and `body-frame` (a streaming
+//! route's request-body chunk). The RPC method registry lands with W2.
+
+use std::io::Write as _;
+use std::sync::Mutex;
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+
+use fr_wire::services::web_api;
+use fr_wire::web::{RouteReply, RouteRequest};
+
+use crate::bodies::BodyStore;
+use crate::export::{ExportFailure, export_archive, export_failure_text, parse_export_query};
+use crate::routes::{
+    Coordinates, FileRequest, changes_unavailable, handle_file, open_deliverable, present_host,
+};
+use crate::services::{Services, WireServices};
+use crate::wire_link::WireLink;
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-web-api";
@@ -14,29 +41,101 @@ pub const PLUGIN_NAME: &str = "fr-web-api";
 /// Every service this artifact provides.
 pub const PROVIDED_SERVICES: &[&str] = &["webApi"];
 
-/// Every service this artifact injects (descriptor static edges).
-pub const INJECTED_SERVICES: &[&str] = &["connection", "typertGateway"];
+/// Every service this artifact injects (descriptor static edges; appendix v3
+/// §9.1 row 4: `connection`, `typertGateway` + the domain reads).
+pub const INJECTED_SERVICES: &[&str] = &[
+    "connection",
+    "typertGateway",
+    "fs",
+    "attachments",
+    "session-persistence",
+];
 
 /// Method selector: face metadata echo.
-pub const METHOD_DESCRIBE: u32 = 0;
+pub const METHOD_DESCRIBE: u32 = web_api::METHOD_DESCRIBE;
+/// Method selector: one exact-route dispatch.
+pub const METHOD_DISPATCH: u32 = web_api::METHOD_DISPATCH;
+/// Method selector: pull one response-body chunk.
+pub const METHOD_BODY_CHUNK: u32 = web_api::METHOD_BODY_CHUNK;
+/// Method selector: release one response-body cursor.
+pub const METHOD_CANCEL_BODY: u32 = web_api::METHOD_CANCEL_BODY;
+/// Method selector: one streaming request-body frame.
+pub const METHOD_BODY_FRAME: u32 = web_api::METHOD_BODY_FRAME;
+/// Method selector: register the exact routes on the carrier.
+pub const METHOD_REGISTER_ROUTES: u32 = web_api::METHOD_REGISTER_ROUTES;
+
+/// The attach event id the descriptor's `listen` map binds.
+const EVENT_ATTACH: u32 = 1;
+
+/// The default `/api/file` single-file cap when the attachment limits face is
+/// unreachable (the 20 MiB image limit, `fr-attachment`'s default).
+const DEFAULT_MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The default export compression level (dsh `DEFAULT_SESSION_LOG_COMPRESSION_LEVEL`).
+const DEFAULT_EXPORT_COMPRESSION_LEVEL: i32 = 6;
 
 /// The static descriptor the loader consumes.
-fn descriptor_json() -> String {
-    json!({
+fn descriptor_bytes() -> Vec<u8> {
+    let value = json!({
         "name": PLUGIN_NAME,
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": {},
-    })
-    .to_string()
+        "listen": { fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_ATTACH },
+    });
+    serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec())
 }
 
-/// The shell state; the W0 skeleton carries no service logic yet.
+/// The shell state: the copied vtable, the cursor table, the attached flag, and
+/// the declared row config.
 #[derive(Debug)]
 pub struct ShellState {
-    /// One copied host vtable (kept for the slice implementations).
-    pub host: Option<HostExports>,
+    /// One copied host vtable (the wire link rides it).
+    host: Option<HostExports>,
+    /// The body-cursor table behind one mutex (the carrier serializes pulls
+    /// per connection, so a frame round trip is atomic).
+    bodies: Mutex<BodyStore>,
+    /// Whether the attach handshake has run (routes registered).
+    attached: bool,
+    /// The declared row config captured at setup (`export-compression-level`).
+    config: Value,
+}
+
+impl ShellState {
+    /// A fresh shell.
+    #[must_use]
+    pub fn new(host: Option<HostExports>, config: Value) -> Self {
+        Self {
+            host,
+            bodies: Mutex::new(BodyStore::default()),
+            attached: false,
+            config,
+        }
+    }
+
+    fn bodies(&self) -> std::sync::MutexGuard<'_, BodyStore> {
+        self.bodies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The export compression level from the row config (0–9, default 6).
+    fn export_compression_level(&self) -> i32 {
+        self.config
+            .get("export-compression-level")
+            .and_then(Value::as_i64)
+            .and_then(|level| i32::try_from(level).ok())
+            .filter(|level| (0..=9).contains(level))
+            .unwrap_or(DEFAULT_EXPORT_COMPRESSION_LEVEL)
+    }
+}
+
+/// The services view over the copied vtable (built per call; cheap).
+const fn services_for(link: &WireLink, max_file_bytes: u64) -> WireServices<'_> {
+    WireServices {
+        link,
+        max_file_bytes,
+    }
 }
 
 /// Dispatches one inbound method call.
@@ -44,18 +143,261 @@ pub struct ShellState {
 /// # Errors
 ///
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec<u8>, String> {
+pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     match method {
-        METHOD_DESCRIBE => serde_json::to_vec(&json!({
-            "name": PLUGIN_NAME,
-            "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
-            "abiVersion": ABI_VERSION,
-        }))
-        .map_err(|error| format!("describe encode: {error}")),
-        other => Err(format!(
-            "unknown {PLUGIN_NAME} method {other} (skeleton state)"
-        )),
+        METHOD_DESCRIBE => describe(),
+        METHOD_DISPATCH => dispatch_route(state, payload),
+        METHOD_BODY_CHUNK => body_chunk(state, payload),
+        METHOD_CANCEL_BODY => cancel_body(state, payload),
+        METHOD_BODY_FRAME => body_frame(payload),
+        METHOD_REGISTER_ROUTES => register_routes(state),
+        other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
+}
+
+fn describe() -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&json!({
+        "name": PLUGIN_NAME,
+        "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
+        "abiVersion": ABI_VERSION,
+    }))
+    .map_err(|error| format!("describe encode: {error}"))
+}
+
+/// The link over the copied vtable (the pre-attach arm refuses).
+fn link_of(state: &ShellState) -> Result<WireLink, String> {
+    let host = state
+        .host
+        .ok_or_else(|| format!("{PLUGIN_NAME}: no host vtable copied"))?;
+    Ok(WireLink::new(host))
+}
+
+/// Dispatches one exact-route request to its handler by pathname.
+fn dispatch_route(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: RouteRequest =
+        serde_json::from_slice(payload).map_err(|error| format!("dispatch decode: {error}"))?;
+    let link = link_of(state)?;
+    let max_file_bytes = max_file_bytes(&link);
+    let services = services_for(&link, max_file_bytes);
+    let reply = route_reply(state, &services, &request)?;
+    serde_json::to_vec(&reply).map_err(|error| format!("dispatch reply encode: {error}"))
+}
+
+/// The max `/api/file` size (the attachment image limit, else the default).
+fn max_file_bytes(link: &WireLink) -> u64 {
+    link.require(
+        fr_wire::services::attachments::SERVICE_NAME,
+        fr_wire::services::attachments::METHOD_IMAGE_LIMITS,
+        b"{}",
+    )
+    .ok()
+    .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+    .and_then(|document| document.get("maxImageBytes").and_then(Value::as_u64))
+    .unwrap_or(DEFAULT_MAX_FILE_BYTES)
+}
+
+/// Routes one request document to its handler by pathname.
+fn route_reply(
+    state: &ShellState,
+    services: &dyn Services,
+    request: &RouteRequest,
+) -> Result<RouteReply, String> {
+    match request.path.as_str() {
+        web_api::PATH_FILE => {
+            let file = FileRequest {
+                path: request.query_param("path"),
+                head: request.method.eq_ignore_ascii_case("HEAD"),
+            };
+            let mut bodies = state.bodies();
+            handle_file(services, &mut bodies, &file)
+        }
+        web_api::PATH_SESSION_EXPORT => Ok(export_reply(state, services, request)),
+        web_api::PATH_PRESENT_HOST => Ok(present_host(&host_name())),
+        web_api::PATH_PRESENT_OPEN | web_api::PATH_CHANGES_OPEN => {
+            Ok(open_deliverable(&coordinates(request)))
+        }
+        web_api::PATH_CHANGES_SUMMARY | web_api::PATH_CHANGES_DIFF => {
+            Ok(changes_unavailable(&coordinates(request)))
+        }
+        other => Err(format!("{PLUGIN_NAME}: no handler for {other}")),
+    }
+}
+
+/// The `/api/session.export` reply (a ZIP; a large archive rides a cursor).
+fn export_reply(state: &ShellState, services: &dyn Services, request: &RouteRequest) -> RouteReply {
+    let query = match parse_export_query(&request.query) {
+        Ok(query) => query,
+        Err(failure) => return export_failure_reply(&failure),
+    };
+    match export_archive(services, &query, state.export_compression_level()) {
+        Ok(bytes) => {
+            let filename = crate::export::zip_filename(&query.session_id);
+            let mut reply = RouteReply {
+                status: 200,
+                headers: vec![
+                    ("content-type".to_owned(), "application/zip".to_owned()),
+                    (
+                        "content-disposition".to_owned(),
+                        format!("attachment; filename=\"{filename}\""),
+                    ),
+                    ("content-length".to_owned(), bytes.len().to_string()),
+                ],
+                body: String::new(),
+                body_stream: None,
+            };
+            if request.method.eq_ignore_ascii_case("HEAD") {
+                return reply;
+            }
+            if bytes.len() <= web_api::BODY_CHUNK_BYTES {
+                reply.body = fr_wire::base64::encode_base64(&bytes);
+            } else {
+                reply.body_stream = Some(state.bodies().store(bytes));
+            }
+            reply
+        }
+        Err(failure) => export_failure_reply(&failure),
+    }
+}
+
+/// One export failure reply (the status + verbatim text; no host path).
+fn export_failure_reply(failure: &ExportFailure) -> RouteReply {
+    let (text, status) = export_failure_text(failure);
+    crate::routes::text_reply(status, text)
+}
+
+/// One body-chunk pull (`{chunkId}` → `{data, end}`).
+fn body_chunk(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("body-chunk decode: {error}"))?;
+    let cursor = document
+        .get("chunkId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "body-chunk payload requires chunkId".to_owned())?;
+    let chunk = state.bodies().pull(cursor, web_api::BODY_CHUNK_BYTES);
+    serde_json::to_vec(&json!({
+        "data": fr_wire::base64::encode_base64(&chunk.data),
+        "end": chunk.end,
+    }))
+    .map_err(|error| format!("body-chunk reply encode: {error}"))
+}
+
+/// One body-cursor release (`{chunkId}` → `{}`).
+fn cancel_body(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("cancel-body decode: {error}"))?;
+    if let Some(cursor) = document.get("chunkId").and_then(Value::as_str) {
+        state.bodies().cancel(cursor);
+    }
+    Ok(b"{}".to_vec())
+}
+
+/// One streaming request-body frame (`{seq, chunk, end}` → `{ack, response?}`).
+///
+/// W1-d ships the mechanism only (no upload route); the face is honest about
+/// receiving body chunks and answers `ack` until an upload route wires a
+/// consumer in W2. The carrier never reaches this face for the buffered routes
+/// (`/api/file`, `/api/session.export`).
+fn body_frame(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("body-frame decode: {error}"))?;
+    // The frame shape is validated so a malformed carrier frame fails loud.
+    let has_seq = document.get("seq").and_then(Value::as_u64).is_some();
+    let has_end = document.get("end").and_then(Value::as_bool).is_some();
+    if !has_seq || !has_end {
+        return Err("body-frame payload requires seq and end".to_owned());
+    }
+    serde_json::to_vec(&json!({ "ack": true }))
+        .map_err(|error| format!("body-frame reply encode: {error}"))
+}
+
+/// Registers the exact routes on the carrier's `webServer` (the attach
+/// handshake reachable as a method too, for a late attach replay).
+fn register_routes(state: &ShellState) -> Result<Vec<u8>, String> {
+    let count = register_on_carrier(state)?;
+    serde_json::to_vec(&json!({ "registered": count }))
+        .map_err(|error| format!("register-routes reply encode: {error}"))
+}
+
+/// The exact routes this artifact owns (path, allowed methods).
+const ROUTES: &[(&str, &[&str])] = &[
+    (web_api::PATH_FILE, &["GET", "HEAD"]),
+    (web_api::PATH_SESSION_EXPORT, &["GET", "HEAD"]),
+    (web_api::PATH_PRESENT_HOST, &["GET"]),
+    (web_api::PATH_PRESENT_OPEN, &["GET", "POST"]),
+    (web_api::PATH_CHANGES_SUMMARY, &["GET"]),
+    (web_api::PATH_CHANGES_OPEN, &["GET", "POST"]),
+    (web_api::PATH_CHANGES_DIFF, &["GET"]),
+];
+
+/// Registers every owned exact route on the carrier's `webServer` via the
+/// `register-route` face, answering the count registered.
+///
+/// # Errors
+///
+/// A missing vtable or a refused registration.
+fn register_on_carrier(state: &ShellState) -> Result<usize, String> {
+    let link = link_of(state)?;
+    for (path, _methods) in ROUTES {
+        let request = json!({
+            "kind": "exact",
+            "path": path,
+            "handler": { "service": web_api::SERVICE_NAME, "method": METHOD_DISPATCH },
+            "bodyMode": "buffered",
+        });
+        let bytes = serde_json::to_vec(&request)
+            .map_err(|error| format!("register-route encode: {error}"))?;
+        link.require(
+            fr_wire::services::web_server::SERVICE_NAME,
+            fr_wire::services::web_server::METHOD_REGISTER_ROUTE,
+            &bytes,
+        )?;
+    }
+    Ok(ROUTES.len())
+}
+
+/// The deliverables coordinates from one request's query.
+fn coordinates(request: &RouteRequest) -> Coordinates {
+    Coordinates {
+        session_id: request.query_param("sessionId"),
+        seq: request.query_param("seq"),
+        index: request.query_param("index"),
+    }
+}
+
+/// The serving Host name (the `present.host` `name`, dsh `hostname()`); a
+/// failure falls back to `localhost`.
+#[must_use]
+pub fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .ok()
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "localhost".to_owned())
+}
+
+/// The `web/api/attach` handler: grant the API face to the committed
+/// `webServer` owner, then register the exact routes.
+///
+/// # Errors
+///
+/// A failed grant or a refused route registration returns the failure (the
+/// grant is mandatory: `fr-web` would otherwise call an ungranted endpoint).
+fn attach(state: &mut ShellState) -> Result<(), String> {
+    let link = link_of(state)?;
+    // Grant the webApi face to the now-committed webServer owner BEFORE
+    // registering, so a failed grant leaves no half-built state.
+    link.grant(
+        fr_wire::services::web_server::SERVICE_NAME,
+        PROVIDED_SERVICES[0],
+    )?;
+    register_on_carrier(state)?;
+    state.attached = true;
+    Ok(())
 }
 
 unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
@@ -69,9 +411,9 @@ unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i
 }
 
 unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
-    let text = descriptor_json();
+    let text = descriptor_bytes();
     // SAFETY: same host buffer contract as `plugin_name`.
-    if unsafe { write_out(text.as_bytes(), out, cap, len) } {
+    if unsafe { write_out(&text, out, cap, len) } {
         STATUS_OK
     } else {
         STATUS_CAPACITY
@@ -80,8 +422,8 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     let host = if host.is_null() {
         None
@@ -90,7 +432,15 @@ unsafe extern "C" fn setup(
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(unsafe { *host })
     };
-    Box::into_raw(Box::new(ShellState { host })).cast::<std::ffi::c_void>()
+    let config = if config_len == 0 || config.is_null() {
+        Value::Null
+    } else {
+        // SAFETY: `config_len` is nonzero and `config` non-null, valid for
+        // `config_len` readable bytes per the host contract.
+        let slice = unsafe { std::slice::from_raw_parts(config, config_len) };
+        serde_json::from_slice(slice).unwrap_or(Value::Null)
+    };
+    Box::into_raw(Box::new(ShellState::new(host, config))).cast::<std::ffi::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -105,13 +455,13 @@ unsafe extern "C" fn call(
     if handle.is_null() {
         return STATUS_FAILED;
     }
-    // The host contract delivers `in_data` valid for `in_len` readable
-    // bytes; an empty payload arrives as null/0.
+    // The host contract delivers `in_data` valid for `in_len` readable bytes;
+    // an empty payload arrives as null/0.
     let payload: &[u8] = if in_len == 0 || in_data.is_null() {
         &[]
     } else {
-        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid
-        // for `in_len` readable bytes per the host contract.
+        // SAFETY: `in_len` is nonzero and `in_data` non-null here, valid for
+        // `in_len` readable bytes per the host contract.
         unsafe { std::slice::from_raw_parts(in_data, in_len) }
     };
     // SAFETY: the handle was produced by `setup` and is valid until the
@@ -135,19 +485,40 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
     _in_data: *const u8,
     _in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared in the W0 skeleton.
-    STATUS_FAILED
+    if handle.is_null() || event != EVENT_ATTACH {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle was produced by `setup` and stays valid until
+    // `teardown`; the host serializes calls per the export-table contract.
+    // A mutable reference is needed to flip the attached flag.
+    let state = unsafe { &mut *(handle.cast::<ShellState>()) };
+    match attach(state) {
+        Ok(()) => {
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(br#"{"attached":true}"#, out, cap, out_len) };
+            STATUS_OK
+        }
+        Err(error) => {
+            // The refusal reason must reach stderr: the dylib ABI has no
+            // refusal-text channel (the projection-cache warn-sink precedent).
+            let _ = writeln!(std::io::stderr(), "{PLUGIN_NAME}: attach failed: {error}");
+            let body = json!({ "error": error }).to_string();
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+            STATUS_FAILED
+        }
+    }
 }
 
 const unsafe extern "C" fn on_next(
@@ -168,7 +539,10 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         return;
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
-    drop(unsafe { Box::from_raw(handle.cast::<ShellState>()) });
+    let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Drop every live body cursor before the artifact goes away.
+    state.bodies().clear();
+    drop(state);
 }
 
 /// Export table for the `fr-web-api` dylib artifact.
@@ -186,24 +560,40 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch};
+    use super::{
+        INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, ROUTES, ShellState, descriptor_bytes,
+        dispatch, export_reply, host_name,
+    };
+    use crate::services::{FileInfo, FsTarget, Services};
+    use fr_wire::web::RouteRequest;
+    use serde_json::Value;
 
     fn bare_state() -> ShellState {
-        ShellState { host: None }
+        ShellState::new(None, Value::Null)
     }
 
     #[test]
-    fn descriptor_declares_the_w0_row_shape() {
-        let value: serde_json::Value =
-            serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
+    fn attach_event_registers_exact_routes_without_a_webserver_static_edge() {
+        // The attach event is bound in the descriptor, the static inject set
+        // never carries a webServer edge (the routes register over the lazy
+        // grant at attach), and the artifact owns all seven exact routes.
+        let value: Value = serde_json::from_slice(&descriptor_bytes()).expect("descriptor is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
+        assert_eq!(value["inject"], serde_json::json!(INJECTED_SERVICES));
+        assert_eq!(value["listen"]["web/api/attach"], 1);
+        assert!(!INJECTED_SERVICES.contains(&"webServer"));
+        // Every owned route dispatches to the one webApi#dispatch face, which is
+        // what `register_on_carrier` registers after the grant.
+        for (path, _methods) in ROUTES {
+            assert!(path.starts_with("/api/"), "{path}");
+        }
     }
 
     #[test]
     fn describe_reports_the_first_provided_service() {
         let reply = dispatch(&bare_state(), 0, b"").expect("describe succeeds");
-        let value: serde_json::Value = serde_json::from_slice(&reply).expect("describe is JSON");
+        let value: Value = serde_json::from_slice(&reply).expect("describe is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["service"], PROVIDED_SERVICES[0]);
     }
@@ -212,5 +602,133 @@ mod tests {
     fn unknown_methods_fail_loud() {
         let error = dispatch(&bare_state(), 99, b"").expect_err("unknown method fails");
         assert!(error.contains("unknown"), "{error}");
+    }
+
+    #[test]
+    fn the_exact_routes_cover_file_export_and_deliverables() {
+        let paths: Vec<&str> = ROUTES.iter().map(|(path, _)| *path).collect();
+        assert!(paths.contains(&"/api/file"));
+        assert!(paths.contains(&"/api/session.export"));
+        assert!(paths.contains(&"/api/present.host"));
+        assert!(paths.contains(&"/api/present.open"));
+        assert!(paths.contains(&"/api/changes.summary"));
+        assert!(paths.contains(&"/api/changes.open"));
+        assert!(paths.contains(&"/api/changes.diff"));
+        assert_eq!(paths.len(), 7);
+    }
+
+    #[test]
+    fn body_chunk_before_store_answers_a_terminal_chunk() {
+        let state = bare_state();
+        let reply = dispatch(
+            &state,
+            super::METHOD_BODY_CHUNK,
+            br#"{"chunkId":"missing"}"#,
+        )
+        .expect("body-chunk");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["end"], true);
+        assert_eq!(value["data"], "");
+    }
+
+    #[test]
+    fn cancel_body_of_an_unknown_cursor_is_a_no_op() {
+        let state = bare_state();
+        let reply = dispatch(&state, super::METHOD_CANCEL_BODY, br#"{"chunkId":"x"}"#)
+            .expect("cancel-body");
+        assert_eq!(reply, b"{}");
+    }
+
+    #[test]
+    fn body_frame_requires_seq_and_end() {
+        let state = bare_state();
+        dispatch(&state, super::METHOD_BODY_FRAME, br#"{"chunk":""}"#)
+            .expect_err("missing seq/end refuses");
+        let reply = dispatch(
+            &state,
+            super::METHOD_BODY_FRAME,
+            br#"{"seq":0,"chunk":"","end":true}"#,
+        )
+        .expect("valid frame");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["ack"], true);
+    }
+
+    #[test]
+    fn presents_host_name_is_non_empty() {
+        assert_ne!(host_name(), "");
+    }
+
+    #[test]
+    fn export_compression_level_reads_the_row_config() {
+        let state = ShellState::new(None, serde_json::json!({ "export-compression-level": 3 }));
+        assert_eq!(state.export_compression_level(), 3);
+        // Out of range falls back to the default.
+        let out_of_range =
+            ShellState::new(None, serde_json::json!({ "export-compression-level": 42 }));
+        assert_eq!(out_of_range.export_compression_level(), 6);
+        assert_eq!(bare_state().export_compression_level(), 6);
+    }
+
+    /// A `Services` fake answering one stored session log (the export HEAD
+    /// path reads it to a ZIP whose size the HEAD headers report).
+    struct FakeSession;
+    impl Services for FakeSession {
+        fn fs_resolve(&self, _p: &str) -> Result<Result<FsTarget, String>, String> {
+            Err("unused".to_owned())
+        }
+        fn fs_stat(&self, _t: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+            Err("unused".to_owned())
+        }
+        fn fs_read_bytes(&self, _t: &FsTarget, _m: u64) -> Result<Result<Vec<u8>, String>, String> {
+            Err("unused".to_owned())
+        }
+        fn max_file_bytes(&self) -> u64 {
+            0
+        }
+        fn content_type(&self, _p: &str) -> String {
+            "application/octet-stream".to_owned()
+        }
+        fn session_export_text(&self, _id: &str) -> Result<Option<String>, String> {
+            Ok(Some("{\"type\":\"session\"}\n".to_owned()))
+        }
+        fn list_session_headers(&self) -> Result<Vec<crate::services::SessionHeaderRow>, String> {
+            Ok(Vec::new())
+        }
+        fn read_file_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+            Err("unused".to_owned())
+        }
+        fn read_image_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    #[test]
+    fn export_route_head_keeps_headers_and_drops_body() {
+        let state = ShellState::new(None, Value::Null);
+        let head = RouteRequest {
+            method: "HEAD".to_owned(),
+            path: "/api/session.export".to_owned(),
+            query: "sessionId=s1".to_owned(),
+            headers: Vec::new(),
+            body: String::new(),
+        };
+        let reply = export_reply(&state, &FakeSession, &head);
+        assert_eq!(reply.status, 200);
+        assert!(reply.body.is_empty(), "HEAD carries no body");
+        assert!(reply.body_stream.is_none(), "HEAD opens no cursor");
+        assert_eq!(reply.header("content-type"), Some("application/zip"));
+        assert!(reply.header("content-disposition").is_some());
+        // The GET sibling inlines a small archive body (or opens a cursor).
+        let get = RouteRequest {
+            method: "GET".to_owned(),
+            ..head
+        };
+        let reply = export_reply(&state, &FakeSession, &get);
+        assert_eq!(reply.status, 200);
+        assert!(
+            !reply.body.is_empty() || reply.body_stream.is_some(),
+            "GET carries the archive"
+        );
     }
 }

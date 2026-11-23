@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 
-use super::body::{BodyLimits, read_body};
+use super::body::{BodyLimits, read_body, read_body_stream};
 use super::head::{Head, HeadLimits, HeadRead, decode_path, read_head, split_target};
-use super::response::{Response, write_response};
+use super::response::{Response, write_head_only, write_response};
 use crate::config::ListenerConfig;
 use crate::connection_link::{Admit, ConnectionLink, IndexAuth, now_millis, request_document};
 use crate::documents::{RouteReply, RouteRequest};
@@ -58,8 +58,12 @@ impl LoopLimits {
 
 /// What one route dispatch produced.
 enum Dispatch {
-    /// A response to write.
+    /// A response to write (its body is already in memory).
     Reply(Response),
+    /// A response whose body is pulled in chunks from `webApi#body-chunk`
+    /// (the dougong 16 MiB single-reply ceiling; appendix v3 §4.4). The
+    /// first tuple element is the head, the second the cursor.
+    Streamed(Response, String),
     /// The connection was upgraded (or destroyed); the worker is done.
     Detached,
 }
@@ -440,31 +444,16 @@ fn request_loop(
         let Some(stream) = slot.as_mut() else {
             return Ok(());
         };
-        stream.set_read_timeout(Some(shared.limits.keep_alive));
-        let head = match read_head(stream, buffer, &shared.limits.head) {
-            Ok(HeadRead::Head(head)) => head,
-            Ok(HeadRead::Closed) => return Ok(()),
-            Err(error) => {
-                write_error(stream, error.status, shared)?;
-                return Ok(());
-            }
+        let Some(parsed) = parse_request_head(stream, buffer, shared)? else {
+            return Ok(());
         };
-        let keep_alive = head.keep_alive();
-        let (pathname, query) = split_target(&head.target);
-        let decoded = match decode_path(pathname) {
-            Ok(path) => path,
-            Err(error) => {
-                write_error(stream, error.status, shared)?;
-                return Ok(());
-            }
-        };
-        let framing = match head.body_framing() {
-            Ok(framing) => framing,
-            Err(error) => {
-                write_error(stream, error.status, shared)?;
-                return Ok(());
-            }
-        };
+        let Parsed {
+            head,
+            decoded,
+            query,
+            framing,
+            keep_alive,
+        } = parsed;
         if head.expects_continue() && framing != super::head::Framing::Empty {
             stream
                 .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
@@ -477,30 +466,59 @@ fn request_loop(
         // after the admit passes). Only the /api prefix is gated here: the
         // `/connect` exchange and the index gate carry their own auth.
         if is_api_path(&decoded)
-            && let Some(early) = early_api_gate(shared, &head, &decoded, query)
+            && let Some(early) = early_api_gate(shared, &head, &decoded, &query)
         {
             match early {
                 Dispatch::Detached => return Ok(()),
-                Dispatch::Reply(response) => {
+                // `early_api_gate` answers only whole-body refusals (401/403/413).
+                Dispatch::Reply(response) | Dispatch::Streamed(response, _) => {
                     write_response(stream, &head, shared.config.gzip.as_ref(), response)
                         .map_err(|error| format!("response write: {error}"))?;
                 }
             }
-            if !keep_alive {
-                return Ok(());
-            }
-            continue;
+            // A refused `/api` request never read its body, so the connection
+            // cannot carry another request without a framing desync: destroy it
+            // rather than reuse it (the buffered 413 arm also answered
+            // `connection: close`). The client reconnects.
+            return Ok(());
         }
         stream.set_read_timeout(Some(shared.limits.keep_alive));
-        // The /api bridge buffers under the connection row's cap (300 MiB by
-        // default), not the W1-a route ceiling; every other seat keeps the
-        // small buffered ceiling.
-        let mut body_limits = shared.limits.body;
-        if is_api_path(&decoded)
-            && let Some(link) = shared.connection_snapshot()
-            && let Ok(limits) = link.limits()
-        {
-            body_limits.max_bytes = limits.max_request_body_bytes;
+        let body_limits = resolve_body_limits(shared, &decoded);
+        // A streaming `/api` route declares its body-mode; the carrier reads the
+        // declaration BEFORE any body byte (appendix v3 §4.4) and pumps the body
+        // to the handler chunk by chunk. Every other seat buffers.
+        if let Some(handler) = streaming_handler(shared, &decoded) {
+            match pump_streaming_body(
+                stream,
+                buffer,
+                framing,
+                body_limits,
+                shared.caller.as_ref(),
+                &handler,
+                shared,
+            ) {
+                Err(error) => {
+                    write_error(stream, error.status, shared)?;
+                    return Ok(());
+                }
+                Ok(PumpedBody::Early(response)) => {
+                    let Some(stream) = slot.as_mut() else {
+                        return Ok(());
+                    };
+                    write_response(stream, &head, shared.config.gzip.as_ref(), response)
+                        .map_err(|error| format!("response write: {error}"))?;
+                    // The response started before the request body finished.
+                    return Ok(());
+                }
+                Ok(PumpedBody::Complete) => {
+                    // A streaming route answers nothing further; its outcome
+                    // rode the early-response arm. Keep the connection alive.
+                    if !keep_alive {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            }
         }
         let body = match read_body(stream, buffer, framing, &body_limits) {
             Ok(body) => body,
@@ -512,25 +530,97 @@ fn request_loop(
         let request = RouteRequest {
             method: head.method.clone(),
             path: decoded,
-            query: query.to_owned(),
+            query,
             headers: head.headers.clone(),
             body: base64_encode(&body),
         };
         // `stream` is borrowed for the request read above; re-borrow it after
         // the dispatch (which may have taken it into an upgrade loop).
         let reply = dispatch(shared, &head, &request, slot);
-        let Dispatch::Reply(response) = reply else {
-            return Ok(());
+        let (response, cursor) = match reply {
+            Dispatch::Reply(response) => (response, None),
+            Dispatch::Streamed(response, cursor) => (response, Some(cursor)),
+            Dispatch::Detached => return Ok(()),
         };
         let Some(stream) = slot.as_mut() else {
             return Ok(());
         };
-        write_response(stream, &head, shared.config.gzip.as_ref(), response)
-            .map_err(|error| format!("response write: {error}"))?;
-        if !keep_alive {
+        let reusable = write_dispatched(stream, &head, response, cursor.as_deref(), shared)?;
+        if !reusable || !keep_alive {
             return Ok(());
         }
     }
+}
+
+/// One parsed request head: the head, its decoded path, the raw query, the body
+/// framing, and the keep-alive decision.
+struct Parsed {
+    head: Head,
+    decoded: String,
+    query: String,
+    framing: super::head::Framing,
+    keep_alive: bool,
+}
+
+/// Reads and parses one request head, writing the error response and answering
+/// `None` when the head is closed or refused.
+fn parse_request_head(
+    stream: &mut Stream,
+    buffer: &mut Vec<u8>,
+    shared: &Shared,
+) -> Result<Option<Parsed>, String> {
+    stream.set_read_timeout(Some(shared.limits.keep_alive));
+    let head = match read_head(stream, buffer, &shared.limits.head) {
+        Ok(HeadRead::Head(head)) => head,
+        Ok(HeadRead::Closed) => return Ok(None),
+        Err(error) => {
+            write_error(stream, error.status, shared)?;
+            return Ok(None);
+        }
+    };
+    let keep_alive = head.keep_alive();
+    let (pathname, query) = split_target(&head.target);
+    let query = query.to_owned();
+    let decoded = match decode_path(pathname) {
+        Ok(path) => path,
+        Err(error) => {
+            write_error(stream, error.status, shared)?;
+            return Ok(None);
+        }
+    };
+    let framing = match head.body_framing() {
+        Ok(framing) => framing,
+        Err(error) => {
+            write_error(stream, error.status, shared)?;
+            return Ok(None);
+        }
+    };
+    Ok(Some(Parsed {
+        head,
+        decoded,
+        query,
+        framing,
+        keep_alive,
+    }))
+}
+
+/// Writes one dispatched response: a streamed body is pulled through its
+/// cursor, a plain body is written whole. Answers whether the keep-alive loop
+/// may reuse the connection (false when the response was close-delimited or a
+/// streamed write failed mid-way).
+fn write_dispatched(
+    stream: &mut Stream,
+    head: &Head,
+    response: Response,
+    cursor: Option<&str>,
+    shared: &Shared,
+) -> Result<bool, String> {
+    if let Some(cursor) = cursor {
+        return write_streamed_body(stream, head, response, shared, cursor);
+    }
+    write_response(stream, head, shared.config.gzip.as_ref(), response)
+        .map_err(|error| format!("response write: {error}"))?;
+    Ok(true)
 }
 
 /// Dispatches one request: an upgrade route, a named route, or the fallback
@@ -566,7 +656,7 @@ fn dispatch(
             return Dispatch::Reply(connect_route(shared, request, pathname, query));
         }
         if is_api_path(pathname) {
-            return Dispatch::Reply(api_route(shared, head, request, pathname, query));
+            return api_route(shared, head, request, pathname, query);
         }
     }
     if let Some(route) = snapshot.match_route(pathname) {
@@ -724,22 +814,161 @@ fn api_route(
     request: &RouteRequest,
     pathname: &str,
     _query: &str,
-) -> Response {
+) -> Dispatch {
     // The admit/limit gate already ran in `early_api_gate` before the body was
     // read; here the request is admitted, so the /api exact route handler
     // (W1-d) answers. An unregistered path is a 404 (never a silent pass).
     let snapshot = shared.tables.snapshot();
     let Some(route) = snapshot.match_route(pathname) else {
-        return Response::status_only(404);
+        return Dispatch::Reply(Response::status_only(404));
     };
-    match call_route(shared.caller.as_ref(), &route.handler, request).and_then(response_from_reply)
-    {
-        Ok(response) => response,
+    match call_route(shared.caller.as_ref(), &route.handler, request) {
+        Ok(mut reply) => {
+            let cursor = reply.body_stream.take();
+            match response_from_reply(reply) {
+                Ok(response) => match cursor {
+                    Some(cursor) => Dispatch::Streamed(response, cursor),
+                    None => Dispatch::Reply(response),
+                },
+                Err(message) => {
+                    shared.warn(&format!("webserver: api handler failed: {message}"));
+                    Dispatch::Reply(Response::status_only(400))
+                }
+            }
+        }
         Err(message) => {
             shared.warn(&format!("webserver: api handler failed: {message}"));
-            Response::status_only(400)
+            Dispatch::Reply(Response::status_only(400))
         }
     }
+}
+
+/// The outcome of one streaming request-body pump.
+enum PumpedBody {
+    /// The body was read out; no early response.
+    Complete,
+    /// The handler answered an early response before the body finished.
+    Early(Response),
+}
+
+/// The body-reading budget for one request: the `/api` seat buffers under the
+/// connection row's cap (300 MiB by default), every other seat keeps the small
+/// buffered ceiling (appendix v3 §4.4).
+fn resolve_body_limits(shared: &Shared, decoded: &str) -> BodyLimits {
+    let mut body_limits = shared.limits.body;
+    if is_api_path(decoded)
+        && let Some(limits) = shared
+            .connection_snapshot()
+            .and_then(|link| link.limits().ok())
+    {
+        body_limits.max_bytes = limits.max_request_body_bytes;
+    }
+    body_limits
+}
+
+/// The handler endpoint of a `streaming` `/api` route, or `None` when the route
+/// is missing or declares `buffered` (the default).
+fn streaming_handler(shared: &Shared, decoded: &str) -> Option<String> {
+    if !is_api_path(decoded) {
+        return None;
+    }
+    shared
+        .tables
+        .snapshot()
+        .match_route(decoded)
+        .filter(|route| route.body_mode == crate::routes::BodyMode::Streaming)
+        .map(|route| route.path.clone())
+}
+
+/// Pumps one `streaming` route's request body to its handler chunk by chunk
+/// (appendix v3 §4.4). Each chunk is one `webApi#body-frame` call; a `response`
+/// returned before the body ends switches to the early-response arm.
+fn pump_streaming_body(
+    stream: &mut Stream,
+    buffer: &mut Vec<u8>,
+    framing: super::head::Framing,
+    limits: BodyLimits,
+    caller: &dyn Caller,
+    route_path: &str,
+    shared: &Shared,
+) -> Result<PumpedBody, super::head::HeadError> {
+    let mut early: Option<RouteReply> = None;
+    let outcome = read_body_stream(stream, buffer, framing, &limits, |seq, chunk, end| {
+        match crate::reply_body::send_body_frame(caller, route_path, seq, chunk, end) {
+            Ok(decision) => {
+                if let Some(response) = decision.response {
+                    early = Some(response);
+                    return false;
+                }
+                decision.ack
+            }
+            Err(message) => {
+                // A handler failure becomes an early 400 (the containment face),
+                // and the diagnostic goes to stderr, never the peer.
+                shared.warn(&format!(
+                    "webserver: streaming body frame failed: {message}"
+                ));
+                early = Some(RouteReply::status_only(400));
+                false
+            }
+        }
+    })?;
+    match outcome {
+        super::body::StreamOutcome::EarlyResponse => Ok(PumpedBody::Early(
+            early
+                .and_then(|reply| response_from_reply(reply).ok())
+                .unwrap_or_else(|| Response::status_only(400)),
+        )),
+        super::body::StreamOutcome::TooLarge => Err(super::head::HeadError::status(
+            413,
+            "streaming request body exceeds the cap",
+        )),
+        super::body::StreamOutcome::Finished => Ok(PumpedBody::Complete),
+    }
+}
+
+/// Writes one streamed response: the head first (with `connection: close` when
+/// the head has no `content-length`), then body chunks pulled from the cursor
+/// until `end`. A write failure or an early stream end releases the cursor.
+///
+/// Answers whether the keep-alive loop may continue (a clean end did not set
+/// `connection: close`; a mid-stream failure must destroy the connection).
+fn write_streamed_body(
+    stream: &mut Stream,
+    head: &Head,
+    response: Response,
+    shared: &Shared,
+    cursor: &str,
+) -> Result<bool, String> {
+    let is_head = head.method.eq_ignore_ascii_case("HEAD");
+    let mut response = response;
+    // A HEAD carries the headers (including the handler's content-length) and
+    // no body: release the cursor and answer the head alone.
+    if is_head {
+        crate::reply_body::cancel_body(shared.caller.as_ref(), cursor);
+        write_head_only(stream, head, &response).map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
+    // A missing content-length makes the stream close-delimited.
+    let close_delimited = response.header("content-length").is_none();
+    if close_delimited {
+        response
+            .headers
+            .push(("connection".to_owned(), "close".to_owned()));
+    }
+    write_head_only(stream, head, &response).map_err(|error| error.to_string())?;
+    loop {
+        let pulled = crate::reply_body::pull_chunk(shared.caller.as_ref(), cursor)?;
+        if let Err(error) = stream.write_all(&pulled.data) {
+            crate::reply_body::cancel_body(shared.caller.as_ref(), cursor);
+            return Err(format!("body stream write: {error}"));
+        }
+        if pulled.end {
+            break;
+        }
+    }
+    stream.flush().map_err(|error| error.to_string())?;
+    Ok(!close_delimited)
 }
 
 /// The connection request document for a route request (query split off the

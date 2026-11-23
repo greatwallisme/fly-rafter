@@ -46,6 +46,33 @@ pub struct Endpoint {
     pub method: u32,
 }
 
+/// The request-body handling one `/api` exact route declares (appendix v3 §4.4;
+/// the dsh `registerFetchRoute` `requestBody`).
+///
+/// The carrier reads the declaration BEFORE any body byte: `Buffered` routes
+/// buffer under the connection row's dual cap, `Streaming` routes pump chunks to
+/// the handler as they arrive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BodyMode {
+    /// The body is read into memory under the buffered cap.
+    #[default]
+    Buffered,
+    /// The body streams to the handler under backpressure.
+    Streaming,
+}
+
+impl BodyMode {
+    /// The wire label (`buffered` / `streaming`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Buffered => "buffered",
+            Self::Streaming => "streaming",
+        }
+    }
+}
+
 /// One named route registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
@@ -55,6 +82,21 @@ pub struct Route {
     pub path: String,
     /// The handler endpoint owning the full response lifecycle.
     pub handler: Endpoint,
+    /// The request-body handling this route declares (defaults to `buffered`).
+    pub body_mode: BodyMode,
+}
+
+impl Route {
+    /// A `buffered` route (the absent-declaration default).
+    #[must_use]
+    pub const fn buffered(kind: RouteKind, path: String, handler: Endpoint) -> Self {
+        Self {
+            kind,
+            path,
+            handler,
+            body_mode: BodyMode::Buffered,
+        }
+    }
 }
 
 /// One exact-path HTTP upgrade registration.
@@ -160,6 +202,14 @@ impl RouteSnapshot {
     #[must_use]
     pub const fn fallback(&self) -> Option<&Endpoint> {
         self.fallback.as_ref()
+    }
+
+    /// The declared request-body mode for one pathname: the matched route's
+    /// declaration, or `buffered` when nothing matches (the dsh default).
+    #[must_use]
+    pub fn body_mode(&self, pathname: &str) -> BodyMode {
+        self.match_route(pathname)
+            .map_or(BodyMode::Buffered, |route| route.body_mode)
     }
 
     /// The upgrade route for one exact path.
@@ -348,11 +398,7 @@ mod tests {
     }
 
     fn route(kind: RouteKind, path: &str, method: u32) -> Route {
-        Route {
-            kind,
-            path: path.to_owned(),
-            handler: endpoint(method),
-        }
+        Route::buffered(kind, path.to_owned(), endpoint(method))
     }
 
     #[test]

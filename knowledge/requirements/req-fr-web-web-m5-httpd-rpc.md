@@ -14,7 +14,7 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 ## Requirements
 
 - [REQ-FR-WEB-1] HTTP 载体 MUST：`fr-web::httpd`（附录 §3）阻塞式 HTTP/1.1 + RFC6455 载体栈（httparse/chunked_transfer/tungstenite 同步内核/rustls/flate2，手写只留 accept 循环、线程池、keep-alive/派发、路由双表、响应头拼装、`Expect: 100-continue` 应答）；路由双表 exact/prefix（最长前缀胜出、重复 `(kind,path)` 注册即错误）、fallback 单席位、upgrade 注册表精确路径（未注册路径 upgrade 直接销毁 socket）；index 注入表（activation 序收集 global/script/script-src/script-preload/style/html + placement head/body、raw html→html tap 序、`<base href="./">` 由 static 追加、尾部 `__FR_BOOT_READY__` settle 脚本）；gzip（web profile 行固定 `gzip/1/1024`；content-range 与 text/event-stream 不压、multipart/form-data 强制可压、`Accept-Encoding` 协商 `gzip|identity`）；bind 校验拒绝域名与通配地址（0.0.0.0/::/IPv4-mapped any，文案 `webserver: host "<value>" is an unspecified (wildcard) address, which is not supported: binding every interface would expose remote code execution to the network; bind one concrete IPv4 or IPv6 address of a local interface instead`）、`::0.0.0.1` 十六进制尾改写为 `::1` 后再解析、`%zone` 只属接口选择；TLS 材料激活前一次性读取（不可读/空文件/PEM 非法/密钥不配对 → 初始化拒绝 fail-closed，文案族 `webserver: cannot read tls.cert-file <path>: ...`；材料永不重读）；每请求兜底 handler 内失败单请求 400 不杀进程（headers 已发则 destroy）；默认监听 `127.0.0.1:3080`（port 0=OS 分配）。
-- [REQ-FR-WEB-5] RPC 方法面与精确路由 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming，multipart/form-data 或原始字节）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；`/api/file`（path 必须非空绝对且无 NUL；`FS_NOT_FOUND`→404、`FS_NOT_REGULAR_FILE`/`FS_PERMISSION_DENIED`/`FS_SANDBOX_DENIED`→403、`FS_TOO_LARGE`→413、`FS_ABORTED`→499；HEAD 只回 Content-Length 与类型；`nosniff`+CSP `sandbox`）；`/api/session.export`（sessionId 必带非空、includeDescendants 可选、违规 400、依赖缺席 500 不回显宿主路径、未找到 404、活跃会话先 flush、ZIP 流式、条目=日志正文+`files/<prefix>/<digest>/<name>`+`media/<attachmentId>.<ext>`、文件名 `fr-session-<安全段(id)>.zip`、HEAD 取消 body）；deliverables 五路由 `/api/present.host|present.open|changes.summary|changes.open|changes.diff`；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；HEAD 同路由同状态取消 body。
+- [REQ-FR-WEB-5] RPC 方法面 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载；exact 路由见 REQ-FR-WEB-API）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影。
 - [REQ-FR-WEB-6] 事件白名单与桥 MUST（附录 §11.8 全 28 条审计为准）：`approval/request` 与 `user-questions/request` 是 waterfall-only（fr-approval 当前 service answerer、fr-tools-builtin user-questions 需新增事件桥：answerer 请求经 `$events` 下发、等 `$events/result` 应答，fail-closed——应答链断裂 → `'unavailable'`）；`userQuestions.answer`（unary）+`attachWait`（stream）负责 continued 路径（超时 `ASK_TIMED_OUT` 同语义）；api-session/* 五事件、settings/document-updated、schedule/changed 由 fr 侧新发射；`llm/adapters-updated` 在 fr-llm 新增 emit（W3 钉测）或经用户裁决登记死源；死源/排除条目（agent-preset/selected 落地前、deepseek-account/*、cordis/*、permission-presets/catalog-changed、plugin-manager/*、plugin-market/changed）不写进客户端类型、不伪造发射。
 - [REQ-FR-WEB-7] settings/credentials/llm/agentPresets 面 MUST（附录 §8.4）：`fr-settings` 新建（describe 返回命名空间/字段/版本；update/replace/mutate 带 `expectedRevision` 乐观并发；openSettingsDocument；`settings/document-updated` 写入后发射；命名空间覆盖 general/models/agent-loop/shell/subagent/web-search/session-log/plugins——具体清单 W3 合同定）；credentials describe(掩码)/set/unset；llm listProviders/listConfigurableProviders/remoteDiscoverModels；agentPresets（fr 无 preset 注册表时该 namespace 为死源如实、不写进 M5 验收）。
 - [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13）：`web/` 工程 React 18 + Vite 6 + TypeScript（产物 `web/dist`、生产入口 `FR_WEB_DIST`）；组件真源=静态样本页（doc/appendix-web-sample/，DOM/令牌/几何逐值、样本不得引入 dsh 没有的交互语义、实现不得偏离样本几何与令牌）；传输客户端=fetch POST RPC+WS mux+恢复梯（500ms→1s→2s→4s→8s→10s 封顶持续、50–100% jitter、ready warn 3s 不取消、timeout 15s abort、`$events` 唯一 generation 源、ended/错误/非 ready 开场/畸形帧任一 → generation 失效重连）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
@@ -58,27 +58,17 @@ Rule: REQ-FR-WEB-1 — httpd 载体与硬化
   当 派发时
   那么 handler 失败单请求 400（headers 已发则 destroy）；ENOENT/EISDIR/ENOTDIR→404；traversal→403；`.gz`=application/gzip 自身字节绝不当 Content-Encoding；index 请求过 authorizeIndex 后才读字节，其余资产公开
 
-Rule: REQ-FR-WEB-5 — 方法面与精确路由
+Rule: REQ-FR-WEB-5 — RPC 方法面
 
 场景: session 写面异常语义
   假设 `session.fork` 在迁移未完成的会话上、`session.cancel` 时有 pending inbox、`session.updateQueue` 打已开跑 occurrence、`session.prompt` 显式 resume
   当 调用时
   那么 fork → `session/migration-required`；cancel 不丢 pending inbox；updateQueue 只改仍 pending 的 occurrence；prompt resume 后采纳
 
-场景: /api/file 状态码映射
-  假设 path 分别为相对路径、含 NUL、不存在、目录、无权限、超帽、handler 中止
-  当 GET/HEAD 时
-  那么 非法 path 400；映射 404/403/403/413/499 逐字；HEAD 只回 Content-Length 与类型；响应带 `nosniff`+CSP `sandbox`
-
-场景: /api/session.export 形状
-  假设 GET 分别缺 sessionId、sessionId 非空但会话不存在、依赖缺席、活跃会话、includeDescendants=true
-  当 请求时
-  那么 缺参 400；未找到 404；依赖缺席 500 且不回显宿主路径；活跃会话先 flush 再导出；ZIP 条目=日志正文+`files/<prefix>/<digest>/<name>`+`media/<attachmentId>.<ext>`、文件名 `fr-session-<安全段(id)>.zip`；HEAD 同状态取消 body
-
 场景: 上传两路与 receipt 认领
-  假设 `fileUploads.upload` 收 base64 载荷、`POST /api/session/uploadFileBinary` 收 multipart 与原始字节两形、随后 `session.prompt` 认领 staged receipt
+  假设 `fileUploads.upload` 收 base64 载荷、`POST /api/session/uploadFileBinary` 收原始字节、随后 `session.prompt` 认领 staged receipt
   当 上传与认领时
-  那么 两路都写 fr-attachment content-addressed 存储返回 receipt；receipt 不能直接当 `session.attachment` 入参（attachment 只读已入日志图片）；超帽 413（`/api` buffered 300 MiB、`/api/file` 单文件=图片上限）
+  那么 两路都写 fr-attachment content-addressed 存储返回 receipt；receipt 不能直接当 `session.attachment` 入参（attachment 只读已入日志图片）
 
 场景: roster 端点面与结构化拒绝
   假设 `pluginManager.installBundle`、`removeBundle`、`setVersionExemption` 被调用；`terminal.attach`/`retain` 建立 stream；`workspaceFiles.read` 越界路径

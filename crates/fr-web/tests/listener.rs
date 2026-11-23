@@ -97,11 +97,7 @@ fn endpoint(method: u32) -> Endpoint {
 }
 
 fn route(kind: RouteKind, path: &str, method: u32) -> Route {
-    Route {
-        kind,
-        path: path.to_owned(),
-        handler: endpoint(method),
-    }
+    Route::buffered(kind, path.to_owned(), endpoint(method))
 }
 
 fn text_reply(status: u16, content_type: &str, body: &str) -> Value {
