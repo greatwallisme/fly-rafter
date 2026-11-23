@@ -1176,6 +1176,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-agent-preset"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-approval"
 version = "0.1.0"
 dependencies = [
@@ -1265,6 +1274,15 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "yaml-edit",
+]
+
+[[package]]
+name = "fr-feedback"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
 ]
 
 [[package]]
@@ -1459,6 +1477,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-office-to-pdf"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-permission-presets"
 version = "0.1.0"
 dependencies = [
@@ -1466,6 +1493,15 @@ dependencies = [
  "fr-schema",
  "fr-wire",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-plugin-inventory"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
  "serde_json",
 ]
 
@@ -1484,6 +1520,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-remote-access"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -1495,6 +1540,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "fr-schedule"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
 ]
 
 [[package]]
@@ -1597,6 +1651,15 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "fr-settings"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
 ]
 
 [[package]]
@@ -1756,6 +1819,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-web"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-web-api"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-web-connection"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
+name = "fr-web-gateway"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-wire"
 version = "0.1.0"
 dependencies = [
@@ -1774,6 +1873,15 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "fr-workspace"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde_json",
 ]
 
 [[package]]

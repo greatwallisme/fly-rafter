@@ -1631,6 +1631,157 @@ pub mod mcp_resources {
     pub const METHOD_TOOL_ROUTE_BASE: u32 = 100;
 }
 
+/// The `'webServer'` service face (owner crate `fr-web`, appendix v3 §9.1).
+///
+/// B-case layering: `fr-web` owns the HTTP/RFC6455 carrier and the static
+/// asset surface; `fr-web-connection` lazily injects it at activation
+/// time (no descriptor static inject edge — the W0 assembly probe pins
+/// the cycle-free wiring).
+pub mod web_server {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "webServer";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'webApp'` service face (owner crate `fr-web`, appendix v3 §9.1).
+pub mod web_app {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "webApp";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'connection'` service face (owner crate `fr-web-connection`,
+/// appendix v3 §9.1: trust/auth/peer/bridge).
+pub mod connection {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "connection";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'typertGateway'` service face (owner crate `fr-web-gateway`,
+/// appendix v3 §9.1: mux/schema/events).
+pub mod typert_gateway {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "typertGateway";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'webApi'` marker service face (owner crate `fr-web-api`,
+/// appendix v3 §9.1: RPC adapter aggregate + exact routes).
+pub mod web_api {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "webApi";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'remoteAccess'` service face (owner crate `fr-remote-access`,
+/// appendix v3 §7). The action verb `remoteAccess/follow` is camelCase
+/// verbatim (protocol wire exemption).
+pub mod remote_access {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "remoteAccess";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// The always-allow follow action name (verbatim dsh wire word).
+    pub const ACTION_FOLLOW: &str = "remoteAccess/follow";
+}
+
+/// The `'settings'` service face (owner crate `fr-settings`, appendix v3
+/// §8.4: describe/update/replace/mutate/openSettingsDocument).
+pub mod settings {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "settings";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'workspace'` service face (owner crate `fr-workspace`,
+/// appendix v3 §8.5: workspace CRUD/follow + workspaceFiles).
+pub mod workspace {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "workspace";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'workspaceFiles'` service face (owner crate `fr-workspace`,
+/// appendix v3 §8.5: read/readBytes/stat/list/changes).
+pub mod workspace_files {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "workspaceFiles";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'schedule'` service face (owner crate `fr-schedule`,
+/// appendix v3 §8.5: list/catalog/history/delete/update).
+pub mod schedule {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "schedule";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'agentPresets'` service face (owner crate `fr-agent-preset`,
+/// appendix v3 §8.4).
+pub mod agent_presets {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "agentPresets";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'messageFeedback'` service face (owner crate `fr-feedback`,
+/// appendix v3 §8.5).
+pub mod message_feedback {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "messageFeedback";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'sessionFeedback'` service face (owner crate `fr-feedback`,
+/// appendix v3 §8.5).
+pub mod session_feedback {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "sessionFeedback";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'officeToPdf'` service face (owner crate `fr-office-to-pdf`,
+/// appendix v3 §8.5: converter-absent structured unavailability).
+pub mod office_to_pdf {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "officeToPdf";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'pluginInventory'` service face (owner crate `fr-plugin-inventory`,
+/// appendix v3 §11.5: read-only assembly snapshot).
+pub mod plugin_inventory {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "pluginInventory";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
+/// The `'pluginManager'` service face (owner crate `fr-plugin-inventory`,
+/// appendix v3 §11.5: patch/profile rows; install family is a structured
+/// refusal per PRD 19.2 §26 — no npm/HMR carrier).
+pub mod plugin_manager {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "pluginManager";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+}
+
 /// One endpoint kind of the hub's allocated tool-routing triple (the
 /// `kind` label on [`mcp_resources::EVENT_TOOLS_ROUTE`]).
 ///

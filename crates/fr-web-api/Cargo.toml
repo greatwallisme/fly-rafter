@@ -1,0 +1,21 @@
+[package]
+name = "fr-web-api"
+description = "M5 Web RPC adapters: session/commands/goals/userQuestions/skills/fileReferences + exact routes (appendix v3 §8/§9.1 B-case row 4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

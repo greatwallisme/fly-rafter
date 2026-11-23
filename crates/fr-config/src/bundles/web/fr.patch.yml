@@ -1,0 +1,154 @@
+# Web entry default bundle (M5; appendix v3 §9.1 B-case). The headless set
+# minus the headless-entry row plus the twelve web rows; layer 1 is always
+# mounted and user patches stack on top as usual.
+# One flat insert group (same shape as the dsh base patch). Tool-level config
+# defaults from PRD 6.4 (repeat/glob/task-list/bash-timeout) land with the
+# fr-tools-builtin config schema (Phase 16) and are intentionally absent here.
+# llm-primary carries no provider key: the fr-llm-deepseek adapter IS the
+# provider (PRD 6.4 provider deepseek-official realized by the plugin choice).
+- insert:
+    - id: llm-primary
+      name: fr-llm-deepseek
+      config:
+        model: deepseek-flash
+    # Openai/anthropic faces load dormant: providers empty means no route
+    # is registered until a patch declares one (no built-in catalog).
+    - id: llm-openai
+      name: fr-llm-openai
+      config:
+        providers: {}
+    - id: llm-anthropic
+      name: fr-llm-anthropic
+      config:
+        providers: {}
+    - id: approval-policy
+      name: fr-approval
+      config:
+        policy: !!js "(env.FR_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+    - id: sandbox
+      name: fr-sandbox
+      config:
+        mode: !!js "env.FR_PERMISSION_MODE ?? 'workspace-write'"
+    - id: permission-presets
+      name: fr-permission-presets
+      config:
+        presets:
+          read-only:
+            sandbox: read-only
+            approval: ask
+          workspace-write:
+            sandbox: workspace-write
+            approval: ask
+          danger-full-access:
+            sandbox: danger-full-access
+            approval: never
+    - id: session-persistence
+      name: fr-session
+    # The projections relay activation (decision 51): the session-projections
+    # service face lives in its own artifact; the relay cold-reads through
+    # the session-persistence read face (single root-config source).
+    - id: session-projections
+      name: fr-session-projections
+    # Durable projection checkpoints (REQ-FR-SESSION-23): the two
+    # write-behind throttles are required deployment choices (dsh base
+    # patch 200/5000). The plugin injects storage-domain (manifest row),
+    # session-projections and session-persistence; tools-builtin injects
+    # this row for its seed-pull.
+    - id: session-projection-cache
+      name: fr-session-projection-cache
+      config:
+        write-every-events: 200
+        write-interval-ms: 5000
+    # Session titles (REQ-FR-SESSION-24, decision 50): the deterministic
+    # fallback service plus the first-prompt provider (the dsh base rows
+    # 1:1, kebab keys).
+    - id: session-title
+      name: fr-session-title
+      config:
+        fallback-max-words: 5
+        fallback-max-bytes: 40
+        max-title-bytes: 80
+    - id: session-title-llm
+      name: fr-session-title-first-prompt-llm
+      config:
+        target-words: 5
+        target-cjk-characters: 10
+        max-input-bytes: 4096
+        # A ceiling against runaway output, not a length target: the prompt
+        # keeps titles short, while reasoning a model cannot switch off also
+        # counts as output. Stays within common model output limits.
+        max-output-tokens: 4096
+        timeout-ms: 60000
+    - id: agent-loop
+      name: fr-agent-loop
+    - id: system-prompt
+      name: fr-system-prompt
+    - id: tools
+      name: fr-tools
+      config:
+        mode: native
+    - id: tools-builtin
+      name: fr-tools-builtin
+      config:
+        allow-parallel-in-progress: true
+        sample-over-cap-glob-results: false
+    - id: shell
+      name: fr-shell
+    - id: compaction
+      name: fr-compaction
+      config:
+        max-inline-tokens: 12500
+    - id: mcp-resources
+      name: fr-mcp-resources
+    - id: ptc
+      name: fr-ptc
+    - id: subagent
+      name: fr-subagent
+      config:
+        provider: spawn
+
+    # ---- M5 web rows (appendix v3 §9.1 B-case) ----
+    # fr-web owns the entry face (web-startup) and the webServer/webApp
+    # services in one artifact. fr-web <-> fr-web-connection consume each
+    # other through activation-time lazy ctx.inject: neither descriptor
+    # carries a static edge into the other (W0 assembly probe pins the
+    # cycle-free wiring); fr-web-connection's single static edge is
+    # credentials.
+    # fr-web-connection injects credentials (its single static edge); the
+    # credentials-local row is the provider (the tui bundle precedent).
+    - id: credentials-local
+      name: fr-credentials-local
+    - id: web-connection
+      name: fr-web-connection
+    - id: web-gateway
+      name: fr-web-gateway
+    - id: web-api
+      name: fr-web-api
+    - id: remote-access
+      name: fr-remote-access
+    - id: settings
+      name: fr-settings
+    - id: workspace
+      name: fr-workspace
+    - id: schedule
+      name: fr-schedule
+    - id: agent-preset
+      name: fr-agent-preset
+    - id: feedback
+      name: fr-feedback
+    - id: office-to-pdf
+      name: fr-office-to-pdf
+    - id: plugin-inventory
+      name: fr-plugin-inventory
+    - id: web-entry
+      name: fr-web
+      config:
+        host: 127.0.0.1
+        port: 3080
+        compression: gzip
+        compression-level: 1
+        compression-threshold-bytes: 1024
+        open-browser: true
+        print-url: true
+        public-url: null
+        surface-context: true

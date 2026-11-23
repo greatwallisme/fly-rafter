@@ -1,0 +1,21 @@
+[package]
+name = "fr-web"
+description = "M5 Web entry carrier: HTTP/1.1 + RFC6455 host + static assets + runtime glue (appendix v3 §3/§5/§9.1 B-case row 1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

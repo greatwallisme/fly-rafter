@@ -98,6 +98,23 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "tools",
     "user-questions",
     "working-directory",
+    // M5 Web rows (appendix v3 §9.1; PRD 4.4 amended 2026-11-23).
+    "agentPresets",
+    "connection",
+    "messageFeedback",
+    "officeToPdf",
+    "pluginInventory",
+    "pluginManager",
+    "remoteAccess",
+    "schedule",
+    "sessionFeedback",
+    "settings",
+    "typertGateway",
+    "webApi",
+    "webApp",
+    "webServer",
+    "workspace",
+    "workspaceFiles",
 ];
 
 /// The PRD 4.4 event roster (the eight dsh events plus the fr-added

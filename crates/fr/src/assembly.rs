@@ -141,6 +141,9 @@ const ACP_ENTRY_ROW_ID: &str = "acp-entry";
 /// The SDK entry row id (the entry-facts injection target).
 const SDK_ENTRY_ROW_ID: &str = "sdk-entry";
 
+/// The web entry row id inside the built-in web bundle (appendix v3 §9.1).
+const WEB_ENTRY_ROW_ID: &str = "web-entry";
+
 /// The entry row id of one entry kind.
 const fn entry_row_id(kind: EntryKind) -> &'static str {
     match kind {
@@ -148,6 +151,7 @@ const fn entry_row_id(kind: EntryKind) -> &'static str {
         EntryKind::Tui => TUI_ENTRY_ROW_ID,
         EntryKind::Acp => ACP_ENTRY_ROW_ID,
         EntryKind::Sdk => SDK_ENTRY_ROW_ID,
+        EntryKind::Web => WEB_ENTRY_ROW_ID,
     }
 }
 
@@ -158,6 +162,7 @@ const fn entry_plugin_name(kind: EntryKind) -> &'static str {
         EntryKind::Tui => "fr-tui",
         EntryKind::Acp => "fr-acp",
         EntryKind::Sdk => "fr-sdk",
+        EntryKind::Web => "fr-web",
     }
 }
 
@@ -168,6 +173,7 @@ const fn entry_service_name(kind: EntryKind) -> &'static str {
         EntryKind::Tui => "tui-startup",
         EntryKind::Acp => "acp-startup",
         EntryKind::Sdk => "sdk-startup",
+        EntryKind::Web => "web-startup",
     }
 }
 

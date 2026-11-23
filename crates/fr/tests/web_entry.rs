@@ -1,0 +1,253 @@
+//! W0 assembly probe (appendix v3 §9.1 / §12 W0): the web profile boots over
+//! real cdylib artifacts, both ends of the fr-web <-> fr-web-connection
+//! mutual consumption resolve, and the descriptor graph carries no static
+//! inject cycle between them.
+//!
+//! Artifact strategy: the four-gate flow runs `cargo build --workspace`
+//! first; this binary fails loud with the build instruction when any web
+//! artifact is missing (never a silent skip).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use dougong::Invoker;
+use fr::assembly::{BootInvocation, boot, compile_stage, shutdown_tree};
+use fr_config::EvalContext;
+
+/// Serializes the tests that publish `FR_HOME` to the process environment.
+static FR_HOME_GATE: Mutex<()> = Mutex::new(());
+
+/// Holds the `FR_HOME` gate for the test's lifetime.
+fn home_gate() -> MutexGuard<'static, ()> {
+    FR_HOME_GATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A throwaway `FR_HOME` (removed on drop) published to the process
+/// environment. Callers hold [`home_gate`] for the test's lifetime.
+struct TempHome(PathBuf);
+
+impl TempHome {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("fr-web-w0-{label}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp home created");
+        // SAFETY: every publisher of this variable holds [`FR_HOME_GATE`]
+        // for its test's lifetime.
+        unsafe { std::env::set_var("FR_HOME", &dir) };
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The web rows whose artifacts the W0 probe requires (appendix v3 §9.1).
+const REQUIRED_ARTIFACTS: &[&str] = &[
+    "fr-web",
+    "fr-web-connection",
+    "fr-web-gateway",
+    "fr-web-api",
+    "fr-remote-access",
+    "fr-settings",
+    "fr-workspace",
+    "fr-schedule",
+    "fr-agent-preset",
+    "fr-feedback",
+    "fr-office-to-pdf",
+    "fr-plugin-inventory",
+];
+
+/// The services the W0 gate pins (appendix v3 §12 W0): both ends of the
+/// fr-web <-> fr-web-connection lazy consumption plus the gateway and API
+/// faces. The twelve domain services land with their own slice contracts
+/// (W3-W5), which pin their activation in their own scenarios.
+const EXPECTED_SERVICES: &[&str] = &[
+    "web-startup",
+    "webServer",
+    "webApp",
+    "connection",
+    "typertGateway",
+    "webApi",
+];
+
+/// The artifact search dirs (the `host_boot` precedent).
+fn artifact_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(paths) = std::env::var_os("FR_PLUGIN_PATH") {
+        dirs.extend(std::env::split_paths(&paths));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs.push(dir.to_path_buf());
+        if let Some(parent) = dir.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs
+}
+
+/// Fails loud with the build instruction when any web artifact is missing.
+fn require_artifacts() {
+    let dirs = artifact_dirs();
+    let missing: Vec<&str> = REQUIRED_ARTIFACTS
+        .iter()
+        .filter(|name| {
+            let slug = name.replace('-', "_");
+            !dirs
+                .iter()
+                .any(|dir| dir.join(format!("lib{slug}.so")).exists())
+        })
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the web cdylib artifacts are missing ({missing:?}); run `cargo build --workspace` before `cargo test`"
+    );
+}
+
+/// The web boot invocation: the web profile, no overlays.
+fn invocation() -> BootInvocation {
+    BootInvocation::new("web", None, Vec::new())
+}
+
+/// W0 scenario: the web composition boots over real cdylib artifacts and
+/// every provided service resolves from the host context (both ends of the
+/// fr-web <-> fr-web-connection lazy consumption are usable).
+#[test]
+fn web_assembly_boots_real_dylibs() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("boot");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &invocation(),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        for service in EXPECTED_SERVICES {
+            let resolved = live.ctx.require::<Invoker>(service);
+            assert!(
+                resolved.is_ok(),
+                "service {service} must resolve after boot: {resolved:?}"
+            );
+        }
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
+/// W0 scenario: the descriptor graph has no static inject cycle between the
+/// four web faces. The loader document carries no inject edges (the runtime
+/// descriptor does), so the probe reads each artifact's declared constant
+/// pair and checks the one sanctioned static edge: fr-web-connection ->
+/// credentials.
+#[test]
+fn web_descriptor_graph_has_no_web_cycle() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("graph");
+    let ctx = EvalContext::process(true);
+    let environment = fr_config::EnvSnapshot::neutral();
+    let stage = compile_stage(&invocation(), home.path(), &ctx, &environment)
+        .expect("the web profile compiles");
+    assert_eq!(format!("{:?}", stage.entry), "Web");
+    let ids: Vec<&str> = stage
+        .config
+        .plugins
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    for row in WEB_ROW_IDS {
+        assert!(
+            ids.contains(row),
+            "web row id {row} is missing from the compiled composition: {ids:?}"
+        );
+    }
+    for spec in &stage.config.plugins {
+        assert!(
+            matches!(spec.source, dougong_loader::Source::Dylib { .. }),
+            "slot {} must be a dylib source, got {:?}",
+            spec.name,
+            spec.source
+        );
+    }
+    let pending: Vec<&str> = stage
+        .failures
+        .iter()
+        .map(|failure| failure.name.as_str())
+        .collect();
+    assert!(
+        pending.is_empty(),
+        "every web manifest row resolves: {pending:?}"
+    );
+
+    // The declared descriptor edges (artifact constants). Appendix v3 §9.1
+    // sanctions static edges from the gateway and API rows into the web
+    // services; the only cycle the B-case forbids is a static edge between
+    // fr-web and fr-web-connection in the opposite direction (their mutual
+    // consumption is activation-time lazy). fr-web-connection keeps exactly
+    // its single credentials edge.
+    let read_inject_line = |crate_name: &str| -> String {
+        let source = std::fs::read_to_string(format!(
+            "{}/../{crate_name}/src/plugin_shell.rs",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap_or_else(|error| panic!("read {crate_name} shell source: {error}"));
+        source
+            .lines()
+            .find(|line| line.contains("pub const INJECTED_SERVICES"))
+            .unwrap_or_else(|| panic!("{crate_name} declares INJECTED_SERVICES"))
+            .to_owned()
+    };
+    let web_inject = read_inject_line("fr-web");
+    let connection_inject = read_inject_line("fr-web-connection");
+    assert!(
+        !web_inject.contains("\"connection\""),
+        "fr-web must not statically inject connection (lazy): {web_inject}"
+    );
+    assert!(
+        !connection_inject.contains("\"webServer\"")
+            && !connection_inject.contains("\"webApp\"")
+            && !connection_inject.contains("\"web-startup\""),
+        "fr-web-connection must not statically inject fr-web services: {connection_inject}"
+    );
+    assert!(
+        connection_inject.contains("\"credentials\""),
+        "fr-web-connection keeps the single credentials edge: {connection_inject}"
+    );
+    assert_eq!(
+        connection_inject.matches('"').count(),
+        2,
+        "fr-web-connection declares exactly one static inject edge: {connection_inject}"
+    );
+}
+
+/// The twelve web row ids (the loader document keys rows by id; appendix
+/// v3 §9.1 B-case).
+const WEB_ROW_IDS: &[&str] = &[
+    "web-entry",
+    "web-connection",
+    "web-gateway",
+    "web-api",
+    "remote-access",
+    "settings",
+    "workspace",
+    "schedule",
+    "agent-preset",
+    "feedback",
+    "office-to-pdf",
+    "plugin-inventory",
+];

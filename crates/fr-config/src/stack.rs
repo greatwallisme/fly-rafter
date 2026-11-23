@@ -62,6 +62,11 @@ const ACP_BUNDLE_YAML: &str = include_str!("bundles/acp/fr.patch.yml");
 /// row (no `mcp-mount`: the 18.4 method table carries no mount face).
 const SDK_BUNDLE_YAML: &str = include_str!("bundles/sdk/fr.patch.yml");
 
+/// Web entry default bundle (M5): the headless set plus the twelve web rows
+/// (appendix v3 §9.1 B-case). Layer 1 is always mounted; user patches stack
+/// on top as usual.
+const WEB_BUNDLE_YAML: &str = include_str!("bundles/web/fr.patch.yml");
+
 /// Entry kinds; later milestones extend this set (PRD 20 M2-M5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -73,6 +78,8 @@ pub enum EntryKind {
     Acp,
     /// SDK server entry (`fr sdk`).
     Sdk,
+    /// Web server entry (`fr --profile web`, M5).
+    Web,
 }
 
 impl EntryKind {
@@ -85,6 +92,7 @@ impl EntryKind {
             Self::Tui => "tui",
             Self::Acp => "acp",
             Self::Sdk => "sdk",
+            Self::Web => "web",
         }
     }
 
@@ -96,6 +104,7 @@ impl EntryKind {
             "tui" => Self::Tui,
             "acp" => Self::Acp,
             "sdk" => Self::Sdk,
+            "web" => Self::Web,
             _ => Self::Headless,
         }
     }
@@ -128,6 +137,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
         "tui" => Some(TUI_BUNDLE_YAML),
         "acp" => Some(ACP_BUNDLE_YAML),
         "sdk" => Some(SDK_BUNDLE_YAML),
+        "web" => Some(WEB_BUNDLE_YAML),
         _ => None,
     }
 }
@@ -140,7 +150,7 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
 #[must_use]
 pub fn profile_template_bundles(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "headless" | "tui" | "acp" | "sdk" => Some(&[]),
+        "headless" | "tui" | "acp" | "sdk" | "web" => Some(&[]),
         _ => None,
     }
 }
@@ -755,6 +765,7 @@ pub fn load_stack(
         EntryKind::Tui => TUI_BUNDLE_YAML,
         EntryKind::Acp => ACP_BUNDLE_YAML,
         EntryKind::Sdk => SDK_BUNDLE_YAML,
+        EntryKind::Web => WEB_BUNDLE_YAML,
     };
     let entry_name = entry.bundle_name().to_owned();
     let mut layers = vec![parse_patch_lines(
