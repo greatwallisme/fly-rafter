@@ -17,3 +17,4 @@ shadow.toml
 # web 前端（node/pnpm 不入库；dist 由 check-web.sh 产出、FR_WEB_DIST 消费）
 web/node_modules/
 web/dist/
+web/.fr-gate.lock

@@ -5,10 +5,11 @@
 //! The `TestVerifier` of `agent-spec` executes `cargo test` only (2026-11-24
 //! user decision: the frontend contract binds `Rust` faces; the TS logic runs
 //! behind `scripts/check-web.sh`). These probes pin the repository-level facts
-//! the frontend slice promises: the verbatim token stylesheets, the `dsh`
-//! version baseline, the vite shape, the independent gate, and the gitignore
-//! hygiene. The vitest face of the same contract lives in
-//! `web/tests/sample-source.test.ts` and runs inside the web gate only.
+//! the frontend slice promises: the verbatim stylesheets, the `dsh` version
+//! baseline, the vite shape, the independent gate, and the gitignore hygiene.
+//! The vitest face of the same contract lives in
+//! `web/tests/sample-source.test.ts` and pins the SAME fact set (2026-11-24
+//! code-review verdict: the two faces assert one contract).
 
 use std::path::Path;
 
@@ -25,19 +26,40 @@ fn read(relative: &str) -> String {
         .unwrap_or_else(|error| panic!("test fixture read {relative}: {error}"))
 }
 
-/// The six verbatim token stylesheets (sample-page judgement, appendix v3 §10).
-const TOKEN_SHEETS: [&str; 6] = [
+/// The stylesheets copied verbatim from the sample page (appendix v3 §10):
+/// six token sheets plus the shell `theme.css`.
+const SAMPLE_SHEETS: [&str; 7] = [
     "tokens.css",
     "dsh-base.css",
     "dsh-elevation-font.css",
     "dsh-scrollbar.css",
     "dsh-corner-shape.css",
     "dsh-focus.css",
+    "theme.css",
 ];
 
+/// The spec-pinned devDependency baseline (REQ-FR-WEB-FRONTEND-1, verbatim
+/// from the dsh `apps/web` checkout plus the React 18 type pairing).
+const PINNED_DEPS: [(&str, &str); 9] = [
+    ("@types/node", "^22.20.5"),
+    ("@types/react", "^18.3.12"),
+    ("@types/react-dom", "^18.3.1"),
+    ("@vitejs/plugin-react", "^4.7.0"),
+    ("react", "^18.2.0"),
+    ("react-dom", "^18.2.0"),
+    ("typescript", "^6.0.3"),
+    ("vite", "^6.4.3"),
+    ("vitest", "^4.1.11"),
+];
+
+/// Command names whose presence in `scripts/check.sh` would give the Rust
+/// four-gate a node dependency (the 2026-11-24 user decision forbids all of
+/// them, not just one spelling).
+const NODE_COMMANDS: [&str; 4] = ["npm", "npx", "node ", "pnpm"];
+
 #[test]
-fn the_six_token_sheets_are_byte_for_byte_sample_copies() {
-    for name in TOKEN_SHEETS {
+fn every_copied_stylesheet_is_a_byte_for_byte_sample_copy() {
+    for name in SAMPLE_SHEETS {
         let sample = read(&format!("doc/appendix-web-sample/{name}"));
         let copy = read(&format!("web/src/styles/{name}"));
         assert_eq!(copy, sample, "{name} must be a byte-for-byte sample copy");
@@ -52,7 +74,7 @@ fn the_entry_imports_every_token_sheet_and_mounts_the_root() {
         "the entry must mount #root"
     );
     assert!(main.contains("createRoot"), "the entry must use createRoot");
-    for name in TOKEN_SHEETS {
+    for name in SAMPLE_SHEETS {
         assert!(
             main.contains(&format!("./styles/{name}")),
             "the entry must import ./styles/{name}"
@@ -72,13 +94,12 @@ fn package_json_carries_the_dsh_version_baseline_and_gate_scripts() {
     assert_eq!(package["scripts"]["test"], "vitest run");
     assert_eq!(package["scripts"]["typecheck"], "tsc --noEmit");
     let deps = &package["devDependencies"];
-    assert_eq!(deps["react"], "^18.2.0");
-    assert_eq!(deps["react-dom"], "^18.2.0");
-    assert_eq!(deps["vite"], "^6.4.3");
-    assert_eq!(deps["vitest"], "^4.1.11");
-    assert_eq!(deps["typescript"], "^6.0.3");
-    assert_eq!(deps["@vitejs/plugin-react"], "^4.7.0");
-    assert_eq!(deps["@types/node"], "^22.20.5");
+    for (name, version) in PINNED_DEPS {
+        assert_eq!(
+            deps[name], version,
+            "devDependency {name} must stay at the pinned dsh baseline {version}"
+        );
+    }
 }
 
 #[test]
@@ -92,17 +113,20 @@ fn vite_config_carries_the_relative_base_and_es2022_target() {
 #[test]
 fn the_web_gate_script_runs_the_four_steps_without_touching_check_sh() {
     let gate = read("scripts/check-web.sh");
-    assert!(gate.contains("npm install --no-audit --no-fund"));
+    assert!(gate.contains("npm ci --no-audit --no-fund"));
     assert!(gate.contains("npm run typecheck"));
     assert!(gate.contains("npm run test"));
     assert!(gate.contains("npm run build"));
+    assert!(gate.contains("rm -rf dist"));
     assert!(gate.contains("test -f dist/index.html"));
-    // The Rust gate never invokes the web gate (node stays out of cargo test).
+    // The Rust gate never invokes node/npm (node stays out of cargo test).
     let check = read("scripts/check.sh");
-    assert!(
-        !check.contains("check-web"),
-        "check.sh must not call the web gate"
-    );
+    for command in NODE_COMMANDS {
+        assert!(
+            !check.contains(command),
+            "check.sh must not invoke {command}: the Rust four-gate stays nodeless"
+        );
+    }
 }
 
 #[test]
@@ -112,13 +136,26 @@ fn gitignore_excludes_web_node_modules_and_dist() {
     assert!(ignore.contains("web/dist/"));
 }
 
-/// The frontend slice needs node only when its own gate runs; these probes
-/// must stay green on a nodeless machine because they read files, not tools.
+/// This probe file is the contract face `agent-spec` binds; if a later edit
+/// gives any probe a node dependency, the documented nodeless-green guarantee
+/// dies. Pin the guarantee structurally: no process-spawning import may
+/// appear. The needles are assembled at runtime so this source never carries
+/// them verbatim (a self-inspection check that matched its own text would be
+/// vacuous).
 #[test]
-fn the_frontend_probes_never_invoke_node() {
-    // Guard against regressions that would turn the contract green-only-with-node:
-    // every probe above reads repository files, so none shells out to node/npm.
-    // (The gate itself may; the probes may not.)
+fn the_contract_probes_never_shell_out() {
+    let probes = read("crates/fr/tests/web_frontend_contract.rs");
+    let command = format!("{}{}", "process", "::Command");
+    let module = format!("{}{}", "std", "::process");
+    for shape in [command.as_str(), module.as_str()] {
+        assert!(
+            !probes.contains(shape),
+            "this probe file must stay read-only: it would depend on host tools"
+        );
+    }
     let gate = read("scripts/check-web.sh");
-    assert!(gate.contains("command -v node"));
+    assert!(
+        gate.contains("command -v node"),
+        "the gate keeps its explicit node prerequisite check"
+    );
 }

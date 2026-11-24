@@ -1,39 +1,52 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
-const read = (p: string): string => readFileSync(new URL(p, `file://${repo}`), 'utf8')
+// pathToFileURL (never string interpolation): repo paths containing '#', '?'
+// or '%' must not truncate the URL, and Windows backslashes must survive.
+const repoUrl = pathToFileURL(repo)
+const read = (p: string): string => readFileSync(new URL(p, repoUrl), 'utf8')
 
-/** The six verbatim token stylesheets (sample-page judgement, appendix v3 §10). */
-const TOKEN_SHEETS = [
+/** The seven stylesheets copied verbatim from the sample page (appendix v3 §10). */
+const SAMPLE_SHEETS = [
   'tokens.css',
   'dsh-base.css',
   'dsh-elevation-font.css',
   'dsh-scrollbar.css',
   'dsh-corner-shape.css',
   'dsh-focus.css',
+  'theme.css',
 ] as const
 
+/** The nine spec-pinned devDependencies (REQ-FR-WEB-FRONTEND-1, verbatim). */
+const PINNED_DEPS: Readonly<Record<string, string>> = {
+  '@types/node': '^22.20.5',
+  '@types/react': '^18.3.12',
+  '@types/react-dom': '^18.3.1',
+  '@vitejs/plugin-react': '^4.7.0',
+  react: '^18.2.0',
+  'react-dom': '^18.2.0',
+  typescript: '^6.0.3',
+  vite: '^6.4.3',
+  vitest: '^4.1.11',
+}
+
 describe('sample-source contract (REQ-FR-WEB-FRONTEND-2)', () => {
-  it('copies_the_six_token_sheets_byte_for_byte_from_the_sample_page', () => {
-    for (const name of TOKEN_SHEETS) {
+  it('copies_every_copied_stylesheet_byte_for_byte_from_the_sample_page', () => {
+    for (const name of SAMPLE_SHEETS) {
       const sample = read(`doc/appendix-web-sample/${name}`)
       const copy = read(`web/src/styles/${name}`)
       expect(copy, `${name} must be a byte-for-byte sample copy`).toBe(sample)
     }
   })
 
-  it('keeps_theme_css_shell_role_and_the_entry_mount_shape', () => {
-    // theme.css ships the shell duties (html/body heights, font stack, dark switch).
-    const theme = read('web/src/styles/theme.css')
-    expect(theme).toContain('html')
-    expect(theme).toContain('body')
+  it('mounts_the_entry_shape', () => {
     const main = read('web/src/main.tsx')
     expect(main).toContain("getElementById('root')")
     expect(main).toContain('createRoot')
     // Every token sheet is imported by the entry, in sample order.
-    for (const name of TOKEN_SHEETS) {
+    for (const name of SAMPLE_SHEETS) {
       expect(main).toContain(`./styles/${name}`)
     }
     const html = read('web/index.html')
@@ -43,7 +56,7 @@ describe('sample-source contract (REQ-FR-WEB-FRONTEND-2)', () => {
 })
 
 describe('dsh baseline contract (REQ-FR-WEB-FRONTEND-1)', () => {
-  it('carries_the_dsh_version_baseline_and_vite_shape', () => {
+  it('carries_the_dsh_version_baseline_and_gate_scripts', () => {
     const pkg: {
       devDependencies: Record<string, string>
       scripts: Record<string, string>
@@ -53,13 +66,9 @@ describe('dsh baseline contract (REQ-FR-WEB-FRONTEND-1)', () => {
     expect(pkg.scripts.build).toBe('vite build')
     expect(pkg.scripts.test).toBe('vitest run')
     expect(pkg.scripts.typecheck).toBe('tsc --noEmit')
-    const deps = pkg.devDependencies
-    expect(deps.react).toBe('^18.2.0')
-    expect(deps['react-dom']).toBe('^18.2.0')
-    expect(deps.vite).toBe('^6.4.3')
-    expect(deps.vitest).toBe('^4.1.11')
-    expect(deps.typescript).toBe('^6.0.3')
-    expect(deps['@vitejs/plugin-react']).toBe('^4.7.0')
+    for (const [name, version] of Object.entries(PINNED_DEPS)) {
+      expect(pkg.devDependencies[name], `${name} pin`).toBe(version)
+    }
     const vite = read('web/vite.config.ts')
     expect(vite).toContain("base: './'")
     expect(vite).toContain("target: 'es2022'")

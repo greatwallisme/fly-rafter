@@ -49,11 +49,11 @@ M5 Web 入口 W1-e-1（附录 v3 §10）：建 `web/` 前端工程（React 18 + 
 
 Rule: sample-source — 样本令牌真源
 
-场景: 六件令牌 CSS 字节一致
+场景: 七件样式表字节一致
   Test:
     Package: fr
-    Filter: the_six_token_sheets_are_byte_for_byte_sample_copies
-  假设 doc/appendix-web-sample/ 六件令牌 CSS 为真源
+    Filter: every_copied_stylesheet_is_a_byte_for_byte_sample_copy
+  假设 doc/appendix-web-sample/ 六件令牌 CSS + theme.css 为真源
   当 与 web/src/styles/ 对应文件比对
   那么 全部字节一致
 
@@ -63,7 +63,7 @@ Rule: sample-source — 样本令牌真源
     Filter: the_entry_imports_every_token_sheet_and_mounts_the_root
   假设 web/src/main.tsx 与 web/index.html 就位
   当 检查入口
-  那么 main.tsx 含 createRoot 挂 #root 且按序导入六件令牌；index.html 含 root 容器与 module 入口
+  那么 main.tsx 含 createRoot 挂 #root 且按序导入全部样式表；index.html 含 root 容器与 module 入口
 
 Rule: dsh-baseline — 版本基底与 vite 形状
 
@@ -73,7 +73,7 @@ Rule: dsh-baseline — 版本基底与 vite 形状
     Filter: package_json_carries_the_dsh_version_baseline_and_gate_scripts
   假设 web/package.json 就位
   当 解析断言
-  那么 type=module、三脚本形状精确、七个 devDeps 版本逐字等于 dsh 基底
+  那么 type=module、三脚本形状精确、九个 devDeps 版本逐字等于 dsh 基底（含 @types/node、@types/react、@types/react-dom）
 
 场景: vite 配置三同形
   Test:
@@ -91,7 +91,7 @@ Rule: web-gate — 独立构建门
     Filter: the_web_gate_script_runs_the_four_steps_without_touching_check_sh
   假设 scripts/check-web.sh 与 scripts/check.sh 就位
   当 检查
-  那么 web 门含 install/typecheck/test/build 四步与 dist/index.html 断言；check.sh 不含 check-web 引用
+  那么 web 门含 npm ci/typecheck/test/build 四步、rm -rf dist 与 dist/index.html 断言；check.sh 不含 npm/npx/node/pnpm 任何调用形状
 
 场景: gitignore 卫生
   Test:
@@ -104,10 +104,10 @@ Rule: web-gate — 独立构建门
 场景: 探点不依赖 node
   Test:
     Package: fr
-    Filter: the_frontend_probes_never_invoke_node
+    Filter: the_contract_probes_never_shell_out
   假设 nodeless 环境
   当 cargo test -p fr --test web_frontend_contract
-  那么 全绿（探点只读文件）
+  那么 全绿（探点源码无进程派生形状，只读文件）
 
 Rule: web-gate-live — 门实跑（check-web.sh 回执，lifecycle 外部证据）
 
@@ -118,4 +118,4 @@ Rule: web-gate-live — 门实跑（check-web.sh 回执，lifecycle 外部证据
   替身: 门脚本自身（./scripts/check-web.sh 本地实跑回执进提交说明）
   假设 node/npm 可用
   当 ./scripts/check-web.sh 运行
-  那么 install 幂等、typecheck 零错误、vitest 3/3、vite build 产出 dist/index.html，退出码 0
+  那么 npm ci 幂等、typecheck 零错误、vitest 3/3、vite build 产新 dist/index.html，退出码 0
