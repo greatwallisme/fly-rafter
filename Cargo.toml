@@ -11,6 +11,7 @@ members = [
     "crates/fr-web-connection",
     "crates/fr-web-gateway",
     "crates/fr-web-api",
+    "crates/fr-web-answerer",
     "crates/fr-remote-access",
     "crates/fr-settings",
     "crates/fr-workspace",

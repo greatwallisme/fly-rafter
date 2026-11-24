@@ -1895,6 +1895,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-web-answerer"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-web-api"
 version = "0.1.0"
 dependencies = [

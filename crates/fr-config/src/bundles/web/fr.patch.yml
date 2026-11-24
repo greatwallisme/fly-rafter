@@ -124,6 +124,12 @@
       name: fr-web-gateway
     - id: web-api
       name: fr-web-api
+    # The answerer lives in its own artifact (the W2-d lock-order fix): its
+    # per-instance lock must sit on no answer-delivery path, and the gateway
+    # and fr-web-api both do (rpc-dispatch holds the gateway lock while
+    # calling webApi#rpc-call).
+    - id: web-answerer
+      name: fr-web-answerer
     - id: remote-access
       name: fr-remote-access
     - id: settings

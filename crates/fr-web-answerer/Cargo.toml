@@ -1,0 +1,22 @@
+[package]
+name = "fr-web-answerer"
+description = "M5 Web interaction answerer: the approval/user-questions answerer endpoints forwarded as `$events` waterfalls (appendix v3 §6.1/§11.8; PRD 19.2 clause 58 bounded wait)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dougong-abi.workspace = true
+fr-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

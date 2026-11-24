@@ -18,7 +18,7 @@ M5 Web 入口 W2 的最后一片：把 `$events` 转发事件桥从 W1-c 的存�
 - **事件资源 reader 的解析归 `fr-wire::access` 既有机制，不新增读者服务**：白名单条目声明的是"从 args 的哪个位置取 session id"（dsh `resources: {session: (sessionId)=>sessionId}` / `{session: (summary)=>summary.sessionId}`）。fr 对位：在 `fr-wire` 把一个白名单条目形（`event` + `mode` + 可选 `session_arg` 取法标签）落成常量表，`broadcast_event` 按标签从 args 抽出 session id。这不是动态 reader 服务（那是 descriptor 的 `resources` reader 面），是事件条目的静态声明——简化正确且对齐 dsh 的 `resources` 回调。
 - **白名单是 `fr-wire` 单一真源，28 条逐条分类**：`packages/api/remotes/src/remote-events.ts` 是唯一真源（28 条 = 2 waterfall + 26 emit；附录 §11.8 表逐条给了 fr 提供方状态）。在 `fr-wire` 落一张条目表，每条带 `mode`（emit/waterfall）、可选 `session_arg`、`status`（live/new-emit/dead/excluded）。钉测以等值断言把本表与 dsh 源的条目名集合逐条对齐（28 条不多不少、mode 一致）。`fr-web-api` 的事件源监听**live + new-emit** 集合（dead/excluded 不 listen、不转发），new-emit 的 5 条 `api-session/*` 由本片自己发射。
 - **`api-session/*` 五条挂在既有内核事件上，不自造状态源**：`session/created`→`api-session/added`（载荷 = summary，由既有 `session-persistence#persisted-list` 行或 store 头构造）、`session/disposed`→`removed`（sessionId）、`agent/status`→`status`（sessionId, running=status=='running' 结构对位）、`agent/error`→`error`（sessionId, message=error 链文本）、`session/event` 中 `user/message` 且 source.kind=='user' →`activity`（sessionId, updatedAt=event.time）。载荷形状逐字对齐 dsh。发射失败是通知失败，绝不影响内核事件生产方（`emit` 的 `STATUS_FAILED` 被记录但吞掉，不改内核返回）。
-- **answerer 转发沿用 PRD 19.2 条 58 既定形状，不重新设计**：`fr-web-api` 在 attach 后（`web/api/attach` 已 commit `webServer`）注册为 approval 与 user-questions 的 answerer——先 D31 `grant` 给两个服务，再 `METHOD_REGISTER_ANSWERER` 注册本地端点。收到 answerer 请求：向网关注册的 `start-waterfall` 选择子发起 waterfall（携带 event 名 + agentId + wire-safe request），得到一个 event_id 与挂起登记，然后**有界等待**该 event_id 的 `$events/result` 回执。三件套照抄 `bounded-answerer-wait-pattern`：存活闸（`Arc<AtomicBool>`，teardown 置 false 并唤醒全部等待）→ `recv_timeout` 200ms 切片轮询 → 总预算兜底（默认 600s，可注入）；全部非应答出口（stop/预算/断连/disconnect）回 fail-closed delegate（审批 `delegate`、提问 `delegate:true`），并写一行 stderr 说明出口；迟到回执（等待方已走）经配对通道 send 失败时不得静默丢弃（stderr 一行）。等待期间 MUST NOT 持有网关锁或任何 dougong per-instance 锁：answerer 回调本身在 `require` 内（外层实例锁），所以 `start-waterfall` 必须是一次**非阻塞**的 outbound require（只登记待答并返回 event_id），真正的等待在适配器自己的内存通道上，绝不重入网关。
+- **answerer 转发沿用 PRD 19.2 条 58 既定形状，不重新设计**（2026-11-24 Phase 7 锁序修复：answerer 归属实例从 `fr-web-api` 迁至独立 cdylib 工件 `fr-web-answerer`，语义与本条款不变；广播 `broadcast-event` 同步迁为网关自监听，`fr-web-api` 只剩 bus-emit）：`fr-web-api` 在 attach 后（`web/api/attach` 已 commit `webServer`）注册为 approval 与 user-questions 的 answerer——先 D31 `grant` 给两个服务，再 `METHOD_REGISTER_ANSWERER` 注册本地端点。收到 answerer 请求：向网关注册的 `start-waterfall` 选择子发起 waterfall（携带 event 名 + agentId + wire-safe request），得到一个 event_id 与挂起登记，然后**有界等待**该 event_id 的 `$events/result` 回执。三件套照抄 `bounded-answerer-wait-pattern`：存活闸（`Arc<AtomicBool>`，teardown 置 false 并唤醒全部等待）→ `recv_timeout` 200ms 切片轮询 → 总预算兜底（默认 600s，可注入）；全部非应答出口（stop/预算/断连/disconnect）回 fail-closed delegate（审批 `delegate`、提问 `delegate:true`），并写一行 stderr 说明出口；迟到回执（等待方已走）经配对通道 send 失败时不得静默丢弃（stderr 一行）。等待期间 MUST NOT 持有网关锁或任何 dougong per-instance 锁：answerer 回调本身在 `require` 内（外层实例锁），所以 `start-waterfall` 必须是一次**非阻塞**的 outbound require（只登记待答并返回 event_id），真正的等待在适配器自己的内存通道上，绝不重入网关。
 - **`start-waterfall` 是一个新选择子，语义非阻塞**：`EventHub::start_waterfall` 已生成 event_id + 帧 + holders 但无网关选择子暴露。新增 `METHOD_START_WATERFALL`（`fr-wire::services::typert_gateway`，取下一个空号），网关锁内调 `start_waterfall` 拿帧，锁外把帧按各 answering generation 入队（走 `streams` 的 events 队列或 mux downlink），答复 `{eventId, holders}`。它不等待、不阻塞；等待由调用方（`fr-web-api`）在内存上做。这样 gateway 侧永远没有跨实例的 park，规避 `reentrancy_cycle`。
 - **回执回灌等待方只能走 pull，不能走回调（per-instance 锁死锁判例）**：`fr-web-api` 的 answerer 等待方正是发起 waterfall 的一方，它需要该 `event_id` 的结算 outcome。**不能**由网关回调本实例（emit 一个结算事件让本实例 listen）——dougong 的 per-instance 锁覆盖整个 foreign entry（含事件派发），答案方 `call` 阻塞期间本实例的 listen 永远进不来，即死锁。故采用与载体 `mux-poll` 同形的 pull：网关在结算（`receive_result`/`close`）时把 `{eventId, outcome}` 记入网关侧结算队列，新增 `METHOD_TAKE_SETTLED` 选择子排空该队列；`fr-web-api` 的 answerer 在**自己的 call 内**用嵌套 `require` 轮询 `take-settled`（短切片 + 总预算 + 存活闸），按 `event_id` 配对后唤醒等待。这条拉取不持任何实例锁做等待（等待在本实例 call 内，网关锁只在每次 require 的往返内短暂持有），不构成出站环、不重入死锁；`fr-web-api` 只用它取回挂起 waterfall 的结算，不据此维护任何会话/事件状态。
 
@@ -298,7 +298,7 @@ Rule: events-answerer — answerer 转发
 
 Scenario: 审批请求经 waterfall 下发并有界等待回执
   Test:
-    Package: fr-web-api
+    Package: fr-web-answerer
     Filter: an_approval_ask_is_forwarded_as_a_waterfall_and_awaits_the_result
   层级: unit
   替身: 脚本化网关（start-waterfall 返回 eventId + take-settled 回灌 result）
@@ -308,7 +308,7 @@ Scenario: 审批请求经 waterfall 下发并有界等待回执
 
 Scenario: 预算耗尽回 fail-closed delegate 并写 stderr
   Test:
-    Package: fr-web-api
+    Package: fr-web-answerer
     Filter: an_expired_answerer_wait_delegates_and_reports_the_exit
   层级: unit
   替身: 脚本化网关（take-settled 永不回灌结算）；注入毫秒级预算
@@ -318,7 +318,7 @@ Scenario: 预算耗尽回 fail-closed delegate 并写 stderr
 
 Scenario: teardown 立即 fail-closed delegate
   Test:
-    Package: fr-web-api
+    Package: fr-web-answerer
     Filter: an_answerer_wait_ends_immediately_on_teardown
   层级: unit
   替身: 脚本化网关（永不回灌）+ 触发存活闸
@@ -328,7 +328,7 @@ Scenario: teardown 立即 fail-closed delegate
 
 Scenario: 迟到回执不静默丢弃
   Test:
-    Package: fr-web-api
+    Package: fr-web-answerer
     Filter: a_late_event_result_is_not_silently_dropped
   层级: unit
   替身: 脚本化网关（take-settled 在等待方离开后才回灌结算）

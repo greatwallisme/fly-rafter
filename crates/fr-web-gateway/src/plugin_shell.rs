@@ -87,6 +87,36 @@ const EVENT_ASSISTANT_STREAM: u32 = 5;
 /// The projection-change listener id (the `session.control` broadcast source;
 /// the dsh `sessionProjections.onChanged`).
 const EVENT_PROJECTION_CHANGED: u32 = 6;
+/// The first forwarded broadcast listener id (the nine whitelisted emits plus
+/// the five `api-session/*` notifications this row broadcasts itself).
+///
+/// The broadcast ownership migrated here from `fr-web-api` (the W2-d lock-order
+/// fix): a forwarded broadcast must never cross a `require` edge into this
+/// instance, because `rpc-dispatch` holds this instance's lock while calling
+/// `webApi#rpc-call` — an inbound `broadcast-event` require from `fr-web-api`
+/// closed the loop `L_gw → L_fw → L_gw` and tripped `reentrancy_cycle`. The
+/// gateway listens on the bus directly instead (its own `on_event`, same
+/// instance, no cross-instance `require`), and broadcasts from there.
+const EVENT_BROADCAST_BASE: u32 = 7;
+
+/// The bus events this row listens for and broadcasts to `$events` itself.
+///
+/// The live emit entries of the forwarded whitelist: the five `api-session/*`
+/// notifications are minted and bus-emitted by `fr-web-api`, the four other
+/// live emits come straight from the kernel. Dead entries have no producer;
+/// waterfall entries are a request/response pair answered through
+/// `$events/result`, never a broadcast; excluded entries are out of scope
+/// (PRD 19.1).
+fn broadcast_listened_events() -> Vec<&'static str> {
+    fr_wire::services::forwarded_events::FORWARDED_EVENTS
+        .iter()
+        .filter(|row| {
+            row.mode == fr_wire::services::forwarded_events::EventMode::Emit
+                && row.provision.is_forwarded_emit(row.mode)
+        })
+        .map(|row| row.event)
+        .collect()
+}
 
 /// One gate: the mux table + the event hub + the descriptor/event registries
 /// under one lock so a frame round trip is atomic.
@@ -172,7 +202,28 @@ impl Gateway {
 
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
-    json!({
+    // The broadcast listeners are derived from the whitelist so the listen map
+    // and `broadcast_event` share one truth (a new whitelisted emit starts
+    // broadcasting without a second edit here).
+    let mut listen = json!({
+        fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_API_ATTACH,
+        fr_wire::services::events::EVENT_SESSION: EVENT_SESSION_EVENT,
+        fr_wire::services::events::EVENT_SESSION_CREATED: EVENT_SESSION_CREATED,
+        "session/disposed": EVENT_SESSION_DISPOSED,
+        "agent/assistant-stream": EVENT_ASSISTANT_STREAM,
+        fr_wire::services::session_projections::EVENT_CHANGED: EVENT_PROJECTION_CHANGED,
+    });
+    let object = listen
+        .as_object_mut()
+        .expect("listen map is an inline JSON object");
+    for (index, event) in broadcast_listened_events().into_iter().enumerate() {
+        // `EVENT_BROADCAST_BASE` is 7 and the whitelist has 9 entries; the id
+        // space can never overflow u32 (a checked add for the same fact).
+        let offset = u32::try_from(index).unwrap_or(u32::MAX);
+        let id = EVENT_BROADCAST_BASE.saturating_add(offset);
+        object.insert(event.to_owned(), json!(id));
+    }
+    let value = json!({
         "name": PLUGIN_NAME,
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
@@ -181,17 +232,14 @@ fn descriptor_json() -> String {
         // artifact registers its `/api` prefix seat on a live route table. The
         // four stream listeners carry a stream endpoint's live tail: the durable
         // `session/*` events, the assistant presentation fold, and the disposal
-        // edge that ends the followers (REQ-FR-WEB-SESSION-STREAM-5).
-        "listen": {
-            fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_API_ATTACH,
-            fr_wire::services::events::EVENT_SESSION: EVENT_SESSION_EVENT,
-            fr_wire::services::events::EVENT_SESSION_CREATED: EVENT_SESSION_CREATED,
-            "session/disposed": EVENT_SESSION_DISPOSED,
-            "agent/assistant-stream": EVENT_ASSISTANT_STREAM,
-            fr_wire::services::session_projections::EVENT_CHANGED: EVENT_PROJECTION_CHANGED,
-        },
-    })
-    .to_string()
+        // edge that ends the followers (REQ-FR-WEB-SESSION-STREAM-5). The
+        // remaining entries are the forwarded broadcast events (the whitelisted
+        // emits + the `api-session/*` notifications) this row broadcasts to
+        // `$events` itself — the W2-d lock-order fix keeps a broadcast off the
+        // cross-instance require path.
+        "listen": listen,
+    });
+    value.to_string()
 }
 
 /// The shell state.
@@ -1374,6 +1422,27 @@ unsafe extern "C" fn on_event(
                 }
             }
         }
+        // A forwarded broadcast event (a whitelisted emit or an `api-session/*`
+        // notification): broadcast it to `$events` through the same access
+        // pass the `broadcast-event` face runs (the W2-d lock-order fix: the
+        // broadcast origin moved from `fr-web-api`'s cross-instance require to
+        // this row's own listener — same instance, no require edge).
+        event if event >= EVENT_BROADCAST_BASE => {
+            let Some(event_name) = broadcast_event_name(event) else {
+                return STATUS_FAILED;
+            };
+            let payload: Value = if in_len == 0 || in_data.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                    .unwrap_or(Value::Null)
+            };
+            broadcast_listened_event(state, event_name, &payload);
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(br#"{"broadcasted":true}"#, out, cap, out_len) };
+            STATUS_OK
+        }
         // The projection broadcast runs its own access pass outside the gateway
         // lock (a per-opener `remoteAccess#allows` is an outbound require).
         EVENT_PROJECTION_CHANGED => {
@@ -1401,6 +1470,45 @@ unsafe extern "C" fn on_event(
             }
         }
         _ => STATUS_FAILED,
+    }
+}
+
+/// The broadcast event name one listener id binds, or `None` for an unhandled
+/// id (an id at or above `EVENT_BROADCAST_BASE` indexes the whitelist order,
+/// which `descriptor_json` built).
+fn broadcast_event_name(event: u32) -> Option<&'static str> {
+    let index = usize::try_from(event).ok()? - usize::try_from(EVENT_BROADCAST_BASE).ok()?;
+    broadcast_listened_events().into_iter().nth(index)
+}
+
+/// Broadcasts one self-listened event to `$events` (the migrated
+/// `broadcast-event` face, same instance): the exact same access path — real
+/// `WireDecider` per non-owner, owner always receives — so a source-side bus
+/// emit and a migrated broadcast behave identically to the browser. A payload
+/// without an `args` array (a bare kernel emit, or a malformed one) is passed
+/// through as a single argument — the same fallback the migrated fr-web-api
+/// forward used, so the browser sees one argument in both cases.
+fn broadcast_listened_event(state: &ShellState, event_name: &str, payload: &Value) {
+    let args = payload.get("args").and_then(Value::as_array).cloned();
+    let args = args.unwrap_or_else(|| vec![payload.clone()]);
+    let document = json!({ "event": event_name, "args": args });
+    let bytes = match serde_json::to_vec(&document) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PLUGIN_NAME}: broadcast of \"{event_name}\" encode failed ({error}); dropped"
+            );
+            return;
+        }
+    };
+    if let Err(error) = broadcast_event(state, &bytes) {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "{PLUGIN_NAME}: broadcast of \"{event_name}\" failed ({error}); dropped"
+        );
     }
 }
 
@@ -3282,5 +3390,114 @@ mod tests {
             rows[0]["outcome"].is_null(),
             "a cancelled waterfall has no outcome"
         );
+    }
+    #[test]
+    fn the_descriptor_listen_map_covers_every_broadcast_id() {
+        // The W2-d lock-order fix moved the broadcast origin here: every id the
+        // descriptor binds at or above EVENT_BROADCAST_BASE must resolve back
+        // to its whitelist event name (a mapping drift would silently drop the
+        // browser's forwarded emits), and every live emit of the whitelist
+        // must be bound.
+        let document: Value =
+            serde_json::from_str(&super::descriptor_json()).expect("descriptor JSON");
+        let listen = document["listen"].as_object().expect("listen map");
+        let events = super::broadcast_listened_events();
+        assert_eq!(events.len(), 9, "the live emit whitelist has 9 entries");
+        for (index, event) in events.iter().enumerate() {
+            let id = super::EVENT_BROADCAST_BASE + u32::try_from(index).expect("index fits u32");
+            assert_eq!(
+                listen.get(*event).and_then(Value::as_u64),
+                Some(u64::from(id)),
+                "listen binds {event} to {id}"
+            );
+            assert_eq!(
+                super::broadcast_event_name(id),
+                Some(*event),
+                "id {id} resolves back to {event}"
+            );
+        }
+        // An id past the bound range resolves to nothing (fail-closed).
+        let past =
+            super::EVENT_BROADCAST_BASE + u32::try_from(events.len()).expect("count fits u32");
+        assert_eq!(super::broadcast_event_name(past), None);
+    }
+
+    #[test]
+    fn a_self_listened_bus_event_reaches_the_open_generation() {
+        // The migrated broadcast path end to end: a bus emit of a whitelisted
+        // event (id EVENT_BROADCAST_BASE = api-session/activity, the first
+        // whitelist entry) lands on the owner generation's downlink with the
+        // same emit frame the old cross-instance broadcast-event face queued.
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$o"]);
+        // The bus payload shape fr-web-api emits for api-session/*.
+        let payload = serde_json::json!({ "args": ["sess-1", true] }).to_string();
+        dispatch_on_event(&state, super::EVENT_BROADCAST_BASE, payload.as_bytes());
+        let polled = drain(&state, &["$o"]);
+        let frames = polled["downlinks"].as_array().expect("array");
+        assert_eq!(frames.len(), 1, "the owner receives the emit: {polled}");
+        let item: Value = serde_json::from_str(frames[0].as_str().expect("text")).expect("item");
+        assert_eq!(item["value"]["type"], "emit");
+        assert_eq!(item["value"]["event"], "api-session/activity");
+        assert_eq!(item["value"]["args"], serde_json::json!(["sess-1", true]));
+    }
+
+    #[test]
+    fn a_self_listened_kernel_event_wraps_a_bare_payload_as_one_arg() {
+        // The four live kernel emits arrive as a bare payload (no `args` key):
+        // the gateway wraps the whole payload as a single argument, the same
+        // fallback the migrated fr-web-api forward used.
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$o"]);
+        // The commands/change listener id (whitelist index 5).
+        let id = super::EVENT_BROADCAST_BASE + 5;
+        let payload = serde_json::json!({ "commands": [] }).to_string();
+        dispatch_on_event(&state, id, payload.as_bytes());
+        let polled = drain(&state, &["$o"]);
+        let frames = polled["downlinks"].as_array().expect("array");
+        assert_eq!(frames.len(), 1, "the owner receives the emit: {polled}");
+        let item: Value = serde_json::from_str(frames[0].as_str().expect("text")).expect("item");
+        assert_eq!(item["value"]["event"], "commands/change");
+        assert_eq!(
+            item["value"]["args"],
+            serde_json::json!([{ "commands": [] }])
+        );
+    }
+
+    #[test]
+    fn a_broadcast_listener_id_past_the_whitelist_is_refused() {
+        // A listener id beyond the whitelist resolves to no event name: the
+        // arm fails loud instead of broadcasting an arbitrary payload.
+        let _guard = serial();
+        let state = bridge_state();
+        let past = super::EVENT_BROADCAST_BASE
+            + u32::try_from(super::broadcast_listened_events().len()).expect("count fits u32");
+        let payload = serde_json::json!({ "args": [] }).to_string();
+        let handle = std::ptr::from_ref(&state)
+            .cast::<std::os::raw::c_void>()
+            .cast_mut();
+        let mut buffer = vec![0_u8; 1024];
+        let mut len = 0_usize;
+        // SAFETY: the pointer is our own live `ShellState`; the buffers are ours.
+        let status = unsafe {
+            super::on_event(
+                handle,
+                past,
+                0,
+                payload.as_ptr(),
+                payload.len(),
+                0,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &raw mut len,
+            )
+        };
+        assert_ne!(status, dougong_abi::STATUS_OK);
     }
 }

@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55).
 
-Plugins: 39.
+Plugins: 40.
 
 ## `fr-acp`
 
@@ -526,6 +526,14 @@ Plugins: 39.
 | `print-url` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Print the URL line after the composition settles. |
 | `public-url` | string 或 null 或 表达式（!!js） | 否 | — | — | Advertised root URL; absent uses the listener's origin. |
 | `surface-context` | boolean 或 null 或 表达式（!!js） | 否 | true | — | Contribute the runtime surface context. |
+
+## `fr-web-answerer`
+
+- 配置行 id：`web-answerer`
+- 出现于 profile：`web`
+- dump 状态：`absent`
+
+该行没有 fr-schema 声明（插件按自有契约读取 config）。
 
 ## `fr-web-api`
 
