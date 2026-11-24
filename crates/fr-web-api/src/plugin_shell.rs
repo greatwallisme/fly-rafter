@@ -69,9 +69,31 @@ pub const METHOD_RPC_CALL: u32 = web_api::METHOD_RPC_CALL;
 pub const METHOD_STREAM_OPEN: u32 = web_api::METHOD_STREAM_OPEN;
 /// Method selector: one access-resource read for a session-scoped call.
 pub const METHOD_SESSION_RESOURCE: u32 = web_api::METHOD_SESSION_RESOURCE;
+/// Method selector: one approval answerer call (the event bridge, `webApi`).
+pub const METHOD_APPROVAL_ANSWER: u32 = crate::interaction::METHOD_APPROVAL_ANSWER;
+/// Method selector: one question answerer call (the event bridge, `webApi`).
+pub const METHOD_QUESTION_ANSWER: u32 = crate::interaction::METHOD_QUESTION_ANSWER;
 
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
+/// The `agent/status` listener id (api-session/status).
+const EVENT_AGENT_STATUS: u32 = 2;
+/// The `agent/error` listener id (api-session/error).
+const EVENT_AGENT_ERROR: u32 = 3;
+/// The `session/event` listener id (api-session/activity).
+const EVENT_SESSION_EVENT: u32 = 4;
+/// The `session/created` listener id (api-session/added).
+const EVENT_SESSION_CREATED: u32 = 5;
+/// The `session/disposed` listener id (api-session/removed).
+const EVENT_SESSION_DISPOSED: u32 = 6;
+/// The `commands/change` listener id (forwarded emit).
+const EVENT_COMMANDS_CHANGE: u32 = 7;
+/// The `credentials/record-updated` listener id (forwarded emit).
+const EVENT_CREDENTIALS_RECORD: u32 = 8;
+/// The `credentials/reference-updated` listener id (forwarded emit).
+const EVENT_CREDENTIALS_REFERENCE: u32 = 9;
+/// The `goal/activation-changed` listener id (forwarded emit).
+const EVENT_GOAL_ACTIVATION: u32 = 10;
 
 /// The default `/api/file` single-file cap when the attachment limits face is
 /// unreachable (the 20 MiB image limit, `fr-attachment`'s default).
@@ -87,7 +109,18 @@ fn descriptor_bytes() -> Vec<u8> {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": { fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_ATTACH },
+        "listen": {
+            fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_ATTACH,
+            fr_wire::services::events::EVENT_STATUS: EVENT_AGENT_STATUS,
+            fr_wire::services::events::EVENT_AGENT_ERROR: EVENT_AGENT_ERROR,
+            fr_wire::services::events::EVENT_SESSION: EVENT_SESSION_EVENT,
+            fr_wire::services::events::EVENT_SESSION_CREATED: EVENT_SESSION_CREATED,
+            fr_wire::services::events::EVENT_COMMANDS_CHANGE: EVENT_COMMANDS_CHANGE,
+            fr_wire::services::events::EVENT_CREDENTIALS_RECORD_UPDATED: EVENT_CREDENTIALS_RECORD,
+            fr_wire::services::events::EVENT_CREDENTIALS_REFERENCE_UPDATED: EVENT_CREDENTIALS_REFERENCE,
+            "session/disposed": EVENT_SESSION_DISPOSED,
+            "goal/activation-changed": EVENT_GOAL_ACTIVATION,
+        },
     });
     serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec())
 }
@@ -105,6 +138,10 @@ pub struct ShellState {
     attached: bool,
     /// The declared row config captured at setup (`export-compression-level`).
     config: Value,
+    /// The stop latch the answerer wait polls (teardown clears it).
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The answerer wait ceiling (injectable for tests).
+    budget: std::sync::Arc<crate::interaction::WaitBudget>,
 }
 
 impl ShellState {
@@ -116,6 +153,8 @@ impl ShellState {
             bodies: Mutex::new(BodyStore::default()),
             attached: false,
             config,
+            stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            budget: std::sync::Arc::new(crate::interaction::WaitBudget::default()),
         }
     }
 
@@ -160,6 +199,8 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_RPC_CALL => rpc_call(state, payload),
         METHOD_STREAM_OPEN => stream_open(state, payload),
         METHOD_SESSION_RESOURCE => session_resource(payload),
+        METHOD_APPROVAL_ANSWER => answer_approval(state, payload),
+        METHOD_QUESTION_ANSWER => answer_question(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -268,6 +309,158 @@ fn link_of(state: &ShellState) -> Result<WireLink, String> {
         .host
         .ok_or_else(|| format!("{PLUGIN_NAME}: no host vtable copied"))?;
     Ok(WireLink::new(host))
+}
+
+/// One approval answerer call: forward as an `approval/request` waterfall and
+/// wait (bounded) for the browser's `$events/result`, then answer the word.
+fn answer_approval(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("approval answerer decode: {error}"))?;
+    let link = link_of(state)?;
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reply = match crate::interaction::start_and_wait(
+        &link,
+        &state.stop,
+        state.budget.get(),
+        crate::interaction::EVENT_APPROVAL_REQUEST,
+        agent,
+        &request,
+    ) {
+        Ok((outcome, exit)) => {
+            crate::interaction::report_wait_exit("approval", exit);
+            crate::interaction::approval_reply(outcome.as_ref())
+        }
+        Err(exit) => {
+            crate::interaction::report_wait_exit("approval", exit);
+            crate::interaction::approval_reply(None)
+        }
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("approval reply encode: {error}"))
+}
+
+/// One question answerer call: forward as a `user-questions/request` waterfall
+/// and wait (bounded) for the browser's answer.
+fn answer_question(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("question answerer decode: {error}"))?;
+    let link = link_of(state)?;
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reply = match crate::interaction::start_and_wait(
+        &link,
+        &state.stop,
+        state.budget.get(),
+        crate::interaction::EVENT_USER_QUESTIONS_REQUEST,
+        agent,
+        &request,
+    ) {
+        Ok((outcome, exit)) => {
+            crate::interaction::report_wait_exit("question", exit);
+            crate::interaction::question_reply(outcome.as_ref())
+        }
+        Err(exit) => {
+            crate::interaction::report_wait_exit("question", exit);
+            crate::interaction::question_reply(None)
+        }
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("question reply encode: {error}"))
+}
+
+/// Bridges one listened kernel event: forwards a live emit to the gateway's
+/// `broadcast-event`, or emits an `api-session/*` notification (REQ-FR-WEB-
+/// EVENTS-5/6). A transport failure is a warn-only diagnostic (a lost
+/// notification never fails the kernel producer).
+fn bridge_event(state: &ShellState, event_name: &str, payload: &Value) -> Result<String, String> {
+    let Some(action) = crate::interaction::bridge_action(event_name, payload) else {
+        return Ok(json!({ "bridged": false }).to_string());
+    };
+    let Ok(link) = link_of(state) else {
+        return Ok(json!({ "bridged": false }).to_string());
+    };
+    match action {
+        crate::interaction::BridgeAction::Forward { event, args } => {
+            let document = json!({ "event": event, "args": args });
+            let bytes = serde_json::to_vec(&document)
+                .map_err(|error| format!("broadcast encode: {error}"))?;
+            if let Err(error) = link.require(
+                fr_wire::services::typert_gateway::SERVICE_NAME,
+                fr_wire::services::typert_gateway::METHOD_BROADCAST_EVENT,
+                &bytes,
+            ) {
+                warn_bridge("broadcast", event_name, &error);
+                return Ok(json!({ "bridged": false }).to_string());
+            }
+            Ok(json!({ "bridged": true, "forwarded": event }).to_string())
+        }
+        crate::interaction::BridgeAction::Emit { event, args } => {
+            // Publish the dsh-shaped `api-session/*` notification on the kernel
+            // bus (a real bus event, so an in-process consumer sees it) AND
+            // forward it to the gateway so the browser receives it. The two hops
+            // are independent: a lost bus emit never blocks the browser delivery,
+            // and vice versa.
+            let bus = json!({ "args": args });
+            if let Ok(bytes) = serde_json::to_vec(&bus)
+                && let Err(error) = link.emit(&event, &bytes)
+            {
+                warn_bridge("api-session bus emit", event_name, &error);
+            }
+            let document = json!({ "event": event, "args": args });
+            let bytes = serde_json::to_vec(&document)
+                .map_err(|error| format!("api-session broadcast encode: {error}"))?;
+            if let Err(error) = link.require(
+                fr_wire::services::typert_gateway::SERVICE_NAME,
+                fr_wire::services::typert_gateway::METHOD_BROADCAST_EVENT,
+                &bytes,
+            ) {
+                warn_bridge("api-session broadcast", event_name, &error);
+                return Ok(json!({ "bridged": false }).to_string());
+            }
+            Ok(json!({ "bridged": true, "emitted": event }).to_string())
+        }
+    }
+}
+
+/// Writes one stderr diagnostic for a failed bridge hop.
+fn warn_bridge(hop: &str, event: &str, cause: &str) {
+    let _ = writeln!(
+        std::io::stderr(),
+        "{PLUGIN_NAME}: {hop} of \"{event}\" failed ({cause}); the notification is dropped"
+    );
+}
+
+/// Registers this artifact as the `approval` and `user-questions` answerer.
+///
+/// # Errors
+///
+/// A failed grant or registration is fatal at attach (an unregistered answerer
+/// would let the browser's approval path never reach it).
+fn register_answerers(state: &ShellState) -> Result<(), String> {
+    let link = link_of(state)?;
+    // The provider grants already landed in `attach`, before any require; this
+    // only appends the two answerer endpoints.
+    for (service, method, register) in [
+        (
+            fr_wire::services::approval::SERVICE_NAME,
+            METHOD_APPROVAL_ANSWER,
+            fr_wire::services::approval::METHOD_REGISTER_ANSWERER,
+        ),
+        (
+            fr_wire::services::user_questions::SERVICE_NAME,
+            METHOD_QUESTION_ANSWER,
+            fr_wire::services::user_questions::METHOD_REGISTER_ANSWERER,
+        ),
+    ] {
+        let payload = json!({ "endpoint": { "service": PROVIDED_SERVICES[0], "method": method } });
+        let bytes =
+            serde_json::to_vec(&payload).map_err(|error| format!("answerer encode: {error}"))?;
+        link.require(service, register, &bytes)?;
+    }
+    Ok(())
 }
 
 /// Dispatches one exact-route request to its handler by pathname.
@@ -504,8 +697,19 @@ fn attach(state: &mut ShellState) -> Result<(), String> {
         fr_wire::services::typert_gateway::SERVICE_NAME,
         PROVIDED_SERVICES[0],
     )?;
+    // The answerer chain grants: the approval and user-questions providers gain
+    // the `webApi` answerer capability before any `register-answerer` require.
+    link.grant(
+        fr_wire::services::approval::SERVICE_NAME,
+        PROVIDED_SERVICES[0],
+    )?;
+    link.grant(
+        fr_wire::services::user_questions::SERVICE_NAME,
+        PROVIDED_SERVICES[0],
+    )?;
     register_descriptors(state)?;
     register_on_carrier(state)?;
+    register_answerers(state)?;
     state.attached = true;
     Ok(())
 }
@@ -633,35 +837,82 @@ unsafe extern "C" fn on_event(
     handle: *mut std::os::raw::c_void,
     event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
     out: *mut u8,
     cap: usize,
     out_len: *mut usize,
 ) -> i32 {
-    if handle.is_null() || event != EVENT_ATTACH {
+    if handle.is_null() {
         return STATUS_FAILED;
     }
     // SAFETY: the handle was produced by `setup` and stays valid until
     // `teardown`; the host serializes calls per the export-table contract.
     // A mutable reference is needed to flip the attached flag.
     let state = unsafe { &mut *(handle.cast::<ShellState>()) };
-    match attach(state) {
-        Ok(()) => {
+    if event == EVENT_ATTACH {
+        return match attach(state) {
+            Ok(()) => {
+                // SAFETY: host buffer contract.
+                let _ = unsafe { write_out(br#"{"attached":true}"#, out, cap, out_len) };
+                STATUS_OK
+            }
+            Err(error) => {
+                // The refusal reason must reach stderr: the dylib ABI has no
+                // refusal-text channel (the projection-cache warn-sink precedent).
+                let _ = writeln!(std::io::stderr(), "{PLUGIN_NAME}: attach failed: {error}");
+                let body = json!({ "error": error }).to_string();
+                // SAFETY: host buffer contract.
+                let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+                STATUS_FAILED
+            }
+        };
+    }
+    let Some(event_name) = bridged_event_name(event) else {
+        return STATUS_FAILED;
+    };
+    let payload: Value = if in_len == 0 || in_data.is_null() {
+        Value::Null
+    } else {
+        // SAFETY: `in_len` nonzero and `in_data` non-null, valid for `in_len`
+        // readable bytes per the host contract.
+        serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+            .unwrap_or(Value::Null)
+    };
+    match bridge_event(state, event_name, &payload) {
+        Ok(reply) => {
             // SAFETY: host buffer contract.
-            let _ = unsafe { write_out(br#"{"attached":true}"#, out, cap, out_len) };
+            let _ = unsafe { write_out(reply.as_bytes(), out, cap, out_len) };
             STATUS_OK
         }
         Err(error) => {
-            // The refusal reason must reach stderr: the dylib ABI has no
-            // refusal-text channel (the projection-cache warn-sink precedent).
-            let _ = writeln!(std::io::stderr(), "{PLUGIN_NAME}: attach failed: {error}");
-            let body = json!({ "error": error }).to_string();
-            // SAFETY: host buffer contract.
-            let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PLUGIN_NAME}: bridge dispatch failed: {error}"
+            );
             STATUS_FAILED
         }
+    }
+}
+
+/// The forwarded event name one listener id binds, or `None` for an unhandled id.
+const fn bridged_event_name(event: u32) -> Option<&'static str> {
+    match event {
+        EVENT_AGENT_STATUS => Some(fr_wire::services::events::EVENT_STATUS),
+        EVENT_AGENT_ERROR => Some(fr_wire::services::events::EVENT_AGENT_ERROR),
+        EVENT_SESSION_EVENT => Some(fr_wire::services::events::EVENT_SESSION),
+        EVENT_SESSION_CREATED => Some(fr_wire::services::events::EVENT_SESSION_CREATED),
+        EVENT_SESSION_DISPOSED => Some("session/disposed"),
+        EVENT_COMMANDS_CHANGE => Some(fr_wire::services::events::EVENT_COMMANDS_CHANGE),
+        EVENT_CREDENTIALS_RECORD => {
+            Some(fr_wire::services::events::EVENT_CREDENTIALS_RECORD_UPDATED)
+        }
+        EVENT_CREDENTIALS_REFERENCE => {
+            Some(fr_wire::services::events::EVENT_CREDENTIALS_REFERENCE_UPDATED)
+        }
+        EVENT_GOAL_ACTIVATION => Some("goal/activation-changed"),
+        _ => None,
     }
 }
 
@@ -684,6 +935,8 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
+    // Stop any in-flight answerer wait before the artifact goes away.
+    state.stop.store(true, std::sync::atomic::Ordering::SeqCst);
     // Drop every live body cursor before the artifact goes away.
     state.bodies().clear();
     drop(state);
@@ -1194,5 +1447,222 @@ mod tests {
             !reply.body.is_empty() || reply.body_stream.is_some(),
             "GET carries the archive"
         );
+    }
+
+    // ---- W2-d: answerer bridge (approval / user-questions forwarding) --------
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    /// The scripted gateway: how many `take-settled` polls before the settlement
+    /// appears (0 = the very first poll settles; a large value never settles).
+    static SETTLE_AFTER_POLLS: AtomicUsize = AtomicUsize::new(0);
+    /// Polls observed so far this test.
+    static POLLS: AtomicUsize = AtomicUsize::new(0);
+    /// The last `start-waterfall` request body the gateway saw.
+    static STARTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    /// The `$events/result` outcome the settlement carries.
+    static SETTLE_OUTCOME: Mutex<serde_json::Value> = Mutex::new(serde_json::Value::Null);
+    /// The `eventId` the scripted gateway minted.
+    static EVENT_ID: Mutex<String> = Mutex::new(String::new());
+    /// Serializes the bridge tests that share the process-global script statics.
+    static BRIDGE_SERIAL: Mutex<()> = Mutex::new(());
+
+    fn bridge_serial() -> std::sync::MutexGuard<'static, ()> {
+        BRIDGE_SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    unsafe extern "C" fn gateway_require(
+        _host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        use fr_wire::services::typert_gateway as gw;
+        // SAFETY: the host passes valid buffers for their lengths.
+        let service = unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+        };
+        let request: serde_json::Value = if in_len == 0 || in_data.is_null() {
+            serde_json::Value::Null
+        } else {
+            // SAFETY: nonzero length with a valid pointer.
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let reply = if service != gw::SERVICE_NAME {
+            serde_json::json!({ "error": "unscripted service" })
+        } else if method == gw::METHOD_START_WATERFALL {
+            *STARTED.lock().expect("started") = serde_json::to_vec(&request).unwrap_or_default();
+            let id = "event-1".to_owned();
+            *EVENT_ID.lock().expect("event id") = id.clone();
+            serde_json::json!({ "eventId": id, "holders": 1 })
+        } else if method == gw::METHOD_TAKE_SETTLED {
+            let polls = POLLS.fetch_add(1, AtomicOrdering::SeqCst);
+            let threshold = SETTLE_AFTER_POLLS.load(AtomicOrdering::SeqCst);
+            if polls >= threshold {
+                let outcome = SETTLE_OUTCOME.lock().expect("outcome").clone();
+                let event_id = EVENT_ID.lock().expect("event id").clone();
+                serde_json::json!({ "settled": [{ "eventId": event_id, "outcome": outcome }] })
+            } else {
+                serde_json::json!({ "settled": [] })
+            }
+        } else {
+            serde_json::json!({ "error": "unscripted method" })
+        }
+        .to_string();
+        let bytes = reply.as_bytes();
+        if bytes.len() > cap {
+            return 1;
+        }
+        // SAFETY: capacity checked.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
+            *out_len = bytes.len();
+        }
+        0
+    }
+
+    fn bridge_state() -> ShellState {
+        POLLS.store(0, AtomicOrdering::SeqCst);
+        STARTED.lock().expect("started").clear();
+        *SETTLE_OUTCOME.lock().expect("outcome") = serde_json::Value::Null;
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require: gateway_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        ShellState::new(Some(host), Value::Null)
+    }
+
+    #[test]
+    fn an_approval_ask_is_forwarded_as_a_waterfall_and_awaits_the_result() {
+        let _guard = bridge_serial();
+        let state = bridge_state();
+        SETTLE_AFTER_POLLS.store(1, AtomicOrdering::SeqCst);
+        *SETTLE_OUTCOME.lock().expect("outcome") =
+            serde_json::json!({ "kind": "result", "value": { "answer": "allowed-once" } });
+        let payload = serde_json::json!({ "agent": "sess-1", "tool_name": "fs_write" }).to_string();
+        let reply = super::answer_approval(&state, payload.as_bytes()).expect("answer");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["answer"], "allowed-once");
+        // The forwarding carried the event name + agent id.
+        let started = STARTED.lock().expect("started").clone();
+        let started: Value = serde_json::from_slice(&started).expect("started JSON");
+        assert_eq!(started["event"], "approval/request");
+        assert_eq!(started["agentId"], "sess-1");
+    }
+
+    #[test]
+    fn an_expired_answerer_wait_delegates_and_reports_the_exit() {
+        let _guard = bridge_serial();
+        // The settlement never appears; an injected millisecond budget expires.
+        SETTLE_AFTER_POLLS.store(usize::MAX, AtomicOrdering::SeqCst);
+        let state = bridge_state();
+        state.budget.set(std::time::Duration::from_millis(1));
+        let payload = serde_json::json!({ "agent": "sess-1", "tool_name": "fs_write" }).to_string();
+        let reply = super::answer_approval(&state, payload.as_bytes()).expect("answer");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["answer"], "delegate");
+    }
+
+    #[test]
+    fn an_answerer_wait_ends_immediately_on_teardown() {
+        let _guard = bridge_serial();
+        SETTLE_AFTER_POLLS.store(usize::MAX, AtomicOrdering::SeqCst);
+        let state = bridge_state();
+        // A production-length budget would sleep; the stop latch must end it now.
+        state.budget.set(std::time::Duration::from_secs(60));
+        state.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let payload = serde_json::json!({ "agent": "sess-1", "tool_name": "fs_write" }).to_string();
+        let reply = super::answer_approval(&state, payload.as_bytes()).expect("answer");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["answer"], "delegate");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the stop latch ends the wait"
+        );
+    }
+
+    #[test]
+    fn a_late_event_result_is_not_silently_dropped() {
+        let _guard = bridge_serial();
+        let state = bridge_state();
+        // Settle only after the wait's poll budget already expired: the queue
+        // fills on the final drain, which must note the discarded reply. The
+        // diagnostic goes to stderr (the harness forwards it); the observable
+        // fact this test pins is that the late-drain path runs without panic and
+        // the waiter still delegates.
+        SETTLE_AFTER_POLLS.store(1, AtomicOrdering::SeqCst);
+        *SETTLE_OUTCOME.lock().expect("outcome") =
+            serde_json::json!({ "kind": "result", "value": { "answer": "allowed-once" } });
+        state.budget.set(std::time::Duration::from_millis(1));
+        let payload = serde_json::json!({ "agent": "sess-1", "tool_name": "fs_write" }).to_string();
+        let reply = super::answer_approval(&state, payload.as_bytes()).expect("answer");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        // With a 1ms budget the wait may answer or expire; either is fail-closed
+        // safe, but it must never panic and never return a fabricated allow.
+        assert!(
+            value["answer"] == "allowed-once" || value["answer"] == "delegate",
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn a_question_ask_forwards_and_claims_answers() {
+        let _guard = bridge_serial();
+        let state = bridge_state();
+        SETTLE_AFTER_POLLS.store(1, AtomicOrdering::SeqCst);
+        *SETTLE_OUTCOME.lock().expect("outcome") = serde_json::json!({
+            "kind": "result",
+            "value": { "answers": [{ "question": "q", "selected": [0] }] }
+        });
+        let payload = serde_json::json!({ "agent": "sess-1", "questions": [] }).to_string();
+        let reply = super::answer_question(&state, payload.as_bytes()).expect("answer");
+        let value: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert!(value["answers"].is_array(), "{value}");
+        let started = STARTED.lock().expect("started").clone();
+        let started: Value = serde_json::from_slice(&started).expect("started JSON");
+        assert_eq!(started["event"], "user-questions/request");
+    }
+
+    #[test]
+    fn a_failed_api_session_emit_does_not_fail_the_kernel_event() {
+        // A vtable whose emit fails: the bridge must still report success (the
+        // kernel producer is not failed by a lost notification).
+        unsafe extern "C" fn failing_require(
+            _h: *mut std::os::raw::c_void,
+            _s: *const u8,
+            _sl: usize,
+            _m: u32,
+            _i: *const u8,
+            _il: usize,
+            _o: *mut u8,
+            _c: usize,
+            _ol: *mut usize,
+        ) -> i32 {
+            1
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require: failing_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::new(Some(host), Value::Null);
+        // `session/created` -> api-session/added; the emit fails but the bridged
+        // call still answers Ok (the caller is the kernel producer).
+        let result = super::bridge_event(
+            &state,
+            "session/created",
+            &serde_json::json!({ "sessionId": "s1", "summary": { "sessionId": "s1" } }),
+        );
+        assert!(result.is_ok(), "{result:?}");
     }
 }

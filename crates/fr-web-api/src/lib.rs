@@ -18,6 +18,7 @@
 pub mod bodies;
 pub mod descriptors;
 pub mod export;
+pub mod interaction;
 pub mod plugin_shell;
 pub mod routes;
 pub mod services;

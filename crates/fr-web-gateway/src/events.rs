@@ -111,6 +111,60 @@ pub enum Outcome {
     Rejected(Rejection),
 }
 
+impl Outcome {
+    /// Serializes this outcome to the `$events/result` `outcome` wire shape:
+    /// `{kind:'next'}`, `{kind:'result',value?}`, or
+    /// `{kind:'rejected',error:{name,message,code?,details?}}`. The answerer
+    /// bridge (`fr-web-api`) reads this to turn a settled waterfall into an
+    /// answer word (or a fail-closed delegate).
+    #[must_use]
+    pub fn to_wire_value(&self) -> Value {
+        match self {
+            Self::Next => serde_json::json!({ "kind": "next" }),
+            Self::Result(None) => serde_json::json!({ "kind": "result" }),
+            Self::Result(Some(value)) => serde_json::json!({ "kind": "result", "value": value }),
+            Self::Rejected(rejection) => {
+                let mut error = serde_json::Map::new();
+                error.insert("name".to_owned(), Value::String(rejection.name.clone()));
+                error.insert(
+                    "message".to_owned(),
+                    Value::String(rejection.message.clone()),
+                );
+                if let Some(code) = &rejection.code {
+                    error.insert("code".to_owned(), Value::String(code.clone()));
+                }
+                if let Some(details) = &rejection.details {
+                    error.insert("details".to_owned(), details.clone());
+                }
+                serde_json::json!({ "kind": "rejected", "error": Value::Object(error) })
+            }
+        }
+    }
+}
+
+/// The settlement result of [`EventHub::receive_result`]: the cancel frames to
+/// queue on every still-holding generation, plus the settled records the gateway
+/// publishes on `EVENT_WATERFALL_SETTLED`.
+pub type ReceiveResult = (Vec<(String, EventFrame)>, Vec<Settled>);
+
+/// One settled waterfall: the correlation id and its outcome wire value (a
+/// cancelled event reports `null`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The waterfall correlation id.
+    pub event_id: String,
+    /// The outcome wire value, or `null` on a pure cancellation.
+    pub outcome: Value,
+}
+
+impl Settled {
+    /// The `EVENT_WATERFALL_SETTLED` payload (`{eventId, outcome}`).
+    #[must_use]
+    pub fn to_payload(&self) -> Value {
+        serde_json::json!({ "eventId": self.event_id, "outcome": self.outcome })
+    }
+}
+
 /// One wire-safe rejection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
@@ -257,6 +311,9 @@ struct Generation {
     client_id: String,
     /// The Peer identity that opened the generation (its results answer it).
     peer_id: String,
+    /// The principal this generation speaks for (its own access identity for
+    /// every broadcast frame; the opener's, never another stream's).
+    principal: fr_wire::access::Principal,
     /// Whether this generation answers scoped waterfalls (owner only).
     answers: bool,
     /// The pending waterfalls delivered to this generation.
@@ -346,6 +403,7 @@ impl EventHub {
     pub fn open(
         &mut self,
         peer_id: &str,
+        principal: &fr_wire::access::Principal,
         interactions: &str,
         payload: &Value,
     ) -> Result<(ReadyFrame, Vec<ServerFrame>), GateError> {
@@ -366,7 +424,10 @@ impl EventHub {
             Generation {
                 client_id: client_id.clone(),
                 peer_id: peer_id.to_owned(),
-                answers: true,
+                principal: principal.clone(),
+                // Only an owner answers scoped waterfalls; a non-owner
+                // generation receives access-filtered emits only.
+                answers: principal.is_owner(),
                 pending: Vec::new(),
             },
         );
@@ -392,22 +453,46 @@ impl EventHub {
 
     /// Closes one generation and returns the cancel frames for its pending
     /// waterfalls that no other generation still holds.
-    pub fn close(&mut self, client_id: &str) -> Vec<EventFrame> {
+    pub fn close(&mut self, client_id: &str) -> (Vec<EventFrame>, Vec<Settled>) {
         let Some(generation) = self.generations.remove(client_id) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut cancels = Vec::new();
+        let mut settled = Vec::new();
         for event_id in generation.pending {
             if let Some(pending) = self.pending.get_mut(&event_id) {
                 pending.deliveries.retain(|holder| holder != client_id);
                 if pending.deliveries.is_empty() {
                     pending.settled = true;
+                    settled.push(Settled {
+                        event_id: event_id.clone(),
+                        outcome: Value::Null,
+                    });
                     cancels.push(EventFrame::Cancel { event_id });
                 }
             }
         }
         self.pending.retain(|_, pending| !pending.settled);
-        cancels
+        (cancels, settled)
+    }
+
+    /// Snapshots every open generation's delivery identity for one broadcast:
+    /// `(client_id, principal, answers)`. The caller resolves each non-owner
+    /// generation's access WITHOUT the gateway lock held (a `decide` is an
+    /// outbound require that must not run under this activation's lock), then
+    /// hands the allowed ids back to the gateway's downlink queue.
+    #[must_use]
+    pub fn broadcast_targets(&self) -> Vec<(String, fr_wire::access::Principal, bool)> {
+        self.generations
+            .values()
+            .map(|generation| {
+                (
+                    generation.client_id.clone(),
+                    generation.principal.clone(),
+                    generation.answers,
+                )
+            })
+            .collect()
     }
 
     /// The generations of answer-mode owner peers.
@@ -472,7 +557,7 @@ impl EventHub {
         interactions: &str,
         is_owner: bool,
         result: &EventResult,
-    ) -> Result<Vec<(String, EventFrame)>, GateError> {
+    ) -> Result<ReceiveResult, GateError> {
         if interactions != INTERACTIONS_ANSWER {
             return Err(GateError::InteractionsForbidden);
         }
@@ -507,8 +592,12 @@ impl EventHub {
             Outcome::Result(_) | Outcome::Rejected(_) => true,
         };
         if !settles_now {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
+        let settled = vec![Settled {
+            event_id: result.event_id.clone(),
+            outcome: result.outcome.to_wire_value(),
+        }];
         // The event settles: every generation still holding it (every other
         // delivery, plus the caller's own generation) receives the cancel frame.
         let mut holders: Vec<String> = pending.deliveries.clone();
@@ -527,7 +616,7 @@ impl EventHub {
             }
             frames.push((holder, cancel.clone()));
         }
-        Ok(frames)
+        Ok((frames, settled))
     }
 
     /// Number of pending waterfall deliveries (test/diagnostic read).
@@ -549,6 +638,7 @@ mod tests {
         EventFrame, EventHub, EventResult, GateError, Outcome, Rejection, is_exact_events_payload,
         parse_event_result,
     };
+    use fr_wire::access::Principal;
     use serde_json::json;
 
     #[test]
@@ -556,7 +646,12 @@ mod tests {
         let mut hub = EventHub::default();
         hub.register_source("/home/user");
         let (ready, frames) = hub
-            .open("peer-a", "answer", &json!({"args": {}}))
+            .open(
+                "peer-a",
+                &Principal::owner(),
+                "answer",
+                &json!({"args": {}}),
+            )
             .expect("open");
         assert_eq!(ready.tag, "ready");
         assert_ne!(ready.client_id.len(), 0);
@@ -569,16 +664,21 @@ mod tests {
         let mut hub = EventHub::default();
         hub.register_source("/h");
         assert_eq!(
-            hub.open("p", "answer", &json!({"args": {"x": 1}})),
+            hub.open(
+                "p",
+                &Principal::owner(),
+                "answer",
+                &json!({"args": {"x": 1}})
+            ),
             Err(GateError::ArgumentsInvalid)
         );
         assert_eq!(
-            hub.open("p", "answer", &json!({})),
+            hub.open("p", &Principal::owner(), "answer", &json!({})),
             Err(GateError::ArgumentsInvalid)
         );
         let mut empty = EventHub::default();
         assert_eq!(
-            empty.open("p", "answer", &json!({"args": {}})),
+            empty.open("p", &Principal::owner(), "answer", &json!({"args": {}})),
             Err(GateError::ServiceUnavailable)
         );
     }
@@ -588,7 +688,7 @@ mod tests {
         let mut hub = EventHub::default();
         hub.register_source("/h");
         assert_eq!(
-            hub.open("p", "none", &json!({"args": {}})),
+            hub.open("p", &Principal::owner(), "none", &json!({"args": {}})),
             Err(GateError::InteractionsForbidden)
         );
         let result = EventResult {
@@ -611,10 +711,20 @@ mod tests {
     fn waterfall_result_must_come_from_the_same_peer() {
         let mut hub = EventHub::default();
         hub.register_source("/h");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open A");
-        hub.open("peer-b", "answer", &json!({"args": {}}))
-            .expect("open B");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open A");
+        hub.open(
+            "peer-b",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open B");
         let (event_id, frame, _holders) =
             hub.start_waterfall("approval/request", "agent-1", &json!({}));
         assert!(matches!(frame, EventFrame::Waterfall { .. }));
@@ -636,10 +746,20 @@ mod tests {
     fn next_leaves_pending_until_every_delivery_delegates() {
         let mut hub = EventHub::default();
         hub.register_source("/h");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open A");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open A2");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open A");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open A2");
         let (event_id, _, _holders) = hub.start_waterfall("approval/request", "a", &json!({}));
         let first = EventResult {
             client_id: "events-1".to_owned(),
@@ -649,7 +769,7 @@ mod tests {
         // The first `next` leaves the second delivery pending: no cancel frame.
         assert_eq!(
             hub.receive_result("peer-a", "answer", true, &first),
-            Ok(Vec::new())
+            Ok((Vec::new(), Vec::new()))
         );
         let second = EventResult {
             client_id: "events-2".to_owned(),
@@ -659,7 +779,7 @@ mod tests {
         // The last `next` settles it: the caller's own generation is cancelled.
         assert!(matches!(
             hub.receive_result("peer-a", "answer", true, &second),
-            Ok(frames) if frames.iter().any(|(_, f)| matches!(f, EventFrame::Cancel { .. }))
+            Ok((frames, _)) if frames.iter().any(|(_, f)| matches!(f, EventFrame::Cancel { .. }))
         ));
         assert_eq!(hub.pending_count(), 0);
     }
@@ -668,8 +788,13 @@ mod tests {
     fn a_settled_reject_answers_a_cancel() {
         let mut hub = EventHub::default();
         hub.register_source("/h");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open");
         let (event_id, _, _holders) = hub.start_waterfall("approval/request", "a", &json!({}));
         let result = EventResult {
             client_id: "events-1".to_owned(),
@@ -683,7 +808,7 @@ mod tests {
         };
         assert!(matches!(
             hub.receive_result("peer-a", "answer", true, &result),
-            Ok(frames) if frames.iter().any(|(_, f)| matches!(f, EventFrame::Cancel { .. }))
+            Ok((frames, _)) if frames.iter().any(|(_, f)| matches!(f, EventFrame::Cancel { .. }))
         ));
     }
 
@@ -695,17 +820,27 @@ mod tests {
         // `finishRemoteEvent` pushes the cancel to every delivery).
         let mut hub = EventHub::default();
         hub.register_source("/h");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open A");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open A2");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open A");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open A2");
         let (event_id, _, _holders) = hub.start_waterfall("approval/request", "a", &json!({}));
         let result = EventResult {
             client_id: "events-1".to_owned(),
             event_id,
             outcome: Outcome::Result(Some(json!("ok"))),
         };
-        let frames = hub
+        let (frames, _settled) = hub
             .receive_result("peer-a", "answer", true, &result)
             .expect("result accepted");
         let holders: Vec<&str> = frames.iter().map(|(holder, _)| holder.as_str()).collect();
@@ -753,10 +888,15 @@ mod tests {
     fn closing_a_generation_cancels_its_orphaned_waterfalls() {
         let mut hub = EventHub::default();
         hub.register_source("/h");
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open");
         hub.start_waterfall("approval/request", "a", &json!({}));
-        let cancels = hub.close("events-1");
+        let (cancels, _settled) = hub.close("events-1");
         assert_eq!(cancels.len(), 1);
         assert_eq!(hub.pending_count(), 0);
     }
@@ -766,8 +906,13 @@ mod tests {
         let mut hub = EventHub::default();
         hub.register_source("/h");
         assert!(!hub.has_live_client());
-        hub.open("peer-a", "answer", &json!({"args": {}}))
-            .expect("open");
+        hub.open(
+            "peer-a",
+            &Principal::owner(),
+            "answer",
+            &json!({"args": {}}),
+        )
+        .expect("open");
         assert!(hub.has_live_client());
         hub.close("events-1");
         assert!(!hub.has_live_client());

@@ -70,6 +70,28 @@ pub fn require(
     }
 }
 
+/// Publishes one bus event over the copied vtable (enqueue-and-return; a
+/// non-OK status is the kernel's refusal, never a delivery outcome).
+///
+/// The gateway uses it only for the fr-additive `EVENT_WATERFALL_SETTLED`
+/// notification an answerer bridge listens for; it never emits a forwarded
+/// Remote event (those flow up from the source, not down from the gateway).
+#[must_use]
+pub fn emit(host: &HostExports, event: &str, payload: &[u8]) -> i32 {
+    // SAFETY: the copied vtable is live until this activation's `teardown`
+    // returns; both byte ranges are caller-owned and readable for their stated
+    // lengths per the export-table contract.
+    unsafe {
+        (host.emit)(
+            host.host_handle,
+            event.as_ptr(),
+            event.len(),
+            payload.as_ptr(),
+            payload.len(),
+        )
+    }
+}
+
 /// One copied host vtable (the `require` call face).
 ///
 /// The ABI vtable contract allows `require` from any plugin thread,

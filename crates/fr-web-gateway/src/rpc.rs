@@ -71,6 +71,11 @@ pub struct Seat<'a> {
     pub caller: &'a dyn RpcCaller,
     /// The resource reader (consulted only when a descriptor declares one).
     pub reader: &'a dyn ResourceReader,
+    /// The seat-special `$events/result` handler (dsh `claimsEndpoint` claims it
+    /// before any descriptor; the gateway answers it over the admitted peer). A
+    /// seat that serves no forwarded events leaves it `None` (the endpoint then
+    /// 404s like any unclaimed path).
+    pub event_result: Option<&'a dyn Fn(&RouteRequest) -> SeatOutcome>,
 }
 
 impl std::fmt::Debug for Seat<'_> {
@@ -104,6 +109,13 @@ pub fn serve(seat: &Seat<'_>, request: &RouteRequest) -> SeatOutcome {
     }
     if !has_json_media_type(request) {
         return SeatOutcome::Reply(text_reply(415, "content type must be application/json"));
+    }
+    // `$events/result` is claimed before any descriptor (it has none): the seat
+    // answers it over the admitted peer (dsh `claimsEndpoint`).
+    if endpoint == crate::frames::EVENT_RESULT_ENDPOINT {
+        return seat
+            .event_result
+            .map_or_else(not_found, |handler| handler(request));
     }
     let Ok(body) = decode_body(request) else {
         return SeatOutcome::Reply(text_reply(400, "body is not JSON"));
@@ -146,6 +158,63 @@ pub fn serve(seat: &Seat<'_>, request: &RouteRequest) -> SeatOutcome {
         Err(error) => return envelope_reply(Some(&envelope.rpc_id), RpcResult::failure(error)),
     };
     dispatch(seat, &endpoint, &principal, &envelope.rpc_id, &args)
+}
+
+/// Decodes one `/api` request body into its JSON value and unwraps the envelope.
+///
+/// The `$events/result` seat-special reads the result document from the `args`
+/// payload. A missing media type, an undecodable body, or a malformed envelope
+/// answers the matching refusal.
+///
+/// # Errors
+///
+/// The refusal [`SeatOutcome`] the caller returns verbatim.
+pub fn decode_args_for_special(request: &RouteRequest) -> Result<Value, SeatOutcome> {
+    if !has_json_media_type(request) {
+        return Err(SeatOutcome::Reply(text_reply(
+            415,
+            "content type must be application/json",
+        )));
+    }
+    let Ok(body) = decode_body(request) else {
+        return Err(SeatOutcome::Reply(text_reply(400, "body is not JSON")));
+    };
+    let Ok(envelope) = JsonRequest::parse(&body) else {
+        return Err(envelope_reply(
+            web_rpc::rpc_id_of(&body).as_deref(),
+            RpcResult::failure(RpcError::plain(
+                web_rpc::CODE_BAD_REQUEST,
+                "the request envelope is malformed",
+            )),
+        ));
+    };
+    envelope.args().map_err(|_error| {
+        envelope_reply(
+            Some(&envelope.rpc_id),
+            RpcResult::failure(RpcError::plain(
+                web_rpc::CODE_BAD_REQUEST,
+                "the request envelope is malformed",
+            )),
+        )
+    })
+}
+
+/// Builds one void `{ok:true}` success reply for a seat-special endpoint (the
+/// `$events/result` seat answers the standard server-response projection with an
+/// absent value; dsh `{ok:true, value:undefined}`).
+#[must_use]
+pub fn void_success() -> SeatOutcome {
+    envelope_reply(Some(web_rpc::INVALID_REQUEST_RPC_ID), RpcResult::void())
+}
+
+/// Builds one plain failure reply for a seat-special endpoint (no rpc envelope to
+/// echo, so the projected server-response carries a synthetic id).
+#[must_use]
+pub fn plain_failure(code: &str, message: &str) -> SeatOutcome {
+    envelope_reply(
+        Some(web_rpc::INVALID_REQUEST_RPC_ID),
+        RpcResult::failure(RpcError::plain(code, message)),
+    )
 }
 
 /// The endpoint a request's path names (the `namespace/method` split).
@@ -729,6 +798,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let body = envelope("r1", "session/list", &json!({"sessionId": "s"}));
 
@@ -763,6 +833,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
 
         let mut wrong_type = call(
@@ -797,6 +868,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         // A missing `type`, a wrong `type`, a numeric `rpcId`, and a missing
         // `payload` all fall out as `gateway/bad-request` with issues. An extra
@@ -863,6 +935,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let body = envelope("r1", "session/page", &json!({"sessionId": "s"}));
         let value = reply_json(serve(&seat, &call("/api/session/list", &body)));
@@ -888,6 +961,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
 
         // A declared-and-valid argument reaches the adapter unmodified.
@@ -972,6 +1046,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let unknown = reply_json(serve(
             &seat,
@@ -994,6 +1069,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let mismatch = reply_json(serve(
             &seat,
@@ -1023,6 +1099,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         assert_eq!(
             reply_json(serve(
@@ -1053,6 +1130,7 @@ mod tests {
             decider: &failing,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let mut request = call("/api/session/list", &body);
         request.peer = Some(remote_peer());
@@ -1071,6 +1149,7 @@ mod tests {
             decider: &deny,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let value = reply_json(serve(&seat, &request));
         assert_eq!(value["result"]["error"]["code"], "remote-access/denied");
@@ -1088,6 +1167,7 @@ mod tests {
             decider: &allow,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         assert_eq!(reply_json(serve(&seat, &request))["result"]["ok"], true);
         assert_eq!(caller.calls(), 1);
@@ -1105,6 +1185,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let mut request = call(
             "/api/session/list",
@@ -1139,6 +1220,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let mut request = call(
             "/api/session/list",
@@ -1168,6 +1250,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let mut request = call(
             "/api/session/list",
@@ -1193,6 +1276,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let _ = serve(
             &seat,
@@ -1220,6 +1304,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let SeatOutcome::Reply(reply) = serve(
             &seat,
@@ -1263,6 +1348,7 @@ mod tests {
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: None,
         };
         let SeatOutcome::Reply(reply) = serve(
             &seat,
@@ -1302,6 +1388,7 @@ mod tests {
             decider: &decider,
             caller: &business,
             reader: &reader,
+            event_result: None,
         };
         let value = reply_json(serve(&seat, &call("/api/session/list", &body)));
         assert_eq!(value["result"]["error"]["code"], "session/x");
@@ -1318,6 +1405,7 @@ mod tests {
             decider: &decider,
             caller: &unavailable,
             reader: &reader,
+            event_result: None,
         };
         let value = reply_json(serve(&seat, &call("/api/session/list", &body)));
         assert_eq!(
@@ -1336,6 +1424,7 @@ mod tests {
             decider: &decider,
             caller: &internal,
             reader: &reader,
+            event_result: None,
         };
         let value = reply_json(serve(&seat, &call("/api/session/list", &body)));
         assert_eq!(value["result"]["error"]["code"], "gateway/internal");

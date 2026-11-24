@@ -58,6 +58,31 @@ impl WireLink {
         }
     }
 
+    /// Publishes one bus event over the copied vtable (enqueue-and-return).
+    ///
+    /// # Errors
+    ///
+    /// A non-OK host status is the kernel's refusal (a malformed payload or an
+    /// over-budget emission), never a delivery outcome.
+    pub fn emit(&self, event: &str, payload: &[u8]) -> Result<(), String> {
+        // SAFETY: the copied vtable is live until `teardown`; both byte ranges
+        // are caller-owned and readable for their stated lengths.
+        let status = unsafe {
+            (self.exports.emit)(
+                self.exports.host_handle,
+                event.as_ptr(),
+                event.len(),
+                payload.as_ptr(),
+                payload.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!("emit {event} failed with host status {status}"))
+        }
+    }
+
     /// One `require` into the growable reply loop.
     ///
     /// # Errors

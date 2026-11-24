@@ -22,11 +22,9 @@ use crate::access::{AccessOutcome, decide_event, denied_details};
 use crate::events::{EventFrame, EventHub, parse_event_result};
 use crate::frames::{ClientFrame, ServerFrame, parse_client_frame};
 use crate::mux::{DEFAULT_STREAM_INBOX_BYTES, MuxState};
-use crate::resource_reader::ReaderRef;
 use crate::schema_gate::EndpointDescriptor;
-use fr_wire::access::{DecideRequest, PolicyDecision, Principal, Resource, ResourceResolution};
+use fr_wire::access::{Principal, Resource, ResourceResolution};
 
-use crate::access::Decider;
 use crate::rpc::{self, Seat, SeatOutcome};
 use crate::wire_faces::{Vtable, WireDecider, WireResourceReader, WireRpcCaller};
 
@@ -58,6 +56,12 @@ pub const METHOD_HAS_LIVE_CLIENT: u32 = fr_wire::services::typert_gateway::METHO
 pub const METHOD_MUX_CLOSE: u32 = fr_wire::services::typert_gateway::METHOD_MUX_CLOSE;
 /// Method selector: the mux transport tuning the carrier arms its socket from.
 pub const METHOD_MUX_CONFIG: u32 = fr_wire::services::typert_gateway::METHOD_MUX_CONFIG;
+/// Method selector: start one scoped forwarded waterfall (the answerer
+/// bridge's non-blocking half).
+pub const METHOD_START_WATERFALL: u32 = fr_wire::services::typert_gateway::METHOD_START_WATERFALL;
+/// Method selector: drain the settled waterfalls (the answerer bridge's pull
+/// half).
+pub const METHOD_TAKE_SETTLED: u32 = fr_wire::services::typert_gateway::METHOD_TAKE_SETTLED;
 /// Method selector: the `/api` unary RPC seat (one `RouteRequest` in, one
 /// `RouteReply` out).
 pub const METHOD_RPC_DISPATCH: u32 = fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH;
@@ -91,9 +95,19 @@ struct Gateway {
     mux: MuxState,
     hub: EventHub,
     descriptors: std::collections::BTreeMap<String, EndpointDescriptor>,
-    /// The stream id -> endpoint map for `$events` generations (so a later
-    /// `$events/result` or close can find the generation).
+    /// The carrier stream id -> generation id map for `$events` generations (so
+    /// a later `$events/result` or close can find the generation, and a
+    /// downlink frame can be addressed to the id the browser polled).
     events_streams: std::collections::BTreeMap<String, String>,
+    /// The pending `$events` downlink frames, keyed by the CARRIER stream id the
+    /// browser opened (never the generation id — the browser polls the id it
+    /// sent in its `open`). A cross-dylib call cannot push to a socket, so these
+    /// wait for the carrier's `mux-poll`, exactly like a stream endpoint's queue.
+    events_downlink: std::collections::BTreeMap<String, std::collections::VecDeque<String>>,
+    /// Settled waterfalls not yet drained by an answerer's `take-settled` pull
+    /// (the bridge polls this rather than being woken by a callback, which a
+    /// per-instance lock would turn into a deadlock).
+    settled: Vec<crate::events::Settled>,
     /// The per-stream downlink queues plus the assistant fold
     /// (REQ-FR-WEB-SESSION-STREAM-2/4).
     streams: crate::streams::StreamTable,
@@ -106,8 +120,53 @@ impl Gateway {
             hub: EventHub::default(),
             descriptors: std::collections::BTreeMap::new(),
             events_streams: std::collections::BTreeMap::new(),
+            events_downlink: std::collections::BTreeMap::new(),
+            settled: Vec::new(),
             streams: crate::streams::StreamTable::new(),
         }
+    }
+}
+
+impl Gateway {
+    /// The carrier stream id a generation id was opened under (the browser
+    /// polled the id it sent in its `open`, so a frame must be addressed by that
+    /// id, not the generation id).
+    fn carrier_stream(&self, client_id: &str) -> Option<&String> {
+        self.events_streams
+            .iter()
+            .find(|(_, generation)| generation.as_str() == client_id)
+            .map(|(carrier, _)| carrier)
+    }
+
+    /// Queues one frame on the `$events` downlink of the generation named by
+    /// `client_id`, addressed to that generation's carrier stream id. A closed
+    /// generation (its socket ended) drops the frame silently.
+    fn queue_event_frame(&mut self, client_id: &str, frame: &EventFrame) {
+        let Some(carrier) = self.carrier_stream(client_id).cloned() else {
+            return;
+        };
+        let Ok(text) = ServerFrame::Event {
+            stream_id: carrier.clone(),
+            frame: frame.clone(),
+        }
+        .to_text() else {
+            return;
+        };
+        let queue = self.events_downlink.entry(carrier.clone()).or_default();
+        // A stalled `$events` client (its socket lives on heartbeats but it never
+        // polls) must not grow the process's memory without bound: past the mux
+        // inbox cap the generation is ended (its queued frames are dropped and it
+        // can no longer receive), exactly as a control stream is ended.
+        let queued: usize = queue.iter().map(String::len).sum();
+        if queued + text.len() > crate::mux::DEFAULT_STREAM_INBOX_BYTES {
+            self.events_downlink.remove(&carrier);
+            if let Some(generation) = self.events_streams.remove(&carrier) {
+                let (frames, _settled) = self.hub.close(&generation);
+                let _ = frames;
+            }
+            return;
+        }
+        queue.push_back(text);
     }
 }
 
@@ -179,12 +238,16 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_REGISTER_ENDPOINT => register_endpoint(state, payload),
         METHOD_REGISTER_EVENTS => register_events(state, payload),
         METHOD_BROADCAST_EVENT => broadcast_event(state, payload),
-        METHOD_EVENT_RESULT => event_result(state, payload),
+        METHOD_EVENT_RESULT => Err(format!(
+            "{PLUGIN_NAME}: `$events/result` is served on the /api seat, not this selector"
+        )),
         METHOD_HAS_LIVE_CLIENT => has_live_client(state),
         METHOD_MUX_CLOSE => mux_close(state, payload),
         METHOD_MUX_CONFIG => mux_config(state),
         METHOD_RPC_DISPATCH => rpc_dispatch(state, payload),
         METHOD_MUX_POLL => mux_poll(state, payload),
+        METHOD_START_WATERFALL => start_waterfall(state, payload),
+        METHOD_TAKE_SETTLED => take_settled(state),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -207,9 +270,20 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
                 .collect()
         })
         .unwrap_or_default();
-    let outcome = state.gateway().streams.poll(&ids);
+    let mut gateway = state.gateway();
+    let outcome = gateway.streams.poll(&ids);
+    // An `$events` generation's frames queue by the CARRIER stream id the
+    // browser opened, drained on the same poll. They have no terminal edge here
+    // (the generation closes on socket end), so they never appear in `closed`.
+    let mut downlinks = outcome.downlinks;
+    for id in &ids {
+        if let Some(queue) = gateway.events_downlink.get_mut(id) {
+            downlinks.extend(queue.drain(..));
+        }
+    }
+    drop(gateway);
     serde_json::to_vec(&json!({
-        "downlinks": outcome.downlinks,
+        "downlinks": downlinks,
         "closed": outcome.closed,
     }))
     .map_err(|error| format!("mux-poll reply encode: {error}"))
@@ -517,6 +591,7 @@ fn prepare(
         decider: &decider,
         caller: &caller,
         reader: &reader,
+        event_result: None,
     };
     rpc::prepare_stream_open(&seat, endpoint, principal, args).into_ready()
 }
@@ -583,11 +658,17 @@ fn stream_principal(peer: &Value) -> Principal {
 fn rpc_dispatch(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let request: fr_wire::web::RouteRequest =
         serde_json::from_slice(payload).map_err(|error| format!("rpc dispatch decode: {error}"))?;
-    let reply = {
+    // Snapshot the descriptor registry and drop the lock BEFORE serving: the
+    // `$events/result` handler re-enters `state.gateway()`, so holding it here
+    // would deadlock, and the access decider / adapter calls are outbound
+    // requires that must never run under this activation's lock anyway.
+    let descriptors: std::collections::BTreeMap<String, EndpointDescriptor> = {
         let gateway = state.gateway();
+        gateway.descriptors.clone()
+    };
+    let reply = {
         let lookup = |namespace: &str, method: &str| {
-            gateway
-                .descriptors
+            descriptors
                 .get(&fr_wire::web_rpc::endpoint_name(namespace, method))
                 .cloned()
         };
@@ -595,11 +676,13 @@ fn rpc_dispatch(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         let decider = WireDecider { host: Vtable(host) };
         let caller = WireRpcCaller { host: Vtable(host) };
         let reader = WireResourceReader { host: Vtable(host) };
+        let handler = |request: &fr_wire::web::RouteRequest| serve_event_result(state, request);
         let seat = Seat {
             descriptors: &lookup,
             decider: &decider,
             caller: &caller,
             reader: &reader,
+            event_result: Some(&handler),
         };
         rpc::serve(&seat, &request)
     };
@@ -643,7 +726,7 @@ fn mux_frame(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     }) = parse_client_frame(&document.text)
         && endpoint == crate::frames::EVENTS_ENDPOINT
     {
-        return open_events(state, &stream_id, &payload);
+        return open_events(state, &stream_id, &payload, document.peer.as_ref());
     }
 
     // An `open` of a stream endpoint is validated and opened through the adapter
@@ -702,22 +785,57 @@ fn mux_frame(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
 /// Opens one `$events` generation and answers the ready frame plus any replayed
 /// waterfall frames. The gateway lock is scoped to this function body, so the
 /// caller's early return releases it first.
-fn open_events(state: &ShellState, stream_id: &str, payload: &Value) -> Result<Vec<u8>, String> {
+///
+/// The generation's identity is the carrier's outer `peer` frame field, never
+/// the browser's inner payload (a client could forge `principal:'owner'`); a
+/// socket the carrier admitted no peer on is refused `gateway/peer-disposed`,
+/// the same fail-closed arm the unary seat and stream open run. The ready frame
+/// and every replay ride the CARRIER stream id (the browser polls the id it
+/// opened), so they reach the socket.
+fn open_events(
+    state: &ShellState,
+    stream_id: &str,
+    payload: &Value,
+    peer: Option<&Value>,
+) -> Result<Vec<u8>, String> {
+    let Some(peer) = peer else {
+        return encode_mux_reply(error_frame_reply(
+            stream_id,
+            fr_wire::web_rpc::CODE_PEER_DISPOSED,
+            "the request carries no admitted Peer",
+        ));
+    };
+    let principal = stream_principal(peer);
+    let peer_id = peer
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let interactions = peer
+        .get("interactions")
+        .and_then(Value::as_str)
+        .unwrap_or(crate::events::INTERACTIONS_NONE);
     let mut gateway = state.gateway();
     let reply = match gateway
         .hub
-        .open("browser", crate::events::INTERACTIONS_ANSWER, payload)
+        .open(&peer_id, &principal, interactions, payload)
     {
-        Ok((ready, mut frames)) => {
+        Ok((ready, frames)) => {
             gateway
                 .events_streams
                 .insert(stream_id.to_owned(), ready.client_id.clone());
             let mut downlinks = Vec::with_capacity(frames.len() + 1);
             downlinks.push(ServerFrame::Ready {
-                stream_id: ready.client_id.clone(),
+                stream_id: stream_id.to_owned(),
                 ready,
             });
-            downlinks.append(&mut frames);
+            for mut frame in frames {
+                // Replayed frames are addressed to the generation's carrier id.
+                if let ServerFrame::Event { stream_id: id, .. } = &mut frame {
+                    stream_id.clone_into(id);
+                }
+                downlinks.push(frame);
+            }
             MuxReply {
                 downlinks,
                 close: None,
@@ -803,115 +921,229 @@ fn register_events(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String
         .map_err(|error| format!("events reply encode: {error}"))
 }
 
-/// One event-broadcast payload.
+/// One event-broadcast payload. The event's session resource (if any) is read
+/// from the whitelist entry's static declaration, not from a caller-supplied
+/// reader.
 #[derive(Deserialize)]
 struct BroadcastPayload {
     event: String,
     #[serde(default)]
     args: Vec<Value>,
-    /// The optional reader endpoint that names the event's resource.
-    #[serde(default)]
-    resources: Option<ReaderRef>,
-}
-
-/// A decider stand-in for W1-c: the gateway answers the owner itself and
-/// refuses any non-owner ask fail-closed until the W1-d dispatch bridge wires
-/// the real `remoteAccess` service. It never fabricates an allow.
-struct OwnerOnlyDecider;
-
-impl Decider for OwnerOnlyDecider {
-    fn decide(&self, _request: &DecideRequest) -> Result<PolicyDecision, String> {
-        Err("remoteAccess is not wired until the W1-d dispatch bridge".to_owned())
-    }
 }
 
 fn broadcast_event(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let document: BroadcastPayload =
         serde_json::from_slice(payload).map_err(|error| format!("broadcast decode: {error}"))?;
-    let gateway = state.gateway();
-    // W1-c has no live business policy yet: resolve the event's resources
-    // through its declared reader (or global) and decide per answering peer.
-    let resources = document.resources.as_ref().map_or_else(
-        // The reader call lands with the W1-d dispatch bridge; an unresolvable
-        // reader is `resource-invalid` here.
-        || ResourceResolution::Resolved(vec![Resource::global()]),
-        |_reader| ResourceResolution::Invalid,
-    );
-    let principal = Principal::owner();
-    // W1-c carries no live Peer yet: the owner always passes, so the broadcast
-    // decision uses the owner principal against a decider that only ever sees
-    // the owner (reachable only through the W1-d dispatch bridge with a real
-    // remoteAccess service). The decider refuses non-owner asks fail-closed.
-    match decide_event(&OwnerOnlyDecider, &principal, &document.event, &resources) {
-        AccessOutcome::Allow => {
-            let frame = EventFrame::Emit {
-                event: document.event,
-                args: document.args,
-            };
-            let stream_ids = gateway.hub.answering_generations();
-            let mut downlinks: Vec<ServerFrame> = Vec::new();
-            for stream_id in stream_ids {
-                downlinks.push(ServerFrame::Event {
-                    stream_id,
-                    frame: frame.clone(),
-                });
+    let entry = fr_wire::services::forwarded_events::lookup(&document.event);
+    // Snapshot the generations under the lock, then resolve resources + decide
+    // each non-owner WITHOUT it (decide is an outbound require that must never
+    // run under this activation's lock, or every other connection's poll stalls
+    // and the same instance re-entry trips `reentrancy_cycle`).
+    let targets = state.gateway().hub.broadcast_targets();
+    if targets.is_empty() {
+        return encode_mux_reply(MuxReply {
+            downlinks: Vec::new(),
+            close: None,
+        });
+    }
+    let resources = event_resources(entry, &document.args);
+    let mut allowed: Vec<String> = Vec::new();
+    let Some(host) = state.host else {
+        // No vtable means no decider: an owner still receives (the owner needs no
+        // policy), but a non-owner is dropped fail-closed rather than fabricated
+        // an allow.
+        for (client_id, principal, _answers) in &targets {
+            if principal.is_owner() {
+                allowed.push(client_id.clone());
             }
-            drop(gateway);
-            encode_mux_reply(MuxReply {
-                downlinks,
-                close: None,
-            })
         }
-        AccessOutcome::Denied { .. } | AccessOutcome::ResourceInvalid => {
-            encode_mux_reply(MuxReply {
-                downlinks: Vec::new(),
-                close: None,
-            })
+        return queue_emit_downlinks(state, &document.event, &document.args, &allowed);
+    };
+    let decider = WireDecider { host: Vtable(host) };
+    for (client_id, principal, _answers) in &targets {
+        if decide_event(&decider, principal, &document.event, &resources) == AccessOutcome::Allow {
+            allowed.push(client_id.clone());
         }
+    }
+    queue_emit_downlinks(state, &document.event, &document.args, &allowed)
+}
+
+/// The resource resolution for one forwarded event (dsh `eventResources`): an
+/// entry that declares a session resource reads it from the args, any other
+/// entry touches `global`. An absent whitelist entry is treated as a `global`
+/// notification (the source decides what it forwards; access still judges it).
+fn event_resources(
+    entry: Option<&fr_wire::services::forwarded_events::ForwardedEvent>,
+    args: &[Value],
+) -> ResourceResolution {
+    use fr_wire::services::forwarded_events::SessionArg;
+    match entry.and_then(|row| row.session_arg) {
+        None => ResourceResolution::Resolved(vec![Resource::global()]),
+        Some(SessionArg::First) => match args.first().and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => {
+                ResourceResolution::Resolved(vec![Resource::scoped("session", id)])
+            }
+            _ => ResourceResolution::Invalid,
+        },
+        Some(SessionArg::SummaryField) => match args
+            .first()
+            .and_then(|value| value.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            Some(id) if !id.is_empty() => {
+                ResourceResolution::Resolved(vec![Resource::scoped("session", id)])
+            }
+            _ => ResourceResolution::Invalid,
+        },
     }
 }
 
-/// One `$events/result` payload.
-#[derive(Deserialize)]
-struct EventResultPayload {
-    /// The owner principal marker (W1-d carries the real Peer principal).
-    #[serde(default)]
-    owner: bool,
-    /// The interaction mode (W1-d carries the real Peer scope).
-    #[serde(default = "default_answer")]
-    interactions: String,
-    /// The raw `$events/result` body (`{clientId,eventId,outcome}`).
-    result: Value,
-}
-
-fn default_answer() -> String {
-    crate::events::INTERACTIONS_ANSWER.to_owned()
-}
-
-fn event_result(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let document: EventResultPayload =
-        serde_json::from_slice(payload).map_err(|error| format!("event result decode: {error}"))?;
-    let parsed = parse_event_result(&document.result)?;
+/// Queues one `emit` frame on the allowed generations' `$events` downlink
+/// queues (addressed by the carrier stream id the browser polled).
+fn queue_emit_downlinks(
+    state: &ShellState,
+    event: &str,
+    args: &[Value],
+    allowed: &[String],
+) -> Result<Vec<u8>, String> {
+    let frame = EventFrame::Emit {
+        event: event.to_owned(),
+        args: args.to_vec(),
+    };
     let mut gateway = state.gateway();
-    match gateway
-        .hub
-        .receive_result("browser", &document.interactions, document.owner, &parsed)
-    {
-        Ok(frames) => {
-            let downlinks = frames
-                .into_iter()
-                .map(|(stream_id, frame)| ServerFrame::Event { stream_id, frame })
-                .collect();
-            encode_mux_reply(MuxReply {
-                downlinks,
-                close: None,
-            })
-        }
-        Err(error) => {
-            let reply = error_frame_reply(&parsed.client_id, error.code(), &format!("{error:?}"));
-            encode_mux_reply(reply)
-        }
+    for client_id in allowed {
+        gateway.queue_event_frame(client_id, &frame);
     }
+    drop(gateway);
+    encode_mux_reply(MuxReply {
+        downlinks: Vec::new(),
+        close: None,
+    })
+}
+
+/// Receives one `$events/result` and settles its waterfall (the `/api` seat's
+/// `$events/result` arm, appendix v3 §6.1; dsh `dispatchRpc`).
+///
+/// The identity gate runs in the fixed dsh order over the request's ADMITTED
+/// peer (never a payload claim): the peer must be present
+/// (`gateway/peer-disposed`), interact in `answer` mode
+/// (`gateway/interactions-forbidden`), speak for the owner
+/// (`gateway/invocation-unavailable`), name an active generation owned by that
+/// same peer (`gateway/interactions-forbidden` on a foreign peer, no-target
+/// otherwise), and carry a valid outcome. On success the event settles and every
+/// other holder receives `cancel`; the gateway also publishes the fr-additive
+/// settlement to the answerer's `take-settled` pull.
+fn serve_event_result(state: &ShellState, request: &fr_wire::web::RouteRequest) -> SeatOutcome {
+    let Some(peer) = request.peer.as_ref() else {
+        return crate::rpc::plain_failure(
+            fr_wire::web_rpc::CODE_PEER_DISPOSED,
+            "the request carries no admitted Peer",
+        );
+    };
+    let interactions = peer
+        .get("interactions")
+        .and_then(Value::as_str)
+        .unwrap_or(crate::events::INTERACTIONS_NONE);
+    if interactions != crate::events::INTERACTIONS_ANSWER {
+        return crate::rpc::plain_failure(
+            "gateway/interactions-forbidden",
+            "this Peer does not answer interactions",
+        );
+    }
+    let principal = stream_principal(peer);
+    if !principal.is_owner() {
+        return crate::rpc::plain_failure(
+            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+            "only owner Peers answer forwarded Remote events",
+        );
+    }
+    let peer_id = peer.get("id").and_then(Value::as_str).unwrap_or_default();
+    let args = match crate::rpc::decode_args_for_special(request) {
+        Ok(args) => args,
+        Err(outcome) => return outcome,
+    };
+    let Ok(parsed) = parse_event_result(&args) else {
+        return crate::rpc::plain_failure(
+            fr_wire::web_rpc::CODE_BAD_REQUEST,
+            "api gateway: invalid Remote event result",
+        );
+    };
+    let settled = {
+        let mut gateway = state.gateway();
+        match gateway
+            .hub
+            .receive_result(peer_id, interactions, principal.is_owner(), &parsed)
+        {
+            Ok((frames, settled)) => {
+                for (client_id, frame) in &frames {
+                    gateway.queue_event_frame(client_id, frame);
+                }
+                settled
+            }
+            Err(error) => {
+                drop(gateway);
+                return crate::rpc::plain_failure(error.code(), &format!("{error:?}"));
+            }
+        }
+    };
+    // Record the settlements for the answerer's `take-settled` pull.
+    state.gateway().settled.extend(settled);
+    crate::rpc::void_success()
+}
+
+/// The `start-waterfall` payload: `{event, agentId, request}`.
+#[derive(Deserialize)]
+struct StartWaterfallPayload {
+    event: String,
+    #[serde(rename = "agentId")]
+    agent_id: String,
+    #[serde(default)]
+    request: Value,
+}
+
+/// Starts one scoped forwarded waterfall (the answerer bridge's non-blocking
+/// half; appendix v3 §6.1 `startRemoteEvent`).
+///
+/// The gateway records the pending event, queues its `waterfall` frame on every
+/// answering (owner) generation, and answers `{eventId, holders}` at once — it
+/// never waits for the client result inside the call (a dougong per-instance lock
+/// covers the whole foreign entry, so parking here would stall every other
+/// connection's poll). The caller polls `take-settled` for the outcome.
+fn start_waterfall(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: StartWaterfallPayload = serde_json::from_slice(payload)
+        .map_err(|error| format!("start-waterfall decode: {error}"))?;
+    let (event_id, holders) = {
+        let mut gateway = state.gateway();
+        let (event_id, frame, generations) =
+            gateway
+                .hub
+                .start_waterfall(&document.event, &document.agent_id, &document.request);
+        for client_id in &generations {
+            gateway.queue_event_frame(client_id, &frame);
+        }
+        let holders = generations.len();
+        drop(gateway);
+        (event_id, holders)
+    };
+    serde_json::to_vec(&json!({
+        "eventId": event_id,
+        "holders": holders,
+    }))
+    .map_err(|error| format!("start-waterfall reply encode: {error}"))
+}
+
+/// Drains the settled waterfalls (the answerer bridge's pull half).
+fn take_settled(state: &ShellState) -> Result<Vec<u8>, String> {
+    let settled = {
+        let mut gateway = state.gateway();
+        std::mem::take(&mut gateway.settled)
+    };
+    let rows: Vec<Value> = settled
+        .iter()
+        .map(crate::events::Settled::to_payload)
+        .collect();
+    serde_json::to_vec(&json!({ "settled": rows }))
+        .map_err(|error| format!("take-settled reply encode: {error}"))
 }
 
 /// One `mux-close` payload: the `$events` stream ids the ended socket opened.
@@ -935,10 +1167,14 @@ fn mux_close(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         // (REQ-FR-WEB-SESSION-STREAM-2: no stream outlives the socket).
         gateway.streams.cancel(stream_id);
         closed += 1;
+        // A `$events` generation's queued downlinks leave with the socket.
+        gateway.events_downlink.remove(stream_id);
         // A `$events` stream also closes its generation (settling pending
         // waterfalls).
         if let Some(client_id) = gateway.events_streams.remove(stream_id) {
-            closed += gateway.hub.close(&client_id).len();
+            let (frames, settled) = gateway.hub.close(&client_id);
+            closed += frames.len();
+            gateway.settled.extend(settled);
         }
     }
     drop(gateway);
@@ -1958,7 +2194,8 @@ mod tests {
         dispatch(&state, METHOD_REGISTER_EVENTS, source.as_bytes()).expect("source");
         let open = serde_json::json!({
             "text": "{\"type\":\"open\",\"streamId\":\"$e\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}",
-            "bytes": 80
+            "bytes": 80,
+            "peer": {"id": "p1", "principal": "owner", "interactions": "answer"}
         })
         .to_string();
         let reply = dispatch(&state, METHOD_MUX_FRAME, open.as_bytes()).expect("open");
@@ -1969,8 +2206,8 @@ mod tests {
         let item: Value =
             serde_json::from_str(downlinks[0].as_str().expect("text")).expect("item JSON");
         assert_eq!(item["type"], "item");
-        // The item's streamId is the event generation id the ready frame names.
-        assert_ne!(item["streamId"].as_str().expect("id").len(), 0);
+        // The ready item is addressed to the CARRIER stream id the browser opened.
+        assert_eq!(item["streamId"], "$e");
         let ready = &item["value"];
         assert_eq!(ready["type"], "ready");
         assert_eq!(ready["host"]["home"], "/home/user");
@@ -1988,7 +2225,8 @@ mod tests {
         let source = serde_json::json!({ "home": "/h" }).to_string();
         dispatch(&state, METHOD_REGISTER_EVENTS, source.as_bytes()).expect("source");
         let open = serde_json::json!({
-            "text": "{\"type\":\"open\",\"streamId\":\"$e\",\"endpoint\":\"$events\",\"payload\":{\"args\":{\"x\":1}}}"
+            "text": "{\"type\":\"open\",\"streamId\":\"$e\",\"endpoint\":\"$events\",\"payload\":{\"args\":{\"x\":1}}}",
+            "peer": {"id": "p1", "principal": "owner", "interactions": "answer"}
         })
         .to_string();
         let reply = dispatch(&state, METHOD_MUX_FRAME, open.as_bytes()).expect("reply");
@@ -2006,7 +2244,8 @@ mod tests {
         let source = serde_json::json!({ "home": "/h" }).to_string();
         dispatch(&state, METHOD_REGISTER_EVENTS, source.as_bytes()).expect("source");
         let open = serde_json::json!({
-            "text": "{\"type\":\"open\",\"streamId\":\"$e\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}"
+            "text": "{\"type\":\"open\",\"streamId\":\"$e\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}",
+            "peer": {"id": "p1", "principal": "owner", "interactions": "answer"}
         })
         .to_string();
         dispatch(&state, METHOD_MUX_FRAME, open.as_bytes()).expect("open");
@@ -2395,5 +2634,653 @@ mod tests {
         dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
         let frames = poll_frames(&state, &["c1"]);
         assert!(frames.is_empty(), "a cancelled control stream gets nothing");
+    }
+
+    // ---- W2-d: $events bridge identity / policy / downlink ---------------
+
+    use std::sync::Mutex;
+    static DECIDE_ALLOW: Mutex<bool> = Mutex::new(true);
+    static DECIDE_FAILS: Mutex<bool> = Mutex::new(false);
+    static EMITTED: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    /// Serializes the bridge tests that share the process-global decider flags
+    /// and emit log (the test threads run in parallel otherwise).
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    unsafe extern "C" fn bridge_require(
+        _host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        _in_data: *const u8,
+        _in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the host passes valid buffers for their lengths.
+        let service = unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+        };
+        if service == "remoteAccess" && method == fr_wire::services::remote_access::METHOD_DECIDE {
+            if *DECIDE_FAILS.lock().expect("decide-fails") {
+                return 1; // STATUS_FAILED
+            }
+            let allow = *DECIDE_ALLOW.lock().expect("decide-allow");
+            let reply = if allow {
+                serde_json::json!({ "allow": true })
+            } else {
+                serde_json::json!({ "deny": true, "reason": "test-deny" })
+            }
+            .to_string();
+            let bytes = reply.as_bytes();
+            if bytes.len() > cap {
+                return 1;
+            }
+            // SAFETY: capacity checked.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
+                *out_len = bytes.len();
+            }
+            return 0;
+        }
+        1
+    }
+
+    unsafe extern "C" fn bridge_emit(
+        _host: *mut std::os::raw::c_void,
+        event: *const u8,
+        event_len: usize,
+        payload: *const u8,
+        payload_len: usize,
+    ) -> i32 {
+        // SAFETY: the host passes valid buffers for their lengths.
+        let name =
+            unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(event, event_len)) }
+                .to_owned();
+        let value: Value = if payload_len == 0 || payload.is_null() {
+            Value::Null
+        } else {
+            // SAFETY: nonzero length with a valid pointer.
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+                .unwrap_or(Value::Null)
+        };
+        EMITTED.lock().expect("emitted").push((name, value));
+        0
+    }
+
+    fn bridge_state() -> super::ShellState {
+        *DECIDE_ALLOW.lock().expect("allow") = true;
+        *DECIDE_FAILS.lock().expect("fails") = false;
+        EMITTED.lock().expect("emitted").clear();
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require: bridge_require,
+            emit: bridge_emit,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        super::ShellState::new(
+            Some(host),
+            DEFAULT_STREAM_INBOX_BYTES,
+            super::DEFAULT_HEARTBEAT_INTERVAL_MS,
+        )
+    }
+
+    fn peer_doc(principal: &str, interactions: &str) -> Value {
+        serde_json::json!({ "id": "peer-1", "principal": principal, "interactions": interactions })
+    }
+
+    fn open_events(state: &super::ShellState, stream_id: &str, peer: Option<Value>) -> Value {
+        let text = format!(
+            "{{\"type\":\"open\",\"streamId\":\"{stream_id}\",\"endpoint\":\"$events\",\"payload\":{{\"args\":{{}}}}}}"
+        );
+        let mut doc = serde_json::json!({ "text": text, "bytes": text.len() });
+        if let Some(peer) = peer {
+            doc["peer"] = peer;
+        }
+        let reply = dispatch(state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("open");
+        frame_reply(&reply)
+    }
+
+    fn register_source(state: &super::ShellState) {
+        let source = serde_json::json!({ "home": "/home/u" }).to_string();
+        dispatch(state, METHOD_REGISTER_EVENTS, source.as_bytes()).expect("source");
+    }
+
+    fn drain(state: &super::ShellState, ids: &[&str]) -> Value {
+        let payload = serde_json::json!({ "streamIds": ids }).to_string();
+        let reply = dispatch(state, super::METHOD_MUX_POLL, payload.as_bytes()).expect("mux-poll");
+        serde_json::from_slice(&reply).expect("poll JSON")
+    }
+
+    #[test]
+    fn a_stream_open_uses_the_carrier_peer_not_the_browser_claim() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let reply = open_events(&state, "$e", Some(peer_doc("owner", "answer")));
+        let item: Value =
+            serde_json::from_str(reply["downlinks"][0].as_str().expect("text")).expect("item");
+        assert_eq!(item["type"], "item", "ready opens the generation");
+        let live: Value =
+            serde_json::from_slice(&dispatch(&state, METHOD_HAS_LIVE_CLIENT, b"").expect("live"))
+                .expect("live JSON");
+        assert_eq!(live["live"], true);
+    }
+
+    #[test]
+    fn an_events_open_without_a_carrier_peer_is_peer_disposed() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let reply = open_events(&state, "$e", None);
+        let frame: Value =
+            serde_json::from_str(reply["downlinks"][0].as_str().expect("text")).expect("error");
+        assert_eq!(frame["type"], "error");
+        assert_eq!(frame["error"]["code"], "gateway/peer-disposed");
+        let live: Value =
+            serde_json::from_slice(&dispatch(&state, METHOD_HAS_LIVE_CLIENT, b"").expect("live"))
+                .expect("live JSON");
+        assert_eq!(live["live"], false);
+    }
+
+    #[test]
+    fn an_events_open_without_answer_interactions_is_forbidden() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let reply = open_events(&state, "$e", Some(peer_doc("owner", "none")));
+        let frame: Value =
+            serde_json::from_str(reply["downlinks"][0].as_str().expect("text")).expect("error");
+        assert_eq!(frame["error"]["code"], "gateway/interactions-forbidden");
+    }
+
+    #[test]
+    fn an_events_open_with_non_empty_args_is_arguments_invalid() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let text =
+            "{\"type\":\"open\",\"streamId\":\"$e\",\"endpoint\":\"$events\",\"payload\":{\"args\":{\"x\":1}}}"
+                .to_owned();
+        let doc = serde_json::json!({
+            "text": text, "bytes": text.len(),
+            "peer": peer_doc("owner", "answer")
+        });
+        let reply = frame_reply(
+            &dispatch(&state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("open"),
+        );
+        let frame: Value =
+            serde_json::from_str(reply["downlinks"][0].as_str().expect("text")).expect("error");
+        assert_eq!(frame["error"]["code"], "gateway/arguments-invalid");
+    }
+
+    #[test]
+    fn only_owner_generations_receive_waterfall_frames() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$owner", Some(peer_doc("owner", "answer")));
+        let nonowner =
+            serde_json::json!({ "id": "peer-2", "principal": "guest", "interactions": "answer" });
+        let second = "{\"type\":\"open\",\"streamId\":\"$guest\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}".to_owned();
+        let doc = serde_json::json!({ "text": second, "bytes": second.len(), "peer": nonowner });
+        dispatch(&state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("guest open");
+        let start =
+            serde_json::json!({ "event": "approval/request", "agentId": "a1", "request": {} })
+                .to_string();
+        let reply: Value = serde_json::from_slice(
+            &dispatch(&state, super::METHOD_START_WATERFALL, start.as_bytes()).expect("start"),
+        )
+        .expect("start JSON");
+        assert_eq!(reply["holders"], 1, "only the owner generation holds it");
+        let guest = drain(&state, &["$guest"]);
+        assert_eq!(
+            guest["downlinks"].as_array().map_or(0, Vec::len),
+            0,
+            "the non-owner generation receives no waterfall"
+        );
+        let owner = drain(&state, &["$owner"]);
+        assert_eq!(
+            owner["downlinks"].as_array().map_or(0, Vec::len),
+            1,
+            "the owner generation receives the waterfall"
+        );
+    }
+
+    #[test]
+    fn has_live_client_counts_only_answering_owner_generations() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let nonowner =
+            serde_json::json!({ "id": "peer-g", "principal": "guest", "interactions": "answer" });
+        let text = "{\"type\":\"open\",\"streamId\":\"$g\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}".to_owned();
+        let doc = serde_json::json!({ "text": text, "bytes": text.len(), "peer": nonowner });
+        dispatch(&state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("guest open");
+        let live: Value =
+            serde_json::from_slice(&dispatch(&state, METHOD_HAS_LIVE_CLIENT, b"").expect("live"))
+                .expect("live JSON");
+        assert_eq!(live["live"], false, "a non-owner generation does not count");
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let live: Value =
+            serde_json::from_slice(&dispatch(&state, METHOD_HAS_LIVE_CLIENT, b"").expect("live"))
+                .expect("live JSON");
+        assert_eq!(live["live"], true);
+    }
+
+    #[test]
+    fn an_owner_generation_receives_every_broadcast_frame() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$o"]);
+        let payload = serde_json::json!({
+            "event": "api-session/status",
+            "args": ["sess-1", true]
+        })
+        .to_string();
+        dispatch(&state, super::METHOD_BROADCAST_EVENT, payload.as_bytes()).expect("broadcast");
+        let polled = drain(&state, &["$o"]);
+        let frames = polled["downlinks"].as_array().expect("array");
+        assert_eq!(frames.len(), 1, "the owner receives the emit");
+        let item: Value = serde_json::from_str(frames[0].as_str().expect("text")).expect("item");
+        assert_eq!(item["value"]["type"], "emit");
+        assert_eq!(item["value"]["event"], "api-session/status");
+    }
+
+    #[test]
+    fn a_denied_non_owner_generation_receives_no_broadcast_frame() {
+        let _guard = serial();
+        let state = bridge_state();
+        *DECIDE_ALLOW.lock().expect("allow") = false;
+        register_source(&state);
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let nonowner =
+            serde_json::json!({ "id": "peer-g", "principal": "guest", "interactions": "answer" });
+        let text = "{\"type\":\"open\",\"streamId\":\"$g\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}".to_owned();
+        let doc = serde_json::json!({ "text": text, "bytes": text.len(), "peer": nonowner });
+        dispatch(&state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("guest open");
+        let _ = drain(&state, &["$o", "$g"]);
+        let payload = serde_json::json!({
+            "event": "api-session/status",
+            "args": ["sess-1", true]
+        })
+        .to_string();
+        dispatch(&state, super::METHOD_BROADCAST_EVENT, payload.as_bytes()).expect("broadcast");
+        let guest = drain(&state, &["$g"]);
+        assert_eq!(
+            guest["downlinks"].as_array().map_or(0, Vec::len),
+            0,
+            "the denied non-owner receives nothing (no placeholder)"
+        );
+        let owner = drain(&state, &["$o"]);
+        assert_eq!(
+            owner["downlinks"].as_array().map_or(0, Vec::len),
+            1,
+            "the owner still receives it"
+        );
+    }
+
+    #[test]
+    fn a_decider_failure_drops_the_frame_for_the_non_owner() {
+        let _guard = serial();
+        let state = bridge_state();
+        *DECIDE_FAILS.lock().expect("fails") = true;
+        register_source(&state);
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let nonowner =
+            serde_json::json!({ "id": "peer-g", "principal": "guest", "interactions": "answer" });
+        let text = "{\"type\":\"open\",\"streamId\":\"$g\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}".to_owned();
+        let doc = serde_json::json!({ "text": text, "bytes": text.len(), "peer": nonowner });
+        dispatch(&state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("guest open");
+        let _ = drain(&state, &["$o", "$g"]);
+        let payload = serde_json::json!({
+            "event": "commands/change",
+            "args": []
+        })
+        .to_string();
+        dispatch(&state, super::METHOD_BROADCAST_EVENT, payload.as_bytes()).expect("broadcast");
+        let guest = drain(&state, &["$g"]);
+        assert_eq!(
+            guest["downlinks"].as_array().map_or(0, Vec::len),
+            0,
+            "a decider failure drops the frame fail-closed"
+        );
+        let owner = drain(&state, &["$o"]);
+        assert_eq!(
+            owner["downlinks"].as_array().map_or(0, Vec::len),
+            1,
+            "the owner (no policy) still receives it"
+        );
+    }
+
+    #[test]
+    fn an_events_downlink_that_overflows_ends_the_generation() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$o", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$o"]);
+        // Broadcast a large payload repeatedly without polling: the downlink
+        // queue must be bounded (past the mux inbox cap the generation ends).
+        let big = "x".repeat(crate::mux::DEFAULT_STREAM_INBOX_BYTES / 2);
+        for _ in 0..4 {
+            let payload =
+                serde_json::json!({ "event": "api-session/status", "args": ["s", true, big] })
+                    .to_string();
+            dispatch(&state, super::METHOD_BROADCAST_EVENT, payload.as_bytes()).expect("broadcast");
+        }
+        // The generation was dropped once its queue overflowed.
+        let present = state.gateway().events_streams.contains_key("$o");
+        assert!(
+            !present,
+            "an overflowing $events downlink ends the generation"
+        );
+    }
+
+    #[test]
+    fn a_broadcast_with_no_answering_generation_is_a_no_op() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let payload = serde_json::json!({ "event": "commands/change", "args": [] }).to_string();
+        let reply =
+            dispatch(&state, super::METHOD_BROADCAST_EVENT, payload.as_bytes()).expect("broadcast");
+        let value = frame_reply(&reply);
+        assert_eq!(value["downlinks"].as_array().map_or(0, Vec::len), 0);
+    }
+
+    fn event_result_payload(
+        peer: &Value,
+        client_id: &str,
+        event_id: &str,
+        outcome: &Value,
+    ) -> Value {
+        let envelope = serde_json::json!({
+            "type": "client-request",
+            "rpcId": "r1",
+            "method": "$events/result",
+            "payload": { "args": {
+                "clientId": client_id,
+                "eventId": event_id,
+                "outcome": outcome.clone(),
+            }}
+        });
+        let body = fr_wire::base64::encode_base64(envelope.to_string().as_bytes());
+        serde_json::json!({
+            "method": "POST",
+            "path": "/api/$events/result",
+            "headers": [["content-type", "application/json"]],
+            "body": body,
+            "peer": peer.clone(),
+        })
+    }
+
+    fn call_event_result(state: &super::ShellState, doc: &Value) -> Value {
+        let reply = dispatch(
+            state,
+            super::METHOD_RPC_DISPATCH,
+            doc.to_string().as_bytes(),
+        )
+        .expect("rpc dispatch");
+        let reply: Value = serde_json::from_slice(&reply).expect("route reply");
+        let body =
+            fr_wire::base64::decode_base64(reply["body"].as_str().expect("body")).expect("base64");
+        serde_json::from_slice(&body).expect("projected body")
+    }
+
+    #[test]
+    fn a_non_owner_event_result_is_invocation_unavailable() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let nonowner =
+            serde_json::json!({ "id": "peer-g", "principal": "guest", "interactions": "answer" });
+        let text = "{\"type\":\"open\",\"streamId\":\"$g\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}".to_owned();
+        let open = serde_json::json!({ "text": text, "bytes": text.len(), "peer": nonowner });
+        dispatch(&state, METHOD_MUX_FRAME, open.to_string().as_bytes()).expect("guest open");
+        let reply = call_event_result(
+            &state,
+            &event_result_payload(
+                &nonowner,
+                "events-1",
+                "event-1",
+                &serde_json::json!({"kind":"next"}),
+            ),
+        );
+        assert_eq!(reply["result"]["ok"], false);
+        assert_eq!(
+            reply["result"]["error"]["code"],
+            "gateway/invocation-unavailable"
+        );
+    }
+
+    #[test]
+    fn an_event_result_without_a_carrier_peer_is_peer_disposed() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let mut doc = event_result_payload(
+            &serde_json::json!({}),
+            "events-1",
+            "event-1",
+            &serde_json::json!({"kind":"next"}),
+        );
+        doc.as_object_mut().expect("obj").remove("peer");
+        let reply = call_event_result(&state, &doc);
+        assert_eq!(reply["result"]["ok"], false);
+        assert_eq!(reply["result"]["error"]["code"], "gateway/peer-disposed");
+    }
+
+    #[test]
+    fn an_owner_result_settles_the_waterfall_and_cancels_other_holders() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$a", Some(peer_doc("owner", "answer")));
+        let second = "{\"type\":\"open\",\"streamId\":\"$b\",\"endpoint\":\"$events\",\"payload\":{\"args\":{}}}".to_owned();
+        let doc = serde_json::json!({ "text": second, "bytes": second.len(), "peer": peer_doc("owner", "answer") });
+        dispatch(&state, METHOD_MUX_FRAME, doc.to_string().as_bytes()).expect("open b");
+        let _ = drain(&state, &["$a", "$b"]);
+        let start =
+            serde_json::json!({ "event": "approval/request", "agentId": "a1", "request": {} })
+                .to_string();
+        let started: Value = serde_json::from_slice(
+            &dispatch(&state, super::METHOD_START_WATERFALL, start.as_bytes()).expect("start"),
+        )
+        .expect("start JSON");
+        assert_eq!(started["holders"], 2);
+        let event_id = started["eventId"].as_str().expect("event id").to_owned();
+        let _ = drain(&state, &["$a", "$b"]);
+        let reply = call_event_result(
+            &state,
+            &event_result_payload(
+                &peer_doc("owner", "answer"),
+                "events-1",
+                &event_id,
+                &serde_json::json!({"kind":"result","value":"allow"}),
+            ),
+        );
+        assert_eq!(reply["result"]["ok"], true, "{reply}");
+        let other = drain(&state, &["$b"]);
+        let frames = other["downlinks"].as_array().expect("array");
+        assert_eq!(frames.len(), 1, "one cancel");
+        let item: Value = serde_json::from_str(frames[0].as_str().expect("text")).expect("item");
+        assert_eq!(item["value"]["type"], "cancel");
+        // The settlement is recorded for the answerer's `take-settled` pull.
+        let drained = take_settled(&state);
+        let rows = drained["settled"].as_array().expect("array");
+        assert!(
+            rows.iter().any(|row| row["eventId"] == event_id.as_str()),
+            "settled queue: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_next_result_delegates_and_settles_when_no_other_holder_remains() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$a", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$a"]);
+        let start =
+            serde_json::json!({ "event": "approval/request", "agentId": "a1", "request": {} })
+                .to_string();
+        let started: Value = serde_json::from_slice(
+            &dispatch(&state, super::METHOD_START_WATERFALL, start.as_bytes()).expect("start"),
+        )
+        .expect("start JSON");
+        assert_eq!(started["holders"], 1, "the sole generation holds it");
+        let event_id = started["eventId"].as_str().expect("event id").to_owned();
+        let _ = drain(&state, &["$a"]);
+        // The sole holder replies `next`: the event settles (no other holder).
+        let reply = call_event_result(
+            &state,
+            &event_result_payload(
+                &peer_doc("owner", "answer"),
+                "events-1",
+                &event_id,
+                &serde_json::json!({"kind":"next"}),
+            ),
+        );
+        assert_eq!(reply["result"]["ok"], true, "{reply}");
+        // It settled: the pull drains a `next` outcome.
+        let drained = take_settled(&state);
+        let rows = drained["settled"].as_array().expect("array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["outcome"]["kind"], "next");
+    }
+
+    #[test]
+    fn an_event_result_from_a_foreign_peer_is_forbidden() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$a", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$a"]);
+        let start =
+            serde_json::json!({ "event": "approval/request", "agentId": "a1", "request": {} })
+                .to_string();
+        let started: Value = serde_json::from_slice(
+            &dispatch(&state, super::METHOD_START_WATERFALL, start.as_bytes()).expect("start"),
+        )
+        .expect("start JSON");
+        let event_id = started["eventId"].as_str().expect("event id").to_owned();
+        let _ = drain(&state, &["$a"]);
+        let foreign = serde_json::json!({ "id": "other-peer", "principal": "owner", "interactions": "answer" });
+        let reply = call_event_result(
+            &state,
+            &event_result_payload(
+                &foreign,
+                "events-1",
+                &event_id,
+                &serde_json::json!({"kind":"next"}),
+            ),
+        );
+        assert_eq!(reply["result"]["ok"], false);
+        assert_eq!(
+            reply["result"]["error"]["code"],
+            "gateway/interactions-forbidden"
+        );
+    }
+
+    #[test]
+    fn an_event_result_for_an_unknown_generation_is_refused() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        let reply = call_event_result(
+            &state,
+            &event_result_payload(
+                &peer_doc("owner", "answer"),
+                "no-such-generation",
+                "no-such-event",
+                &serde_json::json!({"kind":"next"}),
+            ),
+        );
+        assert_eq!(reply["result"]["ok"], false);
+    }
+
+    fn take_settled(state: &super::ShellState) -> Value {
+        let reply = dispatch(state, super::METHOD_TAKE_SETTLED, b"").expect("take-settled");
+        serde_json::from_slice(&reply).expect("take-settled JSON")
+    }
+
+    #[test]
+    fn a_settled_waterfall_is_drained_by_take_settled() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$a", Some(peer_doc("owner", "answer")));
+        let _ = drain(&state, &["$a"]);
+        let start =
+            serde_json::json!({ "event": "approval/request", "agentId": "a1", "request": {} })
+                .to_string();
+        let started: Value = serde_json::from_slice(
+            &dispatch(&state, super::METHOD_START_WATERFALL, start.as_bytes()).expect("start"),
+        )
+        .expect("start JSON");
+        let event_id = started["eventId"].as_str().expect("event id").to_owned();
+        let _ = drain(&state, &["$a"]);
+        // Nothing settled yet.
+        assert_eq!(
+            take_settled(&state)["settled"].as_array().map(Vec::len),
+            Some(0)
+        );
+        // The browser answers.
+        let reply = call_event_result(
+            &state,
+            &event_result_payload(
+                &peer_doc("owner", "answer"),
+                "events-1",
+                &event_id,
+                &serde_json::json!({"kind":"result","value":"allow"}),
+            ),
+        );
+        assert_eq!(reply["result"]["ok"], true, "{reply}");
+        // The pull drains the settlement once.
+        let drained = take_settled(&state);
+        let rows = drained["settled"].as_array().expect("array");
+        assert_eq!(rows.len(), 1, "one settlement");
+        assert_eq!(rows[0]["eventId"], event_id.as_str());
+        assert_eq!(rows[0]["outcome"]["kind"], "result");
+        // A second pull is empty (drained).
+        assert_eq!(
+            take_settled(&state)["settled"].as_array().map(Vec::len),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_socket_close_settles_a_pending_waterfall_as_a_null_outcome() {
+        let _guard = serial();
+        let state = bridge_state();
+        register_source(&state);
+        open_events(&state, "$a", Some(peer_doc("owner", "answer")));
+        let start =
+            serde_json::json!({ "event": "approval/request", "agentId": "a1", "request": {} })
+                .to_string();
+        let started: Value = serde_json::from_slice(
+            &dispatch(&state, super::METHOD_START_WATERFALL, start.as_bytes()).expect("start"),
+        )
+        .expect("start JSON");
+        let event_id = started["eventId"].as_str().expect("event id").to_owned();
+        let close = serde_json::json!({ "streamIds": ["$a"] }).to_string();
+        dispatch(&state, METHOD_MUX_CLOSE, close.as_bytes()).expect("close");
+        let drained = take_settled(&state);
+        let rows = drained["settled"].as_array().expect("array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["eventId"], event_id.as_str());
+        assert!(
+            rows[0]["outcome"].is_null(),
+            "a cancelled waterfall has no outcome"
+        );
     }
 }
