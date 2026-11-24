@@ -365,6 +365,15 @@ mod tests {
         fn read_image_attachment(&self, _reference: &serde_json::Value) -> Result<Vec<u8>, String> {
             Err("unused".to_owned())
         }
+
+        fn call(
+            &self,
+            service: &str,
+            method: u32,
+            _payload: &serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            Err(format!("{service}#{method} is unused by this fixture"))
+        }
     }
 
     fn target(display: &str) -> FsTarget {
@@ -617,6 +626,14 @@ mod tests {
                 _reference: &serde_json::Value,
             ) -> Result<Vec<u8>, String> {
                 Err("unused".to_owned())
+            }
+            fn call(
+                &self,
+                service: &str,
+                method: u32,
+                _payload: &serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                Err(format!("{service}#{method} is unused by this fixture"))
             }
         }
         let mut bodies = BodyStore::default();

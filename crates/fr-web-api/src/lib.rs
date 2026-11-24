@@ -18,4 +18,5 @@ pub mod export;
 pub mod plugin_shell;
 pub mod routes;
 pub mod services;
+pub mod session;
 pub mod wire_link;

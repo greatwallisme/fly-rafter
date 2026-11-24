@@ -533,6 +533,9 @@ mod tests {
             )
             .into_bytes())
         }
+        fn call(&self, service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
+            Err(format!("{service}#{method} is unused by the export tests"))
+        }
     }
 
     #[test]
@@ -611,6 +614,9 @@ mod tests {
         }
         fn read_image_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
             Err("unused".to_owned())
+        }
+        fn call(&self, service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
+            Err(format!("{service}#{method} is unused by the export tests"))
         }
     }
 

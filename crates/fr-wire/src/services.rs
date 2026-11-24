@@ -118,6 +118,17 @@ pub mod agent {
     /// parent, an attached driver at a child) and never creates a mailbox;
     /// an id absent from the reply is simply not live.
     pub const METHOD_LIVE_SET: u32 = 18;
+    /// `{sessionId, itemId, action}` → `{accepted, found?}` — mutate one
+    /// still-pending inbox occurrence (the dsh `agent.inbox.replace` /
+    /// `remove` / `steer` closure face).
+    ///
+    /// The wire action is `{kind:'edit', content:[TextBlock]}`,
+    /// `{kind:'remove'}`, or `{kind:'steer'}`. A non-pending id answers
+    /// `{accepted:false, found:false}` so the adapter maps it to
+    /// `session/queue-item-not-found`; the durable splice itself rides the
+    /// loop inbox (one `agent/inbox/spliced` append), exactly as `steer`
+    /// and `followup` do.
+    pub const METHOD_INBOX_MUTATE: u32 = 19;
 }
 
 /// The `'session-persistence'` service face (owner crate `fr-session`).

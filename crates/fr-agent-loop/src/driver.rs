@@ -66,7 +66,7 @@ use crate::inbox::InboxTarget;
 use crate::loop_inbox::{InboxError, LoopInbox};
 use crate::outbound::WATERFALL_MODE;
 use crate::phase::{AbortLatch, Phase, PhaseMachine};
-use crate::plugin_shell::{InboundCommand, RetryWait, SessionMailbox};
+use crate::plugin_shell::{InboundCommand, InboxMutateAction, RetryWait, SessionMailbox};
 use crate::runtime_context::{
     RuntimeContextProjection, SystemPromptDecisionInput, SystemPromptNode, project_system_prompt,
 };
@@ -1093,7 +1093,52 @@ impl LoopDriver {
             // `finally`). A no-op when the phase never mirrored the
             // window (it closed before the driver parked again).
             InboundCommand::MaintenanceEnd => self.converge_maintenance(),
+            // A queued-occurrence mutation (the dsh
+            // `agent.inbox.replace` / `remove` closure face): the loop
+            // thread owns the folded inbox, so the durable splice happens
+            // here, not on the shell's caller.
+            InboundCommand::Mutate { item_id, action } => {
+                let result = self.mutate_inbox(&item_id, action);
+                if let Err(error) = result {
+                    drop(self.throw_error(error));
+                }
+            }
         }
+    }
+
+    /// Applies one queued-occurrence mutation to the folded inbox (the
+    /// dsh `agent.inbox.replace` / `remove` closure face): an edit swaps
+    /// the pending message's content, a remove drops it out of the queue.
+    /// A stale id (already claimed or removed) is a no-op, matching the
+    /// shell's `found` check winning the race.
+    fn mutate_inbox(
+        &mut self,
+        item_id: &fr_wire::ids::MessageId,
+        action: InboxMutateAction,
+    ) -> Result<(), DriverError> {
+        match action {
+            InboxMutateAction::Edit { content } => {
+                let Some(existing) = self.pending_message(item_id) else {
+                    return Ok(());
+                };
+                self.inbox
+                    .replace(item_id, rewrite_content(existing, &content))
+                    .map_err(DriverError::Inbox)?;
+            }
+            InboxMutateAction::Remove => {
+                self.inbox.remove(item_id).map_err(DriverError::Inbox)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pending message the folded inbox holds for one id, if any.
+    fn pending_message(&self, item_id: &fr_wire::ids::MessageId) -> Option<&Message> {
+        self.inbox
+            .next_turn()
+            .iter()
+            .chain(self.inbox.next_step().iter())
+            .find(|message| crate::inbox::message_id(message) == Some(item_id))
     }
 
     /// Mirrors an open remote maintenance window into the driver's phase
@@ -2865,6 +2910,45 @@ fn developer_message(id: MessageId, content: Vec<ContentBlock>) -> Message {
         source: MessageSource::Other(source),
         extra: RawObject::new(),
     }))
+}
+
+/// Returns a copy of one pending message with its content replaced (the
+/// dsh `agent.inbox.replace` edit arm: identity and source survive, only
+/// the blocks change).
+fn rewrite_content(message: &Message, content: &[ContentBlock]) -> Message {
+    let Message::Known(known) = message else {
+        return message.clone();
+    };
+    let replaced = match known.as_ref() {
+        KnownMessage::User {
+            id, source, extra, ..
+        } => KnownMessage::User {
+            id: id.clone(),
+            content: content.to_vec(),
+            source: source.clone(),
+            extra: extra.clone(),
+        },
+        KnownMessage::System {
+            id, source, extra, ..
+        } => KnownMessage::System {
+            id: id.clone(),
+            content: content.to_vec(),
+            source: source.clone(),
+            extra: extra.clone(),
+        },
+        KnownMessage::Developer {
+            id, source, extra, ..
+        } => KnownMessage::Developer {
+            id: id.clone(),
+            content: content.to_vec(),
+            source: source.clone(),
+            extra: extra.clone(),
+        },
+        // A queued assistant or tool message is not an editable prompt; keep
+        // it verbatim (the shell gates edits to text-only queue occurrences).
+        KnownMessage::Assistant { .. } | KnownMessage::Tool { .. } => return message.clone(),
+    };
+    Message::Known(Box::new(replaced))
 }
 
 /// Builds one tool-role result message (dsh `createToolResultMessage`).
@@ -6858,6 +6942,53 @@ mod tests {
             &harness.session,
             |session| session.typed("turn/end").len() >= 2,
             "the replayed turn ends",
+        );
+        drop(thread);
+    }
+
+    #[test]
+    fn inbox_mutate_edits_and_removes_a_pending_occurrence() {
+        // The loop thread owns the folded inbox, so the mutation rides a
+        // queued command. A parked driver applies it on its next wake; an
+        // edit swaps the block text in place, a remove drops the row.
+        let harness = harness(Vec::new());
+        let thread = DriverThread::spawn(harness.driver, Arc::clone(&harness.mailbox));
+        harness.mailbox.enqueue(InboundCommand::Input {
+            target: crate::inbox::InboxTarget::NextTurn,
+            message: user_message("m1", "original"),
+            wakeup: true,
+        });
+        // The inbox splice lands as a committed event the loop applies even
+        // with no model script: enqueue a mutation for the same id and watch
+        // the two committed splices arrive.
+        harness.mailbox.enqueue(InboundCommand::Mutate {
+            item_id: fr_wire::ids::MessageId::new("m1"),
+            action: super::InboxMutateAction::Edit {
+                content: vec![ContentBlock::Known(KnownContentBlock::Text {
+                    text: "edited".to_owned(),
+                })],
+            },
+        });
+        wait_for(
+            &harness.session,
+            |session| session.typed("agent/inbox/spliced").len() >= 2,
+            "the edit splice commits",
+        );
+        let splices = harness
+            .session
+            .lock()
+            .expect("test session lock")
+            .typed("agent/inbox/spliced")
+            .len();
+        assert!(splices >= 2, "the edit is a committed splice");
+        harness.mailbox.enqueue(InboundCommand::Mutate {
+            item_id: fr_wire::ids::MessageId::new("m1"),
+            action: super::InboxMutateAction::Remove,
+        });
+        wait_for(
+            &harness.session,
+            |session| session.typed("agent/inbox/spliced").len() >= 3,
+            "the remove splice commits",
         );
         drop(thread);
     }

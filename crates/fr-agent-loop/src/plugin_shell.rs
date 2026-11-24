@@ -54,9 +54,9 @@ use crate::session_reads::SessionReadsClient;
 /// link); the re-exports keep this path stable.
 pub use crate::agent_service::{
     METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX,
-    METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN,
-    METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME,
-    METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
+    METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET,
+    METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT,
+    METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
 };
 
 /// The dylib artifact's plugin name.
@@ -120,6 +120,15 @@ pub enum InboundCommand {
     /// latched wake. A no-op when the window closed before the driver
     /// ever mirrored it.
     MaintenanceEnd,
+    /// Mutate one still-pending inbox occurrence (the dsh
+    /// `agent.inbox.replace` / `remove` closure face): the loop thread
+    /// applies the durable splice, since only it folds the inbox.
+    Mutate {
+        /// The queued occurrence identity.
+        item_id: fr_wire::ids::MessageId,
+        /// The requested mutation.
+        action: InboxMutateAction,
+    },
 }
 
 /// Why the loop's retry-backoff park ended (the `wait_retry_backoff`
@@ -926,6 +935,30 @@ struct WindowRequest {
     token: String,
 }
 
+/// `inbox-mutate` payload: one queued occurrence and the requested
+/// mutation (the dsh `agent.inbox.replace` / `remove` / `steer` closure
+/// face projected onto the wire).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxMutateRequest {
+    session_id: String,
+    item_id: fr_wire::ids::MessageId,
+    action: InboxMutateAction,
+}
+
+/// One requested mutation on a still-pending inbox occurrence.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InboxMutateAction {
+    /// Replace the occurrence's content with these blocks.
+    Edit {
+        /// The replacement content blocks.
+        content: Vec<fr_wire::content::ContentBlock>,
+    },
+    /// Drop the occurrence out of the queue.
+    Remove,
+}
+
 /// `create` payload (the dsh `agents.create` wire projection; the route
 /// fields are the Q9A ruling — the four dsh `agentOptions` fields; the
 /// `meta`/`seed`/`inheritedEventCount` fields are the Phase 19 subagent
@@ -1137,9 +1170,75 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
             mailbox.maintenance_end(&request.token)?;
             mailbox.enqueue(InboundCommand::MaintenanceEnd);
         }
+        METHOD_INBOX_MUTATE => return inbox_mutate(sessions, payload),
         _ => return Err(format!("unknown agent method {method}")),
     }
     Ok(serde_json::to_vec(&serde_json::json!({ "queued": true })).unwrap_or_default())
+}
+
+/// Mutates one still-pending inbox occurrence (the dsh
+/// `agent.inbox.replace` / `remove` closure face): consult the folded
+/// `inbox` projection to decide whether the id still pends (a stale id
+/// answers `{accepted:false, found:false}` and enqueues nothing), then
+/// hand the durable splice to the loop thread.
+fn inbox_mutate(sessions: &SessionMap, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: InboxMutateRequest = parse(payload, "inbox-mutate")?;
+    let found = inbox_holds(sessions, &request.session_id, &request.item_id);
+    if !found {
+        return serde_json::to_vec(&serde_json::json!({ "accepted": false, "found": false }))
+            .map_err(|error| format!("inbox-mutate reply encode: {error}"));
+    }
+    let mailbox = session_mailbox(sessions, &request.session_id);
+    mailbox.enqueue(InboundCommand::Mutate {
+        item_id: request.item_id,
+        action: request.action,
+    });
+    serde_json::to_vec(&serde_json::json!({ "accepted": true, "found": true }))
+        .map_err(|error| format!("inbox-mutate reply encode: {error}"))
+}
+
+/// Whether one message id still pends in the folded `inbox` projection.
+///
+/// The projection is the durable truth (it folds every committed splice),
+/// so a mutation the caller retried after the occurrence was claimed or
+/// removed answers `found:false` instead of enqueuing a no-op splice. A
+/// projection read failure is treated as "not pending" (the caller's
+/// `session/queue-item-not-found` is the safer answer than a silent
+/// enqueue).
+fn inbox_holds(sessions: &SessionMap, session_id: &str, item_id: &fr_wire::ids::MessageId) -> bool {
+    let Ok(bytes) = serde_json::to_vec(&serde_json::json!({
+        "id": session_id,
+        "key": crate::inbox::PROJECTION_KEY,
+    })) else {
+        return false;
+    };
+    let Ok(reply) = sessions.outbound.require(
+        fr_wire::services::session_projections::SERVICE_NAME,
+        fr_wire::services::session_projections::METHOD_STATE_OF,
+        &bytes,
+    ) else {
+        return false;
+    };
+    let Ok(document) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+        return false;
+    };
+    let Some(state) = document.get("state") else {
+        return false;
+    };
+    let target = item_id.as_str();
+    ["next-turn", "next-step"].iter().any(|queue| {
+        state
+            .get(queue)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|id| id == target)
+                })
+            })
+    })
 }
 
 /// Serves the lifecycle arms (`CREATE`/`RESUME`/`LIVE`/`REALM_ADOPT`).
@@ -1181,6 +1280,23 @@ fn dispatch_lifecycle(
         METHOD_FOLD | METHOD_FOLD_INBOX => Some(crate::fold_endpoint::serve(method, payload)),
         _ => None,
     }
+}
+
+/// The entry name [`route_session_method`] parses under for one method.
+const fn session_method_entry(method: u32) -> Option<&'static str> {
+    Some(match method {
+        METHOD_SEND => "send",
+        METHOD_STEER => "steer",
+        METHOD_INJECT => "inject",
+        METHOD_FOLLOWUP => "followup",
+        METHOD_CANCEL => "cancel",
+        METHOD_STATUS => "status",
+        METHOD_MAINTENANCE_BEGIN => "maintenance-begin",
+        METHOD_MAINTENANCE_POLL => "maintenance-poll",
+        METHOD_MAINTENANCE_END => "maintenance-end",
+        METHOD_INBOX_MUTATE => "inbox-mutate",
+        _ => return None,
+    })
 }
 
 /// Reads the activation role (the adoption cell's only shared reader).
@@ -1520,17 +1636,8 @@ fn route_session_method(
     payload: &[u8],
     state: &ShellState,
 ) -> Result<Option<u64>, String> {
-    let entry = match method {
-        METHOD_SEND => "send",
-        METHOD_STEER => "steer",
-        METHOD_INJECT => "inject",
-        METHOD_FOLLOWUP => "followup",
-        METHOD_CANCEL => "cancel",
-        METHOD_STATUS => "status",
-        METHOD_MAINTENANCE_BEGIN => "maintenance-begin",
-        METHOD_MAINTENANCE_POLL => "maintenance-poll",
-        METHOD_MAINTENANCE_END => "maintenance-end",
-        _ => return Ok(None),
+    let Some(entry) = session_method_entry(method) else {
+        return Ok(None);
     };
     let request: SessionRequest = parse(payload, entry)?;
     if current_role(&state.shared) == Role::Child {
@@ -2361,8 +2468,8 @@ mod export;
 mod tests {
     use super::{
         CancelCause, InboundCommand, LifecycleArm, METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE,
-        METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET,
-        METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
+        METHOD_DISPOSE, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE,
+        METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
         METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
         METHOD_STEER, PLUGIN_NAME, SessionMap, ShellState, dispatch, dispatch_lifecycle,
         dispatch_routed, handle_chunk_ready, handle_tools_settled, parent_lifecycle_arm,
@@ -2757,6 +2864,30 @@ mod tests {
             dispatch(METHOD_SEND, b"not json", &map)
                 .expect_err("bad json")
                 .contains("send payload is invalid")
+        );
+    }
+
+    #[test]
+    fn inbox_mutate_answers_found_false_without_enqueueing_when_the_id_is_gone() {
+        // The shell consults the folded `inbox` projection first; the quiet
+        // outbound answers an empty document (no state), so the id is not
+        // pending and the mutate answers `found:false` without a command.
+        let map = empty_map();
+        let payload = serde_json::json!({
+            "sessionId": "s1",
+            "itemId": "msg-gone",
+            "action": { "kind": "remove" },
+        });
+        let reply = dispatch(METHOD_INBOX_MUTATE, payload.to_string().as_bytes(), &map)
+            .expect("inbox-mutate");
+        let reply: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply,
+            serde_json::json!({ "accepted": false, "found": false })
+        );
+        assert!(
+            session_mailbox(&map, "s1").drain_commands().is_empty(),
+            "a stale id never enqueues a splice"
         );
     }
 

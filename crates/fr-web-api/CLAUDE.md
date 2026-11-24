@@ -6,24 +6,35 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 - 形态：cdylib 插件（ABI v8）。
 - provide：webApi（marker）。
-- inject：connection、typertGateway + 各领域服务。
-- listen：无（W0 骨架）。
+- inject（descriptor 静态边，附录 §9.1 行 4 逐字）：connection、typertGateway、fs、attachments、session-persistence；`webServer` 经 attach 的惰性 grant（不新增静态边）。
+- listen：`web/api/attach`（`fr-web` 在全部行 committed 后 emit；收到后先 grant `webApi`→`webServer`/`typertGateway` 再注册 exact 路由）。
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor。
+- `src/plugin_shell.rs` — dylib 壳：descriptor、dispatch（exact routes / body cursors / body frame / rpc-call 聚合入口）、attach 授权与路由注册。
+- `src/services.rs` — 跨插件领域读 seam（`Services` trait：`fs_*`/`session_export_text`/`read_*_attachment` + 通用 `call(service, method, payload)`）。
+- `src/routes.rs` — exact 路由字节语义（`/api/file` 状态族、deliverables 缺省应答）。
+- `src/export.rs` — `/api/session.export` ZIP 构建与参数校验。
+- `src/bodies.rs` — 大响应体游标表（dougong 单次回复 16 MiB 上限的分块拉取）。
+- `src/session.rs` + `src/session/tests.rs` — `session` RPC 命名空间（W2-b：16 unary 方法组合既有 domain 服务）。
+- `src/wire_link.rs` — copied vtable 的 `require` 循环与 `grant`。
 
 ## 数据流与状态机
 
-- W0 只交付装配面：descriptor 声明 + describe 应答；无跨插件监听。
+- 每 `/api` 请求：载体（`fr-web`，持 socket、已做 connection 准入）交来一份 `RouteRequest`（含已准入 `peer`）。
+  - exact 路由（`/api/file`、`/api/session.export`、deliverables）→ `dispatch_route` 按 pathname 分派，大响应走 `bodyStream` 游标（载体逐块 `body-chunk`，释放走 `cancel-body`）。
+  - 未命中 exact 的 `/api/<ns>/<method>` → 网关的 `/api` prefix 座位（`typertGateway#rpc-dispatch`）完成信封/schema/access 后调 `webApi#rpc-call` → `session::dispatch` 按命名空间派发。
+- `session::dispatch`（`Some(RpcResult)` = 认领，`None` = 交后续适配器）：16 unary 方法经 `Services::call` 组合 `agent`/`session-persistence`/`session-projections`/`session-projection-cache`/`session-title`/`llm`/`attachments`；写前对冷会话先 `agent#resume`（`ensure_live`）；图片部件经 `attachments#save-images` 提升为持久引用；队列变更经 `agent#inbox-mutate` 落 loop 侧 durable splice。`follow/control`（stream）与 `attachment`（multipart）归 W2-c。
 
 ## 失败路径与不变量
 
 - 未知方法 fail-loud（STATUS_FAILED + JSON error 体）。
-- 服务名常量 owner 侧以测试钉住（W0 阶段值即附录 v3 §9.1 行表）。
-- descriptor 静态 inject 与附录行表逐字一致；W0 装配探点钉无环。
+- 域失败答 dsh 错误码（`session/*`、`gateway/*`）；域服务不可达答 `gateway/internal`；绝不伪造业务值（`openWorkspacePath` 不伪造 `opened`、`search` 不伪造命中、`projections` 缺失答 `session/projections-unavailable`）。
+- 服务名常量 owner 侧以测试钉住（附录 v3 §9.1 行表）。
+- descriptor 静态 inject 与附录行表逐字一致；provider 契约卡钉无环。
+- 体游标表在 `teardown` 前清空；无自有线程。
 
 ## 测试与合约
 
-- 合约：REQ-FR-WEB（`specs/generated/task-req-fr-web-web-m5.spec.md` 条款归属；切片场景随 W1–W5 绑定）。
-- 落地面：W1-d 落 exact routes（/api/file、session.export、uploadFileBinary、deliverables 五路由）；W2 落 session 19 方法与各方法面。
+- 合约：W0 装配 `task-req-fr-web-w0-assembly.spec.md`（`REQ-FR-WEB-ASSEMBLY`）、W1-d exact routes `task-req-fr-web-w1d-api.spec.md`（`REQ-FR-WEB-API`）、W2-a 派发桥 `task-req-fr-web-w2a-rpc-bridge.spec.md`（`REQ-FR-WEB-RPC`）、W2-b session 命名空间 `task-req-fr-web-w2b-session.spec.md`（`REQ-FR-WEB-SESSION`）。
+- 单元/集成：`src/*` 内联测试 + `src/session/tests.rs`（脚本化 `Services` 假逐方法钉转发与错误映射）。

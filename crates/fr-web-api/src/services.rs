@@ -107,6 +107,20 @@ pub trait Services: Send + Sync {
     ///
     /// The transport failure or a missing object.
     fn read_image_attachment(&self, reference: &Value) -> Result<Vec<u8>, String>;
+
+    /// Calls one arbitrary domain face (`{service, method, payload}` → reply).
+    ///
+    /// The session namespace composes the existing domain services
+    /// (`agent`, `session-persistence`, `session-query`,
+    /// `session-projections`, `session-projection-cache`, `llm`,
+    /// `session-title`, `attachments`, `skills`) through this one accessor,
+    /// so a new composed namespace needs no new trait method per domain
+    /// selector. An outer `Err` is a transport failure.
+    ///
+    /// # Errors
+    ///
+    /// The transport failure text.
+    fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String>;
 }
 
 /// The wire-backed [`Services`] implementation (the copied vtable).
@@ -351,6 +365,14 @@ impl Services for WireServices<'_> {
             .ok_or_else(|| "read-image reply carries no data".to_owned())?;
         fr_wire::base64::decode_base64(data)
             .map_err(|error| format!("read-image data is not base64: {error:?}"))
+    }
+
+    fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        let bytes = serde_json::to_vec(payload)
+            .map_err(|error| format!("{service}#{method} request encode: {error}"))?;
+        let reply = self.link.require(service, method, &bytes)?;
+        serde_json::from_slice(&reply)
+            .map_err(|error| format!("{service}#{method} reply is not JSON: {error}"))
     }
 }
 

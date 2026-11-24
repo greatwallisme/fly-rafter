@@ -1,0 +1,758 @@
+// Rust guideline compliant 2026-11-23
+//! The `session` namespace adapter tests (real request shapes, a scripted
+//! domain face — the real-setup + fake-vtable precedent, the vtable replaced
+//! by a value fake).
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+use fr_wire::services::{
+    agent, attachments, llm, session_persistence, session_projections, session_title,
+};
+use fr_wire::web_rpc::RpcResult;
+
+use crate::services::{FileInfo, FsTarget, Services, SessionHeaderRow};
+
+/// A scripted domain face: `(service, method)` → canned reply, plus a record
+/// of every call it served.
+#[derive(Default)]
+struct Scripted {
+    replies: BTreeMap<(String, u32), Result<Value, String>>,
+    calls: std::sync::Mutex<Vec<(String, u32, Value)>>,
+}
+
+impl Scripted {
+    fn with(mut self, service: &str, method: u32, reply: Result<Value, String>) -> Self {
+        self.replies.insert((service.to_owned(), method), reply);
+        self
+    }
+    fn calls(&self) -> Vec<(String, u32, Value)> {
+        self.calls.lock().expect("lock").clone()
+    }
+}
+
+impl Services for Scripted {
+    fn fs_resolve(&self, _p: &str) -> Result<Result<FsTarget, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn fs_stat(&self, _t: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn fs_read_bytes(&self, _t: &FsTarget, _m: u64) -> Result<Result<Vec<u8>, String>, String> {
+        Err("unused".to_owned())
+    }
+    fn max_file_bytes(&self) -> u64 {
+        0
+    }
+    fn content_type(&self, _p: &str) -> String {
+        "application/octet-stream".to_owned()
+    }
+    fn session_export_text(&self, _id: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn list_session_headers(&self) -> Result<Vec<SessionHeaderRow>, String> {
+        Ok(Vec::new())
+    }
+    fn read_file_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+        Err("unused".to_owned())
+    }
+    fn read_image_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
+        Err("unused".to_owned())
+    }
+    fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push((service.to_owned(), method, payload.clone()));
+        self.replies
+            .get(&(service.to_owned(), method))
+            .cloned()
+            .unwrap_or_else(|| Err(format!("{service}#{method} is not scripted")))
+    }
+}
+
+/// Runs one `session/*` call and unwraps the owned result.
+fn run(services: &Scripted, method: &str, args: &Value) -> RpcResult {
+    let endpoint = format!("session/{method}");
+    super::dispatch(
+        services,
+        super::Call {
+            endpoint: &endpoint,
+            args,
+        },
+    )
+    .expect("the session namespace owns the endpoint")
+}
+
+/// The result's error code, or `"ok"` for a success.
+fn code(result: &RpcResult) -> &str {
+    match result {
+        RpcResult::Ok(_) => "ok",
+        RpcResult::Err(failure) => &failure.error.code,
+    }
+}
+
+/// The result's value (panics on a failure).
+fn value(result: RpcResult) -> Value {
+    match result {
+        RpcResult::Ok(success) => success.value.unwrap_or(Value::Null),
+        RpcResult::Err(failure) => panic!("expected success, got {:?}", failure.error.code),
+    }
+}
+
+#[test]
+fn a_non_session_namespace_is_left_to_the_next_adapter() {
+    let services = Scripted::default();
+    let args = json!({});
+    let handled = super::dispatch(
+        &services,
+        super::Call {
+            endpoint: "commands/list",
+            args: &args,
+        },
+    );
+    assert!(handled.is_none(), "a foreign namespace is not claimed");
+}
+
+#[test]
+fn list_answers_visible_ordinary_rows_sorted_by_activity() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        Ok(json!({
+            "sessions": [
+                {"header": {"id": "s1", "createdAt": 100, "cwd": "/a"}},
+                {"header": {"id": "child", "createdAt": 200, "origin": "subagent", "parentSession": "s1"}},
+                {"header": {"id": "s2", "createdAt": 300}}
+            ]
+        })),
+    );
+    let items = value(run(&services, "list", &json!({})))["items"]
+        .as_array()
+        .cloned()
+        .expect("items");
+    assert_eq!(items.len(), 2, "the subagent child is excluded");
+    assert_eq!(items[0]["sessionId"], "s2");
+    assert_eq!(items[1]["sessionId"], "s1");
+    assert_eq!(items[1]["cwd"], "/a");
+    assert_eq!(items[1]["agentAvailable"], false);
+}
+
+#[test]
+fn search_answers_the_provider_absent_internal_text() {
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(&services, "search", &json!({ "query": "  hit " }))),
+        "gateway/internal"
+    );
+    assert_eq!(
+        code(&run(&services, "search", &json!({ "query": "   " }))),
+        "gateway/bad-request"
+    );
+}
+
+#[test]
+fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({
+            "log": {
+                "header": {"id": "s1"},
+                "events": [
+                    {"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}},
+                    {"type": "user/message", "seq": 1, "time": 2, "data": {}, "surfaceOp": "append"},
+                    {"type": "assistant/message", "seq": 2, "time": 3, "data": {}, "surfaceOp": "append"}
+                ]
+            }
+        })),
+    );
+    let page = value(run(
+        &services,
+        "page",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 2 }),
+    ));
+    assert_eq!(page["records"].as_array().map(Vec::len), Some(3));
+    // `throughSeq=-1` is the empty-prefix cut: no record is returned.
+    let empty = value(run(
+        &services,
+        "page",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": -1 }),
+    ));
+    assert_eq!(empty["records"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 99 })
+        )),
+        "gateway/bad-request"
+    );
+}
+
+#[test]
+fn page_answers_not_found_for_an_absent_session() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({})),
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({ "address": {"kind": "session", "sessionId": "ghost"}, "throughSeq": 0 })
+        )),
+        "session/not-found"
+    );
+}
+
+#[test]
+fn projections_read_the_live_checkpoint_block() {
+    let services = Scripted::default()
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Ok(json!({ "rows": { "title": { "ver": 1, "seq": 5, "val": "T" } } })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_VIEW,
+            Ok(json!({ "values": { "title": "T" }, "asOfSeq": 5 })),
+        );
+    let result = value(run(&services, "projections", &json!({ "sessionId": "s1" })));
+    assert_eq!(result["kind"], "sequenced");
+    assert_eq!(result["asOfSeq"], 5);
+    assert_eq!(result["values"]["title"], "T");
+}
+
+#[test]
+fn projections_answer_null_for_an_absent_session() {
+    let services = Scripted::default()
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Err("not live".to_owned()),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({ "sessions": [] })),
+        );
+    assert_eq!(
+        value(run(
+            &services,
+            "projections",
+            &json!({ "sessionId": "ghost" })
+        )),
+        Value::Null
+    );
+}
+
+#[test]
+fn model_catalog_composes_providers_models_and_reasoning() {
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [{ "id": "alpha", "name": "Alpha" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            Ok(json!({ "models": [{ "id": "a-1", "name": "A One" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_RESOLVE_MODEL_INFO,
+            Ok(json!({ "reasoning": { "efforts": [{"id": "high", "name": "High"}] } })),
+        );
+    let catalog = value(run(&services, "modelCatalog", &json!({})));
+    assert_eq!(catalog["routableProviders"], json!(["alpha"]));
+    let group = &catalog["groups"][0];
+    assert_eq!(group["id"], "alpha");
+    assert_eq!(group["models"][0]["id"], "a-1");
+    assert_eq!(group["models"][0]["reasoning"]["efforts"][0]["id"], "high");
+}
+
+#[test]
+fn can_open_and_workspace_applications_are_fr_true_unavailability() {
+    let services = Scripted::default();
+    assert_eq!(
+        value(run(&services, "canOpenWorkspacePath", &json!({}))),
+        json!(false)
+    );
+    assert_eq!(
+        value(run(
+            &services,
+            "workspacePathApplications",
+            &json!({ "path": "/x" })
+        )),
+        json!([])
+    );
+}
+
+#[test]
+fn create_rejects_workspace_and_cwd_together_and_forwards_a_create() {
+    assert_eq!(
+        code(&run(
+            &Scripted::default(),
+            "create",
+            &json!({ "workspaceId": "w1", "cwd": "/x" })
+        )),
+        "gateway/bad-request"
+    );
+
+    let services = Scripted::default().with(
+        agent::SERVICE_NAME,
+        agent::METHOD_CREATE,
+        Ok(json!({ "sessionId": "session-fixed" })),
+    );
+    let created = value(run(
+        &services,
+        "create",
+        &json!({ "sessionId": "session-fixed", "cwd": "/work", "agentPreset": "p" }),
+    ));
+    assert_eq!(created["sessionId"], "session-fixed");
+    assert_eq!(created["agentPreset"], "p");
+    let (_, _, payload) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create forwarded");
+    assert_eq!(payload["cwd"], "/work");
+    assert_eq!(payload["meta"]["cwd"], "/work");
+}
+
+#[test]
+fn rename_maps_the_title_snapshot_and_title_invalid() {
+    let services = Scripted::default().with(
+        session_title::SERVICE_NAME,
+        session_title::METHOD_RENAME,
+        Ok(json!({ "snapshot": { "title": "Renamed", "eventSeq": 7 } })),
+    );
+    let renamed = value(run(
+        &services,
+        "rename",
+        &json!({ "sessionId": "s1", "title": "Renamed" }),
+    ));
+    assert_eq!(renamed["title"], "Renamed");
+    assert_eq!(renamed["seq"], 7);
+
+    let invalid = Scripted::default().with(
+        session_title::SERVICE_NAME,
+        session_title::METHOD_RENAME,
+        Err("session title must contain visible characters".to_owned()),
+    );
+    assert_eq!(
+        code(&run(
+            &invalid,
+            "rename",
+            &json!({ "sessionId": "s1", "title": " " })
+        )),
+        "session/title-invalid"
+    );
+}
+
+#[test]
+fn fork_forwards_the_boundary_and_reports_unavailable() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_FORK,
+        Ok(json!({ "sessionId": "session-child" })),
+    );
+    let forked = value(run(
+        &services,
+        "fork",
+        &json!({ "sessionId": "s1", "atSeq": 3 }),
+    ));
+    assert_eq!(forked["sessionId"], "session-child");
+    let (_, _, payload) = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == session_persistence::METHOD_SESSION_FORK)
+        .expect("fork forwarded");
+    assert_eq!(payload["boundary"], 3);
+    assert_eq!(payload["source"], "s1");
+
+    let unavailable = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_FORK,
+        Err("fork boundary 9 does not exist".to_owned()),
+    );
+    assert_eq!(
+        code(&run(
+            &unavailable,
+            "fork",
+            &json!({ "sessionId": "s1", "atSeq": 9 })
+        )),
+        "session/fork-unavailable"
+    );
+}
+
+#[test]
+fn prompt_rejects_blank_content_and_invalid_zone() {
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(
+            &services,
+            "prompt",
+            &json!({ "sessionId": "s1", "content": [{"type": "text", "text": "  "}] })
+        )),
+        "gateway/bad-request"
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "prompt",
+            &json!({
+                "sessionId": "s1",
+                "content": [{"type": "text", "text": "hi"}],
+                "clientTimeZone": "Mars"
+            })
+        )),
+        "session/invalid-time-zone"
+    );
+}
+
+#[test]
+fn prompt_promotes_images_and_forwards_a_followup() {
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": true })),
+        )
+        .with(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_SAVE_IMAGES,
+            Ok(json!({ "refs": [{ "attachmentId": "img-1", "mediaType": "image/png" }] })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            Ok(json!({ "queued": true })),
+        );
+    let accepted = value(run(
+        &services,
+        "prompt",
+        &json!({
+            "sessionId": "s1",
+            "requestId": "req-1",
+            "mode": "queue",
+            "content": [
+                {"type": "text", "text": "look"},
+                {"type": "image", "mediaType": "image/png", "data": "AAAA"}
+            ]
+        }),
+    ));
+    assert_eq!(accepted["accepted"], true);
+    let (_, _, payload) = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == agent::METHOD_FOLLOWUP)
+        .expect("followup forwarded");
+    let content = payload["message"]["content"].as_array().expect("content");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["attachment"]["attachmentId"], "img-1");
+    assert_eq!(payload["message"]["source"]["rpcId"], "req-1");
+}
+
+#[test]
+fn prompt_rejects_a_file_part_without_a_staged_receipt() {
+    // A `file` part names a staged-upload receipt only the upload carrier can
+    // resolve; without it the dsh `FILE_NOT_STAGED` refusal wins.
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(
+            &services,
+            "prompt",
+            &json!({
+                "sessionId": "s1",
+                "content": [{"type": "file", "receiptId": "r1"}]
+            })
+        )),
+        "session/attachment-invalid"
+    );
+}
+
+#[test]
+fn a_cold_session_resumes_before_a_prompt_is_admitted() {
+    // A session that is not live resumes first (the dsh `resolveAgent` step):
+    // the resume carries the stored request route, then the followup lands.
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": false })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+            Ok(json!({ "header": { "config": { "provider": "p", "model": "m" } } })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_RESUME,
+            Ok(json!({ "sessionId": "s1" })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_FOLLOWUP,
+            Ok(json!({ "queued": true })),
+        );
+    let accepted = value(run(
+        &services,
+        "prompt",
+        &json!({ "sessionId": "s1", "content": [{"type": "text", "text": "hi"}] }),
+    ));
+    assert_eq!(accepted["accepted"], true);
+    let (_, _, resume) = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == agent::METHOD_RESUME)
+        .expect("resume forwarded");
+    assert_eq!(resume["provider"], "p");
+    assert_eq!(resume["model"], "m");
+}
+
+#[test]
+fn a_cold_session_resume_failure_maps_to_not_found() {
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": false })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+            Ok(json!({})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_RESUME,
+            Err("session \"s1\" not found".to_owned()),
+        );
+    assert_eq!(
+        code(&run(
+            &services,
+            "prompt",
+            &json!({ "sessionId": "s1", "content": [{"type": "text", "text": "hi"}] })
+        )),
+        "session/not-found"
+    );
+}
+
+#[test]
+fn cancel_answers_not_found_when_the_session_is_not_live() {
+    let services = Scripted::default().with(
+        agent::SERVICE_NAME,
+        agent::METHOD_LIVE,
+        Ok(json!({ "live": false })),
+    );
+    assert_eq!(
+        code(&run(&services, "cancel", &json!({ "sessionId": "s1" }))),
+        "session/not-found"
+    );
+}
+
+#[test]
+fn cancel_forwards_keep_inbox_when_live() {
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": true })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CANCEL,
+            Ok(json!({ "queued": true })),
+        );
+    assert_eq!(
+        value(run(&services, "cancel", &json!({ "sessionId": "s1" })))["accepted"],
+        true
+    );
+    let (_, _, payload) = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == agent::METHOD_CANCEL)
+        .expect("cancel forwarded");
+    assert_eq!(payload["keepInbox"], true);
+    assert_eq!(payload["cause"]["kind"], "user");
+}
+
+#[test]
+fn update_queue_maps_found_and_not_found() {
+    let found = Scripted::default().with(
+        agent::SERVICE_NAME,
+        agent::METHOD_INBOX_MUTATE,
+        Ok(json!({ "accepted": true, "found": true })),
+    );
+    assert_eq!(
+        value(run(
+            &found,
+            "updateQueue",
+            &json!({
+                "sessionId": "s1",
+                "itemId": "m1",
+                "action": { "kind": "edit", "content": [{"type": "text", "text": "new"}] }
+            })
+        ))["accepted"],
+        true
+    );
+
+    let gone = Scripted::default().with(
+        agent::SERVICE_NAME,
+        agent::METHOD_INBOX_MUTATE,
+        Ok(json!({ "accepted": false, "found": false })),
+    );
+    assert_eq!(
+        code(&run(
+            &gone,
+            "updateQueue",
+            &json!({ "sessionId": "s1", "itemId": "m1", "action": { "kind": "remove" } })
+        )),
+        "session/queue-item-not-found"
+    );
+}
+
+#[test]
+fn update_queue_rejects_non_text_edits_and_steering() {
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(
+            &services,
+            "updateQueue",
+            &json!({
+                "sessionId": "s1",
+                "itemId": "m1",
+                "action": { "kind": "edit", "content": [{"type": "image", "attachment": {}}] }
+            })
+        )),
+        "session/attachment-invalid"
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "updateQueue",
+            &json!({ "sessionId": "s1", "itemId": "m1", "action": { "kind": "steer" } })
+        )),
+        "session/steer-unavailable"
+    );
+}
+
+#[test]
+fn select_model_forwards_set_options_and_reports_unavailable() {
+    let services = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": true })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_SET_OPTIONS,
+            Ok(json!({})),
+        );
+    let selected = value(run(
+        &services,
+        "selectModel",
+        &json!({ "sessionId": "s1", "provider": "p", "model": "m", "reasoningEffort": "high" }),
+    ));
+    assert_eq!(selected["selected"]["provider"], "p");
+    assert_eq!(selected["selected"]["reasoningEffort"], "high");
+
+    let missing = Scripted::default()
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            Ok(json!({ "live": true })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_SET_OPTIONS,
+            Err("unknown session".to_owned()),
+        );
+    assert_eq!(
+        code(&run(
+            &missing,
+            "selectModel",
+            &json!({ "sessionId": "s1", "provider": "p", "model": "m" })
+        )),
+        "session/model-unavailable"
+    );
+}
+
+#[test]
+fn open_workspace_path_requires_a_path_and_reports_no_native_opener() {
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(&services, "openWorkspacePath", &json!({ "path": "" }))),
+        "gateway/bad-request"
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "openWorkspacePath",
+            &json!({ "path": "/x" })
+        )),
+        "gateway/internal"
+    );
+}
+
+#[test]
+fn an_unknown_session_method_is_invocation_unavailable() {
+    assert_eq!(
+        code(&run(&Scripted::default(), "bogus", &json!({}))),
+        "gateway/invocation-unavailable"
+    );
+}
+
+#[test]
+fn initialize_default_model_picks_the_first_routable_model() {
+    let services = Scripted::default()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [{ "id": "alpha", "name": "Alpha" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            Ok(json!({ "models": [{ "id": "a-1", "name": "A One" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_RESOLVE_MODEL_INFO,
+            Ok(json!({})),
+        );
+    let selected = value(run(&services, "initializeDefaultModel", &json!({})));
+    assert_eq!(selected["selected"]["provider"], "alpha");
+    assert_eq!(selected["selected"]["model"], "a-1");
+
+    let none = Scripted::default().with(
+        llm::SERVICE_NAME,
+        llm::METHOD_LIST_PROVIDERS,
+        Ok(json!({ "providers": [] })),
+    );
+    assert_eq!(
+        code(&run(&none, "initializeDefaultModel", &json!({}))),
+        "session/provider-models-unavailable"
+    );
+}
+
+#[test]
+fn time_zone_gate_accepts_utc_and_area_location() {
+    assert!(super::valid_time_zone("UTC"));
+    assert!(super::valid_time_zone("America/New_York"));
+    assert!(super::valid_time_zone("Asia/Tokyo"));
+    assert!(!super::valid_time_zone(""));
+    assert!(!super::valid_time_zone(" UTC"));
+    assert!(!super::valid_time_zone("Mars"));
+    assert!(!super::valid_time_zone("Mars/"));
+    assert!(!super::valid_time_zone("1Mars/Base"));
+}

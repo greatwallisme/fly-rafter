@@ -108,6 +108,17 @@ pub const METHOD_FOLD_INBOX: u32 = 17;
 /// never creates a mailbox.
 pub const METHOD_LIVE_SET: u32 = 18;
 
+/// Method selector: mutate one still-pending inbox occurrence
+/// (`{sessionId, itemId, action}` → `{accepted, found}`; the dsh
+/// `agent.inbox.replace` / `remove` / `steer` closure face).
+///
+/// The action wire shape is `{kind:'edit', content:[TextBlock]}`,
+/// `{kind:'remove'}`, or `{kind:'steer'}`. The shell consults the folded
+/// `inbox` projection to answer `found` honestly (an id no longer pending
+/// never enqueues a mutation), then enqueues the durable splice the loop
+/// thread commits — exactly the `steer`/`followup` path.
+pub const METHOD_INBOX_MUTATE: u32 = 19;
+
 #[cfg(test)]
 mod tests {
     /// The local face pins the shared protocol table selector-for-selector
@@ -117,20 +128,20 @@ mod tests {
     fn face_matches_the_shared_protocol_table() {
         use super::{
             METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD,
-            METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET,
-            METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL,
-            METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS,
-            METHOD_STEER, SERVICE_NAME,
+            METHOD_FOLD_INBOX, METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE,
+            METHOD_LIVE_SET, METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END,
+            METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT, METHOD_RESUME, METHOD_SEND,
+            METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
         };
         use fr_wire::services::agent::{
             METHOD_CANCEL as W_CANCEL, METHOD_CREATE as W_CREATE, METHOD_DESCRIBE as W_DESCRIBE,
             METHOD_DISPOSE as W_DISPOSE, METHOD_FOLD as W_FOLD, METHOD_FOLD_INBOX as W_FOLD_INBOX,
-            METHOD_FOLLOWUP as W_FOLLOWUP, METHOD_INJECT as W_INJECT, METHOD_LIVE as W_LIVE,
-            METHOD_LIVE_SET as W_LIVE_SET, METHOD_MAINTENANCE_BEGIN as W_BEGIN,
-            METHOD_MAINTENANCE_END as W_END, METHOD_MAINTENANCE_POLL as W_POLL,
-            METHOD_REALM_ADOPT as W_REALM_ADOPT, METHOD_RESUME as W_RESUME, METHOD_SEND as W_SEND,
-            METHOD_SET_OPTIONS as W_SET_OPTIONS, METHOD_STATUS as W_STATUS,
-            METHOD_STEER as W_STEER, SERVICE_NAME as W_SERVICE,
+            METHOD_FOLLOWUP as W_FOLLOWUP, METHOD_INBOX_MUTATE as W_INBOX_MUTATE,
+            METHOD_INJECT as W_INJECT, METHOD_LIVE as W_LIVE, METHOD_LIVE_SET as W_LIVE_SET,
+            METHOD_MAINTENANCE_BEGIN as W_BEGIN, METHOD_MAINTENANCE_END as W_END,
+            METHOD_MAINTENANCE_POLL as W_POLL, METHOD_REALM_ADOPT as W_REALM_ADOPT,
+            METHOD_RESUME as W_RESUME, METHOD_SEND as W_SEND, METHOD_SET_OPTIONS as W_SET_OPTIONS,
+            METHOD_STATUS as W_STATUS, METHOD_STEER as W_STEER, SERVICE_NAME as W_SERVICE,
         };
         assert_eq!(SERVICE_NAME, W_SERVICE);
         assert_eq!(METHOD_SEND, W_SEND);
@@ -147,6 +158,7 @@ mod tests {
         assert_eq!(METHOD_RESUME, W_RESUME);
         assert_eq!(METHOD_LIVE, W_LIVE);
         assert_eq!(METHOD_LIVE_SET, W_LIVE_SET);
+        assert_eq!(METHOD_INBOX_MUTATE, W_INBOX_MUTATE);
         assert_eq!(METHOD_REALM_ADOPT, W_REALM_ADOPT);
         assert_eq!(METHOD_SET_OPTIONS, W_SET_OPTIONS);
         assert_eq!(METHOD_DISPOSE, W_DISPOSE);

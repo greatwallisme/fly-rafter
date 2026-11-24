@@ -153,31 +153,39 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_CANCEL_BODY => cancel_body(state, payload),
         METHOD_BODY_FRAME => body_frame(payload),
         METHOD_REGISTER_ROUTES => register_routes(state),
-        METHOD_RPC_CALL => rpc_call(payload),
+        METHOD_RPC_CALL => rpc_call(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
 
 /// One aggregated unary RPC call (REQ-FR-WEB-RPC-4).
 ///
-/// W2-a delivers the transport skeleton only: the aggregate adapter has no
-/// business namespace yet, so every endpoint answers `gateway/invocation-
-/// unavailable` truthfully rather than fabricating a value. The session and
-/// roster namespaces land in later slices and take over this dispatch.
-fn rpc_call(payload: &[u8]) -> Result<Vec<u8>, String> {
+/// The `session` namespace (W2-b) composes the existing domain services; an
+/// endpoint no adapter owns answers `gateway/invocation-unavailable`
+/// truthfully rather than fabricating a value.
+fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let document: Value =
         serde_json::from_slice(payload).map_err(|error| format!("rpc-call decode: {error}"))?;
     let endpoint = document
         .get("endpoint")
         .and_then(Value::as_str)
         .ok_or_else(|| "rpc-call payload carries no endpoint".to_owned())?;
-    let error = fr_wire::web_rpc::RpcError::at_endpoint(
-        fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+    let args = document.get("args").cloned().unwrap_or(Value::Null);
+    let link = link_of(state)?;
+    let max_file_bytes = max_file_bytes(&link);
+    let services = services_for(&link, max_file_bytes);
+    let call = crate::session::Call {
         endpoint,
-        "this build exports no such method",
-    );
-    serde_json::to_vec(&fr_wire::web_rpc::RpcResult::failure(error))
-        .map_err(|error| format!("rpc-call reply encode: {error}"))
+        args: &args,
+    };
+    let result = crate::session::dispatch(&services, call).unwrap_or_else(|| {
+        fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(
+            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+            endpoint,
+            "this build exports no such method",
+        ))
+    });
+    serde_json::to_vec(&result).map_err(|error| format!("rpc-call reply encode: {error}"))
 }
 
 fn describe() -> Result<Vec<u8>, String> {
@@ -628,21 +636,51 @@ mod tests {
 
     #[test]
     fn unimplemented_namespaces_answer_invocation_unavailable() {
-        // W2-a delivers the transport skeleton only: every endpoint answers the
-        // truthful `gateway/invocation-unavailable`, never a fabricated value.
+        // W2-b owns the `session` namespace; a namespace no adapter claims
+        // answers the truthful `gateway/invocation-unavailable`, never a
+        // fabricated value. The vtable's `require` answers an empty object so
+        // the dispatch reaches the namespace check.
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let reply = b"{}";
+            if reply.len() > cap {
+                return 1; // STATUS_CAPACITY
+            }
+            // SAFETY: capacity was checked; the lengths are the host's contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::new(Some(host), Value::Null);
         let payload = serde_json::json!({
-            "endpoint": "session/list",
+            "endpoint": "goals/get",
             "args": {},
             "principal": {"kind": "owner"},
             "rpcId": "r1",
         })
         .to_string();
-        let reply = dispatch(&bare_state(), super::METHOD_RPC_CALL, payload.as_bytes())
-            .expect("rpc-call answers");
+        let reply =
+            dispatch(&state, super::METHOD_RPC_CALL, payload.as_bytes()).expect("rpc-call answers");
         let result: Value = serde_json::from_slice(&reply).expect("result JSON");
         assert_eq!(result["ok"], false);
         assert_eq!(result["error"]["code"], "gateway/invocation-unavailable");
-        assert_eq!(result["error"]["details"]["endpoint"], "session/list");
+        assert_eq!(result["error"]["details"]["endpoint"], "goals/get");
         assert!(result.get("value").is_none(), "no fabricated value");
     }
 
@@ -853,6 +891,9 @@ mod tests {
         }
         fn read_image_attachment(&self, _r: &Value) -> Result<Vec<u8>, String> {
             Err("unused".to_owned())
+        }
+        fn call(&self, service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
+            Err(format!("{service}#{method} is unused by this fixture"))
         }
     }
 

@@ -1,0 +1,1092 @@
+// Rust guideline compliant 2026-11-23
+//! The `session` RPC namespace (appendix v3 §8.1; dsh
+//! `api/session-controller/src/index.ts` and its sub-controllers).
+//!
+//! Nineteen unary adapters compose the existing fr domain services over the
+//! [`Services`] seam: reads (`list`/`search`/`page`/`projections`/
+//! `modelCatalog`), writes (`create`/`rename`/`fork`/`prompt`/`cancel`/
+//! `updateQueue`), model selection (`selectModel`/`initializeDefaultModel`),
+//! and the workspace-desktop probes (fr has no native opener, so
+//! `canOpenWorkspacePath` answers false and `workspacePathApplications` an
+//! empty list — the dsh "no native handler" arm, never a fabricated value).
+//!
+//! A domain failure answers the dsh error code with its details
+//! (`session/not-found`, `gateway/bad-request`, …); an unreachable composed
+//! service is `gateway/internal`. The fr session-search engine mounts with the
+//! search-disabled terminal state, so `search` answers the dsh
+//! "no provider mounted" text rather than fabricating hits.
+
+use serde_json::{Value, json};
+
+use fr_wire::services::{
+    agent, attachments, llm, session_persistence, session_projections, session_title,
+};
+use fr_wire::web_rpc::{RpcError, RpcResult};
+
+use crate::services::Services;
+
+/// The `session-projection-cache` service face (owner crate
+/// `fr-session-projection-cache`; the store has no `fr-wire` face module yet,
+/// so the owner-side constants are mirrored here and pinned by the session
+/// tests against the live reply shapes).
+mod projection_cache {
+    /// The provided service name.
+    pub const SERVICE_NAME: &str = "session-projection-cache";
+    /// The zero-I/O listing read (`{header, keys?}` → `{snapshot}`).
+    pub const METHOD_CACHED_SNAPSHOT: u32 = 0;
+}
+
+/// The dsh session-search query cap in UTF-16 code units.
+const SEARCH_QUERY_MAX_CHARS: usize = 500;
+
+/// One decoded RPC call: the endpoint's arguments plus the correlation id.
+#[derive(Debug, Clone, Copy)]
+pub struct Call<'a> {
+    /// The `namespace/method` endpoint.
+    pub endpoint: &'a str,
+    /// The validated named arguments.
+    pub args: &'a Value,
+}
+
+/// Dispatches one `session/*` method to its adapter, answering `Some(_)` when
+/// this namespace owns the endpoint and `None` when it does not.
+pub fn dispatch(services: &dyn Services, call: Call<'_>) -> Option<RpcResult> {
+    let (namespace, method) = fr_wire::web_rpc::parse_endpoint(call.endpoint)?;
+    if namespace != "session" {
+        return None;
+    }
+    Some(match method {
+        "list" => list(services),
+        "search" => search(call.args),
+        "page" => page(services, call.args),
+        "projections" => projections(services, call.args),
+        "modelCatalog" => model_catalog(services),
+        "create" => create(services, call.args),
+        "rename" => rename(services, call.args),
+        "fork" => fork(services, call.args),
+        "prompt" => prompt(services, call.args),
+        "cancel" => cancel(services, call.args),
+        "updateQueue" => update_queue(services, call.args),
+        "selectModel" => select_model(services, call.args),
+        "initializeDefaultModel" => initialize_default_model(services),
+        "canOpenWorkspacePath" => RpcResult::value(json!(false)),
+        "workspacePathApplications" => RpcResult::value(json!([])),
+        "openWorkspacePath" => open_workspace_path(call.args),
+        other => RpcResult::failure(RpcError::at_endpoint(
+            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+            call.endpoint,
+            format!("session method {other:?} is not exported by this build"),
+        )),
+    })
+}
+
+/// A domain failure as a `RpcResult` with the code, message, and details.
+fn failure(code: &str, message: impl Into<String>, details: Value) -> RpcResult {
+    RpcResult::failure(RpcError::new(code, message, details))
+}
+
+/// A `gateway/bad-request` failure with an empty details map.
+fn bad_request(message: impl Into<String>) -> RpcResult {
+    failure(
+        fr_wire::web_rpc::CODE_BAD_REQUEST,
+        message,
+        Value::Object(serde_json::Map::new()),
+    )
+}
+
+/// A `gateway/internal` failure with empty details.
+fn internal(message: impl Into<String>) -> RpcResult {
+    failure(
+        fr_wire::web_rpc::CODE_INTERNAL,
+        message,
+        Value::Object(serde_json::Map::new()),
+    )
+}
+
+/// One argument as a non-empty string, or a `gateway/bad-request`.
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn require_string(args: &Value, field: &str) -> Result<String, RpcResult> {
+    match args.get(field).and_then(Value::as_str) {
+        Some(value) if !value.is_empty() => Ok(value.to_owned()),
+        Some(_) => Err(bad_request(format!("{field} must not be empty"))),
+        None => Err(bad_request(format!("{field} is required"))),
+    }
+}
+
+// ---- reads -----------------------------------------------------------
+
+/// Reads the visible stored-session rows (the dsh `ApiSessionList.list`).
+fn list(services: &dyn Services) -> RpcResult {
+    let Ok(listing) = services.call(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        &json!({}),
+    ) else {
+        return internal("session listing failed: the session-persistence read is unavailable");
+    };
+    let rows = listing
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut items: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(header) = row.get("header") else {
+            continue;
+        };
+        let Some(session_id) = header.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        // The list surface carries ordinary sessions; a subagent child is a
+        // read-only descendant the timeline surfaces through its trace.
+        if header.get("origin").and_then(Value::as_str) == Some("subagent") {
+            continue;
+        }
+        let updated_at = header
+            .get("createdAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        items.push(session_summary(header, session_id, updated_at));
+    }
+    items.sort_by(|left, right| {
+        let left_at = left
+            .get("updatedAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let right_at = right
+            .get("updatedAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        right_at.cmp(&left_at)
+    });
+    RpcResult::value(json!({ "items": items }))
+}
+
+/// One `SessionSummary` row (the dsh `summarizeCold` projection).
+fn session_summary(header: &Value, session_id: &str, updated_at: i64) -> Value {
+    let mut summary = serde_json::Map::new();
+    summary.insert("sessionId".to_owned(), json!(session_id));
+    summary.insert("updatedAt".to_owned(), json!(updated_at));
+    summary.insert("agentAvailable".to_owned(), json!(false));
+    summary.insert("running".to_owned(), json!(false));
+    summary.insert("blank".to_owned(), json!(false));
+    for (wire, key) in [
+        ("parentSessionId", "parentSession"),
+        ("origin", "origin"),
+        ("cwd", "cwd"),
+    ] {
+        if let Some(value) = header.get(key).filter(|value| !value.is_null()) {
+            summary.insert(wire.to_owned(), value.clone());
+        }
+    }
+    Value::Object(summary)
+}
+
+/// Searches session message content (the dsh `listState.search`).
+///
+/// The fr `session-query` engine mounts with the search-disabled terminal
+/// state (`SESSION_QUERY_SEARCH_DISABLED`); the dsh "provider absent" branch
+/// answers `gateway/internal`, which this adapter preserves rather than
+/// fabricating hits.
+fn search(args: &Value) -> RpcResult {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if query.is_empty() {
+        return bad_request("session search query must not be empty");
+    }
+    if query.chars().count() > SEARCH_QUERY_MAX_CHARS {
+        return bad_request(format!(
+            "session search query must contain at most {SEARCH_QUERY_MAX_CHARS} UTF-16 code units"
+        ));
+    }
+    if query.contains('\0') {
+        return bad_request("session search query must not contain NUL");
+    }
+    internal("session search is unavailable: this deployment does not mount a search backend")
+}
+
+/// Reads one message-aligned backwards history page (the dsh
+/// `SessionHistoryController.page`).
+fn page(services: &dyn Services, args: &Value) -> RpcResult {
+    let Some(session_id) = session_id_of_address(args.get("address")) else {
+        return bad_request("address must carry sessionId or childSessionId");
+    };
+    let through_seq = args.get("throughSeq").and_then(Value::as_i64);
+    let before_seq = args.get("beforeSeq").and_then(Value::as_i64);
+    let max_messages = args.get("maxMessages").and_then(Value::as_u64);
+    if through_seq.is_some_and(|through| through < -1) {
+        return bad_request("throughSeq must be an integer greater than or equal to -1");
+    }
+    if before_seq.is_some_and(|before| before < 0) {
+        return bad_request("beforeSeq must be a non-negative safe integer");
+    }
+    if max_messages == Some(0) {
+        return bad_request("maxMessages must be a positive safe integer");
+    }
+    let log = match read_log(services, &session_id) {
+        Ok(Some(log)) => log,
+        Ok(None) => return session_not_found(&session_id),
+        Err(error) => return internal(format!("session page read failed: {error}")),
+    };
+    let events = log
+        .get("events")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let cursor = events
+        .iter()
+        .filter_map(|event| event.get("seq").and_then(Value::as_u64))
+        .max()
+        .map_or(-1_i64, |seq| i64::try_from(seq).unwrap_or(-1));
+    let through = through_seq.unwrap_or(-1);
+    if through > cursor {
+        return bad_request(format!(
+            "session page through seq {through} is past cursor {cursor}"
+        ));
+    }
+    // dsh `SessionLogOffset(Math.min(throughSeq + 1, ...))`: `throughSeq=-1`
+    // is the empty-prefix cut (`end=0`), so the page carries no record.
+    let ceiling = usize::try_from(through.saturating_add(1).max(0)).unwrap_or(0);
+    let end = before_seq.map_or(ceiling, |before| {
+        usize::try_from(before.max(0))
+            .unwrap_or(usize::MAX)
+            .min(ceiling)
+    });
+    let max_messages = usize::try_from(max_messages.unwrap_or(50)).unwrap_or(50);
+    let (records, has_more) = paginate(&events, end, max_messages);
+    RpcResult::value(json!({
+        "records": records,
+        "hasMore": has_more,
+    }))
+}
+
+/// One paginated slice: the records plus whether an earlier cut exists.
+///
+/// The walk runs backwards collecting `user/message` and `assistant/message`
+/// append events until `max_messages`, then returns the contiguous slice.
+fn paginate(events: &[Value], end: usize, max_messages: usize) -> (Vec<Value>, bool) {
+    let end = end.min(events.len());
+    let max_messages = max_messages.max(1);
+    let mut count = 0_usize;
+    let mut cut = 0_usize;
+    for index in (0..end).rev() {
+        let event = &events[index];
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !matches!(kind, "user/message" | "assistant/message") {
+            continue;
+        }
+        if let Some(op) = event.get("surfaceOp")
+            && op.as_str() != Some("append")
+        {
+            continue;
+        }
+        count += 1;
+        if count >= max_messages {
+            cut = index;
+            break;
+        }
+    }
+    let records: Vec<Value> = events[cut..end]
+        .iter()
+        .map(|event| json!({ "type": "event", "event": event }))
+        .collect();
+    (records, cut > 0)
+}
+
+/// Reads one session's exact projections (the dsh `projections` arm): a live
+/// checkpoint block, the stored cache block, or `session/projections-unavailable`.
+fn projections(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    // Live: the projection registry's checkpoint for the live session.
+    if let Ok(reply) = services.call(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_CHECKPOINT,
+        &json!({ "id": session_id }),
+    ) && let Some((values, as_of)) = view_rows(services, reply.get("rows"))
+    {
+        return RpcResult::value(json!({
+            "kind": "sequenced",
+            "asOfSeq": as_of,
+            "values": values,
+        }));
+    }
+    // Stored: the persisted header + the projection cache's cached block.
+    let header = match stored_header(services, &session_id) {
+        Ok(Some(header)) => header,
+        Ok(None) => return RpcResult::value(Value::Null),
+        Err(error) => return internal(format!("session projection header read failed: {error}")),
+    };
+    if let Ok(reply) = services.call(
+        projection_cache::SERVICE_NAME,
+        projection_cache::METHOD_CACHED_SNAPSHOT,
+        &json!({ "header": header }),
+    ) && let Some(snapshot) = reply.get("snapshot").filter(|value| !value.is_null())
+    {
+        let as_of = snapshot
+            .get("asOfSeq")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let values = snapshot.get("values").cloned().unwrap_or_else(|| json!({}));
+        return RpcResult::value(json!({
+            "kind": "sequenced",
+            "asOfSeq": as_of,
+            "values": values,
+        }));
+    }
+    failure(
+        "session/projections-unavailable",
+        "Session projections are unavailable",
+        Value::Object(serde_json::Map::new()),
+    )
+}
+
+/// Runs the projection registry's `view` over stored rows and returns the
+/// `(values, asOfSeq)` pair when non-empty.
+fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i64)> {
+    let rows = rows.filter(|value| value.is_object())?;
+    let reply = services
+        .call(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_VIEW,
+            &json!({ "rows": rows }),
+        )
+        .ok()?;
+    let values = reply.get("values").filter(|value| value.is_object())?;
+    if values.as_object().is_some_and(serde_json::Map::is_empty) {
+        return None;
+    }
+    let as_of = reply
+        .get("asOfSeq")
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
+    Some((values.clone(), as_of))
+}
+
+/// Builds the browser model catalog (the dsh `buildModelCatalog`).
+fn model_catalog(services: &dyn Services) -> RpcResult {
+    let providers = services
+        .call(llm::SERVICE_NAME, llm::METHOD_LIST_PROVIDERS, &json!({}))
+        .unwrap_or_else(|_error| json!({ "providers": [] }));
+    let mut groups: Vec<Value> = Vec::new();
+    let mut failures: Vec<Value> = Vec::new();
+    let provider_rows = providers
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for provider in provider_rows {
+        let Some(id) = provider.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = provider
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_owned();
+        match services.call(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            &json!({ "provider": id }),
+        ) {
+            Ok(reply) => {
+                let models = catalog_models(services, id, reply.get("models"));
+                if models.is_empty() {
+                    continue;
+                }
+                groups.push(json!({ "id": id, "name": name, "models": models }));
+            }
+            Err(error) => failures.push(json!({ "id": id, "name": name, "message": error })),
+        }
+    }
+    let routable: Vec<&str> = groups
+        .iter()
+        .filter_map(|group| group.get("id").and_then(Value::as_str))
+        .collect();
+    RpcResult::value(json!({
+        "default": Value::Null,
+        "routableProviders": routable,
+        "groups": groups,
+        "failures": failures,
+    }))
+}
+
+/// Maps one provider's model rows into catalog entries (reasoning efforts
+/// come from the exact-route metadata).
+fn catalog_models(services: &dyn Services, provider: &str, models: Option<&Value>) -> Vec<Value> {
+    let Some(rows) = models.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|model| {
+            let id = model.get("id").and_then(Value::as_str)?;
+            let name = model.get("name").and_then(Value::as_str).unwrap_or(id);
+            let mut entry = serde_json::Map::new();
+            entry.insert("id".to_owned(), json!(id));
+            entry.insert("name".to_owned(), json!(name));
+            if let Some(description) = model.get("description").and_then(Value::as_str) {
+                entry.insert("description".to_owned(), json!(description));
+            }
+            if let Ok(info) = services.call(
+                llm::SERVICE_NAME,
+                llm::METHOD_RESOLVE_MODEL_INFO,
+                &json!({ "provider": provider, "model": id }),
+            ) && let Some(reasoning) = info.get("reasoning").filter(|value| value.is_object())
+            {
+                entry.insert("reasoning".to_owned(), reasoning.clone());
+            }
+            Some(Value::Object(entry))
+        })
+        .collect()
+}
+
+// ---- writes ----------------------------------------------------------
+
+/// Creates (or reuses) a session (the dsh `SessionCommandController.create`).
+fn create(services: &dyn Services, args: &Value) -> RpcResult {
+    if args.get("workspaceId").is_some() && args.get("cwd").is_some() {
+        return bad_request("session.create accepts workspaceId or cwd, not both");
+    }
+    let cwd = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .map_or_else(default_cwd, str::to_owned);
+    let session_id = args
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map_or_else(mint_session_id, str::to_owned);
+    let mut request = json!({
+        "sessionId": session_id,
+        "cwd": cwd,
+        "meta": { "cwd": cwd },
+    });
+    if let Some(preset) = args.get("agentPreset").and_then(Value::as_str) {
+        request["meta"]["agentPreset"] = json!(preset);
+    }
+    match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &request) {
+        Ok(reply) => {
+            let created = reply
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(&session_id)
+                .to_owned();
+            let mut value = serde_json::Map::new();
+            value.insert("sessionId".to_owned(), json!(created));
+            if let Some(preset) = args.get("agentPreset").and_then(Value::as_str) {
+                value.insert("agentPreset".to_owned(), json!(preset));
+            }
+            RpcResult::value(Value::Object(value))
+        }
+        Err(error) => internal(format!("failed to create session: {error}")),
+    }
+}
+
+/// Renames one session through the title service (the dsh `rename`).
+fn rename(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let Some(title) = args.get("title").and_then(Value::as_str) else {
+        return bad_request("session rename requires a title");
+    };
+    match services.call(
+        session_title::SERVICE_NAME,
+        session_title::METHOD_RENAME,
+        &json!({ "id": session_id, "title": title }),
+    ) {
+        Ok(reply) => {
+            let snapshot = reply.get("snapshot").cloned().unwrap_or(Value::Null);
+            let accepted = snapshot
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let seq = snapshot
+                .get("eventSeq")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            RpcResult::value(json!({ "title": accepted, "seq": seq }))
+        }
+        Err(error) if error.contains("visible characters") => failure(
+            "session/title-invalid",
+            "session title must contain visible characters",
+            json!({ "sessionId": session_id }),
+        ),
+        Err(error) => internal(format!("failed to rename session: {error}")),
+    }
+}
+
+/// Forks one session at an exact event prefix (the dsh `fork`).
+fn fork(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let at_seq = match args.get("atSeq") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_u64() {
+            Some(seq) => Some(seq),
+            None => return bad_request("atSeq must be a non-negative safe integer"),
+        },
+    };
+    let child_id = mint_session_id();
+    let mut request = json!({ "source": session_id, "childId": child_id });
+    if let Some(at_seq) = at_seq {
+        request["boundary"] = json!(at_seq);
+    }
+    match services.call(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_FORK,
+        &request,
+    ) {
+        Ok(reply) => {
+            let forked = reply
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(&child_id)
+                .to_owned();
+            RpcResult::value(json!({ "sessionId": forked }))
+        }
+        Err(error) if error.contains("not found") => session_not_found(&session_id),
+        Err(error) if error.contains("does not exist") || error.contains("boundary") => failure(
+            "session/fork-unavailable",
+            error,
+            json!({ "sessionId": session_id }),
+        ),
+        Err(error) => internal(format!("failed to fork session: {error}")),
+    }
+}
+
+/// Admits one prompt into the target Agent inbox (the dsh `prompt`).
+/// Ensures one session's Agent is live before a write that needs it (the dsh
+/// `resolveAgent` resume step): a live session proceeds; a cold one resumes
+/// its driver through `agent#resume` first. The resume carries the stored
+/// log's latest request route when present, else omits the route fields (the
+/// driver then falls back to its own defaults). A resume failure surfaces as a
+/// `session/*` refusal so the caller sees the stable code, not a raw text.
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(), RpcResult> {
+    let live = services
+        .call(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            &json!({ "sessionId": session_id }),
+        )
+        .ok()
+        .and_then(|reply| reply.get("live").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if live {
+        return Ok(());
+    }
+    let mut resume = json!({ "sessionId": session_id });
+    if let Ok(header) = services.call(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_REQUEST_HEADER,
+        &json!({ "id": session_id }),
+    ) {
+        let route = header.get("header").unwrap_or(&Value::Null);
+        let config = route.get("config").unwrap_or(&Value::Null);
+        if let Some(provider) = config.get("provider").and_then(Value::as_str) {
+            resume["provider"] = json!(provider);
+        }
+        if let Some(model) = config.get("model").and_then(Value::as_str) {
+            resume["model"] = json!(model);
+        }
+        if let Some(effort) = config.get("reasoningEffort").and_then(Value::as_str) {
+            resume["reasoningEffort"] = json!(effort);
+        }
+    }
+    services
+        .call(agent::SERVICE_NAME, agent::METHOD_RESUME, &resume)
+        .map(|_reply| ())
+        .map_err(|error| {
+            if error.contains("not found") {
+                failure(
+                    "session/not-found",
+                    format!("session \"{session_id}\" not found"),
+                    json!({ "sessionId": session_id }),
+                )
+            } else {
+                internal(format!("session resume failed: {error}"))
+            }
+        })
+}
+
+fn prompt(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let content = args
+        .get("content")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !has_prompt_content(&content) {
+        return bad_request("prompt content must include non-whitespace text or an attachment");
+    }
+    if let Some(zone) = args.get("clientTimeZone").and_then(Value::as_str)
+        && !valid_time_zone(zone)
+    {
+        return failure(
+            "session/invalid-time-zone",
+            "clientTimeZone must be UTC or a valid IANA Area/Location name",
+            json!({ "value": zone }),
+        );
+    }
+    // A `file` part names a staged-upload receipt only the upload carrier
+    // (W2 upload) can resolve; without it the dsh `FILE_NOT_STAGED` refusal
+    // wins over both live-resume and a bare block reaching the log.
+    if content
+        .iter()
+        .any(|part| part.get("type").and_then(Value::as_str) == Some("file"))
+    {
+        return failure(
+            "session/attachment-invalid",
+            "File was not uploaded for this session.",
+            json!({ "reason": "FILE_NOT_STAGED" }),
+        );
+    }
+    if let Err(error) = ensure_live(services, &session_id) {
+        return error;
+    }
+    let blocks = match admit_content(services, &content) {
+        Ok(blocks) => blocks,
+        Err(error) => return error,
+    };
+    let message = user_message(args, &blocks);
+    let method = if args.get("mode").and_then(Value::as_str) == Some("steer") {
+        agent::METHOD_STEER
+    } else {
+        agent::METHOD_FOLLOWUP
+    };
+    match services.call(
+        agent::SERVICE_NAME,
+        method,
+        &json!({ "sessionId": session_id, "message": message }),
+    ) {
+        Ok(_reply) => RpcResult::value(json!({ "accepted": true })),
+        Err(error) => failure(
+            "session/agent-busy",
+            "prompt rejected",
+            json!({ "reason": error }),
+        ),
+    }
+}
+
+/// Promotes every `image` content part to a durable attachment reference
+/// through `attachments#save-images` (the dsh `attachments.admitPromptContent`);
+/// text and file parts pass through (a `file` part is the staged-receipt arm,
+/// deferred to W2 upload).
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn admit_content(services: &dyn Services, content: &[Value]) -> Result<Vec<Value>, RpcResult> {
+    let images: Vec<Value> = content
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("image"))
+        .cloned()
+        .collect();
+    if images.is_empty() {
+        return Ok(content.to_vec());
+    }
+    let mut ordinary = Vec::with_capacity(images.len());
+    for image in &images {
+        ordinary.push(json!({
+            "data": image.get("data").cloned().unwrap_or(Value::Null),
+            "mediaType": image.get("mediaType").cloned().unwrap_or(Value::Null),
+            "name": image.get("name").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    let reply = services
+        .call(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_SAVE_IMAGES,
+            &json!({ "images": ordinary }),
+        )
+        .map_err(|error| {
+            failure(
+                "session/attachment-invalid",
+                "no attachment store is mounted",
+                json!({ "reason": error }),
+            )
+        })?;
+    let Some(refs) = reply.get("refs").and_then(Value::as_array).cloned() else {
+        return Err(failure(
+            "session/attachment-invalid",
+            "the attachment store returned no references",
+            json!({ "reason": "ATTACHMENT_SAVE_FAILED" }),
+        ));
+    };
+    if refs.len() != images.len() {
+        return Err(failure(
+            "session/attachment-invalid",
+            "the attachment store returned a mismatched reference count",
+            json!({ "reason": "ATTACHMENT_SAVE_FAILED" }),
+        ));
+    }
+    let mut refs = refs.into_iter();
+    let blocks = content
+        .iter()
+        .map(|part| {
+            if part.get("type").and_then(Value::as_str) == Some("image") {
+                let reference = refs.next().unwrap_or(Value::Null);
+                json!({ "type": "image", "attachment": reference })
+            } else {
+                part.clone()
+            }
+        })
+        .collect();
+    Ok(blocks)
+}
+
+/// Builds the durable user message a prompt admits (the dsh
+/// `createUserMessage` over `{rpcId, clientTimeZone}`).
+fn user_message(args: &Value, blocks: &[Value]) -> Value {
+    let request_id = args
+        .get("requestId")
+        .and_then(Value::as_str)
+        .map_or_else(mint_message_id, str::to_owned);
+    let mut source = serde_json::Map::new();
+    source.insert("kind".to_owned(), json!("user"));
+    source.insert("rpcId".to_owned(), json!(request_id));
+    if let Some(zone) = args.get("clientTimeZone").and_then(Value::as_str) {
+        source.insert("clientTimeZone".to_owned(), json!(zone));
+    }
+    json!({
+        "role": "user",
+        "id": mint_message_id(),
+        "content": blocks,
+        "source": Value::Object(source),
+    })
+}
+
+/// Whether prompt content carries non-whitespace text or an attachment
+/// (the dsh `hasPromptContent`).
+fn has_prompt_content(content: &[Value]) -> bool {
+    content
+        .iter()
+        .any(|part| match part.get("type").and_then(Value::as_str) {
+            Some("text") => part
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty()),
+            Some(_) => true,
+            None => false,
+        })
+}
+
+/// Whether one zone string is `UTC` or a syntactically valid IANA name (the
+/// dsh `canonicalClientTimeZone` gate without the host tz database: the
+/// accepted grammar is enforced, alias resolution is deferred to the reader).
+fn valid_time_zone(zone: &str) -> bool {
+    if zone.is_empty() || zone.trim() != zone {
+        return false;
+    }
+    if zone == "UTC" {
+        return true;
+    }
+    // An IANA name is `Area/Location` (or deeper); every segment must be
+    // identifier-shaped, so a trailing/leading slash or an empty middle is a
+    // refusal.
+    let segments: Vec<&str> = zone.split('/').collect();
+    segments.len() >= 2 && segments.iter().all(|segment| segment_ok(segment))
+}
+
+/// Whether one zone path segment is `[A-Za-z][A-Za-z0-9_+.-]*`-shaped.
+fn segment_ok(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'))
+}
+
+/// Cancels one live Agent turn, retaining pending inbox work (the dsh
+/// `cancel` with `keepInbox: true`).
+fn cancel(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let live = services
+        .call(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE,
+            &json!({ "sessionId": session_id }),
+        )
+        .ok()
+        .and_then(|reply| reply.get("live").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if !live {
+        return failure(
+            "session/not-found",
+            format!("session \"{session_id}\" not found (not attached)"),
+            json!({ "sessionId": session_id }),
+        );
+    }
+    match services.call(
+        agent::SERVICE_NAME,
+        agent::METHOD_CANCEL,
+        &json!({ "sessionId": session_id, "cause": { "kind": "user" }, "keepInbox": true }),
+    ) {
+        Ok(_reply) => RpcResult::value(json!({ "accepted": true })),
+        Err(error) => internal(format!("cancel failed: {error}")),
+    }
+}
+
+/// Mutates one still-pending queue occurrence (the dsh `updateQueue`).
+fn update_queue(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let item_id = match require_string(args, "itemId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let Some(action) = args.get("action").filter(|value| value.is_object()) else {
+        return bad_request("updateQueue requires an action object");
+    };
+    let kind = action
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let wire_action = match kind {
+        "edit" => {
+            let content = action
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if content
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) != Some("text"))
+            {
+                return failure(
+                    "session/attachment-invalid",
+                    "queue edits accept text content only",
+                    json!({ "reason": "QUEUE_EDIT_NON_TEXT" }),
+                );
+            }
+            if !has_prompt_content(&content) {
+                return bad_request("queue edit content must include non-whitespace text");
+            }
+            json!({ "kind": "edit", "content": content })
+        }
+        "remove" => json!({ "kind": "remove" }),
+        "steer" => {
+            // fr steers through a fresh `agent#steer` of the same message; the
+            // endpoint reports the current turn does not accept steering when
+            // the occurrence is not a next-turn row (the shell answers
+            // `found:false` for a claimed id).
+            return failure(
+                "session/steer-unavailable",
+                "current turn no longer accepts steering",
+                json!({ "itemId": item_id }),
+            );
+        }
+        other => return bad_request(format!("unknown queue action {other:?}")),
+    };
+    match services.call(
+        agent::SERVICE_NAME,
+        agent::METHOD_INBOX_MUTATE,
+        &json!({ "sessionId": session_id, "itemId": item_id, "action": wire_action }),
+    ) {
+        Ok(reply) => {
+            let found = reply.get("found").and_then(Value::as_bool).unwrap_or(false);
+            if found {
+                RpcResult::value(json!({ "accepted": true }))
+            } else {
+                failure(
+                    "session/queue-item-not-found",
+                    "queued item is no longer pending",
+                    json!({ "itemId": item_id }),
+                )
+            }
+        }
+        Err(error) => internal(format!("queue mutation failed: {error}")),
+    }
+}
+
+/// Installs one session-local model selection (the dsh `selectModel`).
+fn select_model(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let provider = match require_string(args, "provider") {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let model = match require_string(args, "model") {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let reasoning_effort = args
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Err(error) = ensure_live(services, &session_id) {
+        return error;
+    }
+    let mut options = json!({ "sessionId": session_id, "provider": provider, "model": model });
+    if let Some(effort) = &reasoning_effort {
+        options["reasoningEffort"] = json!(effort);
+    }
+    match services.call(agent::SERVICE_NAME, agent::METHOD_SET_OPTIONS, &options) {
+        Ok(_reply) => {
+            let mut selected = json!({ "provider": provider, "model": model });
+            if let Some(effort) = reasoning_effort {
+                selected["reasoningEffort"] = json!(effort);
+            }
+            RpcResult::value(json!({ "selected": selected }))
+        }
+        Err(error) => failure(
+            "session/model-unavailable",
+            error,
+            json!({ "provider": provider, "model": model }),
+        ),
+    }
+}
+
+/// Picks the first available model as the default (the dsh
+/// `initializeDefaultModel`); a build with no configured provider answers
+/// `session/provider-models-unavailable`.
+fn initialize_default_model(services: &dyn Services) -> RpcResult {
+    let catalog = model_catalog(services);
+    let RpcResult::Ok(success) = &catalog else {
+        return catalog;
+    };
+    let Some(value) = &success.value else {
+        return RpcResult::void();
+    };
+    let first = value
+        .get("groups")
+        .and_then(Value::as_array)
+        .and_then(|groups| {
+            groups.iter().find_map(|group| {
+                let provider = group.get("id")?.as_str()?;
+                let model = group
+                    .get("models")?
+                    .as_array()?
+                    .first()?
+                    .get("id")?
+                    .as_str()?;
+                Some((provider.to_owned(), model.to_owned()))
+            })
+        });
+    let Some((provider, model)) = first else {
+        return failure(
+            "session/provider-models-unavailable",
+            "no provider advertises an available model",
+            json!({}),
+        );
+    };
+    RpcResult::value(json!({ "selected": { "provider": provider, "model": model } }))
+}
+
+/// Verifies one workspace path and opens it on the Host desktop (the dsh
+/// `openWorkspacePath`). fr has no native opener, so a verified path answers
+/// the fr-true structured unavailability rather than fabricating `opened`.
+fn open_workspace_path(args: &Value) -> RpcResult {
+    let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+    if path.is_empty() {
+        return bad_request("A non-empty file path is required");
+    }
+    failure(
+        "gateway/internal",
+        "path open failed: this Host exposes no native desktop opener",
+        json!({}),
+    )
+}
+
+// ---- shared helpers --------------------------------------------------
+
+/// Reads one session's stored log through the cold-read face
+/// (`{id}` → `{log: {header, inheritedEventCount, events}}` or `{}`).
+fn read_log(services: &dyn Services, session_id: &str) -> Result<Option<Value>, String> {
+    let reply = services.call(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        &json!({ "id": session_id }),
+    )?;
+    Ok(reply.get("log").filter(|value| !value.is_null()).cloned())
+}
+
+/// Reads one stored session's header row (`None` when absent).
+fn stored_header(services: &dyn Services, session_id: &str) -> Result<Option<Value>, String> {
+    let listing = services.call(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        &json!({}),
+    )?;
+    Ok(listing
+        .get("sessions")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter().find_map(|row| {
+                let header = row.get("header")?;
+                let id = header.get("id").and_then(Value::as_str)?;
+                (id == session_id).then(|| header.clone())
+            })
+        }))
+}
+
+/// The `sessionId` (or the child's `childSessionId`) one address names.
+fn session_id_of_address(address: Option<&Value>) -> Option<String> {
+    let address = address?;
+    let key = match address.get("kind").and_then(Value::as_str) {
+        Some("subagent") => "childSessionId",
+        _ => "sessionId",
+    };
+    address
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// A `session/not-found` failure for one id.
+fn session_not_found(session_id: &str) -> RpcResult {
+    failure(
+        "session/not-found",
+        format!("session \"{session_id}\" not found"),
+        json!({ "sessionId": session_id }),
+    )
+}
+
+/// The default session directory (the process cwd; the dsh `process.cwd()`).
+fn default_cwd() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .unwrap_or_else(|| "/".to_owned())
+}
+
+/// Mints one session identity (the dsh `session-${randomUUID()}`).
+fn mint_session_id() -> String {
+    format!("session-{}", uuid::Uuid::new_v4())
+}
+
+/// Mints one message identity.
+fn mint_message_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(test)]
+mod tests;
