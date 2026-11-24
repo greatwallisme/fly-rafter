@@ -651,7 +651,7 @@ fn dispatch(
             }
             return Dispatch::Detached;
         };
-        run_upgrade(shared, head, &upgrade.handler, slot);
+        run_upgrade(shared, head, &upgrade.handler, slot, request.peer.as_ref());
         return Dispatch::Detached;
     }
     if slot.as_mut().is_none() {
@@ -720,6 +720,7 @@ fn run_upgrade(
     head: &Head,
     handler: &crate::routes::Endpoint,
     slot: &mut Option<Stream>,
+    peer: Option<&serde_json::Value>,
 ) {
     let Some(stream) = slot.as_mut() else {
         return;
@@ -745,6 +746,7 @@ fn run_upgrade(
         crate::ws::WsLimits::DEFAULT,
         shared.caller.as_ref(),
         &heartbeat,
+        peer,
     );
     if let crate::mux::MuxEnd::Failed(error) = end {
         shared.warn(&format!("webserver: mux connection ended: {error}"));

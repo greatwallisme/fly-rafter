@@ -72,6 +72,14 @@ pub fn dispatch(services: &dyn Services, call: Call<'_>) -> Option<RpcResult> {
         "canOpenWorkspacePath" => RpcResult::value(json!(false)),
         "workspacePathApplications" => RpcResult::value(json!([])),
         "openWorkspacePath" => open_workspace_path(call.args),
+        // A stream endpoint is opened through `webApi#stream-open`, never the
+        // unary seat; the gateway answers `gateway/signature-invalid` before it
+        // gets here, so this arm is a truthful backstop.
+        "follow" => RpcResult::failure(RpcError::at_endpoint(
+            fr_wire::web_rpc::CODE_SIGNATURE_INVALID,
+            call.endpoint,
+            "stream methods must be opened through the stream carrier",
+        )),
         other => RpcResult::failure(RpcError::at_endpoint(
             fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
             call.endpoint,
@@ -229,6 +237,9 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
     if max_messages == Some(0) {
         return bad_request("maxMessages must be a positive safe integer");
     }
+    if let Err(failure) = validate_history_window(args) {
+        return failure;
+    }
     let log = match read_log(services, &session_id) {
         Ok(Some(log)) => log,
         Ok(None) => return session_not_found(&session_id),
@@ -259,21 +270,49 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
             .min(ceiling)
     });
     let max_messages = usize::try_from(max_messages.unwrap_or(50)).unwrap_or(50);
-    let (records, has_more) = paginate(&events, end, max_messages);
+    let (records, has_more) = paginate(&events, end, max_messages, TurnWindow::from_args(args));
     RpcResult::value(json!({
         "records": records,
         "hasMore": has_more,
     }))
 }
 
-/// One paginated slice: the records plus whether an earlier cut exists.
+/// The decoded `turnWindow` request (dsh `SessionPageRequest['turnWindow']`).
+#[derive(Debug, Clone, Copy)]
+struct TurnWindow {
+    min_messages: usize,
+    min_turns: usize,
+}
+
+impl TurnWindow {
+    /// Decodes the window from the request args (`None` when absent).
+    fn from_args(args: &Value) -> Option<Self> {
+        let window = args.get("turnWindow").filter(|value| value.is_object())?;
+        Some(Self {
+            min_messages: usize::try_from(window.get("minMessages").and_then(Value::as_u64)?)
+                .ok()?,
+            min_turns: usize::try_from(window.get("minTurns").and_then(Value::as_u64)?).ok()?,
+        })
+    }
+}
+
+/// One paginated slice (the dsh `paginate`): the records plus whether an
+/// earlier cut exists.
 ///
-/// The walk runs backwards collecting `user/message` and `assistant/message`
-/// append events until `max_messages`, then returns the contiguous slice.
-fn paginate(events: &[Value], end: usize, max_messages: usize) -> (Vec<Value>, bool) {
+/// The walk runs backwards over the `end` prefix, stopping at a `turn/start`
+/// once both window minima are met (`turnWindow`) or after `max_messages`
+/// append-origin messages, cutting to the group start (the lowest
+/// `sourceEventSeqs` entry) so a projected message keeps its sources.
+fn paginate(
+    events: &[Value],
+    end: usize,
+    max_messages: usize,
+    turn_window: Option<TurnWindow>,
+) -> (Vec<Value>, bool) {
     let end = end.min(events.len());
     let max_messages = max_messages.max(1);
     let mut count = 0_usize;
+    let mut turns = 0_usize;
     let mut cut = 0_usize;
     for index in (0..end).rev() {
         let event = &events[index];
@@ -281,6 +320,15 @@ fn paginate(events: &[Value], end: usize, max_messages: usize) -> (Vec<Value>, b
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if let Some(window) = turn_window
+            && kind == "turn/start"
+        {
+            turns += 1;
+            if count >= window.min_messages && turns >= window.min_turns {
+                cut = index;
+                break;
+            }
+        }
         if !matches!(kind, "user/message" | "assistant/message") {
             continue;
         }
@@ -291,7 +339,7 @@ fn paginate(events: &[Value], end: usize, max_messages: usize) -> (Vec<Value>, b
         }
         count += 1;
         if count >= max_messages {
-            cut = index;
+            cut = group_start(&events[index], index);
             break;
         }
     }
@@ -300,6 +348,22 @@ fn paginate(events: &[Value], end: usize, max_messages: usize) -> (Vec<Value>, b
         .map(|event| json!({ "type": "event", "event": event }))
         .collect();
     (records, cut > 0)
+}
+
+/// The lowest index a message's `sourceEventSeqs` reaches (never above the
+/// message itself): the cut keeps a projected message's sources in the slice.
+fn group_start(event: &Value, index: usize) -> usize {
+    let mut start = index;
+    if let Some(sources) = event.get("sourceEventSeqs").and_then(Value::as_array) {
+        for source in sources.iter().filter_map(Value::as_u64) {
+            if let Ok(source) = usize::try_from(source)
+                && source < start
+            {
+                start = source;
+            }
+        }
+    }
+    start
 }
 
 /// Reads one session's exact projections (the dsh `projections` arm): a live
@@ -1086,6 +1150,248 @@ fn mint_session_id() -> String {
 /// Mints one message identity.
 fn mint_message_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+// ---- access resources ------------------------------------------------
+
+/// Reads the session id one session-scoped call addresses.
+///
+/// This is the gateway's `resources` reader face (`webApi#session-resource`): the
+/// payload is `{args:[<args doc>]}`, the answer `{resources:[<sessionId>]}` or an
+/// empty list when the call names no session (so the gateway refuses
+/// `resource-invalid` rather than judging against `global`).
+#[must_use]
+pub fn session_resource(args: &[Value]) -> Value {
+    let addressed = args.first().and_then(|args| {
+        args.get("address")
+            .and_then(|address| session_id_of_address(Some(address)))
+            .or_else(|| {
+                args.get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+    });
+    json!({ "resources": addressed.map(|id| vec![id]).unwrap_or_default() })
+}
+
+// ---- stream endpoints ------------------------------------------------
+
+/// One stream open's outcome: the opening frames and the live-tail subscription
+/// (the gateway owns the tail, since it already listens to the event bus).
+#[derive(Debug)]
+pub struct StreamOpen {
+    /// The opening frames the gateway queues before it starts the tail.
+    pub frames: Vec<Value>,
+    /// The subscription continuing the stream, or `None` for a fire-and-forget
+    /// open (the gateway then queues `end`).
+    pub follow: Option<crate::descriptors::FollowSubscription>,
+}
+
+/// Dispatches one `session/*` stream endpoint, answering `Some` when this
+/// namespace owns it and `None` otherwise.
+///
+/// # Errors
+///
+/// A domain failure surfaces as the wire error the gateway reports; the gateway
+/// maps an `Err` to that error frame.
+pub fn dispatch_stream(
+    services: &dyn Services,
+    call: Call<'_>,
+) -> Option<Result<StreamOpen, RpcError>> {
+    let (namespace, method) = fr_wire::web_rpc::parse_endpoint(call.endpoint)?;
+    if namespace != "session" {
+        return None;
+    }
+    Some(match method {
+        "follow" => follow(services, call.args).map_err(|result| match result {
+            RpcResult::Err(failure) => failure.error,
+            RpcResult::Ok(_) => RpcError::plain(
+                fr_wire::web_rpc::CODE_INTERNAL,
+                "session follow answered an unary result on the stream path",
+            ),
+        }),
+        other => Err(RpcError::at_endpoint(
+            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+            call.endpoint,
+            format!("session stream method {other:?} is not exported by this build"),
+        )),
+    })
+}
+
+/// Validates one history window (the dsh `validateHistoryWindow`, shared by
+/// `page` and `follow`).
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document; boxing it would only relocate the same bytes"
+)]
+fn validate_history_window(args: &Value) -> Result<(), RpcResult> {
+    if let Some(max) = args.get("maxMessages").and_then(Value::as_i64)
+        && max <= 0
+    {
+        return Err(bad_request("maxMessages must be a positive safe integer"));
+    }
+    let Some(window) = args.get("turnWindow").filter(|value| value.is_object()) else {
+        return Ok(());
+    };
+    let max_messages = args
+        .get("maxMessages")
+        .and_then(Value::as_i64)
+        .unwrap_or(50);
+    if let Some(min) = window.get("minMessages").and_then(Value::as_i64)
+        && (min <= 0 || min > max_messages)
+    {
+        return Err(bad_request(
+            "turnWindow.minMessages must be a positive safe integer no greater than maxMessages",
+        ));
+    } else if window
+        .get("minMessages")
+        .is_some_and(|value| !value.is_i64())
+    {
+        return Err(bad_request(
+            "turnWindow.minMessages must be a positive safe integer no greater than maxMessages",
+        ));
+    }
+    if let Some(min_turns) = window.get("minTurns").and_then(Value::as_i64)
+        && min_turns <= 0
+    {
+        return Err(bad_request(
+            "turnWindow.minTurns must be a positive safe integer",
+        ));
+    } else if window.get("minTurns").is_some_and(|value| !value.is_i64()) {
+        return Err(bad_request(
+            "turnWindow.minTurns must be a positive safe integer",
+        ));
+    }
+    Ok(())
+}
+
+/// The `session.follow` stream endpoint (the dsh `SessionHistoryController.follow`):
+/// one opening snapshot plus a durable live tail.
+///
+/// The gateway folds the assistant state and appends the tail frames, so this arm
+/// returns the opening frames and a [`FollowSubscription`] rather than streaming
+/// itself (a cross-dylib call cannot push to a socket).
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult> {
+    validate_history_window(args)?;
+    let address = args.get("address").filter(|value| value.is_object());
+    let Some(session_id) = session_id_of_address(address) else {
+        return Err(bad_request(
+            "address must carry sessionId or childSessionId",
+        ));
+    };
+    let log = match read_log(services, &session_id) {
+        Ok(Some(log)) => log,
+        Ok(None) => return Err(address_not_found(address, &session_id)),
+        Err(error) => return Err(internal(format!("session follow read failed: {error}"))),
+    };
+    let header = log.get("header").cloned().unwrap_or(Value::Null);
+    validate_address(services, address, &header, &session_id)?;
+    let events = log
+        .get("events")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let cursor = events
+        .iter()
+        .filter_map(|event| event.get("seq").and_then(Value::as_u64))
+        .max()
+        .map_or(-1_i64, |seq| i64::try_from(seq).unwrap_or(-1));
+    // The opening page uses the same pagination as `session.page` at
+    // `throughSeq=cursor` (dsh `paginate(events, undefined, maxMessages, cursor)`).
+    let max_messages = usize::try_from(
+        args.get("maxMessages")
+            .and_then(Value::as_u64)
+            .unwrap_or(50),
+    )
+    .unwrap_or(50);
+    let ceiling = usize::try_from(cursor.saturating_add(1).max(0)).unwrap_or(0);
+    let (records, has_more) = paginate(&events, ceiling, max_messages, TurnWindow::from_args(args));
+    let assistant_stream = args
+        .get("assistantStream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("type".to_owned(), json!("snapshot"));
+    snapshot.insert("header".to_owned(), header);
+    snapshot.insert("cursor".to_owned(), json!(cursor));
+    snapshot.insert("records".to_owned(), Value::Array(records));
+    snapshot.insert("hasMore".to_owned(), json!(has_more));
+    snapshot.insert(
+        "projections".to_owned(),
+        json!({ "asOfSeq": cursor.max(0), "values": {} }),
+    );
+    Ok(StreamOpen {
+        frames: vec![Value::Object(snapshot)],
+        follow: Some(crate::descriptors::FollowSubscription {
+            session_id,
+            next_seq: cursor.saturating_add(1),
+            include_assistant: assistant_stream,
+        }),
+    })
+}
+
+/// The not-found error for one address (a `subagent` address names its parent).
+fn address_not_found(address: Option<&Value>, session_id: &str) -> RpcResult {
+    if is_subagent_address(address) {
+        let parent = address
+            .and_then(|value| value.get("parentSessionId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        failure(
+            "subagent/not-found",
+            "subagent is unavailable",
+            json!({ "parentSessionId": parent, "childSessionId": session_id }),
+        )
+    } else {
+        session_not_found(session_id)
+    }
+}
+
+/// Whether one address is a `subagent` shape.
+fn is_subagent_address(address: Option<&Value>) -> bool {
+    address
+        .and_then(|value| value.get("kind"))
+        .and_then(Value::as_str)
+        == Some("subagent")
+}
+
+/// Validates a `subagent` address against the log header (dsh `validateAddress`):
+/// the child must belong to the named parent.
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document; boxing it would only relocate the same bytes"
+)]
+fn validate_address(
+    _services: &dyn Services,
+    address: Option<&Value>,
+    header: &Value,
+    session_id: &str,
+) -> Result<(), RpcResult> {
+    // A non-subagent address needs no parent check.
+    let Some(address) = address.filter(|_| is_subagent_address(address)) else {
+        return Ok(());
+    };
+    let parent = address
+        .get("parentSessionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let actual_parent = header
+        .get("parentSession")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if actual_parent != parent {
+        return Err(failure(
+            "subagent/unauthorized",
+            "subagent does not belong to the supplied parent",
+            json!({ "childSessionId": session_id }),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

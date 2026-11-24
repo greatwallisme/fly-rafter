@@ -314,3 +314,55 @@ fn the_carrier_does_not_hold_a_defunct_client_after_handshake() {
     std::thread::sleep(Duration::from_millis(150));
     assert!(probe(listener.port()).contains("ALIVE"));
 }
+
+#[test]
+fn the_carrier_polls_and_writes_without_an_uplink_frame() {
+    // A stream endpoint's later frames reach the client with no uplink frame:
+    // the carrier polls (`mux-poll`, selector 10) on its short tick and writes
+    // whatever the gateway queued. Here the gateway returns one item on the first
+    // poll, then a terminal batch, so the socket receives both without the client
+    // sending anything after the open.
+    let caller = Arc::new(FakeCaller::default());
+    caller.script("test", 99, |_| Ok(alive_reply()));
+    caller.script("typertGateway", 1, |_| {
+        // The stream open's downstream frames are queued, not written on the frame
+        // reply (the carrier's poll delivers them).
+        Ok(json!({ "downlinks": [] }))
+    });
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let polls_for_script = Arc::clone(&polls);
+    caller.script("typertGateway", 10, move |request| {
+        // The poll names the live stream id the socket opened.
+        assert_eq!(request["streamIds"], json!(["s1"]));
+        let n = polls_for_script.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            Ok(json!({
+                "downlinks": ["{\"type\":\"item\",\"streamId\":\"s1\",\"value\":{\"type\":\"snapshot\"}}"],
+                "closed": []
+            }))
+        } else {
+            Ok(json!({
+                "downlinks": ["{\"type\":\"end\",\"streamId\":\"s1\"}"],
+                "closed": ["s1"]
+            }))
+        }
+    });
+    let listener = bind(Arc::clone(&caller) as Arc<dyn Caller>);
+    let mut socket = connect_mux(listener.port());
+    socket
+        .send(Message::Text(
+            "{\"type\":\"open\",\"streamId\":\"s1\",\"endpoint\":\"session/follow\",\"payload\":{\"args\":{}}}"
+                .into(),
+        ))
+        .expect("open");
+    // The client sends nothing more; both frames arrive from polls alone.
+    let first = read_text(&mut socket).expect("first poll frame");
+    assert!(first.contains("\"type\":\"item\""), "{first}");
+    assert!(first.contains("snapshot"), "{first}");
+    let second = read_text(&mut socket).expect("second poll frame");
+    assert!(second.contains("\"type\":\"end\""), "{second}");
+    assert!(
+        polls.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "the carrier polled at least twice"
+    );
+}

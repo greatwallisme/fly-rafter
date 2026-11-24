@@ -1,0 +1,328 @@
+// Rust guideline compliant 2026-11-23
+//! The stream table and assistant fold tests (REQ-FR-WEB-SESSION-STREAM-2/4).
+
+use serde_json::{Value, json};
+
+use super::{Follow, StreamTable};
+
+fn follow(session_id: &str, next_seq: i64) -> Follow {
+    Follow {
+        session_id: session_id.to_owned(),
+        next_seq,
+        include_assistant: false,
+    }
+}
+
+fn assistant_follow(session_id: &str, next_seq: i64, cut: u64) -> (Option<Follow>, u64) {
+    (
+        Some(Follow {
+            session_id: session_id.to_owned(),
+            next_seq,
+            include_assistant: true,
+        }),
+        cut,
+    )
+}
+
+/// Decodes the queued frames of one poll into JSON values.
+fn decode(outcome: &super::PollOutcome) -> Vec<Value> {
+    outcome
+        .downlinks
+        .iter()
+        .map(|text| serde_json::from_str(text).expect("frame is JSON"))
+        .collect()
+}
+
+fn event(seq: i64) -> Value {
+    json!({ "type": "user/message", "seq": seq, "time": 0, "data": {} })
+}
+
+#[test]
+fn mux_poll_is_empty_for_a_quiet_stream() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    let outcome = table.poll(&["s1".to_owned()]);
+    assert_eq!(outcome.downlinks.len(), 0);
+    assert_eq!(outcome.closed.len(), 0);
+}
+
+#[test]
+fn mux_poll_drains_the_queue_in_order_once() {
+    let mut table = StreamTable::new();
+    table.open(
+        "s1",
+        vec![json!({"type":"snapshot","n":1}), json!({"type":"event"})],
+        Some(follow("A", 0)),
+        0,
+    );
+    let first = table.poll(&["s1".to_owned()]);
+    let frames = decode(&first);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["value"]["type"], "snapshot");
+    assert_eq!(frames[1]["value"]["type"], "event");
+    assert_eq!(
+        frames[0]["type"], "item",
+        "frames ride the mux item envelope"
+    );
+    let second = table.poll(&["s1".to_owned()]);
+    assert_eq!(second.downlinks.len(), 0, "frames are drained once");
+}
+
+#[test]
+fn mux_poll_reports_terminated_streams() {
+    // A stream with no live tail queues its opening frames then `end`; the poll
+    // that delivers `end` reports the id closed and subsequent polls never see it.
+    let mut table = StreamTable::new();
+    table.open("s1", vec![json!({"type":"snapshot"})], None, 0);
+    let outcome = table.poll(&["s1".to_owned()]);
+    let frames = decode(&outcome);
+    assert_eq!(frames.len(), 2, "opening frame plus end");
+    assert_eq!(frames[1]["type"], "end");
+    assert_eq!(outcome.closed, vec!["s1".to_owned()]);
+    assert!(!table.is_open("s1"));
+    assert_eq!(table.poll(&["s1".to_owned()]).downlinks.len(), 0);
+}
+
+#[test]
+fn cancel_and_mux_close_discard_queued_frames() {
+    let mut table = StreamTable::new();
+    table.open(
+        "a",
+        vec![json!({"type":"snapshot"})],
+        Some(follow("A", 0)),
+        0,
+    );
+    table.open(
+        "b",
+        vec![json!({"type":"snapshot"})],
+        Some(follow("B", 0)),
+        0,
+    );
+    table.deliver_event("A", &event(0));
+    table.deliver_event("B", &event(0));
+    table.cancel("a");
+    table.cancel("b");
+    let outcome = table.poll(&["a".to_owned(), "b".to_owned()]);
+    assert_eq!(outcome.downlinks.len(), 0, "cancelled queues are dropped");
+}
+
+#[test]
+fn durable_events_reach_the_follower_in_order() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.deliver_event("A", &event(3));
+    table.deliver_event("A", &event(4));
+    let frames = decode(&table.poll(&["s1".to_owned()]));
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["value"]["type"], "event");
+    assert_eq!(frames[0]["value"]["event"]["seq"], 3);
+    assert_eq!(frames[1]["value"]["event"]["seq"], 4);
+    assert!(table.is_open("s1"), "an in-order stream is not terminated");
+}
+
+#[test]
+fn a_sequence_gap_terminates_the_stream() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.deliver_event("A", &event(5));
+    let frames = decode(&table.poll(&["s1".to_owned()]));
+    // dsh sends only the `error` terminal frame (no trailing `end`).
+    assert_eq!(frames.len(), 1, "the error frame alone");
+    assert_eq!(frames[0]["type"], "error");
+    assert_eq!(frames[0]["error"]["code"], "gateway/internal");
+    assert!(
+        frames[0]["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("skipped seq 3"),
+        "{:?}",
+        frames[0]["error"]["message"]
+    );
+}
+
+#[test]
+fn a_replayed_event_below_the_cursor_is_dropped() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 4)), 0);
+    table.deliver_event("A", &event(3));
+    assert_eq!(decode(&table.poll(&["s1".to_owned()])).len(), 0);
+    assert!(table.is_open("s1"));
+}
+
+#[test]
+fn events_for_another_session_do_not_reach_the_follower() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 0)), 0);
+    table.deliver_event("B", &event(0));
+    assert_eq!(decode(&table.poll(&["s1".to_owned()])).len(), 0);
+}
+
+#[test]
+fn session_created_replays_the_missing_suffix() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.deliver_created("A", &[event(4), event(3)]);
+    let frames = decode(&table.poll(&["s1".to_owned()]));
+    assert_eq!(frames.len(), 2, "both suffix events land in seq order");
+    assert_eq!(frames[0]["value"]["event"]["seq"], 3);
+    assert_eq!(frames[1]["value"]["event"]["seq"], 4);
+}
+
+#[test]
+fn session_disposed_ends_the_followers() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 0)), 0);
+    table.dispose_session("A");
+    let frames = decode(&table.poll(&["s1".to_owned()]));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["type"], "end");
+    assert!(!table.is_open("s1"));
+}
+
+#[test]
+fn a_revision_reset_clears_the_active_attempt() {
+    let mut table = StreamTable::new();
+    // A live attempt at revision 2.
+    table.accept_assistant(
+        "A",
+        &[
+            json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1}),
+            json!({"type":"chunk","attemptId":"a1","revision":2,"index":0,"time":0,"chunk":{}}),
+        ],
+        0,
+    );
+    assert!(
+        table.assistant_snapshot("A").get("activeAttempt").is_some(),
+        "the attempt is active at revision 2"
+    );
+    // A fresh lifecycle `start` at revision 1 clears the old attempt and starts
+    // over: the new start's revision (1) equals current+1 only after the reset.
+    table.accept_assistant(
+        "A",
+        &[json!({"type":"start","attemptId":"a2","revision":1,"turn":2,"step":1})],
+        0,
+    );
+    let snapshot = table.assistant_snapshot("A");
+    assert_eq!(snapshot["revision"], 1);
+    assert_eq!(snapshot["activeAttempt"]["attemptId"], "a2");
+}
+
+#[test]
+fn a_non_contiguous_chunk_abandons_the_attempt() {
+    let mut table = StreamTable::new();
+    table.accept_assistant(
+        "A",
+        &[
+            json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1}),
+            json!({"type":"chunk","attemptId":"a1","revision":2,"index":0,"time":0,"chunk":{}}),
+            json!({"type":"chunk","attemptId":"a1","revision":3,"index":1,"time":0,"chunk":{}}),
+        ],
+        0,
+    );
+    assert_eq!(
+        table.assistant_snapshot("A")["activeAttempt"]["nextIndex"],
+        2
+    );
+    // An index past the dense next position abandons the attempt.
+    table.accept_assistant(
+        "A",
+        &[json!({"type":"chunk","attemptId":"a1","revision":4,"index":4,"time":0,"chunk":{}})],
+        0,
+    );
+    assert!(
+        table.assistant_snapshot("A").get("activeAttempt").is_none(),
+        "a non-contiguous chunk abandons the attempt"
+    );
+}
+
+#[test]
+fn only_frames_after_the_opening_cut_are_forwarded() {
+    let mut table = StreamTable::new();
+    // Two frames are accepted before the follower opens (ordinal 1 and 2).
+    table.accept_assistant(
+        "A",
+        &[
+            json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1}),
+            json!({"type":"chunk","attemptId":"a1","revision":2,"index":0,"time":0,"chunk":{}}),
+        ],
+        0,
+    );
+    let cut = table.assistant_ordinal("A");
+    let (follow, cut) = assistant_follow("A", 0, cut);
+    table.open("s1", vec![], follow, cut);
+    // A later chunk (ordinal 3) is forwarded; nothing at or below the cut is.
+    table.accept_assistant(
+        "A",
+        &[json!({"type":"chunk","attemptId":"a1","revision":3,"index":1,"time":0,"chunk":{}})],
+        0,
+    );
+    let frames = decode(&table.poll(&["s1".to_owned()]));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["value"]["type"], "assistant-stream");
+    assert_eq!(frames[0]["value"]["frame"]["type"], "chunk");
+    assert_eq!(frames[0]["value"]["frame"]["index"], 1);
+}
+
+#[test]
+fn a_follower_without_assistant_opt_in_receives_no_assistant_frames() {
+    let mut table = StreamTable::new();
+    table.open("s1", vec![], Some(follow("A", 0)), 0);
+    table.accept_assistant(
+        "A",
+        &[json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1})],
+        0,
+    );
+    assert_eq!(decode(&table.poll(&["s1".to_owned()])).len(), 0);
+}
+
+#[test]
+fn the_fold_snapshot_carries_the_revision_and_active_attempt() {
+    let mut table = StreamTable::new();
+    table.accept_assistant(
+        "A",
+        &[
+            json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1}),
+            json!({"type":"chunk","attemptId":"a1","revision":2,"index":0,"time":0,"chunk":{}}),
+        ],
+        7,
+    );
+    let snapshot = table.assistant_snapshot("A");
+    assert_eq!(snapshot["revision"], 2);
+    assert_eq!(snapshot["activeAttempt"]["attemptId"], "a1");
+    assert_eq!(snapshot["activeAttempt"]["startedAfterSeq"], 7);
+    assert_eq!(snapshot["activeAttempt"]["nextIndex"], 1);
+}
+
+#[test]
+fn session_disposed_clears_the_fold() {
+    let mut table = StreamTable::new();
+    table.accept_assistant(
+        "A",
+        &[json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1})],
+        0,
+    );
+    assert!(table.assistant_snapshot("A").get("activeAttempt").is_some());
+    table.dispose_session("A");
+    assert_eq!(table.assistant_snapshot("A")["revision"], 0);
+    assert!(table.assistant_snapshot("A").get("activeAttempt").is_none());
+}
+
+#[test]
+fn a_follow_subscription_decodes_each_shape() {
+    assert_eq!(Follow::from_value(&Value::Null).expect("null"), None);
+    let parsed = Follow::from_value(&json!({
+        "sessionId": "s1",
+        "nextSeq": 4,
+        "includeAssistant": true,
+    }))
+    .expect("decodes");
+    assert_eq!(
+        parsed,
+        Some(Follow {
+            session_id: "s1".to_owned(),
+            next_seq: 4,
+            include_assistant: true,
+        })
+    );
+    Follow::from_value(&json!({ "nextSeq": 4 })).unwrap_err();
+}

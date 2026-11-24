@@ -208,6 +208,97 @@ fn dispatch(
     }
 }
 
+/// One stream-open refusal as the stream's error frame needs it (a code, message,
+/// and details, decoupled from the richer [`RpcError`] so the stream path need not
+/// borrow the whole wire error document).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The stable failure code.
+    pub code: String,
+    /// The correction-oriented message.
+    pub message: String,
+    /// The structured details.
+    pub details: Value,
+}
+
+impl From<RpcError> for Refusal {
+    fn from(error: RpcError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+            details: error.details,
+        }
+    }
+}
+
+/// The result of preparing a stream open: the validated arguments (the adapter's
+/// input) or the refusal the gateway reports on that stream.
+#[derive(Debug)]
+pub enum StreamPrepare {
+    /// The stream may open with these arguments.
+    Ready(Value),
+    /// The open is refused (the error rides the stream's error frame).
+    Refused(RpcError),
+}
+
+/// Prepares one stream open through the same fixed order the unary seat runs.
+///
+/// Descriptor resolution and the mode check, exact named args + `fr-schema`, then
+/// the access decision (appendix v3 §6.3), so a stream open cannot bypass a step
+/// the unary call would enforce.
+///
+/// # Errors
+///
+/// Never; a refusal is [`StreamPrepare::Refused`].
+#[must_use]
+pub fn prepare_stream_open(
+    seat: &Seat<'_>,
+    endpoint: &str,
+    principal: &Principal,
+    args: &Value,
+) -> StreamPrepare {
+    let (namespace, method) = web_rpc::parse_endpoint(endpoint).unwrap_or_default();
+    let Some(descriptor) = (seat.descriptors)(namespace, method) else {
+        return StreamPrepare::Refused(RpcError::at_endpoint(
+            web_rpc::CODE_INVOCATION_UNAVAILABLE,
+            endpoint,
+            "no active endpoint exports this method",
+        ));
+    };
+    if descriptor.mode != Mode::Stream {
+        return StreamPrepare::Refused(RpcError::at_endpoint(
+            web_rpc::CODE_SIGNATURE_INVALID,
+            endpoint,
+            "this endpoint is not a stream method",
+        ));
+    }
+    let validated = match validate_arguments(&descriptor, args) {
+        Ok(validated) => validated,
+        Err(failure) => return StreamPrepare::Refused(gate_error(endpoint, &failure)),
+    };
+    let args = Value::Object(validated.args);
+    if let Some(refusal) = decide_access(seat, endpoint, principal, &descriptor, &args) {
+        return StreamPrepare::Refused(refusal);
+    }
+    StreamPrepare::Ready(args)
+}
+
+/// Errors returned by [`prepare_stream_open`] as a result (a thin wrapper so the
+/// stream path can `?`).
+impl StreamPrepare {
+    /// The validated arguments, or the refusal for the stream's error frame.
+    ///
+    /// # Errors
+    ///
+    /// The refusal.
+    pub fn into_ready(self) -> Result<Value, Refusal> {
+        match self {
+            Self::Ready(args) => Ok(args),
+            Self::Refused(error) => Err(error.into()),
+        }
+    }
+}
+
 /// Step 7: the access decision point, answering the refusal error when the call
 /// must not proceed (a refusal never reaches the adapter).
 fn decide_access(
@@ -373,17 +464,19 @@ fn bad_request_issues(issues: Vec<web_rpc::EnvelopeIssue>) -> RpcResult {
 /// The `gateway/input-invalid` / `gateway/arguments-invalid` result for one
 /// gate failure.
 fn gate_failure(endpoint: &str, failure: &GateFailure) -> RpcResult {
+    RpcResult::failure(gate_error(endpoint, failure))
+}
+
+/// One gate failure as the wire error (the stream path reports it on an error
+/// frame; the unary path wraps it in a result envelope).
+fn gate_error(endpoint: &str, failure: &GateFailure) -> RpcError {
     let mut details = serde_json::json!({ "endpoint": endpoint });
     if !failure.field.is_empty()
         && let Some(map) = details.as_object_mut()
     {
         map.insert("field".to_owned(), Value::String(failure.field.clone()));
     }
-    RpcResult::failure(RpcError::new(
-        &failure.code,
-        failure.message.clone(),
-        details,
-    ))
+    RpcError::new(&failure.code, failure.message.clone(), details)
 }
 
 /// JSON-quotes one string with the wire's escaping.

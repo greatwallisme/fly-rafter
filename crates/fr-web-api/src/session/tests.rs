@@ -756,3 +756,229 @@ fn time_zone_gate_accepts_utc_and_area_location() {
     assert!(!super::valid_time_zone("Mars/"));
     assert!(!super::valid_time_zone("1Mars/Base"));
 }
+
+// ---- stream endpoints (W2-c1) ---------------------------------------
+
+/// A cold log with three events (max seq 2).
+fn three_event_log() -> Value {
+    json!({
+        "log": {
+            "header": {"id": "s1", "version": 4, "createdAt": 0, "cwd": "/"},
+            "events": [
+                {"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}},
+                {"type": "user/message", "seq": 1, "time": 2, "data": {}, "surfaceOp": "append"},
+                {"type": "assistant/message", "seq": 2, "time": 3, "data": {}, "surfaceOp": "append"}
+            ]
+        }
+    })
+}
+
+/// Runs one stream endpoint and unwraps the opening frames plus subscription.
+fn run_stream(services: &Scripted, method: &str, args: &Value) -> super::StreamOpen {
+    let endpoint = format!("session/{method}");
+    super::dispatch_stream(
+        services,
+        super::Call {
+            endpoint: &endpoint,
+            args,
+        },
+    )
+    .expect("the session namespace owns the endpoint")
+    .expect("the stream open succeeds")
+}
+
+/// The code of a failed stream open.
+fn stream_code(services: &Scripted, method: &str, args: &Value) -> String {
+    let endpoint = format!("session/{method}");
+    match super::dispatch_stream(
+        services,
+        super::Call {
+            endpoint: &endpoint,
+            args,
+        },
+    )
+    .expect("the session namespace owns the endpoint")
+    {
+        Ok(_) => "ok".to_owned(),
+        Err(error) => error.code,
+    }
+}
+
+#[test]
+fn follow_answers_a_snapshot_matching_the_page_shape() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(three_event_log()),
+    );
+    let open = run_stream(
+        &services,
+        "follow",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"} }),
+    );
+    assert_eq!(open.frames.len(), 1);
+    let snapshot = &open.frames[0];
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["cursor"], 2);
+    // The records/hasMore are the same pagination the `page` arm produces at
+    // `throughSeq=cursor`.
+    let page = value(run(
+        &services,
+        "page",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 2 }),
+    ));
+    assert_eq!(snapshot["records"], page["records"]);
+    assert_eq!(snapshot["hasMore"], page["hasMore"]);
+    assert_eq!(snapshot["projections"], json!({"asOfSeq": 2, "values": {}}));
+    let follow = open.follow.expect("follow subscribes the live tail");
+    assert_eq!(follow.session_id, "s1");
+    assert_eq!(follow.next_seq, 3);
+    assert!(!follow.include_assistant);
+}
+
+#[test]
+fn follow_rejects_a_missing_session() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({})),
+    );
+    let endpoint = "session/follow";
+    let args = json!({ "address": {"kind": "session", "sessionId": "ghost"} });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint,
+            args: &args,
+        },
+    )
+    .expect("owned")
+    .expect_err("a missing session fails");
+    assert_eq!(error.code, "session/not-found");
+    assert_eq!(error.details["sessionId"], "ghost");
+}
+
+#[test]
+fn follow_rejects_a_foreign_subagent_parent() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({
+            "log": {
+                "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/", "origin": "subagent", "parentSession": "parent-a"},
+                "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+            }
+        })),
+    );
+    let endpoint = "session/follow";
+    let args = json!({
+        "address": {"kind": "subagent", "childSessionId": "child", "parentSessionId": "parent-b"}
+    });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint,
+            args: &args,
+        },
+    )
+    .expect("owned")
+    .expect_err("a foreign parent fails");
+    assert_eq!(error.code, "subagent/unauthorized");
+    assert_eq!(error.details["childSessionId"], "child");
+}
+
+#[test]
+fn follow_omits_the_assistant_stream_baseline_unless_requested() {
+    // The adapter never emits the assistant baseline itself (the gateway folds it);
+    // it only reports the opt-in on the subscription so the gateway knows to
+    // forward assistant frames.
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(three_event_log()),
+    );
+    let default = run_stream(
+        &services,
+        "follow",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"} }),
+    );
+    assert!(
+        default.frames[0].get("assistantStream").is_none(),
+        "no assistant baseline without opt-in"
+    );
+    assert!(!default.follow.expect("follow").include_assistant);
+    let opt_in = run_stream(
+        &services,
+        "follow",
+        &json!({
+            "address": {"kind": "session", "sessionId": "s1"},
+            "assistantStream": true
+        }),
+    );
+    assert!(opt_in.follow.expect("follow").include_assistant);
+}
+
+#[test]
+fn follow_rejects_an_invalid_history_window() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(three_event_log()),
+    );
+    assert_eq!(
+        stream_code(
+            &services,
+            "follow",
+            &json!({
+                "address": {"kind": "session", "sessionId": "s1"},
+                "maxMessages": 0
+            })
+        ),
+        "gateway/bad-request"
+    );
+    assert_eq!(
+        stream_code(
+            &services,
+            "follow",
+            &json!({
+                "address": {"kind": "session", "sessionId": "s1"},
+                "maxMessages": 2,
+                "turnWindow": {"minMessages": 5, "minTurns": 1}
+            })
+        ),
+        "gateway/bad-request"
+    );
+    // The window is validated before the log is read: no cold read was issued.
+    let reads = services
+        .calls()
+        .iter()
+        .filter(|(service, method, _)| {
+            service == session_persistence::SERVICE_NAME
+                && *method == session_persistence::METHOD_PERSISTED_COLD_READ
+        })
+        .count();
+    assert_eq!(reads, 0, "a rejected window never reads the log");
+}
+
+#[test]
+fn a_stream_method_is_not_answered_by_the_unary_dispatch() {
+    // `follow` reached through the unary dispatch answers signature-invalid, and
+    // an unknown stream method answers invocation-unavailable.
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(&services, "follow", &json!({ "address": {} }))),
+        "gateway/signature-invalid"
+    );
+    let args = json!({});
+    let endpoint = "session/bogus";
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint,
+            args: &args,
+        },
+    )
+    .expect("owned namespace")
+    .expect_err("unknown stream method");
+    assert_eq!(error.code, "gateway/invocation-unavailable");
+}

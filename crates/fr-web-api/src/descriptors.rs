@@ -1,0 +1,409 @@
+// Rust guideline compliant 2026-11-23
+//! The adapter's exported endpoint descriptor table (REQ-FR-WEB-SESSION-STREAM-1;
+//! appendix v3 §6.2/§9.1 row 4; dsh's `@Remote` decorator metadata).
+//!
+//! The gateway validates every `/api` call against a descriptor it was handed at
+//! activation (W2-a's `typertGateway#register-endpoint`): exact named args, then
+//! `fr-schema`. This module is the one place that declares what the `session`
+//! namespace exports, so the two can never drift — the descriptor table and the
+//! [`crate::session::dispatch`] method list are checked against each other by a
+//! unit test.
+//!
+//! The descriptors are plain JSON documents: sending them over the dylib
+//! boundary costs nothing extra (the gateway decodes the same shape it stores),
+//! and a new method is one row here plus one arm in the dispatcher.
+
+use serde_json::{Value, json};
+
+/// The one RPC namespace this slice exports.
+pub const NAMESPACE: &str = "session";
+
+/// One stream endpoint's live-tail subscription (the adapter's answer to a
+/// `webApi#stream-open` that keeps streaming, dsh `follow`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowSubscription {
+    /// The session whose durable events continue the stream.
+    pub session_id: String,
+    /// The first durable seq the gateway must expect (the snapshot cursor + 1;
+    /// `0` for an empty log, so the first event's seq `0` matches).
+    pub next_seq: i64,
+    /// Whether the stream also carries process-local assistant frames.
+    pub include_assistant: bool,
+}
+
+impl FollowSubscription {
+    /// The wire document the gateway decodes (its own `streams::Follow`).
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        json!({
+            "sessionId": self.session_id,
+            "nextSeq": self.next_seq,
+            "includeAssistant": self.include_assistant,
+        })
+    }
+}
+
+/// One unary parameter's wire shape: the field name, whether it is required, and
+/// the `fr-schema` kind the gateway validates with.
+#[derive(Debug, Clone, Copy)]
+struct Param {
+    wire: &'static str,
+    required: bool,
+    /// The `fr-schema` kind word (`string`/`integer`/`boolean`/`any`).
+    kind: &'static str,
+}
+
+/// A string parameter.
+const fn text(wire: &'static str, required: bool) -> Param {
+    Param {
+        wire,
+        required,
+        kind: "string",
+    }
+}
+
+/// An integer parameter.
+const fn integer(wire: &'static str, required: bool) -> Param {
+    Param {
+        wire,
+        required,
+        kind: "integer",
+    }
+}
+
+/// A boolean parameter.
+const fn boolean(wire: &'static str, required: bool) -> Param {
+    Param {
+        wire,
+        required,
+        kind: "boolean",
+    }
+}
+
+/// An opaque-JSON parameter (a nested request object the adapter validates
+/// itself: `address`, `turnWindow`, `content`, …).
+const fn any(wire: &'static str, required: bool) -> Param {
+    Param {
+        wire,
+        required,
+        kind: "any",
+    }
+}
+
+/// One exported method: its name, mode, parameters, and whether it is
+/// session-scoped (declares the session-resource reader).
+struct Method {
+    name: &'static str,
+    /// `"unary"` or `"stream"`.
+    mode: &'static str,
+    params: &'static [Param],
+    /// Whether the method reads one addressed session (so the gateway judges a
+    /// non-owner's access against that session, not `global`).
+    session_scoped: bool,
+}
+
+/// Every method this slice exports, in registration order.
+///
+/// The unary set is W2-b's sixteen methods; `follow` is the one stream method
+/// (W2-c1). `control` and `attachment` land with W2-c2. The parameter lists are
+/// the wire args each adapter arm reads — a field absent here is refused by the
+/// gateway's exact-named-args gate before the adapter sees it.
+const METHODS: &[Method] = &[
+    // -- reads -----------------------------------------------------------
+    Method {
+        name: "list",
+        mode: "unary",
+        params: &[],
+        session_scoped: false,
+    },
+    Method {
+        name: "search",
+        mode: "unary",
+        params: &[text("query", true)],
+        session_scoped: false,
+    },
+    Method {
+        name: "page",
+        mode: "unary",
+        params: &[
+            any("address", true),
+            // dsh `SessionPageRequest.throughSeq` is required.
+            integer("throughSeq", true),
+            integer("beforeSeq", false),
+            integer("maxMessages", false),
+            any("turnWindow", false),
+        ],
+        session_scoped: true,
+    },
+    Method {
+        name: "projections",
+        mode: "unary",
+        params: &[text("sessionId", true)],
+        session_scoped: true,
+    },
+    Method {
+        name: "modelCatalog",
+        mode: "unary",
+        params: &[],
+        session_scoped: false,
+    },
+    // -- writes ----------------------------------------------------------
+    Method {
+        name: "create",
+        mode: "unary",
+        params: &[
+            text("workspaceId", false),
+            text("cwd", false),
+            text("sessionId", false),
+            text("agentPreset", false),
+        ],
+        session_scoped: false,
+    },
+    Method {
+        name: "rename",
+        mode: "unary",
+        params: &[text("sessionId", true), text("title", true)],
+        session_scoped: true,
+    },
+    Method {
+        name: "fork",
+        mode: "unary",
+        params: &[
+            text("sessionId", true),
+            integer("atSeq", false),
+            // dsh `SessionForkRequest.allowMigration` (the `session/migration-required`
+            // opt-in).
+            boolean("allowMigration", false),
+        ],
+        session_scoped: true,
+    },
+    Method {
+        name: "prompt",
+        mode: "unary",
+        params: &[
+            // dsh `SessionPromptRequest`: `requestId`, `sessionId`, `mode` and
+            // `content` are all required.
+            text("requestId", true),
+            text("sessionId", true),
+            text("mode", true),
+            any("content", true),
+            text("clientTimeZone", false),
+        ],
+        session_scoped: true,
+    },
+    Method {
+        name: "cancel",
+        mode: "unary",
+        params: &[text("sessionId", true)],
+        session_scoped: true,
+    },
+    Method {
+        name: "updateQueue",
+        mode: "unary",
+        params: &[
+            text("sessionId", true),
+            text("itemId", true),
+            any("action", true),
+        ],
+        session_scoped: true,
+    },
+    // -- model -----------------------------------------------------------
+    Method {
+        name: "selectModel",
+        mode: "unary",
+        params: &[
+            text("sessionId", true),
+            text("provider", true),
+            text("model", true),
+            text("reasoningEffort", false),
+        ],
+        session_scoped: true,
+    },
+    Method {
+        name: "initializeDefaultModel",
+        mode: "unary",
+        params: &[],
+        session_scoped: false,
+    },
+    // -- desktop probes --------------------------------------------------
+    Method {
+        name: "canOpenWorkspacePath",
+        mode: "unary",
+        params: &[],
+        session_scoped: false,
+    },
+    Method {
+        name: "workspacePathApplications",
+        mode: "unary",
+        params: &[text("path", true)],
+        session_scoped: true,
+    },
+    Method {
+        name: "openWorkspacePath",
+        mode: "unary",
+        params: &[
+            // dsh `SessionOpenWorkspacePathRequest`: `path` required; `action`
+            // (`reveal`) and `application` optional.
+            text("path", true),
+            text("action", false),
+            text("application", false),
+        ],
+        session_scoped: true,
+    },
+    // -- stream ----------------------------------------------------------
+    Method {
+        name: "follow",
+        mode: "stream",
+        params: &[
+            any("address", true),
+            integer("maxMessages", false),
+            any("turnWindow", false),
+            boolean("assistantStream", false),
+        ],
+        session_scoped: true,
+    },
+];
+
+/// One parameter descriptor as the gateway's `register-endpoint` expects it.
+fn param_document(param: &Param) -> Value {
+    json!({
+        "wire": param.wire,
+        "required": param.required,
+        "schema": { "kind": param.kind },
+    })
+}
+
+/// The gateway `register-endpoint` payload for one method.
+fn method_document(method: &Method) -> Value {
+    let mut document = json!({
+        "namespace": NAMESPACE,
+        "method": method.name,
+        "mode": method.mode,
+        "parameters": method.params.iter().map(param_document).collect::<Vec<_>>(),
+        "cancellation": method.mode == "stream",
+    });
+    // A session-scoped method declares the adapter's own session-resource reader,
+    // so a non-owner's access decision is judged against the addressed session
+    // (appendix v3 §7 resource priority).
+    if method.session_scoped
+        && let Some(map) = document.as_object_mut()
+    {
+        map.insert(
+            "resources".to_owned(),
+            json!({
+                "service": crate::plugin_shell::PLUGIN_NAME,
+                "method": fr_wire::services::web_api::METHOD_SESSION_RESOURCE,
+            }),
+        );
+    }
+    document
+}
+
+/// Every endpoint descriptor the adapter registers at activation, as the JSON
+/// documents the gateway's `register-endpoint` face decodes.
+#[must_use]
+pub fn descriptors() -> Vec<Value> {
+    METHODS.iter().map(method_document).collect()
+}
+
+/// The exported methods as `(name, is_stream)` pairs (the table-and-dispatcher
+/// drift check reads this).
+#[must_use]
+pub fn exported_methods() -> Vec<(&'static str, bool)> {
+    METHODS
+        .iter()
+        .map(|method| (method.name, method.mode == "stream"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NAMESPACE, descriptors, exported_methods};
+
+    /// The unary methods W2-b shipped (the set a missing descriptor would make
+    /// unreachable behind `gateway/invocation-unavailable`).
+    const W2B_UNARY: &[&str] = &[
+        "list",
+        "search",
+        "page",
+        "projections",
+        "modelCatalog",
+        "create",
+        "rename",
+        "fork",
+        "prompt",
+        "cancel",
+        "updateQueue",
+        "selectModel",
+        "initializeDefaultModel",
+        "canOpenWorkspacePath",
+        "workspacePathApplications",
+        "openWorkspacePath",
+    ];
+
+    #[test]
+    fn the_descriptor_table_covers_every_exported_method() {
+        let exported = exported_methods();
+        let names: Vec<&str> = exported.iter().map(|(name, _)| *name).collect();
+        for unary in W2B_UNARY {
+            assert!(names.contains(unary), "missing unary descriptor {unary}");
+        }
+        assert!(
+            names.contains(&"follow"),
+            "missing stream descriptor follow"
+        );
+        // Exactly one method is a stream in this slice.
+        let streams: Vec<&str> = exported
+            .iter()
+            .filter(|(_, is_stream)| *is_stream)
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(streams, vec!["follow"]);
+        // `control`/`attachment` are W2-c2: not yet exported.
+        assert!(!names.contains(&"control"));
+        assert!(!names.contains(&"attachment"));
+    }
+
+    #[test]
+    fn every_descriptor_names_the_session_namespace_and_a_mode() {
+        for document in descriptors() {
+            assert_eq!(document["namespace"], NAMESPACE);
+            assert!(matches!(
+                document["mode"].as_str(),
+                Some("unary" | "stream")
+            ));
+            assert!(document["method"].as_str().is_some());
+            assert!(document["parameters"].as_array().is_some());
+        }
+    }
+
+    #[test]
+    fn follow_is_the_only_stream_descriptor_with_cancellation() {
+        for document in descriptors() {
+            let is_stream = document["mode"] == "stream";
+            assert_eq!(
+                document["cancellation"].as_bool(),
+                Some(is_stream),
+                "cancellation follows the mode for {}",
+                document["method"]
+            );
+        }
+    }
+
+    #[test]
+    fn every_parameter_carries_a_supported_wire_kind() {
+        // The gateway's `WireSchema` accepts these five kinds; a descriptor
+        // that named anything else would be refused at registration.
+        for document in descriptors() {
+            for parameter in document["parameters"].as_array().expect("parameters") {
+                let kind = parameter["schema"]["kind"].as_str().expect("kind");
+                assert!(
+                    matches!(kind, "string" | "integer" | "number" | "boolean" | "any"),
+                    "unsupported wire kind {kind}"
+                );
+                assert!(parameter["wire"].as_str().is_some_and(|w| !w.is_empty()));
+            }
+        }
+    }
+}

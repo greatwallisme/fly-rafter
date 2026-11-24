@@ -44,6 +44,16 @@ pub fn mux_config_endpoint() -> Endpoint {
     }
 }
 
+/// The gateway face the mux loop polls for queued downlink frames (selector 10 =
+/// `mux-poll`).
+#[must_use]
+pub fn mux_poll_endpoint() -> Endpoint {
+    Endpoint {
+        service: fr_wire::services::typert_gateway::SERVICE_NAME.to_owned(),
+        method: fr_wire::services::typert_gateway::METHOD_MUX_POLL,
+    }
+}
+
 /// Reads the heartbeat interval the gateway row declares, falling back to the
 /// default when the gateway is unreachable or answers an unexpected document.
 #[must_use]
@@ -119,10 +129,32 @@ pub enum MuxEnd {
     Failed(String),
 }
 
+/// The short read timeout while a logical stream is open, so a queued downlink
+/// frame reaches the socket without a full heartbeat wait
+/// (REQ-FR-WEB-SESSION-STREAM-2).
+pub const POLL_TICK_MS: u64 = 16;
+
+/// The read timeout one loop iteration arms.
+///
+/// It is the poll tick while a stream is live (so its queued frames reach the
+/// socket promptly), the heartbeat interval otherwise (so an idle socket costs one
+/// tick per heartbeat, not per 16ms).
+#[must_use]
+pub const fn read_timeout(live_streams: bool, heartbeat: &Heartbeat) -> std::time::Duration {
+    if live_streams {
+        std::time::Duration::from_millis(POLL_TICK_MS)
+    } else {
+        heartbeat.interval()
+    }
+}
+
 /// Runs the mux loop over one accepted upgrade.
 ///
 /// `head` is the already-read upgrade head (the listener consumed it from the
-/// socket buffer); `caller` reaches the gateway endpoint.
+/// socket buffer); `caller` reaches the gateway endpoint. `peer` is the admitted
+/// Peer the listener carried on the upgrade request; it travels with every
+/// mux-frame so a stream endpoint's access decision sees the real identity
+/// (a cross-dylib frame cannot re-authenticate a cookie).
 ///
 /// # Errors
 ///
@@ -134,13 +166,14 @@ pub fn run_mux(
     limits: crate::ws::WsLimits,
     caller: &dyn Caller,
     heartbeat: &Heartbeat,
+    peer: Option<&serde_json::Value>,
 ) -> MuxEnd {
     let mut socket = match WsSeat::accept(stream, head, limits) {
         Ok(socket) => socket,
         Err(error) => return MuxEnd::Failed(format!("upgrade handshake: {error}")),
     };
     let mut opened_streams: Vec<String> = Vec::new();
-    let end = serve_frames(&mut socket, caller, heartbeat, &mut opened_streams);
+    let end = serve_frames(&mut socket, caller, heartbeat, &mut opened_streams, peer);
     // The socket is gone: every logical stream it opened closes on the gateway,
     // so no mux stream or `$events` generation (and its pending waterfalls)
     // outlives the socket.
@@ -178,22 +211,48 @@ fn close_socket_streams(caller: &dyn Caller, stream_ids: &[String]) {
     let _ = caller.require(&mux_close_endpoint(), &payload);
 }
 
+/// One poll's decoded answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+struct PollReply {
+    /// The queued downlink frames, in enqueue order.
+    #[serde(default)]
+    downlinks: Vec<String>,
+    /// The ids the Host has terminated (drop them from the live set).
+    #[serde(default)]
+    closed: Vec<String>,
+}
+
 /// Serves frames until the socket closes.
 fn serve_frames(
     socket: &mut WebSocket<Stream>,
     caller: &dyn Caller,
     heartbeat: &Heartbeat,
     opened_streams: &mut Vec<String>,
+    peer: Option<&serde_json::Value>,
 ) -> MuxEnd {
     let mut heartbeat = heartbeat.clone();
+    // The poll tick is far shorter than the heartbeat interval, so while a stream
+    // is live the loop must accumulate real elapsed time and tick the heartbeat
+    // only once per full interval (never per poll, which would ping 60×/sec and
+    // kill a healthy peer inside two ticks).
+    let mut since_tick = std::time::Duration::ZERO;
     loop {
-        socket
-            .get_ref()
-            .set_read_timeout(Some(heartbeat.interval()));
+        // With a live stream the read waits only one poll tick, so a queued frame
+        // reaches the client promptly; with none it waits a full heartbeat. A
+        // timed-out read resumes without losing tungstenite's partial frame
+        // state, so the two timeouts differ only in cadence.
+        let timeout = read_timeout(!opened_streams.is_empty(), &heartbeat);
+        socket.get_ref().set_read_timeout(Some(timeout));
         match socket.read() {
             Ok(message) => {
                 heartbeat.activity();
-                if let Some(end) = handle_message(socket, caller, opened_streams, message) {
+                since_tick = std::time::Duration::ZERO;
+                if let Some(end) = handle_message(socket, caller, opened_streams, peer, message) {
+                    return end;
+                }
+                // Poll immediately after an uplink frame: a stream that answers
+                // synchronously reaches the client without a tick wait.
+                if let Some(end) = poll_streams(socket, caller, opened_streams) {
                     return end;
                 }
             }
@@ -201,8 +260,19 @@ fn serve_frames(
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     || error.kind() == std::io::ErrorKind::TimedOut =>
             {
-                // A timed-out read keeps tungstenite's partial frame state, so
-                // the next read resumes from exactly the same byte position.
+                if !opened_streams.is_empty() {
+                    // A live stream turns the read timeout into a poll tick; drain
+                    // its queue, then fold the elapsed tick into the heartbeat so a
+                    // vanished peer is still terminated.
+                    if let Some(end) = poll_streams(socket, caller, opened_streams) {
+                        return end;
+                    }
+                    since_tick += timeout;
+                    if since_tick < heartbeat.interval() {
+                        continue;
+                    }
+                    since_tick = std::time::Duration::ZERO;
+                }
                 match heartbeat.tick() {
                     TickAction::Ping => {
                         if let Err(error) = socket.send(Message::Ping(Vec::new().into())) {
@@ -226,11 +296,56 @@ fn serve_frames(
     }
 }
 
+/// Polls the gateway for queued downlink frames of this socket's live streams and
+/// writes them. A terminated id is dropped from the live set (the carrier no
+/// longer polls it). An unparseable poll reply ends the socket (diagnostic).
+fn poll_streams(
+    socket: &mut WebSocket<Stream>,
+    caller: &dyn Caller,
+    opened_streams: &mut Vec<String>,
+) -> Option<MuxEnd> {
+    if opened_streams.is_empty() {
+        return None;
+    }
+    let Ok(payload) = serde_json::to_vec(&serde_json::json!({ "streamIds": opened_streams }))
+    else {
+        return Some(MuxEnd::Failed("mux poll encode".to_owned()));
+    };
+    let reply = match caller.require(&mux_poll_endpoint(), &payload) {
+        Ok(reply) => reply,
+        Err(error) => return Some(MuxEnd::Failed(format!("mux poll: {error}"))),
+    };
+    let Ok(reply) = serde_json::from_slice::<PollReply>(&reply) else {
+        return Some(MuxEnd::Failed("mux poll reply decode".to_owned()));
+    };
+    if let Some(end) = write_downlinks(socket, reply.downlinks) {
+        return Some(end);
+    }
+    // A closed id stops being polled (the gateway dropped its queue). A mux
+    // stream also settles on the gateway when it terminates; the close here only
+    // removes it from this socket's live set.
+    if !reply.closed.is_empty() {
+        opened_streams.retain(|id| !reply.closed.contains(id));
+    }
+    None
+}
+
+/// Writes one batch of downlink frames; a write failure ends the socket.
+fn write_downlinks(socket: &mut WebSocket<Stream>, downlinks: Vec<String>) -> Option<MuxEnd> {
+    for downlink in downlinks {
+        if let Err(error) = socket.send(Message::Text(downlink.into())) {
+            return Some(MuxEnd::Failed(format!("mux write: {error}")));
+        }
+    }
+    None
+}
+
 /// Folds one incoming message; `Some(end)` ends the loop.
 fn handle_message(
     socket: &mut WebSocket<Stream>,
     caller: &dyn Caller,
     opened_streams: &mut Vec<String>,
+    peer: Option<&serde_json::Value>,
     message: Message,
 ) -> Option<MuxEnd> {
     match message {
@@ -240,10 +355,18 @@ fn handle_message(
             if let Some(stream_id) = opened_stream_id(text.as_str()) {
                 opened_streams.push(stream_id);
             }
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "text": text.as_str(),
                 "bytes": text.as_str().len(),
             });
+            // The admitted Peer travels with every frame so a stream endpoint's
+            // access decision sees the real identity (W2-a §8.6: the gateway never
+            // re-authenticates and never trusts a body claim).
+            if let Some(peer) = peer
+                && let Some(map) = payload.as_object_mut()
+            {
+                map.insert("peer".to_owned(), peer.clone());
+            }
             let Ok(bytes) = serde_json::to_vec(&payload) else {
                 return Some(MuxEnd::Failed("mux frame encode".to_owned()));
             };
@@ -254,10 +377,8 @@ fn handle_message(
             let Ok(reply) = serde_json::from_slice::<MuxReply>(&reply) else {
                 return Some(MuxEnd::Failed("mux reply decode".to_owned()));
             };
-            for downlink in reply.downlinks {
-                if let Err(error) = socket.send(Message::Text(downlink.into())) {
-                    return Some(MuxEnd::Failed(format!("mux write: {error}")));
-                }
+            if let Some(end) = write_downlinks(socket, reply.downlinks) {
+                return Some(end);
             }
             reply.close.map(|close| {
                 let _ = socket.close(Some(tungstenite::protocol::CloseFrame {
@@ -295,13 +416,29 @@ fn close_code(code: u16) -> CloseCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseOut, MuxReply, close_code, mux_frame_endpoint};
+    use super::{CloseOut, MuxReply, POLL_TICK_MS, close_code, mux_frame_endpoint, read_timeout};
+    use crate::heartbeat::Heartbeat;
+    use std::time::Duration;
 
     #[test]
     fn the_mux_endpoint_is_the_gateway_mux_face() {
         let endpoint = mux_frame_endpoint();
         assert_eq!(endpoint.service, "typertGateway");
         assert_eq!(endpoint.method, 1);
+    }
+
+    #[test]
+    fn the_poll_tick_is_armed_only_while_a_stream_is_live() {
+        let heartbeat = Heartbeat::default_interval();
+        // No live stream: the read waits a full heartbeat interval.
+        assert_eq!(read_timeout(false, &heartbeat), heartbeat.interval());
+        // A live stream: the read waits one poll tick so a queued frame reaches
+        // the socket promptly.
+        assert_eq!(
+            read_timeout(true, &heartbeat),
+            Duration::from_millis(POLL_TICK_MS)
+        );
+        assert_eq!(POLL_TICK_MS, 16);
     }
 
     #[test]

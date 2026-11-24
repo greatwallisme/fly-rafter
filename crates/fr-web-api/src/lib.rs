@@ -10,10 +10,13 @@
 //!
 //! Layout: [`services`] is the cross-plugin seam the handlers read through,
 //! [`bodies`] is the large-response cursor table, [`export`] builds the ZIP,
-//! [`routes`] carries the pure byte semantics, and [`plugin_shell`] is the C-ABI
-//! shell that registers the routes and dispatches the faces.
+//! [`routes`] carries the pure byte semantics, [`session`] is the RPC namespace,
+//! [`descriptors`] is the endpoint table the gateway validates against, and
+//! [`plugin_shell`] is the C-ABI shell that registers the routes and dispatches
+//! the faces.
 
 pub mod bodies;
+pub mod descriptors;
 pub mod export;
 pub mod plugin_shell;
 pub mod routes;

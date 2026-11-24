@@ -65,6 +65,10 @@ pub const METHOD_BODY_FRAME: u32 = web_api::METHOD_BODY_FRAME;
 pub const METHOD_REGISTER_ROUTES: u32 = web_api::METHOD_REGISTER_ROUTES;
 /// Method selector: one aggregated unary RPC call (the W2-a dispatch bridge).
 pub const METHOD_RPC_CALL: u32 = web_api::METHOD_RPC_CALL;
+/// Method selector: one stream-endpoint open (the W2-c1 stream bridge).
+pub const METHOD_STREAM_OPEN: u32 = web_api::METHOD_STREAM_OPEN;
+/// Method selector: one access-resource read for a session-scoped call.
+pub const METHOD_SESSION_RESOURCE: u32 = web_api::METHOD_SESSION_RESOURCE;
 
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
@@ -154,8 +158,66 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_BODY_FRAME => body_frame(payload),
         METHOD_REGISTER_ROUTES => register_routes(state),
         METHOD_RPC_CALL => rpc_call(state, payload),
+        METHOD_STREAM_OPEN => stream_open(state, payload),
+        METHOD_SESSION_RESOURCE => session_resource(payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
+}
+
+/// One access-resource read (`{args:[<args doc>]}` → `{resources:[...]}`): the
+/// gateway's declared `resources` reader for a session-scoped method.
+fn session_resource(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("session-resource decode: {error}"))?;
+    let args = document
+        .get("args")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    serde_json::to_vec(&crate::session::session_resource(&args))
+        .map_err(|error| format!("session-resource reply encode: {error}"))
+}
+
+/// One stream-endpoint open (REQ-FR-WEB-SESSION-STREAM-3).
+///
+/// The adapter computes the opening frames and the live-tail subscription; the
+/// gateway owns the tail (it already listens to the event bus). An endpoint the
+/// adapter does not own as a stream answers `gateway/invocation-unavailable`; a
+/// domain failure answers `gateway/internal` with the adapter's error as details
+/// (a cross-dylib call cannot push a frame, so the failure must be an answer).
+fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("stream-open decode: {error}"))?;
+    let endpoint = document
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "stream-open payload carries no endpoint".to_owned())?;
+    let args = document.get("args").cloned().unwrap_or(Value::Null);
+    let link = link_of(state)?;
+    let max_file_bytes = max_file_bytes(&link);
+    let services = services_for(&link, max_file_bytes);
+    let call = crate::session::Call {
+        endpoint,
+        args: &args,
+    };
+    let reply = match crate::session::dispatch_stream(&services, call) {
+        Some(Ok(open)) => {
+            let follow = open
+                .follow
+                .as_ref()
+                .map(crate::descriptors::FollowSubscription::to_value);
+            json!({ "frames": open.frames, "follow": follow })
+        }
+        Some(Err(error)) => json!({ "error": error }),
+        None => json!({
+            "error": {
+                "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                "message": "this build exports no such stream method",
+                "details": { "endpoint": endpoint },
+            }
+        }),
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
 }
 
 /// One aggregated unary RPC call (REQ-FR-WEB-RPC-4).
@@ -439,8 +501,43 @@ fn attach(state: &mut ShellState) -> Result<(), String> {
         fr_wire::services::typert_gateway::SERVICE_NAME,
         PROVIDED_SERVICES[0],
     )?;
+    register_descriptors(state)?;
     register_on_carrier(state)?;
     state.attached = true;
+    Ok(())
+}
+
+/// Registers every exported endpoint descriptor on the gateway's
+/// `register-endpoint` face (REQ-FR-WEB-SESSION-STREAM-1).
+///
+/// Without this the gateway has no descriptor for any `session` method, so every
+/// `/api/session/*` call answers `gateway/invocation-unavailable` — the exact
+/// functional gap W2-a named in prose but never wired. A single refusal is fatal:
+/// a half-registered table would leave some methods reachable and others not.
+///
+/// # Errors
+///
+/// A missing vtable, or a descriptor the gateway refuses (an unknown wire kind
+/// or a duplicate registration), names the offending method.
+fn register_descriptors(state: &ShellState) -> Result<(), String> {
+    let link = link_of(state)?;
+    for descriptor in crate::descriptors::descriptors() {
+        let endpoint = descriptor
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("<unknown>")
+            .to_owned();
+        let bytes = serde_json::to_vec(&descriptor)
+            .map_err(|error| format!("endpoint descriptor {endpoint} encode: {error}"))?;
+        link.require(
+            fr_wire::services::typert_gateway::SERVICE_NAME,
+            fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT,
+            &bytes,
+        )
+        .map_err(|error| {
+            format!("registering endpoint {endpoint} on the gateway failed: {error}")
+        })?;
+    }
     Ok(())
 }
 
@@ -778,6 +875,175 @@ mod tests {
             log.iter()
                 .any(|(kind, who)| kind == "grant" && who == "webServer<-webApi"),
             "{log:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_descriptor_registration_fails_the_attach() {
+        // The attach registers the endpoint descriptors on the gateway BEFORE it
+        // registers the exact routes; a refusal at the first descriptor must
+        // abort the whole attach (a half-registered table would leave some
+        // session methods unreachable and others not).
+        use std::sync::Mutex;
+
+        static ATTEMPTS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn grant(
+            _host: *mut std::os::raw::c_void,
+            _target: *const u8,
+            _target_len: usize,
+            _granted: *const u8,
+            _granted_len: usize,
+        ) -> i32 {
+            0
+        }
+
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            method: u32,
+            in_data: *const u8,
+            in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // Record the register-endpoint payloads as they arrive, then refuse
+            // the first one so the attach must stop.
+            let payload: Value = if in_len == 0 || in_data.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: `in_len` is nonzero and `in_data` is valid for it.
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                    .unwrap_or(Value::Null)
+            };
+            // Scope the guard so it drops before the reply write (a `MutexGuard`
+            // with a significant `Drop` must not straddle the early return).
+            let first = {
+                let mut attempts = ATTEMPTS.lock().expect("lock");
+                let first = attempts.is_empty();
+                attempts.push((
+                    method,
+                    payload
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                ));
+                first
+            };
+            if first && method == fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT {
+                // Answer a refusal as a failed require (the dylib surfaces the
+                // body text on STATUS_FAILED).
+                let body = format!("endpoint {} refused", payload["method"]);
+                let bytes = body.as_bytes();
+                if bytes.len() <= cap {
+                    // SAFETY: capacity was checked.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
+                        *out_len = bytes.len();
+                    }
+                }
+                return 2; // STATUS_FAILED
+            }
+            let reply = br#"{"registered":true}"#;
+            if reply.len() > cap {
+                return 1; // STATUS_CAPACITY
+            }
+            // SAFETY: capacity was checked.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+
+        ATTEMPTS.lock().expect("lock").clear();
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            grant,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let mut state = ShellState::new(Some(host), Value::Null);
+        let error = super::attach(&mut state).expect_err("a refused registration aborts attach");
+        assert!(
+            error.contains("registering endpoint"),
+            "the failure names the descriptor: {error}"
+        );
+        assert!(!state.attached, "a failed attach is not marked attached");
+        // Exactly one register-endpoint attempt: the refusal stopped the loop.
+        let attempts = ATTEMPTS.lock().expect("lock").clone();
+        let register_attempts = attempts
+            .iter()
+            .filter(|(method, _)| {
+                *method == fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT
+            })
+            .count();
+        assert_eq!(register_attempts, 1, "{attempts:?}");
+    }
+
+    #[test]
+    fn attach_registers_every_exported_descriptor() {
+        // The attach must actually emit one register-endpoint call per exported
+        // method (the functional gap W2-a named): without it the gateway has no
+        // descriptor and every /api/session/* call answers unavailable.
+        use std::sync::Mutex;
+
+        static COUNT: Mutex<usize> = Mutex::new(0);
+
+        unsafe extern "C" fn grant(
+            _host: *mut std::os::raw::c_void,
+            _target: *const u8,
+            _target_len: usize,
+            _granted: *const u8,
+            _granted_len: usize,
+        ) -> i32 {
+            0
+        }
+
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            if method == fr_wire::services::typert_gateway::METHOD_REGISTER_ENDPOINT {
+                *COUNT.lock().expect("lock") += 1;
+            }
+            let reply = br#"{"registered":true}"#;
+            if reply.len() > cap {
+                return 1;
+            }
+            // SAFETY: capacity was checked.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+
+        *COUNT.lock().expect("lock") = 0;
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            grant,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let mut state = ShellState::new(Some(host), Value::Null);
+        super::attach(&mut state).expect("attach succeeds");
+        assert!(state.attached);
+        let registered = *COUNT.lock().expect("lock");
+        let expected = crate::descriptors::descriptors().len();
+        assert_eq!(
+            registered, expected,
+            "every exported descriptor is registered exactly once"
         );
     }
 

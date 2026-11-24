@@ -1768,6 +1768,17 @@ pub mod typert_gateway {
     /// carrier hands it every `/api` request no exact route claims; the shell
     /// answers the `{type:'server-response',rpcId,result}` projection.
     pub const METHOD_RPC_DISPATCH: u32 = 9;
+    /// Drain the queued downlink frames of the caller's live streams.
+    ///
+    /// Request `{streamIds: [string]}` names every logical stream the one mux
+    /// socket opened; reply `{downlinks: [string], closed: [string]}` answers
+    /// the frames queued since the last poll in enqueue order and the ids the
+    /// Host has terminated (their `end`/`error` frame was delivered). The
+    /// carrier polls once per received frame and once per short tick while any
+    /// of its streams is live, so a stream frame reaches the socket without a
+    /// client uplink (appendix v3 §6.1; the cross-dylib push gap's carrier-pull
+    /// resolution).
+    pub const METHOD_MUX_POLL: u32 = 10;
 }
 
 /// The `'webApi'` marker service face (owner crate `fr-web-api`,
@@ -1801,6 +1812,21 @@ pub mod web_api {
     /// hands `{endpoint, args, principal, rpcId}` and the aggregate adapter
     /// answers `{ok:true, value?, attachments?}` or `{ok:false, error}`.
     pub const METHOD_RPC_CALL: u32 = 6;
+    /// One stream-endpoint open (the W2-c1 stream bridge).
+    ///
+    /// The gateway hands `{endpoint, args, principal, rpcId}` and the adapter
+    /// answers `{frames:[Value], follow:{sessionId,nextSeq,includeAssistant}|null}`
+    /// — the opening frames plus the live-tail subscription the gateway owns. A
+    /// `follow` of `null` means the stream has no live tail (the gateway then
+    /// queues `end`).
+    pub const METHOD_STREAM_OPEN: u32 = 7;
+    /// One access-resource read for a session-scoped method.
+    ///
+    /// The gateway hands `{args:[<args doc>]}` and the adapter answers
+    /// `{resources:[<sessionId>]}` (the session the call reads), so a non-owner's
+    /// access decision is judged against that session rather than `global`
+    /// (appendix v3 §7's resources priority: the method's declared reader).
+    pub const METHOD_SESSION_RESOURCE: u32 = 8;
     /// The path `/api/file` (the inline file/image read).
     pub const PATH_FILE: &str = "/api/file";
     /// The path `/api/session.export` (the session-log ZIP).

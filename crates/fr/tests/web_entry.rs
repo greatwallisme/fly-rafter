@@ -342,3 +342,87 @@ const WEB_ROW_IDS: &[&str] = &[
     "office-to-pdf",
     "plugin-inventory",
 ];
+
+/// W2-c1 scenario: after the real boot every `session` method descriptor is
+/// registered on the gateway, so a `/api/session/*` call reaches the adapter
+/// instead of answering `gateway/invocation-unavailable` (the functional gap
+/// W2-a named in prose but never wired). The probe dispatches a real `session/list`
+/// envelope through the live gateway's `/api` seat.
+#[test]
+fn web_assembly_registers_session_descriptors() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("session-descriptors");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        // The adapter's descriptor registration lands asynchronously (the attach
+        // `emit` dispatches on the kernel bus). One `session/list` call needs a
+        // registered descriptor; poll a bounded window until it does not answer
+        // `invocation-unavailable`, then assert the answer reached the adapter.
+        let envelope = serde_json::json!({
+            "type": "client-request",
+            "rpcId": "probe-1",
+            "method": "session/list",
+            "payload": { "args": {} }
+        })
+        .to_string();
+        let request = fr_wire::web::RouteRequest {
+            method: "POST".to_owned(),
+            path: "/api/session/list".to_owned(),
+            query: String::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: fr_wire::base64::encode_base64(envelope.as_bytes()),
+            peer: Some(serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" })),
+        };
+        let payload = serde_json::to_vec(&request).expect("request JSON");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let result = loop {
+            let reply = gateway
+                .call(
+                    fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                    payload.clone(),
+                )
+                .await
+                .expect("rpc-dispatch answers");
+            let reply: fr_wire::web::RouteReply =
+                serde_json::from_slice(&reply).expect("route reply JSON");
+            let body = fr_wire::base64::decode_base64(&reply.body).expect("body base64");
+            let document: serde_json::Value =
+                serde_json::from_slice(&body).expect("body JSON");
+            let code = document["result"]["error"]["code"].as_str();
+            if code != Some("gateway/invocation-unavailable") {
+                break document;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the session descriptors register within the window: {document}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        // The call reached the adapter and produced a business answer (an ok list
+        // envelope), never the "no descriptor" refusal.
+        assert_eq!(result["type"], "server-response");
+        assert_eq!(result["rpcId"], "probe-1");
+        assert_eq!(result["result"]["ok"], true, "{result}");
+        assert!(
+            result["result"]["value"]["items"].is_array(),
+            "session/list answers the items array: {result}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}

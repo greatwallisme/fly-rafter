@@ -9,7 +9,9 @@
 //! ([`schema_gate`]) validates the exact named arguments through `fr-schema`,
 //! and [`access`] runs the access decision point before any lookup resolves.
 //! The unary RPC seat ([`rpc`]) adds the `/api` envelope + schema + access +
-//! aggregate dispatch bridge (REQ-FR-WEB-RPC).
+//! aggregate dispatch bridge (REQ-FR-WEB-RPC). [`streams`] holds the per-stream
+//! downlink queues a stream endpoint's live tail and the process-local assistant
+//! fold (REQ-FR-WEB-SESSION-STREAM).
 
 pub mod access;
 pub mod events;
@@ -19,6 +21,7 @@ pub mod plugin_shell;
 pub mod resource_reader;
 pub mod rpc;
 pub mod schema_gate;
+pub mod streams;
 pub mod wire_faces;
 
 pub use frames::{
