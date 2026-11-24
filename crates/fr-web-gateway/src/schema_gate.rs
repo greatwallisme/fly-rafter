@@ -237,14 +237,16 @@ pub struct GateFailure {
 
 /// Applies the exact-named-args gate to one call.
 ///
-/// `args` must be a JSON object; every field the descriptor does not declare is
-/// stripped, every declared field is validated, and required fields must be
-/// present.
+/// `args` must be a JSON object with exactly the descriptor's declared keys
+/// (verbatim dsh `assertExactArguments`, which runs before the codec decode): an
+/// undeclared key or a missing required key is `gateway/arguments-invalid`, then
+/// each declared field's value is validated by `fr-schema`.
 ///
 /// # Errors
 ///
-/// A non-object `args` is `gateway/arguments-invalid`; a missing required field
-/// or a failed type check is `gateway/input-invalid` naming the first field.
+/// A non-object `args`, an extra key, or a missing required key is
+/// `gateway/arguments-invalid`; a failed type check is `gateway/input-invalid`
+/// naming the first field.
 pub fn validate_arguments(
     descriptor: &EndpointDescriptor,
     args: &Value,
@@ -261,35 +263,62 @@ pub fn validate_arguments(
         .iter()
         .map(|parameter| (parameter.wire.as_str(), parameter))
         .collect();
-    let mut stripped = Map::new();
-    for (wire, value) in map {
-        if let Some(parameter) = declared.get(wire.as_str()) {
-            stripped.insert(wire.clone(), value.clone());
-            let schema = parameter
-                .schema
-                .to_schema()
-                .map_err(|message| GateFailure {
-                    code: CODE_INPUT_INVALID.to_owned(),
-                    field: wire.clone(),
-                    message,
-                })?;
-            let violations = fr_schema::validate(&schema, value);
-            if let Some(violation) = violations.first() {
-                return Err(GateFailure {
-                    code: CODE_INPUT_INVALID.to_owned(),
-                    field: wire.clone(),
-                    message: format!("{}: {}", violation.path, violation.message),
-                });
-            }
+    // Exact named args (dsh `assertExactArguments`): the key set must match the
+    // descriptor — an undeclared key or a missing required key is refused here,
+    // not silently stripped or deferred to the codec.
+    let extra: Vec<&String> = map
+        .keys()
+        .filter(|wire| !declared.contains_key(wire.as_str()))
+        .collect();
+    let missing: Vec<&str> = descriptor
+        .parameters
+        .iter()
+        .filter(|parameter| parameter.required && !map.contains_key(&parameter.wire))
+        .map(|parameter| parameter.wire.as_str())
+        .collect();
+    if !extra.is_empty() || !missing.is_empty() {
+        let mut clauses: Vec<String> = Vec::new();
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|wire| format!("{wire:?}")).collect();
+            clauses.push(format!("missing {}", names.join(", ")));
         }
+        if !extra.is_empty() {
+            let names: Vec<String> = extra.iter().map(|wire| format!("{wire:?}")).collect();
+            clauses.push(format!("unexpected {}", names.join(", ")));
+        }
+        let field = extra.first().map_or_else(
+            || missing.first().map_or("", |wire| wire),
+            |wire| wire.as_str(),
+        );
+        return Err(GateFailure {
+            code: CODE_ARGUMENTS_INVALID.to_owned(),
+            field: field.to_owned(),
+            message: format!(
+                "args fields do not match the descriptor: {}",
+                clauses.join("; ")
+            ),
+        });
     }
-    // Required fields must be present.
+    let mut stripped = Map::new();
     for parameter in &descriptor.parameters {
-        if parameter.required && !stripped.contains_key(&parameter.wire) {
+        let Some(value) = map.get(&parameter.wire) else {
+            continue;
+        };
+        stripped.insert(parameter.wire.clone(), value.clone());
+        let schema = parameter
+            .schema
+            .to_schema()
+            .map_err(|message| GateFailure {
+                code: CODE_INPUT_INVALID.to_owned(),
+                field: parameter.wire.clone(),
+                message,
+            })?;
+        let violations = fr_schema::validate(&schema, value);
+        if let Some(violation) = violations.first() {
             return Err(GateFailure {
                 code: CODE_INPUT_INVALID.to_owned(),
                 field: parameter.wire.clone(),
-                message: format!("missing required key `{}`", parameter.wire),
+                message: format!("{}: {}", violation.path, violation.message),
             });
         }
     }
@@ -321,10 +350,17 @@ mod tests {
     }
 
     #[test]
-    fn undeclared_fields_are_stripped() {
+    fn undeclared_fields_are_refused_with_arguments_invalid() {
+        // dsh `assertExactArguments` rejects the key set; it does not strip an
+        // undeclared key.
         let descriptor = stream_id_descriptor();
-        let validated =
-            validate_arguments(&descriptor, &json!({"streamId": "s1", "extra": 1})).expect("valid");
+        let failure = validate_arguments(&descriptor, &json!({"streamId": "s1", "extra": 1}))
+            .expect_err("an undeclared key is refused");
+        assert_eq!(failure.code, "gateway/arguments-invalid");
+        assert_eq!(failure.field, "extra");
+        // The declared-and-valid call passes through unchanged.
+        let validated = validate_arguments(&descriptor, &json!({"streamId": "s1"}))
+            .expect("exact args validate");
         assert_eq!(
             validated.args,
             json!({"streamId": "s1"}).as_object().cloned().unwrap()
@@ -332,11 +368,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_and_mistyped_arguments_name_the_field() {
+    fn missing_is_arguments_invalid_and_a_type_is_input_invalid() {
         let descriptor = stream_id_descriptor();
+        // A missing required key is a key-set failure (arguments-invalid).
         let missing = validate_arguments(&descriptor, &json!({})).expect_err("missing");
-        assert_eq!(missing.code, "gateway/input-invalid");
+        assert_eq!(missing.code, "gateway/arguments-invalid");
         assert_eq!(missing.field, "streamId");
+        // A present-but-wrong-typed value is a schema failure (input-invalid).
         let mistyped = validate_arguments(&descriptor, &json!({"streamId": 1})).expect_err("type");
         assert_eq!(mistyped.code, "gateway/input-invalid");
         assert_eq!(mistyped.field, "streamId");

@@ -86,9 +86,13 @@ impl HostLink {
             payload.as_bytes(),
         ) {
             Ok(bytes) if bytes.is_empty() => Ok(None),
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|error| format!("credentials record reply is not JSON: {error}")),
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                // The `credentials#read-record` face answers `null` for an absent
+                // record (the absence sentinel), not a malformed record.
+                Ok(Value::Null) => Ok(None),
+                Ok(record) => Ok(Some(record)),
+                Err(error) => Err(format!("credentials record reply is not JSON: {error}")),
+            },
             Err(error) => Err(error),
         }
     }
@@ -671,6 +675,7 @@ mod tests {
         descriptor_bytes,
     };
     use serde_json::Value;
+    use std::sync::Mutex;
 
     #[test]
     fn descriptor_declares_the_w1b_row_shape() {
@@ -703,6 +708,63 @@ mod tests {
             let error = super::dispatch(&state, method, b"{}").expect_err("pre-attach refuses");
             assert!(error.contains("no attach has arrived"), "{method}: {error}");
         }
+    }
+
+    #[test]
+    fn an_absent_credential_record_reads_as_none_not_malformed() {
+        // The `credentials#read-record` face answers `null` for an absent record
+        // (the absence sentinel). A `null` reply must read as `None`, not as an
+        // "unsupported format" record — the W1-b startup crash this fixes.
+        use std::os::raw::c_void;
+
+        static REPLY: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+        unsafe extern "C" fn require(
+            _host: *mut c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let reply = REPLY.lock().expect("lock").unwrap_or(b"null");
+            if reply.len() > cap {
+                return dougong_abi::STATUS_CAPACITY;
+            }
+            // SAFETY: capacity checked; the host supplies the buffer.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            dougong_abi::STATUS_OK
+        }
+
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let link = super::HostLink::new(host);
+
+        // A `null` reply is absence: the read face answers `None`, never an
+        // "unsupported format" refusal (the W1-b startup crash this fixes).
+        *REPLY.lock().expect("lock") = Some(b"null");
+        let record = link
+            .read_record("web-connection/browser-session")
+            .expect("a null reply is a successful empty read");
+        assert!(
+            record.is_none(),
+            "an absent record reads as None: {record:?}"
+        );
+        // A real record still reads through.
+        *REPLY.lock().expect("lock") = Some(br#"{"kind":"grant","payload":{}}"#);
+        let record = link
+            .read_record("web-connection/browser-session")
+            .expect("record");
+        assert!(record.is_some(), "a real record reads through: {record:?}");
+        *REPLY.lock().expect("lock") = None;
     }
 
     #[test]

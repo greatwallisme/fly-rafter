@@ -212,6 +212,24 @@ impl RouteSnapshot {
             .map_or(BodyMode::Buffered, |route| route.body_mode)
     }
 
+    /// Every registered exact route path (the read-only snapshot face).
+    #[must_use]
+    pub fn exact_paths(&self) -> Vec<String> {
+        self.exact.keys().cloned().collect()
+    }
+
+    /// Every registered prefix route path (the read-only snapshot face).
+    #[must_use]
+    pub fn prefix_paths(&self) -> Vec<String> {
+        self.prefixes.keys().cloned().collect()
+    }
+
+    /// Every registered upgrade path (the read-only snapshot face).
+    #[must_use]
+    pub fn upgrade_paths(&self) -> Vec<String> {
+        self.upgrades.keys().cloned().collect()
+    }
+
     /// The upgrade route for one exact path.
     #[must_use]
     pub fn upgrade(&self, pathname: &str) -> Option<&UpgradeRoute> {
@@ -399,6 +417,32 @@ mod tests {
 
     fn route(kind: RouteKind, path: &str, method: u32) -> Route {
         Route::buffered(kind, path.to_owned(), endpoint(method))
+    }
+
+    #[test]
+    fn an_exact_api_route_wins_over_the_rpc_prefix() {
+        // The W2-a `/api` prefix seat must never shadow the W1-d exact routes:
+        // `/api/file` is exact, `/api/session/list` falls to the prefix.
+        let tables = RouteTables::new();
+        tables
+            .register(route(RouteKind::Exact, "/api/file", 11))
+            .expect("exact file");
+        tables
+            .register(route(RouteKind::Prefix, "/api", 12))
+            .expect("api prefix");
+        let snapshot = tables.snapshot();
+        assert_eq!(
+            snapshot.match_route("/api/file").map(|r| r.handler.method),
+            Some(11),
+            "the exact route wins"
+        );
+        assert_eq!(
+            snapshot
+                .match_route("/api/session/list")
+                .map(|r| r.handler.method),
+            Some(12),
+            "an unclaimed endpoint falls to the prefix"
+        );
     }
 
     #[test]

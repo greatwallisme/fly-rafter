@@ -149,6 +149,97 @@ fn web_assembly_boots_real_dylibs() {
     });
 }
 
+/// A web invocation whose listener binds port 0 (OS-assigned), so the
+/// assembly probes that boot in parallel never contend for the default 3080.
+fn ephemeral_port_invocation(home: &Path) -> BootInvocation {
+    let patch = home.join("ephemeral-port.patch.yml");
+    std::fs::write(
+        &patch,
+        "- id: web-entry\n  config:\n    host: 127.0.0.1\n    port: 0\n",
+    )
+    .expect("the port patch writes");
+    BootInvocation::new("web", None, vec![patch])
+}
+
+/// W2-a scenario: the gateway registers its `/api` prefix seat on the live
+/// carrier route table during the real boot (the attach moment), so an
+/// unclaimed `/api/<namespace>/<method>` request reaches the RPC seat while the
+/// W1-d exact routes stay exact (never shadowed by the prefix).
+#[test]
+fn web_assembly_registers_the_api_rpc_prefix_seat() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("rpc-seat");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        // Read the live route table through the carrier's read-only snapshot
+        // face. `emit` is a fire-and-forget dispatch (dougong vtable: the
+        // listener runs on the kernel bus, not on the emit call stack), so the
+        // gateway's attach-time `register-route` lands asynchronously after the
+        // boot returns — poll a bounded window for it, then assert.
+        let require_web_server = || {
+            live.ctx
+                .require::<Invoker>(fr_wire::services::web_server::SERVICE_NAME)
+                .expect("webServer resolves")
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (prefixes, exact) = loop {
+            let reply = require_web_server()
+                .call(
+                    fr_wire::services::web_server::METHOD_ROUTE_SNAPSHOT,
+                    b"{}".to_vec(),
+                )
+                .await
+                .expect("route snapshot answers");
+            let snapshot: serde_json::Value =
+                serde_json::from_slice(&reply).expect("snapshot JSON");
+            let prefixes: Vec<String> = snapshot["prefixes"]
+                .as_array()
+                .expect("prefixes array")
+                .iter()
+                .filter_map(|path| path.as_str().map(str::to_owned))
+                .collect();
+            let exact: Vec<String> = snapshot["exact"]
+                .as_array()
+                .expect("exact array")
+                .iter()
+                .filter_map(|path| path.as_str().map(str::to_owned))
+                .collect();
+            if prefixes.iter().any(|path| path == "/api")
+                && exact.iter().any(|path| path == "/api/file")
+            {
+                break (prefixes, exact);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the /api prefix seat and the exact routes must land: prefixes={prefixes:?} exact={exact:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert!(
+            prefixes.iter().any(|path| path == "/api"),
+            "the gateway's /api prefix seat is registered: {prefixes:?}"
+        );
+        assert!(
+            exact.iter().any(|path| path == "/api/file")
+                && exact.iter().any(|path| path == "/api/session.export"),
+            "the W1-d exact routes stay exact (not shadowed by the prefix): {exact:?}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
 /// W0 scenario: the descriptor graph has no static inject cycle between the
 /// four web faces. The loader document carries no inject edges (the runtime
 /// descriptor does), so the probe reads each artifact's declared constant

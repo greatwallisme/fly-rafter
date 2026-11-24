@@ -158,6 +158,7 @@ mod tests {
             query: String::new(),
             headers: Vec::new(),
             body: String::new(),
+            peer: None,
         }
     }
 

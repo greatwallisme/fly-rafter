@@ -30,6 +30,15 @@ pub struct RouteRequest {
     /// The request body, base64-encoded (empty when absent).
     #[serde(default)]
     pub body: String,
+    /// The Peer the carrier admitted this request as (the `/api` RPC seat's
+    /// identity source; a route handler ignores it). Absent for an index or
+    /// static request and for every scripted test document.
+    ///
+    /// The carrier fills this from the `connection#admit` verdict, so the
+    /// gateway never has to re-authenticate a cookie and never trusts a
+    /// request-body claim (appendix v3 §8.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<serde_json::Value>,
 }
 
 impl RouteRequest {
@@ -209,6 +218,7 @@ mod tests {
             query: "path=%2Ftmp%2Fa%20b&x=1&x=2&name=a+b".to_owned(),
             headers: Vec::new(),
             body: String::new(),
+            peer: None,
         };
         assert_eq!(request.query_param("path").as_deref(), Some("/tmp/a b"));
         assert_eq!(request.query_param("x").as_deref(), Some("2"), "last wins");

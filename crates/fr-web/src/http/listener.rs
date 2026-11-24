@@ -465,22 +465,30 @@ fn request_loop(
         // The gate is expressed on the head alone (the handler body is read
         // after the admit passes). Only the /api prefix is gated here: the
         // `/connect` exchange and the index gate carry their own auth.
+        let mut admitted_peer: Option<serde_json::Value> = None;
         if is_api_path(&decoded)
-            && let Some(early) = early_api_gate(shared, &head, &decoded, &query)
+            && let Some(gate) = early_api_gate(shared, &head, &decoded, &query)
         {
-            match early {
-                Dispatch::Detached => return Ok(()),
-                // `early_api_gate` answers only whole-body refusals (401/403/413).
-                Dispatch::Reply(response) | Dispatch::Streamed(response, _) => {
-                    write_response(stream, &head, shared.config.gzip.as_ref(), response)
-                        .map_err(|error| format!("response write: {error}"))?;
+            match gate {
+                Ok(peer) => admitted_peer = Some(peer),
+                Err(refusal) => {
+                    match refusal {
+                        Dispatch::Detached => return Ok(()),
+                        // `early_api_gate` answers only whole-body refusals
+                        // (401/403/413).
+                        Dispatch::Reply(response) | Dispatch::Streamed(response, _) => {
+                            write_response(stream, &head, shared.config.gzip.as_ref(), response)
+                                .map_err(|error| format!("response write: {error}"))?;
+                        }
+                    }
+                    // A refused `/api` request never read its body, so the
+                    // connection cannot carry another request without a framing
+                    // desync: destroy it rather than reuse it (the buffered 413
+                    // arm also answered `connection: close`). The client
+                    // reconnects.
+                    return Ok(());
                 }
             }
-            // A refused `/api` request never read its body, so the connection
-            // cannot carry another request without a framing desync: destroy it
-            // rather than reuse it (the buffered 413 arm also answered
-            // `connection: close`). The client reconnects.
-            return Ok(());
         }
         stream.set_read_timeout(Some(shared.limits.keep_alive));
         let body_limits = resolve_body_limits(shared, &decoded);
@@ -533,6 +541,7 @@ fn request_loop(
             query,
             headers: head.headers.clone(),
             body: base64_encode(&body),
+            peer: admitted_peer,
         };
         // `stream` is borrowed for the request read above; re-borrow it after
         // the dispatch (which may have taken it into an upgrade loop).
@@ -769,7 +778,12 @@ fn connect_route(shared: &Shared, request: &RouteRequest, pathname: &str, query:
 /// skips the body); `None` when admitted (the caller then reads the body and
 /// dispatches to `api_route`). A carrier with no connection link is not an
 /// `/api` seat (the caller already checks `connection_snapshot`).
-fn early_api_gate(shared: &Shared, head: &Head, pathname: &str, query: &str) -> Option<Dispatch> {
+fn early_api_gate(
+    shared: &Shared,
+    head: &Head,
+    pathname: &str,
+    query: &str,
+) -> Option<Result<serde_json::Value, Dispatch>> {
     let link = shared.connection_snapshot()?;
     let document = request_document(
         &head.method,
@@ -780,9 +794,9 @@ fn early_api_gate(shared: &Shared, head: &Head, pathname: &str, query: &str) -> 
         now_millis(),
     );
     match link.admit(&document) {
-        Ok(Admit::Forbidden) => Some(Dispatch::Reply(Response::status_only(403))),
-        Ok(Admit::Unauthenticated) => Some(Dispatch::Reply(Response::status_only(401))),
-        Ok(Admit::Peer(_)) => {
+        Ok(Admit::Forbidden) => Some(Err(Dispatch::Reply(Response::status_only(403)))),
+        Ok(Admit::Unauthenticated) => Some(Err(Dispatch::Reply(Response::status_only(401)))),
+        Ok(Admit::Peer(peer)) => {
             if let Ok(limits) = link.limits() {
                 let declared = head
                     .header("content-length")
@@ -792,14 +806,17 @@ fn early_api_gate(shared: &Shared, head: &Head, pathname: &str, query: &str) -> 
                     response
                         .headers
                         .push(("connection".to_owned(), "close".to_owned()));
-                    return Some(Dispatch::Reply(response));
+                    return Some(Err(Dispatch::Reply(response)));
                 }
             }
-            None
+            // The admitted Peer travels with the request document so the RPC
+            // seat (REQ-FR-WEB-RPC-3) never re-authenticates a cookie and never
+            // trusts a request-body identity claim.
+            Some(Ok(peer))
         }
         Err(message) => {
             shared.warn(&format!("webserver: admit face failed: {message}"));
-            Some(Dispatch::Reply(Response::status_only(401)))
+            Some(Err(Dispatch::Reply(Response::status_only(401))))
         }
     }
 }

@@ -1656,6 +1656,12 @@ pub mod web_server {
     pub const METHOD_ADD_TAP: u32 = 17;
     /// Render one index body (the structured rows and taps).
     pub const METHOD_RENDER_INDEX: u32 = 18;
+    /// The read-only route-table snapshot.
+    ///
+    /// `{}` → `{exact: [path...], prefixes: [path...], upgrades: [path...]}`;
+    /// the W2-a assembly probe reads it to prove the gateway's `/api` seat is
+    /// registered on the live table.
+    pub const METHOD_ROUTE_SNAPSHOT: u32 = 19;
 }
 
 /// The `'webApp'` service face (owner crate `fr-web`, appendix v3 §9.1).
@@ -1744,6 +1750,13 @@ pub mod typert_gateway {
     /// `{}` → `{heartbeatIntervalMs, streamInboxBytes}` — the transport tuning
     /// the carrier arms its mux socket from (the gateway row's config).
     pub const METHOD_MUX_CONFIG: u32 = 8;
+    /// One unary RPC dispatch on the `/api` prefix seat: the `RouteRequest`
+    /// document in, one `RouteReply` out (appendix v3 §8.6).
+    ///
+    /// The gateway registers the `/api` prefix route itself (W2-a), so the
+    /// carrier hands it every `/api` request no exact route claims; the shell
+    /// answers the `{type:'server-response',rpcId,result}` projection.
+    pub const METHOD_RPC_DISPATCH: u32 = 9;
 }
 
 /// The `'webApi'` marker service face (owner crate `fr-web-api`,
@@ -1773,6 +1786,10 @@ pub mod web_api {
     /// Register the exact routes this artifact owns on the carrier's
     /// `webServer` (the attach handshake; `{}` → `{registered: n}`).
     pub const METHOD_REGISTER_ROUTES: u32 = 5;
+    /// One aggregated unary RPC call (the W2-a dispatch bridge): the gateway
+    /// hands `{endpoint, args, principal, rpcId}` and the aggregate adapter
+    /// answers `{ok:true, value?, attachments?}` or `{ok:false, error}`.
+    pub const METHOD_RPC_CALL: u32 = 6;
     /// The path `/api/file` (the inline file/image read).
     pub const PATH_FILE: &str = "/api/file";
     /// The path `/api/session.export` (the session-log ZIP).

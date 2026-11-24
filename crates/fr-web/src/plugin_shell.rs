@@ -46,6 +46,8 @@ pub const METHOD_ADOPT_FACTS: u32 = 2;
 pub const METHOD_LISTEN: u32 = 10;
 /// Method selector (`webServer`): the bound port, origin, and protocol.
 pub const METHOD_INFO: u32 = 11;
+/// Method selector (`webServer`): the read-only route-table snapshot.
+pub const METHOD_ROUTE_SNAPSHOT: u32 = fr_wire::services::web_server::METHOD_ROUTE_SNAPSHOT;
 /// Method selector (`webServer`): register one named route.
 pub const METHOD_REGISTER_ROUTE: u32 = fr_wire::services::web_server::METHOD_REGISTER_ROUTE;
 /// Method selector (`webServer`): register one exact-path upgrade route.
@@ -62,7 +64,7 @@ pub const METHOD_ADD_TAP: u32 = fr_wire::services::web_server::METHOD_ADD_TAP;
 /// and taps, without the static base tag).
 pub const METHOD_RENDER_INDEX: u32 = fr_wire::services::web_server::METHOD_RENDER_INDEX;
 /// Method selector (`webServer`): stop the listener (idempotent).
-pub const METHOD_STOP: u32 = 19;
+pub const METHOD_STOP: u32 = 20;
 
 /// The one listener the shell owns (W1-a serves one bind per activation).
 #[derive(Debug, Default)]
@@ -191,6 +193,48 @@ impl ShellState {
                 "fr-web emit {event} failed with host status {status}"
             ))
         }
+    }
+
+    /// Grants the `webServer` face to the two artifacts that register routes on
+    /// this owner at activation time (the W1-d exact routes and the W2-a `/api`
+    /// RPC seat).
+    ///
+    /// The grant is the sanctioned narrow capability (dougong D31): a consumer
+    /// row carries no static `webServer` inject edge, so without this grant its
+    /// `register-route` call is refused `undeclared_dependency`. The grant must
+    /// precede the attach emit, because the listeners run inside `emit`.
+    ///
+    /// # Errors
+    ///
+    /// A missing vtable or a refused grant fails the activation (a silently
+    /// ungranted face would leave the routes missing).
+    fn grant_owner_faces(&self) -> Result<(), String> {
+        let host = self.host.ok_or("fr-web grant: no host vtable copied")?;
+        // The grant target is a *service name* (dougong resolves it to the
+        // committed provider activation), not a plugin row id.
+        for target in [
+            fr_wire::services::web_api::SERVICE_NAME,
+            fr_wire::services::typert_gateway::SERVICE_NAME,
+        ] {
+            let granted = fr_wire::services::web_server::SERVICE_NAME;
+            // SAFETY: the copied vtable is live until teardown; both names are
+            // read-only for the call.
+            let status = unsafe {
+                (host.grant)(
+                    host.host_handle,
+                    target.as_ptr(),
+                    target.len(),
+                    granted.as_ptr(),
+                    granted.len(),
+                )
+            };
+            if status != STATUS_OK {
+                return Err(format!(
+                    "grant {granted} to {target} failed with host status {status}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Builds the attach payload from the captured setup config: the listener
@@ -366,6 +410,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_LISTEN => listen(state, payload),
         METHOD_INFO => info(state),
         METHOD_STOP => stop(state),
+        METHOD_ROUTE_SNAPSHOT => route_snapshot(state),
         METHOD_REGISTER_ROUTE
         | METHOD_REGISTER_UPGRADE
         | METHOD_CLAIM_FALLBACK
@@ -416,6 +461,13 @@ fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         let attach = state.attach_payload();
         state.emit(fr_wire::services::WEB_ATTACH_EVENT, &attach)?;
         state.install_connection_link()?;
+        // `emit` is fire-and-forget but the listener runs synchronously inside
+        // it (the kernel dispatches on the emit call), so the `webServer`
+        // grant must be in place BEFORE the event fires: the API row's attach
+        // handler calls `webServer#register-route` and a grant that arrives
+        // after the event is too late. Grant both web faces that register on
+        // this owner now (the API routes and the gateway `/api` seat).
+        state.grant_owner_faces()?;
         // Emit the API attach so `fr-web-api` grants its face and registers the
         // exact routes on this now-committed webServer owner (the same lazy
         // pattern; the api row carries no static webServer edge). The listener
@@ -503,6 +555,19 @@ fn info(state: &ShellState) -> Result<Vec<u8>, String> {
     });
     drop(slot);
     serde_json::to_vec(&reply).map_err(|error| format!("info reply encode: {error}"))
+}
+
+/// The read-only route-table snapshot (`{exact, prefixes, upgrades}`): the W2-a
+/// assembly probe reads it to prove the gateway's `/api` prefix seat landed on
+/// the live table without shadowing any exact route.
+fn route_snapshot(state: &ShellState) -> Result<Vec<u8>, String> {
+    let snapshot = state.tables()?.snapshot();
+    serde_json::to_vec(&json!({
+        "exact": snapshot.exact_paths(),
+        "prefixes": snapshot.prefix_paths(),
+        "upgrades": snapshot.upgrade_paths(),
+    }))
+    .map_err(|error| format!("route snapshot reply encode: {error}"))
 }
 
 fn stop(state: &ShellState) -> Result<Vec<u8>, String> {
@@ -763,6 +828,55 @@ mod tests {
             serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
+    }
+
+    #[test]
+    fn the_web_owner_grants_the_server_face_to_its_route_owners() {
+        // The W2-a assembly fix: the owner must grant `webServer` to the two
+        // rows that register routes on it. A consumer row carries no static
+        // `webServer` inject edge, so without this grant its `register-route`
+        // is refused `undeclared_dependency` on the real host (the bug the
+        // e2e probe caught).
+        use std::os::raw::c_void;
+        use std::sync::Mutex;
+
+        static GRANTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn grant(
+            _host: *mut c_void,
+            target: *const u8,
+            target_len: usize,
+            granted: *const u8,
+            granted_len: usize,
+        ) -> i32 {
+            // SAFETY: the host passes valid byte buffers for their lengths.
+            let target = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(target, target_len))
+            };
+            // SAFETY: same contract as the target slice.
+            let granted = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(granted, granted_len))
+            };
+            GRANTS
+                .lock()
+                .expect("lock")
+                .push((target.to_owned(), granted.to_owned()));
+            dougong_abi::STATUS_OK
+        }
+        GRANTS.lock().expect("lock").clear();
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            grant,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::new(Some(host));
+        state.grant_owner_faces().expect("grants succeed");
+        let grants = GRANTS.lock().expect("lock").clone();
+        for target in ["webApi", "typertGateway"] {
+            assert!(
+                grants.iter().any(|(t, g)| t == target && g == "webServer"),
+                "webServer must be granted to {target}: {grants:?}"
+            );
+        }
     }
 
     #[test]

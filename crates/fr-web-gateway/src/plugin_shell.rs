@@ -27,6 +27,8 @@ use crate::schema_gate::EndpointDescriptor;
 use fr_wire::access::{DecideRequest, PolicyDecision, Principal, Resource, ResourceResolution};
 
 use crate::access::Decider;
+use crate::rpc::{self, Seat, SeatOutcome};
+use crate::wire_faces::{Vtable, WireDecider, WireResourceReader, WireRpcCaller};
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-web-gateway";
@@ -56,6 +58,12 @@ pub const METHOD_HAS_LIVE_CLIENT: u32 = fr_wire::services::typert_gateway::METHO
 pub const METHOD_MUX_CLOSE: u32 = fr_wire::services::typert_gateway::METHOD_MUX_CLOSE;
 /// Method selector: the mux transport tuning the carrier arms its socket from.
 pub const METHOD_MUX_CONFIG: u32 = fr_wire::services::typert_gateway::METHOD_MUX_CONFIG;
+/// Method selector: the `/api` unary RPC seat (one `RouteRequest` in, one
+/// `RouteReply` out).
+pub const METHOD_RPC_DISPATCH: u32 = fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH;
+
+/// The `web/api/attach` listener id the descriptor binds.
+const EVENT_API_ATTACH: u32 = 1;
 
 /// One gate: the mux table + the event hub + the descriptor/event registries
 /// under one lock so a frame round trip is atomic.
@@ -87,7 +95,9 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": {},
+        // The entry emits `web/api/attach` once the listener is bound, so this
+        // artifact registers its `/api` prefix seat on a live route table.
+        "listen": { fr_wire::services::WEB_API_ATTACH_EVENT: EVENT_API_ATTACH },
     })
     .to_string()
 }
@@ -140,8 +150,42 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_HAS_LIVE_CLIENT => has_live_client(state),
         METHOD_MUX_CLOSE => mux_close(state, payload),
         METHOD_MUX_CONFIG => mux_config(state),
+        METHOD_RPC_DISPATCH => rpc_dispatch(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
+}
+
+/// Serves one `/api` unary RPC request through the seat (REQ-FR-WEB-RPC).
+///
+/// The descriptor lookup reads the gateway's registered descriptors, the
+/// decider is the real `remoteAccess` service, the caller is the `webApi`
+/// aggregate adapter, and the reader is the descriptor-declared face — all over
+/// the one copied vtable.
+fn rpc_dispatch(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: fr_wire::web::RouteRequest =
+        serde_json::from_slice(payload).map_err(|error| format!("rpc dispatch decode: {error}"))?;
+    let reply = {
+        let gateway = state.gateway();
+        let lookup = |namespace: &str, method: &str| {
+            gateway
+                .descriptors
+                .get(&fr_wire::web_rpc::endpoint_name(namespace, method))
+                .cloned()
+        };
+        let host = state.host.ok_or("rpc dispatch: no host vtable copied")?;
+        let decider = WireDecider { host: Vtable(host) };
+        let caller = WireRpcCaller { host: Vtable(host) };
+        let reader = WireResourceReader { host: Vtable(host) };
+        let seat = Seat {
+            descriptors: &lookup,
+            decider: &decider,
+            caller: &caller,
+            reader: &reader,
+        };
+        rpc::serve(&seat, &request)
+    };
+    let SeatOutcome::Reply(reply) = reply;
+    serde_json::to_vec(&reply).map_err(|error| format!("rpc dispatch reply encode: {error}"))
 }
 
 fn describe() -> Result<Vec<u8>, String> {
@@ -273,10 +317,17 @@ fn register_endpoint(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, Stri
         parameter.schema.to_schema()?;
     }
     let action = crate::schema_gate::endpoint_action(&descriptor);
-    state
-        .gateway()
-        .descriptors
-        .insert(action.clone(), descriptor);
+    {
+        let mut gateway = state.gateway();
+        // A duplicate registration is an activation error, never a silent
+        // overwrite (two adapters claiming one endpoint is a wiring bug).
+        if gateway.descriptors.contains_key(&action) {
+            return Err(format!(
+                "endpoint {action} is already registered (a duplicate registration is an activation error)"
+            ));
+        }
+        gateway.descriptors.insert(action.clone(), descriptor);
+    }
     serde_json::to_vec(&json!({ "registered": action }))
         .map_err(|error| format!("endpoint reply encode: {error}"))
 }
@@ -562,19 +613,93 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
     _in_data: *const u8,
     _in_len: usize,
     _next_available: u32,
-    _out: *mut u8,
-    _cap: usize,
-    _out_len: *mut usize,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared (the registration face replaces the event).
-    STATUS_FAILED
+    if handle.is_null() || event != EVENT_API_ATTACH {
+        return STATUS_FAILED;
+    }
+    // SAFETY: the handle was produced by `setup` and stays valid until
+    // `teardown`; the host serializes calls per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    match register_api_seat(state) {
+        Ok(()) => {
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(br#"{"registered":true}"#, out, cap, out_len) };
+            STATUS_OK
+        }
+        Err(error) => {
+            // The dylib ABI carries no refusal text (the fr-web-api attach
+            // precedent): the reason must reach stderr.
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "{PLUGIN_NAME}: /api seat attach failed: {error}"
+            );
+            let body = json!({ "error": error }).to_string();
+            // SAFETY: host buffer contract.
+            let _ = unsafe { write_out(body.as_bytes(), out, cap, out_len) };
+            STATUS_FAILED
+        }
+    }
+}
+
+/// Registers the `/api` prefix seat on the carrier's `webServer` (the
+/// `web/api/attach` moment: the listener is bound and the route table is live).
+///
+/// # Errors
+///
+/// A missing vtable or a refused registration.
+fn register_api_seat(state: &ShellState) -> Result<(), String> {
+    let host = state
+        .host
+        .ok_or("gateway /api seat: no host vtable copied")?;
+    // The carrier (`fr-web`, the `webServer` owner) dispatches every `/api`
+    // request that no exact route claims to this seat's handler endpoint, so it
+    // must be authorized to `require` the `typertGateway` face. A grant flows
+    // from the provider (this row owns `typertGateway`) to the consumer, and it
+    // must land before the route is registered so the first request sees it.
+    let granted = fr_wire::services::typert_gateway::SERVICE_NAME;
+    let target = fr_wire::services::web_server::SERVICE_NAME;
+    // SAFETY: the copied vtable is live until teardown; both names are read-only
+    // for the call.
+    let status = unsafe {
+        (host.grant)(
+            host.host_handle,
+            target.as_ptr(),
+            target.len(),
+            granted.as_ptr(),
+            granted.len(),
+        )
+    };
+    if status != dougong_abi::STATUS_OK {
+        return Err(format!(
+            "grant {granted} to {target} failed with host status {status}"
+        ));
+    }
+    let request = json!({
+        "kind": "prefix",
+        "path": crate::rpc::API_PREFIX,
+        "handler": { "service": PROVIDED_SERVICES[0], "method": METHOD_RPC_DISPATCH },
+        "bodyMode": "buffered",
+    });
+    let bytes =
+        serde_json::to_vec(&request).map_err(|error| format!("register-route encode: {error}"))?;
+    crate::wire_faces::require(
+        &host,
+        fr_wire::services::web_server::SERVICE_NAME,
+        fr_wire::services::web_server::METHOD_REGISTER_ROUTE,
+        &bytes,
+    )?;
+    Ok(())
 }
 
 const unsafe extern "C" fn on_next(
@@ -668,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn register_endpoint_rejects_unknown_wire_kind() {
+    fn descriptor_registration_rejects_an_unknown_wire_kind() {
         let payload = serde_json::json!({
             "namespace": "session",
             "method": "list",
@@ -677,6 +802,26 @@ mod tests {
         .to_string();
         dispatch(&state(), METHOD_REGISTER_ENDPOINT, payload.as_bytes())
             .expect_err("unknown wire kind");
+    }
+
+    #[test]
+    fn duplicate_descriptor_registration_fails() {
+        let state = state();
+        let payload = serde_json::json!({
+            "namespace": "session",
+            "method": "list",
+            "mode": "unary",
+            "parameters": []
+        })
+        .to_string();
+        dispatch(&state, METHOD_REGISTER_ENDPOINT, payload.as_bytes()).expect("first registration");
+        let error = dispatch(&state, METHOD_REGISTER_ENDPOINT, payload.as_bytes())
+            .expect_err("a duplicate registration is an activation error");
+        assert!(error.contains("already registered"), "{error}");
+        // The first descriptor survives: the registry still holds exactly the
+        // one `session/list` key after the refused duplicate.
+        assert_eq!(state.gateway().descriptors.len(), 1);
+        assert!(state.gateway().descriptors.contains_key("session/list"));
     }
 
     #[test]

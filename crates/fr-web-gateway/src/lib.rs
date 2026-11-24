@@ -8,7 +8,8 @@
 //! carrier must write plus an optional close instruction. The schema gate
 //! ([`schema_gate`]) validates the exact named arguments through `fr-schema`,
 //! and [`access`] runs the access decision point before any lookup resolves.
-//! RPC method registration and the business dispatch bridge land with W1-d.
+//! The unary RPC seat ([`rpc`]) adds the `/api` envelope + schema + access +
+//! aggregate dispatch bridge (REQ-FR-WEB-RPC).
 
 pub mod access;
 pub mod events;
@@ -16,7 +17,9 @@ pub mod frames;
 pub mod mux;
 pub mod plugin_shell;
 pub mod resource_reader;
+pub mod rpc;
 pub mod schema_gate;
+pub mod wire_faces;
 
 pub use frames::{
     CLOSE_BINARY, CLOSE_INVALID, ClientFrame, REASON_BINARY, REASON_INVALID, RemoteStreamFailure,

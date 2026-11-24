@@ -63,6 +63,8 @@ pub const METHOD_CANCEL_BODY: u32 = web_api::METHOD_CANCEL_BODY;
 pub const METHOD_BODY_FRAME: u32 = web_api::METHOD_BODY_FRAME;
 /// Method selector: register the exact routes on the carrier.
 pub const METHOD_REGISTER_ROUTES: u32 = web_api::METHOD_REGISTER_ROUTES;
+/// Method selector: one aggregated unary RPC call (the W2-a dispatch bridge).
+pub const METHOD_RPC_CALL: u32 = web_api::METHOD_RPC_CALL;
 
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
@@ -151,8 +153,31 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_CANCEL_BODY => cancel_body(state, payload),
         METHOD_BODY_FRAME => body_frame(payload),
         METHOD_REGISTER_ROUTES => register_routes(state),
+        METHOD_RPC_CALL => rpc_call(payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
+}
+
+/// One aggregated unary RPC call (REQ-FR-WEB-RPC-4).
+///
+/// W2-a delivers the transport skeleton only: the aggregate adapter has no
+/// business namespace yet, so every endpoint answers `gateway/invocation-
+/// unavailable` truthfully rather than fabricating a value. The session and
+/// roster namespaces land in later slices and take over this dispatch.
+fn rpc_call(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("rpc-call decode: {error}"))?;
+    let endpoint = document
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "rpc-call payload carries no endpoint".to_owned())?;
+    let error = fr_wire::web_rpc::RpcError::at_endpoint(
+        fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+        endpoint,
+        "this build exports no such method",
+    );
+    serde_json::to_vec(&fr_wire::web_rpc::RpcResult::failure(error))
+        .map_err(|error| format!("rpc-call reply encode: {error}"))
 }
 
 fn describe() -> Result<Vec<u8>, String> {
@@ -389,10 +414,21 @@ pub fn host_name() -> String {
 /// grant is mandatory: `fr-web` would otherwise call an ungranted endpoint).
 fn attach(state: &mut ShellState) -> Result<(), String> {
     let link = link_of(state)?;
-    // Grant the webApi face to the now-committed webServer owner BEFORE
-    // registering, so a failed grant leaves no half-built state.
+    // Grant the webApi face to the two committed owners BEFORE registering, so
+    // a failed grant leaves no half-built state: `webServer` calls the exact
+    // route handlers, and `typertGateway` (the RPC seat) calls `rpc-call`.
+    //
+    // A grant authorizes a *consumer* of a service this artifact provides, so
+    // these two are correct (this row owns `webApi`). The reverse grant — this
+    // row requiring `webServer` — is the owner's to issue: `fr-web` grants
+    // `webServer` to this row before it fires the attach event, because
+    // `register_on_carrier` below calls `webServer#register-route`.
     link.grant(
         fr_wire::services::web_server::SERVICE_NAME,
+        PROVIDED_SERVICES[0],
+    )?;
+    link.grant(
+        fr_wire::services::typert_gateway::SERVICE_NAME,
         PROVIDED_SERVICES[0],
     )?;
     register_on_carrier(state)?;
@@ -591,6 +627,123 @@ mod tests {
     }
 
     #[test]
+    fn unimplemented_namespaces_answer_invocation_unavailable() {
+        // W2-a delivers the transport skeleton only: every endpoint answers the
+        // truthful `gateway/invocation-unavailable`, never a fabricated value.
+        let payload = serde_json::json!({
+            "endpoint": "session/list",
+            "args": {},
+            "principal": {"kind": "owner"},
+            "rpcId": "r1",
+        })
+        .to_string();
+        let reply = dispatch(&bare_state(), super::METHOD_RPC_CALL, payload.as_bytes())
+            .expect("rpc-call answers");
+        let result: Value = serde_json::from_slice(&reply).expect("result JSON");
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["code"], "gateway/invocation-unavailable");
+        assert_eq!(result["error"]["details"]["endpoint"], "session/list");
+        assert!(result.get("value").is_none(), "no fabricated value");
+    }
+
+    #[test]
+    fn the_rpc_call_face_is_registered_after_the_grant() {
+        // A real vtable with a fake grant+require: the attach must `grant`
+        // `webApi` to `typertGateway` BEFORE it starts registering routes, so
+        // the gateway's later `webApi#rpc-call` require is authorized.
+        use std::sync::Mutex;
+
+        // The call log records `("grant", target)` and `("require", service)`.
+        // The entry functions are declared first (items precede statements), and
+        // they share this process-global log.
+        static LOG: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+        unsafe extern "C" fn grant(
+            _host: *mut std::os::raw::c_void,
+            target: *const u8,
+            target_len: usize,
+            granted: *const u8,
+            granted_len: usize,
+        ) -> i32 {
+            // SAFETY: the host passes valid byte buffers for their lengths.
+            let target = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(target, target_len))
+            };
+            // SAFETY: same contract as the target slice.
+            let granted = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(granted, granted_len))
+            };
+            LOG.lock()
+                .expect("lock")
+                .push(("grant".to_owned(), format!("{target}<-{granted}")));
+            0
+        }
+
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            service: *const u8,
+            service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the host passes valid byte buffers for their lengths.
+            let service = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+            };
+            LOG.lock()
+                .expect("lock")
+                .push(("require".to_owned(), service.to_owned()));
+            // Answer a benign `{"registered":true}` document.
+            let reply = br#"{"registered":true}"#;
+            if reply.len() > cap {
+                return 1; // STATUS_CAPACITY
+            }
+            // SAFETY: capacity was checked; the lengths are the host's contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(reply.as_ptr(), out_buf, reply.len());
+                *out_len = reply.len();
+            }
+            0
+        }
+
+        LOG.lock().expect("lock").clear();
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            grant,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let mut state = ShellState::new(Some(host), Value::Null);
+        super::attach(&mut state).expect("attach succeeds");
+
+        let log = LOG.lock().expect("lock").clone();
+        // Every grant precedes every require (the ordering invariant).
+        let first_require = log.iter().position(|(kind, _)| kind == "require");
+        let last_grant = log.iter().rposition(|(kind, _)| kind == "grant");
+        if let (Some(first_require), Some(last_grant)) = (first_require, last_grant) {
+            assert!(
+                last_grant < first_require,
+                "grants precede registrations: {log:?}"
+            );
+        }
+        // Both owners are granted, and the gateway owner is one of them.
+        assert!(
+            log.iter()
+                .any(|(kind, who)| kind == "grant" && who == "typertGateway<-webApi"),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|(kind, who)| kind == "grant" && who == "webServer<-webApi"),
+            "{log:?}"
+        );
+    }
+
+    #[test]
     fn describe_reports_the_first_provided_service() {
         let reply = dispatch(&bare_state(), 0, b"").expect("describe succeeds");
         let value: Value = serde_json::from_slice(&reply).expect("describe is JSON");
@@ -712,6 +865,7 @@ mod tests {
             query: "sessionId=s1".to_owned(),
             headers: Vec::new(),
             body: String::new(),
+            peer: None,
         };
         let reply = export_reply(&state, &FakeSession, &head);
         assert_eq!(reply.status, 200);

@@ -328,6 +328,7 @@ pub fn parse_export_query(query: &str) -> Result<ExportQuery, ExportFailure> {
         query: query.to_owned(),
         headers: Vec::new(),
         body: String::new(),
+        peer: None,
     };
     let session_id = request.query_param("sessionId").unwrap_or_default();
     if session_id.is_empty() {
