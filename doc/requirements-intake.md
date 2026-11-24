@@ -8287,7 +8287,7 @@ Web 是第五入口（M5，能力清单级）。PRD 18.5 明确：动工前另�
 - [REQ-FR-WEB-5] RPC 方法面 MUST（附录 §8、§11.2–§11.5，fr-web-api 承载；exact 路由见 REQ-FR-WEB-API）：session namespace 19 方法（list/search/page/projections/follow stream/control stream/create/rename/fork/prompt/cancel/updateQueue/selectModel/modelCatalog/initializeDefaultModel/attachment/canOpenWorkspacePath/openWorkspacePath/workspacePathApplications；`session.fork` 迁移未完成 → `session/migration-required`、`cancel` 不丢 pending inbox、`session.list` 的 `cursor` 保留未用）；`commands.execute`（不是 `commands.run`）、`goals.*` 七方法、`userQuestions.answer`+`attachWait`、`fileReferences.list`、`skills.list`、`permissionPresets.catalog`；上传两路 `fileUploads.upload`（unary base64）+`POST /api/session/uploadFileBinary`（raw streaming）写 fr-attachment content-addressed 存储返回 staged receipt（由后续 prompt/execute 认领）；roster 12 namespace 按附录 §11.4 全量端点面（terminal/job/workspace/workspaceFiles/schedule/subagents/directoryPicker/messageFeedback/sessionFeedback/sessionReferenceResolver/officeToPdf/pluginManager/pluginInventory/pluginRegistryProbe）；`pluginManager` 的 install/remove/version-exemption 族按 PRD 19.2 条 26 返回 fr 结构化拒绝（不伪造 npm 安装能力）；binary 结果按 multipart 投影；`/api` unary 传输骨架（信封/描述符校验/access 决策/聚合派发/结果投影）见 REQ-FR-WEB-RPC。
 - [REQ-FR-WEB-6] 事件白名单与桥 MUST（附录 §11.8 全 28 条审计为准）：`approval/request` 与 `user-questions/request` 是 waterfall-only（fr-approval 当前 service answerer、fr-tools-builtin user-questions 需新增事件桥：answerer 请求经 `$events` 下发、等 `$events/result` 应答，fail-closed——应答链断裂 → `'unavailable'`）；`userQuestions.answer`（unary）+`attachWait`（stream）负责 continued 路径（超时 `ASK_TIMED_OUT` 同语义）；api-session/* 五事件、settings/document-updated、schedule/changed 由 fr 侧新发射；`llm/adapters-updated` 在 fr-llm 新增 emit（W3 钉测）或经用户裁决登记死源；死源/排除条目（agent-preset/selected 落地前、deepseek-account/*、cordis/*、permission-presets/catalog-changed、plugin-manager/*、plugin-market/changed）不写进客户端类型、不伪造发射。
 - [REQ-FR-WEB-7] settings/credentials/llm/agentPresets 面 MUST（附录 §8.4）：`fr-settings` 新建（describe 返回命名空间/字段/版本；update/replace/mutate 带 `expectedRevision` 乐观并发；openSettingsDocument；`settings/document-updated` 写入后发射；命名空间覆盖 general/models/agent-loop/shell/subagent/web-search/session-log/plugins——具体清单 W3 合同定）；credentials describe(掩码)/set/unset；llm listProviders/listConfigurableProviders/remoteDiscoverModels；agentPresets（fr 无 preset 注册表时该 namespace 为死源如实、不写进 M5 验收）。
-- [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13）：`web/` 工程 React 18 + Vite 6 + TypeScript（产物 `web/dist`、生产入口 `FR_WEB_DIST`）；组件真源=静态样本页（doc/appendix-web-sample/，DOM/令牌/几何逐值、样本不得引入 dsh 没有的交互语义、实现不得偏离样本几何与令牌）；传输客户端=fetch POST RPC+WS mux+恢复梯（500ms→1s→2s→4s→8s→10s 封顶持续、50–100% jitter、ready warn 3s 不取消、timeout 15s abort、`$events` 唯一 generation 源、ended/错误/非 ready 开场/畸形帧任一 → generation 失效重连）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
+- [REQ-FR-WEB-9] 前端与验收 MUST（附录 §10、§13，前端工程/传输/组件三切片见 REQ-FR-WEB-FRONTEND / REQ-FR-WEB-TRANSPORT / REQ-FR-WEB-COMPONENTS）：组件真源=静态样本页（doc/appendix-web-sample/，样本不得引入 dsh 没有的交互语义）；前端构建走独立 `scripts/check-web.sh`（不折进 Rust check.sh）；Playwright e2e 覆盖 PRD 18.5 九项+roster 面+TLS 一次 https 会话+反代部署面（W6）；M5 验收=附录 §13 九条（完整 turn 流式、审批/提问 fail-closed 实测、与 headless 会话日志逐事件同型、安全面钉测全绿、settings 面、附件面、roster 面逐个、Playwright、四关全绿+code-review high 收口）。
 
 ## Scenarios
 
@@ -8364,17 +8364,12 @@ Rule: REQ-FR-WEB-7 — settings 面
   当 调用时
   那么 正确=写入并 bump revision、写入后发射 `settings/document-updated`；过期=结构化冲突拒绝；`describe` 返回命名空间/字段/版本；`openSettingsDocument` 打开底层文档
 
-Rule: REQ-FR-WEB-9 — 前端与恢复梯
-
-场景: 恢复梯全数值
-  假设 mux 连接分别在第 1/3/7 次失败后恢复、ready warn 3s 到、连接 15s 未 ready、收到 ended/畸形帧/非 ready 开场
-  当 重连计时
-  那么 退避 500ms→1s→2s→4s→8s→10s 封顶持续+50–100% jitter；warn 3s 只告警不取消；15s abort；四类失效任一 → generation 失效重连；`$events` 是唯一 generation 源
+Rule: REQ-FR-WEB-9 — 前端与验收收口（工程/传输/组件三切片见各自需求）
 
 场景: 样本页契约
   假设 样本页新增面（plan/goal/fork/attach/slash/roster 全量）
   当 与 dsh 对位组件对照时
-  那么 DOM 结构/令牌/几何逐值转写、不引入 dsh 没有的交互语义；`web/` 实现不得偏离样本几何与令牌；构建走独立 `scripts/check-web.sh`
+  那么 DOM 结构/令牌/几何逐值转写、不引入 dsh 没有的交互语义；构建走独立 `scripts/check-web.sh`（几何/令牌对齐由每片 code-review 人工对照，2026-11-24 用户裁决）
 
 ## Dependencies
 
@@ -9507,4 +9502,239 @@ Rule: REQ-FR-WEB-EVENTS-7 — answerer 转发
 - 拆出于 REQ-FR-WEB-GATEWAY 的 W1-c 存根后续（2026-11-23 逐切片需求模型；见 doc/coverage-audit.md §九）；W1-c 已交付帧协议与 EventHub，网关身份/策略接线归本片
 - fr 侧缺口：网关 open/result/broadcast 三处存根（硬编码 peer、恒拒决策器、资源恒无效）；fr-web-api 无 interaction 模块、无事件源、无 api-session 发射
 - confidence: high（dsh 源码逐函数锚定；answerer 有界等待形状沿用 PRD 19.2 条 58 既定三件套）
+<!-- /agent-spec:requirement -->
+
+<!-- agent-spec:requirement id=REQ-FR-WEB-FRONTEND title="Web 前端工程（M5 W1-e-1 切片模型）" tags=web,entry,frontend,build source=doc/appendix-web-v3.md#10 -->
+## Problem
+
+M5 Web 入口需要一个真实可构建的前端工程（附录 v3 §10、W1-e-1）：`web/`（workspace 顶层）React 18 + Vite 6 + TypeScript，产物 `web/dist`，生产入口由 `FR_WEB_DIST` 指向 dist 供 fr-web 静态面服务（W1-a 已实现 `DistConfig::from_index`）。组件真源=静态样本页 `doc/appendix-web-sample/`（2026-11-22 裁决③：DOM/令牌/几何逐值转写，样本不得引入 dsh 没有的交互语义，实现不得偏离样本几何与令牌——几何/令牌对齐由每片 code-review 人工对照，2026-11-24 用户裁决）。构建走独立 `scripts/check-web.sh`（node/pnpm 是 web 门禁的显式前置，不进 Rust check.sh、不成全仓硬依赖——2026-11-24 用户裁决维持）。版本基底与配置形状逐字取自 dsh `apps/web`（检出 687f282e：vite ^6.4.3、vitest ^4.1.11、typescript ^^6.0.3、react ^18.2.0、@vitejs/plugin-react ^4.7.0、`base:'./'`、`target:'es2022'`、`dedupe:['react','react-dom']`）。样本页五件令牌 CSS（tokens/dsh-base/dsh-elevation-font/dsh-scrollbar/dsh-corner-shape/dsh-focus）逐字复制进工程。
+
+## Requirements
+
+- [REQ-FR-WEB-FRONTEND-1] 工程形态 MUST（附录 §10；dsh apps/web）：`web/` 为 npm 单工程（`package.json` `type:module`、scripts `build=vite build`/`test=vitest run`/`typecheck=tsc --noEmit`），devDependencies 含 react ^18.2.0、react-dom ^18.2.0、@vitejs/plugin-react ^4.7.0、vite ^6.4.3、vitest ^4.1.11、typescript ^6.0.3；`vite.config.ts` `base:'./'`（相对资产 URL，fr-web 静态面按原样服务）、`build.target:'es2022'`、`resolve.dedupe:['react','react-dom']`；`index.html` 结构对齐 dsh 形状（`<div id="root">` + `/src/main.ts` module 入口），标题为 Fly Rafter。
+- [REQ-FR-WEB-FRONTEND-2] 样本真源落位 MUST（附录 §10；裁决③）：`doc/appendix-web-sample/` 的 tokens.css/dsh-base.css/dsh-elevation-font.css/dsh-scrollbar.css/dsh-corner-shape.css/dsh-focus.css 六件逐字复制到 `web/src/styles/`；theme.css（壳层装配）与样本一致地装配令牌；`web/src/main.ts` 挂载 `#root`（对齐 dsh apps/web/src/main.ts 的入口形状，fr 侧无 desktop boot 臂——SRC dev-fallback/desktop 死臂不移植）。
+- [REQ-FR-WEB-FRONTEND-3] 独立构建门 MUST（附录 §10；2026-11-24 用户裁决）：`scripts/check-web.sh` 在 `web/` 依次跑 `npm install --no-audit --no-fund`（幂等）、`npm run typecheck`（tsc --noEmit 零错误）、`npm run test`（vitest run 零失败）、`npm run build`（vite build 零警告产出 `web/dist/index.html`）；脚本缺席 node/npm 时给出明确安装指引并以非零退出（不在 Rust check.sh 中调用）；`.gitignore` 增 `web/node_modules/` 与 `web/dist/`。
+- [REQ-FR-WEB-FRONTEND-4] FR_WEB_DIST 前置对接 MUST（附录 §10；fr-web W1-a 既有）：`FR_WEB_DIST` 指向 `web/dist` 时静态面服务 index 与资产（index 过认证、其余资产公开——既有钉测面不回退）；`cargo test -p fr-web` 全绿不受 web/ 引入影响（四关保持纯 Rust，node 永不进 cargo test——2026-11-24 用户裁决）。
+
+## Scenarios
+
+Rule: REQ-FR-WEB-FRONTEND-1 — 工程形态与版本基底
+
+场景: npm 门四步全绿
+  假设 web/ 工程就绪且 node/npm 可用
+  当 scripts/check-web.sh 运行
+  那么 typecheck 零错误、vitest 零失败、vite build 产出 dist/index.html，任一步失败脚本以非零退出
+
+场景: 版本与配置逐字对齐 dsh
+  假设 dsh apps/web/package.json 与 vite.config.ts（检出 687f282e）
+  当 对照 web/package.json 与 web/vite.config.ts
+  那么 vite/vitest/typescript/react/plugin-react 主版本与 dsh 一致；base='.'/target='es2022'/dedupe 三项配置同形
+
+Rule: REQ-FR-WEB-FRONTEND-2 — 样本令牌真源
+
+场景: 六件令牌 CSS 逐字
+  假设 doc/appendix-web-sample/ 六件令牌 CSS 为真源
+  当 与 web/src/styles/ 对应文件比对
+  那么 字节一致（diff 为空）；theme.css 壳层职责与样本一致
+
+场景: 入口挂载形状
+  假设 index.html 含 `<div id="root">`
+  当 main.ts 执行
+  那么 React 根挂载到 #root，样本页令牌样式随入口导入生效
+
+Rule: REQ-FR-WEB-FRONTEND-3 — 独立门边界
+
+场景: 缺 node 时明确拒绝
+  假设 PATH 无 node 或 npm
+  当 scripts/check-web.sh 运行
+  那么 打印安装指引并以非零退出，不产生半成品 dist
+
+场景: 四关不依赖 node
+  假设 环境 PATH 无 node
+  当 cargo test -p fr-web 与全量四关运行
+  那么 全绿（web 门不折进 Rust 四关；fr-web 静态面钉测不读 web/）
+
+Rule: REQ-FR-WEB-FRONTEND-4 — FR_WEB_DIST 对接
+
+场景: dist 被静态面服务
+  假设 FR_WEB_DIST=web/dist 且 listener 已绑端口
+  当 GET /（过认证）与 GET /assets/<chunk>.js
+  那么 index 返回 200 且含 base href 与注入行；资产按 MIME 白名单返回
+
+## Dependencies
+
+- REQ-FR-WEB-ASSEMBLY
+- REQ-FR-WEB
+
+## Source Trace
+
+- doc/appendix-web-v3.md#10: 前端工程、样本真源、传输客户端、check-web.sh 独立门
+- doc/appendix-web-sample/: 组件真源（裁决③⑦）；README 六件令牌 CSS 逐字副本清单
+- dsh 检出 687f282e: apps/web/package.json、apps/web/vite.config.ts、apps/web/index.html、apps/web/src/main.ts
+- 2026-11-24 用户裁决: 前端合约验证面不建桥（spec 绑 Rust 面，TS 逻辑由 check-web.sh 承担）；几何/令牌对齐由 code-review 人工对照
+- confidence: high（工程三件逐字基底；门禁形状=既有 check.sh 判例的 web 侧镜像）
+
+## Open Questions
+
+None.
+<!-- /agent-spec:requirement -->
+
+<!-- agent-spec:requirement id=REQ-FR-WEB-TRANSPORT title="Web 传输客户端（M5 W1-e-2 切片模型）" tags=web,entry,frontend,transport,ws,rpc source=doc/appendix-web-v3.md#10 -->
+## Problem
+
+浏览器侧需要与 fr 后端五缝（`/api` unary、`/api/remote.mux` mux、`/connect` token exchange）逐字对齐 dsh 的传输客户端（附录 v3 §10；dsh 真源四件：`packages/client/connection/src/client/rpc.ts` 的 fetch RPC 信封与响应校验、`client/connection.ts` 的 Connection generation 恢复梯、`api/gateway/src/client/stream-client.ts` 的 mux 逻辑流复用、`client/remote-events.ts` 的 `$events` generation source）。恢复梯数值是需求面的硬约束：500ms→1s→2s→4s→8s→10s 封顶持续、50–100% jitter、ready warn 3s 不取消、timeout 15s abort、`$events` 是唯一 generation 源、ended/错误/非 ready 开场/畸形帧任一 → generation 失效重连。fr 侧 web/ 是单工程不移植 cordis Context/typert，行为逐值对齐、结构按单工程重造。
+
+## Requirements
+
+- [REQ-FR-WEB-TRANSPORT-1] fetch RPC MUST（dsh rpc.ts 逐行为）：`POST api/<namespace>/<method>`（信封 `{type:'client-request',rpcId:<uuid>,method,payload:{args}}`，content-type application/json，`signal` 直传 fetch）；非 2xx → `transport failure for <channel>/<endpoint>: HTTP <status>`（carrier error）；multipart/form-data 应答按 dsh `parseBinaryResponse` 解析（顶层 `metadata` 信封 + `attachments[]` 按 `path` 逐段回填 bytes，未知字段/非 Blob part/placeholder 非 null → TypeError）；JSON 应答校验 `{type:'server-response',rpcId,result:{ok,value}|{ok:false,error:{code,message,details}}}`（type/rpcId/result 形不合法 → TypeError；rpcId 不匹配 → `rpcId mismatch for <endpoint>`）；endpoint 段校验（空/`.`/`..`/非法字符 → `invalid RPC target`）。
+- [REQ-FR-WEB-TRANSPORT-2] mux 逻辑流 MUST（dsh stream-client.ts 逐行为）：单一物理 WebSocket（`/api/remote.mux`，https→wss），多逻辑流复用（`open{streamId,endpoint,payload}` / `item{streamId,value?}` / `end{streamId}` / `cancel{streamId}`）；服务端帧经流 inbox 分发（unknown streamId 静默丢弃、terminal 帧即停 uplink pump）；畸形下行帧（非文本/非 JSON/键集不符）→ 物理载体失败：fail 全部活跃流 + 关 socket 4002 `invalid Remote stream frame` → generation 失效重连；流终止未 terminal 时发 `cancel`；消费方 abort → inbox.fail 并停 pump。
+- [REQ-FR-WEB-TRANSPORT-3] 恢复梯 MUST（dsh connection.ts 逐值）：`backoffCap(attempt)=min(10000, 500*2^max(0,attempt-1))`、`delay=cap/2+random()*cap/2`（50–100%）；ready warn 3s（只 console.warn 不取消）；ready timeout 15s（generation 取消重连）；generation 源 settle（ended）即进入下一 attempt；attempt 在 ready 后归零；手动 reconnect/reset 置 attempt=0 立即重试；sink 异常隔离（回调抛错只记日志不杀循环）。
+- [REQ-FR-WEB-TRANSPORT-4] `$events` 唯一 generation 源 MUST（dsh remote-events.ts 逐行为）：`open('$events',{args:{}},signal)` 为唯一注册的 generation source；首帧必须 ready（`{type:'ready',clientId,host:{home}}` 键集精确，否则 generation 失败重连）；emit 帧 → 分发订阅回调（含 listener 异常隔离）；waterfall 帧 → 交付 UI 审批/提问组件并经 `connection.rpc.call('/api','$events/result',{args:{clientId,eventId,outcome}})` 应答（outcome `{kind:'next'}|{kind:'result',value?}|{kind:'rejected',error}`）；cancel 帧 → abort 对应 eventId 的在途交付；generation 信号 abort → 全部在途交付 abort、任务排空后 settle（进入重连）。
+- [REQ-FR-WEB-TRANSPORT-5] 协议事实锚共享 MUST（2026-11-24 用户裁决：前端合约验证面=spec 绑 Rust 面）：`web/test-fixtures/` 落帧样本与恢复梯数值表（JSON），`web/src/transport/` vitest 与 Rust 侧钉测（`crates/fr/tests/web_frontend_contract.rs` 或就近 crate）共读同一文件——恢复梯 6 档 cap 值、mux 四上行/三下行帧样本、$events 三类帧样本、unary 信封样本在两侧断言同值；TS 行为测试（vitest，fake WebSocket/fake fetch）由 scripts/check-web.sh 承担，不进 agent-spec lifecycle。
+
+## Scenarios
+
+Rule: REQ-FR-WEB-TRANSPORT-1 — fetch RPC
+
+场景: 信封与 rpcId 校验
+  假设 fake fetch 返回 `{type:'server-response',rpcId:<其他 id>,result:{ok:true,value:1}}` 与合法回显两种
+  当 `call('/api','session/list',{args:{}})`
+  那么 rpcId 不匹配抛 `rpcId mismatch for session/list`；合法回显返回 `{ok:true,value}`；请求体信封四键精确且 method 等于 endpoint
+
+场景: 非法目标与传输失败
+  假设 endpoint 含 `..` 段；fake fetch 返回 HTTP 503 与 content-type multipart 两种
+  当 call 时
+  那么 `..` 抛 `invalid RPC target`；503 抛 `transport failure for /api/...: HTTP 503`；multipart 按 attachments path 回填（placeholder 非 null → TypeError）
+
+Rule: REQ-FR-WEB-TRANSPORT-2 — mux 逻辑流
+
+场景: 多流复用与 cancel
+  假设 fake WebSocket；两个 open 后一个收到 end
+  当 消费两个流
+  那么 同一物理 socket 两流各自收帧；end 后该流泵停且 wire 上出现 cancel（若未自然终止）；消费方 abort 立即 inbox.fail
+
+场景: 畸形帧物理失败
+  假设 服务端推送非 JSON 文本
+  当 帧到达
+  那么 全部活跃流 fail、socket 以 4002 关闭、generation 失效（重连由恢复梯接管）；unknown streamId 的合法帧静默丢弃
+
+Rule: REQ-FR-WEB-TRANSPORT-3 — 恢复梯
+
+场景: 退避表与 jitter 边界
+  假设 attempt=1..7
+  当 计算 backoff
+  那么 cap 依次 500/1000/2000/4000/8000/10000/10000（ms），delay 落 [cap/2, cap)；fixture 数值表与 Rust 侧同值
+
+场景: warn 不取消、timeout 取消
+  假设 ready 3.1s 到与 15s 不到两种
+  当 等待 ready
+  那么 3.1s 场景 warn 后正常 ready（generation 存活）；15s 场景 generation 被 abort 进入重连；ready 后 attempt 归零
+
+Rule: REQ-FR-WEB-TRANSPORT-4 — $events generation
+
+场景: ready 门与三类帧
+  假设 下行序列分别为 emit/waterfall/cancel 与非 ready 开场（emit 先到）
+  当 处理
+  那么 非 ready 开场 → generation 失败重连；emit 分发订阅、waterfall 交 UI 并回 `$events/result`（outcome 三形逐字）、cancel abort 对应 eventId；畸形帧 → generation 失败
+
+场景: generation 结束语义
+  假设 `$events` 流自然 end
+  当 source settle
+  那么 全部在途 waterfall 交付 abort、任务排空、generation 失效重连（`$events` 是唯一 generation 源——session.follow 等业务流不注册 generation）
+
+## Dependencies
+
+- REQ-FR-WEB-GATEWAY
+- REQ-FR-WEB-RPC
+- REQ-FR-WEB-EVENTS
+- REQ-FR-WEB-FRONTEND
+
+## Source Trace
+
+- doc/appendix-web-v3.md#10: 传输客户端数值面（恢复梯全数值）
+- dsh 检出 687f282e: packages/client/connection/src/client/rpc.ts、client/connection.ts（backoffCap/backoffDelay/waitForReady）、api/gateway/src/client/stream-client.ts、client/remote-events.ts（parseRemoteEventReady/parseRemoteEventFrame）
+- 2026-11-24 用户裁决: 协议事实锚=共享 fixture（web/test-fixtures/，Rust 与 vitest 共读）；TS 行为测试归 check-web.sh
+- confidence: high（四真源逐行为转写；数值表为需求面硬约束）
+
+## Open Questions
+
+None.
+<!-- /agent-spec:requirement -->
+
+<!-- agent-spec:requirement id=REQ-FR-WEB-COMPONENTS title="Web 核心面组件（M5 W1-e-3 切片模型）" tags=web,entry,frontend,components source=doc/appendix-web-v3.md#10 -->
+## Problem
+
+W1-e 的可见面：把样本页（组件真源，裁决③）的核心交互接到 W2 已建成的后端面上——会话列表/新建/续用（session.list/create + 冷会话 resume）、时间线流式渲染（session.follow + page 历史回填 + assistant 流折叠）、prompt/cancel（session.prompt/cancel）、审批 waterfall 与提问（$events waterfall 帧 → 应答卡 → `$events/result`）、`$events` 事件订阅注册。几何/令牌逐值对齐样本页（由每片 code-review 人工对照，2026-11-24 用户裁决）；不引入样本与 dsh 之外的交互语义。
+
+## Requirements
+
+- [REQ-FR-WEB-COMPONENTS-1] 会话面 MUST：侧栏列表经 `session.list`（子会话排除、updatedAt 降序如实渲染后端行）；新建经 `session.create{cwd?}`；续用对非 live 会话先 resume 语义（后端 session.prompt 已内置 ensure_live，前端只透传）；搜索胶囊经 `session.search`（后端不可用态如实呈现错误行，不伪造结果）。
+- [REQ-FR-WEB-COMPONENTS-2] 时间线 MUST：进入会话先 `session.page`（throughSeq=日志尾、turnWindow 对齐样本 turn 折叠头）回填历史，再 `session.follow` 开流；`assistant/message` 事件按后端 W2-c1 折叠语义渲染流式增量（样本页 shimmer/工具行/diff 卡几何）；`session.control` 的 projection 替换帧驱动 plan 面板占位（W3 落全量）；`session/disposed`/错误 terminal 帧按 RemoteStream 语义处理（业务流不注册 generation，不驱动全局重连）。
+- [REQ-FR-WEB-COMPONENTS-3] 输入与审批 MUST：prompt 输入卡（样本 InputBar 几何）经 `session.prompt{content,clientTimeZone}`；cancel 钮经 `session.cancel`；审批/提问卡（样本 QuestionComposer 几何）由 `$events` waterfall 帧驱动，应答经 outcome 三形（`result`/`next`/`rejected`）回 `$events/result`；fail-closed 契约（应答链断裂 → 后端 `'unavailable'`）由后端保证，前端呈现不可用态不伪造成功。
+- [REQ-FR-WEB-COMPONENTS-4] 事件订阅注册 MUST（附录 §11.8 白名单前端消费侧）：`$events` 的 emit 帧按白名单事件名分发到 UI（api-session/* 五条驱动列表刷新；其余 live emit（agent/assistant-stream 等）由时间线消费）；死源/排除条目不写进客户端类型、不注册监听。
+- [REQ-FR-WEB-COMPONENTS-5] 呈现真源 MUST：DOM 结构/类名/令牌逐值来自样本页转写（React 组件 + 样本 CSS 类名映射）；交互语义不得超出样本页演示集（2026-11-24 裁决：几何/令牌对齐由每片 code-review 人工对照样本页；行为面 vitest 钉测归 check-web.sh）。
+
+## Scenarios
+
+Rule: REQ-FR-WEB-COMPONENTS-1 — 会话面
+
+场景: 列表与续用
+  假设 后端 session.list 返回两行普通会话；点击其中一行
+  当 渲染列表并进入会话
+  那么 列表按后端行序渲染（子会话不出现——后端已滤）；prompt 提交后前端不额外发 resume 请求（后端 ensure_live 负责）
+
+场景: 新建与搜索
+  假设 新建按钮与搜索胶囊
+  当 点击新建/提交搜索
+  那么 新建经 session.create 并切到新会话空时间线；搜索经 session.search 且后端错误如实呈现（gateway/internal 显示诊断行）
+
+Rule: REQ-FR-WEB-COMPONENTS-2 — 时间线
+
+场景: 历史回填 + 流式增量
+  假设 会话日志已有 3 条事件且 agent 正在流式输出
+  当 进入会话
+  那么 page 回填 3 条后 follow 开流，assistant 增量按折叠语义追加渲染（不重复基线帧）；turn 折叠头几何对齐样本
+
+场景: 业务流终止不驱动重连
+  假设 session.follow 收到 terminal 帧
+  当 流结束
+  那么 仅该会话时间线呈现终态（不触发全局 generation 重连——`$events` 才是 generation 源）
+
+Rule: REQ-FR-WEB-COMPONENTS-3 — 输入与审批
+
+场景: prompt 与 cancel
+  假设 输入卡有文本；agent 运行中
+  当 提交/点击取消
+  那么 prompt 经 session.prompt（clientTimeZone=浏览器时区）、cancel 经 session.cancel；输入卡几何对齐样本 InputBar
+
+场景: 审批卡 outcome 三形
+  假设 `$events` 收到 approval/request waterfall 帧
+  当 用户在审批卡选择 允许一次/拒绝/不答（断链模拟）
+  那么 分别回 `{kind:'result',value:'allowed-once'}`、`{kind:'result',value:'unavailable'}`（拒绝语义）、断链时后端答 unavailable（前端呈现不可用态）；提问卡同几何（样本 QuestionComposer）
+
+Rule: REQ-FR-WEB-COMPONENTS-4 — 事件订阅
+
+场景: 白名单分发与死源不注册
+  假设 `$events` emit `api-session/added` 与 `deepseek-account/*`（死源）
+  当 事件到达
+  那么 api-session/added 驱动列表刷新；死源事件名不在订阅表（白名单常量来自 fr-wire FORWARDED_EVENTS 同名清单的前端投影）
+
+## Dependencies
+
+- REQ-FR-WEB-TRANSPORT
+- REQ-FR-WEB-SESSION
+- REQ-FR-WEB-SESSION-STREAM
+- REQ-FR-WEB-EVENTS
+
+## Source Trace
+
+- doc/appendix-web-sample/: 组件真源（DOM/令牌/几何；InputBar、QuestionComposer、turn 折叠头、shimmer）
+- doc/appendix-web-v3.md#10/#11.8: 核心面与白名单前端消费
+- dsh 检出 687f282e: packages/client/ui-chat/ui-conversation/ui-approval/ui-user-questions/ui-plan（几何对照）；api/gateway/src/client/index.ts（invoke/invokeStream 语义）
+- 2026-11-24 用户裁决: 几何/令牌对齐由 code-review 人工对照；行为面 vitest 归 check-web.sh
+- confidence: high（后端面 W2 全部就绪；组件为纯消费侧）
+
+## Open Questions
+
+None.
 <!-- /agent-spec:requirement -->
