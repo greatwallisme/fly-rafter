@@ -79,6 +79,20 @@ impl Follow {
     }
 }
 
+/// One live logical stream's live-tail subscription.
+///
+/// `Follow` continues from one session's durable events; `Control` receives the
+/// host-wide projection stream (dsh `SessionControlController`, which has no
+/// single session).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subscription {
+    /// A `session.follow` tail (durable events for one session).
+    Follow(Follow),
+    /// A `session.control` tail (host-wide projection replacements, filtered
+    /// per frame against the opener's principal).
+    Control,
+}
+
 /// One live logical stream's downlink state.
 #[derive(Debug)]
 struct StreamQueue {
@@ -86,9 +100,16 @@ struct StreamQueue {
     /// Set once a terminal (`end`/`error`) frame is queued: the next poll that
     /// delivers it reports the id closed.
     terminated: bool,
-    follow: Option<Follow>,
+    subscription: Option<Subscription>,
     /// The assistant ordinal at open time; only later frames are forwarded.
     assistant_cut: u64,
+    /// The opener's principal for a `Control` stream (the frame's own identity,
+    /// never another stream's); `None` for a `Follow` stream, which authorizes
+    /// at open time only.
+    control_principal: Option<fr_wire::access::Principal>,
+    /// The queued downlink bytes (the control queue's bound reads this; reset
+    /// when the queue is drained).
+    queue_bytes: usize,
 }
 
 /// The per-connection downlink table plus the process-local assistant folds.
@@ -114,36 +135,86 @@ impl StreamTable {
         self.streams.contains_key(stream_id)
     }
 
+    /// Reserves one `Control` stream with an empty queue so a projection change
+    /// emitted while its baseline is computed is queued rather than lost
+    /// (dsh adds its `ControlQueue` before reading the baseline). The caller then
+    /// calls [`StreamTable::prepend_frames`] to put the filtered baseline ahead of
+    /// any change already queued, closing the open-time gap.
+    pub fn reserve_control(
+        &mut self,
+        stream_id: &str,
+        control_principal: fr_wire::access::Principal,
+    ) {
+        self.streams.insert(
+            stream_id.to_owned(),
+            StreamQueue {
+                queue: VecDeque::new(),
+                terminated: false,
+                subscription: Some(Subscription::Control),
+                assistant_cut: 0,
+                control_principal: Some(control_principal),
+                queue_bytes: 0,
+            },
+        );
+    }
+
+    /// Puts the opening frames at the FRONT of a reserved control stream's queue
+    /// (the baseline precedes any change queued between the reservation and now).
+    /// A no-op when the stream closed in the meantime.
+    pub fn prepend_frames(&mut self, stream_id: &str, frames: Vec<Value>) {
+        let Some(stream) = self.streams.get_mut(stream_id) else {
+            return;
+        };
+        let mut opening: VecDeque<String> = VecDeque::with_capacity(frames.len());
+        for frame in frames {
+            if let Ok(text) = frame_text(stream_id, &frame) {
+                opening.push_back(text);
+            }
+        }
+        for text in opening.into_iter().rev() {
+            stream.queue_bytes += text.len();
+            stream.queue.push_front(text);
+        }
+    }
+
     /// Opens one stream with its already-computed opening frames.
     ///
     /// `assistant_cut` is the session's fold ordinal at open time: only later
     /// assistant frames are forwarded (the baseline already expresses the ones up
-    /// to the cut). A `follow` of `None` means the stream has no live tail: the
-    /// opening frames are followed immediately by `end`.
+    /// to the cut). A `subscription` of `None` means the stream has no live tail:
+    /// the opening frames are followed immediately by `end`. `control_principal`
+    /// is set only for a `Control` stream (its frames are filtered per opener).
     pub fn open(
         &mut self,
         stream_id: &str,
         frames: Vec<Value>,
-        follow: Option<Follow>,
+        subscription: Option<Subscription>,
         assistant_cut: u64,
+        control_principal: Option<fr_wire::access::Principal>,
     ) {
         let mut queue: VecDeque<String> = VecDeque::with_capacity(frames.len() + 1);
+        let mut queue_bytes = 0_usize;
         for frame in frames {
             if let Ok(text) = frame_text(stream_id, &frame) {
+                queue_bytes += text.len();
                 queue.push_back(text);
             }
         }
-        let terminated = follow.is_none();
+        let terminated = subscription.is_none();
         if terminated {
-            queue.push_back(end_text(stream_id));
+            let end = end_text(stream_id);
+            queue_bytes += end.len();
+            queue.push_back(end);
         }
         self.streams.insert(
             stream_id.to_owned(),
             StreamQueue {
                 queue,
                 terminated,
-                follow,
+                subscription,
                 assistant_cut,
+                control_principal,
+                queue_bytes,
             },
         );
     }
@@ -158,8 +229,10 @@ impl StreamTable {
             StreamQueue {
                 queue,
                 terminated: true,
-                follow: None,
+                subscription: None,
                 assistant_cut: 0,
+                control_principal: None,
+                queue_bytes: 0,
             },
         );
     }
@@ -182,6 +255,7 @@ impl StreamTable {
             while let Some(frame) = stream.queue.pop_front() {
                 downlinks.push(frame);
             }
+            stream.queue_bytes = 0;
             if stream.terminated {
                 closed.push(id.clone());
             }
@@ -207,7 +281,7 @@ impl StreamTable {
             .or_insert(seq);
         let mut failures: Vec<(String, i64)> = Vec::new();
         for (id, stream) in &mut self.streams {
-            let Some(follow) = stream.follow.as_ref() else {
+            let Some(Subscription::Follow(follow)) = stream.subscription.as_ref() else {
                 continue;
             };
             if follow.session_id != session_id {
@@ -224,7 +298,7 @@ impl StreamTable {
             if let Ok(text) = frame_text(id, &frame) {
                 stream.queue.push_back(text);
             }
-            if let Some(follow) = stream.follow.as_mut() {
+            if let Some(Subscription::Follow(follow)) = stream.subscription.as_mut() {
                 follow.next_seq += 1;
             }
         }
@@ -266,10 +340,9 @@ impl StreamTable {
             .streams
             .iter()
             .filter(|(_, stream)| {
-                stream
-                    .follow
-                    .as_ref()
-                    .is_some_and(|follow| follow.session_id == session_id)
+                stream.subscription.as_ref().is_some_and(|subscription| {
+                    matches!(subscription, Subscription::Follow(follow) if follow.session_id == session_id)
+                })
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -294,7 +367,7 @@ impl StreamTable {
             };
             let wire = wire_assistant_frame(frame, cursor);
             for (id, stream) in &mut self.streams {
-                let Some(follow) = stream.follow.as_ref() else {
+                let Some(Subscription::Follow(follow)) = stream.subscription.as_ref() else {
                     continue;
                 };
                 if follow.session_id != session_id || !follow.include_assistant {
@@ -334,7 +407,71 @@ impl StreamTable {
     pub fn last_seq(&self, session_id: &str) -> i64 {
         self.last_seq.get(session_id).copied().unwrap_or(-1)
     }
+
+    /// Snapshots the open `Control` streams as `(streamId, openerPrincipal)`, so
+    /// the caller can decide each stream's access for one session **outside** the
+    /// gateway lock (the access decision is an outbound `require`).
+    #[must_use]
+    pub fn control_streams(&self) -> Vec<(String, fr_wire::access::Principal)> {
+        self.streams
+            .iter()
+            .filter_map(|(id, stream)| {
+                matches!(stream.subscription, Some(Subscription::Control))
+                    .then(|| {
+                        stream
+                            .control_principal
+                            .clone()
+                            .map(|principal| (id.clone(), principal))
+                    })
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// Queues one frame onto the named control streams (the caller already
+    /// filtered them by access). Each entry carries the opener principal the
+    /// access decision was made for; a stream whose id was reused under a
+    /// different principal between the snapshot and here is skipped (it never
+    /// receives a frame authorized for the earlier opener), as is an id that
+    /// closed.
+    ///
+    /// A control stream's queue is bounded by [`CONTROL_QUEUE_CAP_BYTES`]; a
+    /// consumer that stops draining is terminated with `end` rather than growing
+    /// the process's memory without limit (host-wide frames keep arriving).
+    pub fn push_control(
+        &mut self,
+        authorized: &[(String, fr_wire::access::Principal)],
+        frame: &Value,
+    ) {
+        for (id, principal) in authorized {
+            let Some(stream) = self.streams.get_mut(id) else {
+                continue;
+            };
+            if !matches!(stream.subscription, Some(Subscription::Control))
+                || stream.control_principal.as_ref() != Some(principal)
+            {
+                continue;
+            }
+            let Ok(text) = frame_text(id, frame) else {
+                continue;
+            };
+            if stream.queue_bytes + text.len() > CONTROL_QUEUE_CAP_BYTES {
+                // A slow (or stalled) consumer: stop buffering and end the stream
+                // instead of letting the queue grow unbounded.
+                stream.queue.push_back(end_text(id));
+                stream.terminated = true;
+                stream.queue_bytes = 0;
+                continue;
+            }
+            stream.queue_bytes += text.len();
+            stream.queue.push_back(text);
+        }
+    }
 }
+
+/// The control downlink queue cap (the mux inbox budget): a stalled consumer is
+/// ended, never allowed to grow the process's memory without bound.
+pub const CONTROL_QUEUE_CAP_BYTES: usize = crate::mux::DEFAULT_STREAM_INBOX_BYTES;
 
 /// One live assistant attempt's folded state.
 #[derive(Debug, Clone)]

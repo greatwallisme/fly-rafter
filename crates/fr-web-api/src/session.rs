@@ -72,10 +72,11 @@ pub fn dispatch(services: &dyn Services, call: Call<'_>) -> Option<RpcResult> {
         "canOpenWorkspacePath" => RpcResult::value(json!(false)),
         "workspacePathApplications" => RpcResult::value(json!([])),
         "openWorkspacePath" => open_workspace_path(call.args),
+        "attachment" => attachment(services, call.args),
         // A stream endpoint is opened through `webApi#stream-open`, never the
         // unary seat; the gateway answers `gateway/signature-invalid` before it
-        // gets here, so this arm is a truthful backstop.
-        "follow" => RpcResult::failure(RpcError::at_endpoint(
+        // gets here, so these arms are a truthful backstop.
+        "follow" | "control" => RpcResult::failure(RpcError::at_endpoint(
             fr_wire::web_rpc::CODE_SIGNATURE_INVALID,
             call.endpoint,
             "stream methods must be opened through the stream carrier",
@@ -1185,7 +1186,17 @@ pub struct StreamOpen {
     pub frames: Vec<Value>,
     /// The subscription continuing the stream, or `None` for a fire-and-forget
     /// open (the gateway then queues `end`).
-    pub follow: Option<crate::descriptors::FollowSubscription>,
+    pub tail: Option<StreamTail>,
+}
+
+/// The live tail an adapter reports for a stream endpoint.
+#[derive(Debug)]
+pub enum StreamTail {
+    /// A `session.follow` tail: one session's durable events.
+    Follow(crate::descriptors::FollowSubscription),
+    /// A `session.control` tail: the host-wide projection broadcast (no single
+    /// session; the gateway filters each frame against the opener's principal).
+    Control,
 }
 
 /// Dispatches one `session/*` stream endpoint, answering `Some` when this
@@ -1209,6 +1220,13 @@ pub fn dispatch_stream(
             RpcResult::Ok(_) => RpcError::plain(
                 fr_wire::web_rpc::CODE_INTERNAL,
                 "session follow answered an unary result on the stream path",
+            ),
+        }),
+        "control" => control(services).map_err(|result| match result {
+            RpcResult::Err(failure) => failure.error,
+            RpcResult::Ok(_) => RpcError::plain(
+                fr_wire::web_rpc::CODE_INTERNAL,
+                "session control answered an unary result on the stream path",
             ),
         }),
         other => Err(RpcError::at_endpoint(
@@ -1327,11 +1345,242 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
     );
     Ok(StreamOpen {
         frames: vec![Value::Object(snapshot)],
-        follow: Some(crate::descriptors::FollowSubscription {
+        tail: Some(StreamTail::Follow(crate::descriptors::FollowSubscription {
             session_id,
             next_seq: cursor.saturating_add(1),
             include_assistant: assistant_stream,
-        }),
+        })),
+    })
+}
+
+/// The `session.control` stream endpoint (the dsh `SessionControlController.control`):
+/// one opening baseline of every visible projection block, then (via the
+/// gateway's projection broadcast) replacement frames.
+///
+/// The baseline is computed **unfiltered** here: the gateway owns the access
+/// authority and the opener's principal, so it filters each session block against
+/// the opener before queueing (dsh filters inside `control()`, but a cross-dylib
+/// adapter has no principal and no access face — the gateway is the only layer
+/// that can decide without a second policy owner).
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn control(services: &dyn Services) -> Result<StreamOpen, RpcResult> {
+    let blocks = projection_baseline(services)?;
+    let baseline = json!({
+        "type": "baseline",
+        "value": { "projections": blocks },
+    });
+    Ok(StreamOpen {
+        frames: vec![baseline],
+        tail: Some(StreamTail::Control),
+    })
+}
+
+/// The per-session projection baseline (`sessionId → {asOfSeq, values}`) for the
+/// host's visible sessions (the dsh `projectionBaseline`).
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn projection_baseline(services: &dyn Services) -> Result<Value, RpcResult> {
+    let listing = services
+        .call(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            &json!({}),
+        )
+        .map_err(|error| internal(format!("session control baseline listing failed: {error}")))?;
+    let rows = listing
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut blocks = serde_json::Map::new();
+    for row in rows {
+        let Some(header) = row.get("header") else {
+            continue;
+        };
+        let Some(session_id) = header.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        // Every live session gets a block, including subagent children (dsh
+        // `control.baseline` walks `ctx.sessions.list()`, which returns all live
+        // sessions). Filtering here would diverge from the broadcast, which emits
+        // changes for those same sessions — a consumer would then see replacement
+        // frames for a sessionId that has no baseline block.
+        let block = services
+            .call(
+                session_projections::SERVICE_NAME,
+                session_projections::METHOD_CHECKPOINT,
+                &json!({ "id": session_id }),
+            )
+            .map_or_else(
+                |_| json!({ "asOfSeq": 0, "values": {} }),
+                |reply| {
+                    // A session with no projection rows still gets a block (an
+                    // empty value at the row watermark), never a missing key.
+                    view_rows(services, reply.get("rows")).map_or_else(
+                        || json!({ "asOfSeq": 0, "values": {} }),
+                        |(values, as_of)| json!({ "asOfSeq": as_of, "values": values }),
+                    )
+                },
+            );
+        blocks.insert(session_id.to_owned(), block);
+    }
+    Ok(Value::Object(blocks))
+}
+
+/// The `session.attachment` unary endpoint (the dsh `commands.attachment`): read
+/// one image proven reachable from the addressed session's log.
+///
+/// The staged upload receipt is never an authorization token: only an attachment
+/// the session log already references can be read.
+fn attachment(services: &dyn Services, args: &Value) -> RpcResult {
+    let session_id = match require_string(args, "sessionId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let attachment_id = match require_string(args, "attachmentId") {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let log = match read_log(services, &session_id) {
+        Ok(Some(log)) => log,
+        Ok(None) => return session_not_found(&session_id),
+        Err(error) => {
+            return internal(format!(
+                "attachment authorization unavailable for session \"{session_id}\": {error}"
+            ));
+        }
+    };
+    let events = log
+        .get("events")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(reference) = referenced_image(&events, &attachment_id) else {
+        return failure(
+            "session/attachment-invalid",
+            "Image is not referenced by this session.",
+            json!({ "reason": "ATTACHMENT_NOT_REFERENCED" }),
+        );
+    };
+    match services.call(
+        attachments::SERVICE_NAME,
+        attachments::METHOD_READ_IMAGE,
+        &json!({ "ref": reference }),
+    ) {
+        Ok(reply) => {
+            let stored = reply.get("ref").cloned().unwrap_or(reference);
+            let data = reply.get("data").cloned().unwrap_or(Value::Null);
+            RpcResult::value(json!({ "attachment": stored, "data": data }))
+        }
+        // The read face answers `AttachmentError` as `{error:{code}}`; any other
+        // failure is internal and never echoes a host path.
+        Err(error) => attachment_error_code(&error).map_or_else(
+            || internal("Unable to read image attachment."),
+            |reason| {
+                failure(
+                    "session/attachment-invalid",
+                    "Image is not available.",
+                    json!({ "reason": reason }),
+                )
+            },
+        ),
+    }
+}
+
+/// Finds an image block in the log events whose attachment id matches (the dsh
+/// `referencedImage`/`imageInEvent`).
+fn referenced_image(events: &[Value], attachment_id: &str) -> Option<Value> {
+    events
+        .iter()
+        .find_map(|event| image_in_event(event, attachment_id))
+}
+
+/// The `attachment` reference of one `image` content block in an event, when its
+/// `attachmentId` matches (the dsh `imageInEvent`).
+///
+/// dsh reads the first-party content field each event type declares: `content`
+/// for user/tool-dispatch messages, `message.content` for system/developer/tool
+/// results, `inserted[].content` for inbox splices, and `summary`/`rawOutput`
+/// for compaction. fr stores the same payloads under `data`, so the switch must
+/// mirror dsh or a genuinely-referenced image is reported unreadable.
+fn image_in_event(event: &Value, attachment_id: &str) -> Option<Value> {
+    let data = event.get("data")?;
+    let kind = event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match kind {
+        "user/message" | "tool/ptc-dispatch" => {
+            image_in_content(data.get("content"), attachment_id)
+        }
+        "system/message" | "developer/message" | "tool/result" | "team/message/queued" => {
+            image_in_content(
+                data.get("message")
+                    .and_then(|message| message.get("content")),
+                attachment_id,
+            )
+        }
+        "agent/inbox/spliced" => data
+            .get("inserted")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|message| image_in_content(message.get("content"), attachment_id)),
+        "compaction/summary" => image_in_content(data.get("summary"), attachment_id)
+            .or_else(|| image_in_content(data.get("rawOutput"), attachment_id)),
+        "assistant/message" => image_in_content(
+            data.get("message")
+                .and_then(|message| message.get("content")),
+            attachment_id,
+        ),
+        _ => None,
+    }
+}
+
+/// The matching image reference inside one content array (the dsh `imageBlockIn`).
+fn image_in_content(content: Option<&Value>, attachment_id: &str) -> Option<Value> {
+    content?.as_array()?.iter().find_map(|block| {
+        if block.get("type").and_then(Value::as_str) != Some("image") {
+            return None;
+        }
+        let reference = block.get("attachment")?;
+        reference
+            .get("attachmentId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id == attachment_id)
+            .then(|| reference.clone())
+    })
+}
+
+/// The `AttachmentError` code carried by one failed read (the dsh
+/// `error.code` on an `AttachmentError`), or `None` for a non-attachment failure.
+///
+/// The read face answers a failure with a `{attachmentError:{code,message}}`
+/// body. The direct face surfaces that body verbatim as the error string; a
+/// dougong transport wrapper may embed it inside a `{code,class,message}`
+/// document whose `message` carries the body. Both are searched, so a genuine
+/// `AttachmentError` keeps its code instead of collapsing to `gateway/internal`.
+fn attachment_error_code(error: &str) -> Option<String> {
+    fn code_of(document: &Value) -> Option<String> {
+        document
+            .get("attachmentError")
+            .and_then(|body| body.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+    let start = error.find('{')?;
+    let document: Value = serde_json::from_str(&error[start..]).ok()?;
+    code_of(&document).or_else(|| {
+        // A nested transport wrapper: the attachment body rides in `message`.
+        document
+            .get("message")
+            .and_then(Value::as_str)
+            .and_then(attachment_error_code)
     })
 }
 

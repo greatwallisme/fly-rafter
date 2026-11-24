@@ -128,6 +128,41 @@ impl HostLink {
         // SAFETY: the copied vtable is live; the probe is read-only.
         unsafe { (self.host.activation_alive)(self.host.host_handle, id) == STATUS_OK }
     }
+
+    /// Publishes one bus event (enqueue-and-return; a non-OK status is the
+    /// kernel's refusal — a malformed payload or an over-budget emission —
+    /// never a delivery outcome).
+    fn emit(&self, event: &str, payload: &[u8]) -> i32 {
+        // SAFETY: the copied vtable is live until this activation's `teardown`
+        // returns; both byte ranges are caller-owned and readable for their
+        // stated lengths per the export-table contract.
+        unsafe {
+            (self.host.emit)(
+                self.host.host_handle,
+                event.as_ptr(),
+                event.len(),
+                payload.as_ptr(),
+                payload.len(),
+            )
+        }
+    }
+}
+
+impl crate::projections::ChangeSink for HostLink {
+    fn publish(&self, change: &crate::projections::ProjectionChange) {
+        let Ok(payload) = serde_json::to_vec(change) else {
+            // The change document is plain JSON; an encode failure is
+            // impossible for it, and even if it happened a lost notification
+            // must never fail the publish. The cell stays authoritative.
+            return;
+        };
+        // A refused emit (budget/malformed) is likewise a lost notification:
+        // the published cell is still the source of truth, so nothing rewinds.
+        let _ = self.emit(
+            fr_wire::services::session_projections::EVENT_CHANGED,
+            &payload,
+        );
+    }
 }
 
 impl crate::projections::OwnerProbe for HostLink {
@@ -238,6 +273,7 @@ impl ShellState {
             Arc::new(WireFoldCaller { link }),
         );
         projections.attach_owner_probe(Arc::new(link));
+        projections.attach_change_sink(Arc::new(link));
         Some(Self { projections })
     }
 

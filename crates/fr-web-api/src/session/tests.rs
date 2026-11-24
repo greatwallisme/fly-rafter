@@ -92,6 +92,14 @@ fn code(result: &RpcResult) -> &str {
     }
 }
 
+/// The result's failure (panics on a success), for the error-path assertions.
+fn failure_of(result: RpcResult) -> fr_wire::web_rpc::RpcFailure {
+    match result {
+        RpcResult::Err(failure) => failure,
+        RpcResult::Ok(_) => panic!("expected a failure, got a success"),
+    }
+}
+
 /// The result's value (panics on a failure).
 fn value(result: RpcResult) -> Value {
     match result {
@@ -787,6 +795,15 @@ fn run_stream(services: &Scripted, method: &str, args: &Value) -> super::StreamO
     .expect("the stream open succeeds")
 }
 
+/// The follow subscription of an open `session.follow` (a non-follow tail is a
+/// test bug).
+fn follow_of(open: super::StreamOpen) -> crate::descriptors::FollowSubscription {
+    match open.tail {
+        Some(super::StreamTail::Follow(follow)) => follow,
+        other => panic!("expected a follow tail, got {other:?}"),
+    }
+}
+
 /// The code of a failed stream open.
 fn stream_code(services: &Scripted, method: &str, args: &Value) -> String {
     let endpoint = format!("session/{method}");
@@ -830,7 +847,7 @@ fn follow_answers_a_snapshot_matching_the_page_shape() {
     assert_eq!(snapshot["records"], page["records"]);
     assert_eq!(snapshot["hasMore"], page["hasMore"]);
     assert_eq!(snapshot["projections"], json!({"asOfSeq": 2, "values": {}}));
-    let follow = open.follow.expect("follow subscribes the live tail");
+    let follow = follow_of(open);
     assert_eq!(follow.session_id, "s1");
     assert_eq!(follow.next_seq, 3);
     assert!(!follow.include_assistant);
@@ -906,7 +923,7 @@ fn follow_omits_the_assistant_stream_baseline_unless_requested() {
         default.frames[0].get("assistantStream").is_none(),
         "no assistant baseline without opt-in"
     );
-    assert!(!default.follow.expect("follow").include_assistant);
+    assert!(!follow_of(default).include_assistant);
     let opt_in = run_stream(
         &services,
         "follow",
@@ -915,7 +932,7 @@ fn follow_omits_the_assistant_stream_baseline_unless_requested() {
             "assistantStream": true
         }),
     );
-    assert!(opt_in.follow.expect("follow").include_assistant);
+    assert!(follow_of(opt_in).include_assistant);
 }
 
 #[test]
@@ -981,4 +998,353 @@ fn a_stream_method_is_not_answered_by_the_unary_dispatch() {
     .expect("owned namespace")
     .expect_err("unknown stream method");
     assert_eq!(error.code, "gateway/invocation-unavailable");
+}
+
+// ---- W2-c2: session.control + session.attachment -----------------------
+
+/// The baseline block map of an opened control stream (panics unless the open
+/// carries exactly one baseline frame and a control tail).
+fn control_baseline(open: &super::StreamOpen) -> Value {
+    assert!(
+        matches!(open.tail, Some(super::StreamTail::Control)),
+        "control opens a host-wide control tail"
+    );
+    assert_eq!(open.frames.len(), 1, "exactly one baseline frame");
+    let baseline = &open.frames[0];
+    assert_eq!(baseline["type"], "baseline");
+    baseline["value"]["projections"].clone()
+}
+
+#[test]
+fn control_opens_with_a_baseline_of_every_visible_session() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    {"header": {"id": "s1"}},
+                    {"header": {"id": "s2"}},
+                ]
+            })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Ok(json!({"rows": {"plan": {"ver": 1, "seq": 4, "val": {"steps": []}}}})),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_VIEW,
+            Ok(json!({"values": {"plan": {"steps": []}}, "asOfSeq": 4})),
+        );
+    let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
+    let blocks = blocks.as_object().expect("projections is an object");
+    assert_eq!(blocks.len(), 2, "every visible session gets a block");
+    assert_eq!(
+        blocks["s1"],
+        json!({"asOfSeq": 4, "values": {"plan": {"steps": []}}})
+    );
+    assert_eq!(
+        blocks["s2"],
+        json!({"asOfSeq": 4, "values": {"plan": {"steps": []}}})
+    );
+}
+
+#[test]
+fn control_baseline_is_present_even_with_no_sessions() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        Ok(json!({"sessions": []})),
+    );
+    let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
+    assert_eq!(blocks, json!({}), "the baseline frame is not omitted");
+}
+
+#[test]
+fn a_session_without_projections_gets_an_empty_block() {
+    // A present session whose checkpoint is empty still yields a block key.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({"sessions": [{"header": {"id": "s1"}}]})),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Ok(json!({"rows": {}})),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_VIEW,
+            Ok(json!({"values": {}, "asOfSeq": 0})),
+        );
+    let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
+    assert_eq!(blocks["s1"], json!({"asOfSeq": 0, "values": {}}));
+}
+
+#[test]
+fn a_subagent_child_is_also_a_control_session() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({"sessions": [
+                {"header": {"id": "s1"}},
+                {"header": {"id": "child", "origin": "subagent", "parentSession": "s1"}},
+            ]})),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Ok(json!({"rows": {}})),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_VIEW,
+            Ok(json!({"values": {}, "asOfSeq": 0})),
+        );
+    let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
+    // dsh `control.baseline` walks all live sessions (including subagent children),
+    // so a later broadcast about `child` has a matching baseline block.
+    assert!(
+        blocks.get("child").is_some(),
+        "a subagent child still gets a baseline block"
+    );
+    assert!(blocks.get("s1").is_some());
+}
+
+#[test]
+fn control_refuses_the_unary_seat() {
+    let services = Scripted::default();
+    let error = super::dispatch(
+        &services,
+        super::Call {
+            endpoint: "session/control",
+            args: &json!({}),
+        },
+    )
+    .expect("owned namespace");
+    let error = failure_of(error);
+    assert_eq!(error.error.code, "gateway/signature-invalid");
+}
+
+/// One log event carrying an image content block for `attachment_id`.
+fn image_event(attachment_id: &str) -> Value {
+    json!({
+        "type": "user/message",
+        "seq": 0,
+        "data": { "content": [{
+            "type": "image",
+            "attachment": {"attachmentId": attachment_id, "mediaType": "image/png"}
+        }]}
+    })
+}
+
+fn log_with(events: &[Value]) -> Value {
+    json!({"header": {"id": "s1"}, "inheritedEventCount": 0, "events": events})
+}
+
+#[test]
+fn attachment_reads_an_image_the_log_references() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+        )
+        .with(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_READ_IMAGE,
+            Ok(json!({
+                "ref": {"attachmentId": "att-1", "mediaType": "image/png"},
+                "data": "aGVsbG8="
+            })),
+        );
+    let value = value(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+    ));
+    assert_eq!(value["data"], "aGVsbG8=");
+    assert_eq!(value["attachment"]["attachmentId"], "att-1");
+}
+
+#[test]
+fn attachment_finds_an_image_nested_in_a_tool_result() {
+    // A tool-produced image lives at `data.message.content`; the reference scan
+    // must look there (dsh `imageInEvent` for `tool/result`), not only at
+    // `data.content`.
+    let tool_result = json!({
+        "type": "tool/result",
+        "seq": 1,
+        "data": { "message": { "content": [{
+            "type": "image",
+            "attachment": {"attachmentId": "att-9", "mediaType": "image/png"}
+        }]}}
+    });
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({"log": log_with(&[tool_result])})),
+        )
+        .with(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_READ_IMAGE,
+            Ok(json!({"ref": {"attachmentId": "att-9"}, "data": "aGk="})),
+        );
+    let value = value(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-9"}),
+    ));
+    assert_eq!(value["data"], "aGk=");
+}
+
+#[test]
+fn attachment_rejects_an_unreferenced_id() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({"log": log_with(&[image_event("att-1")])})),
+    );
+    let error = failure_of(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-2"}),
+    ));
+    assert_eq!(error.error.code, "session/attachment-invalid");
+    assert_eq!(error.error.details["reason"], "ATTACHMENT_NOT_REFERENCED");
+}
+
+#[test]
+fn attachment_reports_a_missing_session() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({})),
+    );
+    let error = failure_of(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "ghost", "attachmentId": "att-1"}),
+    ));
+    assert_eq!(error.error.code, "session/not-found");
+    assert_eq!(error.error.details["sessionId"], "ghost");
+}
+
+#[test]
+fn attachment_maps_a_log_read_failure_to_internal() {
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Err("transport down".to_owned()),
+    );
+    let error = failure_of(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+    ));
+    assert_eq!(error.error.code, "gateway/internal");
+    assert!(
+        error
+            .error
+            .message
+            .contains("attachment authorization unavailable for session"),
+        "got {}",
+        error.error.message
+    );
+}
+
+#[test]
+fn attachment_maps_an_attachment_error_to_invalid() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+        )
+        .with(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_READ_IMAGE,
+            // The read face's real failure body (fr-attachment `attachmentError`).
+            Err(r#"{"attachmentError":{"code":"ATTACHMENT_DIGEST_MISMATCH","message":"digest mismatch"}}"#.to_owned()),
+        );
+    let error = failure_of(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+    ));
+    assert_eq!(error.error.code, "session/attachment-invalid");
+    assert_eq!(error.error.details["reason"], "ATTACHMENT_DIGEST_MISMATCH");
+}
+
+#[test]
+fn attachment_maps_an_unknown_read_failure_to_internal_without_paths() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+        )
+        .with(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_READ_IMAGE,
+            Err("attachment store exploded at /secret/host/path".to_owned()),
+        );
+    let error = failure_of(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+    ));
+    assert_eq!(error.error.code, "gateway/internal");
+    assert_eq!(error.error.message, "Unable to read image attachment.");
+    assert!(
+        !error.error.message.contains("/secret"),
+        "no host path is echoed"
+    );
+}
+
+#[test]
+fn attachment_has_no_write_side_effects() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+        )
+        .with(
+            attachments::SERVICE_NAME,
+            attachments::METHOD_READ_IMAGE,
+            Ok(json!({"ref": {"attachmentId": "att-1"}, "data": "aGk="})),
+        );
+    value(run(
+        &services,
+        "attachment",
+        &json!({"sessionId": "s1", "attachmentId": "att-1"}),
+    ));
+    let calls = services.calls();
+    let services_seen: Vec<&str> = calls
+        .iter()
+        .map(|(service, _, _)| service.as_str())
+        .collect();
+    assert!(
+        services_seen.iter().all(|service| {
+            *service == session_persistence::SERVICE_NAME || *service == attachments::SERVICE_NAME
+        }),
+        "only the read faces are touched: {services_seen:?}"
+    );
+    // The persistence call is a read (cold-read), never an append/commit.
+    let persistence_methods: Vec<u32> = calls
+        .iter()
+        .filter(|(service, _, _)| service == session_persistence::SERVICE_NAME)
+        .map(|(_, method, _)| *method)
+        .collect();
+    assert_eq!(
+        persistence_methods,
+        vec![session_persistence::METHOD_PERSISTED_COLD_READ]
+    );
 }

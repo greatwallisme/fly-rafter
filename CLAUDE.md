@@ -37,7 +37,10 @@ agent-spec requirements plan --knowledge knowledge --specs specs/generated --for
 修改需求后的再生成序列（需求真源在 intake；KLL 与草稿是派生物，不要手改）：
 
 ```bash
-agent-spec requirements import --from doc/requirements-intake.md --out knowledge/requirements
+# import 是全量再生（每个知识文件都被重写）：必须先过漂移闸，否则手工维护的正文会被
+# 机械覆盖。闸脚本在临时目录跑 import，与在仓副本逐文件比对（status 行除外），意外
+# 漂移即失败；--apply 在检查通过后落盘。有意修订某需求时才 --expect-drift <file> 点名。
+python3 scripts/check-import-drift.py --apply
 # import 会把 status 重置为 proposed，需重新核准（依据用户确认）：
 agent-spec requirements transition REQ-FR-<ID> --to accepted
 rm -rf specs/generated && agent-spec requirements draft-specs --knowledge knowledge --out specs/generated

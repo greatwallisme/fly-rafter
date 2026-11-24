@@ -784,6 +784,15 @@ pub mod session_projections {
     /// service face routes only its own selectors), so the reuse is
     /// documented, not a conflict.
     pub const METHOD_RELEASE_BY_OWNER: u32 = 1009;
+    /// The bus event one successful projection publish emits
+    /// (`{sessionId, key, value, seq}`) — the dsh `sessionProjections.onChanged`
+    /// broadcast this service had no face for until W2-c2.
+    ///
+    /// Payload `seq` is the cell's post-publish watermark (`observed_seq`). The
+    /// event is a notification, never authority: a consumer re-reads the cell
+    /// through `METHOD_STATE_OF`/`METHOD_CHECKPOINT`. Emitted only when the
+    /// value actually changes (dsh's `!Object.is(prev, next)` gate).
+    pub const EVENT_CHANGED: &str = "session-projection/changed";
 }
 
 /// The `'session-title'` service face (owner crate `fr-session-title`;

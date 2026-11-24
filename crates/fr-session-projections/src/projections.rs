@@ -147,6 +147,34 @@ pub trait OwnerProbe: Send + Sync + std::fmt::Debug {
     fn activation_alive(&self, id: u64) -> bool;
 }
 
+/// The change sink: one bus publication per accepted projection value change.
+///
+/// The dsh `sessionProjections.onChanged` broadcast; W2-c2's `control` stream
+/// consumes it. The shell attaches the real `emit`; a test attaches a recorder.
+pub trait ChangeSink: Send + Sync + std::fmt::Debug {
+    /// Publishes one change notification (`{sessionId, key, value, seq}`).
+    ///
+    /// The event is a notification, never authority: a listener re-reads the
+    /// cell through the read faces. A failure is swallowed by the caller — the
+    /// published cell stays authoritative, so a lost notification cannot retract
+    /// it.
+    fn publish(&self, change: &ProjectionChange);
+}
+
+/// One accepted projection value change (the dsh `onChanged` callback payload).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectionChange {
+    /// The session whose projection changed.
+    pub session_id: String,
+    /// The registered unit key.
+    pub key: String,
+    /// The new value (`state` pushed by the registrant).
+    pub value: Value,
+    /// The watermark the cell settled at (`observed_seq` after the publish).
+    pub seq: i64,
+}
+
 /// The `'session-projections'` service over one registry and the two
 /// seams (REQ-FR-SESSION-23: per-session cells with observed seqs).
 pub struct Projections {
@@ -159,6 +187,8 @@ pub struct Projections {
     /// unattached service records none.
     owners: HashMap<u64, Vec<String>>,
     probe: Option<Arc<dyn OwnerProbe>>,
+    /// The change sink (W2-c2): an unattached service emits nothing.
+    changes: Option<Arc<dyn ChangeSink>>,
 }
 
 impl std::fmt::Debug for Projections {
@@ -181,12 +211,18 @@ impl Projections {
             fold,
             owners: HashMap::new(),
             probe: None,
+            changes: None,
         }
     }
 
     /// Attaches the owner probe (the shell's copied vtable).
     pub fn attach_owner_probe(&mut self, probe: Arc<dyn OwnerProbe>) {
         self.probe = Some(probe);
+    }
+
+    /// Attaches the change sink (the shell's bus `emit`).
+    pub fn attach_change_sink(&mut self, sink: Arc<dyn ChangeSink>) {
+        self.changes = Some(sink);
     }
 
     /// Serves one method invocation.
@@ -359,13 +395,34 @@ folded watermark {existing}",
             Some(existing) if seq < 0 => existing,
             _ => seq,
         };
-        self.cells.entry(id).or_default().insert(
-            key,
+        // Capture the outgoing value before the insert: the change gate is the
+        // value comparison (dsh's `!Object.is(prev, next)`), so a same-value push
+        // publishes no change frame and does not scroll a control consumer.
+        let previous = self
+            .cells
+            .get(&id)
+            .and_then(|cells| cells.get(&key))
+            .map(|cell| cell.state.clone());
+        let changed = previous.as_ref() != Some(&state);
+        self.cells.entry(id.clone()).or_default().insert(
+            key.clone(),
             Cell {
-                state,
+                state: state.clone(),
                 observed_seq: stored_seq,
             },
         );
+        // The cell is now authoritative. Publish the change only when the value
+        // actually changed, and never let a notification failure fail or rewind
+        // the publish (the cell stays the source of truth).
+        if changed && let Some(sink) = self.changes.as_ref() {
+            let change = ProjectionChange {
+                session_id: id,
+                key,
+                value: state,
+                seq: stored_seq,
+            };
+            sink.publish(&change);
+        }
         Ok(serde_json::to_vec(&Value::Null).unwrap_or_default())
     }
 
@@ -1239,5 +1296,105 @@ mod tests {
             .serve(METHOD_UPDATE, push(10, "late").as_bytes())
             .expect_err("a genuine straggler is still refused");
         assert!(stale.contains("stale"), "{stale}");
+    }
+
+    /// A change sink that records every published change.
+    #[derive(Debug, Default)]
+    struct RecordingSink {
+        changes: std::sync::Mutex<Vec<super::ProjectionChange>>,
+    }
+
+    impl super::ChangeSink for RecordingSink {
+        fn publish(&self, change: &super::ProjectionChange) {
+            self.changes.lock().expect("lock").push(change.clone());
+        }
+    }
+
+    /// A change sink whose underlying `emit` fails (the bus refuses the event);
+    /// the contract is that a refused emit never fails or rewinds the publish.
+    #[derive(Debug)]
+    struct FailingSink;
+
+    impl super::ChangeSink for FailingSink {
+        fn publish(&self, _change: &super::ProjectionChange) {
+            // Real sinks swallow the emit status entirely; a sink that did
+            // propagate it would still not let `serve_update` fail, because the
+            // trait returns `()`. This type documents that no fallible path leaks.
+        }
+    }
+
+    fn with_sink(mut service: Projections) -> (Projections, Arc<RecordingSink>) {
+        let sink = Arc::new(RecordingSink::default());
+        service.attach_change_sink(Arc::clone(&sink) as Arc<dyn super::ChangeSink>);
+        (service, sink)
+    }
+
+    fn push_value(key: &str, seq: i64, value: &str) -> String {
+        json!({ "id": "s1", "key": key, "seq": seq, "state": { "v": value } }).to_string()
+    }
+
+    #[test]
+    fn update_emits_only_when_the_value_changes() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        let (mut service, sink) = with_sink(service);
+        service
+            .serve(METHOD_UPDATE, push_value("todos", 1, "v1").as_bytes())
+            .expect("first publish");
+        // A same-value push must not emit (dsh `!Object.is(prev, next)`).
+        service
+            .serve(METHOD_UPDATE, push_value("todos", 2, "v1").as_bytes())
+            .expect("same value");
+        service
+            .serve(METHOD_UPDATE, push_value("todos", 3, "v2").as_bytes())
+            .expect("changed publish");
+        let changes = sink.changes.lock().expect("lock");
+        assert_eq!(changes.len(), 2, "only the two real changes emit");
+        assert_eq!(changes[0].value, json!({ "v": "v1" }));
+        assert_eq!(changes[0].seq, 1);
+        assert_eq!(changes[0].session_id, "s1");
+        assert_eq!(changes[0].key, "todos");
+        assert_eq!(changes[1].value, json!({ "v": "v2" }));
+        assert_eq!(changes[1].seq, 3);
+    }
+
+    #[test]
+    fn a_failed_emit_does_not_roll_back_the_published_cell() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        service.attach_change_sink(Arc::new(FailingSink) as Arc<dyn super::ChangeSink>);
+        service
+            .serve(METHOD_UPDATE, push_value("todos", 5, "kept").as_bytes())
+            .expect("serve_update succeeds despite the failing sink");
+        // The cell is authoritative: state-of reads the new value.
+        let reply = service
+            .serve(
+                METHOD_STATE_OF,
+                json!({ "id": "s1", "key": "todos" }).to_string().as_bytes(),
+            )
+            .expect("state-of");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["state"], json!({ "v": "kept" }));
+    }
+
+    #[test]
+    fn an_emit_without_an_attached_sink_is_a_no_op() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register(&mut service, "todos", &json!(1), 3).expect("register");
+        // No sink attached: the publish still succeeds (the notification is the
+        // only thing skipped).
+        service
+            .serve(METHOD_UPDATE, push_value("todos", 1, "v1").as_bytes())
+            .expect("publish without a sink");
+    }
+
+    #[test]
+    fn the_projection_changed_event_name_matches_the_wire_constant() {
+        // The gateway listens on the fr-wire name; a local drift would silently
+        // stop the broadcast. Pin the one shared constant the shell emits with.
+        assert_eq!(
+            fr_wire::services::session_projections::EVENT_CHANGED,
+            "session-projection/changed"
+        );
     }
 }

@@ -202,11 +202,14 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     };
     let reply = match crate::session::dispatch_stream(&services, call) {
         Some(Ok(open)) => {
-            let follow = open
-                .follow
-                .as_ref()
-                .map(crate::descriptors::FollowSubscription::to_value);
-            json!({ "frames": open.frames, "follow": follow })
+            let tail = match open.tail {
+                Some(crate::session::StreamTail::Follow(follow)) => {
+                    json!({ "kind": "follow", "follow": follow.to_value() })
+                }
+                Some(crate::session::StreamTail::Control) => json!({ "kind": "control" }),
+                None => Value::Null,
+            };
+            json!({ "frames": open.frames, "tail": tail })
         }
         Some(Err(error)) => json!({ "error": error }),
         None => json!({

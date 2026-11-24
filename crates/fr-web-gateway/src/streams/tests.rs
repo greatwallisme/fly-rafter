@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Follow, StreamTable};
+use super::{Follow, StreamTable, Subscription};
 
 fn follow(session_id: &str, next_seq: i64) -> Follow {
     Follow {
@@ -40,7 +40,13 @@ fn event(seq: i64) -> Value {
 #[test]
 fn mux_poll_is_empty_for_a_quiet_stream() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 3))),
+        0,
+        None,
+    );
     let outcome = table.poll(&["s1".to_owned()]);
     assert_eq!(outcome.downlinks.len(), 0);
     assert_eq!(outcome.closed.len(), 0);
@@ -52,8 +58,9 @@ fn mux_poll_drains_the_queue_in_order_once() {
     table.open(
         "s1",
         vec![json!({"type":"snapshot","n":1}), json!({"type":"event"})],
-        Some(follow("A", 0)),
+        Some(Subscription::Follow(follow("A", 0))),
         0,
+        None,
     );
     let first = table.poll(&["s1".to_owned()]);
     let frames = decode(&first);
@@ -73,7 +80,7 @@ fn mux_poll_reports_terminated_streams() {
     // A stream with no live tail queues its opening frames then `end`; the poll
     // that delivers `end` reports the id closed and subsequent polls never see it.
     let mut table = StreamTable::new();
-    table.open("s1", vec![json!({"type":"snapshot"})], None, 0);
+    table.open("s1", vec![json!({"type":"snapshot"})], None, 0, None);
     let outcome = table.poll(&["s1".to_owned()]);
     let frames = decode(&outcome);
     assert_eq!(frames.len(), 2, "opening frame plus end");
@@ -89,14 +96,16 @@ fn cancel_and_mux_close_discard_queued_frames() {
     table.open(
         "a",
         vec![json!({"type":"snapshot"})],
-        Some(follow("A", 0)),
+        Some(Subscription::Follow(follow("A", 0))),
         0,
+        None,
     );
     table.open(
         "b",
         vec![json!({"type":"snapshot"})],
-        Some(follow("B", 0)),
+        Some(Subscription::Follow(follow("B", 0))),
         0,
+        None,
     );
     table.deliver_event("A", &event(0));
     table.deliver_event("B", &event(0));
@@ -109,7 +118,13 @@ fn cancel_and_mux_close_discard_queued_frames() {
 #[test]
 fn durable_events_reach_the_follower_in_order() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 3))),
+        0,
+        None,
+    );
     table.deliver_event("A", &event(3));
     table.deliver_event("A", &event(4));
     let frames = decode(&table.poll(&["s1".to_owned()]));
@@ -123,7 +138,13 @@ fn durable_events_reach_the_follower_in_order() {
 #[test]
 fn a_sequence_gap_terminates_the_stream() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 3))),
+        0,
+        None,
+    );
     table.deliver_event("A", &event(5));
     let frames = decode(&table.poll(&["s1".to_owned()]));
     // dsh sends only the `error` terminal frame (no trailing `end`).
@@ -143,7 +164,13 @@ fn a_sequence_gap_terminates_the_stream() {
 #[test]
 fn a_replayed_event_below_the_cursor_is_dropped() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 4)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 4))),
+        0,
+        None,
+    );
     table.deliver_event("A", &event(3));
     assert_eq!(decode(&table.poll(&["s1".to_owned()])).len(), 0);
     assert!(table.is_open("s1"));
@@ -152,7 +179,13 @@ fn a_replayed_event_below_the_cursor_is_dropped() {
 #[test]
 fn events_for_another_session_do_not_reach_the_follower() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 0)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 0))),
+        0,
+        None,
+    );
     table.deliver_event("B", &event(0));
     assert_eq!(decode(&table.poll(&["s1".to_owned()])).len(), 0);
 }
@@ -160,7 +193,13 @@ fn events_for_another_session_do_not_reach_the_follower() {
 #[test]
 fn session_created_replays_the_missing_suffix() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 3)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 3))),
+        0,
+        None,
+    );
     table.deliver_created("A", &[event(4), event(3)]);
     let frames = decode(&table.poll(&["s1".to_owned()]));
     assert_eq!(frames.len(), 2, "both suffix events land in seq order");
@@ -171,7 +210,13 @@ fn session_created_replays_the_missing_suffix() {
 #[test]
 fn session_disposed_ends_the_followers() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 0)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 0))),
+        0,
+        None,
+    );
     table.dispose_session("A");
     let frames = decode(&table.poll(&["s1".to_owned()]));
     assert_eq!(frames.len(), 1);
@@ -249,7 +294,7 @@ fn only_frames_after_the_opening_cut_are_forwarded() {
     );
     let cut = table.assistant_ordinal("A");
     let (follow, cut) = assistant_follow("A", 0, cut);
-    table.open("s1", vec![], follow, cut);
+    table.open("s1", vec![], follow.map(Subscription::Follow), cut, None);
     // A later chunk (ordinal 3) is forwarded; nothing at or below the cut is.
     table.accept_assistant(
         "A",
@@ -266,7 +311,13 @@ fn only_frames_after_the_opening_cut_are_forwarded() {
 #[test]
 fn a_follower_without_assistant_opt_in_receives_no_assistant_frames() {
     let mut table = StreamTable::new();
-    table.open("s1", vec![], Some(follow("A", 0)), 0);
+    table.open(
+        "s1",
+        vec![],
+        Some(Subscription::Follow(follow("A", 0))),
+        0,
+        None,
+    );
     table.accept_assistant(
         "A",
         &[json!({"type":"start","attemptId":"a1","revision":1,"turn":1,"step":1})],
@@ -325,4 +376,61 @@ fn a_follow_subscription_decodes_each_shape() {
         })
     );
     Follow::from_value(&json!({ "nextSeq": 4 })).unwrap_err();
+}
+
+#[test]
+fn push_control_skips_a_stream_reused_under_another_principal() {
+    // The broadcast authorizes against a snapshot's (id, principal); if the id is
+    // reused by another principal before the push, the frame must NOT be delivered.
+    use fr_wire::access::Principal;
+    let mut table = StreamTable::new();
+    table.reserve_control("c1", Principal::other("guest", "g1"));
+    let authorized = vec![("c1".to_owned(), Principal::owner())];
+    table.push_control(&authorized, &json!({"type":"projection"}));
+    assert!(
+        decode(&table.poll(&["c1".to_owned()])).is_empty(),
+        "a mismatched principal receives nothing"
+    );
+}
+
+#[test]
+fn push_control_delivers_to_the_same_principal() {
+    use fr_wire::access::Principal;
+    let mut table = StreamTable::new();
+    table.reserve_control("c1", Principal::owner());
+    let authorized = vec![("c1".to_owned(), Principal::owner())];
+    table.push_control(&authorized, &json!({"type":"projection","k":1}));
+    let frames = decode(&table.poll(&["c1".to_owned()]));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["value"]["type"], "projection");
+}
+
+#[test]
+fn a_reserved_control_stream_keeps_changes_then_prepends_the_baseline() {
+    // A change queued between the reservation and the baseline computation must
+    // survive, with the baseline placed ahead of it (dsh ordering).
+    use fr_wire::access::Principal;
+    let mut table = StreamTable::new();
+    table.reserve_control("c1", Principal::owner());
+    let authorized = vec![("c1".to_owned(), Principal::owner())];
+    table.push_control(&authorized, &json!({"type":"projection","seq":9}));
+    table.prepend_frames("c1", vec![json!({"type":"baseline"})]);
+    let frames = decode(&table.poll(&["c1".to_owned()]));
+    assert_eq!(frames.len(), 2, "baseline plus the early change");
+    assert_eq!(frames[0]["value"]["type"], "baseline", "baseline is first");
+    assert_eq!(frames[1]["value"]["type"], "projection", "change survives");
+}
+
+#[test]
+fn a_control_queue_over_its_cap_is_ended() {
+    // A consumer that never drains must not grow the queue without bound.
+    use fr_wire::access::Principal;
+    let mut table = StreamTable::new();
+    table.reserve_control("c1", Principal::owner());
+    let authorized = vec![("c1".to_owned(), Principal::owner())];
+    let big = "x".repeat(super::CONTROL_QUEUE_CAP_BYTES + 1);
+    table.push_control(&authorized, &json!({"type":"projection","value": big}));
+    let frames = decode(&table.poll(&["c1".to_owned()]));
+    assert_eq!(frames.len(), 1, "only the terminal end frame");
+    assert_eq!(frames[0]["type"], "end", "a stalled consumer is ended");
 }

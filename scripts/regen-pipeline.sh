@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-agent-spec requirements import --from doc/requirements-intake.md --out knowledge/requirements
+# import 是全量再生：先过漂移闸，防止把手工维护的内容改坏（详见脚本头注释）。
+# 有意修订需求时改为 `python3 scripts/check-import-drift.py --expect-drift <file> --apply`。
+python3 scripts/check-import-drift.py --apply
 
 # import 会把 status 重置为 proposed；依据用户既定核准全部回到 accepted
 for f in knowledge/requirements/req-fr-*.md; do

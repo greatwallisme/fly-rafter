@@ -199,6 +199,17 @@ const METHODS: &[Method] = &[
         session_scoped: true,
     },
     Method {
+        // The read face of an already-logged image (dsh `SessionAttachmentRequest`;
+        // not the upload endpoint). Session-scoped: dsh registers the `session`
+        // default resource field `sessionId`, so a non-owner's access is judged
+        // against the addressed session — reading another session's image is then
+        // denied exactly as dsh denies it.
+        name: "attachment",
+        mode: "unary",
+        params: &[text("sessionId", true), text("attachmentId", true)],
+        session_scoped: true,
+    },
+    Method {
         name: "updateQueue",
         mode: "unary",
         params: &[
@@ -262,6 +273,15 @@ const METHODS: &[Method] = &[
             boolean("assistantStream", false),
         ],
         session_scoped: true,
+    },
+    Method {
+        // Host-wide live control (no wire args; dsh `@Remote({mode:'stream'})`).
+        // Not session-scoped: the frames span every visible session, each filtered
+        // by the gateway against the opener's principal.
+        name: "control",
+        mode: "stream",
+        params: &[],
+        session_scoped: false,
     },
 ];
 
@@ -349,20 +369,27 @@ mod tests {
         for unary in W2B_UNARY {
             assert!(names.contains(unary), "missing unary descriptor {unary}");
         }
+        // W2-c2 adds the attachment unary and the control stream.
+        assert!(
+            names.contains(&"attachment"),
+            "missing unary descriptor attachment"
+        );
+        assert!(
+            names.contains(&"control"),
+            "missing stream descriptor control"
+        );
         assert!(
             names.contains(&"follow"),
             "missing stream descriptor follow"
         );
-        // Exactly one method is a stream in this slice.
-        let streams: Vec<&str> = exported
+        // Exactly two methods are streams after W2-c2.
+        let mut streams: Vec<&str> = exported
             .iter()
             .filter(|(_, is_stream)| *is_stream)
             .map(|(name, _)| *name)
             .collect();
-        assert_eq!(streams, vec!["follow"]);
-        // `control`/`attachment` are W2-c2: not yet exported.
-        assert!(!names.contains(&"control"));
-        assert!(!names.contains(&"attachment"));
+        streams.sort_unstable();
+        assert_eq!(streams, vec!["control", "follow"]);
     }
 
     #[test]
@@ -379,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn follow_is_the_only_stream_descriptor_with_cancellation() {
+    fn stream_descriptors_carry_cancellation_every_other_kind_does_not() {
         for document in descriptors() {
             let is_stream = document["mode"] == "stream";
             assert_eq!(

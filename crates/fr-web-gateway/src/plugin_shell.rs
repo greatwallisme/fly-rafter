@@ -65,6 +65,11 @@ pub const METHOD_RPC_DISPATCH: u32 = fr_wire::services::typert_gateway::METHOD_R
 /// (REQ-FR-WEB-SESSION-STREAM-2).
 pub const METHOD_MUX_POLL: u32 = fr_wire::services::typert_gateway::METHOD_MUX_POLL;
 
+/// The one host-wide live-control stream endpoint (dsh `SessionControlController`).
+/// Unlike a per-session `follow`, its frames span every visible session, so the
+/// gateway reserves its queue before the adapter computes the baseline.
+const CONTROL_ENDPOINT: &str = "session/control";
+
 /// The `web/api/attach` listener id the descriptor binds.
 const EVENT_API_ATTACH: u32 = 1;
 /// The `session/event` listener id (the durable tail of every follower).
@@ -75,6 +80,9 @@ const EVENT_SESSION_CREATED: u32 = 3;
 const EVENT_SESSION_DISPOSED: u32 = 4;
 /// The `agent/assistant-stream` listener id (the process-local presentation fold).
 const EVENT_ASSISTANT_STREAM: u32 = 5;
+/// The projection-change listener id (the `session.control` broadcast source;
+/// the dsh `sessionProjections.onChanged`).
+const EVENT_PROJECTION_CHANGED: u32 = 6;
 
 /// One gate: the mux table + the event hub + the descriptor/event registries
 /// under one lock so a frame round trip is atomic.
@@ -121,6 +129,7 @@ fn descriptor_json() -> String {
             fr_wire::services::events::EVENT_SESSION_CREATED: EVENT_SESSION_CREATED,
             "session/disposed": EVENT_SESSION_DISPOSED,
             "agent/assistant-stream": EVENT_ASSISTANT_STREAM,
+            fr_wire::services::session_projections::EVENT_CHANGED: EVENT_PROJECTION_CHANGED,
         },
     })
     .to_string()
@@ -226,13 +235,11 @@ fn open_stream_endpoint(
     // Only a registered stream endpoint takes this path; every other open flows
     // through the plain mux table (which rejects an unknown stream).
     let (namespace, method) = fr_wire::web_rpc::parse_endpoint(endpoint).unwrap_or_default();
-    let descriptor = {
-        let gateway = state.gateway();
-        gateway
-            .descriptors
-            .get(&fr_wire::web_rpc::endpoint_name(namespace, method))
-            .cloned()
-    };
+    let descriptor = state
+        .gateway()
+        .descriptors
+        .get(&fr_wire::web_rpc::endpoint_name(namespace, method))
+        .cloned();
     let Some(descriptor) = descriptor else {
         return Ok(false);
     };
@@ -264,28 +271,53 @@ fn open_stream_endpoint(
     let validated = match prepare(state, host, endpoint, &principal, &args) {
         Ok(validated) => validated,
         Err(error) => {
-            // Scope the gate so the temporary guard drops before the return.
-            {
-                let mut gateway = state.gateway();
-                gateway
-                    .streams
-                    .fail(stream_id, &error.code, &error.message, error.details);
-            }
-            return Ok(true);
-        }
-    };
-    let document = ask_adapter(host, endpoint, stream_id, &validated, &principal);
-    let mut gateway = state.gateway();
-    let document = match document {
-        Ok(document) => document,
-        Err(error) => {
-            gateway
+            state
+                .gateway()
                 .streams
                 .fail(stream_id, &error.code, &error.message, error.details);
-            drop(gateway);
             return Ok(true);
         }
     };
+    // A control stream's baseline is computed by the adapter and filtered by the
+    // gateway; a projection change emitted during that window must not be lost
+    // (dsh adds its ControlQueue before reading the baseline). Reserve the stream
+    // first so such a change is queued, then `apply_stream_open` prepends the
+    // filtered baseline ahead of it. `session/control` is the one host-wide stream.
+    let is_control = endpoint == CONTROL_ENDPOINT;
+    if is_control {
+        state
+            .gateway()
+            .streams
+            .reserve_control(stream_id, principal.clone());
+    }
+    // `ask_adapter` is the only outbound call here; it runs with no gateway lock
+    // held (the lock is taken only inside `apply_stream_open`, after the control
+    // baseline is filtered, itself lock-free).
+    let document = match ask_adapter(host, endpoint, stream_id, &validated, &principal) {
+        Ok(document) => document,
+        Err(error) => {
+            state
+                .gateway()
+                .streams
+                .fail(stream_id, &error.code, &error.message, error.details);
+            return Ok(true);
+        }
+    };
+    apply_stream_open(state, host, stream_id, endpoint, &principal, &document);
+    Ok(true)
+}
+
+/// Applies one adapter stream-open document: a refusal becomes the stream's error
+/// frame; otherwise the frames + tail are queued. Runs the control baseline filter
+/// outside the gateway lock (its per-session `allows` is an outbound `require`).
+fn apply_stream_open(
+    state: &ShellState,
+    host: HostExports,
+    stream_id: &str,
+    endpoint: &str,
+    principal: &Principal,
+    document: &Value,
+) {
     // A refused open carries `{error}`; otherwise it carries the frames + the
     // live-tail subscription.
     if let Some(error) = document.get("error").filter(|value| value.is_object()) {
@@ -298,38 +330,161 @@ fn open_stream_endpoint(
             .and_then(Value::as_str)
             .unwrap_or("stream open refused");
         let details = error.get("details").cloned().unwrap_or(Value::Null);
-        gateway.streams.fail(stream_id, code, message, details);
-        return Ok(true);
+        state
+            .gateway()
+            .streams
+            .fail(stream_id, code, message, details);
+        return;
     }
     let frames = document
         .get("frames")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let follow =
-        match crate::streams::Follow::from_value(document.get("follow").unwrap_or(&Value::Null)) {
-            Ok(follow) => follow,
-            Err(error) => {
-                gateway.streams.fail(
-                    stream_id,
-                    fr_wire::web_rpc::CODE_INTERNAL,
-                    &error,
-                    json!({ "endpoint": endpoint }),
-                );
-                return Ok(true);
+    // The tail document is `null` (fire-and-forget), `{kind:'follow', follow}`,
+    // or `{kind:'control'}`.
+    let tail = document.get("tail").unwrap_or(&Value::Null);
+    let subscription = match tail.get("kind").and_then(Value::as_str) {
+        Some("control") => Some(crate::streams::Subscription::Control),
+        Some("follow") => {
+            match crate::streams::Follow::from_value(tail.get("follow").unwrap_or(&Value::Null)) {
+                Ok(Some(follow)) => Some(crate::streams::Subscription::Follow(follow)),
+                Ok(None) => None,
+                Err(error) => {
+                    state.gateway().streams.fail(
+                        stream_id,
+                        fr_wire::web_rpc::CODE_INTERNAL,
+                        &error,
+                        json!({ "endpoint": endpoint }),
+                    );
+                    return;
+                }
             }
-        };
+        }
+        _ => None,
+    };
+    // A control baseline spans every visible session; the adapter cannot judge
+    // access (no principal), so the gateway filters each session block against the
+    // opener here, outside the lock, before any frame is queued.
+    let is_control = matches!(subscription, Some(crate::streams::Subscription::Control));
+    if is_control {
+        let filtered = filter_control_baseline(host, principal, frames);
+        // The stream was reserved before the baseline was computed, so prepend the
+        // baseline ahead of any change queued in the window (a late-reserved stream
+        // would have lost those changes). A reservation that has since closed is a
+        // harmless no-op.
+        state.gateway().streams.prepend_frames(stream_id, filtered);
+        return;
+    }
+    let control_principal = None;
+    let mut gateway = state.gateway();
     // The assistant cut is the session's fold ordinal at open time: the baseline
     // (which the adapter reported it would fold) already expresses every frame up
     // to the cut, so only later frames are forwarded.
-    let assistant_cut = follow.as_ref().map_or(0, |follow| {
-        gateway.streams.assistant_ordinal(&follow.session_id)
+    let assistant_cut = match subscription.as_ref() {
+        Some(crate::streams::Subscription::Follow(follow)) => {
+            gateway.streams.assistant_ordinal(&follow.session_id)
+        }
+        _ => 0,
+    };
+    gateway.streams.open(
+        stream_id,
+        frames,
+        subscription,
+        assistant_cut,
+        control_principal,
+    );
+}
+
+/// Filters a control baseline's per-session blocks against the opener's
+/// principal (the dsh `control()` per-session `allows()` filter).
+///
+/// Runs entirely outside the gateway lock: each `remoteAccess#allows` call is an
+/// outbound `require`, and a dougong call under the shared gateway mutex can
+/// re-enter this activation and stall every other connection's poll. The owner
+/// sees every block without a call (a `decide` no-op), so no request is made.
+fn filter_control_baseline(
+    host: HostExports,
+    principal: &Principal,
+    frames: Vec<Value>,
+) -> Vec<Value> {
+    // Nothing to filter for the owner, and no baseline-less open is possible.
+    if principal.is_owner() {
+        return frames;
+    }
+    let mut filtered = Vec::with_capacity(frames.len());
+    for frame in frames {
+        // Only the opening `baseline` carries per-session projections; a later
+        // frame never reaches here (broadcast filtering happens in the event leg).
+        if frame.get("type").and_then(Value::as_str) != Some("baseline") {
+            filtered.push(frame);
+            continue;
+        }
+        let mut baseline = frame;
+        if let Some(projections) = baseline
+            .get_mut("value")
+            .and_then(|value| value.get_mut("projections"))
+            .and_then(Value::as_object_mut)
+        {
+            let ids: Vec<String> = projections.keys().cloned().collect();
+            for id in ids {
+                if !session_allowed(host, principal, &id) {
+                    projections.remove(&id);
+                }
+            }
+        }
+        filtered.push(baseline);
+    }
+    filtered
+}
+
+/// One `remoteAccess#allows` decision for `session/control` on one session (the
+/// dsh `allows({kind:'session', id})` under the invocation's action). The owner
+/// is admitted without a call; a transport failure is fail-closed (hidden).
+fn session_allowed(host: HostExports, principal: &Principal, session_id: &str) -> bool {
+    if principal.is_owner() {
+        return true;
+    }
+    let request = json!({
+        "principal": principal,
+        "action": "session/control",
+        "resource": { "kind": "session", "id": session_id },
     });
-    gateway
-        .streams
-        .open(stream_id, frames, follow, assistant_cut);
-    drop(gateway);
-    Ok(true)
+    let payload = match serde_json::to_vec(&request) {
+        Ok(payload) => payload,
+        Err(error) => {
+            warn_access_unavailable(session_id, &format!("request encode: {error}"));
+            return false;
+        }
+    };
+    match crate::wire_faces::require(
+        &host,
+        fr_wire::services::remote_access::SERVICE_NAME,
+        fr_wire::services::remote_access::METHOD_ALLOWS,
+        &payload,
+    ) {
+        Ok(reply) => serde_json::from_slice::<Value>(&reply)
+            .ok()
+            .and_then(|document| document.get("allow").and_then(Value::as_bool))
+            .unwrap_or(false),
+        Err(error) => {
+            // Fail-closed, but never silently: an unreachable access service would
+            // otherwise look exactly like a genuine denial (an empty baseline, then
+            // silence). The operator needs the distinction on stderr.
+            warn_access_unavailable(session_id, &error);
+            false
+        }
+    }
+}
+
+/// One stderr diagnostic for an access decision that could not be made (the
+/// control filter hides the session, but the reason reaches the operator).
+fn warn_access_unavailable(session_id: &str, cause: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "{PLUGIN_NAME}: session/control access for \"{session_id}\" unavailable ({cause}); hiding the session"
+    );
 }
 
 /// Prepares one stream open through the shared validation + access path (the same
@@ -983,6 +1138,32 @@ unsafe extern "C" fn on_event(
                 }
             }
         }
+        // The projection broadcast runs its own access pass outside the gateway
+        // lock (a per-opener `remoteAccess#allows` is an outbound require).
+        EVENT_PROJECTION_CHANGED => {
+            let payload: Value = if in_len == 0 || in_data.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: the host delivers `in_data` valid for `in_len` bytes.
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                    .unwrap_or(Value::Null)
+            };
+            match projection_changed(state, &payload) {
+                Ok(text) => {
+                    // SAFETY: host buffer contract.
+                    let _ = unsafe { write_out(text.as_bytes(), out, cap, out_len) };
+                    STATUS_OK
+                }
+                Err(error) => {
+                    use std::io::Write as _;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "{PLUGIN_NAME}: projection event: {error}"
+                    );
+                    STATUS_FAILED
+                }
+            }
+        }
         _ => STATUS_FAILED,
     }
 }
@@ -1045,6 +1226,57 @@ fn stream_event(state: &ShellState, event: u32, payload: &Value) -> Result<Strin
     };
     drop(gateway);
     serde_json::to_string(&reply).map_err(|error| format!("stream event reply encode: {error}"))
+}
+
+/// Broadcasts one projection change to every open `session.control` stream,
+/// filtered per stream against its opener's principal (REQ-FR-WEB-SESSION-CONTROL-2).
+///
+/// The access pass runs outside the gateway lock: `remoteAccess#allows` is an
+/// outbound `require`, and a dougong call under the shared gateway mutex can
+/// re-enter this activation. So the flow snapshots the streams under the lock,
+/// decides each with the lock released, then re-takes the lock to enqueue.
+fn projection_changed(state: &ShellState, payload: &Value) -> Result<String, String> {
+    let Some(session_id) = payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return serde_json::to_string(&json!({ "delivered": false }))
+            .map_err(|error| format!("projection reply encode: {error}"));
+    };
+    let Some(key) = payload.get("key").and_then(Value::as_str) else {
+        return serde_json::to_string(&json!({ "delivered": false }))
+            .map_err(|error| format!("projection reply encode: {error}"));
+    };
+    let value = payload.get("value").cloned().unwrap_or(Value::Null);
+    let seq = payload.get("seq").cloned().unwrap_or(Value::Null);
+    let frame = json!({
+        "type": "projection",
+        "sessionId": session_id,
+        "key": key,
+        "value": value,
+        "seq": seq,
+    });
+    // Snapshot the open control streams (id + opener principal) under the lock.
+    let streams = state.gateway().streams.control_streams();
+    if streams.is_empty() {
+        return serde_json::to_string(&json!({ "delivered": true }))
+            .map_err(|error| format!("projection reply encode: {error}"));
+    }
+    // Decide each stream's visibility outside the lock (owner needs no call).
+    let Some(host) = state.host else {
+        return Err("projection broadcast: no host vtable copied".to_owned());
+    };
+    let authorized: Vec<(String, Principal)> = streams
+        .into_iter()
+        .filter(|(_, principal)| session_allowed(host, principal, session_id))
+        .collect();
+    // Re-take the lock only to enqueue. `push_control` re-checks each stream's
+    // principal, so a stream whose id was reused under a different opener between
+    // the snapshot and here receives nothing.
+    state.gateway().streams.push_control(&authorized, &frame);
+    serde_json::to_string(&json!({ "delivered": true }))
+        .map_err(|error| format!("projection reply encode: {error}"))
 }
 
 /// Registers the `/api` prefix seat on the carrier's `webServer` (the
@@ -1186,21 +1418,37 @@ mod tests {
             // webApi#stream-open: the opening snapshot + the tail subscription. The
             // follower opt-in and the address come back so tests can assert them.
             ("webApi", m) if m == fr_wire::services::web_api::METHOD_STREAM_OPEN => {
-                let include = request["args"]["assistantStream"]
-                    .as_bool()
-                    .unwrap_or(false);
-                let session_id = request["args"]["address"]["sessionId"]
-                    .as_str()
-                    .or_else(|| request["args"]["address"]["childSessionId"].as_str())
-                    .unwrap_or("sess-A");
-                serde_json::json!({
-                    "frames": [{ "type": "snapshot", "cursor": 2 }],
-                    "follow": {
-                        "sessionId": session_id,
-                        "nextSeq": 3,
-                        "includeAssistant": include,
-                    }
-                })
+                if request["endpoint"].as_str() == Some("session/control") {
+                    serde_json::json!({
+                        "frames": [{
+                            "type": "baseline",
+                            "value": { "projections": {
+                                "sess-A": { "asOfSeq": 1, "values": {} },
+                                "sess-B": { "asOfSeq": 2, "values": {} },
+                            }}
+                        }],
+                        "tail": { "kind": "control" }
+                    })
+                } else {
+                    let include = request["args"]["assistantStream"]
+                        .as_bool()
+                        .unwrap_or(false);
+                    let session_id = request["args"]["address"]["sessionId"]
+                        .as_str()
+                        .or_else(|| request["args"]["address"]["childSessionId"].as_str())
+                        .unwrap_or("sess-A");
+                    serde_json::json!({
+                        "frames": [{ "type": "snapshot", "cursor": 2 }],
+                        "tail": {
+                            "kind": "follow",
+                            "follow": {
+                                "sessionId": session_id,
+                                "nextSeq": 3,
+                                "includeAssistant": include,
+                            }
+                        }
+                    })
+                }
             }
             _ => serde_json::json!({ "error": "unscripted" }),
         }
@@ -1826,5 +2074,326 @@ mod tests {
         })
         .to_string();
         dispatch(&state, METHOD_EVENT_RESULT, payload.as_bytes()).expect_err("malformed outcome");
+    }
+
+    // ---- W2-c2: session.control broadcast -----------------------------
+
+    /// Registers the `session/control` stream descriptor.
+    fn register_control_descriptor(state: &ShellState) {
+        let descriptor = serde_json::json!({
+            "namespace": "session",
+            "method": "control",
+            "mode": "stream",
+            "parameters": [],
+            "cancellation": true
+        })
+        .to_string();
+        dispatch(state, METHOD_REGISTER_ENDPOINT, descriptor.as_bytes())
+            .expect("the control descriptor registers");
+    }
+
+    /// Opens a `session/control` stream as `stream_id` for the given peer.
+    fn open_control(state: &ShellState, stream_id: &str, peer: &serde_json::Value) {
+        let text = serde_json::json!({
+            "type": "open",
+            "streamId": stream_id,
+            "endpoint": "session/control",
+            "payload": { "args": {} }
+        })
+        .to_string();
+        let payload = serde_json::json!({
+            "text": text,
+            "bytes": text.len(),
+            "peer": peer,
+        })
+        .to_string();
+        dispatch(state, METHOD_MUX_FRAME, payload.as_bytes()).expect("open control");
+    }
+
+    /// Polls the given ids and decodes every downlink.
+    fn poll_frames(state: &ShellState, ids: &[&str]) -> Vec<Value> {
+        let payload = serde_json::json!({ "streamIds": ids }).to_string();
+        let reply = dispatch(state, super::METHOD_MUX_POLL, payload.as_bytes()).expect("poll");
+        let out: Value = serde_json::from_slice(&reply).expect("poll JSON");
+        out["downlinks"]
+            .as_array()
+            .expect("downlinks")
+            .iter()
+            .map(|text| serde_json::from_str(text.as_str().expect("text")).expect("frame JSON"))
+            .collect()
+    }
+
+    fn owner_peer() -> serde_json::Value {
+        serde_json::json!({ "id": "owner", "principal": "owner", "interactions": "answer" })
+    }
+
+    /// A host whose `remoteAccess#allows` admits only `sess-A` (a non-owner's
+    /// per-session control filter). It also scripts the control stream-open.
+    unsafe extern "C" fn control_filter_require(
+        host: *mut std::os::raw::c_void,
+        service: *const u8,
+        service_len: usize,
+        method: u32,
+        in_data: *const u8,
+        in_len: usize,
+        out_buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // Keep the original byte pointer for the delegate call: the `&str`
+        // rebinding below yields a slice whose `as_ptr()` is the same bytes but is
+        // easy to misuse, so the raw pointer is captured first.
+        let service_ptr = service;
+        // SAFETY: the host passes valid buffers for their lengths.
+        let service = unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+        };
+        if service == fr_wire::services::remote_access::SERVICE_NAME {
+            // SAFETY: `in_data` is valid for `in_len` bytes per the host contract.
+            let request: Value =
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                    .unwrap_or(Value::Null);
+            // `decide` gates the open (a global `session/control` action) and is
+            // allowed; `allows` filters the per-session blocks/frames and admits
+            // only `sess-A`. dsh `control` carries no resources, so the open itself
+            // is a global decision and the per-session `allows()` is the in-stream
+            // refinement.
+            let reply = if method == fr_wire::services::remote_access::METHOD_DECIDE {
+                serde_json::json!({ "allow": true }).to_string()
+            } else {
+                let id = request["resource"]["id"].as_str().unwrap_or_default();
+                serde_json::json!({ "allow": id == "sess-A" }).to_string()
+            };
+            let bytes = reply.as_bytes();
+            if bytes.len() > cap {
+                return 1;
+            }
+            // SAFETY: capacity was checked.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
+                *out_len = bytes.len();
+            }
+            return 0;
+        }
+        // Everything else (the adapter stream-open) rides the shared script,
+        // with the original byte pointer/len.
+        // SAFETY: forwarding the host-provided pointers/lengths to another export
+        // with the same contract.
+        unsafe {
+            stream_require(
+                host,
+                service_ptr,
+                service_len,
+                method,
+                in_data,
+                in_len,
+                out_buf,
+                cap,
+                out_len,
+            )
+        }
+    }
+
+    fn filtering_control_state() -> ShellState {
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require: control_filter_require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        ShellState::new(
+            Some(host),
+            DEFAULT_STREAM_INBOX_BYTES,
+            super::DEFAULT_HEARTBEAT_INTERVAL_MS,
+        )
+    }
+
+    fn guest_peer() -> serde_json::Value {
+        serde_json::json!({ "id": "g1", "principal": "guest", "interactions": "none" })
+    }
+
+    #[test]
+    fn control_baseline_filters_sessions_for_a_non_owner() {
+        // A non-owner's baseline keeps only the sessions `remoteAccess#allows`
+        // admits; the block it cannot see is dropped.
+        let state = filtering_control_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &guest_peer());
+        let opening = poll_frames(&state, &["c1"]);
+        assert_eq!(opening.len(), 1);
+        let projections = &opening[0]["value"]["value"]["projections"];
+        assert!(
+            projections.get("sess-A").is_some(),
+            "the visible session is kept"
+        );
+        assert!(
+            projections.get("sess-B").is_none(),
+            "the hidden session is dropped"
+        );
+    }
+
+    #[test]
+    fn control_broadcast_filters_frames_for_a_non_owner() {
+        // A projection change on a session the non-owner cannot see must not
+        // reach the stream; a visible session's change must.
+        let state = filtering_control_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &guest_peer());
+        let _ = poll_frames(&state, &["c1"]); // drain the baseline
+        let hidden = serde_json::json!({
+            "sessionId": "sess-B", "key": "plan", "value": {}, "seq": 1
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, hidden.as_bytes());
+        let visible = serde_json::json!({
+            "sessionId": "sess-A", "key": "plan", "value": { "steps": [] }, "seq": 2
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, visible.as_bytes());
+        let frames = poll_frames(&state, &["c1"]);
+        assert_eq!(frames.len(), 1, "only the visible session's frame");
+        assert_eq!(frames[0]["value"]["sessionId"], "sess-A");
+    }
+
+    #[test]
+    fn control_opens_with_the_baseline_then_receives_a_broadcast() {
+        let state = scripeted_stream_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &owner_peer());
+        // The baseline frame is the control open's only opening frame.
+        let opening = poll_frames(&state, &["c1"]);
+        assert_eq!(opening.len(), 1, "one baseline frame");
+        assert_eq!(opening[0]["value"]["type"], "baseline");
+        assert_eq!(
+            opening[0]["value"]["value"]["projections"]
+                .as_object()
+                .map(serde_json::Map::len),
+            Some(2),
+            "the owner sees every session block"
+        );
+        // A projection change broadcasts a replacement frame to the stream.
+        let event = serde_json::json!({
+            "sessionId": "sess-A", "key": "plan",
+            "value": { "steps": [] }, "seq": 7
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
+        let frames = poll_frames(&state, &["c1"]);
+        assert_eq!(frames.len(), 1, "one replacement frame");
+        let projection = &frames[0]["value"];
+        assert_eq!(projection["type"], "projection");
+        assert_eq!(projection["sessionId"], "sess-A");
+        assert_eq!(projection["key"], "plan");
+        assert_eq!(projection["seq"], 7);
+    }
+
+    #[test]
+    fn control_broadcasts_a_replacement_frame_for_a_changed_projection() {
+        // The owner path: a projection change on any session is delivered as a
+        // `{type:'projection'}` replacement frame carrying the new value + seq.
+        let state = scripeted_stream_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &owner_peer());
+        let _ = poll_frames(&state, &["c1"]); // drain the baseline
+        let event = serde_json::json!({
+            "sessionId": "sess-A", "key": "plan", "value": { "steps": [1] }, "seq": 7
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
+        let frames = poll_frames(&state, &["c1"]);
+        assert_eq!(frames.len(), 1, "one replacement frame");
+        let frame = &frames[0]["value"];
+        assert_eq!(frame["type"], "projection");
+        assert_eq!(frame["sessionId"], "sess-A");
+        assert_eq!(frame["key"], "plan");
+        assert_eq!(frame["value"], serde_json::json!({ "steps": [1] }));
+        assert_eq!(frame["seq"], 7);
+    }
+
+    #[test]
+    fn control_drops_frames_for_sessions_the_principal_cannot_see() {
+        // The non-owner path: a hidden session's change is dropped, a visible one
+        // is delivered (no placeholder frame for the hidden one).
+        let state = filtering_control_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &guest_peer());
+        let _ = poll_frames(&state, &["c1"]); // drain the baseline
+        let hidden = serde_json::json!({
+            "sessionId": "sess-B", "key": "plan", "value": {}, "seq": 1
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, hidden.as_bytes());
+        let frames = poll_frames(&state, &["c1"]);
+        assert!(
+            frames.is_empty(),
+            "a hidden session's frame is not delivered"
+        );
+        let visible = serde_json::json!({
+            "sessionId": "sess-A", "key": "plan", "value": {}, "seq": 2
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, visible.as_bytes());
+        let frames = poll_frames(&state, &["c1"]);
+        assert_eq!(frames.len(), 1, "the visible session's frame is delivered");
+        assert_eq!(frames[0]["value"]["sessionId"], "sess-A");
+    }
+
+    #[test]
+    fn control_baseline_is_not_filtered_for_the_owner() {
+        // The owner sees every session without any access call (session_allowed
+        // short-circuits the owner before the outbound `allows`).
+        let state = scripeted_stream_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &owner_peer());
+        let opening = poll_frames(&state, &["c1"]);
+        let projections = &opening[0]["value"]["value"]["projections"];
+        assert!(projections.get("sess-A").is_some());
+        assert!(projections.get("sess-B").is_some());
+    }
+
+    #[test]
+    fn a_control_stream_is_not_terminated_by_a_durable_seq_gap() {
+        // A control tail carries no seq continuity: an unrelated `session/event`
+        // must not end it (deliver_event skips non-Follow subscriptions).
+        let state = scripeted_stream_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &owner_peer());
+        let _ = poll_frames(&state, &["c1"]); // drain the baseline
+        let event = serde_json::json!({
+            "sessionId": "sess-A",
+            "event": { "type": "user/message", "seq": 5, "data": {} }
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_SESSION_EVENT, event.as_bytes());
+        // No frame queued (control is not a durable follower), and the stream is
+        // still open (not terminated with an end/error).
+        let frames = poll_frames(&state, &["c1"]);
+        assert!(
+            frames.is_empty(),
+            "no durable frame reaches a control stream"
+        );
+        assert!(
+            state.gateway().streams.is_open("c1"),
+            "the control stream stays open"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_control_stream_receives_no_more_frames() {
+        let state = scripeted_stream_state();
+        register_control_descriptor(&state);
+        open_control(&state, "c1", &owner_peer());
+        let _ = poll_frames(&state, &["c1"]); // drain the baseline
+        let cancel = serde_json::json!({
+            "text": "{\"type\":\"cancel\",\"streamId\":\"c1\"}", "bytes": 30
+        })
+        .to_string();
+        dispatch(&state, METHOD_MUX_FRAME, cancel.as_bytes()).expect("cancel");
+        let event = serde_json::json!({
+            "sessionId": "sess-A", "key": "plan", "value": {}, "seq": 9
+        })
+        .to_string();
+        dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
+        let frames = poll_frames(&state, &["c1"]);
+        assert!(frames.is_empty(), "a cancelled control stream gets nothing");
     }
 }
