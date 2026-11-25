@@ -18,6 +18,7 @@ M5 Web 入口的第一片（附录 v3 §12 W0）：把 `fr --profile web` 的分
 - **12 工件骨架形态**：每 crate 为 cdylib+rlib，`plugin_shell` 导出 `DOUGONG_PLUGIN_EXPORTS`（8 导出）、`PROVIDED_SERVICES`/`INJECTED_SERVICES` 常量、`PLUGIN_NAME`、`METHOD_DESCRIBE=0`；`dispatch` 只应答 describe（含 abiVersion）与（fr-web 特有）ADOPT_FACTS；未知方法 STATUS_FAILED + `{"error":...}` 体。每工件 `build.rs` 挂 `-Wl,--allow-multiple-definition`（workspace 既有 release-link 纪律）。每工件 `CLAUDE.md` 局部契约卡写明 provide/inject/落地面。
 - **装配探点（W0 单测，`crates/fr/tests/web_entry.rs`）**：三场景——①`web_assembly_boots_real_dylibs`：真装 web profile，`require::<Invoker>` 解析 6 个 W0 钉面服务（web-startup/webServer/webApp/connection/typertGateway/webApi）全 Ok，shutdown_tree 返回 0。②`web_descriptor_graph_has_no_web_cycle`：compile_stage 的 entry==Web、12 个 web 行 id 齐、全 Dylib 源、failures 空；读 fr-web/fr-web-connection 源常量断言「fr-web 零静态 inject / connection 不注入 fr-web 服务 / connection 恰一条 credentials 边」。③（并入①）真装后两端 fr-web↔connection 服务均可用=惰性挂接闭环可装载。**范围收口**：W0 门只钉 6 个 web 面；12 个领域服务面（settings/workspace/...）的激活与行为归 W3–W5 各自切片场景（该面激活需其 inject 链的既有行先 committed，属并发激活时序，不是装配缺陷——观察记录见 findings）。
 - **artifact 前置纪律**：`require_artifacts()` 缺任一 web 工件即 fail-loud 并提示 `cargo build --workspace`（host_boot 2026-11-04 判例），不静默跳过。
+- **工件搜索目录卫生（2026-11-25 deps 影子工件判例）**：宿主 resolver 与测试目录辅助构建搜索列表时，MUST 跳过 basename 为 `deps` 的段——cargo 的 `deps/` 是按 fuzz hash 索引的内部缓存，`cargo clippy --all-targets` 会在其中落以 rlib 语义编译、缺 `DOUGONG_PLUGIN_EXPORTS` 导出的同名伪 cdylib；deps/ 里的 `lib<slug>.so` 与真品不可区分且时间戳无保证，任何先命中 deps/ 的解析都在依赖 cargo 内部布局的偶然状态。安装布局（`lib/fr/*.so` 与 `fr` 同级）与 `target/debug`（真 cdylib 落点）不受影响。
 
 ## Boundaries
 
@@ -86,6 +87,22 @@ Scenario: 服务缝常量与 PRD 4.4 冻结花名册一致
   假设 PRD 4.4 已增 16 个 web/领域缝名
   当 对比 fr-wire 常量集与冻结清单时
   那么 双向一致（53=53），事件名逐字存在
+
+Rule: w0-resolver-hygiene — 工件搜索目录跳过 deps/ 影子
+
+Scenario: deps/ 影子工件不参与解析
+  Test: resolver_skips_the_deps_shadow_artifact
+  Level: unit
+  假设 搜索列表构建入口收到含 `<dir>/deps` 的候选目录，且 deps/ 内有同名 `lib<slug>.so`
+  当 宿主 resolver 与测试目录辅助构建列表时
+  那么 basename 为 `deps` 的段不入列表（解析落在 `target/debug` 真品上），列表其余顺序不变
+
+Scenario: 非依赖目录与 FR_PLUGIN_PATH 仍按序保留
+  Test: resolver_keeps_plugin_path_and_install_dirs
+  Level: unit
+  假设 `FR_PLUGIN_PATH` 携带两个条目且可执行文件位于安装布局（父目录非 deps）
+  当 构建搜索列表时
+  那么 FR_PLUGIN_PATH 条目在前、可执行目录与安装父目录随后，顺序与既有行为一致
 
 Rule: w0-skeleton — 12 工件骨架的 descriptor 与 dispatch
 

@@ -25,12 +25,25 @@ fn artifact_dirs() -> Vec<PathBuf> {
     if let Some(paths) = std::env::var_os("FR_PLUGIN_PATH") {
         dirs.extend(std::env::split_paths(&paths));
     }
+    // The cargo `deps/` cache holds rlib-semantic shadow `.so` copies
+    // without the plugin exports (the 2026-11-25 clippy judgment): when the
+    // executable sits in deps/, the parent (`target/debug`, the real cdylib
+    // location) takes its place on the search list.
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        dirs.push(dir.to_path_buf());
-        if let Some(parent) = dir.parent() {
-            dirs.push(parent.to_path_buf());
+        if dir.file_name().is_some_and(|name| name == "deps") {
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.to_path_buf());
+                if let Some(grandparent) = parent.parent() {
+                    dirs.push(grandparent.to_path_buf());
+                }
+            }
+        } else {
+            dirs.push(dir.to_path_buf());
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.to_path_buf());
+            }
         }
     }
     dirs

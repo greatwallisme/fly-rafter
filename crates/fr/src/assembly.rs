@@ -484,22 +484,16 @@ fn model_facts(rows: &[FlatRow]) -> serde_json::Value {
 }
 
 /// The artifact search dirs: `FR_PLUGIN_PATH` entries first, then the
-/// executable's directory and its parent (the dev layout `target/debug`
-/// and the installed `lib/` layout both resolve).
+/// executable's directory and its parent (the installed `lib/` layout
+/// resolves; a dev/test executable under cargo's `deps/` cache is skipped —
+/// that cache holds rlib-semantic shadow `.so` copies without the plugin
+/// exports, so the search lands on `target/debug` instead).
 fn resolver(home: &std::path::Path) -> Result<PathResolver, BootFatal> {
     let _ = home;
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(paths) = std::env::var_os("FR_PLUGIN_PATH") {
-        dirs.extend(std::env::split_paths(&paths));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        dirs.push(dir.to_path_buf());
-        if let Some(parent) = dir.parent() {
-            dirs.push(parent.to_path_buf());
-        }
-    }
+    let dirs = search_dirs_from(
+        std::env::var_os("FR_PLUGIN_PATH").as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    );
     if dirs.is_empty() {
         return Err(BootFatal {
             summary: "fr: cannot locate plugin artifacts".to_owned(),
@@ -509,6 +503,47 @@ fn resolver(home: &std::path::Path) -> Result<PathResolver, BootFatal> {
         });
     }
     Ok(PathResolver::new(dirs))
+}
+
+/// The pure directory-list builder behind [`resolver`]: the `FR_PLUGIN_PATH`
+/// entries first, then the executable's directory and its parent — with one
+/// hygiene rule: a candidate directory named `deps` never enters the list.
+/// Cargo's `deps/` cache holds rlib-semantic shadow `.so` copies without the
+/// plugin exports (the 2026-11-25 clippy judgment), so the dev/test search
+/// lands on `target/debug` where the real cdylibs live; the install layout
+/// (artifacts beside the executable) is untouched.
+fn search_dirs_from(
+    plugin_path: Option<&std::ffi::OsStr>,
+    exe: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(paths) = plugin_path {
+        dirs.extend(std::env::split_paths(paths));
+    }
+    if let Some(exe) = exe
+        && let Some(dir) = exe.parent()
+    {
+        // A dev/test executable lives in cargo's `deps/` cache, which holds
+        // rlib-semantic shadow `.so` copies without the plugin exports (the
+        // 2026-11-25 clippy judgment): `deps/` itself never enters the list,
+        // its parent (`target/debug`, where the real cdylibs land) takes its
+        // place, and the grandparent keeps its trailing slot. The install
+        // layout (artifacts beside the executable) is untouched.
+        if dir.file_name().is_some_and(|name| name == "deps") {
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.to_path_buf());
+                if let Some(grandparent) = parent.parent() {
+                    dirs.push(grandparent.to_path_buf());
+                }
+            }
+        } else {
+            dirs.push(dir.to_path_buf());
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+    }
+    dirs
 }
 
 /// The relay method on the entry plugin's own service (the boot-window
@@ -951,6 +986,73 @@ mod tests {
     use super::{bake_entry_facts, model_facts};
     use fr_config::FlatRow;
     use serde_json::json;
+
+    /// The `deps/` shadow skip: a dev/test executable under cargo's cache
+    /// directory must not put `deps/` on the search list (the 2026-11-25
+    /// clippy judgment — the cache holds rlib-semantic shadow `.so` copies
+    /// without the plugin exports). The parent (`target/debug`, where the
+    /// real cdylibs live) stays on the list, in order.
+    #[test]
+    fn resolver_skips_the_deps_shadow_artifact() {
+        let exe = std::path::Path::new("/work/target/debug/deps/fr-1a2b");
+        let dirs = super::search_dirs_from(None, Some(exe));
+        assert!(
+            !dirs.iter().any(|dir| dir.ends_with("deps")),
+            "the deps/ cache never enters the search list: {dirs:?}"
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                std::path::PathBuf::from("/work/target/debug"),
+                std::path::PathBuf::from("/work/target"),
+            ],
+            "the parent dirs keep their order"
+        );
+        // The install layout is untouched: an executable beside its
+        // artifacts still contributes both levels.
+        let dirs = super::search_dirs_from(None, Some(std::path::Path::new("/opt/fr/bin/fr")));
+        assert_eq!(
+            dirs,
+            vec![
+                std::path::PathBuf::from("/opt/fr/bin"),
+                std::path::PathBuf::from("/opt/fr"),
+            ]
+        );
+    }
+
+    /// `FR_PLUGIN_PATH` entries keep their priority (ahead of the
+    /// executable's dirs) and the no-source case yields the empty list the
+    /// caller turns into `BootFatal`.
+    #[test]
+    fn resolver_keeps_plugin_path_and_install_dirs() {
+        let dirs = super::search_dirs_from(
+            Some(std::ffi::OsStr::new("/opt/fr/lib:/usr/local/lib/fr")),
+            Some(std::path::Path::new("/work/target/debug/fr")),
+        );
+        assert_eq!(
+            dirs.first(),
+            Some(&std::path::PathBuf::from("/opt/fr/lib")),
+            "FR_PLUGIN_PATH leads"
+        );
+        assert_eq!(
+            dirs.get(1),
+            Some(&std::path::PathBuf::from("/usr/local/lib/fr"))
+        );
+        assert_eq!(
+            &dirs[2..],
+            [
+                std::path::PathBuf::from("/work/target/debug"),
+                std::path::PathBuf::from("/work/target")
+            ],
+            "the executable dirs trail in order"
+        );
+        // No sources at all: the empty list (the caller's BootFatal).
+        assert_eq!(
+            super::search_dirs_from(None, None),
+            Vec::<std::path::PathBuf>::new(),
+            "no sources yield the empty list"
+        );
+    }
 
     fn row(id: &str, name: &str, config: serde_json::Value) -> FlatRow {
         FlatRow {
