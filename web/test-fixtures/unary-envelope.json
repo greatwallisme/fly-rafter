@@ -1,0 +1,41 @@
+{
+  "$comment": "Unary RPC envelope fact anchor (REQ-FR-WEB-TRANSPORT-1). Shapes transcribed verbatim from dsh 687f282e packages/client/connection/src/client/rpc.ts (ClientRequest/parseConnectionResponse) and fr-wire web_rpc.rs (JsonRequest/ServerResponse/RpcError). Route rule: `${channel}/${endpoint}`.slice(1).",
+  "channel": "/api",
+  "channelPattern": "^\\/[A-Za-z0-9._~-]+$",
+  "endpointSegmentPattern": "^[A-Za-z0-9_$.-]+$",
+  "contentType": "application/json",
+  "request": {
+    "type": "client-request",
+    "rpcId": "8f0c2a34-5e61-4d7b-9c18-a2b4d6f8e1c0",
+    "method": "session/list",
+    "payload": { "args": {} }
+  },
+  "routeExamples": [
+    { "channel": "/api", "endpoint": "session/list", "route": "api/session/list" },
+    { "channel": "/api", "endpoint": "$events/result", "route": "api/$events/result" }
+  ],
+  "responseOk": {
+    "type": "server-response",
+    "rpcId": "8f0c2a34-5e61-4d7b-9c18-a2b4d6f8e1c0",
+    "result": { "ok": true, "value": { "sessions": [] } }
+  },
+  "responseError": {
+    "type": "server-response",
+    "rpcId": "8f0c2a34-5e61-4d7b-9c18-a2b4d6f8e1c0",
+    "result": { "ok": false, "error": { "code": "gateway/bad-request", "message": "invalid args", "details": { "endpoint": "session/list" } } }
+  },
+  "invalidResponses": {
+    "wrongType": { "type": "other", "rpcId": "x", "result": { "ok": true, "value": null } },
+    "missingRpcId": { "type": "server-response", "result": { "ok": true, "value": null } },
+    "resultNotRecord": { "type": "server-response", "rpcId": "x", "result": 7 },
+    "errorMissingDetails": { "type": "server-response", "rpcId": "x", "result": { "ok": false, "error": { "code": "c", "message": "m" } } }
+  },
+  "invalidTargets": {
+    "dotDotEndpoint": "session/../secret",
+    "emptySegment": "session//list",
+    "badChannel": "api",
+    "badSegmentChar": "session/li st"
+  },
+  "transportFailureMessage": "transport failure for /api/session/list: HTTP 503",
+  "rpcIdMismatchMessage": "rpcId mismatch for session/list: sent req-1, got req-2"
+}

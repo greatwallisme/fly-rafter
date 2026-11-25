@@ -1188,6 +1188,7 @@ dependencies = [
  "fr-config",
  "fr-schema",
  "fr-subagent-acp",
+ "fr-web-gateway",
  "fr-wire",
  "jsonschema",
  "libc",

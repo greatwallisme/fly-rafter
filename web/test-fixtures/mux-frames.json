@@ -1,0 +1,30 @@
+{
+  "$comment": "Mux wire frame fact anchor (REQ-FR-WEB-TRANSPORT-2). Frame shapes transcribed verbatim from dsh 687f282e packages/api/gateway/src/stream-protocol.ts parseRemoteStreamClientMessage/parseRemoteStreamServerMessage; close codes from stream-client.ts receive() (4002) and fr-web carrier frames.rs (1003/1008). Key sets are exact: an omitted or extra key invalidates the frame.",
+  "path": "/api/remote.mux",
+  "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44",
+  "clientFrames": {
+    "open": { "type": "open", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44", "endpoint": "session.follow", "payload": { "args": { "sessionId": "s-1" } } },
+    "item": { "type": "item", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44", "value": { "seq": 1 } },
+    "itemNoValue": { "type": "item", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44" },
+    "end": { "type": "end", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44" },
+    "cancel": { "type": "cancel", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44" }
+  },
+  "serverFrames": {
+    "item": { "type": "item", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44", "value": { "delta": "hello" } },
+    "itemNoValue": { "type": "item", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44" },
+    "error": { "type": "error", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44", "error": { "code": "gateway/internal", "message": "stream failed", "details": {} } },
+    "end": { "type": "end", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44" }
+  },
+  "invalidServerFrames": {
+    "notJson": "this is not json",
+    "nonObject": "[1,2,3]",
+    "unknownType": { "type": "ping", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44" },
+    "itemExtraKey": { "type": "item", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44", "value": 1, "extra": true },
+    "errorMissingDetails": { "type": "error", "streamId": "1b6d3f10-7c54-4e88-9a20-3f5a1c2b9d44", "error": { "code": "c", "message": "m" } }
+  },
+  "closeCodes": {
+    "binaryFrame": { "code": 1003, "reason": "text messages required", "side": "fr-web carrier" },
+    "malformedFrame": { "code": 1008, "reason": "invalid Remote stream request", "side": "fr-web carrier" },
+    "clientInvalidFrame": { "code": 4002, "reason": "invalid Remote stream frame", "side": "web/src/transport mux client" }
+  }
+}

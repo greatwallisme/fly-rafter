@@ -1,0 +1,33 @@
+{
+  "$comment": "Recovery ladder fact anchor (REQ-FR-WEB-TRANSPORT-3). Values transcribed verbatim from dsh 687f282e packages/client/connection/src/recovery-config.ts defaults and client/connection.ts backoffCap/backoffDelay. The Rust pin test and the vitest behavioral test both read this file; neither side may restate the numbers locally.",
+  "defaults": {
+    "backoffBaseMs": 500,
+    "backoffFactor": 2,
+    "backoffMaxMs": 10000,
+    "generationReadyWarnMs": 3000,
+    "generationReadyTimeoutMs": 15000
+  },
+  "caps": [
+    { "attempt": 1, "capMs": 500 },
+    { "attempt": 2, "capMs": 1000 },
+    { "attempt": 3, "capMs": 2000 },
+    { "attempt": 4, "capMs": 4000 },
+    { "attempt": 5, "capMs": 8000 },
+    { "attempt": 6, "capMs": 10000 },
+    { "attempt": 7, "capMs": 10000 }
+  ],
+  "jitter": {
+    "rule": "cap/2 + random()*cap/2",
+    "minFractionOfCap": 0.5,
+    "maxFractionOfCap": 1.0
+  },
+  "semantics": {
+    "warnCancelsGeneration": false,
+    "timeoutAbortsGeneration": true,
+    "readyResetsAttempt": true,
+    "manualReconnectResetsAttempt": true,
+    "sourceSettleStartsNextAttempt": true,
+    "sinkExceptionKillsLoop": false
+  },
+  "maxTimerMs": 2147483647
+}

@@ -31,6 +31,9 @@ zstd.workspace = true
 fr-wire.workspace = true
 fr-subagent-acp = { path = "../fr-subagent-acp" }
 jsonschema.workspace = true
+# The W1-e-2 transport pin test reads the shared fixtures through the real
+# gateway parse faces (frames/events) and the wire envelope shapes.
+fr-web-gateway = { path = "../fr-web-gateway" }
 sha2.workspace = true
 # The delegate e2e watchdog kills the whole process group: the bridge's
 # grandchild `fr acp` inherits the stderr pipe, and a lone parent kill

@@ -1,0 +1,41 @@
+{
+  "$comment": "$events generation frame fact anchor (REQ-FR-WEB-TRANSPORT-4). Shapes transcribed verbatim from dsh 687f282e packages/api/gateway/src/stream-protocol.ts RemoteEventDownlinkFrame types and api/gateway/src/client/remote-events.ts parseRemoteEventReady/parseRemoteEventFrame exact key sets. The result RPC outcome shapes come from parseRemoteEventResult and match fr-web-gateway events.rs Outcome::to_wire_value.",
+  "streamEndpoint": "$events",
+  "streamPayload": { "args": {} },
+  "resultEndpoint": "$events/result",
+  "ready": {
+    "valid": { "type": "ready", "clientId": "evt-client-1", "host": { "home": "/home/greatwallisme" } },
+    "invalid": {
+      "missingHost": { "type": "ready", "clientId": "evt-client-1" },
+      "emptyClientId": { "type": "ready", "clientId": "", "host": { "home": "/h" } },
+      "extraKey": { "type": "ready", "clientId": "c", "host": { "home": "/h" }, "extra": true },
+      "notReady": { "type": "emit", "event": "api-session/status", "args": [] }
+    }
+  },
+  "emit": {
+    "valid": { "type": "emit", "event": "api-session/status", "args": [{ "sessionId": "s-1", "status": "running" }] },
+    "invalid": {
+      "emptyEvent": { "type": "emit", "event": "", "args": [] },
+      "missingArgs": { "type": "emit", "event": "api-session/status" }
+    }
+  },
+  "waterfall": {
+    "valid": { "type": "waterfall", "event": "approval/request", "eventId": "evt-9", "agentId": "agent-1", "request": { "tool": "shell", "params": { "cmd": "ls" } } },
+    "invalid": {
+      "carriesAgent": { "type": "waterfall", "event": "approval/request", "eventId": "evt-9", "agentId": "agent-1", "request": { "tool": "shell", "agent": {} } },
+      "carriesSignal": { "type": "waterfall", "event": "approval/request", "eventId": "evt-9", "agentId": "agent-1", "request": { "tool": "shell", "signal": null } }
+    }
+  },
+  "cancel": {
+    "valid": { "type": "cancel", "eventId": "evt-9" },
+    "invalid": {
+      "extraKey": { "type": "cancel", "eventId": "evt-9", "reason": "x" }
+    }
+  },
+  "outcomeShapes": {
+    "next": { "kind": "next" },
+    "resultWithValue": { "kind": "result", "value": { "decision": "allow" } },
+    "resultBare": { "kind": "result" },
+    "rejected": { "kind": "rejected", "error": { "name": "Error", "message": "user declined", "code": "approval/declined", "details": { "hint": "no" } } }
+  }
+}
