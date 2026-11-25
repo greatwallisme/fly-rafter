@@ -1,0 +1,104 @@
+/** Sidebar column (W1-e-3; sample `sidebarCol`/`sbRoot` DOM transcribed).
+ *
+ * The brand/new-session rows and the workspace browser seat are the sample's
+ * geometry; the session rows inside come from `SessionList`. The panel list
+ * renders the chat row active (the other panels arrive with later slices and
+ * stay out of this build per the sample-fidelity rule: no invented entries).
+ */
+
+import type { JSX } from 'react'
+import type { SessionSummaryRow } from '../api/rpc.ts'
+import { SessionList } from './SessionList.tsx'
+
+/** The sidebar's presentation inputs. */
+export interface SidebarProps {
+  readonly rows: readonly SessionSummaryRow[]
+  readonly selectedId: string | undefined
+  readonly error: string | undefined
+  readonly onSelect: (sessionId: string) => void
+  readonly onNewSession: () => void
+  readonly onSearch: ((query: string) => void) | undefined
+}
+
+/** The sidebar column. */
+export function Sidebar(props: SidebarProps): JSX.Element {
+  return (
+    <div className="sidebarCol">
+      <div className="sbRoot" id="sidebarRoot">
+        <div className="logoRow" id="logoRow">
+          <button type="button" className="brand brandWide" id="brandNewSession" aria-label="新会话" onClick={() => { props.onNewSession() }}>
+            <span className="brandIdentity" aria-hidden="true">
+              <span className="brandMark">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M22.4 0.57c-0.26-0.09-0.33 0.15-0.46 0.28-0.05 0.05-0.09 0.1-0.12 0.15-0.31 0.42-0.7 0.72-1.24 0.77-0.76 0.1-1.37 0.48-1.88 1.19-0.18-0.73-0.6-1.12-1.2-1.33-0.31-0.12-0.63-0.25-0.85-0.56-0.16-0.23-0.2-0.48-0.28-0.74-0.05-0.15-0.1-0.31-0.26-0.33-0.18-0.03-0.25 0.13-0.32 0.27-0.28 0.55-0.4 1.16-0.39 1.78 0.03 1.38 0.61 2.48 1.78 3.23 0.14 0.08 0.17 0.17 0.13 0.3-0.07 0.28-0.16 0.56-0.25 0.83-0.05 0.18-0.13 0.22-0.32 0.15-0.65-0.26-1.2-0.65-1.69-1.12-0.83-0.8-1.57-1.68-2.51-2.37-0.22-0.16-0.44-0.31-0.66-0.46-0.95-0.92 0.12-1.68 0.37-1.77 0.26-0.09 0.09-0.42-.75-0.41-0.84 0-1.61 0.29-2.59 0.66-0.15 0.06-0.3 0.1-0.45 0.13-0.89-0.17-1.82-0.2-2.78-0.1-1.82 0.21-3.27 1.06-4.34 2.53C-0.22 5.41-0.52 7.42-0.15 9.51c0.39 2.2 1.51 4.03 3.24 5.45 1.79 1.48 3.86 2.21 6.21 2.07 1.43-0.08 3.02-0.27 4.82-1.79 0.45 0.23 0.93 0.31 1.72 0.38 0.61 0.06 1.19-0.03 1.65-0.12 0.7-0.15 0.66-0.81 0.4-0.93-2.08-0.97-1.62-0.58-2.03-0.9 1.05-1.25 2.67-3.47 3.21-6.58 0.06-0.39 0.12-0.92 0.11-1.23-0.01-0.19 0.03-0.26 0.22-0.31 0.52-0.14 1.01-0.38 1.45-0.75 1.24-0.98 1.63-2.25 1.58-3.71-0.01-0.22-0.06-0.44-0.31-0.53ZM11.18 14.45c-2.02-1.72-3-2.36-3.4-2.38-0.38-0.02-0.31 0.44-0.23 0.74 0.09 0.3 0.2 0.51 0.36 0.77 0.11 0.18 0.19 0.43-0.11 0.58-0.65 0.33-1.78-0.35-1.83-0.39-1.32-0.92-2.41-2-3.18-3.4-0.75-1.34-1.19-2.79-1.26-4.32-0.02-0.38 0.09-0.51 0.46-0.58 0.49-0.09 0.99-0.11 1.48-0.04 2.05 0.3 3.81 1.24 5.27 2.89 0.84 0.97 1.47 2.1 2.13 3.17 0.69 1.1 1.44 2.11 2.39 2.92 0.34 0.3 0.6 0.52 0.86 0.67-0.77 0.09-2.06 0.1-2.94-0.44l0 0.01Z" />
+                  <circle cx="12.14" cy="8.26" r="0.3" />
+                </svg>
+              </span>
+              <span className="brandName">Fly Rafter</span>
+            </span>
+          </button>
+          <button type="button" className="iconButton toggle" id="sidebarToggle" aria-label="收起侧边栏">
+            <svg className="panelIcon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+              <path d="M6 2.5v11" />
+            </svg>
+          </button>
+        </div>
+
+        <button type="button" className="newSession" id="newSessionBtn" onClick={() => { props.onNewSession() }}>
+          <span className="newSessionLabelMask"><span className="newSessionContent">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d="M7 2.5v9M2.5 7h9" strokeLinecap="round" />
+            </svg>
+            <span className="newSessionLabel newSessionLabelWide">新会话</span>
+          </span></span>
+          <span className="newSessionShortcut" aria-hidden="true"><kbd className="keyCap">⌘</kbd><kbd className="keyCap">N</kbd></span>
+        </button>
+
+        <nav className="panelList" aria-label="全局面板">
+          <button type="button" className="panelRow panelActive" data-panel="chat" aria-current="page">
+            <span className="panelGlyph" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M13.5 8.2c0 2.7-2.46 4.8-5.5 4.8-.62 0-1.22-.09-1.78-.26L3 14l.62-2.1C2.6 11.05 2 9.7 2 8.2 2 5.5 4.46 3.4 7.5 3.4s6 2.1 6 4.8Z" strokeLinejoin="round" /></svg>
+            </span>
+            <span className="panelTitle wide">对话</span>
+          </button>
+        </nav>
+
+        <div className="regionArea">
+          <div className="wbRoot" id="wbRoot">
+            <div className="sectionHeader">
+              <span className="sectionLabel">工作区</span>
+              <div className="searchSlot searchSlotExpanded">
+                <div className="search searchExpanded" />
+              </div>
+            </div>
+            <div className="listArea">
+              <div className="treeBody">
+                <SessionList
+                  rows={props.rows}
+                  selectedId={props.selectedId}
+                  error={props.error}
+                  onSelect={props.onSelect}
+                  onSearch={props.onSearch}
+                />
+                <div className="fade" aria-hidden="true" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="footArea">
+          <div className="footerActions" />
+          <div className="settingsArea">
+            <button type="button" className="panelRow" data-panel="settings" style={{ width: '100%' }}>
+              <span className="panelGlyph" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" strokeLinecap="round" /></svg>
+              </span>
+              <span className="panelTitle wide">设置</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

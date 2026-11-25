@@ -1,0 +1,111 @@
+/** The session list (W1-e-3; sample sidebar DOM verbatim).
+ *
+ * Rows render the backend's `session.list` rows in backend order — no client
+ * re-ordering, no fabricated title: the display-title chain is the dsh
+ * projection (title, cwd basename, id). The SHOW_MORE watermark starts at the
+ * sample's base of 5 and expands to the full row count on click. Search
+ * filters rows client-side over the displayed title; backend search errors
+ * render as status lines verbatim.
+ */
+
+import { useState, type JSX } from 'react'
+import type { SessionSummaryRow } from '../api/rpc.ts'
+import {
+  WATERMARK_BASE,
+  displayTitleOf,
+  dotClass,
+  relativeTime,
+  rowStateOf,
+} from './presentation.ts'
+
+/** The list's presentation inputs. */
+export interface SessionListProps {
+  readonly rows: readonly SessionSummaryRow[]
+  readonly selectedId: string | undefined
+  readonly error: string | undefined
+  readonly onSelect: (sessionId: string) => void
+  readonly onSearch: ((query: string) => void) | undefined
+  /** The wall clock (tests pin it; production defaults to `Date.now`). */
+  readonly now?: () => number
+}
+
+/** The workspace session browser (`.wbRoot` inner list face). */
+export function SessionList(props: SessionListProps): JSX.Element {
+  const [query, setQuery] = useState('')
+  const [watermark, setWatermark] = useState(WATERMARK_BASE)
+  const now = props.now ?? (() => Date.now())
+  const trimmed = query.trim().toLowerCase()
+  const visibleRows = trimmed === ''
+    ? props.rows
+    : props.rows.filter((row) =>
+      displayTitleOf(undefined, row.cwd, row.sessionId).toLowerCase().includes(trimmed))
+  const shown = visibleRows.slice(0, Math.max(watermark, 0))
+  const hidden = visibleRows.length - shown.length
+  return (
+    <div className="list" id="sessionList">
+      <div className="groupSection">
+        <button type="button" className="projectRow">
+          <span className="slot">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
+          </span>
+          <span className="rowTitle">fly-rafter</span>
+        </button>
+        {props.error !== undefined
+          ? <div className="searchStatus">{props.error}</div>
+          : null}
+        {shown.map((row) => {
+          const state = rowStateOf(row)
+          return (
+            <button
+              type="button"
+              key={row.sessionId}
+              className={row.sessionId === props.selectedId ? 'sessionRow selected' : 'sessionRow'}
+              data-id={row.sessionId}
+              onClick={() => props.onSelect(row.sessionId)}
+            >
+              {state === 'idle'
+                ? <span className="slot" />
+                : (
+                    <span className="slot">
+                      <span className={`dot ${dotClass(state)}`} />
+                    </span>
+                  )}
+              <span className="rowTitle">{displayTitleOf(undefined, row.cwd, row.sessionId)}</span>
+              <span className="rowActions">
+                <span className="rowActionButton" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M2 4h10M2 7h10M2 10h10" strokeLinecap="round" /></svg>
+                </span>
+              </span>
+              <span className="time">{relativeTime(row.updatedAt, now())}</span>
+            </button>
+          )
+        })}
+        {hidden > 0
+          ? (
+              <button
+                type="button"
+                className="sessionOverflowButton"
+                onClick={() => { setWatermark(visibleRows.length) }}
+              >
+                展开其余 {String(hidden)} 个会话
+              </button>
+            )
+          : null}
+        {trimmed !== '' && visibleRows.length === 0
+          ? <div className="searchStatus">无匹配会话</div>
+          : null}
+      </div>
+      <input
+        className="searchInput"
+        id="sessionSearch"
+        type="text"
+        placeholder="搜索会话名称"
+        value={query}
+        onChange={(event) => {
+          setQuery(event.target.value)
+          props.onSearch?.(event.target.value)
+        }}
+      />
+    </div>
+  )
+}

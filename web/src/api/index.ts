@@ -1,0 +1,59 @@
+/** The application API layer (W1-e-3): session RPC, session streams, the
+ * forwarded-event registry, and the one-client assembly over the W1-e-2
+ * transport. */
+
+export {
+  API_CHANNEL,
+  ApiError,
+  callApi,
+  clientTimeZone,
+  createSessionApi,
+  sessionAddress,
+  unwrap,
+  type ApiFailure,
+  type SessionAddress,
+  type SessionApi,
+  type SessionListValue,
+  type SessionPageValue,
+  type SessionPromptRequest,
+  type SessionPromptValue,
+  type SessionSummaryRow,
+} from './rpc.ts'
+export {
+  createSessionStreams,
+  parseControlBaseline,
+  parseControlFrame,
+  parseFollowFrame,
+  parseFollowSnapshot,
+  sessionAddress as sessionAddressOf,
+  type AssistantStreamFrame,
+  type ControlBaseline,
+  type ControlFrame,
+  type ControlProjectionBlock,
+  type ControlProjectionFrame,
+  type FollowAssistantFrame,
+  type FollowEventFrame,
+  type FollowFrame,
+  type FollowRequest,
+  type FollowSnapshot,
+  type SessionEventLike,
+  type SessionRecordLike,
+  type SessionStreams,
+} from './stream.ts'
+export type { TimelineState } from '../state/app-store.ts'
+export {
+  FORWARDED_EVENT_TABLE,
+  ForwardedEventRegistry,
+  registryCoversDshWhitelist,
+  routeOf,
+  EventRoute,
+  type ForwardedEventRow,
+} from './events.ts'
+export {
+  createWebClient,
+  type MuxOpener,
+  type NotificationSinks,
+  type WebClient,
+} from './connection.ts'
+export { createWebConnectionRpc, randomUuid } from '../transport/index.ts'
+export type { WaterfallDelivery, RemoteEventReplyOutcome } from '../transport/index.ts'

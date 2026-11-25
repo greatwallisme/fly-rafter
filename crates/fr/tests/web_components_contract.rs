@@ -1,0 +1,626 @@
+// Rust guideline compliant 2026-11-25
+//! The W1-e-3 core-face components contract (the REQ-FR-WEB-COMPONENTS slice
+//! of the M5 web entry; appendix v3 §12 W1-e row).
+//!
+//! The spec verification face binds `Rust` (the 2026-11-24 user decision);
+//! the TS behavior face runs behind `scripts/check-web.sh`
+//! (`web/tests/components/components.test.ts`). Every probe here reads the
+//! `web/src/**` sources and asserts the wire shapes against the real
+//! `fr-wire` tables — the `FORWARDED_EVENTS` whitelist projection, the
+//! approval vocabulary (`fr-approval`'s wire words), the gateway stream
+//! frame names — never a free-form string guess, and every probe is nodeless
+//! (the four-gate stays a pure `cargo` face).
+
+use std::path::Path;
+
+use fr_wire::services::forwarded_events::{EventMode, EventProvision, FORWARDED_EVENTS};
+
+/// The repository root (this file sits at `crates/fr/tests/`).
+fn repo_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/fr is two levels below the root")
+}
+
+fn read_web(path: &str) -> String {
+    let full = repo_root().join("web").join(path);
+    std::fs::read_to_string(&full)
+        .unwrap_or_else(|error| panic!("source read {}: {error}", full.display()))
+}
+
+// ---------------------------------------------------------------------------
+// Rule: api-surface — the session call face composes the transport caller
+// ---------------------------------------------------------------------------
+
+/// The session api module composes `RpcCaller('/api')` calls with the dsh
+/// `{args}` wire wrapper, posts the dsh prompt envelope verbatim
+/// (`requestId`/`mode`/`content`/`clientTimeZone`), and raises the failure
+/// triple instead of fabricating a success.
+#[test]
+fn the_session_api_surface_composes_the_transport_caller() {
+    let rpc = read_web("src/api/rpc.ts");
+    // The channel is the `/api` face and the caller composes `rpc.call`.
+    assert!(
+        rpc.contains("' /api'") || rpc.contains("\"/api\"") || rpc.contains("'/api'"),
+        "the session api must ride the /api channel"
+    );
+    assert!(
+        rpc.contains("rpc.call(API_CHANNEL, endpoint"),
+        "every session call composes the transport RpcCaller"
+    );
+    // The dsh `{args}` wrapper (fr-wire `JsonRequest::args` enforces the
+    // single-key object; the gateway refuses anything else).
+    assert!(
+        rpc.contains("{ args }"),
+        "the wire payload must wrap the arguments document as {{args}}"
+    );
+    // The dsh prompt envelope fields (REQ-FR-WEB-COMPONENTS-3; dsh
+    // `SessionPromptRequest` verbatim).
+    for field in ["requestId", "mode", "content", "clientTimeZone"] {
+        assert!(
+            rpc.contains(field),
+            "the prompt envelope must carry {field}"
+        );
+    }
+    // The unwrapping raises the structured triple (`ApiError` carries code,
+    // message, details) — no fabricated success path.
+    let api_index = read_web("src/api/index.ts");
+    assert!(
+        api_index.contains("ApiError"),
+        "the api layer must expose the structured failure error"
+    );
+    assert!(
+        rpc.contains("result.error.code"),
+        "the unwrap path must raise the backend code verbatim"
+    );
+    // The browser IANA zone source (the dsh canonical clientTimeZone).
+    assert!(
+        rpc.contains("Intl.DateTimeFormat"),
+        "clientTimeZone must come from the browser IANA face"
+    );
+}
+
+/// The app assembly starts the mux carrier before the ladder (the `$events`
+/// generation itself opens through the mux: a carrier that starts only in an
+/// `onConnected` sink deadlocks the first generation), and the prompt path
+/// carries the double-submit gate.
+#[test]
+fn the_app_assembly_starts_the_mux_before_the_ladder() {
+    let app = read_web("src/App.tsx");
+    // The carrier start is unconditional in the mount effect (before any
+    // ladder generation can open through it).
+    assert!(
+        app.contains("client.mux.start()"),
+        "the app must start the mux carrier at assembly"
+    );
+    let mount = app
+        .split("useEffect(")
+        .nth(1)
+        .expect("the app carries mount effects");
+    let head = &mount[..mount.len().min(2400)];
+    assert!(
+        head.contains("mux.start()"),
+        "the mux start belongs to the mount effect, before the ladder"
+    );
+    assert!(
+        !head.contains("controller.start()"),
+        "the ladder start rides its own created-gated effect, not the mount one"
+    );
+    // The prompt gate: an in-flight prompt blocks re-submission.
+    assert!(
+        app.contains("prompting") && app.contains("setPrompting(false)"),
+        "the prompt path must carry the in-flight double-submit gate"
+    );
+    // An answerer replacement (dispose) fails open waterfall cards closed.
+    assert!(
+        app.contains("failOpenWaterfalls()"),
+        "the teardown must settle ghost cards to the unavailable state"
+    );
+    // The composer gates Enter on the IME composition state (the sample's
+    // `data-composer-composing` guard).
+    let composer = read_web("src/components/Composer.tsx");
+    assert!(
+        composer.contains("isComposing") || composer.contains("composing"),
+        "the composer must guard the IME composition Enter"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: api-surface — the timeline stream face consumes the session shapes
+// ---------------------------------------------------------------------------
+
+/// The stream api opens `session/follow` and `session/control` through the
+/// mux (args-wrapped payloads), consumes the snapshot five-key opening frame
+/// plus live event/assistant frames, and walks `hasMore` through
+/// `session.page` — the dsh follow-first assembly.
+#[test]
+fn the_timeline_api_consumes_the_session_stream_shapes() {
+    let stream = read_web("src/api/stream.ts");
+    // The mux endpoints are the registered wire names (the gateway's
+    // `parse_endpoint` accepts the slash form the descriptors register).
+    assert!(
+        stream.contains("'session/follow'"),
+        "the follow stream must open the session/follow endpoint"
+    );
+    assert!(
+        stream.contains("'session/control'"),
+        "the control stream must open the session/control endpoint"
+    );
+    // The args-wrapped open payload (the gateway's stream-open gate reads
+    // `payload.args` before the exact-named-args validation).
+    assert!(
+        stream.contains("{ args: request }") && stream.contains("{ args: {} }"),
+        "stream opens must wrap the request document as {{args}}"
+    );
+    // The snapshot opening frame keys (dsh `SessionFollowFrame['snapshot']`).
+    for key in ["header", "cursor", "records", "hasMore", "projections"] {
+        assert!(
+            stream.contains(key),
+            "the snapshot parse must gate the {key} key"
+        );
+    }
+    // Live frames: durable events and assistant start/chunk/end.
+    assert!(
+        stream.contains("'assistant-stream'"),
+        "the follow face must classify assistant-stream frames"
+    );
+    for kind in ["start", "chunk", "end"] {
+        assert!(
+            stream.contains(&format!("'{kind}'")),
+            "assistant frames must gate the {kind} kind"
+        );
+    }
+    // The page walk (dsh `ui-plan/plan-resource.ts` precedent: throughSeq
+    // from the snapshot cursor, beforeSeq for the earlier cut).
+    assert!(
+        stream.contains("page(") && stream.contains("throughSeq") && stream.contains("beforeSeq"),
+        "hasMore must walk earlier pages through session.page"
+    );
+    // The control faces: baseline and projection replacement frames.
+    assert!(
+        stream.contains("'baseline'") && stream.contains("'projection'"),
+        "the control face must parse the baseline and projection frames"
+    );
+    // A business stream never re-drives the generation: no reconnect call in
+    // the stream face code (only doc comments name the word; the ladder is
+    // wired exclusively in connection.ts from the $events generation source).
+    let code_only = stream
+        .lines()
+        .filter(|line| {
+            !line.trim_start().starts_with('*')
+                && !line.contains("/*")
+                && !line.trim_start().starts_with("//")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code_only.contains("reconnect"),
+        "the stream face must not drive the generation ladder"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: api-surface — the error rows render backend failures verbatim
+// ---------------------------------------------------------------------------
+
+/// The components render the backend error codes verbatim (`session/agent-busy`,
+/// `gateway/internal`, `gateway/bad-request` travel to a rendered error line)
+/// and never fabricate a success.
+#[test]
+fn error_surfaces_render_backend_failure_rows_verbatim() {
+    let app = read_web("src/App.tsx");
+    // The prompt busy error renders through the composer's error line (the
+    // code and message both travel; the send button stays usable for a retry).
+    assert!(
+        app.contains("setBusyError"),
+        "the prompt path must surface the busy refusal"
+    );
+    assert!(
+        app.contains("error.code") && app.contains("error.message"),
+        "error lines must carry the backend code and message verbatim"
+    );
+    let composer = read_web("src/components/Composer.tsx");
+    assert!(
+        composer.contains("busyError") && composer.contains("data-error"),
+        "the composer must render the busy error line"
+    );
+    let list = read_web("src/components/SessionList.tsx");
+    assert!(
+        list.contains("searchStatus") && list.contains("error"),
+        "the session list must render its read failure verbatim"
+    );
+    let flow = read_web("src/components/ChatFlow.tsx");
+    assert!(
+        flow.contains("terminal") && flow.contains("error"),
+        "the timeline must render its stream terminal error verbatim"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: api-surface — the connection state drives the frame chrome
+// ---------------------------------------------------------------------------
+
+/// The recovery ladder state disables the send button on `disconnected` and
+/// restores it on `connected`; a stream terminal never re-drives the ladder
+/// (the `$events` generation is the sole source).
+#[test]
+fn connection_state_surfaces_drive_the_frame_chrome() {
+    let composer = read_web("src/components/Composer.tsx");
+    assert!(
+        composer.contains("'disconnected'"),
+        "the composer must gate the send button on the disconnected state"
+    );
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("onStateChange"),
+        "the app must bind the ladder state sinks"
+    );
+    let connection = read_web("src/api/connection.ts");
+    assert!(
+        connection.contains("generationSource"),
+        "the $events client must be the only generation source"
+    );
+    // The controller is constructed from the events source, not a stream one.
+    assert!(
+        connection.contains("events.generationSource"),
+        "the ladder must consume the $events generation source"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: events-registry — the whitelist projection (equality with fr-wire)
+// ---------------------------------------------------------------------------
+
+/// The frontend registry projects the fr-wire `FORWARDED_EVENTS` table: all
+/// 28 names verbatim, the live emit rows subscribe, the two waterfall rows
+/// route to the card answerer, and the dead/excluded names never register.
+#[test]
+fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
+    let registry = read_web("src/api/events.ts");
+    // Every fr-wire name appears verbatim in the TS table.
+    for row in FORWARDED_EVENTS {
+        assert!(
+            registry.contains(&format!("'{}'", row.event)),
+            "the TS registry must carry the wire name '{}' verbatim",
+            row.event
+        );
+    }
+    assert_eq!(
+        FORWARDED_EVENTS.len(),
+        28,
+        "the wire table is the 28-row dsh whitelist"
+    );
+    // The live/new-emit emit rows register through `subscribe`.
+    let live_rows: Vec<&str> = FORWARDED_EVENTS
+        .iter()
+        .filter(|row| row.provision.is_forwarded_emit(row.mode))
+        .map(|row| row.event)
+        .collect();
+    assert_eq!(
+        live_rows.len(),
+        9,
+        "this build forwards nine live emit rows"
+    );
+    assert!(
+        registry.contains("subscribe("),
+        "the registry must subscribe the live emit rows"
+    );
+    for name in &live_rows {
+        assert!(
+            registry.contains(&format!("'{name}'")),
+            "the live row {name} must be in the registration table"
+        );
+    }
+    // The two waterfall rows route to the answerer, never an emit subscription.
+    let waterfalls = FORWARDED_EVENTS
+        .iter()
+        .filter(|row| row.mode == EventMode::Waterfall)
+        .count();
+    assert_eq!(
+        waterfalls, 2,
+        "the dsh table carries exactly two waterfalls"
+    );
+    // Dead/excluded names sit in the table only as non-registering rows: the
+    // registration loop skips them (the `Dead` route guard).
+    assert!(
+        registry.contains("EventRoute.Dead") && registry.contains("continue"),
+        "the registration loop must skip dead rows"
+    );
+    let dead_rows: Vec<&str> = FORWARDED_EVENTS
+        .iter()
+        .filter(|row| !row.provision.is_forwarded_emit(row.mode) && row.mode == EventMode::Emit)
+        .map(|row| row.event)
+        .collect();
+    for name in dead_rows {
+        assert!(
+            registry.contains(&format!("'{name}'")),
+            "the dead name {name} stays in the name table (it must exist to be ignored)"
+        );
+    }
+    // The five api-session rows map to the list refresh.
+    assert!(
+        registry.contains("api-session/added") && registry.contains("SessionList"),
+        "the api-session rows must route to the session-list refresh"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: events-registry — the question card answers shape
+// ---------------------------------------------------------------------------
+
+/// The question card replies the `{answers:[{id,selected,custom?}]}` document
+/// the backend `question_reply` claims (a `result` carrying `value.answers`).
+#[test]
+fn the_question_card_answers_shape_matches_the_wire() {
+    let card = read_web("src/components/QuestionComposer.tsx");
+    assert!(
+        card.contains("answers"),
+        "the question card must reply the answers array"
+    );
+    for field in ["id", "selected"] {
+        assert!(card.contains(field), "each answer item must carry {field}");
+    }
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("kind: 'result'") && app.contains("value: { answers }"),
+        "the reply outcome must be the result shape carrying value.answers"
+    );
+    // The backend claim shape (the answerer reads outcome.value.answers as an
+    // array; anything else delegates) — the frontend reply must be exactly it.
+    let wait = read_web_restricted("crates/fr-web-answerer/src/wait.rs");
+    assert!(
+        wait.contains("value.answers") || wait.contains("\"answers\""),
+        "the backend question_reply claims the answers array (wire anchor)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: sample-fidelity — the geometry anchors and the approval vocabulary
+// ---------------------------------------------------------------------------
+
+/// The component sources carry the sample-page geometry class anchors and the
+/// dsh display-title chain (title absent -> cwd basename -> id), with the
+/// `SHOW_MORE` watermark at the sample's base of 5.
+#[test]
+fn component_sources_carry_the_sample_geometry_anchors() {
+    // Sidebar / list anchors (sample index.html verbatim class names).
+    let sidebar = read_web("src/components/Sidebar.tsx");
+    for class in [
+        "sidebarCol",
+        "sbRoot",
+        "logoRow",
+        "brandName",
+        "newSession",
+        "panelList",
+        "wbRoot",
+        "sectionHeader",
+        "listArea",
+    ] {
+        assert!(
+            sidebar.contains(class),
+            "the sidebar must carry the sample class {class}"
+        );
+    }
+    let list = read_web("src/components/SessionList.tsx");
+    for class in [
+        "sessionRow",
+        "rowTitle",
+        "sessionOverflowButton",
+        "searchStatus",
+        "groupSection",
+        "projectRow",
+    ] {
+        assert!(
+            list.contains(class),
+            "the session list must carry the sample class {class}"
+        );
+    }
+    // Timeline anchors. `turnProcess` (the sample's completed-run statistics
+    // fold) is deliberately absent: this slice has no per-run duration/step
+    // accounting to render and inventing the copy was a review finding.
+    let flow = read_web("src/components/ChatFlow.tsx");
+    for class in [
+        "chatColumn",
+        "flowItem",
+        "flowUserRow",
+        "userBubble",
+        "userMeta",
+        "flowItemResponse",
+        "assistantBody",
+        "shimmer",
+        "toolRoot",
+    ] {
+        assert!(
+            flow.contains(class),
+            "the chat flow must carry the sample class {class}"
+        );
+    }
+    // Composer anchors.
+    let composer = read_web("src/components/Composer.tsx");
+    for class in [
+        "composerSeat",
+        "composerStack",
+        "inputCard",
+        "inputScroll",
+        "placeholder",
+        "primary",
+    ] {
+        assert!(
+            composer.contains(class),
+            "the composer must carry the sample class {class}"
+        );
+    }
+    // Approval/question anchors.
+    let card = read_web("src/components/QuestionComposer.tsx");
+    for class in [
+        "qcFrame",
+        "qcCard",
+        "qcEyebrow",
+        "qcOptions",
+        "qcOption",
+        "qcOptionTitle",
+        "qcFooter",
+        "qcProgress",
+    ] {
+        assert!(
+            card.contains(class),
+            "the waterfall cards must carry the sample class {class}"
+        );
+    }
+    // Toast anchors.
+    let toasts = read_web("src/components/Toasts.tsx");
+    for class in ["toastWrap", "toast"] {
+        assert!(
+            toasts.contains(class),
+            "the toast surface must carry the sample class {class}"
+        );
+    }
+    // The display-title chain and the watermark base.
+    let presentation = read_web("src/components/presentation.ts");
+    assert!(
+        presentation.contains("displayTitleOf") && presentation.contains("workspaceTitleOf"),
+        "the title chain must be the dsh displayTitleOf transcription"
+    );
+    assert!(
+        presentation.contains("WATERMARK_BASE = 5"),
+        "the SHOW_MORE watermark starts at the sample's base of 5"
+    );
+    assert!(
+        presentation.contains("dotRunning") && presentation.contains("dotCompleted"),
+        "the status dots map to the sample dotClass vocabulary"
+    );
+}
+
+/// The approval decision words are the dsh `ApprovalDecision` pair verbatim
+/// (`allowed-once` / `rejected`), the reply outcome is the `result` shape
+/// carrying `value.answer` (the backend `approval_reply` reads it), and a
+/// broken/aborted chain settles the card to the unavailable presentation —
+/// never a fabricated success.
+#[test]
+fn the_approval_vocabulary_and_outcome_shapes_match_the_wire() {
+    let card = read_web("src/components/QuestionComposer.tsx");
+    assert!(
+        card.contains("'allowed-once'") && card.contains("'rejected'"),
+        "the decision words must be the dsh ApprovalDecision pair verbatim"
+    );
+    // The wire `data` envelope: the timeline readers unfold `event.data`
+    // before reading payload fields (fr-wire serializes type/seq/time/data).
+    let flow = read_web("src/components/ChatFlow.tsx");
+    assert!(
+        flow.contains("event.data") || flow.contains("payloadOf"),
+        "the timeline readers must read the payload through the data envelope"
+    );
+    // The approval card reads the wire's snake_case tool field (the waterfall
+    // request crosses verbatim; the naming exemption is protocol-side).
+    let card = read_web("src/components/QuestionComposer.tsx");
+    assert!(
+        card.contains("tool_name"),
+        "the approval card must read the wire key tool_name (verbatim crossing)"
+    );
+    // The wire anchor: fr-approval's vocabulary words.
+    let approval = read_web_restricted("crates/fr-approval/src/lib.rs");
+    for word in ["allowed-once", "rejected", "unavailable"] {
+        assert!(
+            approval.contains(word),
+            "fr-approval's wire vocabulary carries {word} (the frontend words are its projection)"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule: web-gate-live — the probes never shell out
+// ---------------------------------------------------------------------------
+
+/// Every probe in this file reads repository files only: no process spawn
+/// shapes, no node/npm faces (the four-gate stays nodeless).
+#[test]
+fn the_component_contract_probes_never_shell_out() {
+    let self_source = read_web_restricted("crates/fr/tests/web_components_contract.rs");
+    // The banned shapes are concatenated so this probe does not match itself.
+    let banned = ["Command", "::new", "process", "npx ", "npm "];
+    let command_shape = banned[0].to_owned() + banned[1];
+    let process_shape = banned[2].to_owned() + "::" + banned[1];
+    assert!(
+        !self_source.contains(&command_shape),
+        "the contract probes must never spawn a process"
+    );
+    assert!(
+        !self_source.contains(&process_shape),
+        "the contract probes must never touch the process face"
+    );
+    for banned_call in [banned[3], banned[4]] {
+        // The banned node-runner call names are checked against every *other*
+        // file this suite reads (self-match excluded: this test's own source
+        // necessarily names them in this loop).
+        for path in [
+            "src/api/rpc.ts",
+            "src/api/stream.ts",
+            "src/api/events.ts",
+            "src/api/connection.ts",
+            "src/state/app-store.ts",
+            "src/components/presentation.ts",
+            "src/components/SessionList.tsx",
+            "src/components/ChatFlow.tsx",
+            "src/components/Composer.tsx",
+            "src/components/QuestionComposer.tsx",
+            "src/components/Toasts.tsx",
+            "src/App.tsx",
+        ] {
+            let source = read_web(path);
+            assert!(
+                !source.contains(banned_call),
+                "{path} must not carry a node-runner call ({banned_call})"
+            );
+        }
+    }
+    // The read faces are the two pure helpers (web/ and a restricted crates/
+    // read); no other process surface exists.
+    assert!(
+        self_source.contains("fn read_web") && self_source.contains("fn read_web_restricted"),
+        "the probes read sources through the two file-only helpers"
+    );
+}
+
+/// Reads one file under `crates/` (the wire-shape anchor reads; still nodeless).
+fn read_web_restricted(path: &str) -> String {
+    let full = repo_root().join(path);
+    std::fs::read_to_string(&full)
+        .unwrap_or_else(|error| panic!("source read {}: {error}", full.display()))
+}
+
+/// The gateway event-vocabulary cross-check the registry rides: the wire
+/// table's emit rows are the broadcast vocabulary (a compile-time fact this
+/// probe re-states so the test file fails if the wire table shrinks).
+#[test]
+fn the_wire_table_shape_is_the_28_row_dsh_whitelist() {
+    assert_eq!(FORWARDED_EVENTS.len(), 28);
+    let emits = FORWARDED_EVENTS
+        .iter()
+        .filter(|row| row.mode == EventMode::Emit)
+        .count();
+    let waterfalls = FORWARDED_EVENTS
+        .iter()
+        .filter(|row| row.mode == EventMode::Waterfall)
+        .count();
+    assert_eq!(emits + waterfalls, 28);
+    assert_eq!(waterfalls, 2);
+    // The five api-session rows are all live/new-emit emit rows with a
+    // session resource declared.
+    assert_eq!(
+        FORWARDED_EVENTS
+            .iter()
+            .filter(|row| row.event.starts_with("api-session/"))
+            .count(),
+        5
+    );
+    for row in FORWARDED_EVENTS
+        .iter()
+        .filter(|row| row.event.starts_with("api-session/"))
+    {
+        assert!(
+            row.provision == EventProvision::NewEmit || row.provision == EventProvision::Live,
+            "an api-session row must be provisioned in this build"
+        );
+    }
+}

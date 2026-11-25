@@ -1,0 +1,61 @@
+/** Session-row presentation helpers: the dsh client projections transcribed
+ * line-for-line (W1-e-3 sample fidelity).
+ *
+ * `displayTitleOf` is the dsh `displayTitleOf` (client/sessions/service.ts:
+ * durable title, project directory basename, then the raw id). The status
+ * dot map is the sample app.js `dotClass` verbatim.
+ */
+
+/** The basename of one workspace path (the dsh `workspaceTitleOf`, verbatim:
+ * trim trailing separators of both kinds, then slice after the last one). */
+export function workspaceTitleOf(cwd: string): string {
+  const trimmed = cwd.replace(/[/\\]+$/, '')
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return index === -1 ? trimmed : trimmed.slice(index + 1)
+}
+
+/** The dsh display title chain: title, then cwd basename, then the id
+ * (`title !== undefined` — an empty durable title renders as the empty
+ * string, exactly as dsh renders it). */
+export function displayTitleOf(title: string | undefined, cwd: string | undefined, id: string): string {
+  if (title !== undefined) return title
+  if (cwd !== undefined && cwd !== '') {
+    const base = workspaceTitleOf(cwd)
+    if (base !== '') return base
+  }
+  return id
+}
+
+/** The row status dot class (sample app.js `dotClass` verbatim). */
+export function dotClass(state: 'running' | 'completed' | 'waiting' | 'idle'): string {
+  if (state === 'running') return 'dotRunning'
+  if (state === 'completed') return 'dotCompleted'
+  if (state === 'waiting') return 'dotWaiting'
+  return 'dotIdle'
+}
+
+/** The row status derived from one backend row (running wins; the sample's
+ * waiting arm renders for a pending-approval row, which the list slice does
+ * not fabricate — a non-running row is idle unless the backend said otherwise). */
+export function rowStateOf(row: { running: boolean }): 'running' | 'completed' | 'waiting' | 'idle' {
+  if (row.running) return 'running'
+  return 'idle'
+}
+
+/** The session-list watermark base (sample app.js `WATERMARK_BASE`). */
+export const WATERMARK_BASE = 5
+
+/** A short relative time label (the sample row `time` column). An absent or
+ * zero timestamp renders the unknown dash — the UI never fabricates recency. */
+export function relativeTime(updatedAt: number, now: number): string {
+  if (updatedAt <= 0) return '—'
+  const seconds = Math.max(0, Math.round((now - updatedAt) / 1000))
+  if (seconds < 60) return '刚刚'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${String(minutes)}分钟`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${String(hours)}小时`
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${String(days)}天`
+  return '1个月+'
+}

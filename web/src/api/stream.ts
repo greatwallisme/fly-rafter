@@ -1,0 +1,226 @@
+/** The session stream consumption face over the W1-e-2 mux client (W1-e-3).
+ *
+ * `follow` and `control` are mux logical streams: `open(endpoint, payload)`
+ * yields wire values until the host ends or fails the stream. The opening
+ * snapshot carries the initial history page (dsh `SessionHistoryController.
+ * follow` paginates server-side to the cursor), so the timeline assembles
+ * from the snapshot first and then appends live frames; `hasMore` drives a
+ * `session.page` walk toward earlier records (the dsh `ui-plan plan-resource`
+ * precedent). A terminal frame ends only this consumption loop — the `$events`
+ * generation is the sole connection-liveness source, so a business stream's
+ * end never reconnects the page.
+ */
+
+import {
+  type RemoteStreamMuxClient,
+} from '../transport/index.ts'
+import { callApi, sessionAddress, type SessionAddress, type SessionPageValue } from './rpc.ts'
+import type { RpcCaller } from '../transport/index.ts'
+
+/** One durable session event exactly as the log stores it (the `event` field
+ * of a snapshot record or live `event` frame; unknown types retained verbatim). */
+export interface SessionEventLike {
+  readonly seq: number
+  readonly time: number
+  readonly type: string
+  readonly [field: string]: unknown
+}
+
+/** One snapshot record: `{type:'event', event}` (the dsh `pageRecords` shape). */
+export interface SessionRecordLike {
+  readonly type: 'event'
+  readonly event: SessionEventLike
+}
+
+/** The opening snapshot frame (dsh `SessionFollowFrame['snapshot']`). */
+export interface FollowSnapshot {
+  readonly type: 'snapshot'
+  readonly header: Record<string, unknown>
+  readonly cursor: number
+  readonly records: readonly SessionRecordLike[]
+  readonly hasMore: boolean
+  readonly projections: { readonly asOfSeq: number, readonly values: Record<string, unknown> }
+  readonly assistantStream?: Record<string, unknown>
+}
+
+/** A live durable event frame. */
+export interface FollowEventFrame {
+  readonly type: 'event'
+  readonly event: SessionEventLike
+}
+
+/** One assistant stream frame (start/chunk/end, gateway wire shapes). */
+export interface AssistantStreamFrame {
+  readonly type: 'start' | 'chunk' | 'end'
+  readonly [field: string]: unknown
+}
+
+/** A live assistant frame. */
+export interface FollowAssistantFrame {
+  readonly type: 'assistant-stream'
+  readonly frame: AssistantStreamFrame
+}
+
+/** Every frame one `session.follow` stream yields. */
+export type FollowFrame = FollowSnapshot | FollowEventFrame | FollowAssistantFrame
+
+/** The `session.control` opening baseline frame. */
+export interface ControlBaseline {
+  readonly type: 'baseline'
+  readonly value: { readonly projections: Record<string, ControlProjectionBlock> }
+}
+
+/** One per-session projection block. */
+export interface ControlProjectionBlock {
+  readonly asOfSeq: number
+  readonly values: Record<string, unknown>
+}
+
+/** A projection replacement frame. */
+export interface ControlProjectionFrame {
+  readonly type: 'projection'
+  readonly sessionId: string
+  readonly key: string
+  readonly value: unknown
+  readonly seq: number
+}
+
+/** Every frame one `session.control` stream yields. */
+export type ControlFrame = ControlBaseline | ControlProjectionFrame
+
+/** Extract the snapshot from the opening mux value (the exact-key gate). */
+export function parseFollowSnapshot(value: unknown): FollowSnapshot {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('session follow: the opening frame is not an object')
+  }
+  const frame = value as Record<string, unknown>
+  if (frame.type !== 'snapshot'
+    || typeof frame.cursor !== 'number'
+    || !Array.isArray(frame.records)
+    || typeof frame.hasMore !== 'boolean'
+    || typeof frame.projections !== 'object'
+    || frame.projections === null
+    || typeof frame.header !== 'object'
+    || frame.header === null) {
+    throw new Error('session follow: invalid snapshot frame')
+  }
+  const projections = frame.projections as Record<string, unknown>
+  if (typeof projections.asOfSeq !== 'number' || typeof projections.values !== 'object' || projections.values === null) {
+    throw new Error('session follow: invalid snapshot projections block')
+  }
+  return frame as unknown as FollowSnapshot
+}
+
+/** Classify one live mux value as an event or assistant-stream frame. */
+export function parseFollowFrame(value: unknown): FollowEventFrame | FollowAssistantFrame {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('session follow: invalid frame')
+  }
+  const frame = value as Record<string, unknown>
+  if (frame.type === 'event'
+    && typeof frame.event === 'object'
+    && frame.event !== null) {
+    return frame as unknown as FollowEventFrame
+  }
+  if (frame.type === 'assistant-stream'
+    && typeof frame.frame === 'object'
+    && frame.frame !== null) {
+    const assistant = frame as unknown as FollowAssistantFrame
+    const kind = assistant.frame.type
+    if (kind !== 'start' && kind !== 'chunk' && kind !== 'end') {
+      throw new Error('session follow: invalid assistant-stream frame kind')
+    }
+    return assistant
+  }
+  throw new Error('session follow: unknown frame type')
+}
+
+/** Extract the control baseline from the opening mux value. */
+export function parseControlBaseline(value: unknown): ControlBaseline {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('session control: the opening frame is not an object')
+  }
+  const frame = value as Record<string, unknown>
+  if (frame.type !== 'baseline'
+    || typeof frame.value !== 'object'
+    || frame.value === null) {
+    throw new Error('session control: invalid baseline frame')
+  }
+  const value_ = frame.value as Record<string, unknown>
+  if (typeof value_.projections !== 'object' || value_.projections === null) {
+    throw new Error('session control: invalid baseline projections block')
+  }
+  return frame as unknown as ControlBaseline
+}
+
+/** Extract one projection replacement frame. */
+export function parseControlFrame(value: unknown): ControlProjectionFrame {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('session control: invalid frame')
+  }
+  const frame = value as Record<string, unknown>
+  if (frame.type !== 'projection'
+    || typeof frame.sessionId !== 'string'
+    || typeof frame.key !== 'string'
+    || typeof frame.seq !== 'number') {
+    throw new Error('session control: invalid projection frame')
+  }
+  return frame as unknown as ControlProjectionFrame
+}
+
+/** The follow request payload (dsh `SessionFollowRequest`). */
+export interface FollowRequest {
+  readonly address: SessionAddress
+  readonly maxMessages?: number
+  readonly turnWindow?: { readonly minMessages: number, readonly minTurns: number }
+  readonly assistantStream?: boolean
+}
+
+/** The stream faces the timeline composes. */
+export interface SessionStreams {
+  /**
+   * Open `session.follow` and yield parsed frames. Terminal locally: the
+   * generator ends on the host's `end`, and raises `RemoteStreamTerminalError`
+   * on the host's `error` frame or any malformed frame — the timeline renders
+   * the terminal state and never reconnects from here.
+   */
+  follow(request: FollowRequest, signal: AbortSignal): AsyncGenerator<FollowFrame, void, void>
+  /** Open `session.control` and yield parsed frames (same local terminal rules). */
+  control(signal: AbortSignal): AsyncGenerator<ControlFrame, void, void>
+  /** `session.page` over the RPC face (the earlier-history walk). */
+  page(args: {
+    address: SessionAddress
+    throughSeq: number
+    beforeSeq?: number
+    maxMessages?: number
+    turnWindow?: { readonly minMessages: number, readonly minTurns: number }
+  }, signal?: AbortSignal): Promise<SessionPageValue>
+}
+
+/** Compose the stream faces over the mux client and the RPC caller. */
+export function createSessionStreams(mux: RemoteStreamMuxClient, rpc: RpcCaller): SessionStreams {
+  return {
+    async *follow(request, signal) {
+      for await (const value of mux.open('session/follow', { args: request }, signal)) {
+        if (typeof value === 'object' && value !== null && (value as Record<string, unknown>).type === 'snapshot') {
+          yield parseFollowSnapshot(value)
+          continue
+        }
+        yield parseFollowFrame(value)
+      }
+    },
+    async *control(signal) {
+      for await (const value of mux.open('session/control', { args: {} }, signal)) {
+        if (typeof value === 'object' && value !== null && (value as Record<string, unknown>).type === 'baseline') {
+          yield parseControlBaseline(value)
+          continue
+        }
+        yield parseControlFrame(value)
+      }
+    },
+    page: (args, signal) => callApi<SessionPageValue>(rpc, 'session/page', args, signal),
+  }
+}
+
+/** The session address helper re-exported for the timeline composer. */
+export { sessionAddress }

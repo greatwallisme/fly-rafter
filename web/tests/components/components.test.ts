@@ -1,0 +1,372 @@
+/** Component behavior pins (W1-e-3, vitest; the web gate owns the TS face).
+ *
+ * The web toolchain carries no DOM environment (W1-e-1 judgment: no jsdom
+ * dependency), so render assertions run through `react-dom/server`
+ * `renderToStaticMarkup` (real React output, node-runnable) and interaction
+ * semantics run through the store and handler faces the components call.
+ * Transport behavior rides the shared fake doubles.
+ */
+
+import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  createSessionApi,
+  createSessionStreams,
+  createWebConnectionRpc,
+  routeOf,
+  EventRoute,
+  FORWARDED_EVENT_TABLE,
+  registryCoversDshWhitelist,
+  ForwardedEventRegistry,
+} from '../../src/api/index.ts'
+import { AppStore, emptyTimeline } from '../../src/state/app-store.ts'
+import { displayTitleOf, dotClass, WATERMARK_BASE, relativeTime, workspaceTitleOf } from '../../src/components/presentation.ts'
+import { SessionList } from '../../src/components/SessionList.tsx'
+import { ChatFlow } from '../../src/components/ChatFlow.tsx'
+import { ApprovalCard, QuestionCard } from '../../src/components/QuestionComposer.tsx'
+import { Composer } from '../../src/components/Composer.tsx'
+import { fakeFetch, jsonResponse, type RecordedCall } from '../transport/doubles.ts'
+
+/** The server-response envelope for one recorded unary call. */
+function okEnvelope(call: RecordedCall, value: unknown): Response {
+  const request = JSON.parse(call.init.body as string) as { rpcId: string }
+  return jsonResponse({ type: 'server-response', rpcId: request.rpcId, result: { ok: true, value } })
+}
+
+const ROWS = [
+  { sessionId: 's1', updatedAt: 1000, agentAvailable: false, running: true, blank: false, cwd: '/home/u/fly-rafter' },
+  { sessionId: 's2', updatedAt: 900, agentAvailable: false, running: false, blank: false, cwd: '/home/u/fly-rafter' },
+] as const
+
+/** The component props SessionList needs (node-inert callbacks). */
+function listProps(rows: readonly unknown[], overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    rows,
+    selectedId: 's1',
+    error: undefined,
+    onSelect: () => {},
+    onSearch: undefined,
+    now: () => 1000,
+    ...overrides,
+  }
+}
+
+describe('session api face', () => {
+  it('wraps every call in the {args} envelope and posts the route slice', async () => {
+    const { impl, calls } = fakeFetch([
+      (call) => okEnvelope(call, { items: [...ROWS] }),
+      (call) => okEnvelope(call, { sessionId: 'new-1' }),
+      (call) => okEnvelope(call, { accepted: true }),
+      (call) => okEnvelope(call, {}),
+    ])
+    const rpc = createWebConnectionRpc(impl)
+    const api = createSessionApi(rpc)
+    const listed = await api.list()
+    expect(listed.items.map((row) => row.sessionId)).toEqual(['s1', 's2'])
+    await api.create({ cwd: '/w' })
+    await api.prompt({
+      requestId: 'r-1', sessionId: 's1', mode: 'queue',
+      content: [{ type: 'text', text: 'hello' }], clientTimeZone: 'Asia/Shanghai',
+    })
+    await api.cancel({ sessionId: 's1' })
+    expect(calls.map((call) => call.route)).toEqual([
+      'api/session/list', 'api/session/create', 'api/session/prompt', 'api/session/cancel',
+    ])
+    const prompt = JSON.parse(calls[2].init.body as string) as {
+      payload: { args: { requestId: string, mode: string, clientTimeZone: string } }
+    }
+    expect(prompt.payload.args.mode).toBe('queue')
+    expect(prompt.payload.args.requestId).toBe('r-1')
+    expect(prompt.payload.args.clientTimeZone).toBe('Asia/Shanghai')
+  })
+
+  it('raises the backend failure triple verbatim (no fabricated success)', async () => {
+    const { impl } = fakeFetch([
+      (call) => {
+        const request = JSON.parse(call.init.body as string) as { rpcId: string }
+        return jsonResponse({
+          type: 'server-response',
+          rpcId: request.rpcId,
+          result: { ok: false, error: { code: 'session/agent-busy', message: 'prompt rejected', details: {} } },
+        })
+      },
+    ])
+    const api = createSessionApi(createWebConnectionRpc(impl))
+    await expect(api.prompt({
+      requestId: 'r', sessionId: 's1', mode: 'queue', content: [{ type: 'text', text: 'x' }],
+    })).rejects.toMatchObject({ code: 'session/agent-busy', message: 'prompt rejected' })
+  })
+})
+
+describe('timeline stream face', () => {
+  it('parses the snapshot and appends event and assistant frames in order', async () => {
+    const snapshot = {
+      type: 'snapshot',
+      header: { id: 's1' },
+      cursor: 2,
+      records: [
+        { type: 'event', event: { seq: 0, time: 1, type: 'user/message', content: [{ type: 'text', text: 'hi' }] } },
+        { type: 'event', event: { seq: 1, time: 2, type: 'assistant/message', content: [{ type: 'text', text: 'yo' }] } },
+      ],
+      hasMore: true,
+      projections: { asOfSeq: 2, values: {} },
+    }
+    const mux = {
+      open: async function * (endpoint: string, payload: unknown): AsyncGenerator<unknown> {
+        expect(endpoint).toBe('session/follow')
+        expect(payload).toMatchObject({ args: { address: { kind: 'session', sessionId: 's1' } } })
+        yield snapshot
+        yield { type: 'event', event: { seq: 2, time: 3, type: 'tool/call', name: 'read', arguments: '{}' } }
+        yield { type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', revision: 0 } }
+        yield { type: 'assistant-stream', frame: { type: 'chunk', index: 0, chunk: {} } }
+        yield { type: 'assistant-stream', frame: { type: 'end', index: 0, outcome: null } }
+      },
+    }
+    const streams = createSessionStreams(mux as never, createWebConnectionRpc(fakeFetch([]).impl))
+    const frames = []
+    for await (const frame of streams.follow({ address: { kind: 'session', sessionId: 's1' }, assistantStream: true }, new AbortController().signal)) {
+      frames.push(frame)
+    }
+    expect(frames[0].type).toBe('snapshot')
+    expect(frames[1].type).toBe('event')
+    expect(frames[2].type).toBe('assistant-stream')
+    const parsed = frames[0] as { type: string, hasMore: boolean, cursor: number }
+    expect(parsed.hasMore).toBe(true)
+    expect(parsed.cursor).toBe(2)
+  })
+
+  it('rejects a malformed snapshot instead of rendering a fabricated page', async () => {
+    const mux = {
+      open: async function * (): AsyncGenerator<unknown> {
+        yield { type: 'snapshot', cursor: 'not-a-number' }
+      },
+    }
+    const streams = createSessionStreams(mux as never, createWebConnectionRpc(fakeFetch([]).impl))
+    await expect(async () => {
+      for await (const _frame of streams.follow({ address: { kind: 'session', sessionId: 's1' } }, new AbortController().signal)) {
+        void _frame
+      }
+    }).rejects.toThrow(/invalid snapshot frame/)
+  })
+
+  it('keeps a terminal stream local (no carrier socket from the stream face)', async () => {
+    let opened = false
+    const mux = {
+      open: async function * (): AsyncGenerator<unknown> {
+        opened = true
+        yield { type: 'baseline', value: { projections: {} } }
+        yield { type: 'projection', sessionId: 's1', key: 'k', value: 1, seq: 1 }
+      },
+    }
+    const streams = createSessionStreams(mux as never, createWebConnectionRpc(fakeFetch([]).impl))
+    const frames = []
+    for await (const frame of streams.control(new AbortController().signal)) {
+      frames.push(frame)
+    }
+    expect(opened).toBe(true)
+    expect(frames.length).toBe(2)
+  })
+})
+
+describe('store and presentation', () => {
+  it('projects the display title chain and dot classes', () => {
+    expect(displayTitleOf('自定义标题', '/home/u/fly-rafter', 's1')).toBe('自定义标题')
+    // The dsh source: a defined (possibly empty) title renders verbatim.
+    expect(displayTitleOf('', '/home/u/fly-rafter', 's1')).toBe('')
+    expect(displayTitleOf(undefined, '/home/u/fly-rafter', 's1')).toBe('fly-rafter')
+    expect(displayTitleOf(undefined, undefined, 's3')).toBe('s3')
+    expect(workspaceTitleOf('/a/b/proj')).toBe('proj')
+    expect(workspaceTitleOf('/a/b/proj/')).toBe('proj')
+    expect(dotClass('running')).toBe('dotRunning')
+    expect(dotClass('completed')).toBe('dotCompleted')
+    expect(dotClass('waiting')).toBe('dotWaiting')
+    expect(dotClass('idle')).toBe('dotIdle')
+    expect(WATERMARK_BASE).toBe(5)
+    // An absent timestamp never fabricates recency.
+    expect(relativeTime(0, 1000)).toBe('—')
+  })
+
+  it('appends events and settles waterfalls on the store', () => {
+    const store = new AppStore()
+    store.selectSession('s1')
+    store.appendEvent('s1', { seq: 0, time: 1, type: 'user/message' })
+    store.appendEvent('s1', { seq: 1, time: 2, type: 'assistant/message' })
+    expect(store.timeline('s1').events.length).toBe(2)
+    store.setTimelineTerminal('s1', 'session/not-found: gone')
+    expect(store.timeline('s1').terminal).toEqual({ error: 'session/not-found: gone' })
+    let replied: unknown
+    store.putApproval({ eventId: 'e1', request: {}, settled: undefined, reply: (outcome) => { replied = outcome } })
+    const card = store.getSnapshot().approvals[0]
+    store.settleApproval('e1', 'allowed-once')
+    card.reply?.({ kind: 'result', value: { answer: 'allowed-once' } })
+    expect(store.getSnapshot().approvals[0].settled).toBe('allowed-once')
+    expect(replied).toEqual({ kind: 'result', value: { answer: 'allowed-once' } })
+    store.putQuestion({ eventId: 'q1', request: {}, settled: undefined, reply: undefined })
+    store.settleQuestion('q1', 'answered')
+    expect(store.getSnapshot().questions[0].settled).toBe('answered')
+    expect(emptyTimeline().events.length).toBe(0)
+  })
+})
+
+describe('component rendering (renderToStaticMarkup)', () => {
+  it('renders backend-ordered rows with the sample classes and watermark', () => {
+    const rows = [
+      ...ROWS,
+      ...Array.from({ length: 6 }, (_, index) => ({
+        sessionId: `m${String(index)}`, updatedAt: 500 - index, agentAvailable: false, running: false, blank: false, cwd: '/w',
+      })),
+    ]
+    const markup = renderToStaticMarkup(createElement(SessionList, listProps(rows) as never))
+    expect((markup.match(/class="sessionRow/g) ?? []).length).toBe(WATERMARK_BASE)
+    expect(markup).toContain('sessionRow selected')
+    expect(markup).toContain('>fly-rafter</span>')
+    expect(markup).toContain('dotRunning')
+    expect(markup).toContain('展开其余 3 个会话')
+  })
+
+  it('renders the backend error verbatim in the status line', () => {
+    const markup = renderToStaticMarkup(createElement(SessionList, listProps([], { error: 'gateway/internal: listing failed', selectedId: undefined }) as never))
+    expect(markup).toContain('gateway/internal: listing failed')
+  })
+
+  it('renders user, assistant, tool and shimmer rows from the timeline', () => {
+    const timeline = {
+      events: [
+        { seq: 0, time: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'hi' }] } },
+        { seq: 1, time: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'hello' }] } } },
+        { seq: 2, time: 3, type: 'tool/call', data: { name: 'read', arguments: '{}' } },
+        { seq: 3, time: 4, type: 'mystery/event' },
+      ],
+      hasMore: false,
+      assistant: [{ type: 'start' as const, attemptId: 'a' }],
+      terminal: undefined,
+    }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    expect(markup).toContain('userBubble')
+    expect(markup).toContain('hi')
+    expect(markup).toContain('assistantBody')
+    expect(markup).toContain('hello')
+    expect(markup).toContain('toolRoot')
+    expect(markup).toContain('read')
+    expect(markup).toContain('data-skipped-type="mystery/event"')
+    expect(markup).toContain('shimmer')
+  })
+
+  it('renders the terminal error row instead of a quiet end', () => {
+    const timeline = { events: [], hasMore: false, assistant: [], terminal: { error: 'gateway/internal: boom' } }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    expect(markup).toContain('gateway/internal: boom')
+  })
+
+  it('renders the approval card with the exact decision words', () => {
+    const markup = renderToStaticMarkup(createElement(ApprovalCard, {
+      card: { eventId: 'e1', request: { toolName: 'bash' }, settled: undefined, reply: undefined },
+      onAnswer: () => {},
+    }))
+    expect(markup).toContain('qcOption')
+    expect(markup).toContain('允许一次')
+    expect(markup).toContain('拒绝')
+    expect(markup).toContain('bash')
+  })
+
+  it('renders the unavailable settled state (fail-closed presentation)', () => {
+    const markup = renderToStaticMarkup(createElement(ApprovalCard, {
+      card: { eventId: 'e1', request: {}, settled: 'unavailable', reply: undefined },
+      onAnswer: () => {},
+    }))
+    expect(markup).toContain('data-settled="unavailable"')
+    expect(markup).toContain('应答链不可用')
+  })
+
+  it('renders the question card options and submit gate', () => {
+    const markup = renderToStaticMarkup(createElement(QuestionCard, {
+      card: {
+        eventId: 'q1',
+        request: { questions: [{ id: 'q', question: '继续吗？', options: [{ label: '是' }, { label: '否' }] }] },
+        settled: undefined,
+        reply: undefined,
+      },
+      onAnswer: () => {},
+    }))
+    expect(markup).toContain('继续吗？')
+    expect(markup).toContain('是')
+    expect(markup).toContain('disabled')
+  })
+
+  it('disables send when disconnected or empty (the ladder drives the chrome)', () => {
+    const markup = renderToStaticMarkup(createElement(Composer, {
+      sessionId: 's1', connection: 'disconnected', busyError: undefined, prompting: false,
+      running: false, onPrompt: () => {}, onCancel: () => {},
+    }))
+    expect(markup).toContain('disabled')
+    const busy = renderToStaticMarkup(createElement(Composer, {
+      sessionId: 's1', connection: 'connected', busyError: 'session/agent-busy: prompt rejected',
+      prompting: false, running: true, onPrompt: () => {}, onCancel: () => {},
+    }))
+    expect(busy).toContain('session/agent-busy')
+    expect(busy).toContain('取消')
+  })
+
+  it('renders the real wire event envelope (payload under data)', () => {
+    const timeline = {
+      events: [
+        { seq: 0, time: 1700000000000, type: 'user/message', data: { content: [{ type: 'text', text: 'wire 形状' }] } },
+        { seq: 1, time: 1700000001000, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '助手文本' }] } } },
+        { seq: 2, time: 1700000002000, type: 'tool/call', data: { name: 'bash', arguments: '{}' } },
+      ],
+      hasMore: false,
+      assistant: [],
+      terminal: undefined,
+    }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    expect(markup).toContain('wire 形状')
+    expect(markup).toContain('助手文本')
+    expect(markup).toContain('bash')
+    expect(markup).toContain('userMeta')
+  })
+})
+
+describe('forwarded-event registry', () => {
+  it('covers the 28 dsh names exactly once', () => {
+    expect(registryCoversDshWhitelist()).toBe(true)
+    expect(FORWARDED_EVENT_TABLE.length).toBe(28)
+  })
+
+  it('routes the five list rows, two waterfalls, and ignores dead names', () => {
+    expect(routeOf('api-session/added')).toBe(EventRoute.SessionList)
+    expect(routeOf('api-session/status')).toBe(EventRoute.SessionList)
+    expect(routeOf('approval/request')).toBe(EventRoute.Approval)
+    expect(routeOf('user-questions/request')).toBe(EventRoute.Question)
+    expect(routeOf('commands/change')).toBe(EventRoute.Timeline)
+    expect(routeOf('deepseek-account/session-expired')).toBe(EventRoute.Dead)
+    expect(routeOf('cordis/request-run')).toBe(EventRoute.Dead)
+    expect(routeOf('plugin-market/changed')).toBe(EventRoute.Dead)
+    expect(routeOf('settings/document-updated')).toBe(EventRoute.Dead)
+    expect(routeOf('schedule/changed')).toBe(EventRoute.Dead)
+    expect(routeOf('llm/adapters-updated')).toBe(EventRoute.Dead)
+  })
+
+  it('subscribes only live rows and never the dead or waterfall names', () => {
+    const subscribed: string[] = []
+    const registry = new ForwardedEventRegistry(
+      (event) => { subscribed.push(event); return () => {} },
+      () => {}, () => {}, () => {},
+    )
+    expect(subscribed).toContain('api-session/added')
+    expect(subscribed).toContain('api-session/activity')
+    expect(subscribed).toContain('api-session/error')
+    expect(subscribed).toContain('api-session/removed')
+    expect(subscribed).toContain('api-session/status')
+    expect(subscribed).toContain('commands/change')
+    expect(subscribed).toContain('credentials/record-updated')
+    expect(subscribed).toContain('credentials/reference-updated')
+    expect(subscribed).toContain('goal/activation-changed')
+    expect(subscribed).not.toContain('approval/request')
+    expect(subscribed).not.toContain('user-questions/request')
+    expect(subscribed).not.toContain('deepseek-account/session-expired')
+    expect(subscribed).not.toContain('plugin-market/changed')
+    expect(subscribed.length).toBe(9)
+    registry.dispose()
+  })
+})

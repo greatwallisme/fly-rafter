@@ -1,0 +1,220 @@
+/** The application store (W1-e-3): one plain observable state tree with
+ * `useSyncExternalStore` bindings. No state library — a snapshot object,
+ * copy-on-write updates, and subscriber notification.
+ *
+ * State slices:
+ * - `sessions`: the backend-ordered list rows and the selected session id
+ * - `timeline`: per-session assembled timeline (snapshot records, live
+ *   events, terminal/error state)
+ * - `connection`: the recovery-ladder state ('connecting'|'connected'|
+ *   'disconnected')
+ * - `waterfalls`: the approval/question cards (at most one delivery each;
+ *   unavailable states render from settled entries)
+ * - `toasts`: transient surface lines
+ */
+
+import type { SessionSummaryRow } from '../api/rpc.ts'
+import type { AssistantStreamFrame, SessionEventLike } from '../api/stream.ts'
+
+/** The connection ladder state. */
+export type ConnectionState = 'connecting' | 'connected' | 'disconnected'
+
+/** One approval card entry (settled cards keep their terminal presentation). */
+export interface ApprovalCardState {
+  readonly eventId: string
+  readonly request: Readonly<Record<string, unknown>>
+  readonly settled: 'allowed-once' | 'rejected' | 'unavailable' | undefined
+  /** The delivery's reply face (posted to `$events/result` by the transport). */
+  readonly reply: ((outcome: JsonOutcome) => void) | undefined
+}
+
+/** The outcome shape the transport's `WaterfallDelivery.reply` accepts. */
+export type JsonOutcome =
+  | { readonly kind: 'result', readonly value?: unknown }
+  | { readonly kind: 'next' }
+  | { readonly kind: 'rejected', readonly error: { readonly name: string, readonly message: string } }
+
+/** One question card entry. */
+export interface QuestionCardState {
+  readonly eventId: string
+  readonly request: Readonly<Record<string, unknown>>
+  readonly settled: 'answered' | 'unavailable' | undefined
+  readonly reply: ((outcome: JsonOutcome) => void) | undefined
+}
+
+/** One toast line. */
+export interface ToastLine {
+  readonly id: number
+  readonly text: string
+}
+
+/** One session's assembled timeline. */
+export interface TimelineState {
+  /** Backend-ordered durable events (snapshot records then live frames). */
+  readonly events: readonly SessionEventLike[]
+  /** Whether an earlier page exists (from the snapshot or latest page walk). */
+  readonly hasMore: boolean
+  /** The live assistant frames consumed in order (start/chunk/end). */
+  readonly assistant: readonly AssistantStreamFrame[]
+  /** Terminal presentation: set when the stream ended or failed. */
+  readonly terminal: { readonly error?: string } | undefined
+}
+
+/** The whole application state snapshot. */
+export interface AppState {
+  readonly connection: ConnectionState
+  readonly sessions: {
+    readonly rows: readonly SessionSummaryRow[]
+    readonly selectedId: string | undefined
+    readonly error: string | undefined
+  }
+  readonly timelines: Readonly<Record<string, TimelineState>>
+  readonly approvals: readonly ApprovalCardState[]
+  readonly questions: readonly QuestionCardState[]
+  readonly toasts: readonly ToastLine[]
+}
+
+/** The initial snapshot. */
+export function initialAppState(): AppState {
+  return {
+    connection: 'connecting',
+    sessions: { rows: [], selectedId: undefined, error: undefined },
+    timelines: {},
+    approvals: [],
+    questions: [],
+    toasts: [],
+  }
+}
+
+/** A timeline with no entries (an empty log renders empty, not fabricated). */
+export function emptyTimeline(): TimelineState {
+  return { events: [], hasMore: false, assistant: [], terminal: undefined }
+}
+
+/** The plain observable store: replace-and-notify over copy-on-write updates. */
+export class AppStore {
+  private state: AppState = initialAppState()
+  private readonly listeners = new Set<() => void>()
+  private toastSeq = 0
+
+  /** The current snapshot (stable until the next `update`). */
+  getSnapshot(): AppState {
+    return this.state
+  }
+
+  /** Subscribe to snapshot replacements; returns the disposer. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** Apply one partial update over the current snapshot and notify. */
+  update(patch: Partial<AppState>): void {
+    this.state = { ...this.state, ...patch }
+    for (const listener of this.listeners) listener()
+  }
+
+  /** Replace the connection state. */
+  setConnection(state: ConnectionState): void {
+    this.update({ connection: state })
+  }
+
+  /** Replace the session list rows (backend order preserved verbatim). */
+  setSessionRows(rows: readonly SessionSummaryRow[]): void {
+    this.update({ sessions: { ...this.state.sessions, rows } })
+  }
+
+  /** Record a session-list read failure (the backend code verbatim). */
+  setSessionError(error: string | undefined): void {
+    this.update({ sessions: { ...this.state.sessions, error } })
+  }
+
+  /** Select one session (the timeline slice is created lazily and empty). */
+  selectSession(sessionId: string | undefined): void {
+    const timelines = { ...this.state.timelines }
+    if (sessionId !== undefined && timelines[sessionId] === undefined) {
+      timelines[sessionId] = emptyTimeline()
+    }
+    this.update({
+      sessions: { ...this.state.sessions, selectedId: sessionId },
+      timelines,
+    })
+  }
+
+  /** Replace one session's timeline slice. */
+  setTimeline(sessionId: string, timeline: TimelineState): void {
+    this.update({ timelines: { ...this.state.timelines, [sessionId]: timeline } })
+  }
+
+  /** Read one session's timeline slice (empty when absent). */
+  timeline(sessionId: string | undefined): TimelineState {
+    if (sessionId === undefined) return emptyTimeline()
+    return this.state.timelines[sessionId] ?? emptyTimeline()
+  }
+
+  /** Append one durable event to one session's timeline. */
+  appendEvent(sessionId: string, event: SessionEventLike): void {
+    const current = this.timeline(sessionId)
+    this.setTimeline(sessionId, { ...current, events: [...current.events, event] })
+  }
+
+  /** Append one assistant stream frame to one session's timeline. */
+  appendAssistant(sessionId: string, frame: AssistantStreamFrame): void {
+    const current = this.timeline(sessionId)
+    this.setTimeline(sessionId, { ...current, assistant: [...current.assistant, frame] })
+  }
+
+  /** Mark one session's timeline terminal (the stream ended or failed). */
+  setTimelineTerminal(sessionId: string, error?: string): void {
+    const current = this.timeline(sessionId)
+    this.setTimeline(sessionId, { ...current, terminal: error === undefined ? {} : { error } })
+  }
+
+  /** Add one approval card (replacing any prior card with the same id). */
+  putApproval(card: ApprovalCardState): void {
+    const approvals = [...this.state.approvals.filter((row) => row.eventId !== card.eventId), card]
+    this.update({ approvals })
+  }
+
+  /** Settle one approval card (the terminal presentation replaces the live one). */
+  settleApproval(eventId: string, settled: NonNullable<ApprovalCardState['settled']>): void {
+    const approvals = this.state.approvals.map((row) =>
+      row.eventId === eventId ? { ...row, settled } : row)
+    this.update({ approvals })
+  }
+
+  /** Fail every still-unsettled waterfall card to `unavailable` (the
+   * fail-closed presentation for deliveries whose answerer is gone). */
+  failOpenWaterfalls(): void {
+    const approvals = this.state.approvals.map((row) =>
+      row.settled === undefined ? { ...row, settled: 'unavailable' as const, reply: undefined } : row)
+    const questions = this.state.questions.map((row) =>
+      row.settled === undefined ? { ...row, settled: 'unavailable' as const, reply: undefined } : row)
+    this.update({ approvals, questions })
+  }
+
+  /** Add one question card (replacing any prior card with the same id). */
+  putQuestion(card: QuestionCardState): void {
+    const questions = [...this.state.questions.filter((row) => row.eventId !== card.eventId), card]
+    this.update({ questions })
+  }
+
+  /** Settle one question card. */
+  settleQuestion(eventId: string, settled: NonNullable<QuestionCardState['settled']>): void {
+    const questions = this.state.questions.map((row) =>
+      row.eventId === eventId ? { ...row, settled } : row)
+    this.update({ questions })
+  }  /** Push one toast line; it auto-expires after `ms` (the sample's 2600). */
+  toast(text: string, ms = 2600): void {
+    const id = ++this.toastSeq
+    this.update({ toasts: [...this.state.toasts, { id, text }] })
+    setTimeout(() => {
+      this.update({ toasts: this.state.toasts.filter((line) => line.id !== id) })
+    }, ms)
+  }
+}
+
+/** The module-singleton store the React tree binds to (one per page). */
+export const appStore = new AppStore()
