@@ -18,6 +18,27 @@ use serde_json::{Value, json};
 /// The one RPC namespace this slice exports.
 pub const NAMESPACE: &str = "session";
 
+/// The interaction/aux namespaces this slice exports (W2-e; the six
+/// `aux_rpc` namespaces ride the same aggregate seat as the `session`
+/// methods, so the gateway resolves their descriptors from one table).
+pub const AUX_NAMESPACES: &[(&str, &str)] = &[
+    ("commands", "list"),
+    ("commands", "execute"),
+    ("goals", "get"),
+    ("goals", "edit"),
+    ("goals", "pause"),
+    ("goals", "resume"),
+    ("goals", "complete"),
+    ("goals", "clear"),
+    ("goals", "remoteExportCreate"),
+    ("userQuestions", "answer"),
+    ("userQuestions", "attachWait"),
+    ("permissionPresets", "catalog"),
+    ("skills", "list"),
+    ("fileReferences", "list"),
+    ("fileUploads", "upload"),
+];
+
 /// One stream endpoint's live-tail subscription (the adapter's answer to a
 /// `webApi#stream-open` that keeps streaming, dsh `follow`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -324,7 +345,98 @@ fn method_document(method: &Method) -> Value {
 /// documents the gateway's `register-endpoint` face decodes.
 #[must_use]
 pub fn descriptors() -> Vec<Value> {
-    METHODS.iter().map(method_document).collect()
+    METHODS
+        .iter()
+        .map(method_document)
+        .chain(aux_descriptors())
+        .collect()
+}
+
+/// One interaction/aux method's descriptor (W2-e; the wire args mirror the
+/// dsh `@Remote` signatures — the `agentId`/`sessionId` lookup field and
+/// the session resource).
+fn aux_method_document(namespace: &str, method: &str) -> Value {
+    let (mode, params, session_scoped) = match (namespace, method) {
+        ("commands", "list") | ("goals", "get") => ("unary", vec![text("agentId", true)], true),
+        // The dsh `catalog()` takes no arguments (its `agentId`-bearing
+        // sibling is `permissions`, not `catalog`).
+        ("permissionPresets", "catalog") => ("unary", Vec::new(), true),
+        ("commands", "execute") => (
+            "unary",
+            vec![
+                text("agentId", true),
+                text("line", true),
+                any("submittedAttachments", false),
+            ],
+            true,
+        ),
+        ("goals", "edit") => (
+            "unary",
+            vec![
+                text("agentId", true),
+                any("ref", true),
+                any("request", true),
+            ],
+            true,
+        ),
+        ("goals", "pause" | "resume" | "complete" | "clear") => {
+            ("unary", vec![text("agentId", true), any("ref", true)], true)
+        }
+        // The create shape shares edit's (agentId, request) reader but
+        // carries no `ref`; the fileUploads row shares the identical shape.
+        ("userQuestions", "answer") => (
+            "unary",
+            vec![
+                text("agentId", true),
+                text("callId", true),
+                any("answer", true),
+            ],
+            true,
+        ),
+        ("userQuestions", "attachWait") => (
+            "stream",
+            vec![text("agentId", true), text("callId", true)],
+            true,
+        ),
+        ("skills", "list") => ("unary", vec![text("sessionId", true)], true),
+        ("fileReferences", "list") => (
+            "unary",
+            vec![text("agentId", true), text("query", true)],
+            true,
+        ),
+        ("goals", "remoteExportCreate") | ("fileUploads", "upload") => (
+            "unary",
+            vec![text("agentId", true), any("request", true)],
+            true,
+        ),
+        _ => ("unary", Vec::new(), false),
+    };
+    let mut document = json!({
+        "namespace": namespace,
+        "method": method,
+        "mode": mode,
+        "parameters": params.iter().map(param_document).collect::<Vec<_>>(),
+        "cancellation": mode == "stream",
+    });
+    if session_scoped && let Some(map) = document.as_object_mut() {
+        map.insert(
+            "resources".to_owned(),
+            json!({
+                "service": crate::plugin_shell::PLUGIN_NAME,
+                "method": fr_wire::services::web_api::METHOD_SESSION_RESOURCE,
+            }),
+        );
+    }
+    document
+}
+
+/// Every interaction/aux descriptor (one row per `AUX_NAMESPACES` entry).
+#[must_use]
+pub fn aux_descriptors() -> Vec<Value> {
+    AUX_NAMESPACES
+        .iter()
+        .map(|(namespace, method)| aux_method_document(namespace, method))
+        .collect()
 }
 
 /// The exported methods as `(name, is_stream)` pairs (the table-and-dispatcher
@@ -339,7 +451,7 @@ pub fn exported_methods() -> Vec<(&'static str, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAMESPACE, descriptors, exported_methods};
+    use super::{AUX_NAMESPACES, NAMESPACE, descriptors, exported_methods};
 
     /// The unary methods W2-b shipped (the set a missing descriptor would make
     /// unreachable behind `gateway/invocation-unavailable`).
@@ -395,13 +507,22 @@ mod tests {
     #[test]
     fn every_descriptor_names_the_session_namespace_and_a_mode() {
         for document in descriptors() {
-            assert_eq!(document["namespace"], NAMESPACE);
+            assert!(document["namespace"].as_str().is_some());
             assert!(matches!(
                 document["mode"].as_str(),
                 Some("unary" | "stream")
             ));
             assert!(document["method"].as_str().is_some());
             assert!(document["parameters"].as_array().is_some());
+        }
+        // The `session` rows keep their namespace; the W2-e aux rows name
+        // one of the six aux namespaces.
+        for document in descriptors() {
+            let namespace = document["namespace"].as_str().expect("namespace");
+            assert!(
+                namespace == NAMESPACE || AUX_NAMESPACES.iter().any(|(name, _)| *name == namespace),
+                "namespace {namespace} is neither session nor an aux row"
+            );
         }
     }
 

@@ -532,6 +532,14 @@ impl std::fmt::Debug for TimedQuestionWait {
 }
 
 impl TimedQuestionWait {
+    /// The host-clock deadline this wait settles against (the dsh
+    /// `deadline` read; the attach stream's `remainingMs` derives from
+    /// it).
+    #[must_use]
+    pub const fn deadline_ms(&self) -> u64 {
+        self.deadline_ms
+    }
+
     /// Builds one wait over a host-clock deadline; an already-aborted
     /// parent closes it immediately with the parent's reason (the dsh
     /// constructor's parent-aborted arm).
@@ -673,6 +681,21 @@ pub struct TimedWaits {
 }
 
 impl TimedWaits {
+    /// Reads one wait by (agent, call) — the dsh `waits.get(agent)?.get(callId)`
+    /// read the `attachWait` stream composes over.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the wait registry mutex is poisoned.
+    #[must_use]
+    pub fn get(&self, agent: &str, call_id: &str) -> Option<Arc<TimedQuestionWait>> {
+        self.waits
+            .lock()
+            .expect("wait registry locks")
+            .get(&(agent.to_owned(), call_id.to_owned()))
+            .cloned()
+    }
+
     /// Registers one wait, refusing a duplicate (the dsh
     /// `DUPLICATE_WAIT` arm).
     ///
@@ -1151,6 +1174,72 @@ pub fn fold(events: &Value) -> Value {
         }
     }
     serde_json::to_value(state).unwrap_or_else(|_| json!({}))
+}
+
+/// One accepted `answer` request, already decoded from the wire batch
+/// (the dsh `AskUserQuestionAnswer`; the items the continued-path reply
+/// message records verbatim).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerBatch {
+    /// One item per question of the call, in submission order.
+    pub answers: Vec<AnswerItem>,
+}
+
+/// The reply-message payload one accepted answer steers into the agent
+/// (the dsh `createUserMessage` text: the JSON document the projection's
+/// reply arm reads back).
+///
+/// `questions` is the call's question list (read back from the continued
+/// projection row), `answers` the accepted batch.
+#[must_use]
+pub fn reply_message_text(call_id: &str, questions: &[Question], answers: &AnswerBatch) -> String {
+    serde_json::to_string(&json!({
+        "kind": "answer_to_pending_question",
+        "tool": ASK_USER_QUESTION_TOOL,
+        "callId": call_id,
+        "questions": questions,
+        "answers": answers.answers,
+    }))
+    .unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Validates one answer batch against its call's questions: exactly one
+/// item per question, no unknown or repeated ids (the dsh `answer`
+/// owner-side check the gateway's shape validation cannot do).
+///
+/// # Errors
+///
+/// `BAD_ANSWER` with the dsh text verbatim.
+pub fn validate_answer_batch(
+    call_id: &str,
+    questions: &[Question],
+    answers: &AnswerBatch,
+) -> Result<(), UserQuestionError> {
+    let answered = answers
+        .answers
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    if answered.len() != answers.answers.len()
+        || questions.len() != answers.answers.len()
+        || !questions
+            .iter()
+            .all(|item| answered.contains(item.id.as_str()))
+    {
+        return Err(UserQuestionError::bad_answer(call_id, questions.len()));
+    }
+    Ok(())
+}
+
+/// The error taxonomy arm for an already-queued reply (the dsh
+/// `REPLY_QUEUED`; the caller-side duplicate check the queued-replies
+/// map performs before steering).
+#[must_use]
+pub fn reply_queued() -> UserQuestionError {
+    UserQuestionError {
+        message: "a reply is already queued for this question".to_owned(),
+        code: "REPLY_QUEUED",
+    }
 }
 
 #[cfg(test)]

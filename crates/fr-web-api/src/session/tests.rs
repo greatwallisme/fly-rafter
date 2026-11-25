@@ -11,7 +11,7 @@ use fr_wire::services::{
 };
 use fr_wire::web_rpc::RpcResult;
 
-use crate::services::{FileInfo, FsTarget, Services, SessionHeaderRow};
+use crate::services::{DirEntryRow, FileInfo, FsTarget, Services, SessionHeaderRow};
 
 /// A scripted domain face: `(service, method)` → canned reply, plus a record
 /// of every call it served.
@@ -43,6 +43,9 @@ impl Services for Scripted {
     }
     fn max_file_bytes(&self) -> u64 {
         0
+    }
+    fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+        Err("unused".to_owned())
     }
     fn content_type(&self, _p: &str) -> String {
         "application/octet-stream".to_owned()
@@ -76,6 +79,7 @@ fn run(services: &Scripted, method: &str, args: &Value) -> RpcResult {
     let endpoint = format!("session/{method}");
     super::dispatch(
         services,
+        None,
         super::Call {
             endpoint: &endpoint,
             args,
@@ -114,6 +118,7 @@ fn a_non_session_namespace_is_left_to_the_next_adapter() {
     let args = json!({});
     let handled = super::dispatch(
         &services,
+        None,
         super::Call {
             endpoint: "commands/list",
             args: &args,
@@ -1121,6 +1126,7 @@ fn control_refuses_the_unary_seat() {
     let services = Scripted::default();
     let error = super::dispatch(
         &services,
+        None,
         super::Call {
             endpoint: "session/control",
             args: &json!({}),

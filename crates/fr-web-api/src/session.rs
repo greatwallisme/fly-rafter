@@ -50,7 +50,11 @@ pub struct Call<'a> {
 
 /// Dispatches one `session/*` method to its adapter, answering `Some(_)` when
 /// this namespace owns the endpoint and `None` when it does not.
-pub fn dispatch(services: &dyn Services, call: Call<'_>) -> Option<RpcResult> {
+pub fn dispatch(
+    services: &dyn Services,
+    receipts: Option<&crate::upload::Receipts>,
+    call: Call<'_>,
+) -> Option<RpcResult> {
     let (namespace, method) = fr_wire::web_rpc::parse_endpoint(call.endpoint)?;
     if namespace != "session" {
         return None;
@@ -64,7 +68,7 @@ pub fn dispatch(services: &dyn Services, call: Call<'_>) -> Option<RpcResult> {
         "create" => create(services, call.args),
         "rename" => rename(services, call.args),
         "fork" => fork(services, call.args),
-        "prompt" => prompt(services, call.args),
+        "prompt" => prompt(services, receipts, call.args),
         "cancel" => cancel(services, call.args),
         "updateQueue" => update_queue(services, call.args),
         "selectModel" => select_model(services, call.args),
@@ -692,7 +696,11 @@ fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(), RpcResul
         })
 }
 
-fn prompt(services: &dyn Services, args: &Value) -> RpcResult {
+fn prompt(
+    services: &dyn Services,
+    receipts: Option<&crate::upload::Receipts>,
+    args: &Value,
+) -> RpcResult {
     let session_id = match require_string(args, "sessionId") {
         Ok(id) => id,
         Err(error) => return error,
@@ -714,22 +722,50 @@ fn prompt(services: &dyn Services, args: &Value) -> RpcResult {
             json!({ "value": zone }),
         );
     }
-    // A `file` part names a staged-upload receipt only the upload carrier
-    // (W2 upload) can resolve; without it the dsh `FILE_NOT_STAGED` refusal
-    // wins over both live-resume and a bare block reaching the log.
-    if content
-        .iter()
-        .any(|part| part.get("type").and_then(Value::as_str) == Some("file"))
-    {
-        return failure(
-            "session/attachment-invalid",
-            "File was not uploaded for this session.",
-            json!({ "reason": "FILE_NOT_STAGED" }),
-        );
+    // A `file` part names a staged-upload receipt the upload chain (W2-f)
+    // resolves through the shell's receipt table; an unresolved id keeps
+    // the dsh `FILE_NOT_STAGED` refusal verbatim over both live-resume and
+    // a bare block reaching the log.
+    let mut claimed: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    for part in &content {
+        if part.get("type").and_then(Value::as_str) != Some("file") {
+            continue;
+        }
+        let Some(receipt_id) = part.get("receiptId").and_then(Value::as_str) else {
+            return failure(
+                "session/attachment-invalid",
+                "File was not uploaded for this session.",
+                json!({ "reason": "FILE_NOT_STAGED" }),
+            );
+        };
+        let Some(reference) = receipts.and_then(|table| table.resolve(&session_id, receipt_id))
+        else {
+            return failure(
+                "session/attachment-invalid",
+                "File was not uploaded for this session.",
+                json!({ "reason": "FILE_NOT_STAGED" }),
+            );
+        };
+        claimed.insert(receipt_id.to_owned(), reference);
     }
     if let Err(error) = ensure_live(services, &session_id) {
         return error;
     }
+    // The claimed file parts carry their durable references; the unclaimed
+    // order is preserved (the dsh resolvePromptFileReceipts projection).
+    let content: Vec<Value> = content
+        .iter()
+        .map(|part| {
+            if part.get("type").and_then(Value::as_str) != Some("file") {
+                return part.clone();
+            }
+            let receipt_id = part.get("receiptId").and_then(Value::as_str).unwrap_or("");
+            claimed.get(receipt_id).map_or_else(
+                || part.clone(),
+                |reference| json!({ "type": "file", "attachment": reference }),
+            )
+        })
+        .collect();
     let blocks = match admit_content(services, &content) {
         Ok(blocks) => blocks,
         Err(error) => return error,
@@ -1168,6 +1204,14 @@ pub fn session_resource(args: &[Value]) -> Value {
             .and_then(|address| session_id_of_address(Some(address)))
             .or_else(|| {
                 args.get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+            // The interaction/aux lookup field (the dsh `lookup: agent` wire
+            // name) contributes the same session resource kind.
+            .or_else(|| {
+                args.get("agentId")
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
                     .map(str::to_owned)

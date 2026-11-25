@@ -65,6 +65,19 @@ impl RouteRequest {
         }
         found
     }
+
+    /// Every query pair in wire order, percent-decoded (the multi-value
+    /// reads the upload route's `sessionId`/`name` compose).
+    #[must_use]
+    pub fn query_pairs(&self) -> Vec<(String, String)> {
+        self.query
+            .split('&')
+            .filter_map(|pair| {
+                let (key, value) = pair.split_once('=')?;
+                Some((key.to_owned(), percent_decode(value)))
+            })
+            .collect()
+    }
 }
 
 /// Decodes `%XX` and `+` escapes in one query value (the minimal
@@ -158,6 +171,15 @@ pub struct BodyFrame {
     pub chunk: String,
     /// Whether this frame ends the request body.
     pub end: bool,
+    /// The request's raw query string (the streaming seat's URL half; default
+    /// `""` so the W1-d frame documents stay valid).
+    #[serde(default)]
+    pub query: String,
+    /// The carrier's per-connection token (the accumulator's isolation key:
+    /// two concurrent uploads must not merge their frames; default `""` for
+    /// the W1-d frame documents and the single-connection tests).
+    #[serde(default)]
+    pub conn: String,
 }
 
 /// The handler's answer to one [`BodyFrame`].
@@ -241,6 +263,8 @@ mod tests {
             seq: 3,
             chunk: "AAEC".to_owned(),
             end: false,
+            query: String::new(),
+            conn: String::new(),
         };
         let bytes = serde_json::to_vec(&frame).expect("encode");
         let back: BodyFrame = serde_json::from_slice(&bytes).expect("decode");

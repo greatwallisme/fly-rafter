@@ -300,7 +300,7 @@ mod tests {
         open_deliverable, present_host, safe_coordinate, validate_file_path,
     };
     use crate::bodies::BodyStore;
-    use crate::services::{FileInfo, FsTarget, Services};
+    use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
 
     /// A scripted `Services` stand-in (the real-setup + fake-vtable precedent,
     /// the vtable replaced by a value-level fake).
@@ -340,6 +340,10 @@ mod tests {
 
         fn max_file_bytes(&self) -> u64 {
             self.max_bytes
+        }
+
+        fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+            Err("unused".to_owned())
         }
 
         fn content_type(&self, display_path: &str) -> String {
@@ -603,6 +607,12 @@ mod tests {
             }
             fn max_file_bytes(&self) -> u64 {
                 0
+            }
+            fn fs_list_dir(
+                &self,
+                _t: &FsTarget,
+            ) -> Result<Result<Vec<crate::services::DirEntryRow>, String>, String> {
+                Err("transport down".to_owned())
             }
             fn content_type(&self, _path: &str) -> String {
                 "application/octet-stream".to_owned()

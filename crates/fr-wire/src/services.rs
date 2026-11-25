@@ -312,6 +312,16 @@ pub mod user_questions {
     pub const METHOD_REGISTER_ANSWERER: u32 = 1202;
     /// Remove one answerer endpoint by token (`{token}` → `{}`).
     pub const METHOD_UNREGISTER_ANSWERER: u32 = 1203;
+    /// Answer one continued question (`{agent, callId, answer}` → `true` /
+    /// `false` / error reply; the dsh `UserQuestionService.answer` at
+    /// interaction/user-questions/src/index.ts:164).
+    ///
+    /// The continued path the web `userQuestions.answer` remote composes.
+    pub const METHOD_ANSWER: u32 = 1204;
+    /// Read one foreground wait's status (`{agent, callId}` → `{wait: null}`
+    /// or `{wait: {deadlineMs, settled}}`; the dsh `waits` map read the
+    /// `attachWait` stream polls).
+    pub const METHOD_WAIT_STATUS: u32 = 1205;
 }
 
 /// The `'goals'` service face (owner crate `fr-tools-builtin`; the dsh
@@ -337,6 +347,13 @@ pub mod goals {
     pub const METHOD_RESUME: u32 = 1605;
     /// Clear a goal (`{agent, id, revision}` → `{}`).
     pub const METHOD_CLEAR: u32 = 1606;
+    /// Mark a current non-complete goal complete and disarm it
+    /// (`{agent, id, revision}` → `{goal: View}`; the dsh
+    /// `@Remote('complete')` at goal/goal/src/index.ts:390).
+    ///
+    /// The selector completes the 1600 band: the service face now covers
+    /// every @Remote goal method.
+    pub const METHOD_COMPLETE: u32 = 1607;
 }
 
 /// The `'commands'` service face (owner crate `fr-commands`; the dsh
@@ -2128,6 +2145,12 @@ pub mod web_api {
     /// access decision is judged against that session rather than `global`
     /// (appendix v3 §7's resources priority: the method's declared reader).
     pub const METHOD_SESSION_RESOURCE: u32 = 8;
+    /// One attach-wait settle read (the W2-e attach-wait poll).
+    ///
+    /// The gateway hands `{agentId, callId}` and the adapter answers
+    /// `{settled: bool}` — whether the foreground wait has closed (the
+    /// stream then ends and the claim releases).
+    pub const METHOD_WAIT_SETTLED: u32 = 9;
     /// The path `/api/file` (the inline file/image read).
     pub const PATH_FILE: &str = "/api/file";
     /// The path `/api/session.export` (the session-log ZIP).
@@ -2142,6 +2165,9 @@ pub mod web_api {
     pub const PATH_CHANGES_OPEN: &str = "/api/changes.open";
     /// The path `/api/changes.diff` (one file's comparison).
     pub const PATH_CHANGES_DIFF: &str = "/api/changes.diff";
+    /// The path `/api/session/uploadFileBinary` (the raw streaming upload
+    /// route; the dsh `FILE_UPLOAD_PATH`, client/file-upload/src/protocol.ts).
+    pub const PATH_SESSION_UPLOAD_BINARY: &str = "/api/session/uploadFileBinary";
     /// The response-body chunk ceiling (256 KiB; each `body-chunk` reply stays
     /// far below the 16 MiB single-reply cap).
     pub const BODY_CHUNK_BYTES: usize = 256 * 1024;

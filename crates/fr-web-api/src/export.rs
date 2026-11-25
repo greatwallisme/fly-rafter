@@ -440,7 +440,7 @@ mod tests {
         export_failure_text, file_entry_path, media_entry_path, parse_export_query, safe_segment,
         sanitize_leaf, zip_filename,
     };
-    use crate::services::{FileInfo, FsTarget, Services};
+    use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
     use serde_json::{Value, json};
 
     #[test]
@@ -509,6 +509,9 @@ mod tests {
         }
         fn max_file_bytes(&self) -> u64 {
             0
+        }
+        fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+            Err("unused".to_owned())
         }
         fn content_type(&self, _p: &str) -> String {
             "application/octet-stream".to_owned()
@@ -599,6 +602,9 @@ mod tests {
         }
         fn max_file_bytes(&self) -> u64 {
             0
+        }
+        fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+            Err("unused".to_owned())
         }
         fn content_type(&self, _p: &str) -> String {
             "application/octet-stream".to_owned()

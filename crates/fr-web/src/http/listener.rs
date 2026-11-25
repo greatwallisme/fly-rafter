@@ -104,6 +104,9 @@ struct Shared {
     /// and the index has no auth gate. Behind a mutex so a post-bind attach
     /// reaches the already-spawned workers (the accept loop clones `Shared`).
     connection: Arc<Mutex<Option<Arc<ConnectionLink>>>>,
+    /// The per-connection token source (the streaming pump's accumulator
+    /// isolation key: two concurrent uploads must not merge their frames).
+    conn_seq: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -196,6 +199,7 @@ impl Listener {
             active: Arc::new(AtomicUsize::new(0)),
             diagnostics,
             connection: Arc::new(Mutex::new(None)),
+            conn_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         let accept_thread = spawn_accept_loop(
             listener,
@@ -346,6 +350,12 @@ fn spawn_accept_loop(
                     Ok((socket, _peer)) => {
                         let id = next_id;
                         next_id = next_id.wrapping_add(1);
+                        // The connection token for the streaming pump's
+                        // accumulator (independent of the thread name).
+                        let conn = shared
+                            .conn_seq
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            .to_string();
                         if let Ok(tracked) = socket.try_clone() {
                             connections
                                 .lock()
@@ -355,7 +365,7 @@ fn spawn_accept_loop(
                         let worker_shared = shared.clone();
                         let spawned = std::thread::Builder::new()
                             .name(format!("fr-web:conn-{id}"))
-                            .spawn(move || serve_connection(socket, &worker_shared));
+                            .spawn(move || serve_connection(socket, &worker_shared, &conn));
                         match spawned {
                             Ok(handle) => workers
                                 .lock()
@@ -399,7 +409,7 @@ impl Shared {
 
 /// Serves one connection: the TLS handshake (when configured), then the
 /// request loop.
-fn serve_connection(socket: TcpStream, shared: &Shared) {
+fn serve_connection(socket: TcpStream, shared: &Shared, conn: &str) {
     shared.active.fetch_add(1, Ordering::AcqRel);
     let stream = match &shared.tls {
         Some(server_config) => {
@@ -420,7 +430,7 @@ fn serve_connection(socket: TcpStream, shared: &Shared) {
     };
     let mut buffer = Vec::new();
     let mut slot = Some(stream);
-    if let Err(error) = request_loop(&mut slot, shared, &mut buffer) {
+    if let Err(error) = request_loop(&mut slot, shared, &mut buffer, conn) {
         // The per-request containment face: log the diagnostic (never leak it
         // to the peer) and close the connection.
         shared.warn(&format!("webserver: connection closed: {error}"));
@@ -439,6 +449,7 @@ fn request_loop(
     slot: &mut Option<Stream>,
     shared: &Shared,
     buffer: &mut Vec<u8>,
+    conn: &str,
 ) -> Result<(), String> {
     loop {
         let Some(stream) = slot.as_mut() else {
@@ -496,36 +507,22 @@ fn request_loop(
         // declaration BEFORE any body byte (appendix v3 §4.4) and pumps the body
         // to the handler chunk by chunk. Every other seat buffers.
         if let Some(handler) = streaming_handler(shared, &decoded) {
-            match pump_streaming_body(
+            let streamed = pump_streaming_body(
                 stream,
                 buffer,
                 framing,
                 body_limits,
                 shared.caller.as_ref(),
-                &handler,
+                &StreamRoute {
+                    route_path: &handler,
+                    query: &query,
+                    conn,
+                },
                 shared,
-            ) {
-                Err(error) => {
-                    write_error(stream, error.status, shared)?;
-                    return Ok(());
-                }
-                Ok(PumpedBody::Early(response)) => {
-                    let Some(stream) = slot.as_mut() else {
-                        return Ok(());
-                    };
-                    write_response(stream, &head, shared.config.gzip.as_ref(), response)
-                        .map_err(|error| format!("response write: {error}"))?;
-                    // The response started before the request body finished.
-                    return Ok(());
-                }
-                Ok(PumpedBody::Complete) => {
-                    // A streaming route answers nothing further; its outcome
-                    // rode the early-response arm. Keep the connection alive.
-                    if !keep_alive {
-                        return Ok(());
-                    }
-                    continue;
-                }
+            );
+            match streamed_response(slot, shared, &head, keep_alive, streamed)? {
+                StreamedRequest::Done => return Ok(()),
+                StreamedRequest::KeepAlive => continue,
             }
         }
         let body = match read_body(stream, buffer, framing, &body_limits) {
@@ -899,6 +896,64 @@ fn streaming_handler(shared: &Shared, decoded: &str) -> Option<String> {
         .map(|route| route.path.clone())
 }
 
+/// The outcome of one streamed request: the connection is either done (the
+/// response rode the early arm, or keep-alive ended) or loops for the next
+/// keep-alive request.
+enum StreamedRequest {
+    /// Close the connection loop.
+    Done,
+    /// Loop for the next request.
+    KeepAlive,
+}
+
+/// Writes one streamed request's outcome: the early response, the pump
+/// error, or the keep-alive continuation (the `request_loop` streaming arm,
+/// extracted to keep the loop readable).
+fn streamed_response(
+    slot: &mut Option<Stream>,
+    shared: &Shared,
+    head: &Head,
+    keep_alive: bool,
+    streamed: Result<PumpedBody, super::head::HeadError>,
+) -> Result<StreamedRequest, String> {
+    let Some(stream) = slot.as_mut() else {
+        return Ok(StreamedRequest::Done);
+    };
+    match streamed {
+        Err(error) => {
+            write_error(stream, error.status, shared)?;
+            Ok(StreamedRequest::Done)
+        }
+        Ok(PumpedBody::Early(response)) => {
+            write_response(stream, head, shared.config.gzip.as_ref(), response)
+                .map_err(|error| format!("response write: {error}"))?;
+            // The response started before the request body finished.
+            Ok(StreamedRequest::Done)
+        }
+        Ok(PumpedBody::Complete) => {
+            // A streaming route answers nothing further; its outcome rode
+            // the early-response arm. Keep the connection alive.
+            if keep_alive {
+                Ok(StreamedRequest::KeepAlive)
+            } else {
+                Ok(StreamedRequest::Done)
+            }
+        }
+    }
+}
+
+/// The streaming route's request facts (the pump's per-request identity:
+/// the handler route path, the URL's query half, and the connection token
+/// the accumulator keys on).
+struct StreamRoute<'a> {
+    /// The registered route path (the frame's `route`).
+    route_path: &'a str,
+    /// The request URL's raw query.
+    query: &'a str,
+    /// The per-connection token (the accumulator's isolation key).
+    conn: &'a str,
+}
+
 /// Pumps one `streaming` route's request body to its handler chunk by chunk
 /// (appendix v3 §4.4). Each chunk is one `webApi#body-frame` call; a `response`
 /// returned before the body ends switches to the early-response arm.
@@ -908,12 +963,20 @@ fn pump_streaming_body(
     framing: super::head::Framing,
     limits: BodyLimits,
     caller: &dyn Caller,
-    route_path: &str,
+    route: &StreamRoute<'_>,
     shared: &Shared,
 ) -> Result<PumpedBody, super::head::HeadError> {
     let mut early: Option<RouteReply> = None;
     let outcome = read_body_stream(stream, buffer, framing, &limits, |seq, chunk, end| {
-        match crate::reply_body::send_body_frame(caller, route_path, seq, chunk, end) {
+        match crate::reply_body::send_body_frame(
+            caller,
+            route.route_path,
+            route.query,
+            route.conn,
+            seq,
+            chunk,
+            end,
+        ) {
             Ok(decision) => {
                 if let Some(response) = decision.response {
                     early = Some(response);

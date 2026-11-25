@@ -25,6 +25,12 @@ pub struct BodyChunk {
 pub struct BodyStore {
     next: u64,
     bodies: BTreeMap<String, BodyCursor>,
+    /// The streaming upload accumulator ((conn, route) → the frames' bytes;
+    /// the connection token isolates concurrent uploads).
+    uploads: BTreeMap<(String, String), Vec<u8>>,
+    /// The per-(conn, route) received-frame count (the `seq` continuity
+    /// counter; reset with the buffer on take).
+    upload_frames: BTreeMap<(String, String), usize>,
 }
 
 /// One stored body and its read offset.
@@ -35,6 +41,36 @@ struct BodyCursor {
 }
 
 impl BodyStore {
+    /// Appends one streaming upload frame (the `body-frame` mechanism's
+    /// consumer side; (conn, route) keys the buffer so two concurrent
+    /// uploads never merge their frames).
+    pub fn push_upload_frame(&mut self, conn: &str, route: &str, chunk: &[u8]) {
+        let key = (conn.to_owned(), route.to_owned());
+        self.uploads
+            .entry(key.clone())
+            .or_default()
+            .extend_from_slice(chunk);
+        *self.upload_frames.entry(key).or_default() += 1;
+    }
+
+    /// The accumulated frame count for one (conn, route) upload (the
+    /// carrier numbers its body frames 0,1,2,…; the continuity check reads
+    /// this before append).
+    pub fn upload_frame_count(&mut self, conn: &str, route: &str) -> usize {
+        self.upload_frames
+            .get(&(conn.to_owned(), route.to_owned()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Takes one upload's accumulated bytes (the terminal frame's consumer;
+    /// the buffer clears so a replayed frame reads nothing).
+    pub fn take_upload_body(&mut self, conn: &str, route: &str) -> Option<Vec<u8>> {
+        let key = (conn.to_owned(), route.to_owned());
+        self.upload_frames.remove(&key);
+        self.uploads.remove(&key)
+    }
+
     /// Stores one body and answers its cursor id.
     pub fn store(&mut self, bytes: Vec<u8>) -> String {
         self.next += 1;

@@ -99,6 +99,8 @@ pub fn cancel_body(caller: &dyn Caller, cursor: &str) {
 pub fn send_body_frame(
     caller: &dyn Caller,
     route_path: &str,
+    query: &str,
+    conn: &str,
     seq: u64,
     chunk: &[u8],
     end: bool,
@@ -108,6 +110,8 @@ pub fn send_body_frame(
         seq,
         chunk: base64::engine::general_purpose::STANDARD.encode(chunk),
         end,
+        query: query.to_owned(),
+        conn: conn.to_owned(),
     };
     let payload =
         serde_json::to_vec(&frame).map_err(|error| format!("body frame encode: {error}"))?;
@@ -235,10 +239,11 @@ mod tests {
                 json!({ "ack": false, "response": { "status": 413, "headers": [], "body": "" } }),
             ],
         );
-        let first = send_body_frame(&caller, "/api/upload", 0, b"abc", false).expect("frame");
+        let first =
+            send_body_frame(&caller, "/api/upload", "", "", 0, b"abc", false).expect("frame");
         assert!(first.ack);
         assert!(first.response.is_none());
-        let second = send_body_frame(&caller, "/api/upload", 1, b"", true).expect("frame");
+        let second = send_body_frame(&caller, "/api/upload", "", "", 1, b"", true).expect("frame");
         assert!(!second.ack);
         assert_eq!(second.response.expect("early response").status, 413);
         let recorded = caller.seen();

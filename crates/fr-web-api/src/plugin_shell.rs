@@ -69,6 +69,8 @@ pub const METHOD_RPC_CALL: u32 = web_api::METHOD_RPC_CALL;
 pub const METHOD_STREAM_OPEN: u32 = web_api::METHOD_STREAM_OPEN;
 /// Method selector: one access-resource read for a session-scoped call.
 pub const METHOD_SESSION_RESOURCE: u32 = web_api::METHOD_SESSION_RESOURCE;
+/// Method selector: one attach-wait settle read (the W2-e poll).
+pub const METHOD_WAIT_SETTLED: u32 = web_api::METHOD_WAIT_SETTLED;
 
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
@@ -127,6 +129,9 @@ pub struct ShellState {
     attached: bool,
     /// The declared row config captured at setup (`export-compression-level`).
     config: Value,
+    /// The staged upload receipts (the W2-f per-session table; teardown
+    /// drops it fail-closed).
+    receipts: crate::upload::Receipts,
 }
 
 impl ShellState {
@@ -138,6 +143,7 @@ impl ShellState {
             bodies: Mutex::new(BodyStore::default()),
             attached: false,
             config,
+            receipts: crate::upload::Receipts::new(),
         }
     }
 
@@ -177,11 +183,12 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_DISPATCH => dispatch_route(state, payload),
         METHOD_BODY_CHUNK => body_chunk(state, payload),
         METHOD_CANCEL_BODY => cancel_body(state, payload),
-        METHOD_BODY_FRAME => body_frame(payload),
+        METHOD_BODY_FRAME => body_frame(state, payload),
         METHOD_REGISTER_ROUTES => register_routes(state),
         METHOD_RPC_CALL => rpc_call(state, payload),
         METHOD_STREAM_OPEN => stream_open(state, payload),
         METHOD_SESSION_RESOURCE => session_resource(payload),
+        METHOD_WAIT_SETTLED => wait_settled(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -198,6 +205,47 @@ fn session_resource(payload: &[u8]) -> Result<Vec<u8>, String> {
         .unwrap_or_default();
     serde_json::to_vec(&crate::session::session_resource(&args))
         .map_err(|error| format!("session-resource reply encode: {error}"))
+}
+
+/// One attach-wait settle read (the gateway's attach-wait poll).
+///
+/// The payload is `{agentId, callId}`; the reply is `{settled: bool}` —
+/// whether the foreground wait has closed. An unreachable
+/// `user-questions` face settles `true` (the claim releases rather than
+/// hangs; fail-closed).
+fn wait_settled(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("wait-settled decode: {error}"))?;
+    let agent = document
+        .get("agentId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let call = document
+        .get("callId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let link = link_of(state)?;
+    let request = json!({ "agent": agent, "callId": call });
+    let settled = link
+        .require(
+            fr_wire::services::user_questions::SERVICE_NAME,
+            fr_wire::services::user_questions::METHOD_WAIT_STATUS,
+            &serde_json::to_vec(&request)
+                .map_err(|error| format!("wait-status encode: {error}"))?,
+        )
+        .ok()
+        .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok())
+        .and_then(|reply| {
+            reply
+                .pointer("/wait/settled")
+                .and_then(Value::as_bool)
+                // A wait that vanished between polls has settled (the
+                // registry entry is gone at close).
+                .or(Some(true))
+        })
+        .unwrap_or(true);
+    serde_json::to_vec(&json!({ "settled": settled }))
+        .map_err(|error| format!("wait-settled reply encode: {error}"))
 }
 
 /// One stream-endpoint open (REQ-FR-WEB-SESSION-STREAM-3).
@@ -222,25 +270,51 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         endpoint,
         args: &args,
     };
-    let reply = match crate::session::dispatch_stream(&services, call) {
-        Some(Ok(open)) => {
-            let tail = match open.tail {
-                Some(crate::session::StreamTail::Follow(follow)) => {
-                    json!({ "kind": "follow", "follow": follow.to_value() })
-                }
-                Some(crate::session::StreamTail::Control) => json!({ "kind": "control" }),
-                None => Value::Null,
-            };
-            json!({ "frames": open.frames, "tail": tail })
-        }
-        Some(Err(error)) => json!({ "error": error }),
-        None => json!({
-            "error": {
-                "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
-                "message": "this build exports no such stream method",
-                "details": { "endpoint": endpoint },
+    // The `userQuestions.attachWait` stream opens through the aux adapter:
+    // one status read mints the opening frames (a wait-less call ends
+    // immediately), the live tail is the adapter's own poll slice — no
+    // gateway subscription (the wait is process-local, the dsh
+    // `wait.attach` twin).
+    let reply = if endpoint == "userQuestions/attachWait" {
+        match crate::aux_rpc::attach_wait_open(&services, &args) {
+            Ok(open) => {
+                // The tail names the wait the gateway's poll keeps the claim on.
+                let agent = args
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let call = args
+                    .get("callId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                json!({
+                    "frames": open.frames,
+                    "tail": { "kind": "attach-wait", "agentId": agent, "callId": call },
+                })
             }
-        }),
+            Err(error) => json!({ "error": error }),
+        }
+    } else {
+        match crate::session::dispatch_stream(&services, call) {
+            Some(Ok(open)) => {
+                let tail = match open.tail {
+                    Some(crate::session::StreamTail::Follow(follow)) => {
+                        json!({ "kind": "follow", "follow": follow.to_value() })
+                    }
+                    Some(crate::session::StreamTail::Control) => json!({ "kind": "control" }),
+                    None => Value::Null,
+                };
+                json!({ "frames": open.frames, "tail": tail })
+            }
+            Some(Err(error)) => json!({ "error": error }),
+            None => json!({
+                "error": {
+                    "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                    "message": "this build exports no such stream method",
+                    "details": { "endpoint": endpoint },
+                }
+            }),
+        }
     };
     serde_json::to_vec(&reply).map_err(|error| format!("stream-open reply encode: {error}"))
 }
@@ -265,14 +339,79 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         endpoint,
         args: &args,
     };
-    let result = crate::session::dispatch(&services, call).unwrap_or_else(|| {
-        fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(
-            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
-            endpoint,
-            "this build exports no such method",
-        ))
-    });
+    let result = crate::session::dispatch(&services, Some(&state.receipts), call)
+        .or_else(|| {
+            crate::aux_rpc::dispatch(
+                &services,
+                crate::aux_rpc::Call {
+                    endpoint,
+                    args: &args,
+                },
+            )
+        })
+        .or_else(|| upload_dispatch(state, &services, endpoint, &args))
+        .unwrap_or_else(|| {
+            fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(
+                fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                endpoint,
+                "this build exports no such method",
+            ))
+        });
     serde_json::to_vec(&result).map_err(|error| format!("rpc-call reply encode: {error}"))
+}
+
+/// The `fileUploads` namespace dispatcher (the W2-f unary face): one
+/// method, session-scoped, over the shell's receipt table.
+fn upload_dispatch(
+    state: &ShellState,
+    services: &dyn Services,
+    endpoint: &str,
+    args: &Value,
+) -> Option<fr_wire::web_rpc::RpcResult> {
+    let (namespace, method) = fr_wire::web_rpc::parse_endpoint(endpoint)?;
+    if namespace != "fileUploads" {
+        return None;
+    }
+    match method {
+        "upload" => {
+            let agent_id = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+            let Some(agent_id) = agent_id else {
+                return Some(fr_wire::web_rpc::RpcResult::failure(
+                    fr_wire::web_rpc::RpcError::new(
+                        fr_wire::web_rpc::CODE_BAD_REQUEST,
+                        "agentId must be a non-empty string",
+                        json!({}),
+                    ),
+                ));
+            };
+            let Some(request) = args.get("request") else {
+                return Some(fr_wire::web_rpc::RpcResult::failure(
+                    fr_wire::web_rpc::RpcError::new(
+                        fr_wire::web_rpc::CODE_BAD_REQUEST,
+                        "request must be an object",
+                        json!({}),
+                    ),
+                ));
+            };
+            Some(crate::upload::upload_encoded(
+                services,
+                &state.receipts,
+                &agent_id,
+                request,
+            ))
+        }
+        _ => Some(fr_wire::web_rpc::RpcResult::failure(
+            fr_wire::web_rpc::RpcError::at_endpoint(
+                fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                endpoint,
+                "this build exports no such fileUploads method",
+            ),
+        )),
+    }
 }
 
 fn describe() -> Result<Vec<u8>, String> {
@@ -386,6 +525,17 @@ fn route_reply(
         web_api::PATH_CHANGES_SUMMARY | web_api::PATH_CHANGES_DIFF => {
             Ok(changes_unavailable(&coordinates(request)))
         }
+        // `/api/session/uploadFileBinary` never reaches dispatch_route: the
+        // carrier pumps a streaming route's body through `webApi#body-frame`
+        // and the terminal frame's early response IS the HTTP answer (the
+        // handler is `handle_upload_dispatch`). A buffered-mode dispatch here
+        // would mean the registration body-mode was lost — a wiring fault
+        // that fails loud instead of silently accepting nothing.
+        web_api::PATH_SESSION_UPLOAD_BINARY => Err(format!(
+            "{PLUGIN_NAME}: {} is a streaming route; the carrier must pump it through \
+             body-frame, not dispatch",
+            web_api::PATH_SESSION_UPLOAD_BINARY
+        )),
         other => Err(format!("{PLUGIN_NAME}: no handler for {other}")),
     }
 }
@@ -458,23 +608,89 @@ fn cancel_body(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     Ok(b"{}".to_vec())
 }
 
-/// One streaming request-body frame (`{seq, chunk, end}` → `{ack, response?}`).
+/// One streaming request-body frame (`{route, seq, chunk, end}` →
+/// `{ack, response?}`) — the W2-f upload chain's carrier face.
 ///
-/// W1-d ships the mechanism only (no upload route); the face is honest about
-/// receiving body chunks and answers `ack` until an upload route wires a
-/// consumer in W2. The carrier never reaches this face for the buffered routes
-/// (`/api/file`, `/api/session.export`).
-fn body_frame(payload: &[u8]) -> Result<Vec<u8>, String> {
+/// `seq` is the carrier's per-frame ordinal (0, 1, 2, …; one frame per ≤16 KiB
+/// read slice plus a terminal empty frame, crates/fr-web/src/http/body.rs
+/// `seq += 1`). The frames accumulate under the route path; the terminal frame
+/// hands the assembled body to the route's handler and the handler's HTTP
+/// reply rides `response` — the early response the carrier's streaming pump
+/// consumes (crates/fr-web/src/http/listener.rs `PumpedBody::Early`). A
+/// non-terminal frame answers `{ack:true}` with no response; the carrier never
+/// reaches this face for the buffered routes (`/api/file`,
+/// `/api/session.export`).
+fn body_frame(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let document: Value =
         serde_json::from_slice(payload).map_err(|error| format!("body-frame decode: {error}"))?;
     // The frame shape is validated so a malformed carrier frame fails loud.
-    let has_seq = document.get("seq").and_then(Value::as_u64).is_some();
-    let has_end = document.get("end").and_then(Value::as_bool).is_some();
-    if !has_seq || !has_end {
-        return Err("body-frame payload requires seq and end".to_owned());
+    let seq = document
+        .get("seq")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "body-frame payload requires seq and end".to_owned())?;
+    let end = document
+        .get("end")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "body-frame payload requires seq and end".to_owned())?;
+    let route = document
+        .get("route")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "body-frame payload requires route".to_owned())?;
+    let query = document
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let conn = document
+        .get("conn")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let chunk = document
+        .get("chunk")
+        .and_then(Value::as_str)
+        .map(fr_wire::base64::decode_base64)
+        .transpose()
+        .map_err(|error| format!("body-frame chunk is not base64: {error:?}"))?
+        .unwrap_or_default();
+    // The frame ordinal must continue the accumulator's frame count: the
+    // carrier numbers frames 0,1,2,…, so a gap or replay is a carrier
+    // ordering fault (fails loud rather than silently dropping).
+    let frame_count = state.bodies().upload_frame_count(&conn, route);
+    if usize::try_from(seq) != Ok(frame_count) {
+        return Err(format!(
+            "body-frame seq {seq} does not continue the frame count {frame_count}"
+        ));
     }
-    serde_json::to_vec(&json!({ "ack": true }))
-        .map_err(|error| format!("body-frame reply encode: {error}"))
+    state.bodies().push_upload_frame(&conn, route, &chunk);
+    if !end {
+        // An intermediate frame: accepted, no HTTP answer yet.
+        return serde_json::to_vec(&json!({ "ack": true }))
+            .map_err(|error| format!("body-frame reply encode: {error}"));
+    }
+    // The terminal frame: hand the assembled body to the route's handler and
+    // answer the HTTP envelope as the early response. The buffer clears here,
+    // so a replayed dispatch reads nothing.
+    let Some(data) = state.bodies().take_upload_body(&conn, route) else {
+        return Err("body-frame terminal frame lost the accumulator".to_owned());
+    };
+    let link = link_of(state)?;
+    let max_file_bytes = max_file_bytes(&link);
+    let services = services_for(&link, max_file_bytes);
+    let request = RouteRequest {
+        method: "POST".to_owned(),
+        path: route.to_owned(),
+        query,
+        headers: Vec::new(),
+        body: String::new(),
+        peer: None,
+    };
+    let reply = crate::upload::handle_upload_dispatch(&state.receipts, &services, &request, &data);
+    serde_json::to_vec(&json!({
+        "ack": true,
+        "response": reply,
+    }))
+    .map_err(|error| format!("body-frame reply encode: {error}"))
 }
 
 /// Registers the exact routes on the carrier's `webServer` (the attach
@@ -486,14 +702,15 @@ fn register_routes(state: &ShellState) -> Result<Vec<u8>, String> {
 }
 
 /// The exact routes this artifact owns (path, allowed methods).
-const ROUTES: &[(&str, &[&str])] = &[
-    (web_api::PATH_FILE, &["GET", "HEAD"]),
-    (web_api::PATH_SESSION_EXPORT, &["GET", "HEAD"]),
-    (web_api::PATH_PRESENT_HOST, &["GET"]),
-    (web_api::PATH_PRESENT_OPEN, &["GET", "POST"]),
-    (web_api::PATH_CHANGES_SUMMARY, &["GET"]),
-    (web_api::PATH_CHANGES_OPEN, &["GET", "POST"]),
-    (web_api::PATH_CHANGES_DIFF, &["GET"]),
+const ROUTES: &[(&str, &[&str], &str)] = &[
+    (web_api::PATH_FILE, &["GET", "HEAD"], "buffered"),
+    (web_api::PATH_SESSION_EXPORT, &["GET", "HEAD"], "buffered"),
+    (web_api::PATH_PRESENT_HOST, &["GET"], "buffered"),
+    (web_api::PATH_PRESENT_OPEN, &["GET", "POST"], "buffered"),
+    (web_api::PATH_CHANGES_SUMMARY, &["GET"], "buffered"),
+    (web_api::PATH_CHANGES_OPEN, &["GET", "POST"], "buffered"),
+    (web_api::PATH_CHANGES_DIFF, &["GET"], "buffered"),
+    (web_api::PATH_SESSION_UPLOAD_BINARY, &["POST"], "streaming"),
 ];
 
 /// Registers every owned exact route on the carrier's `webServer` via the
@@ -504,12 +721,12 @@ const ROUTES: &[(&str, &[&str])] = &[
 /// A missing vtable or a refused registration.
 fn register_on_carrier(state: &ShellState) -> Result<usize, String> {
     let link = link_of(state)?;
-    for (path, _methods) in ROUTES {
+    for (path, _methods, body_mode) in ROUTES {
         let request = json!({
             "kind": "exact",
             "path": path,
             "handler": { "service": web_api::SERVICE_NAME, "method": METHOD_DISPATCH },
-            "bodyMode": "buffered",
+            "bodyMode": body_mode,
         });
         let bytes = serde_json::to_vec(&request)
             .map_err(|error| format!("register-route encode: {error}"))?;
@@ -749,6 +966,13 @@ unsafe extern "C" fn on_event(
         serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
             .unwrap_or(Value::Null)
     };
+    // A disposed session's staged receipts clear with it (the dsh
+    // `session/disposed` stagedFiles listener).
+    if event_name == "session/disposed"
+        && let Some(session_id) = payload.get("sessionId").and_then(Value::as_str)
+    {
+        state.receipts.drop_session(session_id);
+    }
     let reply = bridge_event(state, event_name, &payload);
     // SAFETY: host buffer contract.
     let _ = unsafe { write_out(reply.as_bytes(), out, cap, out_len) };
@@ -786,8 +1010,10 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     }
     // SAFETY: the handle was produced by `setup` and torn down exactly once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
-    // Drop every live body cursor before the artifact goes away.
+    // Drop every live body cursor and staged receipt before the artifact
+    // goes away (fail-closed: a restart cannot reuse stale receipts).
     state.bodies().clear();
+    state.receipts.clear();
     drop(state);
 }
 
@@ -810,7 +1036,7 @@ mod tests {
         INJECTED_SERVICES, PLUGIN_NAME, PROVIDED_SERVICES, ROUTES, ShellState, descriptor_bytes,
         dispatch, export_reply, host_name,
     };
-    use crate::services::{FileInfo, FsTarget, Services};
+    use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
     use fr_wire::web::RouteRequest;
     use serde_json::Value;
 
@@ -831,7 +1057,7 @@ mod tests {
         assert!(!INJECTED_SERVICES.contains(&"webServer"));
         // Every owned route dispatches to the one webApi#dispatch face, which is
         // what `register_on_carrier` registers after the grant.
-        for (path, _methods) in ROUTES {
+        for (path, _methods, _body_mode) in ROUTES {
             assert!(path.starts_with("/api/"), "{path}");
         }
     }
@@ -871,7 +1097,7 @@ mod tests {
         };
         let state = ShellState::new(Some(host), Value::Null);
         let payload = serde_json::json!({
-            "endpoint": "goals/get",
+            "endpoint": "bogus/fly",
             "args": {},
             "principal": {"kind": "owner"},
             "rpcId": "r1",
@@ -882,7 +1108,7 @@ mod tests {
         let result: Value = serde_json::from_slice(&reply).expect("result JSON");
         assert_eq!(result["ok"], false);
         assert_eq!(result["error"]["code"], "gateway/invocation-unavailable");
-        assert_eq!(result["error"]["details"]["endpoint"], "goals/get");
+        assert_eq!(result["error"]["details"]["endpoint"], "bogus/fly");
         assert!(result.get("value").is_none(), "no fabricated value");
     }
 
@@ -1168,7 +1394,7 @@ mod tests {
 
     #[test]
     fn the_exact_routes_cover_file_export_and_deliverables() {
-        let paths: Vec<&str> = ROUTES.iter().map(|(path, _)| *path).collect();
+        let paths: Vec<&str> = ROUTES.iter().map(|(path, _, _)| *path).collect();
         assert!(paths.contains(&"/api/file"));
         assert!(paths.contains(&"/api/session.export"));
         assert!(paths.contains(&"/api/present.host"));
@@ -1176,7 +1402,8 @@ mod tests {
         assert!(paths.contains(&"/api/changes.summary"));
         assert!(paths.contains(&"/api/changes.open"));
         assert!(paths.contains(&"/api/changes.diff"));
-        assert_eq!(paths.len(), 7);
+        assert!(paths.contains(&"/api/session/uploadFileBinary"));
+        assert_eq!(paths.len(), 8);
     }
 
     #[test]
@@ -1206,14 +1433,25 @@ mod tests {
         let state = bare_state();
         dispatch(&state, super::METHOD_BODY_FRAME, br#"{"chunk":""}"#)
             .expect_err("missing seq/end refuses");
+        // An intermediate frame only accumulates: no host vtable is needed,
+        // and the reply is a bare ack (the HTTP envelope rides the terminal
+        // frame's early response).
         let reply = dispatch(
             &state,
             super::METHOD_BODY_FRAME,
-            br#"{"seq":0,"chunk":"","end":true}"#,
+            br#"{"seq":0,"chunk":"aGk=","end":false,"route":"/api/session/uploadFileBinary","query":"sessionId=s1","conn":"c1"}"#,
         )
         .expect("valid frame");
         let value: Value = serde_json::from_slice(&reply).expect("JSON");
         assert_eq!(value["ack"], true);
+        assert!(value.get("response").is_none(), "no early answer mid-body");
+        // A gap in the frame ordinals is a carrier ordering fault.
+        dispatch(
+            &state,
+            super::METHOD_BODY_FRAME,
+            br#"{"seq":2,"chunk":"","end":false,"route":"/api/session/uploadFileBinary","query":"","conn":"c1"}"#,
+        )
+        .expect_err("a skipped seq refuses");
     }
 
     #[test]
@@ -1247,6 +1485,9 @@ mod tests {
         }
         fn max_file_bytes(&self) -> u64 {
             0
+        }
+        fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+            Err("unused".to_owned())
         }
         fn content_type(&self, _p: &str) -> String {
             "application/octet-stream".to_owned()

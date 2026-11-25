@@ -45,6 +45,16 @@ pub struct SessionHeaderRow {
     pub parent: Option<String>,
 }
 
+/// One `fs` directory child projected for the candidate routes (the
+/// display path plus the lowercase kind word).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntryRow {
+    /// The display path (the user-facing path).
+    pub display_path: String,
+    /// The lowercase kind word (`file` / `directory` / `other`).
+    pub kind: String,
+}
+
 /// The cross-plugin reads the exact-route handlers consume.
 pub trait Services: Send + Sync {
     /// Resolves one absolute path to an `fs` target.
@@ -107,6 +117,14 @@ pub trait Services: Send + Sync {
     ///
     /// The transport failure or a missing object.
     fn read_image_attachment(&self, reference: &Value) -> Result<Vec<u8>, String>;
+
+    /// Lists one `fs` target's direct children.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is a transport failure; the inner one is an `FsError`
+    /// code.
+    fn fs_list_dir(&self, target: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String>;
 
     /// Calls one arbitrary domain face (`{service, method, payload}` → reply).
     ///
@@ -272,6 +290,29 @@ impl Services for WireServices<'_> {
 
     fn max_file_bytes(&self) -> u64 {
         self.max_file_bytes
+    }
+
+    fn fs_list_dir(&self, target: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+        let reply = self.fs_call(fs::METHOD_LIST_DIR, &target_doc(target))?;
+        if let Some(code) = Self::fs_error(&reply) {
+            return Ok(Err(code));
+        }
+        let rows = reply
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| DirEntryRow {
+                display_path: entry
+                    .pointer("/target/display_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                kind: normalize_kind(entry.get("kind")),
+            })
+            .collect();
+        Ok(Ok(rows))
     }
 
     fn content_type(&self, display_path: &str) -> String {

@@ -329,10 +329,40 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             downlinks.extend(queue.drain(..));
         }
     }
+    // The attach-wait claims still live after this poll: read their settled
+    // fact OUTSIDE the gateway lock (each `webApi#stream-open`-family require
+    // re-enters this activation's lock), then queue the terminal `end` under
+    // the lock again (the dsh `attach` claim releasing on wait settlement).
+    let pending_waits: Vec<(String, String, String)> = gateway.streams.attach_wait_claims(&ids);
     drop(gateway);
+    let mut settled: Vec<(String, bool)> = Vec::with_capacity(pending_waits.len());
+    for (id, agent, call) in &pending_waits {
+        // An unreachable adapter is a broken stream, not a hang: settle so
+        // the claim releases and the stream ends (fail-closed). The refusal
+        // is diagnosable — a silent close would hide a broken adapter behind
+        // a question panel that looks answered.
+        let settled_now =
+            attach_wait_settled(state.host.as_ref(), agent, call).unwrap_or_else(|()| {
+                eprintln!(
+                    "fr: web-gateway: attach-wait {id} (agent {agent}, call {call}) \
+                     failed its settle read; failing closed as settled"
+                );
+                true
+            });
+        settled.push((id.clone(), settled_now));
+    }
+    let mut closed = outcome.closed;
+    if !settled.is_empty() {
+        let mut gateway = state.gateway();
+        for (id, settled_now) in &settled {
+            if *settled_now && gateway.streams.finish_attach_wait(id) {
+                closed.push(id.clone());
+            }
+        }
+    }
     serde_json::to_vec(&json!({
         "downlinks": downlinks,
-        "closed": outcome.closed,
+        "closed": closed,
     }))
     .map_err(|error| format!("mux-poll reply encode: {error}"))
 }
@@ -429,6 +459,33 @@ fn open_stream_endpoint(
     Ok(true)
 }
 
+/// Whether one attach-wait claim has settled (the gateway's poll face over
+/// `webApi#wait-settled`; a missing vtable or an unreachable adapter
+/// settles `true` — the claim releases rather than hangs).
+fn attach_wait_settled(host: Option<&HostExports>, agent: &str, call: &str) -> Result<bool, ()> {
+    let Some(host) = host else {
+        return Ok(true);
+    };
+    let Ok(request) = serde_json::to_vec(&json!({ "agentId": agent, "callId": call })) else {
+        return Err(());
+    };
+    let Ok(reply) = crate::wire_faces::require(
+        host,
+        fr_wire::services::web_api::SERVICE_NAME,
+        fr_wire::services::web_api::METHOD_WAIT_SETTLED,
+        &request,
+    ) else {
+        return Err(());
+    };
+    let Ok(document) = serde_json::from_slice::<Value>(&reply) else {
+        return Err(());
+    };
+    Ok(document
+        .get("settled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true))
+}
+
 /// Applies one adapter stream-open document: a refusal becomes the stream's error
 /// frame; otherwise the frames + tail are queued. Runs the control baseline filter
 /// outside the gateway lock (its per-session `allows` is an outbound `require`).
@@ -468,6 +525,30 @@ fn apply_stream_open(
     let tail = document.get("tail").unwrap_or(&Value::Null);
     let subscription = match tail.get("kind").and_then(Value::as_str) {
         Some("control") => Some(crate::streams::Subscription::Control),
+        Some("attach-wait") => {
+            let agent = tail
+                .pointer("/agentId")
+                .and_then(Value::as_str)
+                .filter(|agent| !agent.is_empty());
+            let call = tail
+                .pointer("/callId")
+                .and_then(Value::as_str)
+                .filter(|call| !call.is_empty());
+            if let (Some(agent), Some(call)) = (agent, call) {
+                Some(crate::streams::Subscription::AttachWait {
+                    agent_id: agent.to_owned(),
+                    call_id: call.to_owned(),
+                })
+            } else {
+                state.gateway().streams.fail(
+                    stream_id,
+                    fr_wire::web_rpc::CODE_INTERNAL,
+                    "the attach-wait tail carries no agent/call identity",
+                    json!({ "endpoint": endpoint }),
+                );
+                return;
+            }
+        }
         Some("follow") => {
             match crate::streams::Follow::from_value(tail.get("follow").unwrap_or(&Value::Null)) {
                 Ok(Some(follow)) => Some(crate::streams::Subscription::Follow(follow)),

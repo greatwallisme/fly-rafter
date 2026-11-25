@@ -15,6 +15,7 @@
 //! [`plugin_shell`] is the C-ABI shell that registers the routes and dispatches
 //! the faces.
 
+pub mod aux_rpc;
 pub mod bodies;
 pub mod descriptors;
 pub mod export;
@@ -23,4 +24,5 @@ pub mod plugin_shell;
 pub mod routes;
 pub mod services;
 pub mod session;
+pub mod upload;
 pub mod wire_link;

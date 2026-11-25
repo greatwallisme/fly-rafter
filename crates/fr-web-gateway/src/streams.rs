@@ -83,7 +83,8 @@ impl Follow {
 ///
 /// `Follow` continues from one session's durable events; `Control` receives the
 /// host-wide projection stream (dsh `SessionControlController`, which has no
-/// single session).
+/// single session); `AttachWait` holds one foreground question wait's claim
+/// until it settles (dsh `TimedQuestionWait.attach`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subscription {
     /// A `session.follow` tail (durable events for one session).
@@ -91,6 +92,14 @@ pub enum Subscription {
     /// A `session.control` tail (host-wide projection replacements, filtered
     /// per frame against the opener's principal).
     Control,
+    /// A `userQuestions.attachWait` claim (the agent and call the wait is
+    /// keyed by; the stream ends when the wait settles).
+    AttachWait {
+        /// The agent (session id) whose foreground wait the claim holds.
+        agent_id: String,
+        /// The tool-call identity the wait is keyed by.
+        call_id: String,
+    },
 }
 
 /// One live logical stream's downlink state.
@@ -240,6 +249,46 @@ impl StreamTable {
     /// Drops one stream's queue (a cancel or a socket close).
     pub fn cancel(&mut self, stream_id: &str) {
         self.streams.remove(stream_id);
+    }
+
+    /// The attach-wait claims among the polled ids (the agent/call the
+    /// settled fact is read against, outside the gateway lock).
+    #[must_use]
+    pub fn attach_wait_claims(&self, ids: &[String]) -> Vec<(String, String, String)> {
+        ids.iter()
+            .filter_map(|id| {
+                let stream = self.streams.get(id)?;
+                match stream.subscription.as_ref()? {
+                    Subscription::AttachWait { agent_id, call_id } => {
+                        Some((id.clone(), agent_id.clone(), call_id.clone()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Ends one settled attach-wait claim: queues the terminal `end` and
+    /// marks the stream terminated. The claim releases; the poll AFTER this
+    /// one delivers the end frame and reports the id closed (the W2-c
+    /// contract: `closed` rides the poll that delivered the terminal frame —
+    /// the carrier stops polling a closed id, so reporting both in the same
+    /// poll would orphan the end frame). Answers whether the stream actually
+    /// finished (a cancelled stream is a no-op).
+    pub fn finish_attach_wait(&mut self, stream_id: &str) -> bool {
+        let Some(stream) = self.streams.get_mut(stream_id) else {
+            return false;
+        };
+        if !matches!(stream.subscription, Some(Subscription::AttachWait { .. }))
+            || stream.terminated
+        {
+            return false;
+        }
+        stream.terminated = true;
+        let end = end_text(stream_id);
+        stream.queue_bytes += end.len();
+        stream.queue.push_back(end);
+        true
     }
 
     /// Drains the given ids' queues, answering the frames in enqueue order and

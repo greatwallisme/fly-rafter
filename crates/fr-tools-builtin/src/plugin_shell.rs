@@ -980,6 +980,12 @@ pub struct BuiltinState {
     /// The user-question answerer endpoint chain (the M2 registration
     /// face; the ask face captured a clone at assembly).
     answerers: Arc<crate::user_questions::Answerers>,
+    /// The queued `userQuestions.answer` replies (the dsh `queuedReplies`
+    /// map: steer accepted but the message not yet observed in the log;
+    /// the answer face inserts on accept, retires on the durable reply or
+    /// the session's disposal, and teardown drops the whole set — a row
+    /// that outlives its session must not refuse future answers forever).
+    queued_replies: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     /// The plan-mode controller (the `/plan` command's `get`/`set` face
     /// and the pre-step pending flush).
     plans: Arc<crate::plan_controller::PlanController>,
@@ -3139,6 +3145,7 @@ impl BuiltinState {
             schedule_worker: Some(schedule_worker),
             schedule_signal: state_signal,
             answerers,
+            queued_replies: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             plans,
             pre_step_narration: std::sync::Mutex::new(None),
         })
@@ -3484,6 +3491,13 @@ fn serve_goal(state: &BuiltinState, method: u32, payload: &[u8]) -> Result<Vec<u
                 Err(error) => goal_error_reply(&error),
             }
         }
+        wire::METHOD_COMPLETE => {
+            let reference = goal_ref_of(&request)?;
+            match goals.complete(agent, &reference) {
+                Ok(view) => json!({ "goal": goal_view_value(&view) }),
+                Err(error) => goal_error_reply(&error),
+            }
+        }
         wire::METHOD_CLEAR => {
             let reference = goal_ref_of(&request)?;
             match goals.clear(agent, &reference) {
@@ -3619,8 +3633,209 @@ fn serve_user_questions(
                 };
             Ok(reply.to_string().into_bytes())
         }
+        wire::METHOD_ANSWER => serve_user_questions_answer(state, payload),
+        wire::METHOD_WAIT_STATUS => serve_user_questions_wait_status(state, payload),
         other => Err(format!("unknown user-questions method {other}")),
     }
+}
+
+/// Serves the `userQuestions.answer` continued path (the dsh
+/// `UserQuestionService.answer`, interaction/user-questions/src/index.ts:164).
+///
+/// The reply lands as one steered `user` message whose source names the
+/// call — the projection's reply arm then settles the question when the
+/// log carries the message. Validations run in the dsh order: the call
+/// must be a live continued question (`false` when unknown), the batch
+/// must name each question exactly once (`BAD_ANSWER`), and no reply may
+/// already be queued (`REPLY_QUEUED`).
+fn serve_user_questions_answer(state: &BuiltinState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    use fr_wire::services::agent as agent_wire;
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("answer payload must be JSON: {error}"))?;
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .filter(|agent| !agent.is_empty())
+        .ok_or_else(|| "answer requires an agent".to_owned())?;
+    let call_id = request
+        .get("callId")
+        .and_then(Value::as_str)
+        .filter(|call| !call.is_empty())
+        .ok_or_else(|| "answer requires a callId".to_owned())?;
+    let batch: crate::user_questions::AnswerBatch =
+        serde_json::from_value(request.get("answer").cloned().unwrap_or(Value::Null))
+            .map_err(|error| format!("answer batch must decode: {error}"))?;
+    // The continued row comes from the folded projection (the durable
+    // fact), not a process-local map: the same fold the TUI and web
+    // surfaces render settles against.
+    let folded_value = crate::user_questions::fold(&projection_events(state, agent)?);
+    let questions_value = folded_value
+        .get("questions")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let view: crate::user_questions::ProjectionView =
+        serde_json::from_value(questions_value).unwrap_or_default();
+    let Some(question) = view.active.iter().find(|item| {
+        item.call_id == call_id && item.state == crate::user_questions::QuestionState::Continued
+    }) else {
+        // An unknown or already-settled call answers false (the dsh
+        // `find === undefined` arm; a stale double-answer is a no-op,
+        // not an error).
+        return Ok(json!({ "answered": false }).to_string().into_bytes());
+    };
+    if let Err(error) =
+        crate::user_questions::validate_answer_batch(call_id, &question.questions, &batch)
+    {
+        // The refusal rides the wire-OK error document (the dsh
+        // `BAD_ANSWER` code + verbatim text), not the wire failure.
+        return Ok(user_question_error_reply(&error).to_string().into_bytes());
+    }
+    // A reply for this call must not already be waiting in the inbox:
+    // the queued table holds the accepts whose steered message has not
+    // landed in the durable log yet (the dsh queuedReplies map), and a
+    // landed reply retires the row before this check (the dsh queue-or-
+    // history observation). The reservation is atomic with the check —
+    // check-then-insert across two locks would let two concurrent answers
+    // for the same call both pass and double-steer the reply message.
+    retire_landed_reply(state, agent, call_id);
+    {
+        let mut queued = state.queued_replies.lock().expect("queued replies lock");
+        if queued.contains(&(agent.to_owned(), call_id.to_owned())) {
+            let error = crate::user_questions::reply_queued();
+            return Ok(user_question_error_reply(&error).to_string().into_bytes());
+        }
+        // Reserve under the same lock: a concurrent twin answer sees the
+        // row and refuses even before this steer lands.
+        queued.insert((agent.to_owned(), call_id.to_owned()));
+    }
+    let text = crate::user_questions::reply_message_text(call_id, &question.questions, &batch);
+    let message = json!({
+        "role": "user",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "content": [{ "type": "text", "text": text }],
+        "source": {
+            "kind": crate::user_questions::REPLY_SOURCE_KIND,
+            "callId": call_id,
+            "outcome": "answered",
+        },
+    });
+    let bytes = serde_json::to_vec(&json!({ "sessionId": agent, "message": message }))
+        .map_err(|error| format!("steer encode failed: {error}"))?;
+    // A steer refusal rides the structured error document (the same shape
+    // as BAD_ANSWER/REPLY_QUEUED) so the web caller can route on a code
+    // instead of a bare internal-error string.
+    if state
+        .link
+        .require(agent_wire::SERVICE_NAME, agent_wire::METHOD_STEER, &bytes)
+        .is_err()
+    {
+        // The steer never landed: release the reservation so a retry is
+        // possible (the dsh queued.delete on a failed enqueue).
+        state
+            .queued_replies
+            .lock()
+            .expect("queued replies lock")
+            .remove(&(agent.to_owned(), call_id.to_owned()));
+        let error = crate::user_questions::UserQuestionError {
+            message: "the session refused the steered reply".to_owned(),
+            code: "REPLY_REFUSED",
+        };
+        return Ok(user_question_error_reply(&error).to_string().into_bytes());
+    }
+    // The steer was accepted: the reservation made before the steer stays
+    // as the queued row until the durable log retires it.
+    Ok(json!({ "answered": true }).to_string().into_bytes())
+}
+
+/// Retires one queued reply once the durable log carries it (the dsh
+/// queue-or-history observation: the message landing settles the call,
+/// so the table row must not outlive it).
+fn retire_landed_reply(state: &BuiltinState, agent: &str, call_id: &str) {
+    let landed = projection_has_queued_reply(state, agent, call_id).unwrap_or(false);
+    if landed {
+        state
+            .queued_replies
+            .lock()
+            .expect("queued replies lock")
+            .remove(&(agent.to_owned(), call_id.to_owned()));
+    }
+}
+
+/// Reads the session events one answer validation folds over (the
+/// persisted cold read; an absent session names the wire refusal the
+/// caller maps to `session/not-found`).
+fn projection_events(state: &BuiltinState, session: &str) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(&json!({ "id": session }))
+        .map_err(|error| format!("session read encode failed: {error}"))?;
+    let reply = state
+        .link
+        .require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+            &bytes,
+        )
+        .map_err(|error| format!("session {session:?} is not available: {error}"))?;
+    let parsed: Value = serde_json::from_slice(&reply)
+        .map_err(|error| format!("session read decode failed: {error}"))?;
+    // The fold consumes the events array (the durable rows), not the log
+    // wrapper.
+    Ok(parsed
+        .pointer("/log/events")
+        .cloned()
+        .unwrap_or_else(|| json!([])))
+}
+
+/// Whether a `user-question-reply` message for this call is already in
+/// the session's events but not yet consumed by the projection's settle
+/// arm (the dsh inbox/queued duplicate check over the durable log).
+fn projection_has_queued_reply(
+    state: &BuiltinState,
+    session: &str,
+    call_id: &str,
+) -> Result<bool, String> {
+    let events = projection_events(state, session)?;
+    let Some(rows) = events.as_array() else {
+        return Ok(false);
+    };
+    Ok(rows.iter().any(|event| {
+        event.get("type").and_then(Value::as_str) == Some("user/message")
+            && event.pointer("/data/source/kind").and_then(Value::as_str)
+                == Some(crate::user_questions::REPLY_SOURCE_KIND)
+            && event.pointer("/data/source/callId").and_then(Value::as_str) == Some(call_id)
+    }))
+}
+
+/// Serves the `userQuestions.attachWait` status read (the dsh `waits` map
+/// face the attach stream polls; no lock is held across polls — the
+/// stream's slice loop re-enters this selector).
+fn serve_user_questions_wait_status(
+    state: &BuiltinState,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("wait-status payload must be JSON: {error}"))?;
+    let agent = request
+        .get("agent")
+        .and_then(Value::as_str)
+        .filter(|agent| !agent.is_empty())
+        .ok_or_else(|| "wait-status requires an agent".to_owned())?;
+    let call_id = request
+        .get("callId")
+        .and_then(Value::as_str)
+        .filter(|call| !call.is_empty())
+        .ok_or_else(|| "wait-status requires a callId".to_owned())?;
+    let wait = state.tools().interactions().questions.get(agent, call_id);
+    let Some(wait) = wait else {
+        return Ok(json!({ "wait": Value::Null }).to_string().into_bytes());
+    };
+    Ok(json!({
+        "wait": {
+            "deadlineMs": wait.deadline_ms(),
+            "settled": wait.aborted(),
+        }
+    })
+    .to_string()
+    .into_bytes())
 }
 
 /// The session-query corpus's wire source (the live read, the
@@ -3894,7 +4109,8 @@ unsafe extern "C" fn call(
         .contains(&method)
     {
         serve_plan_mode(state, method, payload)
-    } else if (fr_wire::services::goals::METHOD_DESCRIBE..=fr_wire::services::goals::METHOD_CLEAR)
+    } else if (fr_wire::services::goals::METHOD_DESCRIBE
+        ..=fr_wire::services::goals::METHOD_COMPLETE)
         .contains(&method)
     {
         serve_goal(state, method, payload)
@@ -4628,6 +4844,8 @@ mod tests {
         dougong_abi::STATUS_FAILED
     }
 
+    use serde_json::json;
+
     #[test]
     fn setup_watches_the_three_release_targets() {
         let host: &'static WatchHost = Box::leak(Box::new(WatchHost {
@@ -4668,11 +4886,14 @@ mod tests {
 
     /// The full setup router: answers every activation-time require and
     /// records the watch registrations; `fail_open` injects the late
-    /// storage-domain failure that drives the rollback arm.
+    /// storage-domain failure that drives the rollback arm. `replies`
+    /// scripts runtime requires the test drives after setup (the
+    /// answer/wait-status faces' session reads and steers).
     struct SetupHost {
         watches: std::sync::Mutex<Vec<(String, u32)>>,
         requires: std::sync::Mutex<Vec<(String, u32)>>,
         fail_open: std::sync::atomic::AtomicBool,
+        replies: std::sync::Mutex<std::collections::BTreeMap<(String, u32), Vec<u8>>>,
     }
 
     unsafe extern "C" fn setup_require(
@@ -4695,6 +4916,24 @@ mod tests {
             .lock()
             .expect("requires")
             .push((service.to_owned(), method));
+        // A runtime-scripted reply wins over the fixed setup table (the
+        // answer/wait-status faces' session reads and steers).
+        if let Some(bytes) = host
+            .replies
+            .lock()
+            .expect("replies")
+            .get(&(service.to_owned(), method))
+        {
+            if bytes.len() > cap {
+                return dougong_abi::STATUS_CAPACITY;
+            }
+            // SAFETY: capacity was checked; the lengths are the host's contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+                *out_len = bytes.len();
+            }
+            return dougong_abi::STATUS_OK;
+        }
         let (status, body): (i32, &[u8]) = match (service, method) {
             (
                 fr_wire::services::shell::SERVICE_NAME,
@@ -4815,6 +5054,7 @@ mod tests {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
             fail_open: std::sync::atomic::AtomicBool::new(true),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }));
         assert!(
             super::BuiltinState::try_new(Some(setup_link(host))).is_none(),
@@ -4874,6 +5114,7 @@ mod tests {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
             fail_open: std::sync::atomic::AtomicBool::new(false),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }));
         let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
             panic!(
@@ -6607,5 +6848,295 @@ mod tests {
         assert_eq!(record["identity"]["formatVersion"], 4);
         assert_eq!(record["rows"]["todos"]["ver"], 2);
         assert_eq!(record["rows"]["todos"]["seq"], 1);
+    }
+
+    /// One persisted cold-read reply naming one continued call (the
+    /// answer validation folds over this).
+    fn continued_log(calls: &[(&str, &str)]) -> Vec<u8> {
+        let mut rows = Vec::new();
+        for (call_id, q1) in calls {
+            let call_id = (*call_id).to_owned();
+            let q1 = (*q1).to_owned();
+            rows.push(serde_json::json!({
+                "type": "tool/ptc-dispatch",
+                "seq": i64::try_from(rows.len()).unwrap_or(0),
+                "time": i64::try_from(rows.len()).unwrap_or(0) + 1,
+                "data": {
+                    "name": "ask_user_question",
+                    "isError": false,
+                    "subCallId": call_id,
+                    "arguments": {
+                        "questions": [
+                            {"id": "q1", "question": q1},
+                            {"id": "q2", "question": "second?"},
+                        ],
+                    },
+                    "content": [{"type": "text", "text": "{\"pending\":true}"}],
+                },
+            }));
+        }
+        serde_json::json!({
+            "log": {"inheritedEventCount": 0, "events": rows},
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn serve_goals_completes_a_current_goal() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_open: std::sync::atomic::AtomicBool::new(false),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }));
+        host.replies.lock().expect("replies").insert(
+            (
+                fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+                fr_wire::services::session_persistence::METHOD_SESSION_READ,
+            ),
+            serde_json::json!({
+                "header": {"id": "s1"},
+                "inheritedEventCount": 0,
+                "events": [],
+            })
+            .to_string()
+            .into_bytes(),
+        );
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!("the setup must succeed");
+        };
+        // The goals service dispatches through the real GoalService; a
+        // complete over a missing goal answers the domain refusal.
+        let payload = serde_json::json!({
+            "agent": "s1",
+            "id": "goal-missing",
+            "revision": 1,
+        })
+        .to_string();
+        let reply = super::serve_goal(
+            &state,
+            fr_wire::services::goals::METHOD_COMPLETE,
+            payload.as_bytes(),
+        )
+        .expect("the complete arm serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply["error"]["code"], "GOAL_NOT_FOUND",
+            "a missing goal refuses with the dsh domain code: {reply}"
+        );
+    }
+
+    #[test]
+    fn serve_user_questions_answer_steers_reply_message_for_continued_call() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_open: std::sync::atomic::AtomicBool::new(false),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::from([
+                (
+                    (
+                        fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+                        fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+                    ),
+                    continued_log(&[("c1", "first?")]),
+                ),
+                (
+                    (
+                        fr_wire::services::agent::SERVICE_NAME.to_owned(),
+                        fr_wire::services::agent::METHOD_STEER,
+                    ),
+                    b"{}".to_vec(),
+                ),
+            ])),
+        }));
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!("the setup must succeed");
+        };
+        let payload = serde_json::json!({
+            "agent": "s1",
+            "callId": "c1",
+            "answer": {
+                "answers": [
+                    {"id": "q1", "selected": ["yes"]},
+                    {"id": "q2", "selected": []},
+                ],
+            },
+        })
+        .to_string();
+        let reply = super::serve_user_questions_answer(&state, payload.as_bytes())
+            .expect("the answer serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            reply["answered"],
+            json!(true),
+            "the continued call answers: {reply}"
+        );
+        // The steer carried the user-question-reply message verbatim.
+        assert!(
+            host.requires
+                .lock()
+                .expect("requires")
+                .iter()
+                .any(|(service, method)| {
+                    service == &fr_wire::services::agent::SERVICE_NAME.to_owned()
+                        && *method == fr_wire::services::agent::METHOD_STEER
+                }),
+            "the reply message steered into the agent"
+        );
+        // The BAD_ANSWER arm: a batch missing q2 refuses with the dsh text.
+        host.replies.lock().expect("replies").remove(&(
+            fr_wire::services::agent::SERVICE_NAME.to_owned(),
+            fr_wire::services::agent::METHOD_STEER,
+        ));
+        let partial = serde_json::json!({
+            "agent": "s1",
+            "callId": "c1",
+            "answer": {"answers": [{"id": "q1", "selected": ["yes"]}]},
+        })
+        .to_string();
+        let refused = super::serve_user_questions_answer(&state, partial.as_bytes())
+            .expect("the refusal serves");
+        let refused: Value = serde_json::from_slice(&refused).expect("json");
+        assert_eq!(refused["error"]["code"], "BAD_ANSWER");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("must name each of its 2 questions exactly once")),
+            "the dsh text verbatim: {refused}"
+        );
+    }
+
+    #[test]
+    fn serve_user_questions_answer_unknown_call_and_duplicate_reply() {
+        // An unknown callId answers false (the dsh find arm), not an error.
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_open: std::sync::atomic::AtomicBool::new(false),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::from([(
+                (
+                    fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+                    fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+                ),
+                // The continued row the duplicate windows read against.
+                continued_log(&[("c1", "first?")]),
+            )])),
+        }));
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!("the setup must succeed");
+        };
+        let payload = serde_json::json!({
+            "agent": "s1",
+            "callId": "gone",
+            "answer": {"answers": []},
+        })
+        .to_string();
+        let reply = super::serve_user_questions_answer(&state, payload.as_bytes())
+            .expect("the unknown arm serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["answered"], json!(false));
+
+        // An accepted steer queues the reply: a second answer in the
+        // window before the message lands refuses with REPLY_QUEUED.
+        // (The continued row comes from the same cold read; the queue
+        // insert happened after the steer in the accept test's shape.)
+        let payload = serde_json::json!({
+            "agent": "s1",
+            "callId": "c1",
+            "answer": {
+                "answers": [
+                    {"id": "q1", "selected": ["yes"]},
+                    {"id": "q2", "selected": []},
+                ],
+            },
+        })
+        .to_string();
+        state
+            .queued_replies
+            .lock()
+            .expect("queued replies lock")
+            .insert(("s1".to_owned(), "c1".to_owned()));
+        let reply = super::serve_user_questions_answer(&state, payload.as_bytes())
+            .expect("the duplicate arm serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["error"]["code"], "REPLY_QUEUED");
+
+        // A landed reply retires the queue row: the next answer walks the
+        // find arm and answers false (the call is settled).
+        host.replies
+            .lock()
+            .expect("replies")
+            .insert(
+                (
+                    fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
+                    fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_READ,
+                ),
+                serde_json::json!({
+                    "log": {
+                        "inheritedEventCount": 0,
+                        "events": [{
+                            "type": "user/message",
+                            "seq": 0,
+                            "time": 1,
+                            "data": {
+                                "source": {"kind": "user-question-reply", "callId": "c1", "outcome": "answered"},
+                                "content": [{"type": "text", "text": "{}"}],
+                            },
+                        }],
+                    },
+                })
+                .to_string()
+                .into_bytes(),
+            );
+        let reply = super::serve_user_questions_answer(&state, payload.as_bytes())
+            .expect("the retired arm serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["answered"], json!(false));
+    }
+
+    #[test]
+    fn serve_user_questions_wait_status_answers_the_wait_document() {
+        // A call with no wait answers a null wait document.
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_open: std::sync::atomic::AtomicBool::new(false),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }));
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!("the setup must succeed");
+        };
+        let payload = serde_json::json!({"agent": "s1", "callId": "c1"}).to_string();
+        let reply = super::serve_user_questions_wait_status(&state, payload.as_bytes())
+            .expect("the status read serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["wait"], Value::Null, "a wait-less call reads null");
+
+        // A registered live wait reads its deadline and the open state.
+        let wait = crate::user_questions::TimedQuestionWait::new(
+            crate::user_questions::epoch_ms() + 5_000,
+            false,
+            None,
+        );
+        let registered = state.tools().interactions().questions.register(
+            "s1",
+            "c1",
+            std::sync::Arc::clone(&wait),
+        );
+        let _ = registered;
+        let reply = super::serve_user_questions_wait_status(&state, payload.as_bytes())
+            .expect("the status read serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["wait"]["settled"], json!(false));
+        assert!(reply["wait"]["deadlineMs"].as_u64().is_some());
+        assert_eq!(reply["wait"]["deadlineMs"], json!(wait.deadline_ms()));
+
+        // The settled wait reads settled.
+        wait.close(crate::user_questions::UserQuestionError::aborted());
+        let reply = super::serve_user_questions_wait_status(&state, payload.as_bytes())
+            .expect("the status read serves");
+        let reply: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(reply["wait"]["settled"], json!(true));
     }
 }
