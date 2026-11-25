@@ -3485,8 +3485,8 @@ mod tests {
         let events = super::broadcast_listened_events();
         assert_eq!(
             events.len(),
-            10,
-            "the live emit whitelist has 10 entries (4 live + 5 api-session + settings)"
+            12,
+            "the live emit whitelist has 12 entries (5 live + 5 api-session + settings + agent-preset/selected + llm/adapters-updated)"
         );
         for (index, event) in events.iter().enumerate() {
             let id = super::EVENT_BROADCAST_BASE + u32::try_from(index).expect("index fits u32");
@@ -3518,9 +3518,10 @@ mod tests {
         register_source(&state);
         open_events(&state, "$o", Some(peer_doc("owner", "answer")));
         let _ = drain(&state, &["$o"]);
-        // The bus payload shape fr-web-api emits for api-session/*.
+        // The bus payload shape fr-web-api emits for api-session/* (the
+        // whitelist index 1 — `agent-preset/selected` (W3-b) is index 0).
         let payload = serde_json::json!({ "args": ["sess-1", true] }).to_string();
-        dispatch_on_event(&state, super::EVENT_BROADCAST_BASE, payload.as_bytes());
+        dispatch_on_event(&state, super::EVENT_BROADCAST_BASE + 1, payload.as_bytes());
         let polled = drain(&state, &["$o"]);
         let frames = polled["downlinks"].as_array().expect("array");
         assert_eq!(frames.len(), 1, "the owner receives the emit: {polled}");
@@ -3540,8 +3541,10 @@ mod tests {
         register_source(&state);
         open_events(&state, "$o", Some(peer_doc("owner", "answer")));
         let _ = drain(&state, &["$o"]);
-        // The commands/change listener id (whitelist index 5).
-        let id = super::EVENT_BROADCAST_BASE + 5;
+        // The commands/change listener id (the forwarded-emit order:
+        // agent-preset/selected at 0, the five api-session at 1-5, then
+        // commands/change at 6 — the two credentials edges follow at 7/8).
+        let id = super::EVENT_BROADCAST_BASE + 6;
         let payload = serde_json::json!({ "commands": [] }).to_string();
         dispatch_on_event(&state, id, payload.as_bytes());
         let polled = drain(&state, &["$o"]);

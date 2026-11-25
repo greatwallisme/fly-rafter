@@ -67,6 +67,12 @@ const SDK_BUNDLE_YAML: &str = include_str!("bundles/sdk/fr.patch.yml");
 /// on top as usual.
 const WEB_BUNDLE_YAML: &str = include_str!("bundles/web/fr.patch.yml");
 
+/// Web profile preset declarations (W3-b; PRD 19.2 条 52): the four
+/// dsh web-app presets projected onto the fr assembly vocabulary. The
+/// loader mounts this layer directly after the web bundle (the dsh
+/// `presets/*.patch.yml` ordering in `package.json dsh.bundle.patch`).
+const WEB_PRESETS_YAML: &str = include_str!("bundles/web/presets.yml");
+
 /// Entry kinds; later milestones extend this set (PRD 20 M2-M5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -138,7 +144,22 @@ pub fn builtin_bundle_yaml(name: &str) -> Option<&'static str> {
         "acp" => Some(ACP_BUNDLE_YAML),
         "sdk" => Some(SDK_BUNDLE_YAML),
         "web" => Some(WEB_BUNDLE_YAML),
+        // The web profile's preset declarations (W3-b; PRD 19.2 条 52):
+        // a named layer the web boot composes directly after the web
+        // bundle (the dsh presets/*.patch.yml file ordering).
+        "web-presets" => Some(WEB_PRESETS_YAML),
         _ => None,
+    }
+}
+
+/// The extra bundle layers one entry composes after its own bundle (the
+/// dsh `package.json dsh.bundle.patch` file list). Only the web profile
+/// carries extras today (the presets layer).
+#[must_use]
+pub fn builtin_bundle_extras(name: &str) -> &'static [&'static str] {
+    match name {
+        "web" => &["web-presets"],
+        _ => &[],
     }
 }
 
@@ -775,6 +796,20 @@ pub fn load_stack(
         "patches",
         bin,
     )?];
+    // The entry's extra bundle layers (the dsh `dsh.bundle.patch` file
+    // list; the web profile carries the presets layer, W3-b 条 52).
+    for extra in builtin_bundle_extras(&entry_name) {
+        let yaml = builtin_bundle_yaml(extra).ok_or_else(|| {
+            Error::Profile(format!("built-in bundle {extra} is absent from this build"))
+        })?;
+        layers.push(parse_patch_lines(
+            yaml,
+            ctx,
+            Path::new(extra),
+            "patches",
+            bin,
+        )?);
+    }
     // `profile_patch` stays `None` without a selected profile so no phantom
     // empty layer is appended.
     let (profile_layers, profile_patch, skipped_bundles) = match profile {
@@ -1495,6 +1530,78 @@ mod tests {
                 .expect("headless bundle")
                 .contains("id: headless-entry")
         );
+    }
+
+    #[test]
+    fn the_web_presets_layer_declares_the_four_dsh_presets() {
+        // W3-b 条 52: the presets layer is the web entry's extra bundle
+        // layer; the four declarations carry the dsh ids/orders and the
+        // registry row's default.
+        let extras = builtin_bundle_extras("web");
+        assert_eq!(extras, &["web-presets"]);
+        assert_eq!(builtin_bundle_extras("headless"), &[""][..0]);
+        let presets = builtin_bundle_yaml("web-presets").expect("presets layer");
+        for id in ["standard", "ptc", "minimal", "cordis"] {
+            assert!(presets.contains(&format!("id: {id}")), "preset {id}");
+        }
+        for order in ["order: 1", "order: 2", "order: 3", "order: 4"] {
+            assert!(presets.contains(order), "order {order}");
+        }
+        assert!(presets.contains("id: preset-standard"));
+        assert!(presets.contains("name: fr-agent-preset"));
+        // The fr restricted-subset conditions (no `process.platform`
+        // word on any row; the negated arm rides the ternary).
+        assert!(presets.contains("platform === 'windows'"));
+        for line in presets.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !trimmed.contains("process.platform"),
+                "a row carries the dsh word: {trimmed}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_web_presets_layer_composes_four_registry_rows() {
+        // The presets layer parses and composes through the shared patch
+        // path (the boot-same-source judgment), producing four
+        // fr-agent-preset rows.
+        let yaml = builtin_bundle_yaml("web-presets").expect("presets layer");
+        let lines = parse_patch_lines(
+            yaml,
+            &EvalContext::neutral(),
+            Path::new("web-presets"),
+            "patches",
+            "fr",
+        )
+        .expect("the presets layer parses");
+        let outcome = compose(&[lines]);
+        let preset_rows: Vec<_> = outcome
+            .rows
+            .iter()
+            .filter(|row| row.name == "fr-agent-preset")
+            .collect();
+        assert_eq!(preset_rows.len(), 4, "one declaration per preset");
+        let ids: Vec<&str> = preset_rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "preset-standard",
+                "preset-ptc",
+                "preset-minimal",
+                "preset-cordis"
+            ]
+        );
+        let registry = outcome
+            .rows
+            .iter()
+            .find(|row| row.id == "agent-preset-registry");
+        // The registry row rides the web bundle itself (config.default
+        // = standard); this layer only declares the presets.
+        assert!(registry.is_none(), "the registry row is the bundle's");
     }
 
     #[test]

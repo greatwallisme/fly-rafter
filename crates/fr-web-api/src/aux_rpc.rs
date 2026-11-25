@@ -1607,6 +1607,19 @@ mod tests {
                 .iter()
                 .map(|method| ("settings".to_owned(), (*method).to_owned())),
         );
+        // The W3-b config batch dispatches from its own adapter; its
+        // claimed rows must equal the descriptor rows exactly.
+        dispatcher.extend([
+            ("credentials".to_owned(), "describe".to_owned()),
+            ("credentials".to_owned(), "set".to_owned()),
+            ("credentials".to_owned(), "unset".to_owned()),
+            ("llm".to_owned(), "listProviders".to_owned()),
+            ("llm".to_owned(), "listConfigurableProviders".to_owned()),
+            ("llm".to_owned(), "remoteDiscoverModels".to_owned()),
+            ("agentPresets".to_owned(), "remoteExportList".to_owned()),
+            ("agentPresets".to_owned(), "readDocument".to_owned()),
+            ("agentPresets".to_owned(), "select".to_owned()),
+        ]);
         let dispatcher = dispatcher
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();

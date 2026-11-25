@@ -46,10 +46,12 @@ const API_SESSION_EVENTS: readonly string[] = [
 /** Every forwarded notification that is live or new-emit in this build. */
 const LIVE_EMIT_EVENTS: readonly string[] = [
   ...API_SESSION_EVENTS,
+  'agent-preset/selected',
   'commands/change',
   'credentials/record-updated',
   'credentials/reference-updated',
   'goal/activation-changed',
+  'llm/adapters-updated',
   'settings/document-updated',
 ]
 
@@ -59,9 +61,10 @@ const WATERFALL_EVENTS: readonly string[] = [
   'user-questions/request',
 ]
 
-/** The dead/excluded names (the dsh table's remaining rows; never registered). */
+/** The dead/excluded names (the dsh table's remaining rows; never registered).
+ * `agent-preset/selected` and `llm/adapters-updated` flipped live/new-emit in
+ * W3-b and moved to LIVE_EMIT_EVENTS. */
 const DEAD_EVENTS: readonly string[] = [
-  'agent-preset/selected',
   'deepseek-account/session-expired',
   'deepseek-account/model-sign-in-required',
   'cordis/request-run',
@@ -70,7 +73,6 @@ const DEAD_EVENTS: readonly string[] = [
   'cordis/dynamic-retract',
   'cordis/inspect-query',
   'cordis/inspect-query-resolved',
-  'llm/adapters-updated',
   'permission-presets/catalog-changed',
   'plugin-manager/changed',
   'plugin-manager/install-log',

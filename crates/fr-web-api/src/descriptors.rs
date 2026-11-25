@@ -45,7 +45,64 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("settings", "replace"),
     ("settings", "mutate"),
     ("settings", "openSettingsDocument"),
+    // The W3-b config batch (credentials/llm/agentPresets; appendix v3
+    // §11.3 rows 412-420). `select` is the one lookup:agent method — the
+    // session resource reads the addressed session.
+    ("credentials", "describe"),
+    ("credentials", "set"),
+    ("credentials", "unset"),
+    ("llm", "listProviders"),
+    ("llm", "listConfigurableProviders"),
+    ("llm", "remoteDiscoverModels"),
+    ("agentPresets", "remoteExportList"),
+    ("agentPresets", "readDocument"),
+    ("agentPresets", "select"),
 ];
+
+/// One W3-b config-batch method's parameters (`None` for a row outside
+/// the batch): the adapter decodes these fields (the exact-named-args
+/// gate refuses undeclared keys before the adapter ever sees the call).
+fn config_batch_params(namespace: &str, method: &str) -> Option<Vec<Param>> {
+    match (namespace, method) {
+        ("credentials", "describe") => Some(vec![any("refs", true)]),
+        ("credentials", "set") => Some(vec![text("ref", true), text("value", true)]),
+        ("credentials", "unset") => Some(vec![text("ref", true)]),
+        ("llm", "listProviders" | "listConfigurableProviders")
+        | ("agentPresets", "remoteExportList") => Some(Vec::new()),
+        ("llm", "remoteDiscoverModels") => {
+            Some(vec![text("settingsNs", true), any("request", true)])
+        }
+        ("agentPresets", "readDocument") => Some(vec![text("agentPreset", true)]),
+        ("agentPresets", "select") => Some(vec![text("agentId", true), text("agentPreset", true)]),
+        _ => None,
+    }
+}
+
+/// One config-batch descriptor document (`None` outside the batch); the
+/// `select` row is the one session-scoped method (the session resource
+/// reader rides it).
+fn config_batch_document(namespace: &str, method: &str) -> Option<Value> {
+    let params = config_batch_params(namespace, method)?;
+    let mut document = json!({
+        "namespace": namespace,
+        "method": method,
+        "mode": "unary",
+        "parameters": params.iter().map(param_document).collect::<Vec<_>>(),
+        "cancellation": false,
+    });
+    if (namespace, method) == ("agentPresets", "select")
+        && let Some(map) = document.as_object_mut()
+    {
+        map.insert(
+            "resources".to_owned(),
+            json!({
+                "service": crate::plugin_shell::PLUGIN_NAME,
+                "method": fr_wire::services::web_api::METHOD_SESSION_RESOURCE,
+            }),
+        );
+    }
+    Some(document)
+}
 
 /// One stream endpoint's live-tail subscription (the adapter's answer to a
 /// `webApi#stream-open` that keeps streaming, dsh `follow`).
@@ -385,6 +442,13 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             "parameters": settings_params.iter().map(param_document).collect::<Vec<_>>(),
             "cancellation": false,
         });
+    }
+    // The W3-b config-batch rows (credentials/llm/agentPresets): the
+    // payload validation rides the adapter (the refs/ref/value grammar,
+    // the settingsNs+request pair, the agentPreset identity), so the
+    // descriptors carry exactly the fields the adapters decode.
+    if let Some(document) = config_batch_document(namespace, method) {
+        return document;
     }
     let (mode, params, session_scoped) = match (namespace, method) {
         ("commands", "list") | ("goals", "get") => ("unary", vec![text("agentId", true)], true),

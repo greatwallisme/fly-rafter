@@ -476,7 +476,11 @@ const WEB_ROW_IDS: &[&str] = &[
     "settings",
     "workspace",
     "schedule",
-    "agent-preset",
+    "agent-preset-registry",
+    "preset-standard",
+    "preset-ptc",
+    "preset-minimal",
+    "preset-cordis",
     "feedback",
     "office-to-pdf",
     "plugin-inventory",
@@ -564,4 +568,140 @@ fn web_assembly_registers_session_descriptors() {
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
+}
+
+/// W3-b scenario: the real boot registers the nine config-batch descriptors
+/// and the three namespaces answer through their adapters (the credentials
+/// batch read, the preset roster over the four declared rows, and the llm
+/// directory over the deepseek entry — the provisioning pin this slice's
+/// contract binds).
+#[test]
+fn web_assembly_registers_the_config_batch_descriptors() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("config-batch-descriptors");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let probes: [(&str, serde_json::Value); 3] = [
+            ("credentials/describe", serde_json::json!({ "refs": [] })),
+            ("agentPresets/remoteExportList", serde_json::json!({})),
+            ("llm/listConfigurableProviders", serde_json::json!({})),
+        ];
+        for (index, (endpoint, args)) in probes.iter().enumerate() {
+            let document = probe_until_registered(&gateway, index, endpoint, args).await;
+            assert_eq!(document["type"], "server-response");
+            assert_eq!(document["rpcId"], format!("probe-w3b-{index}"));
+            assert_eq!(document["result"]["ok"], true, "{endpoint}: {document}");
+            assert_probe_payload(endpoint, &document);
+        }
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
+/// Dispatches one probe until the descriptor registers (the attach window
+/// poll the settings probe rides).
+async fn probe_until_registered(
+    gateway: &Invoker,
+    index: usize,
+    endpoint: &str,
+    args: &serde_json::Value,
+) -> serde_json::Value {
+    let envelope = serde_json::json!({
+        "type": "client-request",
+        "rpcId": format!("probe-w3b-{index}"),
+        "method": endpoint,
+        "payload": { "args": args }
+    })
+    .to_string();
+    let request = fr_wire::web::RouteRequest {
+        method: "POST".to_owned(),
+        path: format!("/api/{endpoint}"),
+        query: String::new(),
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: fr_wire::base64::encode_base64(envelope.as_bytes()),
+        peer: Some(
+            serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" }),
+        ),
+    };
+    let payload = serde_json::to_vec(&request).expect("request JSON");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let reply = gateway
+            .call(
+                fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                payload.clone(),
+            )
+            .await
+            .expect("rpc-dispatch answers");
+        let reply: fr_wire::web::RouteReply =
+            serde_json::from_slice(&reply).expect("route reply JSON");
+        let body = fr_wire::base64::decode_base64(&reply.body).expect("body base64");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("body JSON");
+        let code = parsed["result"]["error"]["code"].as_str();
+        if code != Some("gateway/invocation-unavailable") {
+            return parsed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the {endpoint} descriptor registers within the window: {parsed}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The per-namespace payload pins (the empty masked batch, the four
+/// declared presets, the single deepseek directory entry).
+fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
+    match endpoint {
+        "credentials/describe" => {
+            assert_eq!(
+                document["result"]["value"],
+                serde_json::json!({}),
+                "credentials: {document}"
+            );
+        }
+        "agentPresets/remoteExportList" => {
+            let presets = document["result"]["value"]["presets"]
+                .as_array()
+                .expect("the roster array");
+            assert_eq!(presets.len(), 4, "the four declared presets: {document}");
+            let ids: Vec<&str> = presets
+                .iter()
+                .map(|row| row["id"].as_str().expect("preset id"))
+                .collect();
+            assert_eq!(ids, ["standard", "ptc", "minimal", "cordis"]);
+            for row in presets {
+                assert_eq!(
+                    row["isDefault"],
+                    serde_json::json!(row["id"] == "standard"),
+                    "the default stamp: {row}"
+                );
+            }
+        }
+        "llm/listConfigurableProviders" => {
+            let providers = document["result"]["value"]["providers"]
+                .as_array()
+                .expect("the directory array");
+            assert_eq!(providers.len(), 1, "the deepseek entry: {document}");
+            assert_eq!(providers[0]["provider"], "deepseek-official");
+            assert_eq!(providers[0]["displayName"], "DeepSeek");
+            assert_eq!(providers[0]["settingsNs"], "llm-primary");
+        }
+        _ => unreachable!("the probe list is closed"),
+    }
 }

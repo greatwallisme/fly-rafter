@@ -322,6 +322,26 @@ impl ChannelRegistry {
             Err((_status, text)) => Err(require_failure(&text)),
         }
     }
+
+    /// One synchronous face call carrying the raw status: the discovery
+    /// routing arm needs the callee's own refusal body (its
+    /// `llmError` document) verbatim rather than reclassified, so the
+    /// caller distinguishes a face refusal from a transport failure.
+    pub(super) fn call_face(
+        &self,
+        service: &str,
+        method: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, (i32, String)> {
+        let link = *self.link.lock().expect("channel registry lock poisoned");
+        let Some(link) = link else {
+            return Err((
+                dougong_abi::STATUS_FAILED,
+                "the llm channel has no host link (the shell booted without a host)".to_owned(),
+            ));
+        };
+        link.call(service, method, payload)
+    }
 }
 
 /// Classifies one failed face call: the face's own `llmError` document

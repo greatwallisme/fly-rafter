@@ -344,7 +344,10 @@ describe('forwarded-event registry', () => {
     expect(routeOf('plugin-market/changed')).toBe(EventRoute.Dead)
     expect(routeOf('settings/document-updated')).toBe(EventRoute.Timeline)
     expect(routeOf('schedule/changed')).toBe(EventRoute.Dead)
-    expect(routeOf('llm/adapters-updated')).toBe(EventRoute.Dead)
+    // W3-b: the preset selection edge went live and the adapters-updated
+    // notification went new-emit; both ride the timeline route.
+    expect(routeOf('agent-preset/selected')).toBe(EventRoute.Timeline)
+    expect(routeOf('llm/adapters-updated')).toBe(EventRoute.Timeline)
   })
 
   it('subscribes only live rows and never the dead or waterfall names', () => {
@@ -362,11 +365,14 @@ describe('forwarded-event registry', () => {
     expect(subscribed).toContain('credentials/record-updated')
     expect(subscribed).toContain('credentials/reference-updated')
     expect(subscribed).toContain('goal/activation-changed')
+    // W3-b: the two flipped entries subscribe.
+    expect(subscribed).toContain('agent-preset/selected')
+    expect(subscribed).toContain('llm/adapters-updated')
     expect(subscribed).not.toContain('approval/request')
     expect(subscribed).not.toContain('user-questions/request')
     expect(subscribed).not.toContain('deepseek-account/session-expired')
     expect(subscribed).not.toContain('plugin-market/changed')
-    expect(subscribed.length).toBe(10)
+    expect(subscribed.length).toBe(12)
     registry.dispose()
   })
 })

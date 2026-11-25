@@ -1,0 +1,278 @@
+# Agent preset declarations for the web profile (W3-b; PRD 19.2 条 52).
+#
+# The four dsh web-app presets (packages/bundle/web-app/presets/*.patch.yml,
+# dsh checkout 687f282e) projected onto the fr assembly vocabulary: a preset
+# row is one `name: fr-agent-preset` declaration whose `config` carries the
+# dsh {id, order, plugins} shape. The plugins child lists are the dsh files'
+# rows with the fr plugin-name mapping applied (the base bundle's own rows
+# carry the same mapping); dsh packages with no fr counterpart drop their
+# row (PRD 19.2 条 52: fr 同名插件行直接对位、dsh 独有件如实省行).
+#
+# Dropped dsh rows across all four files (the fr counterpart is absent):
+# persona, agent-instructions, time-context, skill-filesystem, tool-web,
+# tool-present, agent-tool-presentation (mode: ptc), tool-plugin-manager,
+# tool-plugin-market, tool-cordis, workflow-ptc, tool-workflow.
+# The `!!js` conditions on the bash/pwsh rows use the fr restricted
+# subset's `platform` word (cond.rs Expr::Platform = host_platform; the
+# dsh files say `process.platform === 'win32'` — same fact, the fr
+# subset's own vocabulary; the subset has no `!==` word, so the
+# negated conditions ride the ternary (`=== 'windows' ? false : true`) —
+# the same JS evaluation order the subset preserves).
+#
+# The standard preset's plan-mode section text is the dsh verbatim planning
+# preamble (the dsh base patch's plan-mode section); fr carries it in the
+# fr-agent-loop row's own config, so the preset rows reference the same
+# tools without restating section text.
+
+# ---- standard (order 1; the registry default) ----
+- insert:
+    - id: preset-standard
+      name: fr-agent-preset
+      config:
+        id: standard
+        order: 1
+        plugins:
+          - id: tool-bash
+            name: fr-shell
+            disabled: !!js platform === 'windows'
+          - id: tool-pwsh
+            name: fr-shell
+            disabled: !!js "platform === 'windows' ? false : true"
+          - id: tool-fs
+            name: fr-tools
+          - id: tool-fs-search
+            name: fr-tools-builtin
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: fr-tools-builtin
+          - id: tool-schedule
+            name: fr-schedule
+          - id: command-goal
+            name: fr-tools-builtin
+          - id: tool-goal
+            name: fr-tools-builtin
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: fr-ptc
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent
+                name: fr-subagent
+                config:
+                  provider: spawn
+                  toolName: subagent
+          - id: tool-ask-user
+            name: fr-tools-builtin
+          - id: tool-todo
+            name: fr-tools-builtin
+            config:
+              allowParallelInProgress: true
+
+# ---- ptc (order 2) ----
+- insert:
+    - id: preset-ptc
+      name: fr-agent-preset
+      config:
+        id: ptc
+        order: 2
+        plugins:
+          - id: tool-bash
+            name: fr-shell
+            disabled: !!js platform === 'windows'
+          - id: tool-pwsh
+            name: fr-shell
+            disabled: !!js "platform === 'windows' ? false : true"
+          - id: tool-fs
+            name: fr-tools
+          - id: tool-fs-search
+            name: fr-tools-builtin
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: fr-tools-builtin
+          - id: tool-schedule
+            name: fr-schedule
+          - id: command-goal
+            name: fr-tools-builtin
+          - id: tool-goal
+            name: fr-tools-builtin
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: fr-ptc
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: fr-subagent
+              - id: tool-subagent
+                name: fr-subagent
+                config:
+                  provider: spawn
+                  toolName: subagent
+              - id: tool-subagent-fork
+                name: fr-subagent
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: fr-ptc
+                disabled: true
+          - id: tool-ask-user
+            name: fr-tools-builtin
+          - id: tool-todo
+            name: fr-tools-builtin
+            config:
+              allowParallelInProgress: true
+
+# ---- minimal (order 3) ----
+- insert:
+    - id: preset-minimal
+      name: fr-agent-preset
+      config:
+        id: minimal
+        order: 3
+        plugins:
+          - id: tool-fs
+            name: fr-tools
+            config:
+              read: false
+              readImage: true
+              write: false
+              edit: false
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+          - id: persistent-shell
+            name: cordis:group
+            group: true
+            isolate:
+              terminals: true
+            config:
+              - id: pty
+                name: fr-shell
+              - id: terminal-bash
+                name: fr-shell
+                disabled: !!js platform === 'windows'
+                config:
+                  timeoutMs: 300000
+              - id: persistent-bash
+                name: fr-shell
+                disabled: !!js platform === 'windows'
+                config:
+                  timeoutMs: 300000
+              - id: terminal-pwsh
+                name: fr-shell
+                disabled: !!js "platform === 'windows' ? false : true"
+                config:
+                  shellDialect: pwsh
+                  timeoutMs: 300000
+
+# ---- cordis (order 4) ----
+- insert:
+    - id: preset-cordis
+      name: fr-agent-preset
+      config:
+        id: cordis
+        order: 4
+        plugins:
+          - id: tool-bash
+            name: fr-shell
+            disabled: !!js platform === 'windows'
+          - id: tool-pwsh
+            name: fr-shell
+            disabled: !!js "platform === 'windows' ? false : true"
+          - id: tool-fs
+            name: fr-tools
+          - id: tool-fs-search
+            name: fr-tools-builtin
+          - id: tool-jobs
+            name: fr-tools-builtin
+          - id: tool-schedule
+            name: fr-schedule
+          - id: command-goal
+            name: fr-tools-builtin
+          - id: tool-goal
+            name: fr-tools-builtin
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: fr-ptc
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: fr-compaction
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: fr-subagent
+              - id: tool-subagent
+                name: fr-subagent
+                config:
+                  provider: spawn
+                  toolName: subagent
+              - id: tool-subagent-fork
+                name: fr-subagent
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: fr-ptc
+                disabled: true
+          - id: tool-ask-user
+            name: fr-tools-builtin
+          - id: tool-todo
+            name: fr-tools-builtin

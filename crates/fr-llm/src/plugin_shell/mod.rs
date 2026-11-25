@@ -16,6 +16,7 @@
 //! generation faces.
 
 mod channel;
+mod directory;
 mod export;
 
 use dougong_abi::{ABI_VERSION, HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
@@ -33,6 +34,21 @@ pub const METHOD_DESCRIBE: u32 = 1;
 
 /// Method selector: register one provider route (`{provider, service}`).
 pub const METHOD_REGISTER_ROUTE: u32 = fr_wire::services::llm::METHOD_REGISTER_ROUTE;
+
+/// Method selector: list every declared configurable provider (`{}`).
+pub const METHOD_LIST_CONFIGURABLE: u32 = fr_wire::services::llm::METHOD_LIST_CONFIGURABLE;
+
+/// Method selector: register one directory slice (`{providers: [...]}`).
+pub const METHOD_REGISTER_DIRECTORY: u32 = fr_wire::services::llm::METHOD_REGISTER_DIRECTORY;
+
+/// Method selector: interrogate one draft endpoint
+/// (`{settingsNs, request}`).
+pub const METHOD_DISCOVER_MODELS: u32 = fr_wire::services::llm::METHOD_DISCOVER_MODELS;
+
+/// The bus event a directory or route change publishes (the dsh
+/// `llm/adapters-updated`; the fr payload is `{}` — dsh declares no
+/// parameters).
+const EVENT_ADAPTERS_UPDATED: &str = "llm/adapters-updated";
 
 /// Event id the descriptor's listen map binds to
 /// `llm/provider-chunk-ready` (the channel proxies' pull-now wake).
@@ -63,12 +79,23 @@ const DESCRIPTOR: &[u8] = concat!(
 )
 .as_bytes();
 
-/// The shell state: the generation service plus the copied emit vtable
-/// its notification seam publishes `llm/chunk-ready` through, and the
-/// channel registry the registered-route proxies share.
+/// The shell state (W3-b): the generation service plus the copied emit
+/// vtable its notification seam publishes the chunk-ready notification
+/// through.
+///
+/// The channel registry carries the registered-route proxies; the
+/// directory carries the configurable-provider rows with their discovery
+/// routing.
 pub struct ShellState {
     service: crate::generation::GenerationService,
     registry: std::sync::Arc<channel::ChannelRegistry>,
+    /// The configurable-provider directory + discovery registry (the
+    /// settings-page seams; PRD 19.2 条 53).
+    directory: directory::Directory,
+    /// The copied emit vtable the directory changes publish
+    /// `llm/adapters-updated` through (`None` keeps the quiet seam — the
+    /// test-only bare state).
+    emit: Option<crate::generation::EmitVtable>,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -76,6 +103,8 @@ impl std::fmt::Debug for ShellState {
         f.debug_struct("ShellState")
             .field("service", &self.service)
             .field("registry", &self.registry)
+            .field("directory", &self.directory)
+            .field("emit", &self.emit.is_some())
             .finish()
     }
 }
@@ -128,7 +157,38 @@ impl ShellState {
                 },
             ));
         }
-        Self { service, registry }
+        Self {
+            service,
+            registry,
+            directory: directory::Directory::default(),
+            emit: host,
+        }
+    }
+
+    /// Publishes `llm/adapters-updated` through the copied emit vtable
+    /// (the dsh `emitAdaptersUpdated`; the fr payload is `{}` — dsh
+    /// declares no parameters). A quiet seam (the test bare state) drops
+    /// the notification: the emit seam is advisory and the next poll
+    /// compensates.
+    fn emit_adapters_updated(&self) {
+        let Some(vtable) = self.emit else {
+            return;
+        };
+        let body = serde_json::to_vec(&serde_json::json!({})).unwrap_or_default();
+        let event = EVENT_ADAPTERS_UPDATED.as_bytes();
+        let host = vtable.raw_host();
+        // SAFETY: the copied vtable is live until this activation's
+        // `teardown` returns (the emit seam contract; no worker holds a
+        // reference to this call).
+        let _status = unsafe {
+            (host.emit)(
+                host.host_handle,
+                event.as_ptr(),
+                event.len(),
+                body.as_ptr(),
+                body.len(),
+            )
+        };
     }
 
     /// The hosted service (tests register sources and drive the trio).
@@ -164,7 +224,105 @@ impl ShellState {
             std::sync::Arc::clone(&self.registry),
         ));
         self.service.register_provider_route(provider, source)?;
+        self.directory.bind_route(provider, service)?;
+        self.emit_adapters_updated();
         Ok(())
+    }
+}
+
+/// Serves the directory listing (the `{providers: [...]}` reply).
+fn serve_directory_list(state: &ShellState) -> Result<Vec<u8>, ShellFailure> {
+    let rows = state.directory.list().map_err(ShellFailure::Text)?;
+    let providers: Vec<Value> = rows
+        .iter()
+        .map(directory::DirectoryEntry::to_value)
+        .collect();
+    Ok(serde_json::to_vec(&serde_json::json!({ "providers": providers })).unwrap_or_default())
+}
+
+/// The `llmError` failure body one face refusal rides as (the
+/// `STATUS_FAILED` shape the loop's client decodes).
+fn llm_failure_body(message: &str, code: &str) -> ShellFailure {
+    match serde_json::to_vec(&serde_json::json!({
+        "llmError": { "message": message, "code": code },
+    })) {
+        Ok(body) => ShellFailure::Llm(body),
+        Err(error) => ShellFailure::Text(error.to_string()),
+    }
+}
+
+/// Serves one directory registration (the all-or-nothing commit; a refusal
+/// keeps the previous slice serving and answers the dsh verbatim body).
+fn serve_register_directory(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| ShellFailure::Text(format!("register-directory payload: {error}")))?;
+    let Some(Value::Array(candidates)) = request.get("providers") else {
+        return Err(ShellFailure::Text(
+            "register-directory payload requires providers".to_owned(),
+        ));
+    };
+    // The dsh commit is all-or-nothing; an empty slice is a declarant
+    // defect (the dsh INVALID_DIRECTORY arm — the fr declarants register
+    // at setup with their full slice).
+    if candidates.is_empty() {
+        return Err(llm_failure_body(
+            "a configurable-provider registration must declare at least one provider",
+            "INVALID_DIRECTORY",
+        ));
+    }
+    match state.directory.register(candidates) {
+        Ok(()) => {
+            state.emit_adapters_updated();
+            Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
+        }
+        Err((message, code)) => Err(llm_failure_body(&message, code)),
+    }
+}
+
+/// Serves one draft interrogation: the guard chain, then the route back
+/// to the owning provider face (the fr shape of the dsh in-process
+/// discovery closure, PRD 19.2 条 53).
+fn serve_discover_models(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, ShellFailure> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| ShellFailure::Text(format!("discover-models payload: {error}")))?;
+    let settings_ns = request
+        .get("settingsNs")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ShellFailure::Text("discover-models payload requires settingsNs".to_owned())
+        })?;
+    let draft = request.get("request").cloned().unwrap_or(Value::Null);
+    match directory::Directory::discover(settings_ns, &draft) {
+        Ok(models) => {
+            Ok(serde_json::to_vec(&serde_json::json!({ "models": models })).unwrap_or_default())
+        }
+        Err(failure) if failure.failure().code == "NO_DISCOVERY" => {
+            // No explicit offer covers the namespace: the draft names the
+            // provider route; the directory row's settingsNs binding says
+            // which face serves the namespace. A route the directory does
+            // not bind keeps the NO_DISCOVERY refusal.
+            let provider = draft.get("provider").and_then(Value::as_str);
+            if let Some(face_service) =
+                provider.and_then(|provider| state.directory.face_for(provider, settings_ns))
+            {
+                let face_payload = serde_json::to_vec(&draft)
+                    .map_err(|error| ShellFailure::Text(error.to_string()))?;
+                return state
+                    .registry
+                    .call_face(
+                        &face_service,
+                        fr_wire::services::llm::METHOD_DISCOVER_MODELS,
+                        &face_payload,
+                    )
+                    .map_err(|(_status, detail)| ShellFailure::Text(detail));
+            }
+            let refused = failure.failure();
+            Err(llm_failure_body(&refused.message, &refused.code))
+        }
+        Err(failure) => {
+            let refused = failure.failure();
+            Err(llm_failure_body(&refused.message, &refused.code))
+        }
     }
 }
 
@@ -217,6 +375,9 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
                 .map_err(ShellFailure::Text)?;
             Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default())
         }
+        METHOD_LIST_CONFIGURABLE => serve_directory_list(state),
+        METHOD_REGISTER_DIRECTORY => serve_register_directory(state, payload),
+        METHOD_DISCOVER_MODELS => serve_discover_models(state, payload),
         METHOD_PREPARE_CALL
         | METHOD_BEGIN
         | METHOD_DRAIN
@@ -415,7 +576,8 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
 mod tests {
     use super::{
         METHOD_BEGIN, METHOD_DESCRIBE, METHOD_DRAIN, METHOD_FILE_REQUEST_TEXT,
-        METHOD_REGISTER_ROUTE, PLUGIN_NAME, SERVICE_NAME, ShellState, dispatch,
+        METHOD_LIST_CONFIGURABLE, METHOD_REGISTER_DIRECTORY, METHOD_REGISTER_ROUTE, PLUGIN_NAME,
+        SERVICE_NAME, ShellFailure, ShellState, dispatch,
     };
     use dougong_abi::{
         HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, STATUS_UNDECLARED, write_out,
@@ -447,6 +609,141 @@ mod tests {
         assert!(
             matches!(failure, super::ShellFailure::Text(ref text) if text.contains("unknown fr-llm method 99"))
         );
+    }
+
+    /// The W3-b directory face: one registered slice lists verbatim and a
+    /// refused candidate keeps the previous entries (all-or-nothing) with
+    /// the dsh refusal body.
+    #[test]
+    fn the_directory_face_lists_and_refuses_verbatim() {
+        let state = quiet_state();
+        // Empty listing before any declaration.
+        let reply = dispatch(&state, METHOD_LIST_CONFIGURABLE, b"{}").expect("list");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["providers"], serde_json::json!([]));
+        // One valid registration.
+        let slice = br#"{"providers":[{"provider":"deepseek","displayName":"DeepSeek","settingsNs":"llm-primary","settingsPath":[]}]}"#;
+        let reply = dispatch(&state, METHOD_REGISTER_DIRECTORY, slice).expect("register");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&reply).expect("json"),
+            serde_json::json!({})
+        );
+        let reply = dispatch(&state, METHOD_LIST_CONFIGURABLE, b"{}").expect("list");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["providers"][0]["provider"], "deepseek");
+        assert_eq!(parsed["providers"][0]["displayName"], "DeepSeek");
+        assert_eq!(parsed["providers"][0]["settingsNs"], "llm-primary");
+        // An invalid candidate refuses with the dsh body and keeps the
+        // previous slice serving.
+        let bad = br#"{"providers":[{"provider":"x","displayName":"","settingsNs":"ns","settingsPath":[]}]}"#;
+        let failure = dispatch(&state, METHOD_REGISTER_DIRECTORY, bad).expect_err("invalid");
+        let ShellFailure::Llm(body) = failure else {
+            panic!("expected the llm error document");
+        };
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("error json");
+        assert_eq!(
+            parsed["llmError"]["message"],
+            "configurable providers need a non-empty provider, displayName, and settingsNs"
+        );
+        assert_eq!(parsed["llmError"]["code"], "INVALID_DIRECTORY");
+        let reply = dispatch(&state, METHOD_LIST_CONFIGURABLE, b"{}").expect("list");
+        let parsed: serde_json::Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["providers"].as_array().expect("array").len(), 1);
+        // An empty slice is a declarant defect (the dsh INVALID_DIRECTORY
+        // arm).
+        let failure = dispatch(&state, METHOD_REGISTER_DIRECTORY, br#"{"providers":[]}"#)
+            .expect_err("empty slice");
+        let ShellFailure::Llm(body) = failure else {
+            panic!("expected the llm error document");
+        };
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("error json");
+        assert_eq!(
+            parsed["llmError"]["message"],
+            "a configurable-provider registration must declare at least one provider"
+        );
+        assert_eq!(parsed["llmError"]["code"], "INVALID_DIRECTORY");
+    }
+
+    /// The discovery face guard chain: an empty draft refuses before the
+    /// namespace lookup (the dsh `INVALID_DISCOVERY` arm), and an
+    /// unbound namespace carries the `NO_DISCOVERY` text.
+    #[test]
+    fn the_discovery_face_routes_and_refuses_verbatim() {
+        let state = quiet_state();
+        let payload = br#"{"settingsNs":"llm-primary","request":{"provider":"deepseek-official"}}"#;
+        let failure = dispatch(&state, super::METHOD_DISCOVER_MODELS, payload).expect_err("none");
+        let ShellFailure::Llm(body) = failure else {
+            panic!("expected the llm error document");
+        };
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("error json");
+        assert_eq!(
+            parsed["llmError"]["message"],
+            "no model discovery is registered for \"llm-primary\""
+        );
+        assert_eq!(parsed["llmError"]["code"], "NO_DISCOVERY");
+        // The empty-draft guard precedes the namespace lookup.
+        let failure = dispatch(
+            &state,
+            super::METHOD_DISCOVER_MODELS,
+            br#"{"settingsNs":"llm-primary","request":{}}"#,
+        )
+        .expect_err("no target");
+        let ShellFailure::Llm(body) = failure else {
+            panic!("expected the llm error document");
+        };
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("error json");
+        assert_eq!(
+            parsed["llmError"]["message"],
+            "model discovery needs a provider route or a baseURL"
+        );
+        assert_eq!(parsed["llmError"]["code"], "INVALID_DISCOVERY");
+    }
+
+    /// A draft naming a provider the directory binds routes back to the
+    /// face service (the fr discovery shape; the bare state has no host
+    /// link, so the routing fact itself is what this test pins).
+    #[test]
+    fn a_bound_provider_routes_discovery_to_its_face() {
+        let state = quiet_state();
+        state
+            .directory
+            .register(&[serde_json::json!({
+                "provider": "deepseek-official",
+                "displayName": "DeepSeek",
+                "settingsNs": "llm-primary",
+                "settingsPath": [],
+            })])
+            .expect("directory");
+        state
+            .directory
+            .bind_route("deepseek-official", "llm-deepseek")
+            .expect("bind");
+        // The namespace mismatch keeps the NO_DISCOVERY arm (a draft for
+        // another namespace is not this face's offer).
+        assert_eq!(state.directory.face_for("deepseek-official", "other"), None);
+        assert_eq!(
+            state.directory.face_for("deepseek-official", "llm-primary"),
+            Some("llm-deepseek".to_owned())
+        );
+        // An unbound provider keeps the NO_DISCOVERY refusal.
+        let payload = br#"{"settingsNs":"llm-primary","request":{"provider":"deepseek-official","baseURL":"http://127.0.0.1:1"}}"#;
+        let state_unbound = quiet_state();
+        state_unbound
+            .directory
+            .register(&[serde_json::json!({
+                "provider": "deepseek-official",
+                "displayName": "DeepSeek",
+                "settingsNs": "llm-primary",
+                "settingsPath": [],
+            })])
+            .expect("directory");
+        let failure =
+            dispatch(&state_unbound, super::METHOD_DISCOVER_MODELS, payload).expect_err("none");
+        let ShellFailure::Llm(body) = failure else {
+            panic!("expected the llm error document");
+        };
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("error json");
+        assert_eq!(parsed["llmError"]["code"], "NO_DISCOVERY");
     }
 
     /// The trio reaches the hub through the shell dispatch and the

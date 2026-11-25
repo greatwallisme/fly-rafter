@@ -136,6 +136,19 @@ struct WireFailure {
 /// Serves one settings method; the reply is the wire document or the
 /// structured failure.
 fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
+    serve_inner(method, payload)
+}
+
+/// The test face of [`serve`] (the W3-b 移交项一 shell 校验臂钉测驱动；
+/// production callers ride the C-ABI dispatch).
+#[cfg(test)]
+pub(crate) fn serve_for_test(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    serve_inner(method, payload).map_err(|failure| failure.message)
+}
+
+/// The dispatch body (the serve arms the C-ABI call path and the test
+/// face share).
+fn serve_inner(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
     let request: Value = if payload.is_empty() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -500,3 +513,10 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
     on_next,
     teardown,
 };
+
+/// The test face of the desktop opener (the W3-b 移交项二钉测驱动：
+/// the `DISPLAY`/`WAYLAND_DISPLAY` gate without spawning a real editor).
+#[cfg(test)]
+pub(crate) fn open_document_for_test(path: &std::path::Path) -> Result<(), String> {
+    open_document(path)
+}

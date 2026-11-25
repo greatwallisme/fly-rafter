@@ -4,7 +4,7 @@
 //! conflict, the describe idempotence, and the open-document gate.
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -50,9 +50,12 @@ fn uuid_like() -> u128 {
         .map_or(0, |duration| duration.as_nanos())
 }
 
-/// The neutral eval context the loader shares.
+/// The eval context the loader shares (the W3-a finder3 boot-same-source
+/// judgment: `process(true)` — the neutral context refuses the presets
+/// layer's `!!js process.platform` conditions, and the boot evaluates
+/// them).
 fn eval() -> fr_config::EvalContext {
-    fr_config::EvalContext::neutral()
+    fr_config::EvalContext::process(true)
 }
 
 /// Builds the engine over the web entry bundle (the smallest real row set)
@@ -360,4 +363,135 @@ fn user_config_of(engine: &SettingsEngine, ns: &str) -> Value {
         .expect("view readable")
         .expect("row present");
     view.user
+}
+
+// ---- W3-b 移交三项（base 分层投影 / shell 校验臂 / open_document 两臂）----
+
+#[test]
+fn the_base_face_carries_the_boot_composition_fact() {
+    // 移交项三：base=boot 合成事实（用户层覆盖前）；无用户层行 base==value。
+    let (engine, _home) = engine("w3b-base");
+    // 无用户层：每行 base==value（bundle 事实自身）。
+    let views = engine.describe().expect("describe");
+    let first = views
+        .first()
+        .expect("the web bundle carries configurable rows");
+    assert_eq!(
+        first.to_value()["base"],
+        first.to_value()["value"],
+        "without a user layer the base IS the boot fact"
+    );
+    // 用户层覆盖后：base 保持 boot 事实、value=user、user=字面。
+    let ns = first.to_value()["ns"].as_str().expect("ns").to_owned();
+    let change = crate::document::update_change(serde_json::json!({ "w3b": "user-value" }));
+    let (_, _, _revision) = engine
+        .write(&ns, &change, None)
+        .expect("the user write lands");
+    let view = engine
+        .view_of(&ns)
+        .expect("view reads")
+        .expect("the row persists");
+    let value = view.to_value();
+    assert_eq!(value["value"]["w3b"], "user-value", "value = user face");
+    assert_eq!(value["user"]["w3b"], "user-value", "user = the literal");
+    assert!(
+        value["base"].get("w3b").is_none(),
+        "base keeps the boot fact (no user key): {}",
+        value["base"]
+    );
+}
+
+#[test]
+fn the_serve_validation_arms_refuse_the_verbatim_payload_faults() {
+    // 移交项一：shell serve/write_arm 校验臂（ns 空 / 缺 field /
+    // expectedRevision 非法 / 未知 method / describe 全链）。
+    use crate::plugin_shell::{
+        METHOD_MUTATE, METHOD_OPEN_DOCUMENT, METHOD_REPLACE, METHOD_UPDATE, serve_for_test,
+    };
+    // ns 空串（dsh ns.min(1) 对位）。
+    let failure = serve_for_test(METHOD_UPDATE, br#"{"ns":"","patch":{}}"#).expect_err("empty ns");
+    assert!(
+        failure.contains("ns must be a non-empty string"),
+        "{failure}"
+    );
+    // 缺 payload field。
+    let failure =
+        serve_for_test(METHOD_UPDATE, br#"{"ns":"web-entry"}"#).expect_err("missing patch");
+    assert!(failure.contains("patch must be present"), "{failure}");
+    let failure =
+        serve_for_test(METHOD_REPLACE, br#"{"ns":"web-entry"}"#).expect_err("missing section");
+    assert!(failure.contains("section must be present"), "{failure}");
+    // expectedRevision 非法（负数 / 非整数）。
+    let failure = serve_for_test(
+        METHOD_UPDATE,
+        br#"{"ns":"web-entry","patch":{},"expectedRevision":-1}"#,
+    )
+    .expect_err("negative revision");
+    assert!(
+        failure.contains("expectedRevision must be a non-negative integer"),
+        "{failure}"
+    );
+    let failure = serve_for_test(
+        METHOD_MUTATE,
+        br#"{"ns":"web-entry","ops":[],"expectedRevision":1.5}"#,
+    )
+    .expect_err("fractional revision");
+    assert!(
+        failure.contains("expectedRevision must be a non-negative integer"),
+        "{failure}"
+    );
+    // 未知 method。
+    let failure = serve_for_test(999, b"{}").expect_err("unknown method");
+    assert!(failure.contains("unknown"), "{failure}");
+    // open document 臂经 serve 全链（无桌面环境 → 结构化拒绝；探针环境
+    // 多无 DISPLAY，双臂皆断言 gateway/internal 形状——spawn 成功臂归
+    // open_document 单元钉测）。
+    let outcome = serve_for_test(METHOD_OPEN_DOCUMENT, b"{}");
+    match outcome {
+        Err(failure) => assert!(
+            failure.contains("no desktop environment") || failure.contains("path open failed"),
+            "{failure}"
+        ),
+        Ok(reply) => {
+            let parsed: Value = serde_json::from_slice(&reply).expect("json");
+            assert_eq!(parsed["opened"], true, "a desktop environment opened it");
+        }
+    }
+}
+
+#[test]
+fn open_document_refuses_without_a_desktop_and_on_spawn_failure() {
+    // 移交项二：DISPLAY/WAYLAND_DISPLAY 进程级隔离（serial guard +
+    // env 修改 unsafe 块，test-statics 判例）。
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = ENV_LOCK.lock().expect("env serial");
+    let saved_display = std::env::var("DISPLAY").ok();
+    let saved_wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    // SAFETY: the test harness holds the serial guard; no other thread
+    // reads these variables while they are unset (the test-statics
+    // judgment).
+    unsafe {
+        std::env::remove_var("DISPLAY");
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+    // open_document 是私有面：经 serve 的 OPEN_DOCUMENT 臂驱动（引擎
+    // 在临时 home 已物化文档路径）。
+    let (engine, _home) = engine("w3b-open");
+    let path = engine.document_path().to_path_buf();
+    let refused = crate::plugin_shell::open_document_for_test(&path);
+    // SAFETY: the same serial-guard ownership as the removal above; the
+    // restore lands before the guard drops.
+    unsafe {
+        if let Some(value) = saved_display {
+            std::env::set_var("DISPLAY", value);
+        }
+        if let Some(value) = saved_wayland {
+            std::env::set_var("WAYLAND_DISPLAY", value);
+        }
+    }
+    let error = refused.expect_err("no desktop environment");
+    assert_eq!(
+        error,
+        "settings document open failed: no desktop environment"
+    );
 }

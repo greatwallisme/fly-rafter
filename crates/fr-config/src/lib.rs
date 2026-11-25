@@ -33,8 +33,8 @@ pub use patch::{
 pub use source::{PathResolver, SourceKind, SourceSpec, check_trust_boundary};
 pub use stack::{
     EntryKind, LoadedProfile, PATCH_FILENAME, PROFILES_DIR, ROOT_CONFIG, ROOT_FILENAME,
-    SkippedBundle, StackOutcome, StackRequest, builtin_bundle_yaml, init_profile,
-    initialize_profile_from_default, load_optional_patches, load_profile, load_required_overlay,
-    load_stack, prepare_profile, profile_template_bundles, read_profile_manifest,
-    validate_profile_name,
+    SkippedBundle, StackOutcome, StackRequest, builtin_bundle_extras, builtin_bundle_yaml,
+    init_profile, initialize_profile_from_default, load_optional_patches, load_profile,
+    load_required_overlay, load_stack, prepare_profile, profile_template_bundles,
+    read_profile_manifest, validate_profile_name,
 };

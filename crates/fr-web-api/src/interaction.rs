@@ -184,13 +184,19 @@ mod tests {
 
     #[test]
     fn dead_source_events_are_never_listened_or_forwarded() {
-        for dead in [
-            "cordis/request-run",
-            "plugin-manager/changed",
-            "llm/adapters-updated",
-        ] {
+        // `llm/adapters-updated` flipped to NewEmit (W3-b; fr-llm emits
+        // it), so the dead list keeps only the still-dead sources.
+        for dead in ["cordis/request-run", "plugin-manager/changed"] {
             assert_eq!(bridge_action(dead, &json!({})), None, "{dead}");
         }
+        // The flipped entry now forwards.
+        assert_eq!(
+            bridge_action("llm/adapters-updated", &json!({})),
+            Some(BridgeAction::Forward {
+                event: "llm/adapters-updated".to_owned(),
+                args: vec![json!({})],
+            })
+        );
         // An excluded plugin-market event too.
         assert_eq!(bridge_action("plugin-market/changed", &json!({})), None);
         // A waterfall entry is not an emit forward.

@@ -34,7 +34,7 @@ Plugins: 40.
 
 ## `fr-agent-preset`
 
-- 配置行 id：`agent-preset`
+- 配置行 id：`agent-preset-registry`
 - 出现于 profile：`web`
 - dump 状态：`absent`
 

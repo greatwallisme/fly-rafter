@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use fr_wire::services::{
-    agent, attachments, llm, session_persistence, session_projections, session_title,
+    agent, agent_presets, attachments, llm, session_persistence, session_projections, session_title,
 };
 use fr_wire::web_rpc::RpcResult;
 
@@ -316,11 +316,19 @@ fn create_rejects_workspace_and_cwd_together_and_forwards_a_create() {
         "gateway/bad-request"
     );
 
-    let services = Scripted::default().with(
-        agent::SERVICE_NAME,
-        agent::METHOD_CREATE,
-        Ok(json!({ "sessionId": "session-fixed" })),
-    );
+    // The composeAgent chain resolves the named preset through the
+    // registry (the readDocument resolve face) before the create (W3-b).
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_READ_DOCUMENT,
+            Ok(json!({"agentPreset": "p", "content": "plugins: []"})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-fixed" })),
+        );
     let created = value(run(
         &services,
         "create",
@@ -1352,5 +1360,109 @@ fn attachment_has_no_write_side_effects() {
     assert_eq!(
         persistence_methods,
         vec![session_persistence::METHOD_PERSISTED_COLD_READ]
+    );
+}
+
+// ---- W3-b composeAgent 链（create 带 preset 的 resolve/conflict）----
+
+#[test]
+fn create_resolves_the_preset_and_stamps_the_meta() {
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_READ_DOCUMENT,
+            Ok(json!({"agentPreset": "minimal", "content": "plugins: []"})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-new" })),
+        );
+    let created = value(run(
+        &services,
+        "create",
+        &json!({ "cwd": "/work", "agentPreset": "minimal" }),
+    ));
+    assert_eq!(created["agentPreset"], "minimal");
+    let (_, _, payload) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create forwarded");
+    assert_eq!(payload["meta"]["agentPreset"], "minimal");
+    // The resolve face ran before the create.
+    let preset_calls: Vec<_> = services
+        .calls()
+        .into_iter()
+        .filter(|(service, method, _)| {
+            service == agent_presets::SERVICE_NAME && *method == agent_presets::METHOD_READ_DOCUMENT
+        })
+        .collect();
+    assert_eq!(preset_calls.len(), 1);
+    assert_eq!(preset_calls[0].2, json!({"agentPreset": "minimal"}));
+}
+
+#[test]
+fn an_unknown_create_preset_refuses_without_creating() {
+    let services = Scripted::default().with(
+        agent_presets::SERVICE_NAME,
+        agent_presets::METHOD_READ_DOCUMENT,
+        Err("{\"error\":{\"code\":\"agent-preset/not-found\",\"message\":\"Unknown agent preset: no-such\",\"details\":{\"agentPreset\":\"no-such\",\"available\":[]}}}".to_owned()),
+    );
+    let failure = failure_of(run(
+        &services,
+        "create",
+        &json!({ "cwd": "/work", "agentPreset": "no-such" }),
+    ));
+    assert_eq!(failure.error.code, "agent-preset/not-found");
+    assert_eq!(failure.error.message, "Unknown agent preset: no-such");
+    // The create never ran (the resolve precedes it).
+    assert!(
+        !services
+            .calls()
+            .iter()
+            .any(|(service, method, _)| service == agent::SERVICE_NAME
+                && *method == agent::METHOD_CREATE),
+        "no create without a resolved preset"
+    );
+}
+
+#[test]
+fn reusing_a_started_session_with_a_named_preset_conflicts() {
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_READ_DOCUMENT,
+            Ok(json!({"agentPreset": "ptc", "content": "plugins: []"})),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            Ok(json!({"state": {"openTurnStartSeq": 4, "lastTurn": 1}})),
+        );
+    let failure = failure_of(run(
+        &services,
+        "create",
+        &json!({ "sessionId": "session-started", "cwd": "/work", "agentPreset": "ptc" }),
+    ));
+    assert_eq!(failure.error.code, "agent-preset/conflict");
+    assert_eq!(
+        failure.error.message,
+        "the deployment composes no agent preset roster, so session \"session-started\" cannot run preset \"ptc\""
+    );
+    assert_eq!(
+        failure.error.details,
+        json!({"sessionId": "session-started", "requestedPreset": "ptc"})
+    );
+    // The create never ran.
+    assert!(
+        !services
+            .calls()
+            .iter()
+            .any(|(service, method, _)| service == agent::SERVICE_NAME
+                && *method == agent::METHOD_CREATE),
+        "no create past the conflict"
     );
 }

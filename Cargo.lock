@@ -1238,8 +1238,10 @@ name = "fr-agent-preset"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
  "fr-wire",
  "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]

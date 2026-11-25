@@ -17,6 +17,7 @@
 
 pub mod aux_rpc;
 pub mod bodies;
+pub mod config_batch;
 pub mod descriptors;
 pub mod export;
 pub mod interaction;

@@ -52,6 +52,13 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // The settings namespace adapter forwards every call to the engine (W3-a);
     // the dougong undeclared-dependency gate refuses an un-injected require.
     "settings",
+    // The W3-b config batch: the credentials masked reads, the llm
+    // directory/discovery face, and the preset registry (its selection
+    // write chain drives session-persistence/session-projections inside
+    // the registry plugin, not here).
+    "credentials",
+    "llm",
+    "agentPresets",
 ];
 
 /// Method selector: face metadata echo.
@@ -353,6 +360,7 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             )
         })
         .or_else(|| crate::settings::dispatch(&services, endpoint, &args))
+        .or_else(|| crate::config_batch::dispatch(&services, endpoint, &args))
         .or_else(|| upload_dispatch(state, &services, endpoint, &args))
         .unwrap_or_else(|| {
             fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(

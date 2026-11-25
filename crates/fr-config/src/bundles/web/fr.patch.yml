@@ -138,8 +138,13 @@
       name: fr-workspace
     - id: schedule
       name: fr-schedule
-    - id: agent-preset
+    # The preset registry row (W3-b 条 52): `default` names the preset a
+    # session naming none runs (the dsh web-app registry row's
+    # config.default verbatim).
+    - id: agent-preset-registry
       name: fr-agent-preset
+      config:
+        default: standard
     - id: feedback
       name: fr-feedback
     - id: office-to-pdf

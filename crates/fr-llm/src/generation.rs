@@ -1002,6 +1002,35 @@ pub trait GenerationSource: Send + Sync {
     fn list_models(&self, _provider: &str) -> Vec<crate::adapter::LlmModelInfo> {
         Vec::new()
     }
+
+    /// The face's model-discovery offer, keyed by the settings namespace
+    /// the directory entry declared (the dsh `registerModelDiscovery`
+    /// offer; the fr shape routes the interrogation back to the owning
+    /// provider face — the in-process closure cannot cross the dylib
+    /// boundary, PRD 19.2 条 53). The default arm refuses with the dsh
+    /// `NO_DISCOVERY` text: a source that declares no offer answers the
+    /// same refusal the dsh registry answers for an unregistered
+    /// namespace.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError`] `NO_DISCOVERY` (default) or the face's own discovery
+    /// refusal.
+    fn discover_models(
+        &self,
+        _settings_ns: &str,
+        _request: &serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>, LlmError> {
+        Err(LlmError::try_new(
+            "no model discovery is registered for this provider route",
+            "NO_DISCOVERY",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("static valid error"))
+    }
 }
 
 /// The dsh runtime `prepareCall` default-fill arm (index.ts:976-986):

@@ -15,9 +15,11 @@
 //! notification rides `llm/provider-chunk-ready` (the Q84-B2 payload
 //! twin under the fr-own carrier name).
 
+use crate::auth::PROVIDER;
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
+use serde_json::Value;
 
 /// The injected service name this shell consumes (PRD :336 `inject llm`).
 pub const INJECTED_SERVICE: &str = "llm";
@@ -262,6 +264,51 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
                 Err(fr_llm::generation::ServiceError::Text(text)) => Err(ShellFailure::Text(text)),
             }
         }
+        fr_wire::services::llm::METHOD_DISCOVER_MODELS => {
+            // The face's discovery offer (W3-b; PRD 19.2 条 53): the
+            // `llm` runtime routes the draft here when the directory row
+            // binds this face. The namespace must match the binding; the
+            // interrogation is synchronous (the read window bounds it).
+            let request: Value = serde_json::from_slice(payload)
+                .map_err(|error| ShellFailure::Text(format!("discover-models payload: {error}")))?;
+            let settings_ns = request
+                .get("settingsNs")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    ShellFailure::Text("discover-models payload requires settingsNs".to_owned())
+                })?;
+            let bound = state
+                .discovery_settings_ns
+                .lock()
+                .map_err(|error| ShellFailure::Text(error.to_string()))?
+                .clone();
+            if bound.as_deref() != Some(settings_ns) {
+                let message = format!("no model discovery is registered for \"{settings_ns}\"");
+                return Err(ShellFailure::Llm(
+                    serde_json::to_vec(&serde_json::json!({
+                        "llmError": {
+                            "message": message,
+                            "code": "NO_DISCOVERY",
+                        },
+                    }))
+                    .unwrap_or_default(),
+                ));
+            }
+            let draft = request.get("request").cloned().unwrap_or(Value::Null);
+            match crate::discovery::discover_models(&draft, fr_net::http::UreqFetch::shared()) {
+                Ok(models) => Ok(serde_json::to_vec(&serde_json::json!({ "models": models }))
+                    .unwrap_or_default()),
+                Err(failure) => Err(ShellFailure::Llm(
+                    serde_json::to_vec(&serde_json::json!({
+                        "llmError": {
+                            "message": failure.message(),
+                            "code": failure.code(),
+                        },
+                    }))
+                    .unwrap_or_default(),
+                )),
+            }
+        }
         _ => Err(ShellFailure::Text(format!(
             "unknown fr-llm-deepseek method {method}"
         ))),
@@ -272,6 +319,9 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
 /// vtable whose notification seam publishes `llm/provider-chunk-ready`.
 pub struct ShellState {
     service: fr_llm::generation::GenerationService,
+    /// The settings namespace this face's discovery offer serves (the
+    /// W3-b directory row binding; `None` keeps the quiet test state).
+    discovery_settings_ns: std::sync::Mutex<Option<String>>,
 }
 
 impl ShellState {
@@ -287,7 +337,22 @@ impl ShellState {
         });
         Self {
             service: fr_llm::generation::GenerationService::new(notify),
+            discovery_settings_ns: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Binds the face's discovery offer to one settings namespace (the
+    /// W3-b setup arm; the routing fact the `llm` runtime's discover arm
+    /// resolves through this face).
+    ///
+    /// # Panics
+    /// The namespace lock being poisoned (a panicked prior holder; the
+    /// binding is an activation-time write).
+    pub fn bind_discovery_settings_ns(&self, settings_ns: &str) {
+        *self
+            .discovery_settings_ns
+            .lock()
+            .expect("discovery namespace lock poisoned") = Some(settings_ns.to_owned());
     }
 
     /// The hosted service (tests register the crate's adapter and drive
@@ -464,6 +529,13 @@ impl std::fmt::Debug for ShellState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShellState")
             .field("service", &self.service)
+            .field(
+                "discoveryNs",
+                &self
+                    .discovery_settings_ns
+                    .lock()
+                    .is_ok_and(|ns| ns.is_some()),
+            )
             .finish()
     }
 }
@@ -549,7 +621,43 @@ unsafe extern "C" fn setup(
         report_setup_failure(&error);
         return std::ptr::null_mut();
     }
+    if let Err(error) = register_directory(&link) {
+        report_setup_failure(&error);
+        return std::ptr::null_mut();
+    }
+    // The face's discovery binding (the routing fact the `llm` runtime's
+    // discover arm resolves through the registered route).
+    state.bind_discovery_settings_ns("llm-primary");
     Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()
+}
+
+/// Registers the settings-page directory slice over the committed `llm`
+/// runtime (W3-b; PRD 19.2 条 53): the single `DeepSeek` directory entry
+/// (the dsh `llm-deepseek-api-key` directory row verbatim). The
+/// model-discovery offer needs no registration call: the `llm` runtime's
+/// discover arm routes draft interrogations **back** to the provider face
+/// service that owns the route (the face's own discovery method), so the
+/// offer is implicit in the route registration — the fr shape of the dsh
+/// `registerModelDiscovery` closure, whose in-process callback cannot
+/// cross the dylib boundary.
+fn register_directory(link: &AccessLink) -> Result<(), String> {
+    let directory = serde_json::json!({
+        "providers": [{
+            "provider": PROVIDER,
+            "displayName": "DeepSeek",
+            "settingsNs": "llm-primary",
+            "settingsPath": [],
+        }],
+    });
+    let payload = serde_json::to_vec(&directory)
+        .map_err(|error| format!("directory encode failed: {error}"))?;
+    link.require(
+        INJECTED_SERVICE,
+        fr_wire::services::llm::METHOD_REGISTER_DIRECTORY,
+        &payload,
+    )
+    .map(|_| ())
+    .map_err(|detail| format!("directory register failed: {detail}"))
 }
 
 /// Prints one single-line activation failure (the stderr face; the boot

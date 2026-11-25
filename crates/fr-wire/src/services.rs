@@ -1253,6 +1253,31 @@ pub mod llm {
     /// that terminal), so release stays a separate verb. Unknown and
     /// already-retired ids are no-ops (best effort, like `abort`).
     pub const METHOD_RELEASE: u32 = 12;
+    /// `{}` → `{"providers": [WireConfigurableProvider]}` — every declared
+    /// configurable provider, registered or dormant (the dsh
+    /// `llm.listConfigurableProviders`; the M5 settings page's provider
+    /// directory).
+    pub const METHOD_LIST_CONFIGURABLE: u32 = 13;
+    /// `{providers: [WireConfigurableProvider]}` → `{}` — register one
+    /// plugin's directory slice (the dsh `registerConfigurableProviders`).
+    ///
+    /// The validation is all-or-nothing and verbatim dsh (`INVALID_DIRECTORY`
+    /// for an empty provider/displayName/settingsNs or an empty
+    /// settingsPath segment, `DUPLICATE_DIRECTORY` for a provider already
+    /// declared by another registration or twice in the candidate set); a
+    /// refused candidate leaves the current entries serving.
+    pub const METHOD_REGISTER_DIRECTORY: u32 = 14;
+    /// `{settingsNs, request}` → `{"models": [WireDiscoveredModel]}` —
+    /// interrogate one draft provider endpoint (the dsh
+    /// `llm.discoverModels`).
+    ///
+    /// The callback registered by the owning provider plugin runs inside
+    /// that plugin, so the HTTP I/O stays on its lock side.
+    pub const METHOD_DISCOVER_MODELS: u32 = 15;
+    /// Wire error code: a draft provider interrogation refused or failed
+    /// (the dsh `llm/model-discovery-rejected`; details
+    /// `{settingsNs, baseURL?}`).
+    pub const CODE_MODEL_DISCOVERY_REJECTED: &str = "llm/model-discovery-rejected";
 }
 
 /// The `'llm-deepseek'` generation-face service (owner crate
@@ -1575,7 +1600,7 @@ pub mod forwarded_events {
             "agent-preset/selected",
             EventMode::Emit,
             None,
-            EventProvision::Dead,
+            EventProvision::Live,
         ),
         entry(
             "approval/request",
@@ -1689,7 +1714,7 @@ pub mod forwarded_events {
             "llm/adapters-updated",
             EventMode::Emit,
             None,
-            EventProvision::Dead,
+            EventProvision::NewEmit,
         ),
         entry(
             "permission-presets/catalog-changed",
@@ -2269,6 +2294,16 @@ pub mod agent_presets {
     pub const SERVICE_NAME: &str = "agentPresets";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// The selection roster (`{}` → `{presets: [...]}`; the dsh
+    /// `remoteExportList`).
+    pub const METHOD_ROSTER: u32 = 1;
+    /// One declaration's rendered document (`{agentPreset}` →
+    /// `{agentPreset, content, name?, description?}`; the dsh
+    /// `readDocument`).
+    pub const METHOD_READ_DOCUMENT: u32 = 2;
+    /// The selection write chain (`{agentId, agentPreset}` →
+    /// `{agentPreset}`; the dsh `select`).
+    pub const METHOD_SELECT: u32 = 3;
 }
 
 /// The `'messageFeedback'` service face (owner crate `fr-feedback`,
@@ -2360,7 +2395,7 @@ impl McpRouteKind {
 #[cfg(test)]
 mod tests {
     use super::McpRouteKind;
-    use super::forwarded_events::{EventMode, EventProvision, FORWARDED_EVENTS, SessionArg};
+    use super::forwarded_events::{self, EventMode, EventProvision, FORWARDED_EVENTS, SessionArg};
     use super::lsp::LspOperation;
     use serde_json::json;
 
@@ -2529,23 +2564,33 @@ mod tests {
     #[test]
     fn each_forwarded_event_provision_is_one_of_the_four_kinds() {
         // The provisioning audit (appendix v3 §11.8) classifies every entry; the
-        // six new emissions this build adds are minted by named producers —
-        // the five `api-session/*` notifications by `fr-web-api` and the
-        // `settings/document-updated` notification by `fr-settings` (W3-a).
+        // seven new emissions this build adds are minted by named producers —
+        // the five `api-session/*` notifications by `fr-web-api`, the
+        // `settings/document-updated` notification by `fr-settings` (W3-a),
+        // and the `llm/adapters-updated` notification by `fr-llm` (W3-b).
+        // `agent-preset/selected` flipped to Live (W3-b): `fr-agent-preset`
+        // emits it on every committed selection.
         for row in FORWARDED_EVENTS {
             let new_emit = matches!(row.provision, EventProvision::NewEmit);
             let minted = row.event.starts_with("api-session/")
-                || row.event == crate::services::settings::EVENT_DOCUMENT_UPDATED;
+                || row.event == crate::services::settings::EVENT_DOCUMENT_UPDATED
+                || row.event == "llm/adapters-updated";
             assert_eq!(new_emit, minted, "{} provisioning", row.event);
         }
+        assert_eq!(
+            forwarded_events::lookup("agent-preset/selected").map(|row| row.provision),
+            Some(EventProvision::Live),
+            "the preset selection edge is live (fr-agent-preset emits it)"
+        );
         let forwarded = FORWARDED_EVENTS
             .iter()
             .filter(|row| row.provision.is_forwarded_emit(row.mode))
             .count();
-        // Four live emitters (commands/change, both credentials edges,
-        // goal/activation-changed) + six new notifications (five
-        // `api-session` + `settings/document-updated`).
-        assert_eq!(forwarded, 10, "forwarded emit entries (4 live + 6 new)");
+        // The audited W3-b figure: five live emitters (commands/change, both
+        // credentials edges, goal/activation-changed, agent-preset/selected)
+        // + seven new notifications (five `api-session` + settings +
+        // llm/adapters-updated).
+        assert_eq!(forwarded, 12, "forwarded emit entries (5 live + 7 new)");
     }
 }
 

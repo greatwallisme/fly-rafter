@@ -299,8 +299,8 @@ fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
         .collect();
     assert_eq!(
         live_rows.len(),
-        10,
-        "this build forwards ten live emit rows (4 live + 5 api-session + settings/document-updated)"
+        12,
+        "this build forwards twelve live emit rows (5 live + 5 api-session + settings/document-updated + agent-preset/selected + llm/adapters-updated)"
     );
     assert!(
         registry.contains("subscribe("),

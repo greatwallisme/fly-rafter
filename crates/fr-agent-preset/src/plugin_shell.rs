@@ -1,12 +1,18 @@
 // Rust guideline compliant 2026-11-23
-//! The C-ABI dylib plugin shell for `fr-agent-preset` (W0 skeleton).
+//! The C-ABI dylib plugin shell for `fr-agent-preset` (W3-b; PRD 19.2
+//! 条 52).
 //!
-//! The fr-agent-preset artifact surface: the preset registry's export list, document reads, and per-agent selection with the agent-preset/selected emit. Without a registry the namespace stays a dead source and is excluded from M5 acceptance.
+//! The registry body (`crate::registry`) answers the roster, the document
+//! reads, and the selection write chain; the shell drives the durable
+//! seams over the copied host vtable (`session-persistence` append and
+//! the `session-projections` state reads — the descriptor's static
+//! injects) and publishes `agent-preset/selected` through the bus emit.
 
+use crate::registry::{Registry, render_plugins_yaml};
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-agent-preset";
@@ -14,11 +20,37 @@ pub const PLUGIN_NAME: &str = "fr-agent-preset";
 /// Every service this artifact provides.
 pub const PROVIDED_SERVICES: &[&str] = &["agentPresets"];
 
-/// Every service this artifact injects (descriptor static edges).
-pub const INJECTED_SERVICES: &[&str] = &["storage-domain"];
+/// Every service this artifact injects (descriptor static edges; PRD
+/// 19.2 条 52).
+///
+/// The selection write chain appends the durable record through the
+/// `session-persistence` face; the blank judgment reads the
+/// `turnBoundary` projection through `session-projections`.
+pub const INJECTED_SERVICES: &[&str] = &["session-persistence", "session-projections"];
 
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
+
+/// Method selector: the selection roster (the dsh `remoteExportList`).
+pub const METHOD_ROSTER: u32 = 1;
+
+/// Method selector: one declaration's plugins YAML (the dsh
+/// `readDocument`).
+pub const METHOD_READ_DOCUMENT: u32 = 2;
+
+/// Method selector: the selection write chain (the dsh `select`).
+pub const METHOD_SELECT: u32 = 3;
+
+/// The durable event type the selection appends (declared by
+/// `fr-subagent`; the type vocabulary is shared, the writer changes).
+pub const PRESET_SELECTED_EVENT: &str = "agent-preset/selected";
+
+/// The projection key the blank judgment reads (the dsh
+/// `turnBoundary`).
+pub const TURN_BOUNDARY_KEY: &str = "turnBoundary";
+
+/// The projection key the selection advances (the dsh `agentPreset`).
+pub const AGENT_PRESET_KEY: &str = "agentPreset";
 
 /// The static descriptor the loader consumes.
 fn descriptor_json() -> String {
@@ -32,19 +64,241 @@ fn descriptor_json() -> String {
     .to_string()
 }
 
-/// The shell state; the W0 skeleton carries no service logic yet.
+/// The copied host vtable with the require/emit the write chain needs.
+struct HostLink {
+    host: HostExports,
+}
+
+impl HostLink {
+    /// Performs one synchronous cross-plugin call (growable buffer
+    /// protocol; the copied-vtable require contract).
+    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
+        loop {
+            let mut buf = vec![0_u8; cap];
+            let mut len = 0_usize;
+            // SAFETY: the copied vtable is live until this activation's
+            // `teardown` returns; buffers are caller-owned per the
+            // export-table contract.
+            let status = unsafe {
+                (self.host.require)(
+                    self.host.host_handle,
+                    service.as_ptr(),
+                    service.len(),
+                    method,
+                    payload.as_ptr(),
+                    payload.len(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut len,
+                )
+            };
+            if status == dougong_abi::STATUS_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(format!(
+                        "require {service}.{method} still exceeds {cap} bytes"
+                    ));
+                }
+                cap *= 2;
+                continue;
+            }
+            buf.truncate(len);
+            if status == dougong_abi::STATUS_OK {
+                return Ok(buf);
+            }
+            return Err(format!(
+                "require {service}.{method} failed with host status {status}: {}",
+                String::from_utf8_lossy(&buf)
+            ));
+        }
+    }
+}
+
+// SAFETY: the ABI vtable contract allows require/emit/grant from any
+// plugin thread, concurrently; the copy stays valid until this
+// activation's `teardown` returns (the fr-settings HostLink precedent).
+unsafe impl Send for HostLink {}
+
+// SAFETY: sharing one copy only issues concurrent vtable calls, which the
+// same contract explicitly allows.
+unsafe impl Sync for HostLink {}
+
+/// The shell state: the activation registry plus the copied vtable.
 #[derive(Debug)]
 pub struct ShellState {
-    /// One copied host vtable (kept for the slice implementations).
+    /// One copied host vtable (the write chain's require/emit seams).
     pub host: Option<HostExports>,
+    /// The activation-time registry (the boot-snapshot judgment).
+    registry: std::sync::Mutex<Registry>,
+}
+
+impl ShellState {
+    /// Builds the state over one copied host and the `FR_HOME` the host
+    /// environment names (the registry's load face; the fr-settings
+    /// environment facts judgment). A null host keeps the empty test
+    /// registry.
+    ///
+    /// # Errors
+    ///
+    /// The settings document failing to parse (the activation refuses —
+    /// the same fail-closed shape the settings engine's degraded face
+    /// replaced with `hasDocument:false`; the registry is a smaller face
+    /// and refuses loudly so the operator sees the broken document).
+    pub fn new(host: Option<HostExports>) -> Result<Self, String> {
+        let registry = match std::env::var("FR_HOME") {
+            Ok(home) if !home.is_empty() => {
+                let profile = std::env::var("FR_PROFILE").ok();
+                let eval = fr_config::EvalContext::process(true);
+                Registry::load(&std::path::PathBuf::from(home), profile.as_deref(), &eval)?
+            }
+            _ => Registry::empty(),
+        };
+        Ok(Self {
+            host,
+            registry: std::sync::Mutex::new(registry),
+        })
+    }
+
+    /// The activation registry (the dispatch arms' read face).
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.registry
+            .lock()
+            .expect("agent-preset registry lock poisoned")
+    }
+
+    /// The copied host link (the write chain's seams; `None` keeps the
+    /// no-host test arm).
+    fn link(&self) -> Option<HostLink> {
+        self.host.as_ref().map(|host| HostLink { host: *host })
+    }
+
+    /// Reads one projection state through `session-projections` (the
+    /// blank judgment and the idempotence read).
+    fn projection_state(&self, session_id: &str, key: &str) -> Result<Option<Value>, String> {
+        let Some(link) = self.link() else {
+            return Ok(None);
+        };
+        let payload = json!({ "sessionId": session_id, "key": key });
+        let bytes =
+            serde_json::to_vec(&payload).map_err(|error| format!("projection encode: {error}"))?;
+        let reply = link.require(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            &bytes,
+        )?;
+        let parsed: Value =
+            serde_json::from_slice(&reply).map_err(|error| format!("projection reply: {error}"))?;
+        Ok(match parsed.get("state") {
+            None | Some(Value::Null) => None,
+            Some(state) => Some(state.clone()),
+        })
+    }
+
+    /// Appends the durable selection record (the dsh
+    /// `session.append('agent-preset/selected', ...)`).
+    fn append_selection(&self, session_id: &str, agent_preset: &str) -> Result<(), String> {
+        let Some(link) = self.link() else {
+            return Err("the agent-preset activation carries no host vtable".to_owned());
+        };
+        let payload = json!({
+            "id": session_id,
+            "type": PRESET_SELECTED_EVENT,
+            "data": { "agentPreset": agent_preset },
+        });
+        let bytes =
+            serde_json::to_vec(&payload).map_err(|error| format!("append encode: {error}"))?;
+        link.require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_APPEND,
+            &bytes,
+        )?;
+        Ok(())
+    }
+
+    /// Publishes the bus notification (the dsh registry's
+    /// `ctx.emit('agent-preset/selected', session.id, preset)`; the fr
+    /// payload carries both facts in one document — the gateway's
+    /// broadcast shape).
+    fn emit_selected(&self, session_id: &str, agent_preset: &str) {
+        let Some(host) = self.host else {
+            return;
+        };
+        let body = json!({
+            "sessionId": session_id,
+            "agentPreset": agent_preset,
+        });
+        let Ok(bytes) = serde_json::to_vec(&body) else {
+            return;
+        };
+        let event = PRESET_SELECTED_EVENT.as_bytes();
+        // SAFETY: the copied vtable is live until this activation's
+        // `teardown` returns (the emit seam contract; no worker holds a
+        // reference to this call).
+        let _status = unsafe {
+            (host.emit)(
+                host.host_handle,
+                event.as_ptr(),
+                event.len(),
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        };
+    }
+
+    /// The selection write chain's durable seams (the registry's `select`
+    /// closure): the blank judgment, the idempotence read, the durable
+    /// append, and the emit — guard order verbatim dsh.
+    fn selection_seams(&self, session_id: &str, agent_preset: &str) -> Result<String, Value> {
+        // The blank judgment (the dsh `turnBoundary` read): a session
+        // that already started a turn locks the selection.
+        let boundary = self
+            .projection_state(session_id, TURN_BOUNDARY_KEY)
+            .map_err(|error| json!({ "internal": error }))?;
+        if let Some(boundary) = boundary {
+            let open = boundary.get("openTurnStartSeq");
+            let last_turn = boundary.get("lastTurn").and_then(Value::as_u64);
+            let started = match open {
+                Some(Value::Null) | None => false,
+                Some(_) => true,
+            };
+            if started || last_turn.unwrap_or(0) > 0 {
+                return Err(json!({
+                    "error": {
+                        "code": "agent-preset/locked",
+                        "message": "This session has already started",
+                        "details": {
+                            "sessionId": session_id,
+                            "agentPreset": agent_preset,
+                        },
+                    },
+                }));
+            }
+        }
+        // The idempotence arm (the dsh read of the `agentPreset`
+        // projection).
+        let current = self
+            .projection_state(session_id, AGENT_PRESET_KEY)
+            .map_err(|error| json!({ "internal": error }))?;
+        if current.as_ref().and_then(Value::as_str) == Some(agent_preset) {
+            return Ok(agent_preset.to_owned());
+        }
+        // The durable record (the dsh append), then the emit (the dsh
+        // event), then the committed id.
+        self.append_selection(session_id, agent_preset)
+            .map_err(|error| json!({ "internal": error }))?;
+        self.emit_selected(session_id, agent_preset);
+        Ok(agent_preset.to_owned())
+    }
 }
 
 /// Dispatches one inbound method call.
 ///
 /// # Errors
 ///
-/// Returns the failure the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec<u8>, String> {
+/// Returns the failure the host surfaces as `STATUS_FAILED`: the
+/// structured `{error: {code, message, details}}` document for domain
+/// refusals (the dsh `RemoteError` shapes), plain text for fabric faults.
+pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
     match method {
         METHOD_DESCRIBE => serde_json::to_vec(&json!({
             "name": PLUGIN_NAME,
@@ -52,9 +306,62 @@ pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec
             "abiVersion": ABI_VERSION,
         }))
         .map_err(|error| format!("describe encode: {error}")),
-        other => Err(format!(
-            "unknown {PLUGIN_NAME} method {other} (skeleton state)"
-        )),
+        METHOD_ROSTER => {
+            let _ = payload;
+            let roster = state.registry().roster();
+            serde_json::to_vec(&roster).map_err(|error| format!("roster encode: {error}"))
+        }
+        METHOD_READ_DOCUMENT => {
+            let request: Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("read-document payload: {error}"))?;
+            let wanted = request
+                .get("agentPreset")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let registry = state.registry();
+            let resolve = registry.resolve(Some(wanted));
+            let definition = match resolve {
+                Ok(definition) => definition,
+                Err(failure) => {
+                    return Err(serde_json::to_string(&failure)
+                        .unwrap_or_else(|_| "agent-preset/not-found".to_owned()));
+                }
+            };
+            let content = render_plugins_yaml(&definition.plugins);
+            let document = definition.document(&content);
+            let bytes =
+                serde_json::to_vec(&document).map_err(|error| format!("document encode: {error}"));
+            drop(registry);
+            Ok(bytes?)
+        }
+        METHOD_SELECT => {
+            let request: Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("select payload: {error}"))?;
+            let session_id = request
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let agent_preset = request
+                .get("agentPreset")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if session_id.is_empty() || agent_preset.is_empty() {
+                return Err("select payload requires agentId and agentPreset".to_owned());
+            }
+            let committed = state
+                .registry()
+                .select(&session_id, &agent_preset, &mut |definition| {
+                    state.selection_seams(&session_id, definition.id.as_str())
+                })
+                .map_err(|failure| {
+                    serde_json::to_string(&failure).unwrap_or_else(|_| "select refused".to_owned())
+                })?;
+            serde_json::to_vec(&json!({ "agentPreset": committed }))
+                .map_err(|error| format!("select encode: {error}"))
+        }
+        other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
 
@@ -83,14 +390,24 @@ unsafe extern "C" fn setup(
     _config: *const u8,
     _config_len: usize,
 ) -> *mut std::os::raw::c_void {
-    let host = if host.is_null() {
+    let copied = if host.is_null() {
         None
     } else {
         // SAFETY: the vtable contract guarantees validity for this call;
         // copying by value is the sanctioned pattern (dylib-plugin.md).
         Some(unsafe { *host })
     };
-    Box::into_raw(Box::new(ShellState { host })).cast::<std::ffi::c_void>()
+    let state = match ShellState::new(copied) {
+        Ok(state) => state,
+        // The registry refuses a broken settings document fail-closed
+        // (the dsh activation-diagnostic shape; stderr carries the
+        // operator's repair path).
+        Err(error) => {
+            eprintln!("fr-agent-preset: activation failed: {error}");
+            return std::ptr::null_mut();
+        }
+    };
+    Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -186,18 +503,413 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch};
+    use super::{
+        AGENT_PRESET_KEY, METHOD_READ_DOCUMENT, METHOD_ROSTER, METHOD_SELECT, PLUGIN_NAME,
+        PROVIDED_SERVICES, ShellState, TURN_BOUNDARY_KEY, descriptor_json, dispatch,
+    };
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
 
     fn bare_state() -> ShellState {
-        ShellState { host: None }
+        ShellState::new(None).expect("the empty registry loads")
+    }
+
+    /// A state whose registry carries the given definitions (the loader
+    /// output shape, bypassing the document read).
+    fn state_with(
+        definitions: Vec<crate::registry::PresetDefinition>,
+        default_id: &str,
+    ) -> ShellState {
+        let state = bare_state();
+        {
+            let mut registry = state.registry();
+            registry.set_for_test(definitions, default_id.to_owned());
+        }
+        state
+    }
+
+    /// A scripted host: the projection reads answer from a table, the
+    /// append and the emit land in logs (the write-chain doubles).
+    struct ScriptedHost {
+        states: Mutex<std::collections::BTreeMap<String, Value>>,
+        appends: Mutex<Vec<(String, String, Value)>>,
+        emits: Mutex<Vec<(String, Value)>>,
+    }
+
+    /// The require vtable half (the projection read and the append log;
+    /// the pure dispatch lives in [`scripted_reply`]).
+    unsafe extern "C" fn scripted_require(
+        _handle: *mut std::ffi::c_void,
+        service: *const u8,
+        service_len: usize,
+        _method: u32,
+        payload: *const u8,
+        payload_len: usize,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        // SAFETY: the host contract delivers `service`/`payload` valid for
+        // their lengths for this call (the export-table contract; the
+        // empty-payload arm never dereferences).
+        let service =
+            std::str::from_utf8(unsafe { std::slice::from_raw_parts(service, service_len) })
+                .unwrap_or_default();
+        let payload: Value = if payload_len == 0 {
+            Value::Null
+        } else {
+            // SAFETY: the payload pointer is valid for `payload_len` bytes
+            // when the length is nonzero (the host contract above).
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+                .unwrap_or(Value::Null)
+        };
+        let reply = scripted_reply(service, &payload);
+        let body = serde_json::to_vec(&reply).unwrap_or_default();
+        let len = body.len().min(cap);
+        // SAFETY: `out`/`out_len` are the caller-owned buffer slots the
+        // host guarantees for this call (the export-table contract).
+        unsafe {
+            std::ptr::copy_nonoverlapping(body.as_ptr(), out, len);
+            *out_len = len;
+        }
+        dougong_abi::STATUS_OK
+    }
+
+    /// The emit vtable half (the bus notification log).
+    unsafe extern "C" fn scripted_emit(
+        _handle: *mut std::ffi::c_void,
+        event: *const u8,
+        event_len: usize,
+        payload: *const u8,
+        payload_len: usize,
+    ) -> i32 {
+        // SAFETY: the host contract delivers `event`/`payload` valid for
+        // their lengths for this call (the emit seam contract).
+        let event = std::str::from_utf8(unsafe { std::slice::from_raw_parts(event, event_len) })
+            .unwrap_or_default()
+            .to_owned();
+        let payload: Value = if payload_len == 0 {
+            Value::Null
+        } else {
+            // SAFETY: the payload pointer is valid for `payload_len` bytes
+            // when the length is nonzero (the emit seam contract).
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(payload, payload_len) })
+                .unwrap_or(Value::Null)
+        };
+        if let Some(host) = scripted_current() {
+            host.emits.lock().expect("emits").push((event, payload));
+        }
+        0
+    }
+
+    impl ScriptedHost {
+        unsafe fn build_exports() -> dougong_abi::HostExports {
+            dougong_abi::HostExports {
+                host_handle: std::ptr::null_mut(),
+                require: scripted_require,
+                grant: fr_wire::vtable::inert_host_exports().grant,
+                emit: scripted_emit,
+                dispatch: fr_wire::vtable::inert_host_exports().dispatch,
+                realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+                realm_retire: fr_wire::vtable::realm_stubs::retire,
+                realm_require: fr_wire::vtable::realm_stubs::require,
+                ..fr_wire::vtable::inert_host_exports()
+            }
+        }
+
+        /// Leaks one scripted host and hands out its exports (the test
+        /// registry; the process outlives the test).
+        fn leak() -> (&'static Self, dougong_abi::HostExports) {
+            let host = Box::leak(Box::new(Self::fresh()));
+            Self::install(host);
+            // SAFETY: the vtable pointers are the plain test functions
+            // above (no host state is dereferenced through them).
+            let exports = unsafe { Self::build_exports() };
+            (host, exports)
+        }
+
+        fn fresh() -> Self {
+            Self {
+                states: Mutex::new(std::collections::BTreeMap::new()),
+                appends: Mutex::new(Vec::new()),
+                emits: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn install(host: &'static Self) {
+            // The lock-free pointer swap (the callbacks read it with no
+            // lock; a test holding the serial guard owns the slot for its
+            // whole body, so no concurrent install can race).
+            scripted_pointer().store(
+                std::ptr::from_ref(host).cast_mut(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
+    }
+
+    /// The scripted reply for one require call (the projection state read
+    /// and the session append log; the pure half of the require vtable).
+    fn scripted_reply(service: &str, payload: &Value) -> Value {
+        if service == "session-projections" {
+            let session = payload
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let key = payload
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let Some(host) = scripted_current() else {
+                return json!({ "state": Value::Null });
+            };
+            let state = {
+                let states = host.states.lock().expect("states");
+                states
+                    .get(session)
+                    .and_then(|rows| rows.get(key))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            json!({ "state": state })
+        } else if service == "session-persistence" {
+            if let Some(host) = scripted_current() {
+                let session = payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let event_type = payload
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let data = payload.get("data").cloned().unwrap_or(Value::Null);
+                host.appends
+                    .lock()
+                    .expect("appends")
+                    .push((session, event_type, data));
+            }
+            json!({})
+        } else {
+            json!({})
+        }
+    }
+
+    /// The installed host pointer slot (lock-free: see
+    /// [`scripted_current`]).
+    fn scripted_pointer() -> &'static std::sync::atomic::AtomicPtr<ScriptedHost> {
+        static SCRIPTED_CURRENT: std::sync::atomic::AtomicPtr<ScriptedHost> =
+            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        &SCRIPTED_CURRENT
+    }
+
+    /// The installed host pointer (lock-free: the serial guard owns the
+    /// slot for a test's whole body, and the callbacks read it without
+    /// any lock — locking here would re-enter the guard and deadlock).
+    fn scripted_current() -> Option<&'static ScriptedHost> {
+        let pointer = scripted_pointer().load(std::sync::atomic::Ordering::Acquire);
+        if pointer.is_null() {
+            None
+        } else {
+            // SAFETY: the pointer came from `Box::leak` (valid for the
+            // process lifetime); the aliasing is read-only.
+            Some(unsafe { &*pointer })
+        }
+    }
+
+    /// The serial guard every scripted-host test holds for its whole
+    /// body (the test-statics judgment: one shared static host per
+    /// binary; parallel tests would cross-contaminate the logs and the
+    /// projection tables). The guard serializes the tests; the callbacks
+    /// never take it.
+    fn take_serial() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+        SERIAL
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .expect("serial")
+    }
+
+    fn definition(id: &str, order: f64) -> crate::registry::PresetDefinition {
+        crate::registry::PresetDefinition {
+            id: id.to_owned(),
+            name: Some(id.to_owned()),
+            description: None,
+            order: Some(order),
+            plugins: json!([
+                {"id": "tool-a", "name": "fr-tools", "config": {"read": true}},
+            ]),
+            broken: None,
+        }
     }
 
     #[test]
-    fn descriptor_declares_the_w0_row_shape() {
+    fn descriptor_declares_the_w3b_row_shape() {
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
+        assert_eq!(
+            value["inject"],
+            serde_json::json!(["session-persistence", "session-projections"])
+        );
+    }
+
+    #[test]
+    fn the_roster_lists_the_definitions_with_the_default_marked() {
+        let state = state_with(
+            vec![definition("ptc", 2.0), definition("standard", 1.0)],
+            "standard",
+        );
+        let reply = dispatch(&state, METHOD_ROSTER, b"").expect("roster");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        let rows = parsed["presets"].as_array().expect("array");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "ptc");
+        assert_eq!(rows[0]["isDefault"], false);
+        assert_eq!(rows[1]["id"], "standard");
+        assert_eq!(rows[1]["isDefault"], true);
+    }
+
+    #[test]
+    fn read_document_renders_the_plugins_yaml() {
+        let state = state_with(vec![definition("standard", 1.0)], "standard");
+        let reply = dispatch(
+            &state,
+            METHOD_READ_DOCUMENT,
+            br#"{"agentPreset":"standard"}"#,
+        )
+        .expect("document");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["agentPreset"], "standard");
+        let content = parsed["content"].as_str().expect("content");
+        assert!(content.contains("id: tool-a"), "{content}");
+        assert!(content.contains("name: fr-tools"), "{content}");
+        assert!(content.contains("config:"), "{content}");
+    }
+
+    #[test]
+    fn an_unknown_preset_refuses_with_the_verbatim_not_found() {
+        let state = state_with(vec![definition("standard", 1.0)], "standard");
+        let error = dispatch(
+            &state,
+            METHOD_READ_DOCUMENT,
+            br#"{"agentPreset":"no-such"}"#,
+        )
+        .expect_err("unknown");
+        let parsed: Value = serde_json::from_str(&error).expect("error json");
+        assert_eq!(parsed["error"]["code"], "agent-preset/not-found");
+        assert_eq!(parsed["error"]["message"], "Unknown agent preset: no-such");
+        assert_eq!(parsed["error"]["details"]["available"], json!(["standard"]));
+    }
+
+    #[test]
+    fn a_blank_session_selects_appends_and_emits() {
+        let _serial = take_serial();
+        let (host, exports) = ScriptedHost::leak();
+        host.states.lock().expect("states").insert(
+            "session-x".to_owned(),
+            json!({
+                TURN_BOUNDARY_KEY: {"openTurnStartSeq": null, "lastTurn": 0},
+                AGENT_PRESET_KEY: Value::Null,
+            }),
+        );
+        let state = state_with(
+            vec![definition("ptc", 2.0), definition("standard", 1.0)],
+            "standard",
+        );
+        let mut state = state;
+        state.host = Some(exports);
+        let reply = dispatch(
+            &state,
+            METHOD_SELECT,
+            br#"{"agentId":"session-x","agentPreset":"ptc"}"#,
+        )
+        .expect("select");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["agentPreset"], "ptc");
+        let appends = host.appends.lock().expect("appends");
+        assert_eq!(appends.len(), 1);
+        assert_eq!(appends[0].0, "session-x");
+        assert_eq!(appends[0].1, "agent-preset/selected");
+        assert_eq!(appends[0].2, json!({"agentPreset": "ptc"}));
+        let emits = host.emits.lock().expect("emits");
+        assert_eq!(emits.len(), 1);
+        assert_eq!(emits[0].0, "agent-preset/selected");
+        assert_eq!(
+            emits[0].1,
+            json!({"sessionId": "session-x", "agentPreset": "ptc"})
+        );
+    }
+
+    #[test]
+    fn a_started_session_locks_the_selection() {
+        let _serial = take_serial();
+        let (host, exports) = ScriptedHost::leak();
+        host.states.lock().expect("states").insert(
+            "session-x".to_owned(),
+            json!({
+                TURN_BOUNDARY_KEY: {"openTurnStartSeq": 4, "lastTurn": 0},
+            }),
+        );
+        let state = state_with(vec![definition("ptc", 2.0)], "standard");
+        let mut state = state;
+        state.host = Some(exports);
+        let error = dispatch(
+            &state,
+            METHOD_SELECT,
+            br#"{"agentId":"session-x","agentPreset":"ptc"}"#,
+        )
+        .expect_err("locked");
+        let parsed: Value = serde_json::from_str(&error).expect("error json");
+        assert_eq!(parsed["error"]["code"], "agent-preset/locked");
+        assert_eq!(
+            parsed["error"]["message"],
+            "This session has already started"
+        );
+        assert_eq!(
+            parsed["error"]["details"],
+            json!({"sessionId": "session-x", "agentPreset": "ptc"})
+        );
+        assert!(host.appends.lock().expect("appends").is_empty());
+    }
+
+    #[test]
+    fn a_matching_selection_is_idempotent() {
+        let _serial = take_serial();
+        let (host, exports) = ScriptedHost::leak();
+        host.states.lock().expect("states").insert(
+            "session-x".to_owned(),
+            json!({
+                TURN_BOUNDARY_KEY: {"openTurnStartSeq": null, "lastTurn": 0},
+                AGENT_PRESET_KEY: "ptc",
+            }),
+        );
+        let state = state_with(vec![definition("ptc", 2.0)], "standard");
+        let mut state = state;
+        state.host = Some(exports);
+        let reply = dispatch(
+            &state,
+            METHOD_SELECT,
+            br#"{"agentId":"session-x","agentPreset":"ptc"}"#,
+        )
+        .expect("select");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["agentPreset"], "ptc");
+        assert!(
+            host.appends.lock().expect("appends").is_empty(),
+            "no re-append"
+        );
+        assert!(host.emits.lock().expect("emits").is_empty(), "no re-emit");
+    }
+
+    #[test]
+    fn the_real_loader_exports_carry_the_row_shape() {
+        // The W0 shape checks stay (the export table is unchanged; only
+        // the state and the dispatch grew).
+        let value: serde_json::Value =
+            serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
+        assert_eq!(value["listen"], serde_json::json!({}));
     }
 
     #[test]

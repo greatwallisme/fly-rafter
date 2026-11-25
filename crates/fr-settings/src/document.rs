@@ -380,10 +380,21 @@ impl AssemblySnapshot {
     /// A parse failure of the settings document (fail-closed, the boot path
     /// shares it).
     pub fn load(home: &Path, profile: Option<&str>, eval: &EvalContext) -> Result<Self, String> {
-        let mut layers = Self::boot_layers(home, profile, eval)?;
+        let boot_layers = Self::boot_layers(home, profile, eval)?;
+        // The base face (W3-b 移交项三; the dsh describe :321
+        // `inheritedConfig` 对位 — 用户裁决「快照行 config 即 base」): the
+        // boot layers compose first and each row's composed config is the
+        // non-user-layer fact. The user layer then composes over it for
+        // the value face.
+        let boot_outcome = compose(&boot_layers);
+        let mut base_by_id = std::collections::BTreeMap::new();
+        for row in &boot_outcome.rows {
+            base_by_id.insert(row.id.clone(), row.config.clone());
+        }
         let user = load_optional_patches("fr", &home.join(fr_config::PATCH_FILENAME), eval)
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
+        let mut layers = boot_layers;
         layers.push(user);
         let outcome = compose(&layers);
         let rows = outcome
@@ -393,7 +404,7 @@ impl AssemblySnapshot {
                 id: row.id.clone(),
                 name: row.name.clone(),
                 config: row.config.clone(),
-                base: Value::Null,
+                base: base_by_id.get(&row.id).cloned().unwrap_or(Value::Null),
             })
             .collect();
         Ok(Self { rows })
@@ -407,13 +418,23 @@ impl AssemblySnapshot {
         eval: &EvalContext,
     ) -> Result<Vec<Vec<PatchLine>>, String> {
         // Without a profile the entry bundle is the only base layer; with one,
-        // the profile's bundle stack composes above it (the boot order).
+        // the profile's bundle stack composes above it (the boot order). The
+        // entry's extra bundle layers (the web presets layer, W3-b 条 52)
+        // compose directly after the entry bundle.
         let entry = fr_config::builtin_bundle_yaml("web")
             .ok_or_else(|| "the web bundle is absent from this build".to_owned())?;
         let mut layers = vec![
             parse_patch_lines(entry, eval, Path::new("web"), "patches", "fr")
                 .map_err(|error| error.to_string())?,
         ];
+        for extra in fr_config::builtin_bundle_extras("web") {
+            let yaml = fr_config::builtin_bundle_yaml(extra)
+                .ok_or_else(|| format!("built-in bundle {extra} is absent from this build"))?;
+            layers.push(
+                parse_patch_lines(yaml, eval, Path::new(extra), "patches", "fr")
+                    .map_err(|error| error.to_string())?,
+            );
+        }
         if let Some(name) = profile {
             let dir = home.join(fr_config::PROFILES_DIR).join(name);
             if dir.is_dir() {
@@ -617,7 +638,11 @@ impl SettingsEngine {
             ns: ns.to_owned(),
             schema,
             value,
-            base: Value::Null,
+            // The base face (W3-b 移交项三; 用户裁决「快照行 config 即
+            // base」): the boot-layer composition fact — the row's config
+            // before the user layer overrode it (the dsh
+            // `inheritedConfig`; equal to value when no user layer).
+            base: row.base.clone(),
             user: user_config.unwrap_or(Value::Null),
             revision,
         }))

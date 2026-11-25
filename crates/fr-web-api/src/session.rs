@@ -19,7 +19,8 @@
 use serde_json::{Value, json};
 
 use fr_wire::services::{
-    agent, attachments, llm, session_persistence, session_projections, session_title,
+    agent, agent_presets as agent_presets_wire, attachments, llm, session_persistence,
+    session_projections, session_title,
 };
 use fr_wire::web_rpc::{RpcError, RpcResult};
 
@@ -536,12 +537,62 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
         .get("sessionId")
         .and_then(Value::as_str)
         .map_or_else(mint_session_id, str::to_owned);
+    let requested_preset = args.get("agentPreset").and_then(Value::as_str);
+    // The composeAgent chain (W3-b; the dsh agent.ts :387-401 resolve +
+    // :276 conflict + :516-539 blank-reuse select): a named preset
+    // resolves against the registry before anything else; a reuse
+    // candidate rides the blank-reuse select arm.
+    let mut resolved_preset: Option<String> = None;
+    if let Some(requested) = requested_preset {
+        match services.call(
+            agent_presets_wire::SERVICE_NAME,
+            agent_presets_wire::METHOD_READ_DOCUMENT,
+            &json!({ "agentPreset": requested }),
+        ) {
+            // The registry's not-found/invalid refusals ride verbatim (the
+            // adapter projects them); readDocument doubles as the resolve
+            // face (the metadata read the resolve carries).
+            Err(text) => return preset_refusal(&text),
+            Ok(_) => resolved_preset = Some(requested.to_owned()),
+        }
+    }
+    // The reuse candidate's preset chain: a named session whose
+    // turnBoundary shows a started turn refuses a named preset as
+    // `agent-preset/conflict` (the dsh assertPresetApplicable); a blank
+    // reuse whose projection differs selects through the registry
+    // (locked → falls through to a minted session, the dsh reuseLive
+    // arm).
+    if requested_preset.is_some()
+        && let Some(boundary) = projection_state_of(services, &session_id, "turnBoundary")
+    {
+        let started = boundary
+            .get("openTurnStartSeq")
+            .is_some_and(|open| !open.is_null())
+            || boundary
+                .get("lastTurn")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0;
+        if started {
+            return RpcResult::failure(RpcError::new(
+                "agent-preset/conflict",
+                format!(
+                    "the deployment composes no agent preset roster, so session \"{session_id}\" cannot run preset \"{}\"",
+                    resolved_preset.as_deref().unwrap_or_default()
+                ),
+                json!({
+                    "sessionId": session_id,
+                    "requestedPreset": resolved_preset,
+                }),
+            ));
+        }
+    }
     let mut request = json!({
         "sessionId": session_id,
         "cwd": cwd,
         "meta": { "cwd": cwd },
     });
-    if let Some(preset) = args.get("agentPreset").and_then(Value::as_str) {
+    if let Some(preset) = &resolved_preset {
         request["meta"]["agentPreset"] = json!(preset);
     }
     match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &request) {
@@ -553,13 +604,61 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
                 .to_owned();
             let mut value = serde_json::Map::new();
             value.insert("sessionId".to_owned(), json!(created));
-            if let Some(preset) = args.get("agentPreset").and_then(Value::as_str) {
+            if let Some(preset) = &resolved_preset {
                 value.insert("agentPreset".to_owned(), json!(preset));
             }
             RpcResult::value(Value::Object(value))
         }
         Err(error) => internal(format!("failed to create session: {error}")),
     }
+}
+
+/// Reads one projection state through the relay (the blank judgment's
+/// data source; `None` when the relay is absent or the state is null).
+fn projection_state_of(services: &dyn Services, session_id: &str, key: &str) -> Option<Value> {
+    let payload = json!({ "sessionId": session_id, "key": key });
+    let reply = services
+        .call(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &payload,
+        )
+        .ok()?;
+    match reply.get("state") {
+        None | Some(Value::Null) => None,
+        Some(state) => Some(state.clone()),
+    }
+}
+
+/// Projects one registry refusal (the not-found/invalid documents ride
+/// verbatim; a transport failure is `gateway/internal` — the settings
+/// adapter's envelope-unwrapping judgment).
+fn preset_refusal(text: &str) -> RpcResult {
+    let mut candidate = serde_json::from_str::<Value>(text).ok();
+    if let Some(document) = candidate.as_ref()
+        && document.get("error").is_none()
+        && let Some(message) = document.get("message").and_then(Value::as_str)
+        && let Some(position) = message.find("failed: ")
+    {
+        candidate = serde_json::from_str(&message[position + "failed: ".len()..]).ok();
+    }
+    if let Some(error) = candidate
+        .as_ref()
+        .and_then(|document| document.get("error"))
+    {
+        return RpcResult::failure(RpcError::new(
+            error
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or(fr_wire::web_rpc::CODE_INTERNAL),
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the preset registry refused"),
+            error.get("details").cloned().unwrap_or_else(|| json!({})),
+        ));
+    }
+    internal(format!("failed to resolve the agent preset: {text}"))
 }
 
 /// Renames one session through the title service (the dsh `rename`).

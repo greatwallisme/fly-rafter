@@ -22,6 +22,7 @@ pub mod auth;
 pub mod codes;
 pub mod config;
 pub mod defaults;
+pub mod discovery;
 pub mod file_id;
 pub mod file_store;
 pub mod files_api;
