@@ -1717,8 +1717,11 @@ name = "fr-settings"
 version = "0.1.0"
 dependencies = [
  "dougong-abi",
+ "fr-config",
+ "fr-schema",
  "fr-wire",
  "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]

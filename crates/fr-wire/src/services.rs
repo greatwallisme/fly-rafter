@@ -1725,7 +1725,7 @@ pub mod forwarded_events {
             "settings/document-updated",
             EventMode::Emit,
             None,
-            EventProvision::Dead,
+            EventProvision::NewEmit,
         ),
         entry(
             "schedule/changed",
@@ -2209,6 +2209,30 @@ pub mod settings {
     pub const SERVICE_NAME: &str = "settings";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// The layer view of every assembly row: namespaces, schemas, values,
+    /// revisions (`{}` → `{writable, hasDocument, namespaces:[...]}`).
+    pub const METHOD_LIST_NAMESPACES: u32 = 1;
+    /// Merge a patch into one namespace's stored user section
+    /// (`{ns, patch, expectedRevision?}` → `{value}`).
+    pub const METHOD_UPDATE: u32 = 2;
+    /// Replace one namespace's user section wholesale
+    /// (`{ns, section, expectedRevision?}` → `{value}`).
+    pub const METHOD_REPLACE: u32 = 3;
+    /// Apply path-addressed edits to one namespace's user section
+    /// (`{ns, ops, expectedRevision?}` → `{value}`).
+    pub const METHOD_MUTATE: u32 = 4;
+    /// Materialize the settings document and hand it to the desktop opener
+    /// (`{}` → `{opened:true}`).
+    pub const METHOD_OPEN_DOCUMENT: u32 = 5;
+    /// The forwarded bus event a successful write emits
+    /// (`{ns, revision}`; dsh `settings/document-updated` verbatim).
+    pub const EVENT_DOCUMENT_UPDATED: &str = "settings/document-updated";
+    /// Wire error code: every write refusal that is not a stale revision
+    /// (dsh verbatim).
+    pub const CODE_REJECTED: &str = "settings/rejected";
+    /// Wire error code: the stored revision moved after the caller read it
+    /// (dsh verbatim).
+    pub const CODE_CONFLICT: &str = "settings/conflict";
 }
 
 /// The `'workspace'` service face (owner crate `fr-workspace`,
@@ -2505,24 +2529,23 @@ mod tests {
     #[test]
     fn each_forwarded_event_provision_is_one_of_the_four_kinds() {
         // The provisioning audit (appendix v3 §11.8) classifies every entry; the
-        // five `api-session` notifications are the new emissions this build adds,
-        // and no other entry is minted here.
+        // six new emissions this build adds are minted by named producers —
+        // the five `api-session/*` notifications by `fr-web-api` and the
+        // `settings/document-updated` notification by `fr-settings` (W3-a).
         for row in FORWARDED_EVENTS {
             let new_emit = matches!(row.provision, EventProvision::NewEmit);
-            assert_eq!(
-                new_emit,
-                row.event.starts_with("api-session/"),
-                "{} provisioning",
-                row.event
-            );
+            let minted = row.event.starts_with("api-session/")
+                || row.event == crate::services::settings::EVENT_DOCUMENT_UPDATED;
+            assert_eq!(new_emit, minted, "{} provisioning", row.event);
         }
         let forwarded = FORWARDED_EVENTS
             .iter()
             .filter(|row| row.provision.is_forwarded_emit(row.mode))
             .count();
         // Four live emitters (commands/change, both credentials edges,
-        // goal/activation-changed) + the five new `api-session` notifications.
-        assert_eq!(forwarded, 9, "forwarded emit entries (4 live + 5 new)");
+        // goal/activation-changed) + six new notifications (five
+        // `api-session` + `settings/document-updated`).
+        assert_eq!(forwarded, 10, "forwarded emit entries (4 live + 6 new)");
     }
 }
 

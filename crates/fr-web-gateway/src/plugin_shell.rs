@@ -3483,7 +3483,11 @@ mod tests {
             serde_json::from_str(&super::descriptor_json()).expect("descriptor JSON");
         let listen = document["listen"].as_object().expect("listen map");
         let events = super::broadcast_listened_events();
-        assert_eq!(events.len(), 9, "the live emit whitelist has 9 entries");
+        assert_eq!(
+            events.len(),
+            10,
+            "the live emit whitelist has 10 entries (4 live + 5 api-session + settings)"
+        );
         for (index, event) in events.iter().enumerate() {
             let id = super::EVENT_BROADCAST_BASE + u32::try_from(index).expect("index fits u32");
             assert_eq!(

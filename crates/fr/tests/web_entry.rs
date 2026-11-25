@@ -339,6 +339,132 @@ fn web_descriptor_graph_has_no_web_cycle() {
     );
 }
 
+/// W3-a scenario: the real boot registers the five `settings` descriptors and a
+/// `settings/describe` call reaches the `fr-settings` engine through the
+/// adapter (the namespace activation pin this slice's contract binds).
+#[test]
+fn web_assembly_registers_settings_descriptors() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("settings-descriptors");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let envelope = serde_json::json!({
+            "type": "client-request",
+            "rpcId": "probe-settings",
+            "method": "settings/describe",
+            "payload": { "args": {} }
+        })
+        .to_string();
+        let request = fr_wire::web::RouteRequest {
+            method: "POST".to_owned(),
+            path: "/api/settings/describe".to_owned(),
+            query: String::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: fr_wire::base64::encode_base64(envelope.as_bytes()),
+            peer: Some(serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" })),
+        };
+        let payload = serde_json::to_vec(&request).expect("request JSON");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let result = loop {
+            let reply = gateway
+                .call(
+                    fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                    payload.clone(),
+                )
+                .await
+                .expect("rpc-dispatch answers");
+            let reply: fr_wire::web::RouteReply =
+                serde_json::from_slice(&reply).expect("route reply JSON");
+            let body = fr_wire::base64::decode_base64(&reply.body).expect("body base64");
+            let document: serde_json::Value =
+                serde_json::from_slice(&body).expect("body JSON");
+            let code = document["result"]["error"]["code"].as_str();
+            if code != Some("gateway/invocation-unavailable") {
+                break document;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the settings descriptors register within the window: {document}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        // The call reached the adapter and the engine answered the layer view
+        // (writable + hasDocument + the namespaces array), never the
+        // "no descriptor" refusal and never a fabricated value.
+        assert_eq!(result["type"], "server-response");
+        assert_eq!(result["rpcId"], "probe-settings");
+        assert_eq!(result["result"]["ok"], true, "{result}");
+        assert_eq!(result["result"]["value"]["writable"], true, "{result}");
+        assert_eq!(result["result"]["value"]["hasDocument"], true, "{result}");
+        assert!(
+            result["result"]["value"]["namespaces"].is_array(),
+            "describe answers the namespaces array: {result}"
+        );
+        // The write path rides the same seat: a real settings/update with a
+        // payload must pass the exact-named-args gate (the descriptor declares
+        // ns/patch/expectedRevision) and reach the engine. The engine answers
+        // settings/rejected for the unknown namespace — proving the payload
+        // crossed the gate with its fields intact.
+        let write_document = dispatch_settings_update(&gateway, "no-such-row").await;
+        let code = write_document["result"]["error"]["code"].as_str();
+        assert_eq!(
+            code,
+            Some("settings/rejected"),
+            "the write payload crossed the gate and the engine refused the namespace: {write_document}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
+/// Dispatches one `settings/update` probe through the live gateway's `/api`
+/// seat and returns the reply document (the write-path gate check shares it).
+async fn dispatch_settings_update(gateway: &Invoker, ns: &str) -> serde_json::Value {
+    let envelope = serde_json::json!({
+        "type": "client-request",
+        "rpcId": "probe-settings-write",
+        "method": "settings/update",
+        "payload": { "args": { "ns": ns, "patch": { "x": 1 } } }
+    })
+    .to_string();
+    let request = fr_wire::web::RouteRequest {
+        method: "POST".to_owned(),
+        path: "/api/settings/update".to_owned(),
+        query: String::new(),
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: fr_wire::base64::encode_base64(envelope.as_bytes()),
+        peer: Some(
+            serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" }),
+        ),
+    };
+    let payload = serde_json::to_vec(&request).expect("write JSON");
+    let reply = gateway
+        .call(
+            fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+            payload,
+        )
+        .await
+        .expect("rpc-dispatch answers");
+    let reply: fr_wire::web::RouteReply = serde_json::from_slice(&reply).expect("route reply JSON");
+    let body = fr_wire::base64::decode_base64(&reply.body).expect("body base64");
+    serde_json::from_slice(&body).expect("body JSON")
+}
+
 /// The twelve web row ids (the loader document keys rows by id; appendix
 /// v3 §9.1 B-case).
 const WEB_ROW_IDS: &[&str] = &[

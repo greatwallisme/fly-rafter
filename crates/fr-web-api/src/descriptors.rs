@@ -37,6 +37,14 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("skills", "list"),
     ("fileReferences", "list"),
     ("fileUploads", "upload"),
+    // The settings namespace (W3-a). The gateway's exact-named-args gate is a
+    // strict key set (undeclared keys refuse), so the write rows declare the
+    // payload fields they accept; the engine still validates the values.
+    ("settings", "describe"),
+    ("settings", "update"),
+    ("settings", "replace"),
+    ("settings", "mutate"),
+    ("settings", "openSettingsDocument"),
 ];
 
 /// One stream endpoint's live-tail subscription (the adapter's answer to a
@@ -356,6 +364,28 @@ pub fn descriptors() -> Vec<Value> {
 /// dsh `@Remote` signatures — the `agentId`/`sessionId` lookup field and
 /// the session resource).
 fn aux_method_document(namespace: &str, method: &str) -> Value {
+    // The settings write rows declare their payload fields (the gateway's
+    // exact-named-args gate is a strict key set; an undeclared key refuses
+    // before the adapter ever sees the call). `expectedRevision` is the
+    // optional concurrency field on all three write forms.
+    const NS: Param = text("ns", true);
+    const REVISION: Param = any("expectedRevision", false);
+    let settings_params: &[Param] = match method {
+        "update" => &[NS, any("patch", true), REVISION],
+        "replace" => &[NS, any("section", true), REVISION],
+        "mutate" => &[NS, any("ops", true), REVISION],
+        // describe / openSettingsDocument carry no parameters.
+        _ => &[],
+    };
+    if namespace == "settings" {
+        return json!({
+            "namespace": namespace,
+            "method": method,
+            "mode": "unary",
+            "parameters": settings_params.iter().map(param_document).collect::<Vec<_>>(),
+            "cancellation": false,
+        });
+    }
     let (mode, params, session_scoped) = match (namespace, method) {
         ("commands", "list") | ("goals", "get") => ("unary", vec![text("agentId", true)], true),
         // The dsh `catalog()` takes no arguments (its `agentId`-bearing

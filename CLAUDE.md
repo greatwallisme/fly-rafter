@@ -43,12 +43,13 @@ agent-spec requirements plan --knowledge knowledge --specs specs/generated --for
 python3 scripts/check-import-drift.py --apply
 # import 会把 status 重置为 proposed，需重新核准（依据用户确认）：
 agent-spec requirements transition REQ-FR-<ID> --to accepted
-rm -rf specs/generated && agent-spec requirements draft-specs --knowledge knowledge --out specs/generated
-python3 scripts/refine-drafts.py   # 依赖行清理 + PRD 4.5 真实 crate 边界 + 共享 Forbidden
-# 生成器会把需求 id 误写进草稿 frontmatter depends:（该字段只接受 spec 名），必须删除：
-sed -i '/^depends: \[REQ-FR-/d' specs/generated/*.spec.md
-# draft-specs 全量重生成会把 Test 选择器回退为 pending_*；已实现切片须重放幂等绑定脚本：
-python3 scripts/bind-session-tests.py && python3 scripts/bind-config-tests.py   # 重放后核对 lifecycle 基线：既定队列外 0 fail（config time-context 2、session-v4 1）
+# draft-specs 是全量再生（无作用域参数），落盘必须过再生漂移闸（2026-11-25 事故闸，
+# check-import-drift 同级）：--allow-new 点名本切片新草稿；NEVER 直接 rm -rf 后全量落盘
+# （会把 39 份已实现合约重写回 pending_* 草稿形）。DRIFT 清单是信息性（落盘须 --land 逐份
+# 点名，且 --land 只拷点名文件）；STALE/未点名 NEW/点名未发生=闸红。
+python3 scripts/check-draft-specs-drift.py --allow-new <本切片新草稿文件名>
+# 需要落盘新草稿时，闸点名放行后用 --land 拷入（只拷点名文件，其余 39 份在仓为准）：
+python3 scripts/check-draft-specs-drift.py --allow-new <同上> --land <同上>
 agent-spec requirements questions --knowledge knowledge --specs specs/generated --format json   # 反向访谈问题（blocking 才需处理）
 agent-spec trace REQ-FR-<ID> --specs specs/generated --code .                                   # satisfies 追溯与 liveness
 ```

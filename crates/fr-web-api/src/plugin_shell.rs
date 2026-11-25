@@ -49,6 +49,9 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "fs",
     "attachments",
     "session-persistence",
+    // The settings namespace adapter forwards every call to the engine (W3-a);
+    // the dougong undeclared-dependency gate refuses an un-injected require.
+    "settings",
 ];
 
 /// Method selector: face metadata echo.
@@ -349,6 +352,7 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
                 },
             )
         })
+        .or_else(|| crate::settings::dispatch(&services, endpoint, &args))
         .or_else(|| upload_dispatch(state, &services, endpoint, &args))
         .unwrap_or_else(|| {
             fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(

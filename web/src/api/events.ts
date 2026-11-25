@@ -50,6 +50,7 @@ const LIVE_EMIT_EVENTS: readonly string[] = [
   'credentials/record-updated',
   'credentials/reference-updated',
   'goal/activation-changed',
+  'settings/document-updated',
 ]
 
 /** The two waterfall entries (the answerer bridge delivers both). */
@@ -75,7 +76,6 @@ const DEAD_EVENTS: readonly string[] = [
   'plugin-manager/install-log',
   'plugin-manager/install-state',
   'plugin-market/changed',
-  'settings/document-updated',
   'schedule/changed',
 ]
 

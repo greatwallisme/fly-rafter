@@ -24,5 +24,6 @@ pub mod plugin_shell;
 pub mod routes;
 pub mod services;
 pub mod session;
+pub mod settings;
 pub mod upload;
 pub mod wire_link;

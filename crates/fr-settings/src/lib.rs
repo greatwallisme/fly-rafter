@@ -1,9 +1,15 @@
-// Rust guideline compliant 2026-11-23
-//! M5 settings service: namespaces/fields/versions + optimistic-concurrency writes (appendix v3 §8.4/§9.1).
+// Rust guideline compliant 2026-11-25
+//! M5 settings service: namespaces/fields/versions + optimistic-concurrency
+//! writes (appendix v3 §8.4/§9.1; REQ-FR-WEB-SETTINGS).
 //!
-//! W0 skeleton (appendix v3 §12): the artifact registers its provide/inject
-//! shape through the loader descriptor and answers the describe method. The
-//! functional faces land with their own slices (W1-a..W5), each under its own
-//! seven-step contract.
+//! The functional face landed with W3-a: `describe` (the layer view of every
+//! assembly row), `update`/`replace`/`mutate` under `expectedRevision`
+//! optimistic concurrency, `openSettingsDocument` (the 条 49 xdg-open
+//! carrier), and the `settings/document-updated` emit. The engine lives in
+//! [`document`]; the dylib shell in [`plugin_shell`].
 
+pub mod document;
 pub mod plugin_shell;
+
+#[cfg(test)]
+mod tests;
