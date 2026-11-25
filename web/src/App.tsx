@@ -12,25 +12,54 @@
  * fail-closed `unavailable` presentation, never a fabricated success).
  */
 
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import {
+  createInteractionApi,
   createWebClient,
   createWebConnectionRpc,
   ApiError,
   clientTimeZone,
+  downloadSessionExport,
+  saveExportBlob,
   sessionAddress,
   randomUuid,
+  type GoalViewValue,
   type WebClient,
 } from './api/index.ts'
 import { RemoteStreamTerminalError } from './transport/index.ts'
 import { appStore } from './state/app-store.ts'
-import { useAppState } from './state/hooks.ts'
+import { projectionStores } from './state/projections.ts'
+import { useAppState, useProjection } from './state/hooks.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
 import { Composer } from './components/Composer.tsx'
+import { exitPlanModeFace } from './components/PlanChip.tsx'
+import { GoalBar } from './components/GoalBar.tsx'
 import { ApprovalCard, QuestionCard } from './components/QuestionComposer.tsx'
 import { Sidebar } from './components/Sidebar.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import type { WaterfallDelivery } from './transport/index.ts'
+
+/** The goal bar slot (W3-c): renders the strip when the live goal snapshot
+ * exists (the loading tri-state passes straight through — undefined renders
+ * nothing per the dsh GoalBar). */
+function GoalBarSlot(props: {
+  sessionId: string | undefined
+  goal: GoalViewValue | null | undefined
+  activation: 'armed' | 'disarmed' | undefined
+  onGoalRefreshed: (goal: GoalViewValue | null) => void
+}): JSX.Element | null {
+  const interactions = useMemo(() => createInteractionApi(createWebConnectionRpc()), [])
+  if (props.sessionId === undefined) return null
+  return (
+    <GoalBar
+      goal={props.goal}
+      activation={props.activation}
+      interactions={interactions}
+      sessionId={props.sessionId}
+      onGoalRefreshed={props.onGoalRefreshed}
+    />
+  )
+}
 
 /** The composed application. */
 export function App(): JSX.Element {
@@ -81,7 +110,9 @@ export function App(): JSX.Element {
   // snapshot first, live frames appended, terminal recorded (never
   // reconnected). A carrier-class failure before the first frame (the ladder
   // still handshaking) leaves the timeline non-terminal: the loop re-runs
-  // once the connection lands.
+  // once the connection lands. The snapshot's `projections` block seeds the
+  // session's projection store as cached rows (the dsh follow-opening
+  // baseline; a later control stream or frame outranks it).
   useEffect(() => {
     const client = clientRef.current
     if (!created || client === undefined || selectedId === undefined) return
@@ -101,6 +132,7 @@ export function App(): JSX.Element {
               events: frame.records.map((record) => record.event),
               hasMore: frame.hasMore,
             })
+            projectionStores.store(sessionId).applyCached(frame.projections.values)
           } else if (frame.type === 'event') {
             appStore.appendEvent(sessionId, frame.event)
           } else {
@@ -123,9 +155,10 @@ export function App(): JSX.Element {
   }, [created, selectedId, connected])
 
   // The control stream: opened per connection so projection replacement
-  // frames keep flowing. This slice consumes neither baseline rows nor
-  // projection frames (the plan panel lands in W3); the loop only guards a
-  // poison frame from killing the stream silently by recording the terminal.
+  // frames keep flowing. The baseline seeds each session's projection store
+  // as cached rows; a replacement frame applies as sequenced (higher seq
+  // wins, cached yields — the dsh ProjectionValueStore semantics). A poison
+  // frame records the terminal toast instead of killing the stream silently.
   useEffect(() => {
     const client = clientRef.current
     if (!created || client === undefined || !connected) return
@@ -133,7 +166,13 @@ export function App(): JSX.Element {
     void (async () => {
       try {
         for await (const frame of client.streams.control(controller.signal)) {
-          void frame
+          if (frame.type === 'baseline') {
+            for (const [sessionId, block] of Object.entries(frame.value.projections)) {
+              projectionStores.store(sessionId).applyCached(block.values)
+            }
+          } else {
+            projectionStores.store(frame.sessionId).apply(frame.key, frame.value, frame.seq)
+          }
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -218,6 +257,74 @@ export function App(): JSX.Element {
     }
   }, [])
 
+  // The goal activation face (W3-c): the goals.get live read seeds the
+  // badge (armed/disarmed); the `goal/activation-changed` notification
+  // refreshes it in place.
+  const [goalLive, setGoalLive] = useState<{
+    goal: GoalViewValue | null | undefined
+    activation: 'armed' | 'disarmed' | undefined
+  }>({ goal: undefined, activation: undefined })
+  const refreshGoalLive = useCallback(async (sessionId: string): Promise<void> => {
+    const client = clientRef.current
+    if (client === undefined) return
+    try {
+      const reply = await client.interactions.goalsGet({ agentId: sessionId })
+      setGoalLive({ goal: reply.goal, activation: reply.goal?.activation })
+    } catch {
+      // The live read is advisory: a refusal leaves the current snapshot
+      // unchanged (the dsh activation-source catch arm).
+    }
+  }, [])
+  useEffect(() => {
+    if (selectedId !== undefined && connected) void refreshGoalLive(selectedId)
+  }, [selectedId, connected, refreshGoalLive])
+
+  // The `goal/activation-changed` subscription: the registry routes the row
+  // to the timeline sink; this consumer refreshes the activation badge in
+  // place (the dsh activation-source onActivation arm).
+  useEffect(() => {
+    const client = clientRef.current
+    if (!created || client === undefined) return
+    client.setTimelineSink((event, args) => {
+      if (event !== 'goal/activation-changed') return
+      const payload = args[0] as
+        | { sessionId?: string, goal?: { id: string, revision: number, activation: 'armed' | 'disarmed' } }
+        | undefined
+      if (payload === undefined || payload.sessionId !== appStore.getSnapshot().sessions.selectedId) return
+      // The dsh GoalDock gate: the edge overlays only the exact goal
+      // identity it names; a mismatch (a newer revision from another
+      // mutator) leaves the badge undefined until the next live read.
+      setGoalLive((current) => {
+        if (payload.goal === undefined) {
+          // The clear edge: the badge clears and the durable value follows
+          // (the next create re-reads through refreshGoalLive).
+          return { goal: null, activation: undefined }
+        }
+        const matches = current.goal?.id === payload.goal.id
+          && current.goal?.revision === payload.goal.revision
+        return matches
+          ? { goal: current.goal, activation: payload.goal.activation }
+          : { goal: current.goal, activation: undefined }
+      })
+      // A clear (or a mismatched edge) re-reads the live value so a fresh
+      // create is not missed until the next selection change.
+      if (payload.goal === undefined) {
+        const sessionId = appStore.getSnapshot().sessions.selectedId
+        if (sessionId !== undefined) void refreshGoalLive(sessionId)
+      }
+    })
+    return () => { client.setTimelineSink(undefined) }
+  }, [created])
+
+  const exportSession = useCallback(async (sessionId: string) => {
+    const outcome = await downloadSessionExport(sessionId)
+    if (outcome.kind === 'failed') {
+      appStore.toast(outcome.reason)
+      return
+    }
+    saveExportBlob(outcome.filename, outcome.blob)
+  }, [])
+
   // The waterfall cards: one delivery handler routes approval/question by
   // event name; a delivery whose signal aborts settles its card unavailable.
   useEffect(() => {
@@ -296,7 +403,6 @@ export function App(): JSX.Element {
     ?? state.questions[state.questions.length - 1]
   const selectedRow = state.sessions.rows.find((row) => row.sessionId === selectedId)
   const running = selectedRow?.running === true
-
   return (
     <div className="frame" id="frame">
       <Sidebar
@@ -327,12 +433,21 @@ export function App(): JSX.Element {
               {activeQuestion !== undefined
                 ? <QuestionCard card={activeQuestion} onAnswer={answerQuestion} />
                 : null}
+              <GoalBarSlot
+                sessionId={selectedId}
+                goal={goalLive.goal}
+                activation={goalLive.activation}
+                onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
+              />
               <Composer
                 sessionId={selectedId}
                 connection={state.connection}
                 busyError={busyError}
                 prompting={prompting}
                 running={running}
+                plan={usePlanProjection(selectedId)}
+                onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
+                onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
                 onPrompt={(text) => { void submitPrompt(text) }}
                 onCancel={() => { void cancelRun() }}
               />
@@ -343,4 +458,25 @@ export function App(): JSX.Element {
       <Toasts lines={state.toasts} />
     </div>
   )
+}
+
+/** The plan projection hook binding for the composer seat (the W3-c value
+ * source: the per-session store's `plan` client view). */
+function usePlanProjection(sessionId: string | undefined): { active: boolean, pending: boolean } | undefined {
+  const value = useProjection(sessionId, 'plan')
+  if (
+    typeof value === 'object' && value !== null
+    && typeof (value as Record<string, unknown>).active === 'boolean'
+    && typeof (value as Record<string, unknown>).pending === 'boolean'
+  ) {
+    return value as { active: boolean, pending: boolean }
+  }
+  return undefined
+}
+
+/** The exit face factory for the composer seat (the dsh `exitPlanMode`
+ * composition: `/plan off` over the interaction API). */
+function exitPlanModeFaceFactory(sessionId: string | undefined): (() => Promise<string | null>) | undefined {
+  if (sessionId === undefined) return undefined
+  return exitPlanModeFace(createInteractionApi(createWebConnectionRpc()), sessionId)
 }

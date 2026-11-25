@@ -268,26 +268,7 @@ fn web_descriptor_graph_has_no_web_cycle() {
     let stage = compile_stage(&invocation(), home.path(), &ctx, &environment)
         .expect("the web profile compiles");
     assert_eq!(format!("{:?}", stage.entry), "Web");
-    let ids: Vec<&str> = stage
-        .config
-        .plugins
-        .iter()
-        .map(|spec| spec.name.as_str())
-        .collect();
-    for row in WEB_ROW_IDS {
-        assert!(
-            ids.contains(row),
-            "web row id {row} is missing from the compiled composition: {ids:?}"
-        );
-    }
-    for spec in &stage.config.plugins {
-        assert!(
-            matches!(spec.source, dougong_loader::Source::Dylib { .. }),
-            "slot {} must be a dylib source, got {:?}",
-            spec.name,
-            spec.source
-        );
-    }
+    assert_composition_shape(&stage, &ctx);
     let pending: Vec<&str> = stage
         .failures
         .iter()
@@ -337,6 +318,74 @@ fn web_descriptor_graph_has_no_web_cycle() {
         2,
         "fr-web-connection declares exactly one static inject edge: {connection_inject}"
     );
+}
+
+/// The compiled composition shape (the W0 row family + the W3-c preset
+/// convergence): every web row id is a compiled plugin, every plugin is a
+/// dylib artifact, the preset declaration rows converge into the single
+/// registry fiber, and the composed row set still carries the declarations
+/// (the direct-link readers enumerate rows, not compiled plugins).
+fn assert_composition_shape(stage: &fr::assembly::CompileStage, ctx: &EvalContext) {
+    let ids: Vec<&str> = stage
+        .config
+        .plugins
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    for row in WEB_ROW_IDS {
+        assert!(
+            ids.contains(row),
+            "web row id {row} is missing from the compiled composition: {ids:?}"
+        );
+    }
+    for spec in &stage.config.plugins {
+        assert!(
+            matches!(spec.source, dougong_loader::Source::Dylib { .. }),
+            "slot {} must be a dylib source, got {:?}",
+            spec.name,
+            spec.source
+        );
+    }
+    let preset_fibers = stage
+        .config
+        .plugins
+        .iter()
+        .filter(|spec| spec.name == "agent-preset-registry")
+        .count();
+    assert_eq!(
+        preset_fibers, 1,
+        "the registry row is the single fr-agent-preset fiber"
+    );
+    let mut layers = vec![
+        fr_config::parse_patch_lines(
+            fr_config::builtin_bundle_yaml("web").expect("the web bundle is present"),
+            ctx,
+            std::path::Path::new("web"),
+            "patches",
+            "fr",
+        )
+        .expect("the web bundle parses"),
+    ];
+    for extra in fr_config::builtin_bundle_extras("web") {
+        layers.push(
+            fr_config::parse_patch_lines(
+                fr_config::builtin_bundle_yaml(extra).expect("the extra bundle is present"),
+                ctx,
+                std::path::Path::new(extra),
+                "patches",
+                "fr",
+            )
+            .expect("the extra bundle parses"),
+        );
+    }
+    let composed = fr_config::compose(&layers);
+    let composed_ids: Vec<&str> = composed.rows.iter().map(|row| row.id.as_str()).collect();
+    for declaration in WEB_PRESET_DECLARATION_IDS {
+        assert!(
+            composed_ids.contains(declaration),
+            "the preset declaration row {declaration} must stay in the composed row set: {composed_ids:?}"
+        );
+    }
 }
 
 /// W3-a scenario: the real boot registers the five `settings` descriptors and a
@@ -477,13 +526,20 @@ const WEB_ROW_IDS: &[&str] = &[
     "workspace",
     "schedule",
     "agent-preset-registry",
+    "feedback",
+    "office-to-pdf",
+    "plugin-inventory",
+];
+
+/// The preset declaration rows (`preset-*`): same-plugin rows converge into
+/// the registry fiber at compile (the 2026-11-25 one-instance-per-plugin
+/// ruling), so they are composed-row facts, not compiled plugins. The dump
+/// face enumerates the composed rows verbatim.
+const WEB_PRESET_DECLARATION_IDS: &[&str] = &[
     "preset-standard",
     "preset-ptc",
     "preset-minimal",
     "preset-cordis",
-    "feedback",
-    "office-to-pdf",
-    "plugin-inventory",
 ];
 
 /// W2-c1 scenario: after the real boot every `session` method descriptor is
@@ -703,5 +759,138 @@ fn assert_probe_payload(endpoint: &str, document: &serde_json::Value) {
             assert_eq!(providers[0]["settingsNs"], "llm-primary");
         }
         _ => unreachable!("the probe list is closed"),
+    }
+}
+
+/// The plan projection's push chain delivers the client view (the dsh
+/// `ProjectionDefinition.wire.view` cropped pair): a real boot writes one
+/// `plan/mode` record and `session/projections` answers the two-key
+/// `{active, pending}` object — never the host fold state.
+#[test]
+fn web_assembly_serves_the_plan_client_view_shape() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("plan-client-view");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        // Create one session.
+        let created = probe_until_named(&gateway, "probe-w3c-create", "session/create", &serde_json::json!({})).await;
+        assert_eq!(created["result"]["ok"], true, "{created}");
+        let session_id = created["result"]["value"]["sessionId"]
+            .as_str()
+            .expect("the created session id")
+            .to_owned();
+        // Enter plan mode: the `/plan on` command appends the plan/mode
+        // record (the fold flips active).
+        let executed = probe_until_named(
+            &gateway,
+            "probe-w3c-plan",
+            "commands/execute",
+            &serde_json::json!({ "agentId": session_id, "line": "/plan on", "submittedAttachments": [] }),
+        )
+        .await;
+        assert_eq!(executed["result"]["ok"], true, "{executed}");
+        // The projections read answers the client view. The loop waits for
+        // the committed `{active: true}` value: the checkpoint that answers
+        // the read materializes on the push path, so the `/plan on` commit
+        // and the push race by a scheduling step.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let document = loop {
+            let read = probe_until_named(
+                &gateway,
+                "probe-w3c-projections",
+                "session/projections",
+                &serde_json::json!({ "sessionId": session_id }),
+            )
+            .await;
+            let ok = read["result"]["ok"] == true
+                && read["result"]["value"]["values"]["plan"]["active"] == true;
+            if ok {
+                break read;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the plan projection lands within the window: {read}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        let plan = &document["result"]["value"]["values"]["plan"];
+        assert_eq!(
+            *plan,
+            serde_json::json!({ "active": true, "pending": false }),
+            "the cropped client view: {document}"
+        );
+        assert_eq!(
+            plan.as_object().expect("the plan object").len(),
+            2,
+            "exactly active+pending: {plan}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
+/// The named probe (one dispatch attempt after the descriptors registered —
+/// the create/projections calls ride the same seat the w3b probe waits for).
+async fn probe_until_named(
+    gateway: &Invoker,
+    rpc_id: &str,
+    endpoint: &str,
+    args: &serde_json::Value,
+) -> serde_json::Value {
+    let envelope = serde_json::json!({
+        "type": "client-request",
+        "rpcId": rpc_id,
+        "method": endpoint,
+        "payload": { "args": args }
+    })
+    .to_string();
+    let request = fr_wire::web::RouteRequest {
+        method: "POST".to_owned(),
+        path: format!("/api/{endpoint}"),
+        query: String::new(),
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: fr_wire::base64::encode_base64(envelope.as_bytes()),
+        peer: Some(
+            serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" }),
+        ),
+    };
+    let payload = serde_json::to_vec(&request).expect("request JSON");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let reply = gateway
+            .call(
+                fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                payload.clone(),
+            )
+            .await
+            .expect("rpc-dispatch answers");
+        let reply: fr_wire::web::RouteReply =
+            serde_json::from_slice(&reply).expect("route reply JSON");
+        let body = fr_wire::base64::decode_base64(&reply.body).expect("body base64");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("body JSON");
+        let code = parsed["result"]["error"]["code"].as_str();
+        if code != Some("gateway/invocation-unavailable") {
+            return parsed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the {endpoint} descriptor registers within the window: {parsed}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }

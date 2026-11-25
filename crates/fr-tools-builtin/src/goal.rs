@@ -21,6 +21,11 @@ pub const GOAL_CHANGE_VERSION: i64 = 1;
 /// The durable change event (dsh `goal/change`; declared at activation).
 pub const CHANGE_EVENT: &str = event_type::GOAL_CHANGE;
 
+/// The process-local activation edge (dsh `goal/activation-changed`;
+/// the forwarded-whitelist Live entry — the gateway broadcasts it to
+/// `$events` where the goal bar refreshes its activation badge).
+pub const ACTIVATION_CHANGED_EVENT: &str = "goal/activation-changed";
+
 /// The projection key (dsh `goal`).
 pub const PROJECTION_KEY: &str = "goal";
 

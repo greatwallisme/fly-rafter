@@ -624,3 +624,197 @@ fn the_wire_table_shape_is_the_28_row_dsh_whitelist() {
         );
     }
 }
+
+// Rule: plan-goal — the W3-c plan chip, goal bar, projection store, and
+// export wiring (REQ-FR-WEB-PLAN-GOAL-3/4/5; the sample geometry anchors
+// and the wire facts, all nodeless source probes).
+// ---------------------------------------------------------------------------
+
+/// The plan chip and the goal bar carry the sample-page geometry class
+/// anchors verbatim (sample index.html 474-490 / 614-622; the
+/// plan-goal.css sheet is a byte-for-byte transcript of the sample's
+/// planChip + goalDock families), and the projection store rides the dsh
+/// `ProjectionValueStore` semantics (sequenced beats cached).
+#[test]
+fn the_web_components_contract_pins_the_plan_chip_anchors() {
+    let chip = read_web("src/components/PlanChip.tsx");
+    for anchor in [
+        "planChipWrap",
+        "planChip",
+        "planChipGlyph",
+        "planRest",
+        "planExit",
+        "计划",
+        "计划模式已开启，点击退出",
+        // The dsh visibility judgment: `pending ? !active : active`; an
+        // absent value renders nothing (capability absent, never a guess).
+        "props.plan.pending ? !props.plan.active : props.plan.active",
+        "if (props.plan === undefined) return null",
+        // The exit rides `/plan off` over `commands.execute` (the dsh
+        // `exitPlanMode` chain), the failure line stays presented.
+        "'/plan off'",
+        "submittedAttachments: []",
+    ] {
+        assert!(chip.contains(anchor), "the plan chip must carry {anchor}");
+    }
+    // The projection-store semantics live in the TS face the chip reads.
+    let store = read_web("src/state/projections.ts");
+    for anchor in [
+        "'sequenced'",
+        "'cached'",
+        "seq <= row.seq",
+        // A cached write never lands over a sequenced row.
+        "?.kind === 'sequenced') continue",
+    ] {
+        assert!(
+            store.contains(anchor),
+            "the projection store must carry {anchor}"
+        );
+    }
+    // The control stream applies sequenced; the baselines/snapshots seed
+    // cached (the value-source wiring in App).
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains(".apply(frame.key, frame.value, frame.seq)")
+            && app.contains(".applyCached(frame.projections.values)"),
+        "the control/follow value sources must feed the projection store"
+    );
+    // The sample stylesheet transcript: the planChip family carries the
+    // business-blue chip geometry verbatim.
+    let sheet = read_web("src/styles/plan-goal.css");
+    for rule in [
+        ".planChipWrap {",
+        ".planChip {",
+        "height: 28px;",
+        "min-width: 34px;",
+    ] {
+        assert!(sheet.contains(rule), "plan-goal.css must carry {rule}");
+    }
+    // The sheet is imported by the entry.
+    let main = read_web("src/main.tsx");
+    assert!(
+        main.contains("./styles/plan-goal.css"),
+        "the entry must import the plan-goal sheet"
+    );
+}
+
+/// The goal bar carries the sample `goalDock` family anchors and the dsh
+/// `GoalBar` render judgment (complete/absent render nothing; armed shows
+/// pause; paused or active-disarmed shows resume), the CAS ref rides the
+/// projected `{id,revision}`, and the activation badge consumes the
+/// `goal/activation-changed` subscription filtered by session.
+#[test]
+fn the_web_components_contract_pins_the_goal_bar_anchors() {
+    let bar = read_web("src/components/GoalBar.tsx");
+    for anchor in [
+        "goalDock",
+        "goalBar",
+        "goalGlyph",
+        "goalLabel",
+        "goalObjective",
+        "goalActions",
+        "goalIconBtn",
+        "goalError",
+        "goalEditBar",
+        "goalInlineEditor",
+        // The dsh render judgment (the flat `GoalView` shape).
+        "phase === 'complete'",
+        "goal.id === clearedGoalId",
+        // The dsh zh dictionary copy.
+        "进行中的目标",
+        "已暂停的目标",
+        "受阻的目标",
+        "恢复目标",
+        // The reply-refresh face (the durable value follows the mutation).
+        "onGoalRefreshed",
+        // The IME-safe inline editor (the dsh InlineEditor key face).
+        "isComposing",
+        "keyCode') === 229",
+        "autoFocus",
+        // The CAS face over the goals.* methods.
+        "goalsEdit",
+        "goalsPause",
+        "goalsResume",
+        "goalsClear",
+        // The double-CAS window guard.
+        "pendingRef",
+        // The edit-state reset on a new goal identity.
+        "setClearedGoalId(null)",
+    ] {
+        assert!(bar.contains(anchor), "the goal bar must carry {anchor}");
+    }
+    // The activation subscription: the app filters by the selected session
+    // and refreshes the badge (the dsh activation-source onActivation arm).
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("goal/activation-changed") && app.contains("setTimelineSink"),
+        "the app must subscribe the activation edge through the timeline sink"
+    );
+    assert!(
+        app.contains("goalsGet"),
+        "the badge seed rides the goals.get live read"
+    );
+    // The sample stylesheet transcript: the goalDock family carries the
+    // strip geometry verbatim.
+    let sheet = read_web("src/styles/plan-goal.css");
+    for rule in [
+        ".goalDock {",
+        ".goalBar {",
+        "height: 36px;",
+        ".goalIconBtn {",
+        ".goalInlineEditor {",
+    ] {
+        assert!(sheet.contains(rule), "plan-goal.css must carry {rule}");
+    }
+}
+
+/// The export wiring rides the W1-d exact route (`/api/session.export`
+/// with the same-origin cookie), the failure presents and never downloads,
+/// and the filename falls back to `session-<id>.zip`.
+#[test]
+fn the_web_components_contract_pins_the_export_wiring() {
+    let rpc = read_web("src/api/rpc.ts");
+    for anchor in [
+        "/api/session.export?sessionId=",
+        "encodeURIComponent",
+        "credentials: 'include'",
+        "session-${sessionId}.zip",
+        "content-disposition",
+        "UTF-8''",
+    ] {
+        assert!(
+            rpc.contains(anchor),
+            "the export helper must carry {anchor}"
+        );
+    }
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("downloadSessionExport") && app.contains("saveExportBlob"),
+        "the export action composes the fetch and the browser save faces"
+    );
+    let composer = read_web("src/components/Composer.tsx");
+    assert!(
+        composer.contains("导出会话"),
+        "the composer tools row carries the export entry"
+    );
+}
+
+/// The goal activation subscription reaches the frontend registry: the
+/// events table still covers the 28 dsh names and the live rows register
+/// `goal/activation-changed` (the vitest side pins the same count).
+#[test]
+fn the_web_components_contract_pins_the_goal_activation_subscription() {
+    let events = read_web("src/api/events.ts");
+    assert!(
+        events.contains("'goal/activation-changed'"),
+        "the events table must carry the activation edge"
+    );
+    // The vitest face asserts the same subscription facts (the two faces
+    // assert one contract — the W1-e-1 judgment): the edge is subscribed
+    // exactly once within the 12 live rows.
+    let test = read_web("tests/components/plan-goal.test.ts");
+    assert!(
+        test.contains("goal/activation-changed") && test.contains("toHaveLength(1)"),
+        "the vitest face pins the single activation-edge subscription"
+    );
+}

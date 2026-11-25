@@ -450,7 +450,13 @@ folded watermark {existing}",
             return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
         let Some(log) = self.read.cold_read(&id)? else {
-            return Err(format!("session \"{id}\" not found"));
+            // The dsh `materializeCells` answers a fresh log with the
+            // unit's `init` cell, never an absence: a state-of for a
+            // session the persistence layer has not handed a log for is
+            // the fresh-log arm, so the wire form omits the state and the
+            // caller's init reading applies (the plan controller's
+            // `{active: false}` reading).
+            return Ok(serde_json::to_vec(&serde_json::json!({})).unwrap_or_default());
         };
         let state = self.fold.call_fold(&fold, &log, None, None)?;
         let seq = last_event_seq(&log);
@@ -983,16 +989,22 @@ mod tests {
             json!({})
         );
 
-        // A registered key with no stored log fails closed.
-        let error = service
+        // A registered fold key over a session the persistence layer has no
+        // stored log for answers the fresh-log arm (the dsh
+        // `materializeCells` init reading): the omitted-state reply, and
+        // the caller's init reading applies.
+        let reply = service
             .serve(
                 METHOD_STATE_OF,
                 json!({ "id": "s1", "key": "permissions" })
                     .to_string()
                     .as_bytes(),
             )
-            .expect_err("unknown session");
-        assert_eq!(error, "session \"s1\" not found");
+            .expect("fresh-log arm");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({})
+        );
     }
 
     #[test]

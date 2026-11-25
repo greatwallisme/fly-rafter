@@ -220,25 +220,27 @@ impl PlanController {
         self.narration(session, pending.active)
     }
 
-    /// The logged mode from the `plan` projection.
+    /// The logged mode from the `plan` projection. A session whose `plan`
+    /// cell was never pushed (a fresh log with zero records) reads as the
+    /// unit's `init` state — dsh `stateOf` materializes the init cell before
+    /// answering, so an omitted-state reply is the fresh-log arm
+    /// (`{active: false, ...}`), never a refusal.
     fn logged_active(&self, session: &str) -> Result<bool, String> {
-        let state = self
+        Ok(self
             .seams
             .projection_state(session, PLAN_KEY)?
-            .ok_or_else(|| "plan-mode requires the plan session projection".to_owned())?;
-        Ok(state
-            .get("active")
-            .and_then(Value::as_bool)
+            .and_then(|state| state.get("active").and_then(Value::as_bool))
             .unwrap_or(false))
     }
 
-    /// Whether the `turnBoundary` projection reports an open turn.
+    /// Whether the `turnBoundary` projection reports an open turn. The same
+    /// init-materialization reading: a never-pushed cell means no open turn
+    /// (the fresh-log arm of the blank-session judgment).
     fn has_open_turn(&self, session: &str) -> Result<bool, String> {
-        let state = self
-            .seams
-            .projection_state(session, TURN_BOUNDARY_KEY)?
-            .ok_or_else(|| "plan-mode requires the turnBoundary session projection".to_owned())?;
-        Ok(!state.get("openTurnStartSeq").is_none_or(Value::is_null))
+        let state = self.seams.projection_state(session, TURN_BOUNDARY_KEY)?;
+        Ok(!state
+            .and_then(|state| state.get("openTurnStartSeq").cloned())
+            .is_none_or(|value| value.is_null()))
     }
 
     /// Builds the user-switch narration when the last logged header
@@ -474,10 +476,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_projections_fail_with_the_dsh_text() {
+    fn missing_projections_read_as_the_init_state() {
+        // The dsh `stateOf` materializes the init cell before answering, so
+        // a never-pushed `plan` key reads `{active: false}` (the fresh-log
+        // arm) — `get` answers the inactive state instead of refusing.
         let fake = FakeSeams::default();
         let controller = PlanController::new(Box::new(fake));
-        let error = controller.get("s").expect_err("missing plan");
-        assert_eq!(error, "plan-mode requires the plan session projection");
+        let view = controller.get("s").expect("the init reading");
+        assert_eq!(view, serde_json::json!({ "active": false }));
     }
 }

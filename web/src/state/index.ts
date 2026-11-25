@@ -1,5 +1,4 @@
-/** The application state layer (W1-e-3): the plain observable store and its
- * React bindings. */
+/** The application state layer (W1-e-3; W3-c adds the projection store). */
 
 export {
   AppStore,
@@ -13,3 +12,8 @@ export {
   type TimelineState,
   type ToastLine,
 } from './app-store.ts'
+export {
+  ProjectionStores,
+  ProjectionValueStore,
+  projectionStores,
+} from './projections.ts'

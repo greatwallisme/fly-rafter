@@ -106,7 +106,10 @@
       name: fr-subagent
       config:
         provider: spawn
-
+    # The slash-command face (the web `commands.list/execute` adapters
+    # require it; the tui bundle precedent, W3-c).
+    - id: commands
+      name: fr-commands
     # ---- M5 web rows (appendix v3 §9.1 B-case) ----
     # fr-web owns the entry face (web-startup) and the webServer/webApp
     # services in one artifact. fr-web <-> fr-web-connection consume each

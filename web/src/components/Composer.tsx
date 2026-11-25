@@ -9,6 +9,7 @@
 
 import { useState, type JSX } from 'react'
 import type { ConnectionState } from '../state/app-store.ts'
+import { PlanChip } from './PlanChip.tsx'
 
 /** The composer's presentation inputs. */
 export interface ComposerProps {
@@ -20,6 +21,12 @@ export interface ComposerProps {
   readonly onPrompt: (text: string) => void
   readonly onCancel: () => void
   readonly running: boolean
+  /** The session's `plan` client view (the chip's value source; W3-c). */
+  readonly plan?: { readonly active: boolean, readonly pending: boolean } | undefined
+  /** The `/plan off` exit face (the chip composes it). */
+  readonly onExitPlanMode?: () => Promise<string | null>
+  /** The session-export action (the tools row's export entry; W3-c). */
+  readonly onExport?: () => void
 }
 
 /** The input card (`.inputBarRoot` face). */
@@ -68,7 +75,16 @@ export function Composer(props: ComposerProps): JSX.Element {
               ? <div className="searchStatus" data-error="true">{props.busyError}</div>
               : null}
             <div className="row">
-              <div className="tools" />
+              <div className="tools">
+                {props.plan !== undefined && props.onExitPlanMode !== undefined
+                  ? <PlanChip plan={props.plan} locked={props.prompting} onExitPlanMode={props.onExitPlanMode} />
+                  : null}
+                {props.onExport !== undefined && (
+                  <button type="button" className="chip" aria-label="导出会话" title="导出会话" onClick={() => { props.onExport?.() }}>
+                    导出
+                  </button>
+                )}
+              </div>
               <div className="trailing">
                 {props.running
                   ? (

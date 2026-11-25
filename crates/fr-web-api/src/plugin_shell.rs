@@ -59,6 +59,27 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "credentials",
     "llm",
     "agentPresets",
+    // The session.create/resume chain drives the loop through `agent`
+    // (METHOD_CREATE / METHOD_RESUME); the undeclared gate refuses an
+    // un-injected require the same way.
+    "agent",
+    // The session.projections read walks the projection registry's
+    // checkpoint and view faces (the client-view delivery; W3-c) and the
+    // stored-arm cache view (the projection-cache stored snapshot).
+    "session-projections",
+    "session-projection-cache",
+    // The session namespace's title read (the display title the list rows
+    // and projections pages compose).
+    "session-title",
+    // The interaction/aux namespace require faces (W2-e: the six adapters
+    // forward commands/goals/user-questions/permission-presets/skills plus
+    // the working-directory read for the fileReferences cwd chain).
+    "commands",
+    "goals",
+    "user-questions",
+    "permission-presets",
+    "skills",
+    "working-directory",
 ];
 
 /// Method selector: face metadata echo.

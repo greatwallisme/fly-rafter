@@ -891,7 +891,17 @@ impl ProjectionCells {
     }
 
     /// The full four-key state map for one `update` push (each cell's
-    /// wire rendering matches its fold endpoint's `state` reply).
+    /// value is the unit's INTERNAL fold state — the dsh
+    /// `ProjectionCheckpoint` contract, `val: structuredClone(cell.state)`:
+    /// the host-side readers (the plan controller's narration/policy reads,
+    /// the goal service's projection replay state) consume the same
+    /// state-of/checkpoint faces and need the host keys.
+    ///
+    /// The CLIENT view (the dsh `wire.view` crop: plan cropped to
+    /// `{active, pending}`, goal narrowed to the current projection) is
+    /// applied at the browser delivery edge — the web api's `view_rows`
+    /// projection — not here: cropping at the push would break those
+    /// in-host consumers (the 2026-11-26 code-review correction).
     fn states(&self) -> std::collections::BTreeMap<&'static str, Value> {
         let mut states = std::collections::BTreeMap::new();
         states.insert(crate::todo::PROJECTION_KEY, self.todos.clone());
@@ -3295,6 +3305,13 @@ impl crate::goal_service::GoalSeams for WireGoalSeams {
             .map_err(|error| format!("projection decode failed: {error}"))?;
         Ok(parsed.get("state").cloned())
     }
+
+    fn emit_activation_changed(&self, session: &str, payload: &Value) {
+        let bytes = serde_json::to_string(payload)
+            .unwrap_or_else(|_| json!({ "sessionId": session }).to_string());
+        self.link
+            .emit(crate::goal::ACTIVATION_CHANGED_EVENT, &bytes);
+    }
 }
 
 /// Dispatches one question batch through the registered answerer
@@ -4610,6 +4627,11 @@ fn seed_cells(link: &HostLink, id: &str) -> Option<(ProjectionCells, Value)> {
             .cloned()
             .unwrap_or(Value::Null)
     };
+    // The seed rows carry the unit's INTERNAL fold state (the dsh
+    // `ProjectionCheckpoint` contract — `val: structuredClone(cell.state)`):
+    // the checkpoint persisted the host keys, so the hydrate restores the
+    // full fold directly (the seen/rejection ledger and the plan
+    // bookkeeping survive restarts).
     let goal = crate::goal::GoalProjectionState::from_value(&value_of(crate::goal::PROJECTION_KEY))
         .unwrap_or_default();
     let questions =
@@ -5586,6 +5608,75 @@ mod tests {
             .cells_for("s2")
             .is_some_and(|cells| cells.todos == serde_json::Value::Null);
         assert!(s2_empty, "the new session starts from empty cells");
+    }
+
+    /// The push values are the units' INTERNAL fold states (the dsh
+    /// `ProjectionCheckpoint` contract): the host-side readers (the plan
+    /// controller, the goal service) consume the same cells. The browser
+    /// sees the client views through the delivery-edge crop
+    /// (`fr_wire::delivery_view`), never directly.
+    #[test]
+    fn the_push_values_are_the_host_fold_states() {
+        let cells = super::ProjectionCells {
+            todos: serde_json::json!([{ "content": "a", "status": "pending" }]),
+            goal: crate::goal::GoalProjectionState {
+                current: Some(crate::goal::GoalProjection {
+                    goal: crate::goal::GoalSnapshot {
+                        id: "goal-1".to_owned(),
+                        revision: 2,
+                        objective: "ship".to_owned(),
+                        phase: "active".to_owned(),
+                        max_goal_rounds: 8,
+                        blocked_reason: None,
+                    },
+                    rounds_started: 1,
+                    created_at: 10,
+                    updated_at: 20,
+                }),
+                seen_goal_ids: vec!["goal-0".to_owned()],
+                failure: Some("stale".to_owned()),
+            },
+            questions: crate::user_questions::FoldState::default(),
+            plan: crate::plan_mode::PlanUnitState {
+                active: true,
+                wanted: Some(false),
+                running: None,
+                active_at_last_header: Some(true),
+            },
+        };
+        let states = cells.states();
+        // plan: the host fold state (the delivery edge crops it).
+        assert_eq!(
+            states.get(crate::plan_mode::PROJECTION_KEY),
+            Some(&serde_json::json!({
+                "active": true, "wanted": false, "running": null,
+                "activeAtLastHeader": true,
+            })),
+            "plan pushes the host fold: {:?}",
+            states.get(crate::plan_mode::PROJECTION_KEY)
+        );
+        // goal: the host fold state carrying seen/failure bookkeeping (the
+        // reuse-rejection ledger survives the push, per the dsh checkpoint
+        // contract).
+        let goal_state = states.get(crate::goal::PROJECTION_KEY).expect("goal");
+        assert_eq!(
+            goal_state["current"]["goal"]["id"],
+            serde_json::json!("goal-1")
+        );
+        assert_eq!(goal_state["seenGoalIds"], serde_json::json!(["goal-0"]));
+        // The cleared-goal push carries the default fold (current null).
+        let cleared = super::ProjectionCells {
+            goal: crate::goal::GoalProjectionState::default(),
+            ..cells
+        };
+        let states = cleared.states();
+        assert_eq!(
+            states
+                .get(crate::goal::PROJECTION_KEY)
+                .and_then(|value| value.get("current")),
+            Some(&serde_json::Value::Null),
+            "a cleared goal folds to current null"
+        );
     }
 
     /// A disposed session's cell set leaves the activation table: the

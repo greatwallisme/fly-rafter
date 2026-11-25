@@ -423,7 +423,9 @@ fn projections(services: &dyn Services, args: &Value) -> RpcResult {
 }
 
 /// Runs the projection registry's `view` over stored rows and returns the
-/// `(values, asOfSeq)` pair when non-empty.
+/// `(values, asOfSeq)` pair when non-empty. The values pass through the
+/// client-view crop (the dsh `viewCell` delivery edge): the registry holds
+/// host fold states, the browser sees the wire views.
 fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i64)> {
     let rows = rows.filter(|value| value.is_object())?;
     let reply = services
@@ -437,11 +439,18 @@ fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i6
     if values.as_object().is_some_and(serde_json::Map::is_empty) {
         return None;
     }
+    let mut viewed = serde_json::Map::new();
+    for (key, value) in values.as_object().expect("checked object") {
+        viewed.insert(
+            key.clone(),
+            fr_wire::delivery_view::client_view_of(key, value),
+        );
+    }
     let as_of = reply
         .get("asOfSeq")
         .and_then(Value::as_i64)
         .unwrap_or_default();
-    Some((values.clone(), as_of))
+    Some((Value::Object(viewed), as_of))
 }
 
 /// Builds the browser model catalog (the dsh `buildModelCatalog`).

@@ -1673,7 +1673,12 @@ fn projection_changed(state: &ShellState, payload: &Value) -> Result<String, Str
         return serde_json::to_string(&json!({ "delivered": false }))
             .map_err(|error| format!("projection reply encode: {error}"));
     };
-    let value = payload.get("value").cloned().unwrap_or(Value::Null);
+    // The delivery edge applies the client view (the dsh `wire.view` crop):
+    // the change event carries the host fold state, the browser frame
+    // carries the wire view (`plan` cropped, `goal` narrowed).
+    let value = payload.get("value").cloned().map_or(Value::Null, |value| {
+        fr_wire::delivery_view::client_view_of(key, &value)
+    });
     let seq = payload.get("seq").cloned().unwrap_or(Value::Null);
     let frame = json!({
         "type": "projection",
@@ -2699,9 +2704,12 @@ mod tests {
             "the owner sees every session block"
         );
         // A projection change broadcasts a replacement frame to the stream.
+        // The event carries the host fold state; the delivered frame carries
+        // the client view (the `wire.view` crop at the delivery edge).
         let event = serde_json::json!({
             "sessionId": "sess-A", "key": "plan",
-            "value": { "steps": [] }, "seq": 7
+            "value": { "active": true, "wanted": false, "running": null,
+                       "activeAtLastHeader": false }, "seq": 7
         })
         .to_string();
         dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
@@ -2712,18 +2720,26 @@ mod tests {
         assert_eq!(projection["sessionId"], "sess-A");
         assert_eq!(projection["key"], "plan");
         assert_eq!(projection["seq"], 7);
+        assert_eq!(
+            projection["value"],
+            serde_json::json!({ "active": true, "pending": true }),
+            "the client view crop: {projection}"
+        );
     }
 
     #[test]
     fn control_broadcasts_a_replacement_frame_for_a_changed_projection() {
         // The owner path: a projection change on any session is delivered as a
-        // `{type:'projection'}` replacement frame carrying the new value + seq.
+        // `{type:'projection'}` replacement frame carrying the new client
+        // view + seq (the event payload is the host fold state).
         let state = scripeted_stream_state();
         register_control_descriptor(&state);
         open_control(&state, "c1", &owner_peer());
         let _ = poll_frames(&state, &["c1"]); // drain the baseline
         let event = serde_json::json!({
-            "sessionId": "sess-A", "key": "plan", "value": { "steps": [1] }, "seq": 7
+            "sessionId": "sess-A", "key": "plan",
+            "value": { "active": true, "wanted": false, "running": null,
+                       "activeAtLastHeader": false }, "seq": 7
         })
         .to_string();
         dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
@@ -2733,7 +2749,11 @@ mod tests {
         assert_eq!(frame["type"], "projection");
         assert_eq!(frame["sessionId"], "sess-A");
         assert_eq!(frame["key"], "plan");
-        assert_eq!(frame["value"], serde_json::json!({ "steps": [1] }));
+        assert_eq!(
+            frame["value"],
+            serde_json::json!({ "active": true, "pending": true }),
+            "the client view crop: {frame}"
+        );
         assert_eq!(frame["seq"], 7);
     }
 

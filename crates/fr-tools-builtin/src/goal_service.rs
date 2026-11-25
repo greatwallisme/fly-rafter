@@ -113,6 +113,17 @@ pub trait GoalSeams: std::fmt::Debug + Send + Sync {
     ///
     /// The relay or decode refusal text.
     fn projection_state(&self, session: &str, key: &str) -> Result<Option<Value>, String>;
+
+    /// Publishes one process-local activation edge (the dsh
+    /// `ctx.emit('goal/activation-changed', payload)` face; the shell
+    /// layer holds the copied emit vtable — the service layer has no
+    /// emit seam, so the notification failure text surfaces here and
+    /// is dropped by the caller: the payload is advisory and the next
+    /// read compensates).
+    ///
+    /// The default arm drops the edge (the tool-body and test hosts
+    /// without a bus).
+    fn emit_activation_changed(&self, _session: &str, _payload: &Value) {}
 }
 
 /// The cold-read log the fold consumes (the session-read face shape).
@@ -677,6 +688,7 @@ impl Goals {
         let runtime = states.get_mut(session).expect("the pending entry");
         let applied = runtime.pending == Some((landed, activation));
         runtime.pending = None;
+        let previous = runtime.activation;
         runtime.activation = if applied {
             activation
         } else {
@@ -687,7 +699,46 @@ impl Goals {
         };
         let view_activation = runtime.activation;
         drop(states);
+        // The activation edge (dsh `setActivation`: publish only when
+        // the process-local value actually changed, with the exact
+        // current goal identity — the payload omits `goal` when the
+        // projection carries no current goal after a clear).
+        if view_activation != previous {
+            self.publish_activation_edge(session, view_activation);
+        }
         Ok(view_activation)
+    }
+
+    /// Publishes the `goal/activation-changed` payload for one session
+    /// (dsh `setActivation` :496-516): the goal key carries the exact
+    /// current `{id, revision, activation}` when the projection holds
+    /// one; a projection read failure or absent current goal leaves the
+    /// key out (`{sessionId}` alone). A latched projection replay failure
+    /// suppresses the whole edge (the dsh failure arm). The notification
+    /// failure is dropped — the event is advisory and the next `goals.get`
+    /// read compensates.
+    fn publish_activation_edge(&self, session: &str, activation: GoalActivation) {
+        // The dsh `setActivation` failure arm: a latched replay failure
+        // suppresses the whole edge — publishing `{sessionId}` alone would
+        // read as "the goal was cleared" to the badge consumer.
+        let Ok(state) = self.projection(session) else {
+            return;
+        };
+        if state.failure.is_some() {
+            return;
+        }
+        let goal = state.current.map(|current| {
+            json!({
+                "id": current.goal.id,
+                "revision": current.goal.revision,
+                "activation": activation.as_str(),
+            })
+        });
+        let payload = goal.map_or_else(
+            || json!({ "sessionId": session }),
+            |goal| json!({ "sessionId": session, "goal": goal }),
+        );
+        self.seams.emit_activation_changed(session, &payload);
     }
 
     /// The next sequence number the session's log will land (the
@@ -779,6 +830,9 @@ mod tests {
     #[derive(Debug, Default)]
     struct FakeSeams {
         logs: std::sync::Mutex<HashMap<String, Vec<Value>>>,
+        /// The captured activation-edge payloads (the emit seam test
+        /// surface).
+        emitted: std::sync::Mutex<Vec<(String, Value)>>,
     }
 
     /// The shared handle (services over one log).
@@ -813,6 +867,13 @@ mod tests {
 
         fn projection_state(&self, _session: &str, _key: &str) -> Result<Option<Value>, String> {
             Ok(None)
+        }
+
+        fn emit_activation_changed(&self, session: &str, payload: &Value) {
+            self.emitted
+                .lock()
+                .expect("emitted lock")
+                .push((session.to_owned(), payload.clone()));
         }
     }
 
@@ -1147,6 +1208,194 @@ mod tests {
                 .starts_with("goal replay failed at session event 9:"),
             "{}",
             error.message
+        );
+    }
+
+    #[test]
+    fn the_activation_edge_publishes_on_actual_changes_only() {
+        let seams = SharedSeams::default();
+        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
+        let created = service
+            .create(
+                "s1",
+                &CreateGoalRequest {
+                    objective: "ship it".to_owned(),
+                    max_goal_rounds: None,
+                },
+            )
+            .expect("create");
+        // The create flipped Disarmed -> Armed: one edge with the goal
+        // identity and the armed activation.
+        let reference = GoalRef {
+            id: created.snapshot.id.clone(),
+            revision: created.snapshot.revision,
+        };
+        let emitted = seams.emitted.lock().expect("lock").clone();
+        assert_eq!(emitted.len(), 1, "{emitted:?}");
+        assert_eq!(emitted[0].0, "s1");
+        assert_eq!(
+            emitted[0].1,
+            json!({
+                "sessionId": "s1",
+                "goal": {
+                    "id": created.snapshot.id,
+                    "revision": 1,
+                    "activation": "armed",
+                },
+            })
+        );
+        // An edit that preserves the activation publishes nothing.
+        service
+            .edit(
+                "s1",
+                &reference,
+                &EditGoalRequest {
+                    objective: Some("reworded".to_owned()),
+                    max_goal_rounds: None,
+                },
+            )
+            .expect("edit");
+        assert_eq!(seams.emitted.lock().expect("lock").len(), 1);
+        // The pause flips Armed -> Disarmed: one edge with the new
+        // revision and the disarmed activation.
+        let edited = service
+            .get("s1")
+            .expect("get")
+            .expect("current goal after edit");
+        let paused_id = edited.snapshot.id.clone();
+        service
+            .pause(
+                "s1",
+                &GoalRef {
+                    id: edited.snapshot.id,
+                    revision: edited.snapshot.revision,
+                },
+            )
+            .expect("pause");
+        let emitted = seams.emitted.lock().expect("lock").clone();
+        assert_eq!(emitted.len(), 2, "{emitted:?}");
+        assert_eq!(
+            emitted[1].1,
+            json!({
+                "sessionId": "s1",
+                "goal": {
+                    "id": paused_id,
+                    "revision": edited.snapshot.revision + 1,
+                    "activation": "disarmed",
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn clearing_the_goal_publishes_the_session_only_payload() {
+        let seams = SharedSeams::default();
+        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
+        let created = service
+            .create(
+                "s1",
+                &CreateGoalRequest {
+                    objective: "ship it".to_owned(),
+                    max_goal_rounds: None,
+                },
+            )
+            .expect("create");
+        // Clear straight from armed: the commit disarms (armed ->
+        // disarmed flips) and the projection loses its current goal, so
+        // the payload carries no goal key (dsh `... : {} : {goal}`
+        // spread over the absent view). A clear from an already
+        // disarmed state publishes nothing — the dsh setActivation
+        // gate (`if (runtime.activation === activation) return`).
+        service
+            .clear(
+                "s1",
+                &GoalRef {
+                    id: created.snapshot.id,
+                    revision: created.snapshot.revision,
+                },
+            )
+            .expect("clear");
+        let emitted = seams.emitted.lock().expect("lock").clone();
+        assert_eq!(emitted.len(), 2, "{emitted:?}");
+        assert_eq!(emitted[1].1, json!({ "sessionId": "s1" }));
+        // A recreate after the clear flips Disarmed -> Armed once more
+        // (the third edge, carrying the new identity); the final clear
+        // from that armed state is a fourth flip — a genuinely silent
+        // disarmed->disarmed clear needs the pause-first sequence, which
+        // `the_activation_edge_publishes_on_actual_changes_only` covers
+        // through its edit (no-op) arm.
+        let second = service
+            .create(
+                "s1",
+                &CreateGoalRequest {
+                    objective: "again".to_owned(),
+                    max_goal_rounds: None,
+                },
+            )
+            .expect("create");
+        assert_eq!(seams.emitted.lock().expect("lock").len(), 3);
+        service
+            .clear(
+                "s1",
+                &GoalRef {
+                    id: second.snapshot.id,
+                    revision: second.snapshot.revision,
+                },
+            )
+            .expect("second clear");
+        assert_eq!(
+            seams.emitted.lock().expect("lock").len(),
+            4,
+            "the recreate flipped armed -> disarmed once more"
+        );
+    }
+
+    #[test]
+    fn the_first_flip_for_a_cleared_then_recreated_goal_publishes_again() {
+        let seams = SharedSeams::default();
+        let service = Goals::with_clock(Box::new(seams.clone()), fixed_clock(1_000));
+        let first = service
+            .create(
+                "s1",
+                &CreateGoalRequest {
+                    objective: "first".to_owned(),
+                    max_goal_rounds: None,
+                },
+            )
+            .expect("create");
+        service
+            .clear(
+                "s1",
+                &GoalRef {
+                    id: first.snapshot.id,
+                    revision: first.snapshot.revision,
+                },
+            )
+            .expect("clear");
+        // A fresh create after the clear: Disarmed -> Armed again (the
+        // runtime state survived the clear as disarmed), so the edge
+        // publishes for the new identity.
+        let second = service
+            .create(
+                "s1",
+                &CreateGoalRequest {
+                    objective: "second".to_owned(),
+                    max_goal_rounds: None,
+                },
+            )
+            .expect("create");
+        let emitted = seams.emitted.lock().expect("lock").clone();
+        let last = emitted.last().expect("the recreate edge").1.clone();
+        assert_eq!(
+            last,
+            json!({
+                "sessionId": "s1",
+                "goal": {
+                    "id": second.snapshot.id,
+                    "revision": 1,
+                    "activation": "armed",
+                },
+            })
         );
     }
 }

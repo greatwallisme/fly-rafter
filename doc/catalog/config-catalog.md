@@ -53,7 +53,7 @@ Plugins: 40.
 ## `fr-commands`
 
 - 配置行 id：`commands`
-- 出现于 profile：`tui`
+- 出现于 profile：`tui`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。

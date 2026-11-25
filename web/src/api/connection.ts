@@ -24,7 +24,7 @@ import {
   type WaterfallAnswerer,
 } from '../transport/index.ts'
 import { ForwardedEventRegistry } from './events.ts'
-import { createSessionApi, type SessionApi } from './rpc.ts'
+import { createInteractionApi, createSessionApi, type InteractionApi, type SessionApi } from './rpc.ts'
 import { createSessionStreams, type SessionStreams } from './stream.ts'
 
 /** The mux opener type: one authenticated socket per attempt. */
@@ -49,6 +49,8 @@ export interface NotificationSinks {
 export interface WebClient {
   /** The session RPC face. */
   readonly sessions: SessionApi
+  /** The interaction/aux RPC face (commands/goals; W3-c). */
+  readonly interactions: InteractionApi
   /** The session stream face (follow/control mux consumption + page walk). */
   readonly streams: SessionStreams
   /** The mux client (timeline streams open here). */
@@ -61,6 +63,10 @@ export interface WebClient {
   readonly controller: ConnectionController
   /** Register the waterfall card handler (approval/question dispatch). */
   setWaterfallCards(answerer: WaterfallAnswerer | undefined): void
+  /** Replace the timeline-notification sink (the goal bar's activation
+   * refresh; the notifications sink forwards here when the app has not
+   * claimed the job). */
+  setTimelineSink(sink: ((event: string, args: readonly unknown[]) => void) | undefined): void
   /** Stop the ladder and drop every registration. */
   dispose(): void
 }
@@ -83,15 +89,20 @@ export function createWebClient(
   const events = new ClientRemoteEvents(rpc, (endpoint, payload, signal) =>
     mux.open(endpoint, payload, signal))
   let cards: WaterfallAnswerer | undefined
+  let timeline: ((event: string, args: readonly unknown[]) => void) | undefined
+  let controller: ConnectionController | undefined
   const registry = new ForwardedEventRegistry(
     (event, listener) => events.subscribe(event, listener),
     (event, args) => { notifications.onSessionListEmit?.(event, args) },
-    (event, args) => { notifications.onTimelineEmit?.(event, args) },
+    (event, args) => {
+      if (timeline !== undefined) timeline(event, args)
+      else notifications.onTimelineEmit?.(event, args)
+    },
     (delivery) => {
       if (cards !== undefined) cards(delivery)
     },
   )
-  const controller = new ConnectionController(
+  controller = new ConnectionController(
     events.generationSource,
     {
       ...sinks,
@@ -108,6 +119,7 @@ export function createWebClient(
   )
   return {
     sessions: createSessionApi(rpc),
+    interactions: createInteractionApi(rpc),
     streams: createSessionStreams(mux, rpc),
     mux,
     events,
@@ -116,6 +128,9 @@ export function createWebClient(
     setWaterfallCards(answerer) {
       cards = answerer
       events.setWaterfallAnswerer(answerer)
+    },
+    setTimelineSink(sink) {
+      timeline = sink
     },
     dispose() {
       registry.dispose()

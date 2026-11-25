@@ -240,6 +240,55 @@ fn projections_read_the_live_checkpoint_block() {
 }
 
 #[test]
+fn the_projections_read_serves_the_client_view_values() {
+    // The registry already holds client-view values (the push chain
+    // renders them — `plan` cropped, `goal` narrowed); the read face
+    // must deliver them verbatim, no re-shaping (the dsh snapshot()
+    // contract: each value passes its unit's viewSchema before
+    // leaving).
+    let services = Scripted::default()
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_CHECKPOINT,
+            Ok(json!({
+                "rows": {
+                    "plan": { "ver": 3, "seq": 7, "val": {
+                        "active": true, "wanted": null, "running": null,
+                        "activeAtLastHeader": false,
+                    } },
+                    "goal": { "ver": 6, "seq": 7, "val": { "current": null } },
+                },
+            })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_VIEW,
+            Ok(json!({
+                "values": {
+                    "plan": {
+                        "active": true, "wanted": null, "running": null,
+                        "activeAtLastHeader": false,
+                    },
+                    "goal": { "current": null },
+                },
+                "asOfSeq": 7,
+            })),
+        );
+    let result = value(run(&services, "projections", &json!({ "sessionId": "s1" })));
+    assert_eq!(
+        result["values"]["plan"],
+        json!({ "active": true, "pending": false })
+    );
+    assert_eq!(result["values"]["goal"], json!(null));
+    let plan = result["values"]["plan"].as_object().expect("plan object");
+    assert_eq!(
+        plan.len(),
+        2,
+        "the cropped view has exactly active+pending: {plan:?}"
+    );
+}
+
+#[test]
 fn projections_answer_null_for_an_absent_session() {
     let services = Scripted::default()
         .with(
@@ -1044,23 +1093,29 @@ fn control_opens_with_a_baseline_of_every_visible_session() {
         .with(
             session_projections::SERVICE_NAME,
             session_projections::METHOD_CHECKPOINT,
-            Ok(json!({"rows": {"plan": {"ver": 1, "seq": 4, "val": {"steps": []}}}})),
+            Ok(json!({"rows": {"plan": {"ver": 1, "seq": 4, "val": {
+                "active": false, "wanted": null, "running": null,
+                "activeAtLastHeader": false,
+            }}}})),
         )
         .with(
             session_projections::SERVICE_NAME,
             session_projections::METHOD_VIEW,
-            Ok(json!({"values": {"plan": {"steps": []}}, "asOfSeq": 4})),
+            Ok(json!({"values": {"plan": {
+                "active": false, "wanted": null, "running": null,
+                "activeAtLastHeader": false,
+            }}, "asOfSeq": 4})),
         );
     let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
     let blocks = blocks.as_object().expect("projections is an object");
     assert_eq!(blocks.len(), 2, "every visible session gets a block");
     assert_eq!(
         blocks["s1"],
-        json!({"asOfSeq": 4, "values": {"plan": {"steps": []}}})
+        json!({"asOfSeq": 4, "values": {"plan": {"active": false, "pending": false}}})
     );
     assert_eq!(
         blocks["s2"],
-        json!({"asOfSeq": 4, "values": {"plan": {"steps": []}}})
+        json!({"asOfSeq": 4, "values": {"plan": {"active": false, "pending": false}}})
     );
 }
 

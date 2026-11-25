@@ -8,6 +8,7 @@ import './styles/dsh-scrollbar.css'
 import './styles/dsh-corner-shape.css'
 import './styles/dsh-focus.css'
 import './styles/theme.css'
+import './styles/plan-goal.css'
 import { App } from './App'
 
 const el = document.getElementById('root')

@@ -678,15 +678,18 @@ mod tests {
         state
             .serve(METHOD_REGISTER, registration.to_string().as_bytes())
             .expect("register");
-        let error = state
+        let reply = state
             .serve(
                 METHOD_STATE_OF,
                 json!({ "id": "s1", "key": "permissions" })
                     .to_string()
                     .as_bytes(),
             )
-            .expect_err("no stored log");
-        assert_eq!(error, "session \"s1\" not found");
+            .expect("fresh-log arm");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).expect("json"),
+            json!({})
+        );
         let requires = host.requires.lock().expect("lock");
         assert_eq!(requires.len(), 1, "only the cold read ran");
         assert_eq!(requires[0].0, "session-persistence");

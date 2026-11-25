@@ -123,6 +123,49 @@ export interface SessionApi {
   cancel(args: { sessionId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>
   /** `session.search`: content search (this build mounts search-disabled). */
   search(args: { query: string }, signal?: AbortSignal): Promise<unknown>
+  /** `session.projections`: one session's client-view projection values. */
+  projections(args: { sessionId: string }, signal?: AbortSignal): Promise<unknown>
+}
+
+/** One goal CAS reference (the dsh `GoalRef`). */
+export interface GoalRef {
+  readonly id: string
+  readonly revision: number
+}
+
+/** One goal view (the dsh `GoalView` FLAT shape: the snapshot fields at the
+ * top level plus the counters/timestamps; `goals.get` and every mutation
+ * answers this). */
+export interface GoalViewValue {
+  readonly id: string
+  readonly revision: number
+  readonly objective: string
+  readonly phase: 'active' | 'paused' | 'blocked' | 'complete'
+  readonly maxGoalRounds: number
+  readonly blockedReason?: { readonly code: string, readonly message: string }
+  readonly roundsStarted: number
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly activation?: 'armed' | 'disarmed'
+}
+
+/** The interaction/aux face the plan chip and the goal bar compose
+ * (the W2-e adapter endpoints over the same `/api` seat). */
+export interface InteractionApi {
+  /** `commands.execute`: an unmatched line answers `null`. */
+  commandsExecute(args: {
+    agentId: string
+    line: string
+    submittedAttachments?: readonly unknown[]
+  }, signal?: AbortSignal): Promise<unknown>
+  /** `goals.get`: the current goal or null. */
+  goalsGet(args: { agentId: string }, signal?: AbortSignal): Promise<{ goal: GoalViewValue | null }>
+  /** `goals.edit`: replace the objective (CAS by ref). */
+  goalsEdit(args: { agentId: string, ref: GoalRef, request: { objective: string } }, signal?: AbortSignal): Promise<{ goal: GoalViewValue }>
+  /** `goals.pause` / `goals.resume` / `goals.clear`. */
+  goalsPause(args: { agentId: string, ref: GoalRef }, signal?: AbortSignal): Promise<{ goal: GoalViewValue }>
+  goalsResume(args: { agentId: string, ref: GoalRef }, signal?: AbortSignal): Promise<{ goal: GoalViewValue }>
+  goalsClear(args: { agentId: string, ref: GoalRef }, signal?: AbortSignal): Promise<Record<string, unknown>>
 }
 
 /** Compose the session API over one caller. */
@@ -134,5 +177,82 @@ export function createSessionApi(rpc: RpcCaller): SessionApi {
     prompt: (request, signal) => callApi<SessionPromptValue>(rpc, 'session/prompt', request, signal),
     cancel: (args, signal) => callApi(rpc, 'session/cancel', args, signal),
     search: (args, signal) => callApi(rpc, 'session/search', args, signal),
+    projections: (args, signal) => callApi(rpc, 'session/projections', args, signal),
+  }
+}
+
+/** Compose the interaction/aux API over one caller. */
+export function createInteractionApi(rpc: RpcCaller): InteractionApi {
+  return {
+    commandsExecute: (args, signal) => callApi(rpc, 'commands/execute', args, signal),
+    goalsGet: (args, signal) => callApi(rpc, 'goals/get', args, signal),
+    goalsEdit: (args, signal) => callApi(rpc, 'goals/edit', args, signal),
+    goalsPause: (args, signal) => callApi(rpc, 'goals/pause', args, signal),
+    goalsResume: (args, signal) => callApi(rpc, 'goals/resume', args, signal),
+    goalsClear: (args, signal) => callApi(rpc, 'goals/clear', args, signal),
+  }
+}
+
+/** One export download outcome (the helper's terminal presentation). */
+export type ExportOutcome =
+  | { readonly kind: 'saved', readonly filename: string, readonly blob: Blob }
+  | { readonly kind: 'failed', readonly reason: string }
+
+/** Downloads one session export through the W1-d exact route (the dsh
+ * `GET /api/session.export?sessionId=...` ZIP; the auth cookie rides
+ * same-origin). A non-2xx presents the failure text — no fabricated
+ * download. `fetchImpl` is the injectable fetch seam (the vitest double
+ * replaces it; production uses the global). The browser download anchor
+ * lives in `saveBlob` (the DOM face; node callers take the blob). */
+export async function downloadSessionExport(
+  sessionId: string,
+  fetchImpl: (input: string, init?: { credentials?: 'include' }) => Promise<Response> = fetch,
+): Promise<ExportOutcome> {
+  let response: Response
+  try {
+    response = await fetchImpl(`/api/session.export?sessionId=${encodeURIComponent(sessionId)}`, {
+      credentials: 'include',
+    })
+  } catch (error) {
+    return { kind: 'failed', reason: error instanceof Error ? error.message : String(error) }
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    return { kind: 'failed', reason: `session.export ${response.status}${text === '' ? '' : `: ${text}`}` }
+  }
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  const plain = /filename="?([^";]+)"?/i.exec(disposition)
+  const filename = utf8?.[1] ?? plain?.[1] ?? `session-${sessionId}.zip`
+  const filenameDecoded = (() => {
+    try {
+      return decodeURIComponent(filename)
+    } catch {
+      return filename
+    }
+  })()
+  try {
+    const blob = await response.blob()
+    return { kind: 'saved', filename: filenameDecoded, blob }
+  } catch (error) {
+    // A truncated body (the proxy-interruption arm) fails the download —
+    // never a fabricated save.
+    return { kind: 'failed', reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Triggers the browser download for one fetched export (the DOM face of
+ * `downloadSessionExport`; a node caller skips this). */
+export function saveExportBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    document.body.append(anchor)
+    anchor.click()
+    anchor.remove()
+  } finally {
+    URL.revokeObjectURL(url)
   }
 }

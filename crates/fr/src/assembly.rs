@@ -711,33 +711,45 @@ pub async fn boot(
 ///
 /// Returns [`BootFatal`] when a slot fails to activate within
 /// [`BOOT_JOIN_BOUND`]; parked slots are left to [`rearm_parked`].
+/// The bounded activation window a non-required row gets before the
+/// tolerance arm applies (the 2026-11-25 W3-c boot-order finding).
+const NON_REQUIRED_WINDOW: Duration = Duration::from_secs(2);
+
 async fn join_tree(
     reconciler: &Reconciler,
     kind: EntryKind,
     deadline: tokio::time::Instant,
 ) -> Result<(), BootFatal> {
     let mut failed: Vec<String> = Vec::new();
+    // The late-provider window (the 2026-11-25 W3-c boot-order finding): a
+    // non-required row spawned before its provider commits parks Pending,
+    // and the provide notification that arrives microseconds later would
+    // converge it — but the old join returned the moment the drive task
+    // settled its *first* (inactive) epoch, so the facts relay raced the
+    // activation and the carrier grant read the row as INACTIVE. Every row
+    // therefore gets one bounded activation window: required rows to the
+    // full deadline, non-required rows to a fixed slice, `wait_active` —
+    // a row that converges inside the window joins as Active; a row whose
+    // providers genuinely never land stays Pending and the tolerance arm
+    // below (PRD 6.3 missing-inject) still applies.
     for (name, entry) in reconciler.live() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if is_required_row(kind, name) {
-            // Required slots must converge: on the multi-thread runtime
-            // fibers commit while other fibers are still spawning, so a
-            // parked drive task's exit is NOT the commit frontier.
-            // `wait_active` rides the fiber's own state transitions (a
-            // commit wakes the parked fiber); only the deadline bounds it.
-            let wait_until = deadline.min(tokio::time::Instant::now() + remaining);
-            match entry.handle.wait_active(wait_until).await {
-                dougong::FiberState::Active => {}
-                state => {
-                    let error = format!("slot did not activate: {state:?}");
-                    failed.push(format!("{name}: {error}"));
-                }
-            }
+        let window = if is_required_row(kind, name) {
+            remaining
         } else {
-            // Non-required slots only join their drive task: a tolerated
-            // park (the PRD 6.3 missing-inject policy) stays Pending
-            // forever by design and must not consume the deadline.
-            let _ = entry.handle.join_with_timeout(remaining).await;
+            remaining.min(NON_REQUIRED_WINDOW)
+        };
+        let wait_until = deadline.min(tokio::time::Instant::now() + window);
+        match entry.handle.wait_active(wait_until).await {
+            dougong::FiberState::Active => {}
+            state if is_required_row(kind, name) => {
+                let error = format!("slot did not activate: {state:?}");
+                failed.push(format!("{name}: {error}"));
+            }
+            // A non-required row that never converged: tolerated (its drive
+            // task has settled — the join arm of the old shape — and the
+            // park is a composition judgment, not a wake race).
+            _ => {}
         }
     }
     if failed.is_empty() {

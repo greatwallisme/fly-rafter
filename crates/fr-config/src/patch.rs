@@ -14,6 +14,7 @@ use crate::source::PathResolver;
 use crate::stack::json_quote;
 use regex::Regex;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -567,6 +568,23 @@ pub fn compile_to_loader_doc<'s>(
 ) -> Result<CompileOutcome> {
     let mut plugins = Vec::new();
     let mut failures = Vec::new();
+    // The one-instance-per-plugin convergence (the 2026-11-25 W3-c ruling
+    // fixing the fr-agent-preset five-fiber duplicate_provide race): the
+    // loader keys live fibers by plugin name and dougong's provide slot
+    // admits one `(service, label)` owner, so a plugin named on several
+    // composed rows must spawn exactly once. The first composed occurrence
+    // (document order, the same order the dump reads) carries the fiber:
+    // its id names the loader spec and its config seeds the activation.
+    // Every later row of the same plugin converges into that fiber and
+    // emits no loader entry — the declaration rows (fr-agent-preset's
+    // preset declarations, the same plugin restated per profile layer)
+    // are row FACTS the direct-link readers enumerate (fr-agent-preset's
+    // registry reads the composed rows, never the loader doc), never
+    // additional fibers. A multi-instance split is not expressible in
+    // fr.patch.yml today (the loader keys live fibers by spec name; the
+    // row parse face rejects unknown row keys, so every composed row of a
+    // plugin shares the first row's fiber).
+    let mut fibered: HashMap<String, String> = HashMap::new();
     for line in lines.iter().filter(|line| !line.disabled) {
         let spec = match resolver.resolve(&line.name) {
             Ok(spec) => spec,
@@ -599,6 +617,13 @@ pub fn compile_to_loader_doc<'s>(
                 continue;
             }
         }
+        if fibered.contains_key(&line.name) {
+            // A later row of an already-fibered plugin stays a pure row
+            // fact: no loader entry (the loader rejects duplicate plugin
+            // names outright).
+            continue;
+        }
+        fibered.insert(line.name.clone(), line.id.clone());
         plugins.push(serde_json::json!({
             "name": line.id,
             "source": { "kind": spec.kind.as_str(), "path": spec.path.display().to_string() },
