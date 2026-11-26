@@ -80,6 +80,9 @@ pub const INJECTED_SERVICES: &[&str] = &[
     "permission-presets",
     "skills",
     "working-directory",
+    // The W4-a roster adapter forwards workspace ten-method reads/writes
+    // and the follow increment poll to the registry plugin.
+    "workspace",
 ];
 
 /// Method selector: face metadata echo.
@@ -102,6 +105,8 @@ pub const METHOD_STREAM_OPEN: u32 = web_api::METHOD_STREAM_OPEN;
 pub const METHOD_SESSION_RESOURCE: u32 = web_api::METHOD_SESSION_RESOURCE;
 /// Method selector: one attach-wait settle read (the W2-e poll).
 pub const METHOD_WAIT_SETTLED: u32 = web_api::METHOD_WAIT_SETTLED;
+/// Method selector: one adapter-tail increment poll (the W4-a poll).
+pub const METHOD_STREAM_POLL: u32 = web_api::METHOD_STREAM_POLL;
 
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
@@ -220,8 +225,39 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_STREAM_OPEN => stream_open(state, payload),
         METHOD_SESSION_RESOURCE => session_resource(payload),
         METHOD_WAIT_SETTLED => wait_settled(state, payload),
+        METHOD_STREAM_POLL => stream_poll(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
+}
+
+/// One adapter-tail increment poll (the W4-a adapter-poll tail): the
+/// gateway hands `{streamId, cursor}` per mux-poll tick and the adapter
+/// forwards to the workspace registry's follow queue. The reply is
+/// `{frames, cursor, closed}` — the frames queued since `cursor`, the
+/// new watermark, and `false` (the workspace generation has no natural
+/// end; the carrier cancels it).
+fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("stream-poll decode: {error}"))?;
+    let cursor = document
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "stream-poll payload requires cursor".to_owned())?;
+    let link = link_of(state)?;
+    let reply = link
+        .require(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_FOLLOW_POLL,
+            &serde_json::to_vec(&json!({ "cursor": cursor }))
+                .map_err(|error| format!("stream-poll encode: {error}"))?,
+        )
+        .map_err(|error| format!("stream-poll require: {error}"))?;
+    let mut parsed: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("stream-poll decode: {error}"))?;
+    if let Some(object) = parsed.as_object_mut() {
+        object.insert("closed".to_owned(), json!(false));
+    }
+    serde_json::to_vec(&parsed).map_err(|error| format!("stream-poll reply encode: {error}"))
 }
 
 /// One access-resource read (`{args:[<args doc>]}` → `{resources:[...]}`): the
@@ -301,6 +337,25 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         endpoint,
         args: &args,
     };
+    // The W4-a roster streams open through the roster adapter: the
+    // `workspace.follow` tail is the adapter-poll subscription (the
+    // registry's increment queue), and `workspaceFiles.changes`
+    // answers the real `watch` refusal (the watch-unsupported arm).
+    if endpoint == "workspace/follow" || endpoint == "workspaceFiles/changes" {
+        let reply = match crate::roster::workspace_stream_dispatch(&services, endpoint, &args) {
+            Some(Ok(open)) => json!({ "frames": open.frames, "tail": open.tail }),
+            Some(Err(error)) => json!({ "error": error }),
+            None => json!({
+                "error": {
+                    "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                    "message": "this build exports no such stream method",
+                    "details": { "endpoint": endpoint },
+                }
+            }),
+        };
+        return serde_json::to_vec(&reply)
+            .map_err(|error| format!("stream-open reply encode: {error}"));
+    }
     // The `userQuestions.attachWait` stream opens through the aux adapter:
     // one status read mints the opening frames (a wait-less call ends
     // immediately), the live tail is the adapter's own poll slice — no
@@ -382,6 +437,7 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         })
         .or_else(|| crate::settings::dispatch(&services, endpoint, &args))
         .or_else(|| crate::config_batch::dispatch(&services, endpoint, &args))
+        .or_else(|| roster_dispatch(&services, endpoint, &args))
         .or_else(|| upload_dispatch(state, &services, endpoint, &args))
         .unwrap_or_else(|| {
             fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::at_endpoint(
@@ -391,6 +447,34 @@ fn rpc_call(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             ))
         });
     serde_json::to_vec(&result).map_err(|error| format!("rpc-call reply encode: {error}"))
+}
+
+/// The W4-a roster namespace dispatcher: `workspace` (ten unary
+/// methods + baseline) and `workspaceFiles` (four read methods). An
+/// owned namespace with an unknown method answers
+/// `gateway/invocation-unavailable` truthfully (the `aux_rpc` judgment).
+fn roster_dispatch(
+    services: &dyn Services,
+    endpoint: &str,
+    args: &Value,
+) -> Option<fr_wire::web_rpc::RpcResult> {
+    let (namespace, method) = fr_wire::web_rpc::parse_endpoint(endpoint)?;
+    let owned = matches!(namespace, "workspace" | "workspaceFiles");
+    let outcome = match namespace {
+        "workspace" => crate::roster::workspace_dispatch(services, method, args),
+        "workspaceFiles" => crate::roster::workspace_files_dispatch(services, method, args),
+        _ => None,
+    };
+    if owned && outcome.is_none() {
+        return Some(fr_wire::web_rpc::RpcResult::failure(
+            fr_wire::web_rpc::RpcError::at_endpoint(
+                fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                endpoint,
+                format!("this build exports no such {namespace} method"),
+            ),
+        ));
+    }
+    outcome
 }
 
 /// The `fileUploads` namespace dispatcher (the W2-f unary face): one

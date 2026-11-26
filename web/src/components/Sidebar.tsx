@@ -9,6 +9,8 @@
 import type { JSX } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
+import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
+import { createWebConnectionRpc } from '../api/index.ts'
 
 /** The sidebar's presentation inputs. */
 export interface SidebarProps {
@@ -22,6 +24,11 @@ export interface SidebarProps {
 
 /** The sidebar column. */
 export function Sidebar(props: SidebarProps): JSX.Element {
+  // The workspace groups face (W4-a): one baseline read per mount; a
+  // refusal leaves the flat list intact (capability absence).
+  const rpc = createWebConnectionRpc()
+  const { baseline } = useWorkspaceBaseline(rpc)
+  const visibleIds = new Set(props.rows.map((row) => row.sessionId))
   return (
     <div className="sidebarCol">
       <div className="sbRoot" id="sidebarRoot">
@@ -80,6 +87,16 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   error={props.error}
                   onSelect={props.onSelect}
                   onSearch={props.onSearch}
+                  workspaceGroups={
+                    baseline === undefined ? undefined : (
+                      <WorkspaceGroups
+                        baseline={baseline}
+                        selectedId={props.selectedId}
+                        onSelect={props.onSelect}
+                        visibleSessionIds={visibleIds}
+                      />
+                    )
+                  }
                 />
                 <div className="fade" aria-hidden="true" />
               </div>

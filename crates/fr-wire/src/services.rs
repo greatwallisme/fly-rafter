@@ -2176,6 +2176,17 @@ pub mod web_api {
     /// `{settled: bool}` — whether the foreground wait has closed (the
     /// stream then ends and the claim releases).
     pub const METHOD_WAIT_SETTLED: u32 = 9;
+    /// One adapter-tail increment poll (the W4-a adapter-poll tail).
+    ///
+    /// The gateway hands `{streamId, cursor}` per mux-poll tick for every
+    /// live `Subscription::Adapter` stream, and the adapter answers
+    /// `{frames: [Value], cursor: u64, closed: bool}` — the frames queued
+    /// since `cursor`, the new watermark, and whether the generation has
+    /// ended (`closed: true` makes the gateway queue the terminal `end`).
+    /// The frames are process-local generator output (a workspace feed's
+    /// domain queue); a cross-dylib call cannot push, so the carrier's
+    /// 16 ms poll is the delivery rhythm.
+    pub const METHOD_STREAM_POLL: u32 = 10;
     /// The path `/api/file` (the inline file/image read).
     pub const PATH_FILE: &str = "/api/file";
     /// The path `/api/session.export` (the session-log ZIP).
@@ -2262,20 +2273,86 @@ pub mod settings {
 
 /// The `'workspace'` service face (owner crate `fr-workspace`,
 /// appendix v3 §8.5: workspace CRUD/follow + workspaceFiles).
+///
+/// Method numbering is the artifact's own space starting past describe
+/// (the settings/agentPresets per-service precedents).
 pub mod workspace {
     /// The provided service name consumers call.
     pub const SERVICE_NAME: &str = "workspace";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// Create or idempotently resolve one Workspace over an existing
+    /// directory (`{path}` → `{workspace, created}`; the dsh `create`).
+    pub const METHOD_CREATE: u32 = 1;
+    /// Initialize or reuse the default Workspace during first-use
+    /// startup (`{documentsDirectory?}` → `{workspace: view | null}`;
+    /// the dsh `initializeDefault`, `null` = the ineligible arm).
+    pub const METHOD_INITIALIZE_DEFAULT: u32 = 2;
+    /// Rename one Workspace to a unique non-blank title
+    /// (`{workspaceId, title}` → `{workspace}`; the dsh `rename`).
+    pub const METHOD_RENAME: u32 = 3;
+    /// Remove one Workspace registration (`{workspaceId}` →
+    /// `{deleted: bool}`; the dsh `delete` domain arm — the Remote
+    /// `not-found` mapping lives in the adapter).
+    pub const METHOD_DELETE: u32 = 4;
+    /// Move one Workspace within the registry display order
+    /// (`{workspaceId, beforeWorkspaceId?}` → `{workspaceIds}`; the
+    /// dsh `insertBefore`).
+    pub const METHOD_INSERT_BEFORE: u32 = 5;
+    /// Move one accounted Session within a Workspace
+    /// (`{workspaceId, sessionId, beforeSessionId?}` → `{workspace}`).
+    pub const METHOD_INSERT_SESSION_BEFORE: u32 = 6;
+    /// Hide one known Session from grouping surfaces
+    /// (`{sessionId}` → `{archivedSessionIds}`).
+    pub const METHOD_ARCHIVE_SESSION: u32 = 7;
+    /// Restore one archived Session (`{sessionId}` →
+    /// `{archivedSessionIds}`).
+    pub const METHOD_UNARCHIVE_SESSION: u32 = 8;
+    /// Add one known unarchived Session to the pin set
+    /// (`{sessionId}` → `{pinnedSessionIds}`).
+    pub const METHOD_PIN_SESSION: u32 = 9;
+    /// Drop one Session's pin (`{sessionId}` → `{pinnedSessionIds}`).
+    pub const METHOD_UNPIN_SESSION: u32 = 10;
+    /// The complete reconnect snapshot (`{}` → the baseline document;
+    /// the dsh `feed.baseline`).
+    pub const METHOD_BASELINE: u32 = 11;
+    /// The follow increment poll (`{cursor: u64}` →
+    /// `{frames: [Value], cursor: u64}` — the frames queued since the
+    /// cursor and the new watermark; the adapter-poll tail's domain
+    /// half).
+    pub const METHOD_FOLLOW_POLL: u32 = 12;
+    /// The follow queue's current watermark without draining (`{}` →
+    /// `{watermark: u64}`; a new follow generation opens its cursor
+    /// here so it never steals another live stream's pending frames).
+    pub const METHOD_FOLLOW_WATERMARK: u32 = 13;
 }
 
 /// The `'workspaceFiles'` service face (owner crate `fr-workspace`,
 /// appendix v3 §8.5: read/readBytes/stat/list/changes).
+///
+/// The dsh shape is one Remote namespace over the shared filesystem;
+/// fr carries it as a second provided service on the same artifact
+/// (the descriptor's `provide` list), so the method space is this
+/// artifact's 3000+ band (the fr-shell terminals precedent).
 pub mod workspace_files {
     /// The provided service name consumers call.
     pub const SERVICE_NAME: &str = "workspaceFiles";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
-    pub const METHOD_DESCRIBE: u32 = 0;
+    pub const METHOD_DESCRIBE: u32 = 3000;
+    /// Read one page of lines from a UTF-8 file (`{scope, path, range?}`
+    /// → `{absolutePath, version, bytes?, offset, text, lines, eof}`;
+    /// the dsh `read`).
+    pub const METHOD_READ: u32 = 3001;
+    /// Read a complete regular file or one byte window
+    /// (`{scope, path, options?}` → `{absolutePath, version, bytes?,
+    /// offset, data, eof}`; the dsh `readBytes`).
+    pub const METHOD_READ_BYTES: u32 = 3002;
+    /// One regular file's identity/size without its content
+    /// (`{scope, path}` → `{absolutePath, version, bytes?}`).
+    pub const METHOD_STAT: u32 = 3003;
+    /// One workspace directory's direct children
+    /// (`{scope, path}` → `{path, entries, truncated}`).
+    pub const METHOD_LIST: u32 = 3004;
 }
 
 /// The `'schedule'` service face (owner crate `fr-schedule`,

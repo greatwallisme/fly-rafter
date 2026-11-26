@@ -438,6 +438,7 @@ mod tests {
                 kind: "file".to_owned(),
                 size: 1024,
                 display_path: "/a.png".to_owned(),
+                version: "v1".to_owned(),
             })),
             read: Some(Ok(vec![0_u8; 1024])),
             max_bytes: 20 * 1024 * 1024,

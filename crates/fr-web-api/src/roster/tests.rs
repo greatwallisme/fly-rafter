@@ -1,0 +1,465 @@
+// Rust guideline compliant 2026-11-26
+//! The roster adapter behavior pins (one contract scenario per Rule;
+//! the scripted `Services` double is the session tests' shape).
+
+use super::*;
+use crate::services::{DirEntryRow, FileInfo, FsTarget};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+/// Unwraps a success reply's value (the tests all answer `value(...)`).
+fn value_of(reply: RpcResult) -> Value {
+    let RpcResult::Ok(success) = reply else {
+        panic!("the call answers the value: {reply:?}");
+    };
+    success.value.expect("the success carries a value")
+}
+
+/// The scripted services double: one recorded call per face.
+#[derive(Debug, Default)]
+struct Scripted {
+    calls: Mutex<Vec<(String, u32)>>,
+    /// The replies by `(service, method)`.
+    replies: BTreeMap<(String, u32), Value>,
+    /// The fs read-text reply.
+    text: Mutex<String>,
+    /// The fs resolve verdict: canonical per path.
+    canonical: Mutex<BTreeMap<String, String>>,
+    directories: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl Scripted {
+    fn with(mut self, service: &str, method: u32, reply: Value) -> Self {
+        self.replies.insert((service.to_owned(), method), reply);
+        self
+    }
+
+    fn with_text(self, text: &str) -> Self {
+        *self.text.lock().unwrap() = text.to_owned();
+        self.with(
+            fs_wire::SERVICE_NAME,
+            fs_wire::METHOD_READ_TEXT,
+            json!({ "text": text }),
+        )
+    }
+
+    fn calls_of(&self, service: &str, method: u32) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, called)| name == service && *called == method)
+            .count()
+    }
+}
+
+impl Services for Scripted {
+    fn fs_resolve(&self, path: &str) -> Result<Result<FsTarget, String>, String> {
+        let canonical = self
+            .canonical
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.to_owned());
+        Ok(Ok(FsTarget {
+            target_key: canonical.clone(),
+            display_path: canonical,
+        }))
+    }
+
+    fn fs_stat(&self, target: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+        let directory = self
+            .directories
+            .lock()
+            .unwrap()
+            .contains(&target.target_key);
+        Ok(Ok(FileInfo {
+            kind: if directory { "directory" } else { "file" }.to_owned(),
+            size: 100,
+            display_path: target.display_path.clone(),
+            version: "v1".to_owned(),
+        }))
+    }
+
+    fn fs_read_bytes(
+        &self,
+        _target: &FsTarget,
+        max_bytes: u64,
+    ) -> Result<Result<Vec<u8>, String>, String> {
+        Ok(Ok(vec![0_u8; max_bytes.min(5) as usize]))
+    }
+
+    fn max_file_bytes(&self) -> u64 {
+        20 * 1024 * 1024
+    }
+
+    fn content_type(&self, _display_path: &str) -> String {
+        "application/octet-stream".to_owned()
+    }
+
+    fn session_export_text(&self, _session_id: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn list_session_headers(&self) -> Result<Vec<crate::services::SessionHeaderRow>, String> {
+        Ok(vec![crate::services::SessionHeaderRow {
+            id: "s1".to_owned(),
+            parent: None,
+        }])
+    }
+
+    fn read_file_attachment(&self, _reference: &Value) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+
+    fn read_image_attachment(&self, _reference: &Value) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+
+    fn fs_list_dir(&self, target: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+        Ok(Ok(vec![
+            DirEntryRow {
+                display_path: format!("{}/crates", target.display_path),
+                kind: "directory".to_owned(),
+            },
+            DirEntryRow {
+                display_path: format!("{}/README.md", target.display_path),
+                kind: "file".to_owned(),
+            },
+        ]))
+    }
+
+    fn call(&self, service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((service.to_owned(), method));
+        Ok(self
+            .replies
+            .get(&(service.to_owned(), method))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+}
+
+// ---- Rule: domain-registry (adapter forwarder + error mapping) ----
+
+#[test]
+fn the_workspace_create_forwards_and_maps_the_invalid_path_error() {
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_CREATE,
+        json!({ "error": "cannot create a Workspace at \"/tmp/file-a\": path is not a directory" }),
+    );
+    let result =
+        workspace_dispatch(&services, "create", &json!({ "path": "/tmp/file-a" })).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the invalid path answers the error: {result:?}");
+    };
+    assert_eq!(failure.error.code, "workspace/invalid-path");
+    assert_eq!(failure.error.details["path"], "/tmp/file-a");
+    assert_eq!(
+        services.calls_of(workspace_wire::SERVICE_NAME, workspace_wire::METHOD_CREATE),
+        1
+    );
+}
+
+#[test]
+fn the_workspace_create_answers_the_view_and_created_flag() {
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_CREATE,
+        json!({
+            "workspace": {
+                "workspaceId": "w1", "path": "/tmp/ws-a", "title": "ws-a",
+                "sessionIds": [], "createdAt": "t", "updatedAt": "t",
+            },
+            "created": true,
+        }),
+    );
+    let result =
+        workspace_dispatch(&services, "create", &json!({ "path": "/tmp/ws-a" })).expect("owned");
+    let reply = value_of(result);
+    assert_eq!(reply["created"], true);
+    assert_eq!(reply["workspace"]["workspaceId"], "w1");
+}
+
+#[test]
+fn the_registry_refusals_map_onto_their_codes() {
+    // name-conflict.
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_RENAME,
+        json!({ "error": "Workspace name 'one' is already in use" }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "rename",
+        &json!({ "workspaceId": "w2", "title": "one" }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the conflict answers the error");
+    };
+    assert_eq!(failure.error.code, "workspace/name-conflict");
+    assert_eq!(failure.error.details["name"], "one");
+    // not-found (reorder).
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_INSERT_BEFORE,
+        json!({ "error": "cannot reorder unknown workspace 'w3'" }),
+    );
+    let result = workspace_dispatch(
+        &services,
+        "insertBefore",
+        &json!({ "workspaceId": "w1", "beforeWorkspaceId": "w3" }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the reorder miss answers the error");
+    };
+    assert_eq!(failure.error.code, "workspace/not-found");
+    assert_eq!(failure.error.details["workspaceId"], "w3");
+    // session/not-found (archive).
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_ARCHIVE_SESSION,
+        json!({ "error": "cannot archive session 's9': live sessions and session persistence hold no such session" }),
+    );
+    let result = workspace_dispatch(&services, "archiveSession", &json!({ "sessionId": "s9" }))
+        .expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the archive miss answers the error");
+    };
+    assert_eq!(failure.error.code, "session/not-found");
+    assert_eq!(failure.error.details["sessionId"], "s9");
+    // pin archived → gateway/bad-request (the dsh mapping).
+    let services = Scripted::default().with(
+        workspace_wire::SERVICE_NAME,
+        workspace_wire::METHOD_PIN_SESSION,
+        json!({ "error": "cannot pin session 's1': the session is archived" }),
+    );
+    let result =
+        workspace_dispatch(&services, "pinSession", &json!({ "sessionId": "s1" })).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the archived pin answers the error");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+}
+
+// ---- Rule: workspace-files ----
+
+#[test]
+fn the_workspace_files_read_cuts_the_requested_line_window() {
+    let services = Scripted::default().with_text("one\ntwo\nthree\nfour\nfive\n");
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "/tmp/ws-a/notes.txt",
+        "range": { "offset": 2, "limit": 3 },
+    });
+    let result = workspace_files_dispatch(&services, "read", &args).expect("owned");
+    let reply = value_of(result);
+    assert_eq!(reply["offset"], 2);
+    assert_eq!(reply["text"], "two\nthree\nfour");
+    assert_eq!(reply["lines"], 3);
+    assert_eq!(reply["eof"], false);
+    assert_eq!(reply["version"], "v1");
+    assert_eq!(reply["absolutePath"], "/tmp/ws-a/notes.txt");
+}
+
+#[test]
+fn the_workspace_files_read_refuses_nul_pages() {
+    let services = Scripted::default().with_text("a\u{0}b");
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "/tmp/ws-a/bin.dat",
+    });
+    let result = workspace_files_dispatch(&services, "read", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the NUL page answers the error");
+    };
+    assert_eq!(failure.error.code, "workspace-file/not-text");
+    assert_eq!(failure.error.details["path"], "/tmp/ws-a/bin.dat");
+}
+
+#[test]
+fn the_workspace_files_list_confines_and_truncates() {
+    // The outside-workspace arm: the contains check refuses.
+    let services = Scripted::default().with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_CONTAINS,
+        json!({ "contained": false }),
+    );
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "/tmp/outside",
+    });
+    let result = workspace_files_dispatch(&services, "list", &args).expect("owned");
+    let RpcResult::Err(failure) = result else {
+        panic!("the escape answers the error");
+    };
+    assert_eq!(failure.error.code, "workspace-file/outside-workspace");
+    assert_eq!(failure.error.details["path"], "/tmp/outside");
+    // The listing arm: the entries carry basenames and kinds.
+    let services = Scripted::default().with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_CONTAINS,
+        json!({ "contained": true }),
+    );
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "",
+    });
+    let result = workspace_files_dispatch(&services, "list", &args).expect("owned");
+    let reply = value_of(result);
+    assert_eq!(reply["truncated"], false);
+    assert_eq!(reply["path"], "");
+    assert_eq!(reply["entries"][0]["name"], "crates");
+    assert_eq!(reply["entries"][0]["type"], "directory");
+    assert_eq!(reply["entries"][1]["name"], "README.md");
+    assert_eq!(reply["entries"][1]["type"], "file");
+}
+
+#[test]
+fn the_workspace_files_read_bytes_serves_window_and_full_file_arms() {
+    // The window arm: the byte range reply rides the fs face script.
+    let services = Scripted::default().with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_READ_BYTE_RANGE,
+        json!({ "bytes": "YWJjZGU=" }),
+    );
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "/tmp/ws-a/blob.bin",
+        "options": { "range": { "offset": 10, "length": 5 } },
+    });
+    let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+    let reply = value_of(result);
+    assert_eq!(reply["offset"], 10);
+    assert!(reply["data"].is_string());
+    // The full-file arm answers under the folded cap (the fs bytes
+    // face rides the same script).
+    let services = services.with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_READ_BYTES,
+        json!({ "bytes": "YWJjZGU=" }),
+    );
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "/tmp/ws-a/small.bin",
+    });
+    let result = workspace_files_dispatch(&services, "readBytes", &args).expect("owned");
+    let reply = value_of(result);
+    assert_eq!(reply["offset"], 0);
+    assert_eq!(reply["eof"], true);
+}
+
+// ---- Rule: changes-real-arm ----
+
+#[test]
+fn the_changes_stream_refuses_with_watch_unsupported() {
+    let services = Scripted::default().with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_CONTAINS,
+        json!({ "contained": true }),
+    );
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "notes.md",
+    });
+    let result = workspace_stream_dispatch(&services, "changes", &args).expect("owned");
+    let Err(error) = result else {
+        panic!("the watch refusal answers the error frame");
+    };
+    assert_eq!(error.code, "workspace-file/watch-unsupported");
+    assert_eq!(error.details["path"], "notes.md");
+}
+
+#[test]
+fn the_changes_stream_refuses_an_outside_directory_before_the_watch() {
+    let services = Scripted::default().with(
+        fs_wire::SERVICE_NAME,
+        fs_wire::METHOD_CONTAINS,
+        json!({ "contained": false }),
+    );
+    let args = json!({
+        "workspaceFileScope": { "sessionId": "s1" },
+        "path": "../outside",
+    });
+    let result = workspace_stream_dispatch(&services, "changes", &args).expect("owned");
+    let Err(error) = result else {
+        panic!("the escape answers the error frame");
+    };
+    assert_eq!(error.code, "workspace-file/outside-workspace");
+    // The watch face was never reached.
+    assert_eq!(
+        services.calls_of(fs_wire::SERVICE_NAME, fs_wire::METHOD_WATCH),
+        0
+    );
+}
+
+// ---- Rule: follow-stream (adapter tail) ----
+
+#[test]
+fn the_workspace_follow_answers_the_baseline_and_the_adapter_tail() {
+    let services = Scripted::default()
+        .with(
+            workspace_wire::SERVICE_NAME,
+            workspace_wire::METHOD_BASELINE,
+            json!({
+                "items": [{ "workspaceId": "w1", "path": "/tmp/ws-a", "title": "ws-a",
+                    "sessionIds": [], "createdAt": "t", "updatedAt": "t" }],
+                "archivedSessionIds": [],
+                "pinnedSessionIds": [],
+            }),
+        )
+        .with(
+            workspace_wire::SERVICE_NAME,
+            workspace_wire::METHOD_FOLLOW_WATERMARK,
+            json!({ "watermark": 7 }),
+        );
+    let result = workspace_stream_dispatch(&services, "follow", &json!({})).expect("owned");
+    let Ok(open) = result else {
+        panic!("the follow answers the open");
+    };
+    // The opening frames carry exactly the baseline: the queue is NOT
+    // drained at open (a new generation must never steal another live
+    // stream's pending frames — the dsh per-generation feed semantics).
+    assert_eq!(open.frames.len(), 1);
+    assert_eq!(open.frames[0]["type"], "baseline");
+    assert_eq!(open.tail["kind"], "adapter");
+    assert_eq!(open.tail["cursor"], 7);
+    assert!(open.tail["streamId"].as_str().is_some());
+}
+
+// ---- The descriptor table pins ----
+
+#[test]
+fn the_descriptor_table_covers_the_w4a_roster_rows() {
+    let documents = crate::descriptors::descriptors();
+    let find = |namespace: &str, method: &str| -> Option<Value> {
+        documents
+            .iter()
+            .find(|document| document["namespace"] == namespace && document["method"] == method)
+            .cloned()
+    };
+    // The workspace rows are unary and global.
+    let create = find("workspace", "create").expect("create descriptor");
+    assert_eq!(create["mode"], "unary");
+    assert!(create.get("resources").is_none(), "workspace is global");
+    // The workspaceFiles rows are session-scoped (the scope lookup
+    // contributes the session resource).
+    let read = find("workspaceFiles", "read").expect("read descriptor");
+    assert_eq!(read["mode"], "unary");
+    assert_eq!(read["resources"]["method"], 8);
+    // The two stream rows carry mode "stream" + cancellation (the
+    // adapter-poll tail; the W4-a ruling).
+    let follow = find("workspace", "follow").expect("follow descriptor");
+    assert_eq!(follow["mode"], "stream");
+    assert_eq!(follow["cancellation"], json!(true));
+    let changes = find("workspaceFiles", "changes").expect("changes descriptor");
+    assert_eq!(changes["mode"], "stream");
+    assert_eq!(changes["resources"]["method"], 8);
+}

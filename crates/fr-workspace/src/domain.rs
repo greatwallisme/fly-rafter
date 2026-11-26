@@ -1,0 +1,350 @@
+// Rust guideline compliant 2026-11-26
+//! The workspace domain (dsh `@deepseek-ai/dsh-workspace`, module for
+//! module; the fr-tools-builtin schedule judgment shape).
+//!
+//! One fr-storage domain (`workspace`, version 2) carries the durable
+//! registry state: the global singleton (`initialized`, the optional
+//! `defaultWorkspaceId`, the display order, the archive and pin sets,
+//! and the two-write recovery marker) plus one `workspaces` table of
+//! `WorkspaceRecord` rows keyed by the generated workspace id. The
+//! record shape mirrors dsh `workspaceRecord` field for field; the
+//! canonical path is the one uniqueness canon (a `fs#resolve` display
+//! path in the fr wire world), and timestamps are ISO-8601 strings.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The fr-storage domain name (the dsh `workspaceDomainSpec.name`).
+pub const DOMAIN_NAME: &str = "workspace";
+
+/// The fr-storage domain version (the dsh `workspaceDomainSpec.version`).
+pub const DOMAIN_VERSION: u32 = 2;
+
+/// The durable workspaces table name.
+pub const DOMAIN_TABLE: &str = "workspaces";
+
+/// The canonical directory of one workspace, its display title, its
+/// ordered session account, and the two ISO-8601 timestamps (the dsh
+/// `WorkspaceRecord`; field order is the durable boundary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRecord {
+    /// The canonical directory path (the create-time canon, never
+    /// rewritten).
+    pub path: String,
+    /// The display title.
+    pub title: String,
+    /// The ordered session account (array order is display order).
+    pub session_ids: Vec<String>,
+    /// ISO-8601 creation instant.
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    /// ISO-8601 last-mutation instant.
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+impl WorkspaceRecord {
+    /// The wire document (the dsh record shape; camelCase keys).
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        serde_json::json!({
+            "path": self.path,
+            "title": self.title,
+            "sessionIds": self.session_ids,
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+        })
+    }
+
+    /// Decodes one stored row (the strict key set the open gate walks;
+    /// a malformed row refuses the open fail-closed).
+    ///
+    /// # Errors
+    ///
+    /// Any missing or mistyped field.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "workspace record is not an object".to_owned())?;
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no path".to_owned())?;
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no title".to_owned())?;
+        let session_ids = object
+            .get("sessionIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "workspace record carries no sessionIds array".to_owned())?;
+        let mut sessions = Vec::with_capacity(session_ids.len());
+        for session in session_ids {
+            sessions.push(
+                session
+                    .as_str()
+                    .ok_or_else(|| "workspace sessionIds entry is not a string".to_owned())?
+                    .to_owned(),
+            );
+        }
+        let created_at = object
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no createdAt".to_owned())?;
+        let updated_at = object
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "workspace record carries no updatedAt".to_owned())?;
+        Ok(Self {
+            path: path.to_owned(),
+            title: title.to_owned(),
+            session_ids: sessions,
+            created_at: created_at.to_owned(),
+            updated_at: updated_at.to_owned(),
+        })
+    }
+}
+
+/// The durable registry state (the dsh `workspaceDomainState`).
+///
+/// The initialized marker, the optional first-use identity, the
+/// display order, the two registry-global session sets, and the
+/// recovery marker. The archived and pinned sets default to empty so
+/// rows written before the fields existed parse unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDomainState {
+    /// The bootstrap completion marker.
+    pub initialized: bool,
+    /// The first-use Workspace identity, retained after deletion.
+    #[serde(rename = "defaultWorkspaceId", skip_serializing_if = "Option::is_none")]
+    pub default_workspace_id: Option<String>,
+    /// The authoritative display order.
+    #[serde(rename = "workspaceIds")]
+    pub workspace_ids: Vec<String>,
+    /// The registry-global archive set (archive order).
+    #[serde(rename = "archivedSessionIds", default)]
+    pub archived_session_ids: Vec<String>,
+    /// The registry-global pin set (most recently pinned first).
+    #[serde(rename = "pinnedSessionIds", default)]
+    pub pinned_session_ids: Vec<String>,
+    /// The interrupted two-write mutation marker.
+    #[serde(rename = "pendingMutation", skip_serializing_if = "Option::is_none")]
+    pub pending_mutation: Option<PendingMutation>,
+}
+
+/// The recoverable two-write mutation marker (the dsh
+/// `workspacePendingMutation` discriminated union).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMutation {
+    /// Which two-write operation was interrupted.
+    pub operation: String,
+    /// The workspace identity the marker covers.
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+}
+
+impl WorkspaceDomainState {
+    /// The empty pre-bootstrap state (the dsh domain `initial`).
+    #[must_use]
+    pub const fn initial() -> Self {
+        Self {
+            initialized: false,
+            default_workspace_id: None,
+            workspace_ids: Vec::new(),
+            archived_session_ids: Vec::new(),
+            pinned_session_ids: Vec::new(),
+            pending_mutation: None,
+        }
+    }
+
+    /// Decodes one stored global document (the open gate; the defaults
+    /// mirror the dsh schema's `.default([])` arms).
+    ///
+    /// # Errors
+    ///
+    /// A missing required field or a wrong shape.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "workspace domain state is not an object".to_owned())?;
+        let initialized = object
+            .get("initialized")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "workspace domain state carries no initialized flag".to_owned())?;
+        let workspace_ids = object
+            .get("workspaceIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "workspace domain state carries no workspaceIds array".to_owned())?;
+        let mut ids = Vec::with_capacity(workspace_ids.len());
+        for id in workspace_ids {
+            ids.push(
+                id.as_str()
+                    .ok_or_else(|| "workspaceIds entry is not a string".to_owned())?
+                    .to_owned(),
+            );
+        }
+        let archived = string_list(object.get("archivedSessionIds"), "archivedSessionIds")?;
+        let pinned = string_list(object.get("pinnedSessionIds"), "pinnedSessionIds")?;
+        let pending = match object.get("pendingMutation") {
+            None | Some(Value::Null) => None,
+            Some(marker) => {
+                let inner = marker
+                    .as_object()
+                    .ok_or_else(|| "pendingMutation is not an object".to_owned())?;
+                let operation = inner
+                    .get("operation")
+                    .and_then(Value::as_str)
+                    .filter(|word| *word == "create" || *word == "delete")
+                    .ok_or_else(|| "pendingMutation.operation is not create|delete".to_owned())?
+                    .to_owned();
+                let workspace_id = inner
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "pendingMutation carries no workspaceId".to_owned())?
+                    .to_owned();
+                Some(PendingMutation {
+                    operation,
+                    workspace_id,
+                })
+            }
+        };
+        Ok(Self {
+            initialized,
+            default_workspace_id: object
+                .get("defaultWorkspaceId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            workspace_ids: ids,
+            archived_session_ids: archived,
+            pinned_session_ids: pinned,
+            pending_mutation: pending,
+        })
+    }
+
+    /// The wire document (the dsh state shape; camelCase keys).
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        let mut object = serde_json::Map::new();
+        object.insert(
+            "initialized".to_owned(),
+            serde_json::json!(self.initialized),
+        );
+        if let Some(default) = &self.default_workspace_id {
+            object.insert("defaultWorkspaceId".to_owned(), serde_json::json!(default));
+        }
+        object.insert(
+            "workspaceIds".to_owned(),
+            serde_json::json!(self.workspace_ids),
+        );
+        object.insert(
+            "archivedSessionIds".to_owned(),
+            serde_json::json!(self.archived_session_ids),
+        );
+        object.insert(
+            "pinnedSessionIds".to_owned(),
+            serde_json::json!(self.pinned_session_ids),
+        );
+        if let Some(pending) = &self.pending_mutation {
+            object.insert(
+                "pendingMutation".to_owned(),
+                serde_json::json!({
+                    "operation": pending.operation,
+                    "workspaceId": pending.workspace_id,
+                }),
+            );
+        }
+        Value::Object(object)
+    }
+}
+
+/// Reads one optional string-array field (the dsh `.default([])` arm).
+fn string_list(value: Option<&Value>, name: &str) -> Result<Vec<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(rows)) => {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                out.push(
+                    row.as_str()
+                        .ok_or_else(|| format!("{name} entry is not a string"))?
+                        .to_owned(),
+                );
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("{name} is not an array")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PendingMutation, WorkspaceDomainState, WorkspaceRecord};
+    use serde_json::json;
+
+    #[test]
+    fn the_record_round_trips_the_dsh_field_set() {
+        let record = WorkspaceRecord {
+            path: "/tmp/ws-a".to_owned(),
+            title: "ws-a".to_owned(),
+            session_ids: vec!["s1".to_owned()],
+            created_at: "2026-11-26T00:00:00.000Z".to_owned(),
+            updated_at: "2026-11-26T00:00:00.000Z".to_owned(),
+        };
+        let value = record.to_value();
+        assert_eq!(value["path"], "/tmp/ws-a");
+        assert_eq!(value["sessionIds"], json!(["s1"]));
+        let decoded = WorkspaceRecord::from_value(&value).expect("decodes");
+        assert_eq!(decoded, record);
+    }
+
+    #[test]
+    fn the_record_decode_refuses_missing_fields() {
+        let error = WorkspaceRecord::from_value(&json!({ "path": "/tmp" }))
+            .expect_err("a path-only row refuses");
+        assert!(error.contains("title"), "{error}");
+    }
+
+    #[test]
+    fn the_state_defaults_the_session_sets_and_decodes_the_marker() {
+        let state = WorkspaceDomainState::from_value(&json!({
+            "initialized": true,
+            "workspaceIds": ["w1"],
+        }))
+        .expect("the minimal state decodes");
+        assert_eq!(state.archived_session_ids, Vec::<String>::new());
+        assert_eq!(state.pinned_session_ids, Vec::<String>::new());
+        assert_eq!(state.pending_mutation, None);
+        let state = WorkspaceDomainState::from_value(&json!({
+            "initialized": false,
+            "workspaceIds": [],
+            "pendingMutation": { "operation": "delete", "workspaceId": "w9" },
+        }))
+        .expect("the marker state decodes");
+        assert_eq!(
+            state.pending_mutation,
+            Some(PendingMutation {
+                operation: "delete".to_owned(),
+                workspace_id: "w9".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_state_refuses_an_unknown_marker_operation() {
+        let error = WorkspaceDomainState::from_value(&json!({
+            "initialized": false,
+            "workspaceIds": [],
+            "pendingMutation": { "operation": "rename", "workspaceId": "w1" },
+        }))
+        .expect_err("an unknown marker operation refuses");
+        assert!(error.contains("create|delete"), "{error}");
+    }
+
+    #[test]
+    fn the_initial_state_serializes_without_optional_keys() {
+        let value = WorkspaceDomainState::initial().to_value();
+        assert!(value.get("defaultWorkspaceId").is_none());
+        assert!(value.get("pendingMutation").is_none());
+        assert_eq!(value["initialized"], false);
+    }
+}

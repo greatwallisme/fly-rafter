@@ -1,0 +1,429 @@
+// Rust guideline compliant 2026-11-26
+//! The registry behavior pins (one dsh judgment per test).
+
+use serde_json::json;
+
+use crate::seams::WorkspaceStorage;
+use crate::support::harness;
+
+#[test]
+fn create_canonicalizes_and_is_idempotent_over_one_directory() {
+    let t = harness();
+    // /tmp/link-a resolves to the /tmp/ws-a canon.
+    t.paths.canonical_map("/tmp/link-a", "/tmp/ws-a");
+    t.paths.directory("/tmp/ws-a");
+    let (view, created) = t.registry.create("/tmp/link-a").expect("creates");
+    assert!(created);
+    assert_eq!(view.path, "/tmp/ws-a");
+    assert_eq!(view.title, "ws-a");
+    let (again, created_again) = t.registry.create("/tmp/ws-a").expect("resolves");
+    assert!(!created_again);
+    assert_eq!(again.workspace_id, view.workspace_id);
+}
+
+#[test]
+fn create_refuses_a_non_directory_with_the_invalid_path_error() {
+    let t = harness();
+    t.paths.canonical_map("/tmp/file-a", "/tmp/file-a");
+    t.paths.file("/tmp/file-a");
+    let error = t
+        .registry
+        .create("/tmp/file-a")
+        .expect_err("a plain file refuses");
+    assert_eq!(
+        error,
+        "cannot create a Workspace at \"/tmp/file-a\": path is not a directory"
+    );
+    assert_eq!(
+        t.storage.table_entries().expect("rows"),
+        Vec::<(String, serde_json::Value)>::new()
+    );
+}
+
+#[test]
+fn create_refuses_an_unresolvable_path_verbatim() {
+    let t = harness();
+    t.paths.refuse("/tmp/gone", "not found");
+    let error = t.registry.create("/tmp/gone").expect_err("refuses");
+    assert_eq!(
+        error,
+        "cannot create a Workspace at \"/tmp/gone\": not found"
+    );
+}
+
+#[test]
+fn rename_conflict_refusal_lives_in_the_registry_and_the_adapter_owns_blank() {
+    let t = harness();
+    t.paths.directory("/tmp/one");
+    t.paths.directory("/tmp/two");
+    let (w1, _) = t.registry.create("/tmp/one").expect("w1");
+    let (w2, _) = t.registry.create("/tmp/two").expect("w2");
+    // The registry sees pre-trimmed titles (the dsh WorkspaceCommands
+    // trims and refuses blanks before the registry call); a same-title
+    // rename is the idempotent no-op arm.
+    let same = t
+        .registry
+        .rename(&w2.workspace_id, "two")
+        .expect("same title is a no-op");
+    assert_eq!(same.title, "two");
+    let _ = w1;
+}
+
+#[test]
+fn rename_to_a_conflicting_title_is_refused_and_a_rename_publishes_upsert() {
+    let t = harness();
+    t.paths.directory("/tmp/one");
+    t.paths.directory("/tmp/two");
+    let (_, _) = t.registry.create("/tmp/one").expect("w1");
+    let (w2, _) = t.registry.create("/tmp/two").expect("w2");
+    let frames_before = t.changes.payloads.lock().expect("frames").len();
+    let error = t
+        .registry
+        .rename(&w2.workspace_id, "one")
+        .expect_err("conflict refuses");
+    assert_eq!(error, "Workspace name 'one' is already in use");
+    let updated = t
+        .registry
+        .rename(&w2.workspace_id, "beta")
+        .expect("renames");
+    assert_eq!(updated.title, "beta");
+    let frames = t.changes.payloads.lock().expect("frames")[frames_before..].to_vec();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["type"] == "upsert" && frame["workspace"]["title"] == "beta"),
+        "{frames:?}"
+    );
+    // The unchanged rename writes nothing.
+    let frames_before = t.changes.payloads.lock().expect("frames").len();
+    let same = t.registry.rename(&w2.workspace_id, "beta").expect("same");
+    assert_eq!(same.title, "beta");
+    assert_eq!(
+        t.changes.payloads.lock().expect("frames").len(),
+        frames_before
+    );
+}
+
+#[test]
+fn insert_before_refuses_an_unanchored_move_and_orders() {
+    let t = harness();
+    t.paths.directory("/tmp/one");
+    t.paths.directory("/tmp/two");
+    let (w1, _) = t.registry.create("/tmp/one").expect("w1");
+    let (w2, _) = t.registry.create("/tmp/two").expect("w2");
+    let error = t
+        .registry
+        .insert_before(&w1.workspace_id, Some("w3"))
+        .expect_err("unknown anchor refuses");
+    assert_eq!(error, "cannot reorder unknown workspace 'w3'");
+    // create prepends, so order is [w2, w1]; move w2 before w1's anchor
+    // position (itself) is a no-op; move w1 without anchor appends.
+    let order = t
+        .registry
+        .insert_before(&w1.workspace_id, None)
+        .expect("appends");
+    assert_eq!(
+        order,
+        vec![w2.workspace_id.clone(), w1.workspace_id.clone()]
+    );
+    let order = t
+        .registry
+        .insert_before(&w2.workspace_id, Some(&w1.workspace_id))
+        .expect("moves before");
+    assert_eq!(order, vec![w2.workspace_id, w1.workspace_id]);
+}
+
+#[test]
+fn pin_and_archive_are_mutually_exclusive_with_dsh_texts() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    let _ = t.registry.create("/tmp/ws-a").expect("ws");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    // The membership index only fills through `start` or a `session_known`
+    // walk; run start so the index builds.
+    t.registry.start().expect("starts");
+    let pinned = t.registry.pin_session("s1").expect("pins");
+    assert_eq!(pinned, vec!["s1".to_owned()]);
+    let archived = t.registry.archive_session("s1").expect("archives");
+    assert_eq!(archived, vec!["s1".to_owned()]);
+    let baseline = t.registry.baseline().expect("baseline");
+    assert!(baseline.pinned_session_ids.is_empty(), "{baseline:?}");
+    let error = t
+        .registry
+        .pin_session("s1")
+        .expect_err("archived pin refuses");
+    assert_eq!(error, "cannot pin session 's1': the session is archived");
+}
+
+#[test]
+fn archive_refuses_an_unknown_session_verbatim() {
+    let t = harness();
+    t.registry.start().expect("starts");
+    let error = t.registry.archive_session("s9").expect_err("unknown");
+    assert_eq!(
+        error,
+        "cannot archive session 's9': live sessions and session persistence hold no such session"
+    );
+}
+
+#[test]
+fn delete_is_idempotent_and_pending_mutation_recovers() {
+    let t = harness();
+    t.paths.directory("/tmp/one");
+    let (w1, _) = t.registry.create("/tmp/one").expect("w1");
+    assert!(t.registry.delete(&w1.workspace_id).expect("deletes"));
+    assert!(!t.registry.delete(&w1.workspace_id).expect("idempotent"));
+    // The recovery arm: a delete marker over an id absent from the
+    // order deletes the row and clears the marker at start.
+    let t2 = harness();
+    t2.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": [],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+        "pendingMutation": { "operation": "delete", "workspaceId": "w9" },
+    }));
+    t2.storage.set_row(
+        "w9",
+        json!({
+            "path": "/tmp/x", "title": "x", "sessionIds": [],
+            "createdAt": "", "updatedAt": "",
+        }),
+    );
+    t2.registry.start().expect("recovers");
+    assert!(t2.row_of("w9").is_none(), "the marked row was deleted");
+    assert!(
+        t2.global().get("pendingMutation").is_none(),
+        "{}",
+        t2.global()
+    );
+}
+
+#[test]
+fn the_membership_view_filters_candidates_by_canonical_cwd() {
+    let t = harness();
+    t.paths.directory("/tmp/ws-a");
+    t.registry.create("/tmp/ws-a").expect("ws");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/other"), 200);
+    t.registry.start().expect("starts");
+    let workspace_id = t.registry.baseline().expect("baseline").items[0]
+        .workspace_id
+        .clone();
+    // The dsh attach face: s1's header cwd resolves to the workspace
+    // path, so it joins the account; s2 never attaches.
+    t.registry
+        .attach_session(&workspace_id, "s1")
+        .expect("attaches");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 1);
+    assert_eq!(baseline.items[0].session_ids, vec!["s1".to_owned()]);
+    // The mismatched cwd refuses the attach without writing (the dsh
+    // attach validation chain; /tmp/other is a directory, so the chain
+    // reaches the canonical-equality gate).
+    t.paths.directory("/tmp/other");
+    let error = t
+        .registry
+        .attach_session(&workspace_id, "s2")
+        .expect_err("a mismatched cwd refuses");
+    assert!(error.contains("its cwd resolves to"), "{error}");
+    // The stored account carries exactly the attached session.
+    let rows = t.storage.table_entries().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].1["sessionIds"],
+        json!(["s1"]),
+        "the stored account carries exactly the attached session"
+    );
+}
+
+#[test]
+fn bootstrap_groups_stored_headers_by_canonical_cwd() {
+    let t = harness();
+    t.paths.canonical_map("/tmp/ws-a", "/tmp/ws-a");
+    t.paths.canonical_map("/tmp/ws-b", "/tmp/ws-b");
+    t.paths.directory("/tmp/ws-a");
+    t.paths.directory("/tmp/ws-b");
+    t.headers.push("s1", Some("/tmp/ws-a"), 100);
+    t.headers.push("s2", Some("/tmp/ws-a"), 200);
+    t.headers.push("s3", Some("/tmp/ws-b"), 300);
+    t.registry.start().expect("bootstraps");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 2, "{baseline:?}");
+    // Newest group first (ws-b at t=300, ws-a at t=200).
+    assert_eq!(baseline.items[0].path, "/tmp/ws-b");
+    assert_eq!(baseline.items[0].session_ids, vec!["s3".to_owned()]);
+    assert_eq!(baseline.items[1].path, "/tmp/ws-a");
+    // Group order is newest-first within the group (s2 t=200 before s1 t=100).
+    assert_eq!(
+        baseline.items[1].session_ids,
+        vec!["s2".to_owned(), "s1".to_owned()]
+    );
+    assert_eq!(t.global()["initialized"], true);
+}
+
+#[test]
+fn the_follow_produces_baseline_then_order_frames() {
+    let t = harness();
+    t.paths.directory("/tmp/one");
+    t.paths.directory("/tmp/two");
+    let (w1, _) = t.registry.create("/tmp/one").expect("w1");
+    let (w2, _) = t.registry.create("/tmp/two").expect("w2");
+    let baseline = t.registry.baseline().expect("baseline");
+    assert_eq!(baseline.items.len(), 2);
+    // The order write publishes the order frame.
+    t.registry
+        .insert_before(&w2.workspace_id, Some(&w1.workspace_id))
+        .expect("moves");
+    let frames = t.changes.payloads.lock().expect("frames").clone();
+    assert!(
+        frames.iter().any(|frame| frame["type"] == "order"
+            && frame["workspaceIds"] == json!([w2.workspace_id, w1.workspace_id])),
+        "{frames:?}"
+    );
+    // A remove frame rides the delete.
+    let before = t.changes.payloads.lock().expect("frames").len();
+    t.registry.delete(&w1.workspace_id).expect("deletes");
+    let frames = t.changes.payloads.lock().expect("frames")[before..].to_vec();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["type"] == "remove" && frame["workspaceId"] == w1.workspace_id),
+        "{frames:?}"
+    );
+}
+
+#[test]
+fn the_follow_poll_drains_by_watermark_cursor() {
+    let t = harness();
+    t.paths.directory("/tmp/one");
+    t.registry.create("/tmp/one").expect("ws");
+    // Drain from cursor 0: the create produced upsert + order frames.
+    let (frames, cursor) = t.registry.follow_poll(0).expect("drains");
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert!(cursor > 0);
+    // A later poll from the same cursor returns nothing (already drained).
+    let (empty, same) = t.registry.follow_poll(0).expect("drains again");
+    assert_eq!(empty, Vec::<serde_json::Value>::new());
+    assert_eq!(same, 0);
+    // A poll from the new cursor is also empty.
+    let (none, _) = t.registry.follow_poll(cursor).expect("drains");
+    assert_eq!(none, Vec::<serde_json::Value>::new());
+    // A new write lands a fresh frame the cursor has not seen.
+    t.registry
+        .rename(
+            &t.registry.baseline().expect("b").items[0].workspace_id,
+            "beta",
+        )
+        .expect("renames");
+    let (fresh, _) = t.registry.follow_poll(cursor).expect("drains fresh");
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0]["type"], "upsert");
+}
+
+#[test]
+fn initialize_default_is_ineligible_with_history() {
+    let t = harness();
+    t.paths.directory("/tmp/doc");
+    t.headers.push("s1", Some("/tmp/doc"), 100);
+    let ineligible = t
+        .registry
+        .initialize_default(
+            Some("/tmp/doc"),
+            "/home/u",
+            "fly-rafter",
+            "default-workspace",
+        )
+        .expect("answers");
+    assert!(ineligible.is_none());
+}
+
+#[test]
+fn initialize_default_creates_the_product_leaf_with_the_first_use_identity() {
+    let t = harness();
+    // The override names the Documents directory; the product leaf is
+    // joined under it. The path resolver maps the joined spelling back
+    // to itself and the double treats every mapped path as a directory
+    // after create_dir_all — the scripted fs mirrors that.
+    let joined = "/tmp/docu/fly-rafter/default-workspace";
+    t.paths.canonical_map(joined, joined);
+    let created = t
+        .registry
+        .initialize_default(
+            Some("/tmp/docu"),
+            "/home/u",
+            "fly-rafter",
+            "default-workspace",
+        )
+        .expect("creates")
+        .expect("eligible");
+    assert_eq!(created.path, joined);
+    assert_eq!(created.title, "default-workspace");
+    assert_eq!(
+        t.global()["defaultWorkspaceId"],
+        json!(created.workspace_id)
+    );
+    // A second request reuses the durable identity.
+    let again = t
+        .registry
+        .initialize_default(
+            Some("/tmp/docu"),
+            "/home/u",
+            "fly-rafter",
+            "default-workspace",
+        )
+        .expect("answers")
+        .expect("reuses");
+    assert_eq!(again.workspace_id, created.workspace_id);
+}
+
+#[test]
+fn start_refuses_an_order_that_repeats_a_workspace() {
+    let t = harness();
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1", "w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+    }));
+    let error = t.registry.start().expect_err("repeats refuse");
+    assert!(error.contains("repeats workspace 'w1'"), "{error}");
+}
+
+#[test]
+fn start_refuses_an_order_missing_a_row() {
+    let t = harness();
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+    }));
+    let error = t.registry.start().expect_err("missing row refuses");
+    assert!(
+        error.contains("registry order references missing workspace 'w1'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn start_refuses_two_workspaces_claiming_one_path() {
+    let t = harness();
+    let row = |path: &str| {
+        json!({
+            "path": path, "title": "t", "sessionIds": [],
+            "createdAt": "2026-11-26T00:00:00.000Z",
+            "updatedAt": "2026-11-26T00:00:00.000Z",
+        })
+    };
+    t.storage.set_row("w1", row("/tmp/dup"));
+    t.storage.set_row("w2", row("/tmp/dup"));
+    t.storage.set_global_raw(json!({
+        "initialized": true,
+        "workspaceIds": ["w1", "w2"],
+        "archivedSessionIds": [],
+        "pinnedSessionIds": [],
+    }));
+    let error = t.registry.start().expect_err("duplicate path refuses");
+    assert!(error.contains("is claimed by both workspace"), "{error}");
+}

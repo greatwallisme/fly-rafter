@@ -334,8 +334,13 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     // re-enters this activation's lock), then queue the terminal `end` under
     // the lock again (the dsh `attach` claim releasing on wait settlement).
     let pending_waits: Vec<(String, String, String)> = gateway.streams.attach_wait_claims(&ids);
+    // The W4-a adapter tails: each live `Subscription::Adapter` stream
+    // polls one `webApi#stream-poll` increment batch per tick (the
+    // process-local generator's delivery rhythm).
+    let adapter_claims: Vec<(String, String, u64)> = gateway.streams.adapter_claims(&ids);
     drop(gateway);
     let mut settled: Vec<(String, bool)> = Vec::with_capacity(pending_waits.len());
+    let mut adapter_failures: Vec<String> = Vec::new();
     for (id, agent, call) in &pending_waits {
         // An unreachable adapter is a broken stream, not a hang: settle so
         // the claim releases and the stream ends (fail-closed). The refusal
@@ -351,7 +356,53 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             });
         settled.push((id.clone(), settled_now));
     }
+    // The adapter polls run outside the gateway lock (each require
+    // re-enters this activation's lock — the attach-wait judgment).
+    // An unreachable adapter fails the stream fail-closed (a diagnosable
+    // error frame beats a silently stalled panel).
+    let mut adapter_frames: Vec<(String, Vec<Value>, u64)> =
+        Vec::with_capacity(adapter_claims.len());
+    for (id, stream_id, cursor) in &adapter_claims {
+        match adapter_stream_poll(state.host.as_ref(), stream_id, *cursor) {
+            Ok((frames, next)) => adapter_frames.push((id.clone(), frames, next)),
+            Err(error) => {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "fr: web-gateway: adapter stream {id} ({stream_id}) failed its poll: {error}"
+                );
+                adapter_frames.push((id.clone(), Vec::new(), *cursor));
+                adapter_failures.push(id.clone());
+            }
+        }
+    }
     let mut closed = outcome.closed;
+    for (id, frames, next) in &adapter_frames {
+        // The just-polled frames ride this poll's reply (they were
+        // fetched after `outcome.downlinks` drained; queueing them for
+        // the *next* tick would add one tick of latency per frame chain
+        // for no ordering benefit — the poll is single-threaded per
+        // carrier).
+        {
+            let mut gateway = state.gateway();
+            gateway
+                .streams
+                .queue_adapter_frames(id, frames.clone(), *next);
+            if let Some(stream) = gateway.streams.adapter_poll_frames(id) {
+                downlinks.extend(stream);
+            }
+        }
+    }
+    for id in &adapter_failures {
+        let mut gateway = state.gateway();
+        gateway.streams.fail(
+            id,
+            fr_wire::web_rpc::CODE_INTERNAL,
+            "the adapter poll failed",
+            json!({ "streamId": id }),
+        );
+        drop(gateway);
+    }
     if !settled.is_empty() {
         let mut gateway = state.gateway();
         for (id, settled_now) in &settled {
@@ -459,6 +510,38 @@ fn open_stream_endpoint(
     Ok(true)
 }
 
+/// One adapter-tail increment batch (`webApi#stream-poll`): the frames
+/// queued since `cursor` plus the new watermark.
+fn adapter_stream_poll(
+    host: Option<&HostExports>,
+    stream_id: &str,
+    cursor: u64,
+) -> Result<(Vec<Value>, u64), String> {
+    let Some(host) = host else {
+        return Err("no host vtable".to_owned());
+    };
+    let request = serde_json::to_vec(&json!({ "streamId": stream_id, "cursor": cursor }))
+        .map_err(|error| format!("poll encode: {error}"))?;
+    let reply = crate::wire_faces::require(
+        host,
+        fr_wire::services::web_api::SERVICE_NAME,
+        fr_wire::services::web_api::METHOD_STREAM_POLL,
+        &request,
+    )?;
+    let document: Value =
+        serde_json::from_slice(&reply).map_err(|error| format!("poll decode: {error}"))?;
+    let frames = document
+        .get("frames")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let next = document
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "the poll reply carries no cursor".to_owned())?;
+    Ok((frames, next))
+}
+
 /// Whether one attach-wait claim has settled (the gateway's poll face over
 /// `webApi#wait-settled`; a missing vtable or an unreachable adapter
 /// settles `true` — the claim releases rather than hangs).
@@ -489,6 +572,10 @@ fn attach_wait_settled(host: Option<&HostExports>, agent: &str, call: &str) -> R
 /// Applies one adapter stream-open document: a refusal becomes the stream's error
 /// frame; otherwise the frames + tail are queued. Runs the control baseline filter
 /// outside the gateway lock (its per-session `allows` is an outbound `require`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the tail decode mirrors the subscription kinds one arm per tail; splitting it would hide the correspondence"
+)]
 fn apply_stream_open(
     state: &ShellState,
     host: HostExports,
@@ -544,6 +631,27 @@ fn apply_stream_open(
                     stream_id,
                     fr_wire::web_rpc::CODE_INTERNAL,
                     "the attach-wait tail carries no agent/call identity",
+                    json!({ "endpoint": endpoint }),
+                );
+                return;
+            }
+        }
+        Some("adapter") => {
+            let adapter_stream = tail
+                .pointer("/streamId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty());
+            let cursor = tail.pointer("/cursor").and_then(Value::as_u64);
+            if let (Some(adapter_stream), Some(cursor)) = (adapter_stream, cursor) {
+                Some(crate::streams::Subscription::Adapter {
+                    stream_id: adapter_stream.to_owned(),
+                    cursor,
+                })
+            } else {
+                state.gateway().streams.fail(
+                    stream_id,
+                    fr_wire::web_rpc::CODE_INTERNAL,
+                    "the adapter tail carries no stream id or cursor",
                     json!({ "endpoint": endpoint }),
                 );
                 return;
@@ -1848,7 +1956,12 @@ mod tests {
             // webApi#stream-open: the opening snapshot + the tail subscription. The
             // follower opt-in and the address come back so tests can assert them.
             ("webApi", m) if m == fr_wire::services::web_api::METHOD_STREAM_OPEN => {
-                if request["endpoint"].as_str() == Some("session/control") {
+                if request["endpoint"].as_str() == Some("workspace/follow") {
+                    serde_json::json!({
+                        "frames": [{ "type": "baseline", "value": { "items": [] } }],
+                        "tail": { "kind": "adapter", "streamId": "ws-queue-1", "cursor": 0 }
+                    })
+                } else if request["endpoint"].as_str() == Some("session/control") {
                     serde_json::json!({
                         "frames": [{
                             "type": "baseline",
@@ -1879,6 +1992,20 @@ mod tests {
                         }
                     })
                 }
+            }
+            ("webApi", m) if m == fr_wire::services::web_api::METHOD_STREAM_POLL => {
+                // The scripted adapter queue: frame A at watermark 1,
+                // frame B at 2; a poll from cursor N answers frames
+                // past N and the new watermark.
+                let cursor = request["cursor"].as_u64().unwrap_or(0);
+                let mut frames = Vec::new();
+                if cursor < 1 {
+                    frames.push(serde_json::json!({ "type": "upsert", "n": 1 }));
+                }
+                if cursor < 2 {
+                    frames.push(serde_json::json!({ "type": "upsert", "n": 2 }));
+                }
+                serde_json::json!({ "frames": frames, "cursor": cursor.max(2), "closed": false })
             }
             _ => serde_json::json!({ "error": "unscripted" }),
         }
@@ -2077,6 +2204,78 @@ mod tests {
             .find(|frame| frame["value"]["type"] == "assistant-stream")
             .expect("an assistant start frame is forwarded");
         assert_eq!(start["value"]["frame"]["startedAfterSeq"], 5, "{start}");
+    }
+
+    #[test]
+    fn an_adapter_stream_polls_incremental_frames_until_closed() {
+        // Register the workspace.follow stream descriptor, script the
+        // adapter's stream-open (baseline + the adapter tail), open it
+        // through the mux, and drive the polls: the first poll after the
+        // opening baseline carries the queued increments, the stale
+        // cursor drops, and `closed` stays empty (no natural end).
+        let state = scripeted_stream_state();
+        let descriptor = serde_json::json!({
+            "namespace": "workspace",
+            "method": "follow",
+            "mode": "stream",
+            "parameters": [],
+            "cancellation": true
+        })
+        .to_string();
+        dispatch(&state, METHOD_REGISTER_ENDPOINT, descriptor.as_bytes())
+            .expect("the workspace follow descriptor registers");
+        // The scripted stream-open answers the adapter tail when the
+        // endpoint is workspace/follow.
+        let text = serde_json::json!({
+            "type": "open",
+            "streamId": "s1",
+            "endpoint": "workspace/follow",
+            "payload": { "args": {} }
+        })
+        .to_string();
+        let payload = serde_json::json!({
+            "text": text,
+            "bytes": text.len(),
+            "peer": { "id": "owner", "principal": "owner", "interactions": "answer" },
+        })
+        .to_string();
+        dispatch(&state, METHOD_MUX_FRAME, payload.as_bytes()).expect("open");
+        // Poll once: the opening baseline rides the open, so this poll
+        // drains the baseline AND the adapter's first increment batch
+        // (cursor 0 → the scripted queue's frames, cursor advanced to 2).
+        let poll = serde_json::json!({ "streamIds": ["s1"] }).to_string();
+        let reply = dispatch(&state, super::METHOD_MUX_POLL, poll.as_bytes()).expect("poll");
+        let out: Value = serde_json::from_slice(&reply).expect("poll JSON");
+        assert!(
+            out["closed"].as_array().expect("closed").is_empty(),
+            "the adapter generation has no natural end: {out:?}"
+        );
+        let texts = out["downlinks"].as_array().expect("downlinks");
+        let parsed: Vec<Value> = texts
+            .iter()
+            .filter_map(|text| serde_json::from_str(text.as_str()?).ok())
+            .collect();
+        assert!(
+            parsed
+                .iter()
+                .any(|frame| frame["value"]["type"] == "baseline"),
+            "the baseline rides the open: {parsed:?}"
+        );
+        assert!(
+            parsed
+                .iter()
+                .any(|frame| frame["value"]["type"] == "upsert"),
+            "the first increment batch rides the same poll: {parsed:?}"
+        );
+        // A second poll from the advanced cursor carries nothing new (the
+        // scripted queue is drained past the watermark).
+        let reply = dispatch(&state, super::METHOD_MUX_POLL, poll.as_bytes()).expect("poll 2");
+        let out: Value = serde_json::from_slice(&reply).expect("poll 2 JSON");
+        assert_eq!(
+            out["downlinks"].as_array().expect("downlinks").len(),
+            0,
+            "a drained queue polls empty: {out:?}"
+        );
     }
 
     #[test]

@@ -84,7 +84,9 @@ impl Follow {
 /// `Follow` continues from one session's durable events; `Control` receives the
 /// host-wide projection stream (dsh `SessionControlController`, which has no
 /// single session); `AttachWait` holds one foreground question wait's claim
-/// until it settles (dsh `TimedQuestionWait.attach`).
+/// until it settles (dsh `TimedQuestionWait.attach`); `Adapter` drains a
+/// process-local generator through the adapter's poll face (the W4-a
+/// workspace.follow judgment).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subscription {
     /// A `session.follow` tail (durable events for one session).
@@ -99,6 +101,16 @@ pub enum Subscription {
         agent_id: String,
         /// The tool-call identity the wait is keyed by.
         call_id: String,
+    },
+    /// A W4-a adapter tail (the W4-a ruling): the opening frames answered
+    /// at open, the increments drain through `webApi#stream-poll` at the
+    /// carrier's poll rhythm. `cursor` is the watermark the next poll
+    /// resumes from.
+    Adapter {
+        /// The opaque stream identity the adapter's poll keys on.
+        stream_id: String,
+        /// The watermark the next poll resumes from.
+        cursor: u64,
     },
 }
 
@@ -249,6 +261,62 @@ impl StreamTable {
     /// Drops one stream's queue (a cancel or a socket close).
     pub fn cancel(&mut self, stream_id: &str) {
         self.streams.remove(stream_id);
+    }
+
+    /// The adapter-tail claims among the polled ids (the stream id and
+    /// cursor each poll resumes from, read outside the gateway lock).
+    #[must_use]
+    pub fn adapter_claims(&self, ids: &[String]) -> Vec<(String, String, u64)> {
+        ids.iter()
+            .filter_map(|id| {
+                let stream = self.streams.get(id)?;
+                match stream.subscription.as_ref()? {
+                    Subscription::Adapter { stream_id, cursor } => {
+                        Some((id.clone(), stream_id.clone(), *cursor))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// The frame texts one adapter poll just fetched, ready to append
+    /// to this poll's reply (the queue side has already stored them and
+    /// advanced the cursor; this returns their wire form).
+    #[must_use]
+    pub fn adapter_poll_frames(&mut self, stream_id: &str) -> Option<Vec<String>> {
+        // The frames were queued by `queue_adapter_frames` in this same
+        // tick; drain them straight back out so the reply carries them.
+        let stream = self.streams.get_mut(stream_id)?;
+        Some(stream.queue.drain(..).collect())
+    }
+
+    /// Queues one adapter poll's frames and advances the cursor. The
+    /// generation has no natural end (`closed: false` in the reply), so
+    /// no terminal frame rides here — the carrier cancels the stream.
+    pub fn queue_adapter_frames(&mut self, stream_id: &str, frames: Vec<Value>, cursor: u64) {
+        let Some(stream) = self.streams.get_mut(stream_id) else {
+            return;
+        };
+        let Some(subscription) = stream.subscription.as_mut() else {
+            return;
+        };
+        let Subscription::Adapter { cursor: slot, .. } = subscription else {
+            return;
+        };
+        // A stale poll reply (a later poll already advanced the
+        // cursor past this reply's watermark): drop the frames, keep
+        // the newer cursor.
+        if cursor <= *slot {
+            return;
+        }
+        for frame in frames {
+            if let Ok(text) = frame_text(stream_id, &frame) {
+                stream.queue_bytes += text.len();
+                stream.queue.push_back(text);
+            }
+        }
+        *slot = cursor;
     }
 
     /// The attach-wait claims among the polled ids (the agent/call the

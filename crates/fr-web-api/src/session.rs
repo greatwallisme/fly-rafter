@@ -1324,6 +1324,16 @@ pub fn session_resource(args: &[Value]) -> Value {
                     .filter(|id| !id.is_empty())
                     .map(str::to_owned)
             })
+            // The workspaceFiles scope lookup field (the dsh
+            // `lookup: workspaceFileScope` wire name; W4-a) — the session id
+            // rides nested inside the scope object.
+            .or_else(|| {
+                args.get("workspaceFileScope")
+                    .and_then(|scope| scope.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
     });
     json!({ "resources": addressed.map(|id| vec![id]).unwrap_or_default() })
 }

@@ -27,6 +27,10 @@ export interface SessionListProps {
   readonly onSearch: ((query: string) => void) | undefined
   /** The wall clock (tests pin it; production defaults to `Date.now`). */
   readonly now?: () => number
+  /** The workspace groups face (W4-a): when present, its groupSection
+   * fragments render ahead of the flat group (the dsh sidebar shape:
+   * grouped rows first). Absent keeps the W1-e-3 flat behavior. */
+  readonly workspaceGroups?: JSX.Element
 }
 
 /** The workspace session browser (`.wbRoot` inner list face). */
@@ -43,6 +47,7 @@ export function SessionList(props: SessionListProps): JSX.Element {
   const hidden = visibleRows.length - shown.length
   return (
     <div className="list" id="sessionList">
+      {props.workspaceGroups}
       <div className="groupSection">
         <button type="button" className="projectRow">
           <span className="slot">

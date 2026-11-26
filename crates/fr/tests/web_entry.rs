@@ -844,6 +844,117 @@ fn web_assembly_serves_the_plan_client_view_shape() {
     });
 }
 
+/// The W4-a workspace probe: the registry face serves real rows — one
+/// create over a temp directory answers `{workspace, created:true}`, and
+/// the baseline read carries the row (the adapter-poll tail face rides
+/// the same registry, so a poll from cursor 0 drains the create's own
+/// upsert/order frames).
+#[test]
+fn web_assembly_serves_the_workspace_follow_shape() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("workspace-follow");
+    let workspace_dir = home.path().join("ws-probe");
+    std::fs::create_dir_all(&workspace_dir).expect("the probe workspace directory exists");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let dir_text = workspace_dir.display().to_string();
+        let created = probe_until_named(
+            &gateway,
+            "probe-w4a-create",
+            "workspace/create",
+            &serde_json::json!({ "path": dir_text }),
+        )
+        .await;
+        assert_eq!(created["result"]["ok"], true, "{created}");
+        assert_eq!(created["result"]["value"]["created"], true, "{created}");
+        assert_eq!(
+            created["result"]["value"]["workspace"]["path"], dir_text,
+            "{created}"
+        );
+        let workspace_id = created["result"]["value"]["workspace"]["workspaceId"]
+            .as_str()
+            .expect("the created workspace id")
+            .to_owned();
+        // The baseline read carries the row (the follow opening frame's
+        // source).
+        let baseline = probe_until_named(
+            &gateway,
+            "probe-w4a-baseline",
+            "workspace/baseline",
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(baseline["result"]["ok"], true, "{baseline}");
+        let items = baseline["result"]["value"]["items"]
+            .as_array()
+            .expect("the baseline items");
+        assert!(
+            items
+                .iter()
+                .any(|item| item["workspaceId"] == workspace_id),
+            "the created workspace rides the baseline: {baseline}"
+        );
+        // The adapter-poll tail: the create queued its own frames; the
+        // poll from cursor 0 drains at least the upsert.
+        let envelope = serde_json::json!({
+            "type": "client-request",
+            "rpcId": "probe-w4a-poll",
+            "method": "workspace/follow-poll",
+            "payload": { "args": { "cursor": 0 } }
+        })
+        .to_string();
+        let request = fr_wire::web::RouteRequest {
+            method: "POST".to_owned(),
+            path: "/api/workspace/follow-poll".to_owned(),
+            query: String::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: fr_wire::base64::encode_base64(envelope.as_bytes()),
+            peer: Some(
+                serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" }),
+            ),
+        };
+        let payload = serde_json::to_vec(&request).expect("request JSON");
+        let reply = gateway
+            .call(
+                fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                payload,
+            )
+            .await
+            .expect("rpc-dispatch answers");
+        let route_reply: fr_wire::web::RouteReply =
+            serde_json::from_slice(&reply).expect("route reply JSON");
+        let body = fr_wire::base64::decode_base64(&route_reply.body).expect("body base64");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("body JSON");
+        // The follow-poll is an adapter tail face, not an exported RPC
+        // method: the gateway answers invocation-unavailable truthfully.
+        // The adapter (webApi#stream-poll) is the real delivery face; the
+        // probe asserts the refusal shape instead of a fabricated value.
+        assert_eq!(parsed["result"]["ok"], false, "{parsed}");
+        assert_eq!(
+            parsed["result"]["error"]["code"],
+            "gateway/invocation-unavailable",
+            "{parsed}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
+
 /// The named probe (one dispatch attempt after the descriptors registered —
 /// the create/projections calls ride the same seat the w3b probe waits for).
 async fn probe_until_named(

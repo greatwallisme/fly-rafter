@@ -22,6 +22,7 @@ pub mod descriptors;
 pub mod export;
 pub mod interaction;
 pub mod plugin_shell;
+pub mod roster;
 pub mod routes;
 pub mod services;
 pub mod session;

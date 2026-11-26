@@ -1,0 +1,164 @@
+/** The workspace api surface (W4-a; appendix v3 §11.3 rows 429-444).
+ *
+ * Unary calls compose the transport `rpc.call('/api', …)` with the dsh
+ * `{args}` wrapper; the follow stream rides the mux with the adapter-poll
+ * tail (the 2026-11-26 ruling): the opening baseline arrives with the open,
+ * the increments arrive through the gateway's poll of the adapter tail.
+ * Errors raise `ApiError` verbatim — a failed call never fabricates a
+ * workspace row or a file preview.
+ */
+
+import type { RpcCaller } from '../transport/rpc.ts'
+
+/** One workspace projection (the dsh `WorkspaceView` shape). */
+export interface WorkspaceView {
+  readonly workspaceId: string
+  readonly path: string
+  readonly title: string
+  readonly sessionIds: readonly string[]
+  readonly createdAt: string
+  readonly updatedAt: string
+}
+
+/** The complete reconnect baseline (the dsh `WorkspaceBaseline`). */
+export interface WorkspaceBaseline {
+  readonly items: readonly WorkspaceView[]
+  readonly archivedSessionIds: readonly string[]
+  readonly pinnedSessionIds: readonly string[]
+}
+
+/** One workspace follow increment (the dsh `WorkspaceFollowIncrement`). */
+export type WorkspaceFollowIncrement =
+  | { readonly type: 'replace'; readonly value: WorkspaceBaseline }
+  | { readonly type: 'upsert'; readonly workspace: WorkspaceView }
+  | { readonly type: 'remove'; readonly workspaceId: string }
+  | { readonly type: 'order'; readonly workspaceIds: readonly string[] }
+  | { readonly type: 'archived'; readonly archivedSessionIds: readonly string[] }
+  | { readonly type: 'pinned'; readonly pinnedSessionIds: readonly string[] }
+
+/** One directory child (the dsh `WorkspaceDirectoryEntry`). */
+export interface WorkspaceDirectoryEntry {
+  readonly name: string
+  readonly type: 'file' | 'directory' | 'other'
+  readonly size?: number
+}
+
+/** One directory listing (the dsh `WorkspaceDirectoryListing`). */
+export interface WorkspaceDirectoryListing {
+  readonly path: string
+  readonly entries: readonly WorkspaceDirectoryEntry[]
+  readonly truncated: boolean
+}
+
+/** One text page (the dsh `WorkspaceFileText`). */
+export interface WorkspaceFileText {
+  readonly absolutePath: string
+  readonly version: string
+  readonly bytes?: number
+  readonly offset: number
+  readonly text: string
+  readonly lines: number
+  readonly eof: boolean
+}
+
+/** The unary call helper (the `{args}` wire wrapper; failures raise). */
+async function call(
+  rpc: RpcCaller,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const raw: unknown = await rpc.call('/api', method, { args })
+  const shape = raw as {
+    ok?: boolean
+    value?: unknown
+    error?: { code?: string, message?: string, details?: Record<string, unknown> }
+  }
+  if (shape.ok !== true) {
+    const code = typeof shape.error?.code === 'string' ? shape.error.code : 'gateway/internal'
+    const message = typeof shape.error?.message === 'string'
+      ? shape.error.message
+      : 'the workspace call failed'
+    throw Object.assign(new Error(message), { code, name: 'ApiError' })
+  }
+  return shape.value
+}
+
+/** Creates or idempotently resolves one workspace over a directory. */
+export async function workspaceCreate(
+  rpc: RpcCaller,
+  path: string,
+): Promise<{ workspace: WorkspaceView, created: boolean }> {
+  const value = await call(rpc, 'workspace/create', { path }) as {
+    workspace: WorkspaceView
+    created: boolean
+  }
+  return value
+}
+
+/** Reads the complete workspace baseline (the follow opening frame twin). */
+export async function workspaceBaseline(rpc: RpcCaller): Promise<WorkspaceBaseline> {
+  return await call(rpc, 'workspace/baseline', {}) as WorkspaceBaseline
+}
+
+/** Reads one workspace text page (the file pane's preview face). */
+export async function workspaceFileRead(
+  rpc: RpcCaller,
+  sessionId: string,
+  path: string,
+  range?: { offset?: number, limit?: number },
+): Promise<WorkspaceFileText> {
+  const value = await call(rpc, 'workspaceFiles/read', {
+    workspaceFileScope: { sessionId },
+    path,
+    ...(range === undefined ? {} : { range }),
+  }) as WorkspaceFileText
+  return value
+}
+
+/** Lists one workspace directory (the file tree's listing face). */
+export async function workspaceFileList(
+  rpc: RpcCaller,
+  sessionId: string,
+  path: string,
+): Promise<WorkspaceDirectoryListing> {
+  const value = await call(rpc, 'workspaceFiles/list', {
+    workspaceFileScope: { sessionId },
+    path,
+  }) as WorkspaceDirectoryListing
+  return value
+}
+
+/** The follow consumption result: the baseline plus every increment until
+ * the carrier cancelled the stream. */
+export interface WorkspaceFollowRun {
+  readonly baseline: WorkspaceBaseline
+  readonly increments: readonly WorkspaceFollowIncrement[]
+}
+
+/** The mux open face the follow run rides (the transport client's
+ * `RemoteStreamMuxClient.open`; injected so tests script frames). */
+export interface WorkspaceStreams {
+  followWorkspace(signal: AbortSignal): AsyncIterable<WorkspaceFollowFrame>
+}
+
+/** Consumes one `workspace/follow` generation through the mux stream face
+ * (the baseline first, then the adapter-tail increments until cancelled or
+ * errored — no reconnect: the caller re-runs the loop on connection flip,
+ * the same judgment the session timeline rides). */
+export async function runWorkspaceFollow(
+  streams: WorkspaceStreams,
+  signal: AbortSignal,
+  onBaseline: (baseline: WorkspaceBaseline) => void,
+  onIncrement: (increment: WorkspaceFollowIncrement) => void,
+): Promise<void> {
+  for await (const frame of streams.followWorkspace(signal)) {
+    if (frame.type === 'baseline') onBaseline(frame.value)
+    else onIncrement(frame)
+  }
+}
+
+/** The wire frame union (the `session.streams` decode already yields the
+ * typed frames; this alias names the workspace shape). */
+export type WorkspaceFollowFrame =
+  | { readonly type: 'baseline'; readonly value: WorkspaceBaseline }
+  | WorkspaceFollowIncrement

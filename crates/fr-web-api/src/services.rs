@@ -25,7 +25,8 @@ pub struct FsTarget {
     pub display_path: String,
 }
 
-/// One `fs` stat result (the kind and byte size).
+/// One `fs` stat result (the kind, the byte size, and the freshness
+/// token).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileInfo {
     /// The kind word (`file` / `directory` / `other`).
@@ -34,6 +35,9 @@ pub struct FileInfo {
     pub size: u64,
     /// The display path.
     pub display_path: String,
+    /// The opaque freshness token (`fs` `version`); empty when the
+    /// caller's projection path never carries it (the /api/file family).
+    pub version: String,
 }
 
 /// One stored session's header projection (the descendant walk input).
@@ -263,6 +267,11 @@ impl Services for WireServices<'_> {
             kind: normalize_kind(info.get("kind")),
             size: info.get("size").and_then(Value::as_u64).unwrap_or(0),
             display_path: target.display_path.clone(),
+            version: info
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         }))
     }
 

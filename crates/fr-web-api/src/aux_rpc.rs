@@ -762,7 +762,7 @@ fn file_references_list(services: &dyn Services, args: &Value) -> RpcResult {
     clippy::result_large_err,
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
 )]
-fn session_cwd(services: &dyn Services, session_id: &str) -> Result<String, RpcResult> {
+pub(crate) fn session_cwd(services: &dyn Services, session_id: &str) -> Result<String, RpcResult> {
     let rows = services
         .call(
             session_persistence::SERVICE_NAME,
@@ -1587,9 +1587,16 @@ mod tests {
         // without a row is unreachable from the gateway's descriptor
         // resolution. The session namespace pins the same equality via
         // `exported_methods()`.
+        // The W4-a roster rows dispatch from the roster adapter (the
+        // roster.rs table pin covers them); this test pins the aux
+        // adapter's own rows only.
         let table: std::collections::BTreeSet<(String, String)> =
             crate::descriptors::AUX_NAMESPACES
                 .iter()
+                .filter(|(namespace, _)| {
+                    let name: &str = namespace;
+                    name != "workspace" && name != "workspaceFiles"
+                })
                 .map(|(namespace, method)| ((*namespace).to_owned(), (*method).to_owned()))
                 .collect();
         let mut dispatcher = Vec::new();

@@ -57,6 +57,28 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("agentPresets", "remoteExportList"),
     ("agentPresets", "readDocument"),
     ("agentPresets", "select"),
+    // The W4-a roster rows (appendix v3 §11.3 rows 429-444): the
+    // workspace ten-method unary set plus the follow stream, and the
+    // workspaceFiles four reads plus the changes stream (the
+    // watch-unsupported arm).
+    ("workspace", "create"),
+    ("workspace", "initializeDefault"),
+    ("workspace", "rename"),
+    ("workspace", "delete"),
+    ("workspace", "insertBefore"),
+    ("workspace", "insertSessionBefore"),
+    ("workspace", "archiveSession"),
+    ("workspace", "unarchiveSession"),
+    ("workspace", "pinSession"),
+    ("workspace", "unpinSession"),
+    ("workspace", "baseline"),
+    // The two stream rows (the adapter-poll tail; the W4-a ruling).
+    ("workspace", "follow"),
+    ("workspaceFiles", "changes"),
+    ("workspaceFiles", "read"),
+    ("workspaceFiles", "readBytes"),
+    ("workspaceFiles", "stat"),
+    ("workspaceFiles", "list"),
 ];
 
 /// One W3-b config-batch method's parameters (`None` for a row outside
@@ -420,6 +442,10 @@ pub fn descriptors() -> Vec<Value> {
 /// One interaction/aux method's descriptor (W2-e; the wire args mirror the
 /// dsh `@Remote` signatures — the `agentId`/`sessionId` lookup field and
 /// the session resource).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the table mirrors the wire face one row per method; splitting it would hide the correspondence"
+)]
 fn aux_method_document(namespace: &str, method: &str) -> Value {
     // The settings write rows declare their payload fields (the gateway's
     // exact-named-args gate is a strict key set; an undeclared key refuses
@@ -448,6 +474,87 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
     // the settingsNs+request pair, the agentPreset identity), so the
     // descriptors carry exactly the fields the adapters decode.
     if let Some(document) = config_batch_document(namespace, method) {
+        return document;
+    }
+    // The W4-a roster rows: the workspace ten-method set reads the
+    // dsh request shapes verbatim (a missing optional field nulls in
+    // the forwarder); the workspaceFiles reads carry the scope field
+    // and are session-scoped (the dsh `workspaceFileScope` lookup
+    // contributes the `session` resource).
+    let roster: Option<(&str, Vec<Param>, bool)> = match (namespace, method) {
+        ("workspace", "follow") => Some(("stream", vec![], false)),
+        ("workspaceFiles", "changes") => Some((
+            "stream",
+            vec![any("workspaceFileScope", true), text("path", true)],
+            true,
+        )),
+        ("workspace", "create") => Some(("unary", vec![text("path", true)], false)),
+        ("workspace", "rename") => Some((
+            "unary",
+            vec![text("workspaceId", true), text("title", true)],
+            false,
+        )),
+        ("workspace", "delete") => Some(("unary", vec![text("workspaceId", true)], false)),
+        ("workspace", "insertBefore") => Some((
+            "unary",
+            vec![text("workspaceId", true), text("beforeWorkspaceId", false)],
+            false,
+        )),
+        ("workspace", "insertSessionBefore") => Some((
+            "unary",
+            vec![
+                text("workspaceId", true),
+                text("sessionId", true),
+                text("beforeSessionId", false),
+            ],
+            false,
+        )),
+        ("workspace", "archiveSession" | "unarchiveSession" | "pinSession" | "unpinSession") => {
+            Some(("unary", vec![text("sessionId", true)], false))
+        }
+        ("workspace", "baseline" | "initializeDefault") => Some(("unary", vec![], false)),
+        ("workspaceFiles", "read") => Some((
+            "unary",
+            vec![
+                any("workspaceFileScope", true),
+                text("path", true),
+                any("range", false),
+            ],
+            true,
+        )),
+        ("workspaceFiles", "readBytes") => Some((
+            "unary",
+            vec![
+                any("workspaceFileScope", true),
+                text("path", true),
+                any("options", false),
+            ],
+            true,
+        )),
+        ("workspaceFiles", "stat" | "list") => Some((
+            "unary",
+            vec![any("workspaceFileScope", true), text("path", true)],
+            true,
+        )),
+        _ => None,
+    };
+    if let Some((mode, params, session_scoped)) = roster {
+        let mut document = json!({
+            "namespace": namespace,
+            "method": method,
+            "mode": mode,
+            "parameters": params.iter().map(param_document).collect::<Vec<_>>(),
+            "cancellation": mode == "stream",
+        });
+        if session_scoped && let Some(map) = document.as_object_mut() {
+            map.insert(
+                "resources".to_owned(),
+                json!({
+                    "service": crate::plugin_shell::PLUGIN_NAME,
+                    "method": fr_wire::services::web_api::METHOD_SESSION_RESOURCE,
+                }),
+            );
+        }
         return document;
     }
     let (mode, params, session_scoped) = match (namespace, method) {

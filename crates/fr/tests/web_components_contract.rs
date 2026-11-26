@@ -799,6 +799,48 @@ fn the_web_components_contract_pins_the_export_wiring() {
     );
 }
 
+/// The W4-a workspace grouping face: the sidebar groups component and
+/// the workspace api module exist with the sample geometry and the
+/// follow/baseline consumption wiring; the vitest face (the workspace
+/// test file) pins the same behavior facts.
+#[test]
+fn the_web_components_contract_pins_the_workspace_grouping_anchors() {
+    // The component exists with the sample class anchors.
+    let groups = read_web("src/components/WorkspaceGroups.tsx");
+    for anchor in ["groupSection", "projectRow", "sessionRow", "filesBody"] {
+        assert!(
+            groups.contains(anchor),
+            "the workspace face carries the sample anchor {anchor}"
+        );
+    }
+    // The api module rides the /api channel with the workspace methods.
+    let api = read_web("src/api/workspace.ts");
+    for endpoint in [
+        "workspace/create",
+        "workspace/baseline",
+        "workspaceFiles/read",
+        "workspaceFiles/list",
+    ] {
+        assert!(
+            api.contains(endpoint),
+            "the workspace api carries {endpoint}"
+        );
+    }
+    // The follow consumption face routes the baseline and increments.
+    assert!(
+        api.contains("runWorkspaceFollow") && api.contains("baseline"),
+        "the follow run routes the baseline"
+    );
+    // The vitest face pins the same contract facts (the two faces
+    // assert one contract — the W1-e-1 judgment).
+    let test = read_web("tests/components/workspace.test.ts");
+    assert!(
+        test.contains("projectRow") && test.contains("workspace/follow")
+            || test.contains("runWorkspaceFollow"),
+        "the vitest face pins the grouping contract"
+    );
+}
+
 /// The goal activation subscription reaches the frontend registry: the
 /// events table still covers the 28 dsh names and the live rows register
 /// `goal/activation-changed` (the vitest side pins the same count).
