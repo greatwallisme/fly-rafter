@@ -21,6 +21,7 @@ import {
   rowLabel,
   type SubagentCatalogEntry,
 } from '../../src/api/subagents.ts'
+import { sessionAddressOf } from '../../src/api/rpc.ts'
 import { SubagentReadOnlyComposer } from '../../src/components/SubagentLineage.tsx'
 
 describe('subagent_catalogue_decoding', () => {
@@ -71,5 +72,32 @@ describe('read_only_composer', () => {
       createElement(SubagentReadOnlyComposer, { reason: 'parent-unavailable' }),
     )
     expect(offline).toContain('父会话当前不在线')
+  })
+})
+
+describe('subagent_address', () => {
+  it('addresses a child through its durable parent', () => {
+    // The read faces reject a plain address on a child (`session/agent-busy`,
+    // "use subagent delivery for this child session"), so selecting a child
+    // must build the subagent shape or its timeline never loads.
+    expect(sessionAddressOf({ sessionId: 'root' })).toEqual({
+      kind: 'session',
+      sessionId: 'root',
+    })
+    expect(sessionAddressOf({
+      sessionId: 'child',
+      origin: 'subagent',
+      parentSessionId: 'root',
+    })).toEqual({
+      kind: 'subagent',
+      childSessionId: 'child',
+      parentSessionId: 'root',
+      mode: 'unknown',
+    })
+    // A child row without its parent cannot be addressed: no invented parent.
+    expect(sessionAddressOf({ sessionId: 'orphan', origin: 'subagent' })).toEqual({
+      kind: 'session',
+      sessionId: 'orphan',
+    })
   })
 })

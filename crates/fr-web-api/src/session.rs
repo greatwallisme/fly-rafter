@@ -258,6 +258,15 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
         Ok(None) => return session_not_found(&session_id),
         Err(error) => return internal(format!("session page read failed: {error}")),
     };
+    // The address gate is shared with `follow` (dsh `page` -> `sourceFor` ->
+    // `validateAddress`): a plain address on a child is `session/agent-busy`,
+    // and a subagent address must belong to the named parent with a matching
+    // mode. Without this, the two read faces would disagree about who may
+    // read a child.
+    let header = log.get("header").cloned().unwrap_or(Value::Null);
+    if let Err(failure) = validate_address(services, args.get("address"), &header, &session_id) {
+        return failure;
+    }
     let events = log
         .get("events")
         .and_then(Value::as_array)

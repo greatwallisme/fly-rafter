@@ -21,7 +21,7 @@ import {
   clientTimeZone,
   downloadSessionExport,
   saveExportBlob,
-  sessionAddress,
+  sessionAddressOf,
   randomUuid,
   type GoalViewValue,
   type WebClient,
@@ -163,10 +163,16 @@ export function App(): JSX.Element {
     if (!connected) return
     const controller = new AbortController()
     const sessionId = selectedId
+    // A subagent child must be addressed through its durable parent (the dsh
+    // `sessionAddress()`); a plain address on a child is `session/agent-busy`.
+    const selectedRow = state.sessions.rows.find((row) => row.sessionId === sessionId)
+    const address = selectedRow === undefined
+      ? { kind: 'session' as const, sessionId }
+      : sessionAddressOf(selectedRow)
     void (async () => {
       try {
         for await (const frame of client.streams.follow({
-          address: sessionAddress(sessionId),
+          address,
           assistantStream: true,
         }, controller.signal)) {
           if (frame.type === 'snapshot') {
@@ -196,7 +202,7 @@ export function App(): JSX.Element {
       }
     })()
     return () => { controller.abort() }
-  }, [created, selectedId, connected])
+  }, [created, selectedId, connected, state.sessions.rows])
 
   // The control stream: opened per connection so projection replacement
   // frames keep flowing. The baseline seeds each session's projection store

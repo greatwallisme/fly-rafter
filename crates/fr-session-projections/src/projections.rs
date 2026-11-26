@@ -160,6 +160,9 @@ pub trait ViewCaller: Send + Sync {
 struct Cell {
     state: Value,
     observed_seq: i64,
+    /// The wire value this cell last DELIVERED (the change-gate comparison
+    /// value, dsh's `views[1]`). `None` until the unit first serves one.
+    delivered: Option<Value>,
 }
 
 /// One registered unit: the fold endpoint (relay mode) or the pushed
@@ -478,20 +481,35 @@ folded watermark {existing}",
         // `title`), and reading that as "this unit has no view" would drop the
         // frame that announces the clear.
         let view = request.get("view").cloned();
-        // Capture the outgoing value before the insert: the change gate is the
-        // value comparison (dsh's `!Object.is(prev, next)`), so a same-value push
-        // publishes no change frame and does not scroll a control consumer.
-        let previous = self
+        // The change gate is the WIRE comparison (dsh
+        // `!Object.is(views[0], views[1])`), not the host state comparison: a
+        // push that only moves host bookkeeping (a goal's `seenGoalIds`, a
+        // plan's `activeAtLastHeader`) delivers an identical browser value and
+        // must publish nothing — otherwise the frame scrolls every control
+        // consumer and bumps `asOfSeq` for a visible no-op.
+        //
+        // The comparison value is the wire value this cell last DELIVERED
+        // (dsh's `views[1]`), kept beside the host state: recomputing it from
+        // the stored state would compare against the newly pushed state
+        // instead of the previous one once a cell exists.
+        let prior = self
             .cells
             .get(&id)
             .and_then(|cells| cells.get(&key))
-            .map(|cell| cell.state.clone());
-        let changed = previous.as_ref() != Some(&state);
+            .and_then(|cell| cell.delivered.clone());
+        let changed = match (view.as_ref(), &prior) {
+            (Some(current), Some(previous)) => previous != current,
+            // The first delivery of a view-bearing unit is always a change; a
+            // viewless unit never publishes.
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
         self.cells.entry(id.clone()).or_default().insert(
             key.clone(),
             Cell {
                 state,
                 observed_seq: stored_seq,
+                delivered: view.clone(),
             },
         );
         // The cell is now authoritative. Publish the change only when the value
@@ -552,6 +570,9 @@ folded watermark {existing}",
             Cell {
                 state: state.clone(),
                 observed_seq: seq,
+                // A fold-materialized cell has never delivered a wire value;
+                // the next push against it is its first change.
+                delivered: None,
             },
         );
         Ok(serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default())
@@ -644,6 +665,9 @@ folded watermark {existing}",
                 row_state.map(|(state, observed_seq)| Cell {
                     state,
                     observed_seq,
+                    // A stored push row is host state; its wire value is
+                    // derived by the next read, not persisted.
+                    delivered: None,
                 })
             };
             let Some(cell) = cell else {
@@ -760,6 +784,7 @@ folded watermark {existing}",
         let cell = Cell {
             state,
             observed_seq: last_event_seq(&log),
+            delivered: None,
         };
         self.cells
             .entry(id.to_owned())
@@ -786,6 +811,7 @@ folded watermark {existing}",
         Ok(Some(Cell {
             state,
             observed_seq: last_event_seq(log),
+            delivered: None,
         }))
     }
 }
@@ -1739,6 +1765,103 @@ mod tests {
         assert_eq!(changes[0].key, "todos");
         assert_eq!(changes[1].value, json!({ "v": "v2" }));
         assert_eq!(changes[1].seq, 3);
+    }
+
+    /// A wire-value transition publishes even when the deep state also moved:
+    /// the `plan` unit's `{active, pending}` crop flips while the host state
+    /// keeps its extra keys, and that flip MUST reach the browser.
+    #[test]
+    fn a_wire_transition_publishes() {
+        /// The plan-shaped view: `{active, pending}` derived from the state.
+        #[derive(Debug)]
+        struct PlanView;
+
+        impl ViewCaller for PlanView {
+            fn call_view(
+                &self,
+                _endpoint: &ViewEndpoint,
+                state: &Value,
+            ) -> Result<Option<Value>, String> {
+                let active = state
+                    .get("active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let wanted = state.get("wanted").and_then(Value::as_bool);
+                Ok(Some(json!({
+                    "active": active,
+                    "pending": wanted.is_some_and(|wanted| Some(wanted) != Some(active)),
+                })))
+            }
+        }
+
+        let mut service = projections(None, json!("unused")).0;
+        service.attach_view_caller(Arc::new(PlanView) as Arc<dyn ViewCaller>);
+        register_push_view(&mut service, "plan", 3).expect("register");
+        let (service, sink) = with_sink(service);
+        let mut service = service;
+        service
+            .serve(METHOD_UPDATE, json!({ "id": "s1", "key": "plan", "seq": 1,
+                "state": { "active": false, "wanted": true, "running": null, "activeAtLastHeader": false },
+                "view": { "active": false, "pending": true } }).to_string().as_bytes())
+            .expect("first");
+        service
+            .serve(METHOD_UPDATE, json!({ "id": "s1", "key": "plan", "seq": 2,
+                "state": { "active": true, "wanted": null, "running": null, "activeAtLastHeader": true },
+                "view": { "active": true, "pending": false } }).to_string().as_bytes())
+            .expect("the flip");
+        let changes = sink.changes.lock().expect("lock");
+        assert_eq!(changes.len(), 2, "the wire flip publishes: {changes:?}");
+        assert_eq!(
+            changes[1].value,
+            json!({ "active": true, "pending": false })
+        );
+    }
+
+    /// A push that moves only host bookkeeping delivers an identical wire
+    /// value and must publish nothing (dsh gates on `!Object.is(prevView,
+    /// nextView)`, not on the host state).
+    #[test]
+    fn a_host_only_change_with_an_identical_view_publishes_nothing() {
+        /// The `goal`-shaped view: the delivered value is the state's
+        /// `current`, so `seenGoalIds` changes never reach the browser.
+        #[derive(Debug)]
+        struct CurrentView;
+
+        impl ViewCaller for CurrentView {
+            fn call_view(
+                &self,
+                _endpoint: &ViewEndpoint,
+                state: &Value,
+            ) -> Result<Option<Value>, String> {
+                Ok(Some(state.get("current").cloned().unwrap_or(Value::Null)))
+            }
+        }
+
+        let mut service = projections(None, json!("unused")).0;
+        service.attach_view_caller(Arc::new(CurrentView) as Arc<dyn ViewCaller>);
+        register_push_view(&mut service, "goal", 6).expect("register");
+        let (service, sink) = with_sink(service);
+        let mut service = service;
+        let push = |seq: i64, seen: Value| {
+            json!({ "id": "s1", "key": "goal", "seq": seq,
+                    "state": { "current": { "goal": { "id": "g" } }, "seenGoalIds": seen },
+                    "view": { "goal": { "id": "g" } } })
+            .to_string()
+        };
+        service
+            .serve(METHOD_UPDATE, push(1, json!(["g"])).as_bytes())
+            .expect("first publish");
+        // Only `seenGoalIds` grows; the delivered value is unchanged.
+        service
+            .serve(METHOD_UPDATE, push(2, json!(["g", "h"])).as_bytes())
+            .expect("accepted but silent");
+        let changes = sink.changes.lock().expect("lock");
+        assert_eq!(
+            changes.len(),
+            1,
+            "the bookkeeping-only push publishes nothing: {changes:?}"
+        );
+        assert_eq!(changes[0].seq, 1);
     }
 
     /// A unit whose wire value IS `null` still publishes: a cleared goal is a

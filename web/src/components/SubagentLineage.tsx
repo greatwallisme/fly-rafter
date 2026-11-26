@@ -22,9 +22,10 @@
  * `SubagentHeaderLineage.module.css`).
  */
 
-import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import { createPortal } from 'react-dom'
 import { catalogueOf, joinActivity, rowLabel, type SubagentCatalogEntry, type SubagentRow } from '../api/subagents.ts'
+import { useProjection } from '../state/hooks.ts'
 import { projectionStores } from '../state/projections.ts'
 import { displayTitleOf } from './presentation.ts'
 import type { SessionSummaryRow } from '../api/rpc.ts'
@@ -111,22 +112,28 @@ export function SubagentLineage(props: SubagentLineageProps): JSX.Element | null
     return flags
   }, [props.rows])
 
-  const catalogues = useMemo(() => {
-    const map = new Map<string, CatalogSnapshot>()
-    for (const row of props.rows) {
-      const raw = projectionStores.store(row.sessionId).get('subagentCatalog')
-      const entries = catalogueOf(raw)
-      map.set(row.sessionId, raw === undefined || entries === undefined
-        ? { state: 'loading', entries: [] }
-        : { state: 'ready', entries: joinActivity(entries, (id) => running.get(id)) })
-    }
-    return map
-  }, [props.rows, running])
-
   const rootSessionId = props.parentSessionId ?? props.sessionId
-  const rootCatalogue = catalogues.get(rootSessionId)
-  const rows = rootCatalogue?.entries ?? []
+  // Subscribe to the ROOT session's catalogue: the control stream delivers it
+  // as a replacement frame, and a memo over `props.rows` alone would never see
+  // it (a root session whose catalogue was empty would stay `null` after its
+  // first child appears, and an existing child list would freeze).
+  const rootRaw = useProjection(rootSessionId, 'subagentCatalog')
+  const rootCatalogue: CatalogSnapshot = useMemo(() => {
+    const entries = catalogueOf(rootRaw)
+    return rootRaw === undefined || entries === undefined
+      ? { state: 'loading', entries: [] }
+      : { state: 'ready', entries: joinActivity(entries, (id) => running.get(id)) }
+  }, [rootRaw, running])
+  const rows = rootCatalogue.entries
   const runningCount = rows.filter((row) => row.activity === 'running').length
+
+  // Each expanded row's own catalogue: one subscription per listed child, so a
+  // child that gains grandchildren updates its disclosure state too.
+  const childCatalogueOf = useCallback(
+    (sessionId: string): readonly SubagentCatalogEntry[] | undefined =>
+      catalogueOf(projectionStores.store(sessionId).get('subagentCatalog')),
+    [],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -201,9 +208,7 @@ export function SubagentLineage(props: SubagentLineageProps): JSX.Element | null
               ? <div className="saNotice">正在加载子智能体…</div>
               : rows.map((entry) => {
                 const current = entry.id === props.sessionId
-                const child: readonly SubagentCatalogEntry[] | undefined = catalogueOf(
-                  projectionStores.store(entry.id).get('subagentCatalog'),
-                )
+                const child = childCatalogueOf(entry.id)
                 const knownLeaf = entry.mode === 'external'
                   || (child !== undefined && child.length === 0)
                 const secondary = [

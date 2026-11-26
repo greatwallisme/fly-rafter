@@ -63,12 +63,49 @@ export interface SessionListValue {
   readonly items: readonly SessionSummaryRow[]
 }
 
-/** One durable session address (the dsh `SessionAddress`). */
-export type SessionAddress = { readonly kind: 'session', readonly sessionId: string }
+/** One durable subagent address (the dsh `SubagentAddress`). */
+export interface SubagentAddress {
+  readonly kind: 'subagent'
+  readonly childSessionId: string
+  readonly parentSessionId: string
+  /** The child's descriptor mode; `unknown` is resolved when its history loads. */
+  readonly mode: 'one-shot' | 'continuable' | 'unknown'
+}
 
-/** The address document one session-scoped call carries. */
+/** One durable session address (the dsh `SessionAddress` union). */
+export type SessionAddress =
+  | { readonly kind: 'session', readonly sessionId: string }
+  | SubagentAddress
+
+/** The plain address document one ordinary session-scoped call carries. */
 export function sessionAddress(sessionId: string): SessionAddress {
   return { kind: 'session', sessionId }
+}
+
+/** The address for one session ROW: a subagent child addresses itself through
+ * its durable parent (the dsh `sessionAddress()`: `this.address === undefined
+ * ? {kind:'session'} : {kind:'subagent', ...this.address}`).
+ *
+ * The read faces reject a plain address on a child (`session/agent-busy`,
+ * "use subagent delivery for this child session"), so the caller must build
+ * the subagent shape or the child timeline never loads. */
+export function sessionAddressOf(row: {
+  readonly sessionId: string
+  readonly origin?: 'subagent'
+  readonly parentSessionId?: string
+}): SessionAddress {
+  if (row.origin !== 'subagent') return { kind: 'session', sessionId: row.sessionId }
+  if (row.parentSessionId === undefined) {
+    // A child row without its parent cannot be addressed at all: the durable
+    // parent is the only route the read faces accept.
+    return { kind: 'session', sessionId: row.sessionId }
+  }
+  return {
+    kind: 'subagent',
+    childSessionId: row.sessionId,
+    parentSessionId: row.parentSessionId,
+    mode: 'unknown',
+  }
 }
 
 /** The `session.page` reply (records plus whether an earlier cut exists). */
