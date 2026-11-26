@@ -47,7 +47,7 @@
           - id: tool-jobs
             name: fr-tools-builtin
           - id: tool-schedule
-            name: fr-schedule
+            name: fr-tools-builtin
           - id: command-goal
             name: fr-tools-builtin
           - id: tool-goal
@@ -110,7 +110,7 @@
           - id: tool-jobs
             name: fr-tools-builtin
           - id: tool-schedule
-            name: fr-schedule
+            name: fr-tools-builtin
           - id: command-goal
             name: fr-tools-builtin
           - id: tool-goal
@@ -229,7 +229,7 @@
           - id: tool-jobs
             name: fr-tools-builtin
           - id: tool-schedule
-            name: fr-schedule
+            name: fr-tools-builtin
           - id: command-goal
             name: fr-tools-builtin
           - id: tool-goal

@@ -1906,7 +1906,7 @@ mod tests {
     use super::{
         INJECTED_SERVICES, METHOD_EVENT_RESULT, METHOD_HAS_LIVE_CLIENT, METHOD_MUX_CLOSE,
         METHOD_MUX_FRAME, METHOD_REGISTER_ENDPOINT, METHOD_REGISTER_EVENTS, PLUGIN_NAME,
-        PROVIDED_SERVICES, ShellState, descriptor_json, dispatch,
+        PROVIDED_SERVICES, ShellState, broadcast_listened_events, descriptor_json, dispatch,
     };
     use crate::mux::DEFAULT_STREAM_INBOX_BYTES;
     use serde_json::Value;
@@ -3692,6 +3692,20 @@ mod tests {
         );
     }
     #[test]
+    fn broadcast_listened_events_carries_the_schedule_edge() {
+        // The W4-b edge: the schedule/changed row flipped Live (the
+        // fr-schedule producer), so the whitelist carries 13 entries and
+        // the schedule edge sits in the forwarded set (the same truth
+        // the fr-wire provision audit pins).
+        let events = broadcast_listened_events();
+        assert_eq!(events.len(), 13, "the whitelist has 13 entries");
+        assert!(
+            events.contains(&"schedule/changed"),
+            "the schedule change edge is forwarded: {events:?}"
+        );
+    }
+
+    #[test]
     fn the_descriptor_listen_map_covers_every_broadcast_id() {
         // The W2-d lock-order fix moved the broadcast origin here: every id the
         // descriptor binds at or above EVENT_BROADCAST_BASE must resolve back
@@ -3704,8 +3718,8 @@ mod tests {
         let events = super::broadcast_listened_events();
         assert_eq!(
             events.len(),
-            12,
-            "the live emit whitelist has 12 entries (5 live + 5 api-session + settings + agent-preset/selected + llm/adapters-updated)"
+            13,
+            "the live emit whitelist has 13 entries (6 live + 5 api-session + 2 new-emit notifications)"
         );
         for (index, event) in events.iter().enumerate() {
             let id = super::EVENT_BROADCAST_BASE + u32::try_from(index).expect("index fits u32");

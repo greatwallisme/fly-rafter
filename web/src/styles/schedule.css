@@ -1,0 +1,125 @@
+/* Fly Rafter Web — schedule catalog face (W4-b; the sample's
+ * `schedTrigger`/`schedMenu`/`schedRow`/`schedBody`/`schedTitle`/
+ * `schedMetadata`/`schedNextRunRelative`/`schedDeleteButton` geometry
+ * transcribed value-for-value from `doc/appendix-web-sample/roster.css`). */
+
+.schedRoot {
+  position: relative;
+  display: inline-flex;
+}
+
+.schedTrigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: 4px;
+  border: none;
+  border-radius: 28px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.schedTrigger:hover,
+.schedTrigger[aria-expanded='true'] {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.schedMenu {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 336px;
+  max-width: min(336px, calc(100vw - 32px));
+  max-height: min(420px, calc(100vh - 140px));
+  padding: 3px;
+  margin: 0;
+  overflow: auto;
+  list-style: none;
+  border: none;
+  border-radius: var(--dsw-radius-lg);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  background-color: var(--dsw-specific-menu);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+}
+
+.schedRow {
+  display: flex;
+  gap: 2px;
+  align-items: flex-start;
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+
+.schedRowTask:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.schedRowOverdue {
+  background-color: var(--dsw-alias-state-warn-tertiary);
+}
+
+.schedBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.schedTitle {
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.schedMetadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.schedMetadataOverdue {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.schedNextRunRelative {
+  overflow-wrap: anywhere;
+}
+
+.schedDeleteButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.schedDeleteButton:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.schedDeleteButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

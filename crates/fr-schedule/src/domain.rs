@@ -140,6 +140,11 @@ impl ScheduleError {
 /// The canonical stored UTC instant grammar (dsh `UTC_INSTANT`; the
 /// dsh `(?!0000)` lookahead is the [`is_four_digit_instant`] year gate,
 /// which the regex crate cannot compile).
+///
+/// # Panics
+///
+/// Panics when the fixed grammar fails to compile (a build-time
+/// constant; unreachable).
 pub fn utc_instant_regex() -> &'static Regex {
     static CELL: OnceLock<Regex> = OnceLock::new();
     CELL.get_or_init(|| {
@@ -230,6 +235,7 @@ pub fn canonical_instant(ms: i64) -> String {
     clippy::cast_sign_loss,
     reason = "the algorithm yields months 1 through 12 and days 1 through 31"
 )]
+#[must_use]
 pub const fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
@@ -267,10 +273,18 @@ pub fn fixed<T: Clone, E>(value: T) -> impl Fn(E) -> T + Clone {
 
 /// Whether one canonical instant carries a non-zero four-digit year
 /// (the dsh lookahead's refusal).
+#[must_use]
 pub fn is_four_digit_instant(value: &str) -> bool {
     !value.starts_with("0000-") && utc_instant_regex().is_match(value)
 }
 
+/// Validates and decodes one canonical stored instant to epoch
+/// milliseconds (dsh `decodeInstant`): the four-digit-year UTC form
+/// whose canonical round-trip is the value itself.
+///
+/// # Errors
+///
+/// A non-canonical or non-real UTC instant.
 pub fn decode_instant(value: &str) -> Result<i64, ScheduleLogError> {
     if !is_four_digit_instant(value) {
         return Err(ScheduleLogError(
@@ -946,6 +960,7 @@ pub fn parse_daily_input(daily: &Value) -> Result<(String, String), ScheduleInpu
 }
 
 /// Requires exactly the named durable object keys (dsh `hasExactKeys`).
+#[must_use]
 pub fn has_exact_keys(value: &Value, expected: &[&str]) -> bool {
     value.as_object().is_some_and(|object| {
         object.len() == expected.len() && expected.iter().all(|key| object.contains_key(*key))
@@ -1129,6 +1144,7 @@ fn at_refusal() -> ScheduleInputError {
 
 /// Resolves only the earlier overlap instant; a gap fails the local
 /// round trip (dsh `localInstant`).
+#[must_use]
 pub fn local_instant(local: &DateTime, zone: &TimeZone) -> Option<i64> {
     let zoned = zone.to_ambiguous_zoned(*local).earlier().ok()?;
     (zoned.datetime() == *local).then_some(zoned.timestamp().as_millisecond())
@@ -1163,6 +1179,7 @@ fn resolve_local_instant(
 
 /// Projects an explicit instant into a calendar date in the rule's zone
 /// (dsh `localDate`).
+#[must_use]
 pub fn local_date(epoch: i64, zone: &TimeZone) -> Date {
     // The four-digit ceiling's final day sits outside jiff's
     // `Timestamp` range; the walk's bound reads as the UTC civil date
@@ -1195,6 +1212,11 @@ fn date_from_civil_days(days: i64) -> Date {
 /// Validates one required stored title at the update path's retained
 /// face (dsh `retainedTitle`: a decoded record always carries one, so
 /// the durable diagnostic stands in for a derived name).
+///
+/// # Errors
+///
+/// The durable decode refusal for a missing, blank, untrimmed, or
+/// over-long title.
 pub fn retained_title(record: &ScheduleRecord) -> Result<String, ScheduleLogError> {
     decode_stored_title(&json!(record.title()))
 }

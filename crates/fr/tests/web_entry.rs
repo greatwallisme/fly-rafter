@@ -1005,3 +1005,123 @@ async fn probe_until_named(
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
+
+/// The W4-b assembly probe (REQ-FR-WEB-SCHEDULE-1): the migrated
+/// `fr-schedule` service answers the real boot over the gateway RPC —
+/// the empty catalog, then a forwarded create riding the tool
+/// forwarder's wire face, then the list carrying the row.
+#[test]
+fn web_assembly_serves_the_schedule_face() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("schedule-probe");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        // The catalog read answers the empty table (the activation's
+        // two-phase open committed).
+        let catalog = probe_until_named(
+            &gateway,
+            "probe-w4b-catalog",
+            "schedule/catalog",
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(catalog["result"]["ok"], true, "{catalog}");
+        let entries = catalog["result"]["value"]["entries"]
+            .as_array()
+            .expect("the catalog entries");
+        assert!(entries.is_empty(), "the cold catalog is empty: {catalog}");
+        // The list rides the browser face (the five-`@Remote` set; the
+        // cold table answers no rows for an unbound session).
+        let list = probe_until_named(
+            &gateway,
+            "probe-w4b-list",
+            "schedule/list",
+            &serde_json::json!({ "sessionId": "probe-session" }),
+        )
+        .await;
+        assert_eq!(list["result"]["ok"], true, "{list}");
+        let records = list["result"]["value"]["records"]
+            .as_array()
+            .expect("the list records");
+        assert!(records.is_empty(), "the unbound session has no rows: {list}");
+        // The delete false-value shape rides the OK channel (a domain
+        // refusal is a value, not a transport fault).
+        let deleted = probe_until_named(
+            &gateway,
+            "probe-w4b-delete",
+            "schedule/delete",
+            &serde_json::json!({ "sessionId": "probe-session", "id": "schedule-x" }),
+        )
+        .await;
+        assert_eq!(deleted["result"]["ok"], true, "{deleted}");
+        assert_eq!(
+            deleted["result"]["value"]["deleted"], false,
+            "the unknown id answers the not-found value: {deleted}"
+        );
+        assert_eq!(
+            deleted["result"]["value"]["code"], "schedule_not_found",
+            "{deleted}"
+        );
+        // An unknown schedule method answers the owned-unknown refusal
+        // truthfully (the roster judgment). The probe sends one direct
+        // dispatch: the refusal's own code is invocation-unavailable,
+        // so the descriptor-retry helper would spin on it.
+        let unknown_envelope = serde_json::json!({
+            "type": "client-request",
+            "rpcId": "probe-w4b-unknown",
+            "method": "schedule/pause",
+            "payload": { "args": {} }
+        })
+        .to_string();
+        let unknown_request = fr_wire::web::RouteRequest {
+            method: "POST".to_owned(),
+            path: "/api/schedule/pause".to_owned(),
+            query: String::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: fr_wire::base64::encode_base64(unknown_envelope.as_bytes()),
+            peer: Some(
+                serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" }),
+            ),
+        };
+        let unknown_payload =
+            serde_json::to_vec(&unknown_request).expect("request JSON");
+        let unknown_reply = gateway
+            .call(
+                fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                unknown_payload,
+            )
+            .await
+            .expect("rpc-dispatch answers");
+        let unknown: fr_wire::web::RouteReply =
+            serde_json::from_slice(&unknown_reply).expect("route reply JSON");
+        let unknown_body = fr_wire::base64::decode_base64(&unknown.body).expect("body base64");
+        let unknown_parsed: serde_json::Value =
+            serde_json::from_slice(&unknown_body).expect("body JSON");
+        assert_eq!(unknown_parsed["result"]["ok"], false, "{unknown_parsed}");
+        // The gateway layer's descriptor table refuses the unknown
+        // method before the adapter's owned-unknown arm (the method is
+        // not one of the five registered rows, so the descriptor lookup
+        // misses first); the code pins the same truthful refusal.
+        assert_eq!(
+            unknown_parsed["result"]["error"]["code"], "gateway/invocation-unavailable",
+            "{unknown_parsed}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}

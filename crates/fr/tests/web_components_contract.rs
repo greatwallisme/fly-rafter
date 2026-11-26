@@ -299,8 +299,8 @@ fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
         .collect();
     assert_eq!(
         live_rows.len(),
-        12,
-        "this build forwards twelve live emit rows (5 live + 5 api-session + settings/document-updated + agent-preset/selected + llm/adapters-updated)"
+        13,
+        "this build forwards thirteen live emit rows (5 live + 5 api-session + settings/document-updated + agent-preset/selected + llm/adapters-updated + schedule/changed)"
     );
     assert!(
         registry.contains("subscribe("),
@@ -858,5 +858,57 @@ fn the_web_components_contract_pins_the_goal_activation_subscription() {
     assert!(
         test.contains("goal/activation-changed") && test.contains("toHaveLength(1)"),
         "the vitest face pins the single activation-edge subscription"
+    );
+}
+
+#[test]
+fn the_web_components_contract_pins_the_schedule_catalog_anchors() {
+    // The W4-b schedule face: the component sources carry the sample
+    // geometry anchors and the shared-fixture consumption (the vitest
+    // half pins the behavior; this Rust face pins the sources exist and
+    // name the sample classes — the cargo-only TestVerifier judgment).
+    let component = read_web("src/components/ScheduleCatalog.tsx");
+    for anchor in [
+        "schedTrigger",
+        "schedMenu",
+        "schedRowTask",
+        "schedRowOverdue",
+        "schedBody",
+        "schedTitle",
+        "schedMetadataOverdue",
+        "schedDeleteButton",
+        "定时任务",
+    ] {
+        assert!(
+            component.contains(anchor),
+            "the schedule catalog component carries the sample anchor {anchor}"
+        );
+    }
+    // The changed-edge subscription rides the events face (the W4-b
+    // flipped-live row).
+    let events = read_web("src/api/events.ts");
+    assert!(
+        events.contains("'schedule/changed'"),
+        "the events registry names the schedule edge"
+    );
+    assert!(
+        !events.contains("'schedule/changed',\n  ]\n}\n\n/** The dead"),
+        "the schedule edge must not sit in the dead list"
+    );
+    let live_section = events
+        .split("const LIVE_EMIT_EVENTS: readonly string[] = [")
+        .nth(1)
+        .and_then(|rest| rest.split("];").next())
+        .unwrap_or_default();
+    assert!(
+        live_section.contains("'schedule/changed'"),
+        "the schedule edge is a live emit row: {live_section}"
+    );
+    // The fixture file exists and carries the overdue judgement rows the
+    // vitest pins share (the protocol-fact-anchor judgment).
+    let fixture = read_web("../web/test-fixtures/schedule-catalog.json");
+    assert!(
+        fixture.contains("schedule-overdue") && fixture.contains("schedule-future"),
+        "the shared fixture carries both catalogue rows"
     );
 }

@@ -79,6 +79,14 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("workspaceFiles", "readBytes"),
     ("workspaceFiles", "stat"),
     ("workspaceFiles", "list"),
+    // The W4-b schedule rows (appendix v3 §8.5 row 5): the five
+    // `@Remote` faces, all `global` (no `resources` declaration) and
+    // all unary (no stream).
+    ("schedule", "list"),
+    ("schedule", "catalog"),
+    ("schedule", "history"),
+    ("schedule", "delete"),
+    ("schedule", "update"),
 ];
 
 /// One W3-b config-batch method's parameters (`None` for a row outside
@@ -535,6 +543,40 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             "unary",
             vec![any("workspaceFileScope", true), text("path", true)],
             true,
+        )),
+        // The schedule rows read the dsh `@Remote` request shapes
+        // verbatim: `list{sessionId}`, `catalog{}`, and the id-bearing
+        // trio (`history` adds the validated `limit` and the optional
+        // `before`; `update` carries the CAS fields the adapter
+        // forwards untouched).
+        ("schedule", "list") => Some(("unary", vec![text("sessionId", true)], false)),
+        ("schedule", "catalog") => Some(("unary", Vec::new(), false)),
+        ("schedule", "history") => Some((
+            "unary",
+            vec![
+                text("sessionId", true),
+                text("id", true),
+                integer("limit", true),
+                text("before", false),
+            ],
+            false,
+        )),
+        ("schedule", "delete") => Some((
+            "unary",
+            vec![text("sessionId", true), text("id", true)],
+            false,
+        )),
+        ("schedule", "update") => Some((
+            "unary",
+            vec![
+                text("sessionId", true),
+                text("id", true),
+                any("expected", true),
+                any("change", false),
+                text("title", false),
+                text("prompt", false),
+            ],
+            false,
         )),
         _ => None,
     };

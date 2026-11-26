@@ -1,9 +1,10 @@
 // Rust guideline compliant 2026-10-31
 //! The occurrence resolution (dsh `domain.ts` occurrence half): the
-//! strict five-field cron dialect with its Vixie DOM/DOW semantics and
-//! canonical encoding, the four per-rule resolvers, the durable record
-//! decode, the delivery retention append, the model view, and the
-//! reminder framing.
+//! strict five-field cron dialect with its Vixie DOM/DOW semantics
+//! and canonical encoding, plus the four per-rule resolvers.
+//!
+//! Also carried here: the durable record decode, the delivery
+//! retention append, the model view, and the reminder framing.
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -17,6 +18,7 @@ use super::domain::{
     decode_stored_title, has_exact_keys, local_clock_time, local_date, local_instant,
     normalize_weekdays,
 };
+use super::service::Schedules;
 
 /// Field bounds of the supported five-field cron dialect (dsh
 /// `CronFieldSpec`; day-of-week accepts 0-7 and folds 7 onto 0).
@@ -71,13 +73,21 @@ struct ParsedCronField {
 /// Parsed five-field cron rule (dsh `ParsedCronExpression`).
 #[derive(Debug)]
 pub struct ParsedCronExpression {
+    /// The canonical expression spelling (matched round-trip).
     pub expression: String,
+    /// Matched minute values in field order.
     pub minutes: Vec<i64>,
+    /// Matched hour values in field order.
     pub hours: Vec<i64>,
+    /// Matched day-of-month values in field order.
     pub days_of_month: Vec<i64>,
+    /// Matched month values in field order.
     pub months: Vec<i64>,
+    /// Matched day-of-week values in field order.
     pub days_of_week: Vec<i64>,
+    /// Whether the day-of-month field is the Vixie star.
     pub day_of_month_star: bool,
+    /// Whether the day-of-week field is the Vixie star.
     pub day_of_week_star: bool,
 }
 
@@ -622,6 +632,7 @@ fn accepted_decision(selector: &str, accepted_at: i64) -> Result<i64, ScheduleLo
 
 /// Finds the first actual daily occurrence after now (dsh
 /// `nextDailyTarget`).
+#[must_use]
 pub fn next_daily_target(
     time: &str,
     zone: &TimeZone,
@@ -665,6 +676,7 @@ pub fn resolve_daily_occurrence(
 
 /// Finds the first actual weekly occurrence after now (dsh
 /// `nextWeeklyTarget`).
+#[must_use]
 pub fn next_weekly_target(
     time: &str,
     zone: &TimeZone,
@@ -752,6 +764,12 @@ fn cron_times(parsed: &ParsedCronExpression) -> Vec<(i8, i8)> {
 
 /// Finds the first strictly future cron occurrence without leaving the
 /// four-digit UTC year range (dsh `nextCronTarget`).
+///
+/// # Panics
+///
+/// Panics when the fixed cron grammar fails to compile (a build-time
+/// constant; unreachable).
+#[must_use]
 pub fn next_cron_target(
     parsed: &ParsedCronExpression,
     zone: &TimeZone,
@@ -1305,6 +1323,7 @@ pub struct DeliveryRecord {
 
 impl DeliveryRecord {
     /// The wire form (receipt keys first, then the optional prompt).
+    #[must_use]
     pub fn to_value(&self) -> Value {
         let mut object = serde_json::Map::new();
         object.insert("scheduledAt".to_owned(), json!(self.receipt.scheduled_at));
@@ -1318,6 +1337,11 @@ impl DeliveryRecord {
 
     /// Decodes one stored receipt-or-record (the history rows admit both
     /// shapes; the prompt is optional).
+    ///
+    /// # Errors
+    ///
+    /// The stored-shape refusal (a non-object, a missing or non-string
+    /// field, or an unexpected key).
     pub fn from_value(value: &Value) -> Result<Self, ScheduleLogError> {
         let object = value
             .as_object()
@@ -1414,6 +1438,7 @@ impl DeliveryHistory {
 /// Prepares one real inbox acknowledgment for the same task write as its
 /// status and target (dsh `appendDelivery`; prunes to the configured
 /// window and record cap on the only write path).
+#[must_use]
 pub fn append_delivery(
     task_prompt: &str,
     history: Option<&DeliveryHistory>,
@@ -1463,6 +1488,119 @@ pub fn append_delivery(
             records: retained,
         },
     )
+}
+
+/// Reads one task's newest-first history page in append order (the
+/// dsh `deliveryHistoryPage` over the `deliveryHistoryOf` fallback).
+///
+/// A task without a stored history exposes only its legacy
+/// `lastDelivery` and flags the absence. A `before` cursor is the
+/// exclusive `messageId` of the oldest entry in the previous page; a
+/// cursor the history does not carry is the non-mutating
+/// `delivery_cursor_not_found` value.
+///
+/// The limit grammar is the caller's (the dsh `history` validates it
+/// before the table lookup); this face receives a value already inside
+/// 1..=100.
+#[must_use]
+pub fn delivery_history_page_value(
+    schedules: &Schedules,
+    session_id: &str,
+    id: &str,
+    limit: i64,
+    before: Option<&str>,
+) -> Value {
+    let Ok(tasks) = schedules.tasks() else {
+        // A storage fault is not an identity miss: the dsh `history`
+        // arm propagates the log error (ScheduleLogError) instead of
+        // answering the not-found value — the face carries it as the
+        // internal_error value the tool union reserves.
+        return json!({
+            "id": id,
+            "code": "internal_error",
+            "message": "The schedule operation failed.",
+        });
+    };
+    let Some(task) = tasks
+        .into_iter()
+        .find(|(key, _)| key == id)
+        .map(|(_, task)| task)
+    else {
+        return json!({ "id": id, "code": "schedule_not_found" });
+    };
+    if task.session_id != session_id {
+        return json!({ "id": id, "code": "schedule_not_found" });
+    }
+    let history = task.history.clone().unwrap_or_else(|| {
+        // The dsh `deliveryHistoryOf` fallback: missing history exposes
+        // only the actual legacy receipt.
+        DeliveryHistory {
+            records: task
+                .last_delivery
+                .as_ref()
+                .map_or_else(Vec::new, |receipt| {
+                    vec![DeliveryRecord {
+                        receipt: receipt.clone(),
+                        prompt: None,
+                    }]
+                }),
+            earlier_records_unavailable: true,
+            earlier_records_pruned: false,
+        }
+    });
+    let end = match before {
+        None => history.records.len(),
+        Some(cursor) => match history
+            .records
+            .iter()
+            .position(|record| record.receipt.message_id == cursor)
+        {
+            Some(position) => position,
+            None => return json!({ "id": id, "code": "delivery_cursor_not_found" }),
+        },
+    };
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "the caller validates the limit inside 1..=100"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the caller validates the limit inside 1..=100"
+    )]
+    let page = limit as usize;
+    let start = end.saturating_sub(page);
+    let records: Vec<Value> = history.records[start..end]
+        .iter()
+        .rev()
+        .map(DeliveryRecord::to_value)
+        .collect();
+    let mut result = serde_json::Map::new();
+    result.insert("id".to_owned(), json!(id));
+    result.insert("records".to_owned(), Value::Array(records.clone()));
+    result.insert(
+        "earlierRecordsUnavailable".to_owned(),
+        json!(history.earlier_records_unavailable),
+    );
+    result.insert(
+        "earlierRecordsPruned".to_owned(),
+        json!(history.earlier_records_pruned),
+    );
+    let (days, records_cap) = schedules.retention();
+    result.insert(
+        "retention".to_owned(),
+        json!({ "days": days, "records": records_cap }),
+    );
+    if start > 0
+        && let Some(oldest) = records.last().and_then(|record| {
+            record
+                .get("messageId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+    {
+        result.insert("nextBefore".to_owned(), json!(oldest));
+    }
+    Value::Object(result)
 }
 
 /// Derives one execution-local management view (dsh `scheduleView`).
@@ -1524,6 +1662,10 @@ pub fn render_recurring_reminder_batch_framing(reminders: &[(&ScheduleRecord, &s
 
 /// Validates one supplied fixed-rate interval at the tool surface (dsh
 /// `invalidInterval`).
+///
+/// # Errors
+///
+/// The `frequency_too_high` refusal below the one-minute floor.
 pub fn invalid_interval(every_seconds: Option<i64>) -> Result<(), ScheduleInputError> {
     let Some(every_seconds) = every_seconds else {
         return Ok(());

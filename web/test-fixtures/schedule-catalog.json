@@ -1,0 +1,49 @@
+{
+  "comment": "W4-b schedule fixtures (REQ-FR-WEB-SCHEDULE-6): the catalog rows, the overdue judgement instants, and the relative-clock numeric table the vitest pins share with the Rust-side delivery-history page shapes. The Rust twin pins live in fr-schedule's service tests (the same record values); this file carries the frontend projection numbers.",
+  "now": 1767000000000,
+  "catalog": [
+    {
+      "id": "schedule-future",
+      "kind": "daily",
+      "title": "每天早上检查切片进度",
+      "prompt": "check the slices",
+      "time": "09:00:00.000",
+      "timeZone": "Asia/Shanghai",
+      "scheduledAt": "2030-01-01T01:00:00.000Z",
+      "sessionId": "s1",
+      "status": "active"
+    },
+    {
+      "id": "schedule-overdue",
+      "kind": "weekly",
+      "title": "每周一汇总门禁结果",
+      "prompt": "summarize the gates",
+      "time": "10:00:00.000",
+      "timeZone": "Asia/Shanghai",
+      "weekdays": [1],
+      "scheduledAt": "2020-01-06T02:00:00.000Z",
+      "sessionId": "s1",
+      "status": "active",
+      "lastDelivery": {
+        "scheduledAt": "2020-01-06T02:00:00.000Z",
+        "deliveredAt": "2020-01-06T02:00:01.000Z",
+        "messageId": "m0"
+      }
+    }
+  ],
+  "relative": [
+    { "scheduledAt": "2030-01-01T01:00:00.000Z", "expectContains": "后" },
+    { "scheduledAt": "2020-01-06T02:00:00.000Z", "expectContains": "已逾期" }
+  ],
+  "historyPage": {
+    "id": "schedule-future",
+    "records": [
+      { "scheduledAt": "2029-12-31T01:00:00.000Z", "deliveredAt": "2029-12-31T01:00:01.000Z", "messageId": "m5", "prompt": "check the slices" },
+      { "scheduledAt": "2029-12-30T01:00:00.000Z", "deliveredAt": "2029-12-30T01:00:01.000Z", "messageId": "m4" }
+    ],
+    "earlierRecordsUnavailable": false,
+    "earlierRecordsPruned": false,
+    "retention": { "days": 30, "records": 200 },
+    "nextBefore": "m4"
+  }
+}

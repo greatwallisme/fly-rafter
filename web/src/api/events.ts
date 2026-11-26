@@ -6,10 +6,12 @@
  * itself against the dsh source). This build registers exactly the rows the
  * host forwards: the two waterfall entries (the answerer bridge delivers
  * them) and the live/new-emit broadcast notifications. Dead or excluded rows
- * (`deepseek-account/*`, `cordis/*`, `llm`, `settings`, `schedule`,
+ * (`deepseek-account/*`, `cordis/*`, `llm`, `settings`,
  * `permission-presets`, `plugin-manager`, `plugin-market`,
  * `agent-preset`) exist in the name table only as non-registering entries:
- * an emit frame carrying one is ignored, never subscribed.
+ * an emit frame carrying one is ignored, never subscribed. The
+ * `schedule/changed` row flipped live in W4-b (`fr-schedule` emits it
+ * after every durable task write) and moved to LIVE_EMIT_EVENTS.
  */
 
 import type { RemoteEventListener, WaterfallDelivery } from '../transport/index.ts'
@@ -52,6 +54,7 @@ const LIVE_EMIT_EVENTS: readonly string[] = [
   'credentials/reference-updated',
   'goal/activation-changed',
   'llm/adapters-updated',
+  'schedule/changed',
   'settings/document-updated',
 ]
 
@@ -63,7 +66,8 @@ const WATERFALL_EVENTS: readonly string[] = [
 
 /** The dead/excluded names (the dsh table's remaining rows; never registered).
  * `agent-preset/selected` and `llm/adapters-updated` flipped live/new-emit in
- * W3-b and moved to LIVE_EMIT_EVENTS. */
+ * W3-b and moved to LIVE_EMIT_EVENTS; `schedule/changed` flipped live
+ * in W4-b the same way. */
 const DEAD_EVENTS: readonly string[] = [
   'deepseek-account/session-expired',
   'deepseek-account/model-sign-in-required',
@@ -78,7 +82,6 @@ const DEAD_EVENTS: readonly string[] = [
   'plugin-manager/install-log',
   'plugin-manager/install-state',
   'plugin-market/changed',
-  'schedule/changed',
 ]
 
 /** Route one forwarded event name. */

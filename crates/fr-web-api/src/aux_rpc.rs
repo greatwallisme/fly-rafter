@@ -1627,6 +1627,15 @@ mod tests {
             ("agentPresets".to_owned(), "readDocument".to_owned()),
             ("agentPresets".to_owned(), "select".to_owned()),
         ]);
+        // The W4-b schedule rows dispatch from the roster adapter; the
+        // five descriptor rows must equal its claimed set exactly.
+        dispatcher.extend([
+            ("schedule".to_owned(), "list".to_owned()),
+            ("schedule".to_owned(), "catalog".to_owned()),
+            ("schedule".to_owned(), "history".to_owned()),
+            ("schedule".to_owned(), "delete".to_owned()),
+            ("schedule".to_owned(), "update".to_owned()),
+        ]);
         let dispatcher = dispatcher
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();

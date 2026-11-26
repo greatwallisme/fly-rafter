@@ -1,6 +1,7 @@
 /** Component index (W1-e-3): the sample-geometry core-face components. */
 
 export { Sidebar, type SidebarProps } from './Sidebar.tsx'
+export { ScheduleCatalog, useScheduleCatalog, type ScheduleEvents } from './ScheduleCatalog.tsx'
 export {
   WorkspaceGroups,
   WorkspaceFileTree,

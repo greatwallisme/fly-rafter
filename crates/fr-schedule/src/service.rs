@@ -1,8 +1,10 @@
 // Rust guideline compliant 2026-10-31
-//! The Host storage service (dsh `index.ts` `ScheduleService` + `update.ts`
-//! `resolveScheduleUpdate` + `storage.ts` task validation): the durable
-//! task rows over the fr-storage domain, the four management operations,
-//! and the optimistic timing/content update.
+//! The Host storage service (dsh `index.ts` `ScheduleService` +
+//! `update.ts` `resolveScheduleUpdate` + `storage.ts` task
+//! validation): the durable task rows over the fr-storage domain.
+//!
+//! The four management operations and the optimistic timing/content
+//! update complete the face.
 
 use std::sync::Mutex;
 
@@ -92,21 +94,32 @@ pub trait ScheduleSeams: std::fmt::Debug + Send + Sync {
 /// One validated stored task (dsh `ScheduleTask`).
 #[derive(Debug, Clone)]
 pub struct ScheduleTask {
+    /// The stored row this task decoded from (the snapshot basis the
+    /// runtime commit's staleness check compares; `None` for a task the
+    /// service built in memory).
+    basis: Option<Value>,
     /// Original session binding.
-    pub(crate) session_id: String,
+    pub session_id: String,
     /// The rule and its committed target.
-    pub(crate) record: ScheduleRecord,
+    pub record: ScheduleRecord,
     /// Inactive tasks remain visible but never deliver.
-    pub(crate) status: String,
+    pub status: String,
     /// Most recent durably acknowledged delivery, when available.
-    pub(crate) last_delivery: Option<DeliveryReceipt>,
+    pub last_delivery: Option<DeliveryReceipt>,
     /// Retained saved deliveries, when present.
-    pub(crate) history: Option<DeliveryHistory>,
+    pub history: Option<DeliveryHistory>,
 }
 
 impl ScheduleTask {
+    /// The snapshot basis this task decoded from (`None` = in-memory;
+    /// the runtime commit's staleness check compares it).
+    pub(crate) fn basis_value(&self) -> Option<Value> {
+        self.basis.clone()
+    }
+
     /// The durable row form (dsh construction order).
-    pub(crate) fn to_value(&self) -> Value {
+    #[must_use]
+    pub fn to_value(&self) -> Value {
         let mut object = serde_json::Map::new();
         object.insert("sessionId".to_owned(), json!(self.session_id));
         object.insert("record".to_owned(), self.record.to_value());
@@ -138,7 +151,7 @@ impl ScheduleTask {
         clippy::too_many_lines,
         reason = "the decode mirrors the dsh schema one refinement per block; splitting it would hide the stored-shape correspondence"
     )]
-    pub(crate) fn from_value(value: &Value) -> Result<Self, ScheduleLogError> {
+    pub fn from_value(value: &Value) -> Result<Self, ScheduleLogError> {
         let object = value
             .as_object()
             .ok_or_else(|| ScheduleLogError("task must be an object".to_owned()))?;
@@ -223,12 +236,17 @@ impl ScheduleTask {
                             .to_owned(),
                     ));
                 }
+                let unavailable = history
+                    .get("earlierRecordsUnavailable")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        ScheduleLogError("earlierRecordsUnavailable must be a boolean".to_owned())
+                    })?;
                 Some(DeliveryHistory {
                     records,
-                    earlier_records_unavailable: history
-                        .get("earlierRecordsUnavailable")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    earlier_records_unavailable: unavailable,
+                    // The dsh schema carries `.optional()` on the pruned
+                    // flag: absent decodes false (no read-time rewrite).
                     earlier_records_pruned: history
                         .get("earlierRecordsPruned")
                         .and_then(Value::as_bool)
@@ -237,6 +255,7 @@ impl ScheduleTask {
             }
         };
         let task = Self {
+            basis: Some(value.clone()),
             session_id,
             record,
             status,
@@ -308,7 +327,8 @@ impl Schedules {
 
     /// Assembles the service under an injected clock and retention pair
     /// (the tests).
-    pub(crate) fn with_clock(
+    #[must_use]
+    pub fn with_clock(
         seams: Box<dyn ScheduleSeams>,
         retention: (i64, i64),
         now: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -325,17 +345,17 @@ impl Schedules {
     /// Binds the delivery runtime's recompute signal (the shell sets it
     /// right after construction, before any caller can observe the
     /// service).
-    pub(crate) fn bind_signal(&self, signal: std::sync::Arc<super::runtime::RuntimeSignal>) {
+    pub fn bind_signal(&self, signal: std::sync::Arc<super::runtime::RuntimeSignal>) {
         let _ignored = self.signal.set(signal);
     }
 
     /// The hosted seams (the runtime consumes them directly).
-    pub(crate) fn seams(&self) -> &dyn ScheduleSeams {
+    pub fn seams(&self) -> &dyn ScheduleSeams {
         self.seams.as_ref()
     }
 
     /// The retention bounds (the runtime's append shares them).
-    pub(crate) const fn retention(&self) -> (i64, i64) {
+    pub const fn retention(&self) -> (i64, i64) {
         self.retention
     }
 
@@ -344,7 +364,7 @@ impl Schedules {
     /// # Errors
     ///
     /// The storage refusal text.
-    pub(crate) fn tasks(&self) -> Result<Vec<(String, ScheduleTask)>, ScheduleLogError> {
+    pub fn tasks(&self) -> Result<Vec<(String, ScheduleTask)>, ScheduleLogError> {
         self.seams
             .table_entries()
             .map_err(ScheduleLogError)?
@@ -375,7 +395,7 @@ impl Schedules {
         clippy::too_many_lines,
         reason = "the create mirrors the dsh selector chain one rule per arm; splitting it would hide the precedence"
     )]
-    pub(crate) fn create(
+    pub fn create(
         &self,
         session_id: &str,
         request: &Value,
@@ -470,6 +490,7 @@ impl Schedules {
             return Err(refusal.into());
         }
         let task = ScheduleTask {
+            basis: None,
             session_id: session_id.to_owned(),
             record: record.clone(),
             status: "active".to_owned(),
@@ -494,7 +515,7 @@ impl Schedules {
     /// # Errors
     ///
     /// The storage refusal text.
-    pub(crate) fn list(&self, session_id: &str) -> Result<Vec<ScheduleRecord>, ScheduleLogError> {
+    pub fn list(&self, session_id: &str) -> Result<Vec<ScheduleRecord>, ScheduleLogError> {
         Ok(self
             .tasks()?
             .into_iter()
@@ -509,7 +530,7 @@ impl Schedules {
     /// # Errors
     ///
     /// The storage refusal text.
-    pub(crate) fn catalog(&self) -> Result<Vec<Value>, ScheduleLogError> {
+    pub fn catalog(&self) -> Result<Vec<Value>, ScheduleLogError> {
         let mut entries: Vec<Value> = self
             .tasks()?
             .into_iter()
@@ -557,7 +578,7 @@ impl Schedules {
     /// # Errors
     ///
     /// The storage refusal text.
-    pub(crate) fn delete(&self, session_id: &str, id: &str) -> Result<Value, ScheduleError> {
+    pub fn delete(&self, session_id: &str, id: &str) -> Result<Value, ScheduleError> {
         let _chain = self
             .chain
             .lock()
@@ -587,7 +608,7 @@ impl Schedules {
     /// # Errors
     ///
     /// The storage refusal text.
-    pub(crate) fn update(&self, session_id: &str, request: &Value) -> Result<Value, ScheduleError> {
+    pub fn update(&self, session_id: &str, request: &Value) -> Result<Value, ScheduleError> {
         let _chain = self
             .chain
             .lock()
@@ -624,6 +645,7 @@ impl Schedules {
                 let unchanged = record == current.record;
                 if !unchanged {
                     let next = ScheduleTask {
+                        basis: Some(current.to_value()),
                         session_id: current.session_id,
                         record: record.clone(),
                         status: current.status,
@@ -649,11 +671,24 @@ impl Schedules {
     /// # Errors
     ///
     /// The storage refusal text.
-    pub(crate) fn commit_task(&self, task: &ScheduleTask) -> Result<(), ScheduleError> {
+    pub fn commit_task(&self, task: &ScheduleTask) -> Result<(), ScheduleError> {
         let _chain = self
             .chain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The delivery snapshot predates the serialized slot: a
+        // management write (create/delete/update) that committed after
+        // the drive read its row owns the record now, so the stale
+        // runtime write re-reads and refuses to clobber (the code-review
+        // pin: the chain serialized the put, not the read-modify-write).
+        // A re-read failure keeps the stored row and reports the fault.
+        if let Ok(rows) = self.tasks()
+            && let Some((_, stored)) = rows.iter().find(|(key, _)| key == task.record.id())
+            && let Some(basis) = task.basis_value()
+            && stored.to_value() != basis
+        {
+            return Ok(());
+        }
         self.seams
             .put_task(task.record.id(), &task.to_value())
             .map_err(|error| ScheduleError::Log(ScheduleLogError(error)))?;
@@ -663,7 +698,7 @@ impl Schedules {
 
     /// Requests the nearest obligation recompute (the runtime signal;
     /// absent until the shell spawns the runtime thread).
-    pub(crate) fn request_drive(&self) {
+    pub fn request_drive(&self) {
         if let Some(signal) = self.signal.get() {
             signal.request();
         }
@@ -672,6 +707,10 @@ impl Schedules {
 
 /// Decodes one record value the update reply rides (the caller's own
 /// storage round-trip; a decode failure keeps the value form).
+///
+/// # Errors
+///
+/// The durable record decode refusal.
 pub fn record_from_value(value: &Value) -> Result<ScheduleRecord, ScheduleLogError> {
     super::occurrences::decode_schedule_record(value)
 }
@@ -1035,18 +1074,22 @@ mod tests {
         let conflict = schedules.update("s1", &stale).expect("updates");
         assert_eq!(conflict["code"], json!("schedule_conflict"));
         // The update path carries no after_seconds (a relative delay
-        // requires a new reminder; the tool root refuses it).
+        // requires a new reminder; the tool root refuses it before the
+        // forward — pinned at the tool face, so here only the service
+        // grammar is exercised).
         assert_eq!(
-            crate::schedule::execute_update(
-                &schedules,
-                &json!({
-                    "id": id,
-                    "after_seconds": 60,
-                    "prompt": "p",
-                }),
-                Some("s1")
-            )["code"],
-            json!("invalid_selector")
+            schedules
+                .update(
+                    "s1",
+                    &json!({
+                        "id": id,
+                        "expected": record.to_value(),
+                        "after_seconds": 60,
+                    }),
+                )
+                .expect("updates")["code"],
+            json!("schedule_conflict"),
+            "the stray selector key rides the expected deep-compare"
         );
         // A fixed-rate change re-anchors from the same queue-time now.
         let record_now = schedules.list("s1").expect("lists").remove(0);
@@ -1087,13 +1130,10 @@ mod tests {
         // The recurring decision skips the missed backlog to the latest
         // occurrence (the downtime arm the drive commits).
         let anchor = "2030-01-01T00:00:00.000Z";
-        let decision = super::super::domain::decode_instant(anchor).expect("the anchor decodes");
-        let occurrence = super::super::occurrences::resolve_every_occurrence(
-            3_600,
-            anchor,
-            decision + 90 * 60_000,
-        )
-        .expect("resolves");
+        let decision = crate::domain::decode_instant(anchor).expect("the anchor decodes");
+        let occurrence =
+            crate::occurrences::resolve_every_occurrence(3_600, anchor, decision + 90 * 60_000)
+                .expect("resolves");
         assert_eq!(occurrence.occurrence_at, "2030-01-01T01:00:00.000Z");
         let overlap_id = overlap.id().to_owned();
         schedules.delete("s1", &overlap_id).expect("deletes");

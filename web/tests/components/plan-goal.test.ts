@@ -281,7 +281,7 @@ describe('the goal activation subscription (the registry route)', () => {
       () => {}, () => {}, () => {},
     )
     expect(subscribed.filter((event) => event === 'goal/activation-changed')).toHaveLength(1)
-    expect(subscribed.length).toBe(12)
+    expect(subscribed.length).toBe(13)
     registry.dispose()
   })
 })

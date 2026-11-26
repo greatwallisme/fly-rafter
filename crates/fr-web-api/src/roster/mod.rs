@@ -13,7 +13,7 @@
 //! the gateway's 16 ms `METHOD_STREAM_POLL` drains.
 
 use fr_wire::services::fs as fs_wire;
-use fr_wire::services::workspace as workspace_wire;
+use fr_wire::services::{schedule as schedule_wire, workspace as workspace_wire};
 use serde_json::{Value, json};
 
 use fr_wire::web_rpc::{RpcError, RpcResult};
@@ -1042,3 +1042,71 @@ fn fs_body_error_too_large(error: &Value, path: &str, limit: u64) -> RpcResult {
 
 #[cfg(test)]
 mod tests;
+
+/// Dispatches one `schedule/*` call, answering `Some` when this
+/// namespace owns it and `None` otherwise (appendix v3 §8.5 row 5:
+/// the five `@Remote` faces over the migrated `fr-schedule` service).
+///
+/// Every row is `global` — the dsh `@Remote` signatures carry no
+/// `resources`, so no session-scoped resource reader rides.
+#[must_use]
+pub fn schedule_dispatch(services: &dyn Services, method: &str, args: &Value) -> Option<RpcResult> {
+    let forward = |wire_method: u32, document: Value| -> Option<RpcResult> {
+        Some(call_schedule(services, wire_method, &document))
+    };
+    match method {
+        "list" => forward(
+            schedule_wire::METHOD_LIST,
+            json!({ "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null) }),
+        ),
+        "catalog" => forward(schedule_wire::METHOD_CATALOG, json!({})),
+        "history" => {
+            let mut document = json!({
+                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
+                "id": args.get("id").cloned().unwrap_or(Value::Null),
+                "limit": args.get("limit").cloned().unwrap_or(Value::Null),
+            });
+            if let Some(before) = args.get("before").filter(|value| !value.is_null()) {
+                document["before"] = before.clone();
+            }
+            forward(schedule_wire::METHOD_HISTORY, document)
+        }
+        "delete" => forward(
+            schedule_wire::METHOD_DELETE,
+            json!({
+                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
+                "id": args.get("id").cloned().unwrap_or(Value::Null),
+            }),
+        ),
+        "update" => {
+            // The request fields ride verbatim (the dsh `ScheduleUpdateRequest`:
+            // expected/change/title/prompt — the adapter decodes nothing).
+            let mut document = json!({
+                "sessionId": args.get("sessionId").cloned().unwrap_or(Value::Null),
+                "id": args.get("id").cloned().unwrap_or(Value::Null),
+            });
+            for key in ["expected", "change", "title", "prompt"] {
+                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                    document[key] = value.clone();
+                }
+            }
+            forward(schedule_wire::METHOD_UPDATE, document)
+        }
+        _ => None,
+    }
+}
+
+/// Calls the schedule face and projects the transport refusal onto the
+/// wire error (the domain answers its business values — including the
+/// `{code, message}` refusals — on the OK channel, so this is a pure
+/// transport mapping).
+fn call_schedule(services: &dyn Services, wire_method: u32, payload: &Value) -> RpcResult {
+    match services.call(schedule_wire::SERVICE_NAME, wire_method, payload) {
+        Ok(reply) => RpcResult::value(reply),
+        Err(error) => RpcResult::failure(RpcError::new(
+            fr_wire::web_rpc::CODE_INTERNAL,
+            error,
+            json!({}),
+        )),
+    }
+}

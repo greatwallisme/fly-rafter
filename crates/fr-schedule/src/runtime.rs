@@ -1,8 +1,9 @@
 // Rust guideline compliant 2026-10-31
 //! The delivery runtime (dsh `runtime.ts`): one plugin-owned timer
-//! thread over the stored tasks, the per-drive delivery with its
-//! recurring batching, and the durable commit after the acknowledged
-//! inbox splice.
+//! thread over the stored tasks, with the per-drive delivery's
+//! recurring batching.
+//!
+//! The durable commit lands after the acknowledged inbox splice.
 
 use std::sync::Arc;
 
@@ -130,9 +131,14 @@ enum Wait {
 /// Spawns the delivery runtime over the shared service and signal (the
 /// plugin-owned thread: an empty require stack, joined before teardown —
 /// the notice-worker pump discipline).
+///
+/// # Panics
+///
+/// Panics when the OS refuses the thread spawn (the fr judgment: a
+/// delivery runtime that cannot start must fail the activation loudly).
 pub fn spawn(schedules: Arc<Schedules>, signal: Arc<RuntimeSignal>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
-        .name("fr-tools-builtin-schedule".to_owned())
+        .name("fr-schedule".to_owned())
         .spawn(move || {
             loop {
                 let deadline = next_deadline(&schedules);
@@ -166,6 +172,7 @@ fn next_deadline(schedules: &Schedules) -> Option<std::time::Instant> {
 }
 
 /// The wall-clock sample the tool surface reads (epoch milliseconds).
+#[must_use]
 pub fn current_now_ms() -> i64 {
     current_now()
 }

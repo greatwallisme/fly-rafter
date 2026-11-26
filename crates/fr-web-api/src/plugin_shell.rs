@@ -83,6 +83,10 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // The W4-a roster adapter forwards workspace ten-method reads/writes
     // and the follow increment poll to the registry plugin.
     "workspace",
+    // The W4-b schedule adapter forwards the five `@Remote` faces to
+    // the migrated plugin (the undeclared gate refuses an un-injected
+    // require — the real-boot probe caught the missing row).
+    "schedule",
 ];
 
 /// Method selector: face metadata echo.
@@ -459,10 +463,11 @@ fn roster_dispatch(
     args: &Value,
 ) -> Option<fr_wire::web_rpc::RpcResult> {
     let (namespace, method) = fr_wire::web_rpc::parse_endpoint(endpoint)?;
-    let owned = matches!(namespace, "workspace" | "workspaceFiles");
+    let owned = matches!(namespace, "workspace" | "workspaceFiles" | "schedule");
     let outcome = match namespace {
         "workspace" => crate::roster::workspace_dispatch(services, method, args),
         "workspaceFiles" => crate::roster::workspace_files_dispatch(services, method, args),
+        "schedule" => crate::roster::schedule_dispatch(services, method, args),
         _ => None,
     };
     if owned && outcome.is_none() {

@@ -391,7 +391,11 @@ pub struct BuiltinTools {
     lists: std::sync::Arc<crate::todo::TodoLists>,
     goals: std::sync::Arc<crate::goal_service::Goals>,
     notices: std::sync::Arc<crate::job_tools::NoticeState>,
-    schedules: std::sync::Arc<crate::schedule::Schedules>,
+    /// The copied vtable the four schedule forwards drive (the W4-b
+    /// migration: the tools forward to the `fr-schedule` service over
+    /// the wire; `None` answers the internal error value, the dsh
+    /// unavailable-service arm).
+    schedule_link: Option<crate::plugin_shell::HostLink>,
     interactions: std::sync::Arc<crate::interaction_tools::InteractionState>,
     session_query: std::sync::Arc<crate::session_query_tools::SessionQueryRuntime>,
     terminal_finalizes: std::sync::Arc<crate::terminal_tools::FinalizeParks>,
@@ -427,7 +431,7 @@ impl BuiltinTools {
         lists: std::sync::Arc<crate::todo::TodoLists>,
         goals: std::sync::Arc<crate::goal_service::Goals>,
         notices: std::sync::Arc<crate::job_tools::NoticeState>,
-        schedules: std::sync::Arc<crate::schedule::Schedules>,
+        schedule_link: Option<crate::plugin_shell::HostLink>,
         interactions: std::sync::Arc<crate::interaction_tools::InteractionState>,
         session_query: std::sync::Arc<crate::session_query_tools::SessionQueryRuntime>,
         terminal_finalizes: std::sync::Arc<crate::terminal_tools::FinalizeParks>,
@@ -445,7 +449,7 @@ impl BuiltinTools {
             lists,
             goals,
             notices,
-            schedules,
+            schedule_link,
             interactions,
             session_query,
             terminal_finalizes,
@@ -466,12 +470,6 @@ impl BuiltinTools {
         &self,
     ) -> &std::sync::Arc<crate::session_query_tools::SessionQueryRuntime> {
         &self.session_query
-    }
-
-    /// The hosted schedule domain (the tool bodies' owning state).
-    #[must_use]
-    pub const fn schedules(&self) -> &std::sync::Arc<crate::schedule::Schedules> {
-        &self.schedules
     }
 
     /// The hosted skill runtime (the pre-step serve face's registry,
@@ -936,7 +934,11 @@ impl BuiltinTools {
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let value = crate::schedule::execute_create(&self.schedules, &arguments, agent);
+                let value = crate::schedule_forward::execute_create(
+                    self.schedule_link.as_ref(),
+                    &arguments,
+                    agent,
+                );
                 return serde_json::to_vec(&json!({ "value": value }))
                     .map_err(|error| format!("body reply encode failed: {error}"));
             }
@@ -945,7 +947,8 @@ impl BuiltinTools {
                     .get("call")
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
-                let value = crate::schedule::execute_list(&self.schedules, agent);
+                let value =
+                    crate::schedule_forward::execute_list(self.schedule_link.as_ref(), agent);
                 return serde_json::to_vec(&json!({ "value": value }))
                     .map_err(|error| format!("body reply encode failed: {error}"));
             }
@@ -955,7 +958,11 @@ impl BuiltinTools {
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let value = crate::schedule::execute_delete(&self.schedules, &arguments, agent);
+                let value = crate::schedule_forward::execute_delete(
+                    self.schedule_link.as_ref(),
+                    &arguments,
+                    agent,
+                );
                 return serde_json::to_vec(&json!({ "value": value }))
                     .map_err(|error| format!("body reply encode failed: {error}"));
             }
@@ -965,7 +972,11 @@ impl BuiltinTools {
                     .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
                 let agent = call.get("agent").and_then(Value::as_str);
                 let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
-                let value = crate::schedule::execute_update(&self.schedules, &arguments, agent);
+                let value = crate::schedule_forward::execute_update(
+                    self.schedule_link.as_ref(),
+                    &arguments,
+                    agent,
+                );
                 return serde_json::to_vec(&json!({ "value": value }))
                     .map_err(|error| format!("body reply encode failed: {error}"));
             }
@@ -975,23 +986,23 @@ impl BuiltinTools {
             | METHOD_SCHEDULE_UPDATE_RENDER => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 let value = request.get("value").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule::render(&args, &value))
+                json!(crate::schedule_forward::render(&args, &value))
             }
             METHOD_SCHEDULE_CREATE_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule::present_call_create(&args))
+                json!(crate::schedule_forward::present_call_create(&args))
             }
             METHOD_SCHEDULE_LIST_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule::present_call_list(&args))
+                json!(crate::schedule_forward::present_call_list(&args))
             }
             METHOD_SCHEDULE_DELETE_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule::present_call_delete(&args))
+                json!(crate::schedule_forward::present_call_delete(&args))
             }
             METHOD_SCHEDULE_UPDATE_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
-                json!(crate::schedule::present_call_update(&args))
+                json!(crate::schedule_forward::present_call_update(&args))
             }
             METHOD_ASK_EXECUTE => {
                 let call = request

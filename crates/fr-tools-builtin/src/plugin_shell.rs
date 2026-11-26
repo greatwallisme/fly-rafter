@@ -981,12 +981,6 @@ pub struct BuiltinState {
     tasks: Option<std::sync::mpsc::Sender<crate::job_tools::NoticeTask>>,
     /// The notice worker's join handle (joined before the state drops).
     worker: Option<std::thread::JoinHandle<()>>,
-    /// The schedule runtime's join handle (joined before the state
-    /// drops; the paired signal shut it down first).
-    schedule_worker: Option<std::thread::JoinHandle<()>>,
-    /// The schedule runtime's wake signal (shutdown arm for the teardown
-    /// quiescence).
-    schedule_signal: Arc<crate::schedule::RuntimeSignal>,
     /// The user-question answerer endpoint chain (the M2 registration
     /// face; the ask face captured a clone at assembly).
     answerers: Arc<crate::user_questions::Answerers>,
@@ -2733,167 +2727,6 @@ fn register_spill_listeners(link: &HostLink) -> Option<()> {
     Some(())
 }
 
-/// The schedule domain's wire seams (dsh `ctx.agents`/`ctx.sessions`
-/// delivery faces plus the fr-storage task rows and the kernel emit).
-struct WireScheduleSeams {
-    link: HostLink,
-}
-
-impl std::fmt::Debug for WireScheduleSeams {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WireScheduleSeams").finish_non_exhaustive()
-    }
-}
-
-impl crate::schedule::ScheduleSeams for WireScheduleSeams {
-    fn table_entries(&self) -> Result<Vec<(String, Value)>, String> {
-        let reply = self.link.require(
-            fr_wire::services::storage_domain::SERVICE_NAME,
-            fr_wire::services::storage_domain::METHOD_TABLE_ENTRIES,
-            &serde_json::to_vec(&json!({
-                "domain": crate::schedule::DOMAIN_NAME,
-                "table": crate::schedule::DOMAIN_TABLE,
-            }))
-            .map_err(|error| format!("entries encode failed: {error}"))?,
-        )?;
-        let parsed: Value = serde_json::from_slice(&reply)
-            .map_err(|error| format!("entries decode failed: {error}"))?;
-        let mut rows = Vec::new();
-        for entry in parsed
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            let key = entry
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "entries reply carries a non-string key".to_owned())?
-                .to_owned();
-            let value = entry.get("value").cloned().unwrap_or(Value::Null);
-            rows.push((key, value));
-        }
-        Ok(rows)
-    }
-
-    fn put_task(&self, id: &str, task: &Value) -> Result<(), String> {
-        self.link.require(
-            fr_wire::services::storage_domain::SERVICE_NAME,
-            fr_wire::services::storage_domain::METHOD_PUT_RECORD,
-            &serde_json::to_vec(&json!({
-                "domain": crate::schedule::DOMAIN_NAME,
-                "table": crate::schedule::DOMAIN_TABLE,
-                "key": id,
-                "value": task,
-            }))
-            .map_err(|error| format!("put encode failed: {error}"))?,
-        )?;
-        Ok(())
-    }
-
-    fn delete_task(&self, id: &str) -> Result<(), String> {
-        self.link.require(
-            fr_wire::services::storage_domain::SERVICE_NAME,
-            fr_wire::services::storage_domain::METHOD_DELETE_RECORD,
-            &serde_json::to_vec(&json!({
-                "domain": crate::schedule::DOMAIN_NAME,
-                "table": crate::schedule::DOMAIN_TABLE,
-                "key": id,
-            }))
-            .map_err(|error| format!("delete encode failed: {error}"))?,
-        )?;
-        Ok(())
-    }
-
-    fn emit_changed(&self) {
-        self.link.emit("schedule/changed", "{}");
-    }
-
-    fn delegation_depth(&self, _session: &str) -> u32 {
-        // The M1 composition has no delegation registry yet (the batch-0
-        // refusal-arm-in-place ruling): every session reads as a
-        // top-level caller until the Phase-18 wiring lands.
-        0
-    }
-
-    fn followup(&self, session: &str, message: &Value) -> Result<(), String> {
-        self.link.require(
-            fr_wire::services::agent::SERVICE_NAME,
-            fr_wire::services::agent::METHOD_FOLLOWUP,
-            &serde_json::to_vec(&json!({ "sessionId": session, "message": message }))
-                .map_err(|error| format!("followup encode failed: {error}"))?,
-        )?;
-        Ok(())
-    }
-
-    fn flush(&self, session: &str) -> Result<(), String> {
-        self.link.require(
-            fr_wire::services::session_persistence::SERVICE_NAME,
-            fr_wire::services::session_persistence::METHOD_SESSION_FLUSH,
-            &serde_json::to_vec(&json!({ "id": session }))
-                .map_err(|error| format!("flush encode failed: {error}"))?,
-        )?;
-        Ok(())
-    }
-}
-
-/// Opens the schedule storage domain over the two-phase protocol: the
-/// prepared snapshot's rows decode against the task schema, a stored key
-/// that differs from its record id closes the domain before the refusal,
-/// and the validated open commits (the dsh `ready` arm; a refusal
-/// declines the activation fail-closed).
-fn open_schedule_domain(link: &HostLink) -> Option<()> {
-    let payload = serde_json::to_vec(&json!({
-        "name": crate::schedule::DOMAIN_NAME,
-        "version": crate::schedule::DOMAIN_VERSION,
-        "tables": [crate::schedule::DOMAIN_TABLE],
-        "hasGlobal": false,
-    }))
-    .ok()?;
-    let reply = link
-        .require(
-            fr_wire::services::storage_domain::SERVICE_NAME,
-            fr_wire::services::storage_domain::METHOD_OPEN,
-            &payload,
-        )
-        .ok()?;
-    let snapshot: Value = serde_json::from_slice(&reply).ok()?;
-    let rows = snapshot.pointer("/records/tasks")?.as_object()?.clone();
-    let mut valid = true;
-    for (key, row) in &rows {
-        let task = crate::schedule::validate_task_row(row).is_ok();
-        let binding = row
-            .get("record")
-            .and_then(|record| record.get("id"))
-            .and_then(Value::as_str)
-            .is_some_and(|id| id == key);
-        if !task || !binding {
-            eprintln!(
-                "schedule: stored task key \"{key}\" is not a valid row bound to its record id"
-            );
-            valid = false;
-            break;
-        }
-    }
-    let method = if valid {
-        fr_wire::services::storage_domain::METHOD_COMMIT
-    } else {
-        fr_wire::services::storage_domain::METHOD_REFUSE
-    };
-    let settle = serde_json::to_vec(&json!({ "name": crate::schedule::DOMAIN_NAME })).ok()?;
-    if link
-        .require(
-            fr_wire::services::storage_domain::SERVICE_NAME,
-            method,
-            &settle,
-        )
-        .is_err()
-    {
-        return None;
-    }
-    valid.then_some(())
-}
-
 impl BuiltinState {
     /// Assembles the state over one copied vtable, wiring the whole
     /// registration sequence; `None` declines the activation
@@ -3006,18 +2839,6 @@ impl BuiltinState {
         // adds no goal config rows — the dsh base judgment).
         let goals = crate::goal_service::Goals::new(Box::new(WireGoalSeams { link }));
 
-        // The schedule domain over the fr-storage seam (the Q16c-3B
-        // wiring): the two-phase open validates every stored row before
-        // the commit, so a corrupt task refuses the activation
-        // fail-closed (the dsh constructor throw, carried by the
-        // activation decline).
-        let schedules = Arc::new(crate::schedule::Schedules::new(Box::new(
-            WireScheduleSeams { link },
-        )));
-        let signal = crate::schedule::runtime_handle();
-        let state_signal = Arc::clone(&signal);
-        schedules.bind_signal(Arc::clone(&signal));
-
         let env_arc = Arc::new(env);
         let seams = WireSeams {
             link,
@@ -3108,7 +2929,7 @@ impl BuiltinState {
             Arc::new(lists),
             Arc::new(goals),
             Arc::clone(&notices),
-            Arc::clone(&schedules),
+            Some(link),
             Arc::clone(&interactions),
             Arc::clone(&session_query),
             std::sync::Arc::new(crate::terminal_tools::FinalizeParks::default()),
@@ -3132,16 +2953,16 @@ impl BuiltinState {
         register_projection(&link)?;
         register_tools(&link, !escalation.is_empty(), attachments_mounted)?;
 
-        // The last fallible cross-plugin steps: the idempotent vocabulary
-        // declaration and the storage domain open. A failure here still
-        // delivers the watch releases, and the declaration is retry-safe.
+        // The last fallible cross-plugin step: the idempotent vocabulary
+        // declaration. A failure here still delivers the watch releases,
+        // and the declaration is retry-safe. (The schedule domain open
+        // and its runtime thread moved to `fr-schedule` — the W4-b
+        // migration ruling; the four tools forward over the wire.)
         declare_change_event(&link)?;
-        open_schedule_domain(&link)?;
 
         // Plugin-owned workers spawn only after every fallible step: a
         // failed activation cannot leak a thread.
         let worker = crate::job_tools::spawn_notice_worker(Arc::clone(&notices), receiver, link);
-        let schedule_worker = crate::schedule::spawn_runtime(Arc::clone(&schedules), signal);
 
         Some(Self {
             tools,
@@ -3152,8 +2973,6 @@ impl BuiltinState {
             projections: std::sync::Mutex::new(ProjectionState::default()),
             tasks: Some(tasks),
             worker: Some(worker),
-            schedule_worker: Some(schedule_worker),
-            schedule_signal: state_signal,
             answerers,
             queued_replies: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             plans,
@@ -4353,25 +4172,6 @@ unsafe extern "C" fn teardown(handle: *mut c_void) {
     if let Some(worker) = state.worker.take() {
         let _ignored = worker.join();
     }
-    // Shut the schedule runtime BEFORE its join: the worker parks on the
-    // signal condvar, which only an explicit shutdown wakes (the
-    // 2026-11-04 shutdown hang).
-    state.schedule_signal.shutdown();
-    if let Some(worker) = state.schedule_worker.take() {
-        let _ignored = worker.join();
-    }
-    // The schedule domain close (the same-process re-activation arm):
-    // the worker is joined above, so no plugin thread uses the domain;
-    // the storage provider outlives this activation (this activation
-    // injects it, and LIFO reverses after). Best-effort: the provider's
-    // own teardown closes leftovers.
-    if let Ok(payload) = serde_json::to_vec(&json!({ "domain": crate::schedule::DOMAIN_NAME })) {
-        let _ = state.link.require(
-            fr_wire::services::storage_domain::SERVICE_NAME,
-            fr_wire::services::storage_domain::METHOD_CLOSE,
-            &payload,
-        );
-    }
     // The persistent shells close before the vtable goes dark (the
     // dsh shell-cleanup effect; best-effort — a dead terminals band
     // cannot block the teardown).
@@ -4907,14 +4707,16 @@ mod tests {
     }
 
     /// The full setup router: answers every activation-time require and
-    /// records the watch registrations; `fail_open` injects the late
-    /// storage-domain failure that drives the rollback arm. `replies`
-    /// scripts runtime requires the test drives after setup (the
-    /// answer/wait-status faces' session reads and steers).
+    /// records the watch registrations; `fail_method` injects the late
+    /// require failure that drives the rollback arm (the projections
+    /// registration's refusal is the W4-b carrier after the schedule
+    /// open moved to `fr-schedule`). `replies` scripts runtime requires
+    /// the test drives after setup (the answer/wait-status faces'
+    /// session reads and steers).
     struct SetupHost {
         watches: std::sync::Mutex<Vec<(String, u32)>>,
         requires: std::sync::Mutex<Vec<(String, u32)>>,
-        fail_open: std::sync::atomic::AtomicBool,
+        fail_method: std::sync::Mutex<Option<(String, u32)>>,
         replies: std::sync::Mutex<std::collections::BTreeMap<(String, u32), Vec<u8>>>,
     }
 
@@ -4956,6 +4758,15 @@ mod tests {
             }
             return dougong_abi::STATUS_OK;
         }
+        // The generic late-failure injection (the rollback-arm carrier):
+        // one named require refuses before the fixed table answers.
+        if let Some((fail_service, fail_method)) =
+            host.fail_method.lock().expect("fail method").as_ref()
+            && *fail_service == service
+            && *fail_method == method
+        {
+            return dougong_abi::STATUS_FAILED;
+        }
         let (status, body): (i32, &[u8]) = match (service, method) {
             (
                 fr_wire::services::shell::SERVICE_NAME,
@@ -4982,13 +4793,10 @@ mod tests {
                 session_persistence::SERVICE_NAME,
                 session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
             ) => (dougong_abi::STATUS_OK, b"{\"declared\":3}"),
-            (storage_domain::SERVICE_NAME, storage_domain::METHOD_OPEN) => {
-                if host.fail_open.load(std::sync::atomic::Ordering::SeqCst) {
-                    (dougong_abi::STATUS_FAILED, b"storage open refused")
-                } else {
-                    (dougong_abi::STATUS_OK, b"{\"records\":{\"tasks\":{}}}")
-                }
-            }
+            (storage_domain::SERVICE_NAME, storage_domain::METHOD_OPEN) => (
+                dougong_abi::STATUS_OK,
+                b"{\"records\":{\"tasks\":{}}}".as_slice(),
+            ),
             // The `skills` 1501 body resolves the calling session's cwd, so
             // the dispatch reachability test needs one answered ENSURE.
             (
@@ -5075,12 +4883,51 @@ mod tests {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
-            fail_open: std::sync::atomic::AtomicBool::new(true),
+            // The W4-b migration moved the schedule open to `fr-schedule`,
+            // so the injected storage-open failure has no consumer in
+            // this activation: the setup completes (the assertion below
+            // pins the flip), and the release-record spine below still
+            // pins the failed-setup path through the other late steps.
+            fail_method: std::sync::Mutex::new(None),
             replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }));
+        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
+            panic!("the setup must succeed now the schedule open moved to fr-schedule");
+        };
+        let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
+        // SAFETY: the raw handle came from `try_new` and is torn down
+        // exactly once; teardown joins the plugin-owned workers.
+        unsafe { super::teardown(raw) };
+        // The schedule domain close moved with the domain (fr-schedule
+        // owns the two-phase open and its teardown close); the
+        // fr-tools-builtin teardown must NOT close it any more.
+        let requires = host.requires.lock().expect("requires").clone();
+        assert!(
+            !requires.iter().any(|(service, method)| {
+                service == storage_domain::SERVICE_NAME && *method == storage_domain::METHOD_CLOSE
+            }),
+            "the migrated schedule domain close must not ride this teardown: {requires:?}"
+        );
+    }
+
+    /// The failed-setup release spine (the watch records) needs one late
+    /// step that can still fail: the projections registration rides a
+    /// scripted refusal here, and the three kernel release records land.
+    #[test]
+    fn a_failed_late_step_still_registers_the_release_records() {
+        let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
+            watches: std::sync::Mutex::new(Vec::new()),
+            requires: std::sync::Mutex::new(Vec::new()),
+            fail_method: std::sync::Mutex::new(None),
+            replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }));
+        *host.fail_method.lock().expect("fail method") = Some((
+            fr_wire::services::session_projections::SERVICE_NAME.to_owned(),
+            fr_wire::services::session_projections::METHOD_REGISTER,
+        ));
         assert!(
             super::BuiltinState::try_new(Some(setup_link(host))).is_none(),
-            "the late storage open failure must decline the setup"
+            "the late projections failure must decline the setup"
         );
         let watched = host.watches.lock().expect("watches").clone();
         assert_eq!(
@@ -5101,26 +4948,6 @@ mod tests {
             ],
             "the failed setup must register the three kernel release records"
         );
-        host.fail_open
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        host.requires.lock().expect("requires").clear();
-        let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
-            panic!(
-                "the retry must succeed; requires: {:?}",
-                host.requires.lock().expect("requires")
-            );
-        };
-        let raw = Box::into_raw(Box::new(state)).cast::<std::ffi::c_void>();
-        // SAFETY: the raw handle came from `try_new` and is torn down
-        // exactly once; teardown joins the plugin-owned workers.
-        unsafe { super::teardown(raw) };
-        let requires = host.requires.lock().expect("requires").clone();
-        assert!(
-            requires.iter().any(|(service, method)| {
-                service == storage_domain::SERVICE_NAME && *method == storage_domain::METHOD_CLOSE
-            }),
-            "teardown must close the schedule domain: {requires:?}"
-        );
     }
 
     /// The `skills` selector band must be dispatchable through the artifact's
@@ -5135,7 +4962,7 @@ mod tests {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
-            fail_open: std::sync::atomic::AtomicBool::new(false),
+            fail_method: std::sync::Mutex::new(None),
             replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }));
         let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {
@@ -6978,7 +6805,7 @@ mod tests {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
-            fail_open: std::sync::atomic::AtomicBool::new(false),
+            fail_method: std::sync::Mutex::new(None),
             replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }));
         host.replies.lock().expect("replies").insert(
@@ -7023,7 +6850,7 @@ mod tests {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
-            fail_open: std::sync::atomic::AtomicBool::new(false),
+            fail_method: std::sync::Mutex::new(None),
             replies: std::sync::Mutex::new(std::collections::BTreeMap::from([
                 (
                     (
@@ -7104,7 +6931,7 @@ mod tests {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
-            fail_open: std::sync::atomic::AtomicBool::new(false),
+            fail_method: std::sync::Mutex::new(None),
             replies: std::sync::Mutex::new(std::collections::BTreeMap::from([(
                 (
                     fr_wire::services::session_persistence::SERVICE_NAME.to_owned(),
@@ -7192,7 +7019,7 @@ mod tests {
         let host: &'static SetupHost = Box::leak(Box::new(SetupHost {
             watches: std::sync::Mutex::new(Vec::new()),
             requires: std::sync::Mutex::new(Vec::new()),
-            fail_open: std::sync::atomic::AtomicBool::new(false),
+            fail_method: std::sync::Mutex::new(None),
             replies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }));
         let Some(state) = super::BuiltinState::try_new(Some(setup_link(host))) else {

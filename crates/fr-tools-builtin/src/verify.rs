@@ -834,19 +834,19 @@ Deletion does not retract a reminder message that is already queued."
     // The presentation families: list rides `read`, the other three
     // ride `other` with the raw input on the named controls.
     assert_eq!(
-        crate::schedule::present_call_list(&Value::Null)["kind"],
+        crate::schedule_forward::present_call_list(&Value::Null)["kind"],
         json!("read")
     );
     assert_eq!(
-        crate::schedule::present_call_create(&json!({ "prompt": "p" }))["kind"],
+        crate::schedule_forward::present_call_create(&json!({ "prompt": "p" }))["kind"],
         json!("other")
     );
     assert_eq!(
-        crate::schedule::present_call_delete(&json!({ "id": "schedule-1" }))["kind"],
+        crate::schedule_forward::present_call_delete(&json!({ "id": "schedule-1" }))["kind"],
         json!("other")
     );
     assert_eq!(
-        crate::schedule::present_call_update(&json!({ "id": "schedule-1" }))["kind"],
+        crate::schedule_forward::present_call_update(&json!({ "id": "schedule-1" }))["kind"],
         json!("other")
     );
 }

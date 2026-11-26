@@ -1756,7 +1756,7 @@ pub mod forwarded_events {
             "schedule/changed",
             EventMode::Emit,
             None,
-            EventProvision::Dead,
+            EventProvision::Live,
         ),
         entry(
             "user-questions/request",
@@ -2362,6 +2362,36 @@ pub mod schedule {
     pub const SERVICE_NAME: &str = "schedule";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// One session's active tasks in storage order
+    /// (`{sessionId}` → `{records: [ScheduleRecord]}`; the dsh
+    /// `@Remote('list')` — record values, not views).
+    pub const METHOD_LIST: u32 = 1;
+    /// Every active and inactive reminder with its binding
+    /// (`{}` → `{entries: [record + {sessionId, status, lastDelivery?}]}`;
+    /// the dsh `@Remote('catalog')`, `scheduledAt` then `id` order).
+    pub const METHOD_CATALOG: u32 = 2;
+    /// One task's saved deliveries, newest-first paged
+    /// (`{sessionId, id, limit, before?}` → the dsh
+    /// `ScheduleDeliveryHistoryResult` value shape, including the
+    /// `{code}` refusal values).
+    pub const METHOD_HISTORY: u32 = 3;
+    /// Delete one task within its binding
+    /// (`{sessionId, id}` → `{id, deleted: true}` or the
+    /// `{id, deleted: false, code: 'schedule_not_found'}` value).
+    pub const METHOD_DELETE: u32 = 4;
+    /// The compare-and-update edit
+    /// (`{sessionId, id, expected, change?, title?, prompt?}` → the dsh
+    /// `ScheduleUpdateResult` value shape: `{id, updated, record}` or a
+    /// `{code}` miss/refusal value).
+    pub const METHOD_UPDATE: u32 = 5;
+    /// The creation write: the dsh `ScheduleService.create` is the
+    /// service-side constructor the `schedule_create` tool body calls
+    /// (not an `@Remote` face), so the fr wire band carries it as the
+    /// sixth selector.
+    ///
+    /// `{sessionId, request}` → `{record}` or the `{code, message}`
+    /// value refusal.
+    pub const METHOD_CREATE: u32 = 6;
 }
 
 /// The `'agentPresets'` service face (owner crate `fr-agent-preset`,
@@ -2646,7 +2676,9 @@ mod tests {
         // `settings/document-updated` notification by `fr-settings` (W3-a),
         // and the `llm/adapters-updated` notification by `fr-llm` (W3-b).
         // `agent-preset/selected` flipped to Live (W3-b): `fr-agent-preset`
-        // emits it on every committed selection.
+        // emits it on every committed selection. `schedule/changed` flipped
+        // to Live (W4-b): `fr-schedule` emits it after every durable task
+        // write (the dsh emitChanged carrier).
         for row in FORWARDED_EVENTS {
             let new_emit = matches!(row.provision, EventProvision::NewEmit);
             let minted = row.event.starts_with("api-session/")
@@ -2659,15 +2691,20 @@ mod tests {
             Some(EventProvision::Live),
             "the preset selection edge is live (fr-agent-preset emits it)"
         );
+        assert_eq!(
+            forwarded_events::lookup("schedule/changed").map(|row| row.provision),
+            Some(EventProvision::Live),
+            "the schedule change edge is live (fr-schedule emits it)"
+        );
         let forwarded = FORWARDED_EVENTS
             .iter()
             .filter(|row| row.provision.is_forwarded_emit(row.mode))
             .count();
-        // The audited W3-b figure: five live emitters (commands/change, both
-        // credentials edges, goal/activation-changed, agent-preset/selected)
-        // + seven new notifications (five `api-session` + settings +
-        // llm/adapters-updated).
-        assert_eq!(forwarded, 12, "forwarded emit entries (5 live + 7 new)");
+        // The audited W4-b figure: six live emitters (commands/change, both
+        // credentials edges, goal/activation-changed, agent-preset/selected,
+        // schedule/changed) + seven new notifications (five `api-session` +
+        // settings + llm/adapters-updated).
+        assert_eq!(forwarded, 13, "forwarded emit entries (6 live + 7 new)");
     }
 }
 

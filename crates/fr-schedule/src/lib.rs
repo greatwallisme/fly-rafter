@@ -1,9 +1,21 @@
-// Rust guideline compliant 2026-11-23
-//! M5 schedule service: list/catalog/history/delete/update + due delivery (appendix v3 §8.5/§9.1).
+// Rust guideline compliant 2026-11-26
+//! M5 schedule service plugin (appendix v3 §8.5/§9.1): the durable
+//! reminder domain migrated from `fr-tools-builtin` as its own plugin
+//! (the 2026-11-26 W4 ruling: `fr-schedule` is the migrated standalone
+//! plugin; the four `schedule_*` tools forward over the wire).
 //!
-//! W0 skeleton (appendix v3 §12): the artifact registers its provide/inject
-//! shape through the loader descriptor and answers the describe method. The
-//! functional faces land with their own slices (W1-a..W5), each under its own
-//! seven-step contract.
+//! Module-for-module the dsh `@deepseek-ai/dsh-schedule` package:
+//! `domain.rs` (records/grammar), `occurrences.rs` (views, delivery
+//! history, framing), `service.rs` (the `Schedules` management service
+//! over the `ScheduleSeams`), and `runtime.rs` (the delivery timer
+//! thread). The plugin shell (`plugin_shell.rs`) carries the C-ABI
+//! surface: the two-phase storage open, the six method selectors
+//! (describe + the five `@Remote` faces), and the runtime lifecycle.
 
+pub mod domain;
+pub mod occurrences;
 pub mod plugin_shell;
+pub mod runtime;
+pub mod service;
+
+pub use service::{ScheduleSeams, ScheduleTask, Schedules};

@@ -343,7 +343,9 @@ describe('forwarded-event registry', () => {
     expect(routeOf('cordis/request-run')).toBe(EventRoute.Dead)
     expect(routeOf('plugin-market/changed')).toBe(EventRoute.Dead)
     expect(routeOf('settings/document-updated')).toBe(EventRoute.Timeline)
-    expect(routeOf('schedule/changed')).toBe(EventRoute.Dead)
+    // W4-b: the schedule change edge went live (fr-schedule emits it
+    // after every durable task write).
+    expect(routeOf('schedule/changed')).toBe(EventRoute.Timeline)
     // W3-b: the preset selection edge went live and the adapters-updated
     // notification went new-emit; both ride the timeline route.
     expect(routeOf('agent-preset/selected')).toBe(EventRoute.Timeline)
@@ -365,14 +367,16 @@ describe('forwarded-event registry', () => {
     expect(subscribed).toContain('credentials/record-updated')
     expect(subscribed).toContain('credentials/reference-updated')
     expect(subscribed).toContain('goal/activation-changed')
-    // W3-b: the two flipped entries subscribe.
+    // W3-b: the two flipped entries subscribe. W4-b: the schedule
+    // change edge subscribes too.
     expect(subscribed).toContain('agent-preset/selected')
     expect(subscribed).toContain('llm/adapters-updated')
+    expect(subscribed).toContain('schedule/changed')
     expect(subscribed).not.toContain('approval/request')
     expect(subscribed).not.toContain('user-questions/request')
     expect(subscribed).not.toContain('deepseek-account/session-expired')
     expect(subscribed).not.toContain('plugin-market/changed')
-    expect(subscribed.length).toBe(12)
+    expect(subscribed.length).toBe(13)
     registry.dispose()
   })
 })

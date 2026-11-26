@@ -28,6 +28,7 @@ import {
 } from './api/index.ts'
 import { RemoteStreamTerminalError } from './transport/index.ts'
 import { appStore } from './state/app-store.ts'
+import { ScheduleCatalog } from './components/ScheduleCatalog.tsx'
 import { projectionStores } from './state/projections.ts'
 import { useAppState, useProjection } from './state/hooks.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
@@ -65,6 +66,7 @@ function GoalBarSlot(props: {
 export function App(): JSX.Element {
   const state = useAppState()
   const clientRef = useRef<WebClient | undefined>(undefined)
+  const scheduleRpc = useMemo(() => createWebConnectionRpc(), [])
   const [created, setCreated] = useState(false)
   const [busyError, setBusyError] = useState<string | undefined>(undefined)
   const [prompting, setPrompting] = useState(false)
@@ -427,6 +429,18 @@ export function App(): JSX.Element {
               </div>
             </div>
             <div className="composerSeat" data-composer-seat="">
+              <ScheduleCatalog
+                rpc={scheduleRpc}
+                events={created && clientRef.current !== undefined
+                  ? {
+                      subscribeChanged: (listener) => {
+                        const client = clientRef.current
+                        if (client === undefined) return () => {}
+                        return client.events.subscribe('schedule/changed', listener)
+                      },
+                    }
+                  : undefined}
+              />
               {activeApproval !== undefined
                 ? <ApprovalCard card={activeApproval} onAnswer={answerApproval} />
                 : null}

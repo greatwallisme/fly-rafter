@@ -1609,7 +1609,10 @@ version = "0.1.0"
 dependencies = [
  "dougong-abi",
  "fr-wire",
+ "jiff",
+ "regex",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
