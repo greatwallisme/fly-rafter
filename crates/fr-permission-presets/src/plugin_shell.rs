@@ -624,6 +624,11 @@ impl ShellState {
             "key": PROJECTION_KEY,
             "stateVersion": PROJECTION_STATE_VERSION,
             "fold": { "service": service::SERVICE_NAME, "method": service::METHOD_FOLD },
+            // The inline (test) constructor must declare the SAME view as the
+            // production one: a shared key whose registrants disagree on its
+            // wire visibility is refused outright (the relay's consistency
+            // gate), so a divergence here would break every inline-bench test.
+            "view": { "service": service::SERVICE_NAME, "method": service::METHOD_VIEW },
         });
         let bytes = serde_json::to_vec(&registration).ok()?;
         link.require(
@@ -1280,6 +1285,47 @@ mod tests {
         assert_eq!(
             parsed["text"],
             "current preset workspace-write (available: read-only, workspace-write, danger-full-access)"
+        );
+    }
+
+    /// Both constructors must register the projection key with the SAME view
+    /// declaration: the relay refuses a shared key whose registrants disagree
+    /// on its wire visibility, so a divergence between the production and
+    /// inline paths would break every inline-bench test.
+    #[test]
+    fn both_constructors_declare_the_same_registration() {
+        fn registration_of(requires: &[Outbound]) -> Value {
+            requires
+                .iter()
+                .find(|call| {
+                    call.service == "session-projections"
+                        && call.method == fr_wire::services::session_projections::METHOD_REGISTER
+                })
+                .map(|call| call.payload.clone())
+                .expect("the projection registration is issued")
+        }
+
+        let (_, _, production) = linked_state();
+        let production = registration_of(&production);
+        let host = Box::leak(Box::new(FakeHost::default())) as &'static FakeHost;
+        let row = RowConfig::parse(b"null").expect("the bundle table");
+        ShellState::try_new_inline(Some(super::HostLink::new(exports(host))), &row)
+            .expect("the inline wiring succeeds");
+        let inline = registration_of(&host.requires.lock().expect("lock"));
+
+        assert_eq!(
+            production, inline,
+            "the two constructors must register the identical unit"
+        );
+        assert_eq!(
+            production["view"],
+            json!({ "service": "permission-presets", "method": crate::service::METHOD_VIEW }),
+            "the registration carries the permissions view endpoint"
+        );
+        assert_eq!(
+            crate::service::METHOD_VIEW,
+            fr_wire::services::permission_presets::METHOD_VIEW,
+            "the local selector binds the fr-wire table"
         );
     }
 

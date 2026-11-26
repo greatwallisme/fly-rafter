@@ -472,10 +472,12 @@ folded watermark {existing}",
         // owner instance-lock cycle (`reentrancy_cycle`). dsh computes
         // `wire.view` in the registrant too; this is the same split with the
         // value riding the push instead of a callback.
-        let view = request
-            .get("view")
-            .cloned()
-            .filter(|value| !value.is_null());
+        //
+        // Presence, not nullness, decides: several units' legitimate view IS
+        // `null` (a cleared `goal`, a descriptor-less `subagent`, an unset
+        // `title`), and reading that as "this unit has no view" would drop the
+        // frame that announces the clear.
+        let view = request.get("view").cloned();
         // Capture the outgoing value before the insert: the change gate is the
         // value comparison (dsh's `!Object.is(prev, next)`), so a same-value push
         // publishes no change frame and does not scroll a control consumer.
@@ -706,15 +708,18 @@ folded watermark {existing}",
             if row.get("ver").and_then(Value::as_u64) != Some(registration.state_version) {
                 continue;
             }
-            // One unit's refusing view omits only ITS row (the dsh
-            // `wire.viewSchema.parse` throw arm: the caller sees that unit's
-            // key missing, never a failed read of every other unit). A
-            // transport failure of the endpoint itself is different — that
-            // is a wiring fault and still fails the read.
-            let state = match self.viewed(&view, row.get("val").unwrap_or(&Value::Null)) {
-                Ok(Some(state)) => state,
-                Ok(None) => continue,
-                Err(error) => return Err(error),
+            // One unit's failing view omits only THAT row. Both failure
+            // shapes collapse here on purpose: a decline (the dsh
+            // `wire.viewSchema.parse` throw) and an endpoint-side refusal
+            // (e.g. `permissions` cannot read the live sandbox mode right now)
+            // are both "this key has no wire value this instant". Failing the
+            // whole read instead would take every OTHER unit down with it —
+            // and the persisted-checkpoint readers (`cachedSnapshot`,
+            // `cachedPredecessorTitle`) would lose the entire block, not one
+            // key. The cell itself stays authoritative, so the next read
+            // retries the endpoint.
+            let Ok(Some(state)) = self.viewed(&view, row.get("val").unwrap_or(&Value::Null)) else {
+                continue;
             };
             let seq = row.get("seq").and_then(Value::as_i64).unwrap_or(-1);
             as_of_seq = Some(as_of_seq.map_or(seq, |current| current.min(seq)));
@@ -1470,6 +1475,54 @@ mod tests {
         );
     }
 
+    /// An endpoint-side refusal (a transport/service error, not a decline)
+    /// drops only that key: the persisted-checkpoint readers must still get
+    /// the other units' values instead of losing the whole block.
+    #[test]
+    fn an_endpoint_error_drops_only_that_key() {
+        /// Refuses the `permissions` endpoint with a transport error and
+        /// answers the rest.
+        #[derive(Debug)]
+        struct FailingPermissions;
+
+        impl ViewCaller for FailingPermissions {
+            fn call_view(
+                &self,
+                _endpoint: &ViewEndpoint,
+                state: &Value,
+            ) -> Result<Option<Value>, String> {
+                if state.get("permissions").is_some() {
+                    return Err("sandbox-policy is unavailable".to_owned());
+                }
+                Ok(Some(state.clone()))
+            }
+        }
+
+        let mut service = projections(None, json!("unused")).0;
+        service.attach_view_caller(Arc::new(FailingPermissions) as Arc<dyn ViewCaller>);
+        register_push_view(&mut service, "plan", 3).expect("plan");
+        register_push_view(&mut service, "permissions", 2).expect("permissions");
+        let payload = json!({
+            "rows": {
+                "plan": {"ver": 3, "seq": 9, "val": {"active": false, "pending": false}},
+                "permissions": {"ver": 2, "seq": 9, "val": {"permissions": {"preset": "read-only"}}}
+            }
+        });
+        let reply = service
+            .serve(METHOD_VIEW, payload.to_string().as_bytes())
+            .expect("the read still succeeds");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["values"]["plan"],
+            json!({"active": false, "pending": false}),
+            "the healthy key survives: {parsed}"
+        );
+        assert!(
+            parsed["values"].get("permissions").is_none(),
+            "the failing key is omitted, not fatal: {parsed}"
+        );
+    }
+
     /// A shared key must agree on its client visibility: two registrants
     /// disagreeing about the wire view would make the delivered shape depend
     /// on activation order.
@@ -1686,6 +1739,49 @@ mod tests {
         assert_eq!(changes[0].key, "todos");
         assert_eq!(changes[1].value, json!({ "v": "v2" }));
         assert_eq!(changes[1].seq, 3);
+    }
+
+    /// A unit whose wire value IS `null` still publishes: a cleared goal is a
+    /// real transition the browser must see, so presence of the `view` key
+    /// decides — never its nullness.
+    #[test]
+    fn a_null_view_value_still_publishes() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register_push_view(&mut service, "goal", 6).expect("register");
+        let (service, sink) = with_sink(service);
+        let mut service = service;
+        service
+            .serve(
+                METHOD_UPDATE,
+                json!({ "id": "s1", "key": "goal", "seq": 4,
+                        "state": { "current": { "goal": { "id": "g" } } },
+                        "view": { "goal": { "id": "g" } } })
+                .to_string()
+                .as_bytes(),
+            )
+            .expect("first publish");
+        // The clear: the state changes AND the wire value is null.
+        service
+            .serve(
+                METHOD_UPDATE,
+                json!({ "id": "s1", "key": "goal", "seq": 5,
+                        "state": { "current": null }, "view": null })
+                .to_string()
+                .as_bytes(),
+            )
+            .expect("the clear publishes");
+        let changes = sink.changes.lock().expect("lock");
+        assert_eq!(
+            changes.len(),
+            2,
+            "the clear is a real transition: {changes:?}"
+        );
+        assert_eq!(
+            changes[1].value,
+            json!(null),
+            "the null view is published as-is"
+        );
+        assert_eq!(changes[1].seq, 5);
     }
 
     /// A host-only unit publishes nothing: dsh skips viewless units in the

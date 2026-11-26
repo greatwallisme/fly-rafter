@@ -901,12 +901,25 @@ fn view_timing(request: &Value) -> Value {
 
 /// The `subagent` identity wire view (dsh `view: state => state.identity
 /// ?? null`).
+///
+/// dsh wraps the identity in an `IdentityState` (`{identity?: ...}`), while
+/// this crate's registered fold answers the identity BARE (`{mode, label,
+/// seq}` or JSON `null`, see [`crate::projection::fold_identity`]). The view
+/// therefore serves the state itself: the wire value is the identity object,
+/// or `null` when no valid descriptor has been folded.
 fn view_identity(request: &Value) -> Value {
-    let identity = view_state(request)
-        .ok()
-        .and_then(|state| state.get("identity").cloned())
-        .unwrap_or(Value::Null);
-    json!({ "value": identity })
+    json!({ "value": desired_identity(&view_state(request)) })
+}
+
+/// The identity a `subagent` state carries: the bare fold output, or the
+/// dsh-shaped `state.identity` when a state of that shape arrives.
+fn desired_identity(state: &Result<Value, String>) -> Value {
+    state.as_ref().map_or(Value::Null, |state| {
+        state
+            .get("identity")
+            .cloned()
+            .unwrap_or_else(|| state.clone())
+    })
 }
 
 /// The `agentPreset` wire view (dsh `view: state => state`).
@@ -1772,17 +1785,57 @@ mod view_tests {
 
     #[test]
     fn the_identity_and_timing_views_publish_only_their_fields() {
-        let identity = view_identity(&json!({
-            "state": { "identity": { "mode": "continuable", "label": "worker", "seq": 3 } },
-        }));
+        // Drive the view with the shape the registered FOLD actually answers
+        // (a bare identity), not the dsh wrapper: a wrapper-shaped fixture
+        // would pass while the real pipeline published `null` forever.
+        let continuable = crate::descriptor::ContinuableDescriptor {
+            provider: "spawn".to_owned(),
+            label: "worker".to_owned(),
+            agent_provider: None,
+            agent_model: None,
+            agent_reasoning_effort: None,
+            persona: None,
+            tool_filter: None,
+        };
+        let folded = crate::projection::fold_identity(
+            None,
+            &json!({
+                "type": crate::wire::DESCRIPTOR_EVENT,
+                "seq": 3,
+                "data": crate::descriptor::snapshot(&continuable),
+            }),
+        );
+        let identity = view_identity(&json!({ "state": folded }));
         assert_eq!(
             identity["value"],
-            json!({ "mode": "continuable", "label": "worker", "seq": 3 })
+            json!({ "mode": "continuable", "label": "worker", "seq": 3 }),
+            "the bare fold output reaches the browser unchanged"
         );
+        // A one-shot descriptor likewise.
+        let one_shot = crate::projection::fold_identity(
+            None,
+            &json!({
+                "type": crate::wire::DESCRIPTOR_EVENT,
+                "seq": 5,
+                "data": { "version": crate::descriptor::DESCRIPTOR_VERSION, "mode": "one-shot", "provider": "spawn" },
+            }),
+        );
+        let identity = view_identity(&json!({ "state": one_shot }));
+        assert_eq!(identity["value"]["mode"], json!("one-shot"));
+        // The null sentinel the fold emits before any descriptor.
+        let empty = crate::projection::fold_identity(None, &json!({ "type": "turn/start" }));
         assert_eq!(
-            view_identity(&json!({ "state": {} }))["value"],
+            view_identity(&json!({ "state": empty }))["value"],
             json!(null),
-            "a missing identity is the kebab-null sentinel"
+            "no descriptor folds to the null sentinel"
+        );
+        // A wrapper-shaped state (the dsh `IdentityState`) still answers its
+        // `identity` field, so an older checkpoint row keeps working.
+        assert_eq!(
+            view_identity(&json!({
+                "state": { "identity": { "mode": "continuable", "label": "w", "seq": 1 } },
+            }))["value"],
+            json!({ "mode": "continuable", "label": "w", "seq": 1 })
         );
 
         let timing = view_timing(&json!({
