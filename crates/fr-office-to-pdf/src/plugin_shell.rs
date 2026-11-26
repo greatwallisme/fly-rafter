@@ -1,12 +1,17 @@
 // Rust guideline compliant 2026-11-23
-//! The C-ABI dylib plugin shell for `fr-office-to-pdf` (W0 skeleton).
+//! The C-ABI dylib plugin shell for `fr-office-to-pdf` (appendix v3 §8.5).
 //!
-//! The fr-office-to-pdf artifact surface: render/getGeneration over an external converter subprocess with timeout/size caps; a missing converter is structured unavailability (fail-closed), never a fabricated result.
+//! The artifact surface: `render`/`getGeneration` over an external
+//! converter subprocess with timeout/size caps; the converter-absent
+//! deployment answers the structured unavailability envelope (the
+//! fail-closed ruling), never a fabricated result.
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+
+use fr_wire::services::office_to_pdf;
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-office-to-pdf";
@@ -44,18 +49,61 @@ pub struct ShellState {
 /// # Errors
 ///
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec<u8>, String> {
-    match method {
-        METHOD_DESCRIBE => serde_json::to_vec(&json!({
+pub fn dispatch(_state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let reply = match method {
+        METHOD_DESCRIBE => json!({
             "name": PLUGIN_NAME,
             "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
             "abiVersion": ABI_VERSION,
-        }))
-        .map_err(|error| format!("describe encode: {error}")),
-        other => Err(format!(
-            "unknown {PLUGIN_NAME} method {other} (skeleton state)"
-        )),
+        }),
+        office_to_pdf::METHOD_RENDER => render(payload)?,
+        office_to_pdf::METHOD_GET_GENERATION => json!({ "generation": 0 }),
+        other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("reply encode: {error}"))
+}
+
+/// The `render` arm: the converter is absent in this deployment, so the
+/// structured unavailability is the reply-body failure envelope (the
+/// fail-closed ruling; never a fabricated PDF). The path extension
+/// gate answers first (the dsh `unsupported-format` word verbatim), so
+/// a bad request and an absent engine stay distinguishable.
+fn render(payload: &[u8]) -> Result<Value, String> {
+    let request: Value = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| format!("{PLUGIN_NAME} payload must be JSON: {error}"))?
+    };
+    let path = request
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let extension = path
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let supported = matches!(
+        extension.as_str(),
+        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
+    );
+    if !supported {
+        return Ok(json!({
+            "ok": false,
+            "error": {
+                "code": "unsupported-format",
+                "message": "The path must end in doc, docx, xls, xlsx, ppt, or pptx.",
+            },
+        }));
     }
+    Ok(json!({
+        "ok": false,
+        "error": {
+            "code": "unavailable",
+            "message": "Office file rendering requires a converter engine, which this deployment does not mount.",
+        },
+    }))
 }
 
 unsafe extern "C" fn plugin_name(out: *mut u8, cap: usize, len: *mut usize) -> i32 {
@@ -212,5 +260,49 @@ mod tests {
     fn unknown_methods_fail_loud() {
         let error = dispatch(&bare_state(), 99, b"").expect_err("unknown method fails");
         assert!(error.contains("unknown"), "{error}");
+    }
+
+    #[test]
+    fn render_refuses_unsupported_formats_and_answers_absence_verbatim() {
+        let bad = dispatch(
+            &bare_state(),
+            fr_wire::services::office_to_pdf::METHOD_RENDER,
+            br#"{"path": "notes.txt"}"#,
+        )
+        .expect("render answers");
+        let value: serde_json::Value = serde_json::from_slice(&bad).expect("JSON");
+        assert_eq!(value["error"]["code"], "unsupported-format");
+        assert_eq!(
+            value["error"]["message"],
+            "The path must end in doc, docx, xls, xlsx, ppt, or pptx."
+        );
+
+        let absent = dispatch(
+            &bare_state(),
+            fr_wire::services::office_to_pdf::METHOD_RENDER,
+            br#"{"path": "report.docx"}"#,
+        )
+        .expect("render answers");
+        let value: serde_json::Value = serde_json::from_slice(&absent).expect("JSON");
+        assert_eq!(value["error"]["code"], "unavailable");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("converter engine"),
+            "the structured absence names the missing engine"
+        );
+    }
+
+    #[test]
+    fn generation_is_constant_while_the_engine_is_absent() {
+        let reply = dispatch(
+            &bare_state(),
+            fr_wire::services::office_to_pdf::METHOD_GET_GENERATION,
+            b"",
+        )
+        .expect("generation answers");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["generation"], serde_json::json!(0));
     }
 }

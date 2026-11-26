@@ -30,7 +30,8 @@ use fr_wire::web::{RouteReply, RouteRequest};
 use crate::bodies::BodyStore;
 use crate::export::{ExportFailure, export_archive, export_failure_text, parse_export_query};
 use crate::routes::{
-    Coordinates, FileRequest, changes_unavailable, handle_file, open_deliverable, present_host,
+    Coordinates, FileRequest, changes_diff, changes_summary, handle_file, open_deliverable,
+    present_host,
 };
 use crate::services::{Services, WireServices};
 use crate::wire_link::WireLink;
@@ -93,6 +94,11 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // above (the fileReferences judgment; one inject edge per service).
     "jobs",
     "terminals",
+    // The W5 faces: the feedback adapter forwards the messageFeedback
+    // three-method band and the sessionFeedback record (the undeclared
+    // gate refuses an un-injected require — the W4-b schedule judgment).
+    "messageFeedback",
+    "sessionFeedback",
 ];
 
 /// Method selector: face metadata echo.
@@ -587,7 +593,20 @@ fn roster_dispatch(
     let (namespace, method) = fr_wire::web_rpc::parse_endpoint(endpoint)?;
     let owned = matches!(
         namespace,
-        "workspace" | "workspaceFiles" | "schedule" | "terminal" | "job"
+        "workspace"
+            | "workspaceFiles"
+            | "schedule"
+            | "terminal"
+            | "job"
+            | "messageFeedback"
+            | "sessionFeedback"
+            | "subagents"
+            | "directoryPicker"
+            | "sessionReferenceResolver"
+            | "officeToPdf"
+            | "pluginInventory"
+            | "pluginManager"
+            | "pluginRegistryProbe"
     );
     let outcome = match namespace {
         "workspace" => crate::roster::workspace_dispatch(services, method, args),
@@ -597,6 +616,25 @@ fn roster_dispatch(
         // (the four streams dispatch through the stream-open face).
         "terminal" => crate::roster::terminal_jobs::terminal_dispatch(services, method, args),
         "job" => crate::roster::terminal_jobs::job_dispatch(services, method, args),
+        // The W5 faces: the message feedback three-method band and the
+        // session record (the fr-feedback domain faces).
+        "messageFeedback" => {
+            crate::roster::feedback::message_feedback_dispatch(services, method, args)
+        }
+        "sessionFeedback" => {
+            crate::roster::feedback::session_feedback_dispatch(services, method, args)
+        }
+        "subagents" => crate::roster::subagents::subagents_dispatch(services, method, args),
+        "directoryPicker" => {
+            crate::roster::directory_picker::directory_picker_dispatch(services, method, args)
+        }
+        "sessionReferenceResolver" => {
+            crate::roster::session_references::session_references_dispatch(services, method, args)
+        }
+        "officeToPdf" => crate::roster::office::office_dispatch(services, method, args),
+        "pluginInventory" => crate::roster::plugins::inventory_dispatch(services, method, args),
+        "pluginManager" => crate::roster::plugins::manager_dispatch(services, method, args),
+        "pluginRegistryProbe" => crate::roster::plugins::registry_probe_dispatch(),
         _ => None,
     };
     if owned && outcome.is_none() {
@@ -773,9 +811,8 @@ fn route_reply(
         web_api::PATH_PRESENT_OPEN | web_api::PATH_CHANGES_OPEN => {
             Ok(open_deliverable(&coordinates(request)))
         }
-        web_api::PATH_CHANGES_SUMMARY | web_api::PATH_CHANGES_DIFF => {
-            Ok(changes_unavailable(&coordinates(request)))
-        }
+        web_api::PATH_CHANGES_SUMMARY => Ok(changes_summary(services, &coordinates(request))),
+        web_api::PATH_CHANGES_DIFF => Ok(changes_diff(services, &coordinates(request))),
         // `/api/session/uploadFileBinary` never reaches dispatch_route: the
         // carrier pumps a streaming route's body through `webApi#body-frame`
         // and the terminal frame's early response IS the HTTP answer (the
@@ -1737,6 +1774,10 @@ mod tests {
         fn max_file_bytes(&self) -> u64 {
             0
         }
+        fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+            unimplemented!("unused arm")
+        }
+
         fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
             Err("unused".to_owned())
         }

@@ -349,6 +349,36 @@ impl FsDomain {
             .collect())
     }
 
+    /// Creates one directory (the dsh browse backend's `mkdir(target)`
+    /// primitive): non-recursive, an existing entry refuses with the
+    /// dsh `directory-exists` classification input, a missing parent
+    /// fails the create.
+    ///
+    /// # Errors
+    ///
+    /// The typed fs refusal (the fence's sandbox denial, the existing
+    /// entry, or the create failure).
+    pub fn mkdir(&self, path: &str, cwd: Option<&str>) -> Result<String, FsError> {
+        let target = self.resolve(path, cwd)?;
+        let policy = self.effective_policy(None)?;
+        let fresh = fence::checked_target(&target, Some(&policy))?;
+        self.with_lock(&fresh.target_key, || {
+            if fsio::probe(&fresh.target_key)?.is_some() {
+                return Err(FsError::new(
+                    FsErrorCode::IoError,
+                    format!("{} already exists", fresh.display_path),
+                ));
+            }
+            std::fs::create_dir(&fresh.target_key).map_err(|error| {
+                FsError::new(
+                    FsErrorCode::IoError,
+                    format!("cannot create {}: {error}", fresh.display_path),
+                )
+            })?;
+            Ok(fresh.target_key.clone())
+        })
+    }
+
     /// Atomically create or replace UTF-8 text behind the per-call
     /// policy fence (the dsh `SandboxedFileSystem.writeText` over the
     /// local mechanics).
@@ -576,7 +606,7 @@ impl FsDomain {
         // successful wire reply carrying the `{error}` body (the
         // 16a `{value}|{error}` judgment); only a decode refusal or an
         // unknown method fails the wire call itself.
-        if !(fr_wire::services::fs::METHOD_DESCRIBE..=fr_wire::services::fs::METHOD_WATCH)
+        if !(fr_wire::services::fs::METHOD_DESCRIBE..=fr_wire::services::fs::METHOD_MKDIR)
             .contains(&method)
         {
             return Err(format!("unknown fs method {method}"));
@@ -738,6 +768,11 @@ impl FsDomain {
                     FsErrorCode::IoError,
                     "Filesystem watching is not supported by this provider.",
                 ));
+            }
+            face::METHOD_MKDIR => {
+                let path = require_str(request, "path")?;
+                let created = self.mkdir(path, request.get("cwd").and_then(Value::as_str))?;
+                json!({ "created": true, "target": created })
             }
             // The band pre-check above makes this arm unreachable; it
             // stays for match exhaustion.

@@ -150,6 +150,11 @@ pub const METHOD_PERSISTED_REQUEST_HEADER: u32 =
 /// the dsh `serializeSessionLog` wire form).
 pub const METHOD_PERSISTED_EXPORT_TEXT: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_EXPORT_TEXT;
+/// Method selector: append one log-only event to a STORED session
+/// without a live Session (`{"id", "type", "data"}` → `{"seq": u64}`;
+/// the messageFeedback cold-write arm, the dsh open('write') pair).
+pub const METHOD_PERSISTED_COLD_APPEND: u32 =
+    fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_APPEND;
 
 /// Which store edge one mirror record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1225,6 +1230,86 @@ fn service_persisted_export_text(
     Ok(serde_json::json!({ "text": text }))
 }
 
+/// Serves one cold append to a STORED session (the messageFeedback
+/// cold-write arm; the dsh `persistence.open(id, 'write')` → read /
+/// append / flush / close pair folded into one require).
+///
+/// The write goes through the backend's single-writer lease, so a live
+/// session's own write claim refuses exactly as a concurrent
+/// `open('write')` would — the cold arm can never interleave a live
+/// driver's appends. The event is log-only (no surface metadata), its
+/// sequence continues the stored log's logical length, and the type
+/// must already sit in the read-path vocabulary (an undeclared type
+/// fails the wire decode before any append happens).
+///
+/// # Errors
+///
+/// Returns the persistence refusal family (`NotFound` for an unknown
+/// id, `AlreadyOwned` for a taken write claim) or the decode/encode
+/// refusal texts.
+fn service_persisted_cold_append(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let id = require_id(request, "id")?;
+    let type_name = require_str(request, "type")?;
+    let data_value = request
+        .get("data")
+        .cloned()
+        .ok_or_else(|| "session service payload requires data".to_owned())?;
+    // The wire decode (the append path's own `from_parts` shape): a known
+    // type decodes typed, a declared plugin-owned type stays `Unknown`
+    // verbatim, and any other name refuses here through the vocabulary's
+    // own admission — an undeclared durable type must never enter a log
+    // (the read gate would refuse it back), so the cold face checks the
+    // candidate before a lease is taken.
+    let data = SessionEventData::from_parts(&type_name, data_value)?;
+    service.refuse_undeclared_type(&type_name)?;
+    let handle = service
+        .backend
+        .open(&id, SessionAccess::Write)
+        .map_err(persisted_cold_read_text)?;
+    let outcome = (|| -> Result<u64, String> {
+        // The stored logical length the write open primed: the append's
+        // contiguous check pins the new event exactly here.
+        let read = handle
+            .read(0, fr_wire::ids::SAFE_INTEGER_MAX)
+            .map_err(persisted_cold_read_text)?;
+        let seq = u64::try_from(read.events.len()).map_err(|error| error.to_string())?;
+        let event = SessionEvent {
+            seq: fr_wire::ids::SessionSeq::new(seq).map_err(|error| error.to_string())?,
+            time: (service.clock)(),
+            data,
+            ignorable: None,
+            surface_op: None,
+            source_event_seqs: None,
+        };
+        // The log-only gate (the store append path's own admission): a
+        // surface-eligible type without a marker refuses here instead of
+        // half-writing.
+        if crate::surface::is_surface_eligible(&event) {
+            return Err(format!(
+                "session event \"{}\" is surface-eligible and requires a surfaceOp marker",
+                event.event_type()
+            ));
+        }
+        crate::admission::validate_event_data(&event).map_err(|error| error.to_string())?;
+        handle
+            .append(std::slice::from_ref(&event))
+            .map_err(persisted_cold_read_text)?;
+        handle.flush().map_err(persisted_cold_read_text)?;
+        Ok(seq)
+    })();
+    // Close no matter the outcome: a failed append releases the claim so
+    // a retry (or the live owner) can take it again.
+    let close_failure = handle.close().err();
+    let seq = outcome?;
+    if let Some(error) = close_failure {
+        return Err(persisted_cold_read_text(error));
+    }
+    Ok(serde_json::json!({ "seq": seq }))
+}
+
 impl SessionService {
     /// Declares plugin-owned durable event types into the shared read-path
     /// vocabulary (the wire `declare-event-types` arm's landing; the read
@@ -1237,6 +1322,23 @@ impl SessionService {
         self.backend
             .declare_types(types)
             .map_err(|error| error.to_string())
+    }
+
+    /// Whether the read-path vocabulary knows one event type: the cold
+    /// append's admission check (an undeclared durable type must never
+    /// enter a log, because the read gate would refuse it back).
+    ///
+    /// # Errors
+    ///
+    /// Returns the read gate's refusal wording for an unknown type.
+    pub fn refuse_undeclared_type(&self, type_name: &str) -> Result<(), String> {
+        if self.backend.knows_type(type_name) {
+            return Ok(());
+        }
+        Err(format!(
+            "format v4 contains unknown event type {}",
+            serde_json::to_string(type_name).unwrap_or_default()
+        ))
     }
 
     /// Idempotent activation-time declare (the wire `ensure` arm's
@@ -1286,6 +1388,7 @@ pub fn dispatch(
         METHOD_DERIVE_MESSAGES => service_derive_messages(service, &request)?,
         METHOD_PERSISTED_LIST => service_persisted_list(service)?,
         METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request)?,
+        METHOD_PERSISTED_COLD_APPEND => service_persisted_cold_append(service, &request)?,
         METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request)?,
         METHOD_PERSISTED_EXPORT_TEXT => service_persisted_export_text(service, &request)?,
         _ => return Err(format!("unknown session-persistence method {method}")),
@@ -2314,6 +2417,10 @@ mod tests {
             super::METHOD_PERSISTED_COLD_READ,
             wire::METHOD_PERSISTED_COLD_READ
         );
+        assert_eq!(
+            super::METHOD_PERSISTED_COLD_APPEND,
+            wire::METHOD_PERSISTED_COLD_APPEND
+        );
     }
 
     /// Stores one session whose log ends on an open turn (the
@@ -2406,6 +2513,145 @@ mod tests {
             "the interrupted closer balances the open turn: {types:?}"
         );
         assert_eq!(types.first().copied(), Some("user/message"));
+    }
+
+    /// The cold append persists a log-only event on a stored session and
+    /// the value reads back through the cold read: the messageFeedback
+    /// write arm's postcondition. A declared plugin-owned type stays
+    /// verbatim (`Unknown` retention), an absent id refuses with the
+    /// persistence not-found family, and the live claim excludes the
+    /// arm until the dispose released it. The fixture log ends closed
+    /// (turn/end appended), so the cold read's balanced view and the
+    /// raw stored length agree — the dsh cold-read/cold-append seq
+    /// base split is invisible.
+    #[test]
+    fn persisted_cold_append_lands_and_reads_back() {
+        let root = temp_root("persisted-cold-append");
+        let mut service = make_service_at(root.path());
+        service
+            .declare_types(&["feedback/message-put".to_owned()])
+            .expect("declare");
+        let refused = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_APPEND,
+            &serde_json::json!({
+                "id": "gone", "type": "feedback/message-put",
+                "data": { "sessionId": "gone", "item": {} },
+            }),
+        )
+        .expect_err("absent id refuses");
+        assert!(refused.contains("not found"), "{refused}");
+
+        store_session(&mut service, "s1");
+        call(
+            &mut service,
+            super::METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": "s1", "type": "turn/end", "data": { "turn": 1, "reason": { "kind": "completed" } } }),
+        )
+        .expect("close turn");
+        call(
+            &mut service,
+            super::METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("flush");
+        let cold = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_READ,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("cold read");
+        let before = cold["log"]["events"].as_array().expect("events").len();
+        // The cold arm takes the same single-writer lease the live owner
+        // holds, so the created session's claim refuses first (the dsh
+        // claimWrite exclusion) and the append lands after the dispose
+        // released it.
+        let claimed = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_APPEND,
+            &serde_json::json!({
+                "id": "s1", "type": "feedback/message-put",
+                "data": { "sessionId": "s1", "item": {} },
+            }),
+        )
+        .expect_err("live claim refuses");
+        assert!(claimed.contains("already owned"), "{claimed}");
+        call(
+            &mut service,
+            super::METHOD_SESSION_DISPOSE,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("dispose releases the claim");
+        let reply = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_APPEND,
+            &serde_json::json!({
+                "id": "s1", "type": "feedback/message-put",
+                "data": {
+                    "sessionId": "s1",
+                    "item": { "messageId": "msg-1", "rating": "positive", "version": "v-1" },
+                },
+            }),
+        )
+        .expect("cold append");
+        assert_eq!(reply["seq"], serde_json::json!(before as u64));
+
+        let reread = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_READ,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("reread");
+        let events = reread["log"]["events"].as_array().expect("events");
+        assert_eq!(events.len(), before + 1);
+        let last = events.last().expect("appended event");
+        assert_eq!(last["type"], serde_json::json!("feedback/message-put"));
+        assert_eq!(last["seq"], serde_json::json!(before as u64));
+        assert_eq!(
+            last["data"]["item"]["messageId"],
+            serde_json::json!("msg-1")
+        );
+    }
+
+    /// The cold append's admission gates: an undeclared event type
+    /// refuses at the wire decode (before any lease is taken), and a
+    /// surface-eligible type without a marker refuses the log-only gate.
+    /// The write-lease exclusion itself is pinned by
+    /// [`Self::persisted_cold_append_lands_and_reads_back`] (the claim
+    /// refusal against a live session).
+    #[test]
+    fn persisted_cold_append_refuses_undeclared_and_ungated() {
+        let root = temp_root("persisted-cold-append-gates");
+        let mut service = make_service_at(root.path());
+        store_session(&mut service, "s1");
+        call(
+            &mut service,
+            super::METHOD_SESSION_DISPOSE,
+            &serde_json::json!({ "id": "s1" }),
+        )
+        .expect("dispose releases the claim");
+
+        let undeclared = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_APPEND,
+            &serde_json::json!({
+                "id": "s1", "type": "feedback/message-delete",
+                "data": { "sessionId": "s1", "messageId": "msg-1" },
+            }),
+        )
+        .expect_err("undeclared type refuses");
+        assert!(undeclared.contains("unknown event type"), "{undeclared}");
+
+        let surfaced = call(
+            &mut service,
+            super::METHOD_PERSISTED_COLD_APPEND,
+            &serde_json::json!({
+                "id": "s1", "type": "user/message",
+                "data": user_message("cold write"),
+            }),
+        )
+        .expect_err("surface-eligible type refuses");
+        assert!(surfaced.contains("surfaceOp"), "{surfaced}");
     }
 
     /// The export face answers the canonical JSONL text the backend

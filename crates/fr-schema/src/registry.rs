@@ -739,7 +739,66 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-web", web_row()),
         ("fr-web-connection", web_connection_row()),
         ("fr-web-gateway", web_gateway_row()),
+        ("fr-feedback", feedback_row()),
+        ("fr-changes", changes_row()),
     ]
+}
+
+/// The `fr-feedback` declaration (appendix v3 §8.5; the dsh
+/// `message-feedback` `Config.maxNoteBytes` required-value twin in
+/// kebab-case): the one note byte cap, required with no default — the
+/// bundle row supplies it (the dsh Config validation face).
+fn feedback_row() -> Schema {
+    object(vec![required_integer_property(
+        "max-note-bytes",
+        1,
+        "Maximum UTF-8 byte length accepted for one message-feedback note.",
+    )])
+}
+
+/// The `fr-changes` declaration (appendix v3 §8.5 W5 row; the dsh
+/// `workspace-changes` `Config` twin in kebab-case): the five bounds,
+/// every one a positive integer with its dsh default (`z.number()
+/// .default(...)`) — the plugin applies them when a deployment omits
+/// them, exactly like the dsh schema face.
+fn changes_row() -> Schema {
+    object(vec![
+        integer_property(
+            "timeout-ms",
+            1,
+            None,
+            30_000,
+            "Milliseconds one git command may run before the turn's record is abandoned.",
+        ),
+        integer_property(
+            "output-max-bytes",
+            1,
+            None,
+            8 * 1024 * 1024,
+            "Bytes of git output retained per command; a larger diff listing abandons the record.",
+        ),
+        integer_property(
+            "max-files",
+            1,
+            None,
+            500,
+            "Maximum files carried by one summary; the total still reports the complete count.",
+        ),
+        integer_property(
+            "max-file-bytes",
+            1,
+            None,
+            2 * 1024 * 1024,
+            "Bytes a file may hold to be captured around a file-tool edit or read from a snapshot for its comparison.",
+        ),
+        integer_property(
+            "diff-timeout-ms",
+            1,
+            None,
+            100,
+            "Milliseconds a line comparison may run before it degrades to whole-file replacement.",
+        ),
+    ])
 }
 
 /// The `fr-web` declaration (appendix v3 §3/§9.2): the listener keys plus the

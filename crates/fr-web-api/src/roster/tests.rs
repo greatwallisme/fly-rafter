@@ -3,7 +3,11 @@
 //! the scripted `Services` double is the session tests' shape).
 
 use super::*;
+use crate::roster::feedback::{message_feedback_dispatch, session_feedback_dispatch};
 use crate::services::{DirEntryRow, FileInfo, FsTarget};
+use fr_wire::services::{
+    message_feedback as message_feedback_wire, session_feedback as session_feedback_wire,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -129,6 +133,16 @@ impl Services for Scripted {
                 kind: "file".to_owned(),
             },
         ]))
+    }
+
+    fn fs_mkdir(&self, path: &str) -> Result<(), String> {
+        let mut roots = self.directories.lock().unwrap();
+        if roots.contains(path) {
+            return Err(format!("{path} already exists"));
+        }
+        roots.insert(path.to_owned());
+        drop(roots);
+        Ok(())
     }
 
     fn call(&self, service: &str, method: u32, _payload: &Value) -> Result<Value, String> {
@@ -568,4 +582,155 @@ fn the_descriptor_table_covers_the_w4b_schedule_rows() {
         wires,
         vec!["sessionId", "id", "expected", "change", "title", "prompt"]
     );
+}
+
+// ---- The W5 feedback adapter pins ----
+
+#[test]
+fn message_feedback_list_forwards_and_answers_the_envelope() {
+    let items = json!({ "ok": true, "value": { "items": [
+        { "messageId": "m1", "rating": "positive", "version": "v-1",
+          "createdAt": 1000, "updatedAt": 1000 },
+    ]}});
+    let services = Scripted::default().with(
+        message_feedback_wire::SERVICE_NAME,
+        message_feedback_wire::METHOD_LIST,
+        items.clone(),
+    );
+    let result =
+        message_feedback_dispatch(&services, "list", &json!({ "sessionId": "s1" })).expect("owned");
+    assert_eq!(value_of(result), items);
+    assert_eq!(
+        services.calls_of(
+            message_feedback_wire::SERVICE_NAME,
+            message_feedback_wire::METHOD_LIST
+        ),
+        1
+    );
+}
+
+#[test]
+fn message_feedback_put_refuses_missing_fields_and_unknown_methods() {
+    let services = Scripted::default();
+    let missing = message_feedback_dispatch(
+        &services,
+        "put",
+        &json!({ "sessionId": "s1", "messageId": "m1" }),
+    )
+    .expect("owned");
+    let RpcResult::Err(failure) = missing else {
+        panic!("the missing-field refusal is a failure");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+    assert!(
+        failure.error.message.contains("rating"),
+        "{}",
+        failure.error.message
+    );
+    assert!(failure.error.message.contains("ifVersion"));
+    // An unowned method answers None (the dispatcher's
+    // invocation-unavailable arm owns the namespace refusal).
+    assert!(message_feedback_dispatch(&services, "undo", &json!({})).is_none());
+}
+
+#[test]
+fn message_feedback_delete_forwards_verbatim() {
+    let absent = json!({ "ok": true, "value": { "absent": true } });
+    let services = Scripted::default().with(
+        message_feedback_wire::SERVICE_NAME,
+        message_feedback_wire::METHOD_DELETE,
+        absent,
+    );
+    let result = message_feedback_dispatch(
+        &services,
+        "delete",
+        &json!({ "sessionId": "s1", "messageId": "m1", "ifVersion": "v-1" }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(result)["value"]["absent"], json!(true));
+}
+
+#[test]
+fn session_feedback_record_forwards_and_maps_transport() {
+    // The transport refusal (the require failed) maps onto
+    // gateway/internal.
+    struct Broken;
+    impl Services for Broken {
+        fn fs_resolve(&self, _path: &str) -> Result<Result<FsTarget, String>, String> {
+            Err("unused arm".to_owned())
+        }
+        fn fs_stat(&self, _target: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+            Err("unused arm".to_owned())
+        }
+        fn fs_read_bytes(
+            &self,
+            _target: &FsTarget,
+            _max_bytes: u64,
+        ) -> Result<Result<Vec<u8>, String>, String> {
+            Err("unused arm".to_owned())
+        }
+        fn max_file_bytes(&self) -> u64 {
+            0
+        }
+        fn content_type(&self, _display_path: &str) -> String {
+            String::new()
+        }
+        fn session_export_text(&self, _session_id: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn list_session_headers(&self) -> Result<Vec<crate::services::SessionHeaderRow>, String> {
+            Ok(Vec::new())
+        }
+        fn read_file_attachment(&self, _reference: &Value) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+        fn read_image_attachment(&self, _reference: &Value) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+        fn fs_list_dir(
+            &self,
+            _target: &FsTarget,
+        ) -> Result<Result<Vec<DirEntryRow>, String>, String> {
+            Ok(Ok(Vec::new()))
+        }
+        fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+            Err("unused arm".to_owned())
+        }
+
+        fn call(&self, _service: &str, _method: u32, _payload: &Value) -> Result<Value, String> {
+            Err("the require refused".to_owned())
+        }
+    }
+
+    let recorded = json!({ "ok": true, "value": { "recorded": true } });
+    let services = Scripted::default().with(
+        session_feedback_wire::SERVICE_NAME,
+        session_feedback_wire::METHOD_RECORD,
+        recorded,
+    );
+    let result = session_feedback_dispatch(
+        &services,
+        "record",
+        &json!({ "sessionId": "s1", "text": "nice" }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(result)["value"]["recorded"], json!(true));
+
+    let failed =
+        session_feedback_dispatch(&Broken, "record", &json!({ "sessionId": "s1" })).expect("owned");
+    let RpcResult::Err(failure) = failed else {
+        panic!("the transport refusal is a failure");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_INTERNAL);
+    assert!(failure.error.message.contains("the require refused"));
+}
+
+#[test]
+fn session_feedback_record_refuses_missing_session() {
+    let services = Scripted::default();
+    let missing = session_feedback_dispatch(&services, "record", &json!({})).expect("owned");
+    let RpcResult::Err(failure) = missing else {
+        panic!("the missing-field refusal is a failure");
+    };
+    assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
 }

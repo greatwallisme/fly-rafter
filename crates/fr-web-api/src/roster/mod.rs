@@ -12,6 +12,12 @@
 //! the opening frames answer at open, the tail names the domain queue
 //! the gateway's 16 ms `METHOD_STREAM_POLL` drains.
 
+pub mod directory_picker;
+pub mod feedback;
+pub mod office;
+pub mod plugins;
+pub mod session_references;
+pub mod subagents;
 pub mod terminal_jobs;
 
 use fr_wire::services::fs as fs_wire;

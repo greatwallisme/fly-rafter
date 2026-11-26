@@ -20,6 +20,7 @@ members = [
     "crates/fr-feedback",
     "crates/fr-office-to-pdf",
     "crates/fr-plugin-inventory",
+    "crates/fr-changes",
     "crates/fr-timeout",
     "crates/fr-net",
     "crates/fr-attachment",
@@ -173,6 +174,7 @@ fr-session-title-first-prompt-llm = { path = "crates/fr-session-title-first-prom
 fr-tools-builtin = { path = "crates/fr-tools-builtin" }
 fr-sandbox = { path = "crates/fr-sandbox" }
 fr-token-meter = { path = "crates/fr-token-meter" }
+fr-changes = { path = "crates/fr-changes" }
 fr-commands = { path = "crates/fr-commands" }
 fr-tui = { path = "crates/fr-tui" }
 

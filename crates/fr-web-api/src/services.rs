@@ -87,6 +87,15 @@ pub trait Services: Send + Sync {
         max_bytes: u64,
     ) -> Result<Result<Vec<u8>, String>, String>;
 
+    /// Creates one directory over the `fs` face (the dsh browse
+    /// backend's `mkdir` primitive).
+    ///
+    /// # Errors
+    ///
+    /// The transport or typed failure text (the caller classifies the
+    /// `already exists` wording onto the dsh `directory-exists` code).
+    fn fs_mkdir(&self, path: &str) -> Result<(), String>;
+
     /// The `/api/file` single-file cap (the image limit's max image bytes).
     fn max_file_bytes(&self) -> u64;
 
@@ -295,6 +304,18 @@ impl Services for WireServices<'_> {
         let bytes = fr_wire::base64::decode_base64(encoded)
             .map_err(|error| format!("fs read bytes are not base64: {error:?}"))?;
         Ok(Ok(bytes))
+    }
+
+    fn fs_mkdir(&self, path: &str) -> Result<(), String> {
+        let reply = self.fs_call(fs::METHOD_MKDIR, &json!({ "path": path }))?;
+        if let Some(error) = reply.get("error") {
+            return Err(error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the directory create failed")
+                .to_owned());
+        }
+        Ok(())
     }
 
     fn max_file_bytes(&self) -> u64 {

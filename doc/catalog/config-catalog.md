@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55).
 
-Plugins: 40.
+Plugins: 41.
 
 ## `fr-acp`
 
@@ -49,6 +49,20 @@ Plugins: 40.
 | 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `policy` | string 或 null 或 表达式（!!js） | 否 | ask | — | Approval policy for sessions without an `approval/policy` override; `never` auto-rejects every ask. |
+
+## `fr-changes`
+
+- 配置行 id：`workspace-changes`
+- 出现于 profile：`web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 30000 | — | Milliseconds one git command may run before the turn's record is abandoned. |
+| `output-max-bytes` | integer 或 null 或 表达式（!!js） | 否 | 8388608 | — | Bytes of git output retained per command; a larger diff listing abandons the record. |
+| `max-files` | integer 或 null 或 表达式（!!js） | 否 | 500 | — | Maximum files carried by one summary; the total still reports the complete count. |
+| `max-file-bytes` | integer 或 null 或 表达式（!!js） | 否 | 2097152 | — | Bytes a file may hold to be captured around a file-tool edit or read from a snapshot for its comparison. |
+| `diff-timeout-ms` | integer 或 null 或 表达式（!!js） | 否 | 100 | — | Milliseconds a line comparison may run before it degrades to whole-file replacement. |
 
 ## `fr-commands`
 
@@ -105,9 +119,11 @@ Plugins: 40.
 
 - 配置行 id：`feedback`
 - 出现于 profile：`web`
-- dump 状态：`absent`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `max-note-bytes` | integer 或 表达式（!!js） | 是 | — | — | Maximum UTF-8 byte length accepted for one message-feedback note. |
 
 ## `fr-headless`
 

@@ -486,6 +486,8 @@ fn create_file(
         )));
     }
     let intent = deps.gate.write_intent(&target, agent);
+    // The dsh `fs/write-intent` waterfall listener's capture twin.
+    let _ = deps.seams.capture_before(agent, &target.target_key);
     let outcome = deps
         .fs
         .write_text(&target, &content, Some(&intent), policy.as_ref())
@@ -520,6 +522,8 @@ str_replace",
     let policy = resolve_standing(deps, agent)?;
     let target = resolve_target(deps, &path)?;
     let version = deps.gate.edit_intent(&target, agent).map_err(fs_error)?;
+    // The dsh `fs/edit-intent` waterfall listener's capture twin.
+    let _ = deps.seams.capture_before(agent, &target.target_key);
     let old_value = required_for_command(
         arguments
             .get("old_str")
@@ -656,6 +660,9 @@ the file: [0, {total}]",
     after_lines.extend(new_value.split('\n').map(str::to_owned));
     after_lines.extend(lines[at..].iter().map(|line| (*line).to_owned()));
     let intent = FsWriteIntent::ReplaceIfVersion { version };
+    // The dsh `fs/edit-intent` waterfall listener's capture twin (the
+    // insert command is the editor's write arm).
+    let _ = deps.seams.capture_before(agent, &target.target_key);
     let outcome = deps
         .fs
         .write_text(

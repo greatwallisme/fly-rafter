@@ -1,0 +1,27 @@
+[package]
+name = "fr-changes"
+description = "M5 workspace-changes domain: per-turn git snapshot summaries + file-tool capture (the dsh workspace-changes port, appendix v3 §8.5 row W5)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dougong-abi.workspace = true
+fr-wire.workspace = true
+fr-shell.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+# The line comparison engine (the dsh `structuredPatch` jsdiff twin):
+# the mature Myers diff crate, no hand-rolled diff algorithm.
+similar = { version = "2", features = ["inline"] }
+
+[lints]
+workspace = true

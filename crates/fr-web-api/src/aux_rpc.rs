@@ -1004,6 +1004,10 @@ mod tests {
         fn max_file_bytes(&self) -> u64 {
             0
         }
+        fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+            unimplemented!("unused arm")
+        }
+
         fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
             Ok(Ok(self.list_dir.clone().unwrap_or_default()))
         }
@@ -1649,6 +1653,38 @@ mod tests {
             ("job".to_owned(), "list".to_owned()),
             ("job".to_owned(), "follow".to_owned()),
             ("job".to_owned(), "kill".to_owned()),
+            ("messageFeedback".to_owned(), "list".to_owned()),
+            ("messageFeedback".to_owned(), "put".to_owned()),
+            ("messageFeedback".to_owned(), "delete".to_owned()),
+            ("sessionFeedback".to_owned(), "record".to_owned()),
+            ("subagents".to_owned(), "prompt".to_owned()),
+            ("subagents".to_owned(), "interruptByParent".to_owned()),
+            ("directoryPicker".to_owned(), "pick".to_owned()),
+            ("directoryPicker".to_owned(), "list".to_owned()),
+            ("directoryPicker".to_owned(), "createDirectory".to_owned()),
+            (
+                "sessionReferenceResolver".to_owned(),
+                "remoteExportCandidates".to_owned(),
+            ),
+            ("officeToPdf".to_owned(), "render".to_owned()),
+            ("officeToPdf".to_owned(), "getGeneration".to_owned()),
+            ("pluginInventory".to_owned(), "list".to_owned()),
+            (
+                "pluginManager".to_owned(),
+                "listVersionExemptions".to_owned(),
+            ),
+            ("pluginManager".to_owned(), "setVersionExemption".to_owned()),
+            ("pluginManager".to_owned(), "listPlugins".to_owned()),
+            ("pluginManager".to_owned(), "listBundles".to_owned()),
+            ("pluginManager".to_owned(), "registries".to_owned()),
+            ("pluginManager".to_owned(), "inspect".to_owned()),
+            ("pluginManager".to_owned(), "setPluginEnabled".to_owned()),
+            ("pluginManager".to_owned(), "setBundleEnabled".to_owned()),
+            ("pluginManager".to_owned(), "installBundle".to_owned()),
+            ("pluginManager".to_owned(), "waitForInstall".to_owned()),
+            ("pluginManager".to_owned(), "cancelInstall".to_owned()),
+            ("pluginManager".to_owned(), "removeBundle".to_owned()),
+            ("pluginRegistryProbe".to_owned(), "fastest".to_owned()),
         ]);
         let dispatcher = dispatcher
             .into_iter()

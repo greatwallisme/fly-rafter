@@ -245,23 +245,156 @@ pub fn open_deliverable(coordinates: &Coordinates) -> RouteReply {
     text_reply(409, "Host desktop unavailable.")
 }
 
-/// The `changes.summary` / `changes.diff` handler (the change-summary service
-/// is absent in W1-d): a coordinate error is `400`, a missing summary is `404`
-/// (dsh `handleChangesSummary`/`handleChangesDiff`).
+/// The `changes.summary` handler (the dsh `handleChangesSummary`).
+///
+/// A coordinate error is `400`, a missing summary is `404`, a hit answers
+/// the five-field projection (`turn`/`files`/`total`/`added`/`deleted`;
+/// the host keeps the working directory and snapshot ids to itself) with
+/// `cache-control: no-store`.
 #[must_use]
-pub fn changes_unavailable(coordinates: &Coordinates) -> RouteReply {
+pub fn changes_summary(services: &dyn Services, coordinates: &Coordinates) -> RouteReply {
     if coordinates.session_id.as_deref().is_none_or(str::is_empty) {
         return text_reply(400, "Invalid change summary coordinates.");
     }
-    if coordinates
-        .seq
-        .as_deref()
-        .and_then(safe_coordinate)
-        .is_none()
-    {
+    let Some(seq) = coordinates.seq.as_deref().and_then(safe_coordinate) else {
         return text_reply(400, "Invalid change summary coordinates.");
+    };
+    let Some(session_id) = coordinates.session_id.as_deref() else {
+        return text_reply(400, "Invalid change summary coordinates.");
+    };
+    match changes_call(services, session_id, seq, None) {
+        Ok(Some(summary)) => {
+            let mut reply = json_reply(
+                200,
+                &json!({
+                    "turn": summary.get("turn").cloned().unwrap_or(Value::Null),
+                    "files": summary.get("files").cloned().unwrap_or_else(|| json!([])),
+                    "total": summary.get("total").cloned().unwrap_or(Value::Null),
+                    "added": summary.get("added").cloned().unwrap_or(Value::Null),
+                    "deleted": summary.get("deleted").cloned().unwrap_or(Value::Null),
+                }),
+            );
+            reply
+                .headers
+                .push(("Cache-Control".to_owned(), "no-store".to_owned()));
+            reply
+        }
+        Ok(None) => text_reply(404, "Change summary unavailable."),
+        Err(error) => {
+            // The transport failure maps through the dsh `failureStatus`
+            // shape: a named missing-session/workspace-file code is 404,
+            // anything else 500.
+            text_reply(change_failure_status(&error), "Change summary unavailable.")
+        }
     }
-    text_reply(404, "Change summary unavailable.")
+}
+
+/// The `changes.diff` handler (the dsh `handleChangesDiff`).
+///
+/// The coordinate error covers `seq` and `index` (`400`), a missing
+/// comparison is `404` with its own text, a hit answers the comparison
+/// document with `cache-control: no-store`.
+#[must_use]
+pub fn changes_diff(services: &dyn Services, coordinates: &Coordinates) -> RouteReply {
+    let (Some(session_id), Some(seq), Some(index)) = (
+        coordinates
+            .session_id
+            .as_deref()
+            .filter(|id| !id.is_empty()),
+        coordinates.seq.as_deref().and_then(safe_coordinate),
+        coordinates.index.as_deref().and_then(safe_coordinate),
+    ) else {
+        return text_reply(400, "Invalid changed file coordinates.");
+    };
+    match changes_call(services, session_id, seq, Some(index)) {
+        Ok(Some(diff)) => {
+            let mut reply = json_reply(200, &diff);
+            reply
+                .headers
+                .push(("Cache-Control".to_owned(), "no-store".to_owned()));
+            reply
+        }
+        Ok(None) => text_reply(404, "Change comparison unavailable."),
+        Err(error) => text_reply(
+            change_failure_status(&error),
+            "Change comparison unavailable.",
+        ),
+    }
+}
+
+/// One `workspaceChanges` read (the summary/diff arms share the wire
+/// call; the absent-plugin and unknown-coordinate answers are the empty
+/// document, which the handlers map onto their 404 texts).
+///
+/// A transport failure whose text names the kernel's capability family
+/// (`undeclared_dependency` / `inactive_dependency` / a dylib detail
+/// document) is the deployment-without-the-plugin shape: the route
+/// answers the same 404 default the W1-d stub did, never a 500 — the
+/// dsh code always has `ctx.workspaceChanges` mounted, so an absent
+/// service in fr maps onto the same user-visible default.
+fn changes_call(
+    services: &dyn Services,
+    session_id: &str,
+    seq: u64,
+    index: Option<u64>,
+) -> Result<Option<Value>, String> {
+    let (method, payload) = index.map_or_else(
+        || {
+            (
+                fr_wire::services::workspace_changes::METHOD_SUMMARY,
+                json!({ "sessionId": session_id, "seq": seq }),
+            )
+        },
+        |index| {
+            (
+                fr_wire::services::workspace_changes::METHOD_DIFF,
+                json!({ "sessionId": session_id, "seq": seq, "index": index }),
+            )
+        },
+    );
+    let reply = match services.call(
+        fr_wire::services::workspace_changes::SERVICE_NAME,
+        method,
+        &payload,
+    ) {
+        Ok(reply) => reply,
+        Err(error) if service_absent(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if index.is_none() {
+        Ok(reply.get("summary").cloned())
+    } else {
+        Ok(reply.get("diff").cloned())
+    }
+}
+
+/// Whether one transport failure is the absent-capability family (the
+/// kernel's undeclared/inactive detail documents): the deployment has no
+/// workspaceChanges plugin.
+fn service_absent(error: &str) -> bool {
+    error.contains("undeclared_dependency")
+        || error.contains("inactive_dependency")
+        || error.contains("cannot get property")
+        || error.contains("cannot get required service")
+}
+
+/// The dsh `failureStatus` shape: a named missing code answers `404`,
+/// every other failure `500`.
+fn change_failure_status(error: &str) -> u16 {
+    for code in [
+        "session/not-found",
+        "workspace-file/not-found",
+        "workspace-file/not-regular-file",
+        "SESSION_QUERY_SESSION_NOT_FOUND",
+        "SESSION_QUERY_EVENT_NOT_FOUND",
+        "ENOENT",
+        "ENOTDIR",
+    ] {
+        if error.contains(code) {
+            return 404;
+        }
+    }
+    500
 }
 
 /// One plain-text reply.
@@ -296,8 +429,8 @@ pub fn json_reply(status: u16, value: &Value) -> RouteReply {
 #[cfg(test)]
 mod tests {
     use super::{
-        Coordinates, FileRequest, changes_unavailable, fs_code_status, handle_file, is_absolute,
-        open_deliverable, present_host, safe_coordinate, validate_file_path,
+        Coordinates, FileRequest, changes_diff, changes_summary, fs_code_status, handle_file,
+        is_absolute, open_deliverable, present_host, safe_coordinate, validate_file_path,
     };
     use crate::bodies::BodyStore;
     use crate::services::{DirEntryRow, FileInfo, FsTarget, Services};
@@ -309,6 +442,9 @@ mod tests {
         resolve: Option<Result<FsTarget, String>>,
         stat: Option<Result<FileInfo, String>>,
         read: Option<Result<Vec<u8>, String>>,
+        /// Scripted `require` replies keyed by boxed JSON (`None` is the
+        /// fixture's unused-service refusal).
+        replies: Option<serde_json::Value>,
         max_bytes: u64,
     }
 
@@ -340,6 +476,10 @@ mod tests {
 
         fn max_file_bytes(&self) -> u64 {
             self.max_bytes
+        }
+
+        fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+            Err("mkdir is unused by this fixture".to_owned())
         }
 
         fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
@@ -376,7 +516,15 @@ mod tests {
             method: u32,
             _payload: &serde_json::Value,
         ) -> Result<serde_json::Value, String> {
-            Err(format!("{service}#{method} is unused by this fixture"))
+            self.replies.as_ref().map_or_else(
+                || Err(format!("{service}#{method} is unused by this fixture")),
+                |replies| {
+                    Ok(replies
+                        .get(format!("{service}#{method}"))
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null))
+                },
+            )
         }
     }
 
@@ -442,6 +590,7 @@ mod tests {
             })),
             read: Some(Ok(vec![0_u8; 1024])),
             max_bytes: 20 * 1024 * 1024,
+            ..FakeServices::default()
         };
         let head = FileRequest {
             path: Some("/a.png".to_owned()),
@@ -473,6 +622,7 @@ mod tests {
             stat: None,
             read: Some(Ok(vec![7_u8; big])),
             max_bytes: 20 * 1024 * 1024,
+            ..FakeServices::default()
         };
         let get = FileRequest {
             path: Some("/big.bin".to_owned()),
@@ -511,16 +661,24 @@ mod tests {
 
     #[test]
     fn deliverables_reject_invalid_coordinates() {
+        let services = FakeServices::default();
         let missing_session = Coordinates::default();
         assert_eq!(open_deliverable(&missing_session).status, 400);
-        assert_eq!(changes_unavailable(&missing_session).status, 400);
+        assert_eq!(changes_summary(&services, &missing_session).status, 400);
         let bad_seq = Coordinates {
             session_id: Some("s1".to_owned()),
             seq: Some("notnum".to_owned()),
             index: None,
         };
         assert_eq!(open_deliverable(&bad_seq).status, 400);
-        assert_eq!(changes_unavailable(&bad_seq).status, 400);
+        assert_eq!(changes_summary(&services, &bad_seq).status, 400);
+        // The diff coordinate gate additionally requires `index`.
+        let no_index = Coordinates {
+            session_id: Some("s1".to_owned()),
+            seq: Some("3".to_owned()),
+            index: None,
+        };
+        assert_eq!(changes_diff(&services, &no_index).status, 400);
     }
 
     #[test]
@@ -561,22 +719,189 @@ mod tests {
 
     #[test]
     fn desktop_and_summary_routes_answer_structured_unavailability() {
+        // The deployment-without-the-plugin shape: the kernel refuses the
+        // require with its undeclared-dependency detail document, which
+        // the routes map onto the 404 default (the W1-d stub shape).
+        struct AbsentService;
+        impl Services for AbsentService {
+            fn fs_resolve(&self, _path: &str) -> Result<Result<FsTarget, String>, String> {
+                Err("transport down".to_owned())
+            }
+            fn fs_stat(&self, _t: &FsTarget) -> Result<Result<FileInfo, String>, String> {
+                Err("transport down".to_owned())
+            }
+            fn fs_read_bytes(
+                &self,
+                _t: &FsTarget,
+                _m: u64,
+            ) -> Result<Result<Vec<u8>, String>, String> {
+                Err("transport down".to_owned())
+            }
+            fn max_file_bytes(&self) -> u64 {
+                0
+            }
+            fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+                Err("transport down".to_owned())
+            }
+            fn fs_list_dir(
+                &self,
+                _t: &FsTarget,
+            ) -> Result<Result<Vec<crate::services::DirEntryRow>, String>, String> {
+                Err("transport down".to_owned())
+            }
+            fn content_type(&self, _p: &str) -> String {
+                "application/octet-stream".to_owned()
+            }
+            fn session_export_text(&self, _id: &str) -> Result<Option<String>, String> {
+                Err("transport down".to_owned())
+            }
+            fn list_session_headers(
+                &self,
+            ) -> Result<Vec<crate::services::SessionHeaderRow>, String> {
+                Err("transport down".to_owned())
+            }
+            fn read_file_attachment(&self, _r: &serde_json::Value) -> Result<Vec<u8>, String> {
+                Err("transport down".to_owned())
+            }
+            fn read_image_attachment(&self, _r: &serde_json::Value) -> Result<Vec<u8>, String> {
+                Err("transport down".to_owned())
+            }
+            fn call(
+                &self,
+                service: &str,
+                method: u32,
+                _payload: &serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                // The kernel's capability refusal (the dougong detail
+                // document text the route classifies).
+                Err(format!(
+                    "{{\"code\":\"undeclared_dependency\",\"message\":\"cannot get property \\\"{service}\\\" without inject\",\"method\":{method}}}"
+                ))
+            }
+        }
+        let services = AbsentService;
         let good = Coordinates {
             session_id: Some("s1".to_owned()),
             seq: Some("3".to_owned()),
             index: Some("0".to_owned()),
         };
         assert_eq!(open_deliverable(&good).status, 409);
-        assert_eq!(changes_unavailable(&good).status, 404);
+        assert_eq!(changes_summary(&services, &good).status, 404);
+        assert_eq!(changes_diff(&services, &good).status, 404);
         let bad = Coordinates {
             session_id: Some("s1".to_owned()),
             seq: Some("notnum".to_owned()),
             index: None,
         };
         assert_eq!(open_deliverable(&bad).status, 400);
-        assert_eq!(changes_unavailable(&bad).status, 400);
+        assert_eq!(changes_summary(&services, &bad).status, 400);
         let missing = Coordinates::default();
         assert_eq!(open_deliverable(&missing).status, 400);
+    }
+
+    #[test]
+    fn change_routes_serve_the_real_summary_and_comparison() {
+        // The dsh route projections: the summary answers the five fields
+        // (no cwd/snapshot), the diff answers the comparison document,
+        // both with cache-control: no-store; an unknown coordinate maps
+        // onto each route's own 404 text.
+        let summary_service = format!(
+            "{}#{}",
+            fr_wire::services::workspace_changes::SERVICE_NAME,
+            fr_wire::services::workspace_changes::METHOD_SUMMARY
+        );
+        let diff_service = format!(
+            "{}#{}",
+            fr_wire::services::workspace_changes::SERVICE_NAME,
+            fr_wire::services::workspace_changes::METHOD_DIFF
+        );
+        let services = FakeServices {
+            replies: Some(serde_json::json!({
+                summary_service: {
+                    "summary": {
+                        "turn": 3,
+                        "cwd": "/repo",
+                        "files": [{ "path": "a.txt", "display": "a.txt", "added": 1, "deleted": 0 }],
+                        "total": 1,
+                        "added": 1,
+                        "deleted": 0,
+                        "snapshot": { "before": "b", "after": "a" }
+                    }
+                },
+                diff_service: {
+                    "diff": {
+                        "kind": "text",
+                        "path": "a.txt",
+                        "display": "a.txt",
+                        "before": true,
+                        "after": true,
+                        "hunks": [],
+                        "coarse": false
+                    }
+                }
+            })),
+            ..FakeServices::default()
+        };
+        let good = Coordinates {
+            session_id: Some("s1".to_owned()),
+            seq: Some("3".to_owned()),
+            index: Some("0".to_owned()),
+        };
+        let summary = changes_summary(&services, &good);
+        assert_eq!(summary.status, 200);
+        assert!(
+            summary
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Cache-Control" && v == "no-store")
+        );
+        let body =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &summary.body)
+                .expect("base64");
+        let view: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(view["turn"], 3);
+        assert_eq!(view["total"], 1);
+        assert_eq!(view["files"][0]["path"], "a.txt");
+        assert!(view.get("cwd").is_none(), "the route strips cwd");
+        assert!(
+            view.get("snapshot").is_none(),
+            "the route strips snapshot ids"
+        );
+        let diff = changes_diff(&services, &good);
+        assert_eq!(diff.status, 200);
+        let body = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &diff.body)
+            .expect("base64");
+        let view: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(view["kind"], "text");
+        assert_eq!(view["path"], "a.txt");
+        // An unknown seq answers each route's own 404 text on a live
+        // service (the empty document).
+        let empty = FakeServices {
+            replies: Some(serde_json::json!({})),
+            ..FakeServices::default()
+        };
+        let miss = Coordinates {
+            session_id: Some("s1".to_owned()),
+            seq: Some("9".to_owned()),
+            index: Some("0".to_owned()),
+        };
+        let summary = changes_summary(&empty, &miss);
+        assert_eq!(summary.status, 404);
+        let text =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &summary.body)
+                .expect("base64");
+        assert_eq!(
+            String::from_utf8(text).expect("utf8"),
+            "Change summary unavailable."
+        );
+        let diff = changes_diff(&empty, &miss);
+        assert_eq!(diff.status, 404);
+        let text = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &diff.body)
+            .expect("base64");
+        assert_eq!(
+            String::from_utf8(text).expect("utf8"),
+            "Change comparison unavailable."
+        );
     }
 
     #[test]
@@ -609,6 +934,10 @@ mod tests {
             fn max_file_bytes(&self) -> u64 {
                 0
             }
+            fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+                Err("mkdir is unused by this fixture".to_owned())
+            }
+
             fn fs_list_dir(
                 &self,
                 _t: &FsTarget,

@@ -548,6 +548,28 @@ impl Seams for WireSeams {
         })
     }
 
+    fn capture_before(&self, session: Option<&str>, path: &str) -> Result<(), String> {
+        // The dsh write-intent/edit-intent waterfall listener's require
+        // twin (the 2026-11-26 ruling): the before snapshot completes
+        // before the tool writes. An absent owner session has no
+        // recorder to attach (the dsh actor-undefined arm); an absent
+        // or failing workspaceChanges plugin degrades to the plain
+        // write (the dsh deployment-without-the-plugin shape).
+        let Some(session) = session else {
+            return Ok(());
+        };
+        let payload = json!({ "sessionId": session, "targetKey": path });
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("capture-before encode failed: {error}"))?;
+        self.link
+            .require(
+                fr_wire::services::workspace_changes::SERVICE_NAME,
+                fr_wire::services::workspace_changes::METHOD_CAPTURE_BEFORE,
+                &bytes,
+            )
+            .map(|_| ())
+    }
+
     fn subprocess_spawn(&self, spec: &Value) -> Result<String, String> {
         let bytes =
             serde_json::to_vec(spec).map_err(|error| format!("spawn encode failed: {error}"))?;

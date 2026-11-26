@@ -103,6 +103,40 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("job", "list"),
     ("job", "follow"),
     ("job", "kill"),
+    // The W5 feedback rows (appendix v3 §11.4): the message feedback
+    // three-method band and the session record — all unary and global
+    // (the dsh `@Remote` signatures carry no `resources`).
+    ("messageFeedback", "list"),
+    ("messageFeedback", "put"),
+    ("messageFeedback", "delete"),
+    ("sessionFeedback", "record"),
+    // The W5 roster rows (appendix v3 §11.4): the subagent control
+    // pair, the directory browse verbs (pick is the native-capability
+    // refusal arm), the reference candidates, and the converter pair.
+    ("subagents", "prompt"),
+    ("subagents", "interruptByParent"),
+    ("directoryPicker", "pick"),
+    ("directoryPicker", "list"),
+    ("directoryPicker", "createDirectory"),
+    ("sessionReferenceResolver", "remoteExportCandidates"),
+    ("officeToPdf", "render"),
+    ("officeToPdf", "getGeneration"),
+    // The W5 plugin rows (appendix v3 §11.5): the inventory snapshot,
+    // the manager 12-method band, and the registry probe dead arm.
+    ("pluginInventory", "list"),
+    ("pluginManager", "listVersionExemptions"),
+    ("pluginManager", "setVersionExemption"),
+    ("pluginManager", "listPlugins"),
+    ("pluginManager", "listBundles"),
+    ("pluginManager", "registries"),
+    ("pluginManager", "inspect"),
+    ("pluginManager", "setPluginEnabled"),
+    ("pluginManager", "setBundleEnabled"),
+    ("pluginManager", "installBundle"),
+    ("pluginManager", "waitForInstall"),
+    ("pluginManager", "cancelInstall"),
+    ("pluginManager", "removeBundle"),
+    ("pluginRegistryProbe", "fastest"),
 ];
 
 /// One W3-b config-batch method's parameters (`None` for a row outside
@@ -533,7 +567,8 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             ],
             false,
         )),
-        ("workspace", "archiveSession" | "unarchiveSession" | "pinSession" | "unpinSession") => {
+        ("workspace", "archiveSession" | "unarchiveSession" | "pinSession" | "unpinSession")
+        | ("workspace" | "schedule" | "messageFeedback", "list") => {
             Some(("unary", vec![text("sessionId", true)], false))
         }
         ("workspace", "baseline" | "initializeDefault") => Some(("unary", vec![], false)),
@@ -561,11 +596,11 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             true,
         )),
         // The schedule rows read the dsh `@Remote` request shapes
-        // verbatim: `list{sessionId}`, `catalog{}`, and the id-bearing
-        // trio (`history` adds the validated `limit` and the optional
-        // `before`; `update` carries the CAS fields the adapter
-        // forwards untouched).
-        ("schedule", "list") => Some(("unary", vec![text("sessionId", true)], false)),
+        // verbatim: `catalog{}`, and the id-bearing trio (`history` adds
+        // the validated `limit` and the optional `before`; `update`
+        // carries the CAS fields the adapter forwards untouched). The
+        // `list{sessionId}` row shares the session-id arm above (the
+        // workspace archive/pin family's shape).
         ("schedule", "catalog") => Some(("unary", Vec::new(), false)),
         ("schedule", "history") => Some((
             "unary",
@@ -643,6 +678,122 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
             vec![text("sessionId", true), text("jobId", true)],
             true,
         )),
+        // The W5 feedback rows (appendix v3 §11.4): the request shapes
+        // the dsh types.ts carries verbatim — the put carries the
+        // desired item fields plus the observed version token; delete
+        // the observed token; the session record the optional remark.
+        ("messageFeedback", "put") => Some((
+            "unary",
+            vec![
+                text("sessionId", true),
+                text("messageId", true),
+                text("rating", true),
+                text("note", false),
+                text("category", false),
+                text("ifVersion", true),
+            ],
+            false,
+        )),
+        ("messageFeedback", "delete") => Some((
+            "unary",
+            vec![
+                text("sessionId", true),
+                text("messageId", true),
+                text("ifVersion", true),
+            ],
+            false,
+        )),
+        ("sessionFeedback", "record") => Some((
+            "unary",
+            vec![
+                text("sessionId", true),
+                text("text", false),
+                text("category", false),
+            ],
+            false,
+        )),
+        // The W5 roster rows (appendix v3 §11.4): the request shapes the
+        // dsh control types / picker seam / reference candidates carry
+        // verbatim.
+        ("subagents", "prompt") => Some((
+            "unary",
+            vec![
+                text("requestId", true),
+                text("parentSessionId", true),
+                text("childSessionId", true),
+                text("mode", true),
+                text("delivery", true),
+                any("content", true),
+                text("clientTimeZone", false),
+            ],
+            false,
+        )),
+        ("subagents", "interruptByParent") => Some((
+            "unary",
+            vec![
+                text("childSessionId", true),
+                text("parentSessionId", true),
+                text("mode", true),
+            ],
+            false,
+        )),
+        ("directoryPicker", "list") => Some(("unary", vec![text("path", false)], false)),
+        ("directoryPicker", "createDirectory") => {
+            Some(("unary", vec![text("path", true), text("name", true)], false))
+        }
+        ("sessionReferenceResolver", "remoteExportCandidates") => Some((
+            "unary",
+            vec![text("agentId", true), text("query", false)],
+            true,
+        )),
+        ("officeToPdf", "render") => Some((
+            "unary",
+            vec![
+                any("workspaceFileScope", true),
+                text("path", true),
+                text("priority", true),
+            ],
+            true,
+        )),
+        // The W5 plugin rows (appendix v3 §11.5): the request shapes the
+        // dsh plugin-manager @Remote signatures carry verbatim. The
+        // no-argument rows fold together (the directoryPicker pick /
+        // office getGeneration shapes match).
+        (
+            "directoryPicker" | "officeToPdf" | "pluginInventory" | "pluginRegistryProbe",
+            "pick" | "getGeneration" | "list" | "fastest",
+        )
+        | ("pluginManager", "listVersionExemptions" | "listBundles" | "registries") => {
+            Some(("unary", Vec::new(), false))
+        }
+        ("pluginManager", "inspect") => Some(("unary", vec![text("spec", true)], false)),
+        ("pluginManager", "installBundle") => Some((
+            "unary",
+            vec![text("spec", true), any("options", false)],
+            false,
+        )),
+        ("pluginManager", "waitForInstall" | "cancelInstall") => {
+            Some(("unary", vec![text("requestId", true)], false))
+        }
+        ("pluginManager", "setPluginEnabled") => {
+            Some(("unary", vec![text("id", true), any("enabled", true)], false))
+        }
+        ("pluginManager", "setBundleEnabled") => Some((
+            "unary",
+            vec![text("name", true), any("enabled", true)],
+            false,
+        )),
+        ("pluginManager", "setVersionExemption") => Some((
+            "unary",
+            vec![
+                text("packageVersion", true),
+                text("runtimeVersion", true),
+                any("enabled", true),
+                any("acceptRisk", false),
+            ],
+            false,
+        )),
+        ("pluginManager", "removeBundle") => Some(("unary", vec![text("name", true)], false)),
         _ => None,
     };
     if let Some((mode, params, session_scoped)) = roster {

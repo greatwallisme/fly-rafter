@@ -155,8 +155,22 @@
         default: standard
     - id: feedback
       name: fr-feedback
+      config:
+        max-note-bytes: 4096
     - id: office-to-pdf
       name: fr-office-to-pdf
+    # The per-turn changed-files domain (the dsh workspace-changes port;
+    # the web bundle is its only mount, the dsh web-app row). The five
+    # bounds are the dsh Config defaults (kebab keys); the schema row
+    # carries the same defaults so an omitted key still resolves.
+    - id: workspace-changes
+      name: fr-changes
+      config:
+        timeout-ms: 30000
+        output-max-bytes: 8388608
+        max-files: 500
+        max-file-bytes: 2097152
+        diff-timeout-ms: 100
     - id: plugin-inventory
       name: fr-plugin-inventory
     - id: web-entry

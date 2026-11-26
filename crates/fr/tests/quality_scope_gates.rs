@@ -114,6 +114,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "webApp",
     "webServer",
     "workspace",
+    "workspaceChanges",
     "workspaceFiles",
 ];
 

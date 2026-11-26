@@ -237,6 +237,22 @@ pub mod session_persistence {
     /// link `fr-session` (entry plugins) get the canonical rules from
     /// this one owner instead of copying them.
     pub const METHOD_PERSISTED_EXPORT_TEXT: u32 = 1010;
+    /// `{id, type, data}` → `{"seq": u64}` — appends one log-only event
+    /// to a STORED session without constructing a live Session.
+    ///
+    /// The messageFeedback cold-write arm (the dsh `persistence.open(id,
+    /// 'write')` → read/append/flush/close pair, one require).
+    ///
+    /// The event sequence continues the stored log's length, the
+    /// timestamp is the service clock, and the write goes through the
+    /// backend's single-writer lease — a live session's own write claim
+    /// refuses with the same `AlreadyOwned` word an open('write') race
+    /// gets, so the cold arm never interleaves a live driver's appends.
+    /// The event type must be declared (the vocabulary read gate), and
+    /// an unknown id refuses with the cold-read absence family's
+    /// not-found text. The selector sits past the projections band like
+    /// the other persisted faces.
+    pub const METHOD_PERSISTED_COLD_APPEND: u32 = 1011;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;
@@ -1108,6 +1124,14 @@ pub mod fs {
     /// is not supported by this provider.`) — the fs-local watcher
     /// override lands with its first consumer (the Q105′A sequencing).
     pub const METHOD_WATCH: u32 = 1015;
+    /// `{path}` → `{created: true}` — one non-recursive directory create.
+    ///
+    /// The dsh browse backend's `mkdir(target)` primitive (the
+    /// directoryPicker createDirectory face is its first consumer). An
+    /// existing directory refuses with the typed `FS_IO_ERROR` body
+    /// carrying the dsh `directory-exists` classification input; a
+    /// missing parent fails the create (the dsh `mkdir(target)` shape).
+    pub const METHOD_MKDIR: u32 = 1016;
 }
 
 /// The `'spill-store'` service face (the Q16b-2A seam ruling).
@@ -2520,6 +2544,17 @@ pub mod message_feedback {
     pub const SERVICE_NAME: &str = "messageFeedback";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{sessionId}` → `{items: [MessageFeedbackItem]}` — the current
+    /// values folded from the session log (the dsh `@Remote list`;
+    /// first-creation order).
+    pub const METHOD_LIST: u32 = 1;
+    /// `{sessionId, messageId, rating, note?, category?, ifVersion}` →
+    /// the put result (the dsh `@Remote put`): the ok/failure business
+    /// envelope rides the reply body, never the wire failure channel.
+    pub const METHOD_PUT: u32 = 2;
+    /// `{sessionId, messageId, ifVersion}` → the delete result (the dsh
+    /// `@Remote delete`; idempotent absence).
+    pub const METHOD_DELETE: u32 = 3;
 }
 
 /// The `'sessionFeedback'` service face (owner crate `fr-feedback`,
@@ -2529,6 +2564,16 @@ pub mod session_feedback {
     pub const SERVICE_NAME: &str = "sessionFeedback";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{sessionId, text?, category?}` → the record result document.
+    ///
+    /// The ok envelope carries `value:{recorded:true}`, the failure
+    /// `error:{code:'session-not-found', sessionId}` — one log-only
+    /// remark on a LIVE session (the dsh `@Remote record`; the
+    /// `feedback/record` event the `/feedback` command shares). The
+    /// selector sits in the 10+ band: both services of one artifact
+    /// share the shell's single dispatch face, so the bands must stay
+    /// disjoint (the fr-shell four-band judgment).
+    pub const METHOD_RECORD: u32 = 10;
 }
 
 /// The `'officeToPdf'` service face (owner crate `fr-office-to-pdf`,
@@ -2538,6 +2583,16 @@ pub mod office_to_pdf {
     pub const SERVICE_NAME: &str = "officeToPdf";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{workspaceFileScope, path, priority}` → the render result.
+    ///
+    /// The converter-absent structured unavailability is the reply
+    /// body's failure envelope, never a fabricated PDF (the dsh
+    /// `@Remote render` face over an absent engine).
+    pub const METHOD_RENDER: u32 = 1;
+    /// `{}` → `{generation}` — the rendering generation token (the dsh
+    /// `@Remote('generation')` read; constant while the engine is
+    /// absent).
+    pub const METHOD_GET_GENERATION: u32 = 2;
 }
 
 /// The `'pluginInventory'` service face (owner crate `fr-plugin-inventory`,
@@ -2547,6 +2602,15 @@ pub mod plugin_inventory {
     pub const SERVICE_NAME: &str = "pluginInventory";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{}` → `{entries: [PluginInventoryEntry], managementAvailable}`.
+    ///
+    /// The read-only assembly snapshot (the dsh `@Remote list`; the
+    /// patch-view rows per PRD 19.2 条 29: fiberPhase null, meta
+    /// absent). The selector sits at 20: both services of one artifact
+    /// share the shell's single dispatch face, so the bands must stay
+    /// disjoint (the manager band occupies 1-12; the fr-shell four-band
+    /// judgment).
+    pub const METHOD_LIST: u32 = 20;
 }
 
 /// The `'pluginManager'` service face (owner crate `fr-plugin-inventory`,
@@ -2557,6 +2621,71 @@ pub mod plugin_manager {
     pub const SERVICE_NAME: &str = "pluginManager";
     /// Face metadata echo (`{plugin, service, abiVersion}`).
     pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{}` → `{exemptions: {}, warnings: []}` — the structured refusal
+    /// face (the dsh `listVersionExemptions`; fr 自创文案 per 19.2 条 31).
+    pub const METHOD_LIST_VERSION_EXEMPTIONS: u32 = 1;
+    /// The dsh `setVersionExemption` structured refusal.
+    pub const METHOD_SET_VERSION_EXEMPTION: u32 = 2;
+    /// `{}` → `{rows: [PluginInfo]}` — the patch-view rows (the dsh
+    /// `listPlugins` minus the readOnlyReason arms, PRD 19.2 条 29).
+    pub const METHOD_LIST_PLUGINS: u32 = 3;
+    /// `{}` → `{rows: []}` — the bundle face (the dsh `listBundles`; the
+    /// bundle carrier is invisible, 条 29 `list_bundles` 行=空).
+    pub const METHOD_LIST_BUNDLES: u32 = 4;
+    /// The dsh `registries` structured refusal (no registry carrier).
+    pub const METHOD_REGISTRIES: u32 = 5;
+    /// The dsh `inspect` structured refusal.
+    pub const METHOD_INSPECT: u32 = 6;
+    /// `{id, enabled}` → `ChangeResult` — write the patch row (the dsh
+    /// `setPluginEnabled` over the fr.patch.yml disk face, 条 30).
+    pub const METHOD_SET_PLUGIN_ENABLED: u32 = 7;
+    /// The dsh `setBundleEnabled` face (条 31: not-bundle 臂恒真).
+    pub const METHOD_SET_BUNDLE_ENABLED: u32 = 8;
+    /// The dsh `installBundle` structured refusal (条 31 fr 自创文案).
+    pub const METHOD_INSTALL_BUNDLE: u32 = 9;
+    /// The dsh `waitForInstall` face (no install runs → null).
+    pub const METHOD_WAIT_FOR_INSTALL: u32 = 10;
+    /// The dsh `cancelInstall` face (not-running 恒真).
+    pub const METHOD_CANCEL_INSTALL: u32 = 11;
+    /// The dsh `removeBundle` structured refusal (条 31 not-removable).
+    pub const METHOD_REMOVE_BUNDLE: u32 = 12;
+}
+
+/// The `'workspaceChanges'` service face (owner crate `fr-changes`, the
+/// dsh `workspace-changes` port; appendix v3 §8.5 deliverables row, the
+/// 2026-11-26 ruling-2 real-service twin).
+///
+/// The dsh `WorkspaceChanges` Host service carries `summary`/`diff`;
+/// the fr wire band adds `capture-before`, the synchronized
+/// write-intent waterfall's require twin (the 2026-11-26 ruling:
+/// the dsh waterfall listener captures BEFORE the tool writes, inside
+/// the waterfall, so a fire-and-forget bus emit cannot carry the
+/// before snapshot — the tool body synchronously requires the capture
+/// and proceeds regardless of the answer; the PRD 19.2 entry records
+/// the waterfall → wire-require mapping).
+pub mod workspace_changes {
+    /// The provided service name consumers call.
+    pub const SERVICE_NAME: &str = "workspaceChanges";
+    /// Face metadata echo (`{plugin, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{sessionId, seq}` → `{summary: WorkspaceChangesSummary}` or
+    /// `{}` — the summary one `workspace/changes` event announced (the
+    /// dsh `summary`; absent once the session was disposed or the
+    /// host never recorded it).
+    pub const METHOD_SUMMARY: u32 = 1;
+    /// `{sessionId, seq, index}` → `{diff: WorkspaceFileDiff}` or
+    /// `{}` — one listed file's before/after comparison (the dsh
+    /// `diff`; absent for an unknown sequence, index, or disposed
+    /// session).
+    pub const METHOD_DIFF: u32 = 2;
+    /// `{sessionId, targetKey, displayPath}` → `{captured: bool}` —
+    /// capture the path's current content as the turn's before snapshot
+    /// (the waterfall twin above).
+    ///
+    /// An unreachable or absent recorder answers `{captured: false}` on
+    /// the OK channel: the caller always proceeds with its write (the
+    /// dsh deployment-without-the-plugin shape).
+    pub const METHOD_CAPTURE_BEFORE: u32 = 3;
 }
 
 /// One endpoint kind of the hub's allocated tool-routing triple (the

@@ -212,6 +212,10 @@ mod tests {
             Ok(Vec::new())
         }
 
+        fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+            unimplemented!("unused arm")
+        }
+
         fn fs_list_dir(
             &self,
             _target: &FsTarget,

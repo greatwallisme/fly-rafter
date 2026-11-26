@@ -447,6 +447,10 @@ fn write_execute(
     // createIfAbsent (the bare unconditional write never runs — the
     // gate always answers).
     let intent = deps.gate.write_intent(&target, agent);
+    // The dsh `fs/write-intent` waterfall listener's capture twin: the
+    // before snapshot lands synchronously, before this write (a failure
+    // is advisory — capture never gates a mutation).
+    let _ = deps.seams.capture_before(agent, &target.target_key);
     let outcome = deps
         .fs
         .write_text(&target, &content, Some(&intent), policy.as_ref())
@@ -484,6 +488,10 @@ fn edit_execute(
     };
     let run = || -> Result<FsEditOutcome, FsError> {
         let version = deps.gate.edit_intent(&target, agent)?;
+        // The dsh `fs/edit-intent` waterfall listener's capture twin
+        // (the read-before guards already refused an unread target, so
+        // the capture sees the content the tool is about to replace).
+        let _ = deps.seams.capture_before(agent, &target.target_key);
         deps.fs
             .edit_text(&target, &request, Some(&version), policy.as_ref())
     };

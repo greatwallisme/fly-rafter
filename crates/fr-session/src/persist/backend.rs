@@ -617,6 +617,14 @@ impl JsonlBackend {
             .map_err(|error| SessionError::Other(error.to_string()))
     }
 
+    /// Whether the read-path vocabulary knows one event type (the cold
+    /// append's admission check: an undeclared durable type must never
+    /// enter a log, because the read gate would refuse it back).
+    #[must_use]
+    pub(crate) fn knows_type(&self, name: &str) -> bool {
+        self.known.lock().expect("vocabulary lock").knows(name)
+    }
+
     /// materialized artifacts plus this process's created-but-unmaterialized
     /// sessions, in no promised order.
     ///

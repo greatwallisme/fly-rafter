@@ -219,6 +219,26 @@ pub trait Seams: Send + Sync {
     ///
     /// The collection refusal family.
     fn shell_env_collect(&self, agent: Option<&str>) -> Result<FrozenEnv, String>;
+    /// Captures one path's current content as the turn's before snapshot
+    /// (the `workspaceChanges#capture-before` wire twin of the dsh
+    /// `fs/write-intent`/`fs/edit-intent` waterfall listener: the dsh
+    /// captures inside the waterfall before the tool writes; the fr tool
+    /// bodies call this synchronously before their `write_text`, the
+    /// 2026-11-26 user ruling).
+    ///
+    /// The default is the no-workspace-changes deployment (the dsh shape
+    /// without the plugin): a no-op the body carries on after. A live
+    /// recorder's failure is equally non-blocking — capture is an
+    /// observer, never a gate on the mutation.
+    ///
+    /// # Errors
+    ///
+    /// The transport refusal (the caller treats every answer as
+    /// advisory and writes regardless).
+    fn capture_before(&self, session: Option<&str>, path: &str) -> Result<(), String> {
+        let _ = (session, path);
+        Ok(())
+    }
     /// Spawns one fully-specified subprocess and returns its handle id
     /// (dsh `ctx.subprocess.spawn`; the search tools' foreground runs).
     ///

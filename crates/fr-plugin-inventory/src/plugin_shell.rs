@@ -1,12 +1,17 @@
 // Rust guideline compliant 2026-11-23
-//! The C-ABI dylib plugin shell for `fr-plugin-inventory` (W0 skeleton).
+//! The C-ABI dylib plugin shell for `fr-plugin-inventory` (appendix v3
+//! §11.5).
 //!
-//! The fr-plugin-inventory artifact surface: the read-only assembly snapshot (list, phase=null rows) and the patch/profile row surface (list/setPluginEnabled/setBundleEnabled). The install/remove/version-exemption family returns the structured refusal per PRD 19.2 §26 — no npm/HMR carrier is fabricated.
+//! The artifact surface: the read-only assembly snapshot (`list`,
+//! `fiberPhase` null rows per PRD 19.2 item 29) and the patch/profile
+//! row surface (`listPlugins`/`setPluginEnabled`/`setBundleEnabled`).
+//! The install/remove/version-exemption family returns the structured
+//! refusal per PRD 19.2 item 31 — no npm/HMR carrier is fabricated.
 
 use dougong_abi::{
     ABI_VERSION, HostExports, PluginExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-plugin-inventory";
@@ -44,17 +49,102 @@ pub struct ShellState {
 /// # Errors
 ///
 /// Returns the failure the host surfaces as `STATUS_FAILED`.
-pub fn dispatch(_state: &ShellState, method: u32, _payload: &[u8]) -> Result<Vec<u8>, String> {
-    match method {
-        METHOD_DESCRIBE => serde_json::to_vec(&json!({
+pub fn dispatch(_state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    use fr_wire::services::plugin_inventory as inventory_wire;
+    use fr_wire::services::plugin_manager as manager_wire;
+    // The launcher fact: without an active FR_PROFILE the engine
+    // resolves no profile (the engine faces answer their own
+    // profile-absent shapes).
+    let profile = crate::engine::resolve_profile()?;
+    let reply = match method {
+        METHOD_DESCRIBE => json!({
             "name": PLUGIN_NAME,
             "service": PROVIDED_SERVICES.first().copied().unwrap_or_default(),
             "abiVersion": ABI_VERSION,
-        }))
-        .map_err(|error| format!("describe encode: {error}")),
-        other => Err(format!(
-            "unknown {PLUGIN_NAME} method {other} (skeleton state)"
-        )),
+        }),
+        inventory_wire::METHOD_LIST => {
+            let mut value = crate::engine::inventory_list(profile.as_ref())?;
+            if let Some(map) = value.as_object_mut() {
+                map.insert("managementAvailable".to_owned(), json!(profile.is_some()));
+            }
+            value
+        }
+        manager_wire::METHOD_LIST_PLUGINS => crate::engine::manager_list_plugins(profile.as_ref())?,
+        manager_wire::METHOD_SET_PLUGIN_ENABLED => {
+            let request = decode(payload)?;
+            let (Some(id), Some(enabled)) = (
+                request.get("id").and_then(Value::as_str),
+                request.get("enabled").and_then(Value::as_bool),
+            ) else {
+                return Err(format!(
+                    "{PLUGIN_NAME} payload requires non-empty string id and boolean enabled"
+                ));
+            };
+            crate::engine::manager_set_plugin_enabled(profile.as_ref(), id, enabled)?
+        }
+        manager_wire::METHOD_SET_BUNDLE_ENABLED => {
+            let request = decode(payload)?;
+            let (Some(name), Some(enabled)) = (
+                request.get("name").and_then(Value::as_str),
+                request.get("enabled").and_then(Value::as_bool),
+            ) else {
+                return Err(format!(
+                    "{PLUGIN_NAME} payload requires non-empty string name and boolean enabled"
+                ));
+            };
+            crate::engine::manager_set_bundle_enabled(profile.as_ref(), name, enabled)?
+        }
+        manager_wire::METHOD_LIST_BUNDLES => json!({ "rows": [] }),
+        manager_wire::METHOD_REMOVE_BUNDLE => {
+            let request = decode(payload)?;
+            let name = request
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            crate::engine::manager_remove_bundle(name)
+        }
+        manager_wire::METHOD_INSTALL_BUNDLE => {
+            let request = decode(payload)?;
+            let spec = request
+                .get("spec")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            crate::engine::refuse_kind("installBundle", spec)
+        }
+        manager_wire::METHOD_WAIT_FOR_INSTALL => json!({ "result": Value::Null }),
+        manager_wire::METHOD_CANCEL_INSTALL => json!({ "status": "not-running" }),
+        manager_wire::METHOD_LIST_VERSION_EXEMPTIONS => {
+            crate::engine::refuse_kind("listVersionExemptions", "")
+        }
+        manager_wire::METHOD_SET_VERSION_EXEMPTION => {
+            let request = decode(payload)?;
+            let package_version = request
+                .get("packageVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            crate::engine::refuse_kind("setVersionExemption", package_version)
+        }
+        manager_wire::METHOD_REGISTRIES => crate::engine::refuse_kind("registries", ""),
+        manager_wire::METHOD_INSPECT => {
+            let request = decode(payload)?;
+            let spec = request
+                .get("spec")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            crate::engine::refuse_kind("inspect", spec)
+        }
+        other => return Err(format!("unknown {PLUGIN_NAME} method {other}")),
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("reply encode: {error}"))
+}
+
+/// Decodes one JSON payload (an empty payload is the empty object).
+fn decode(payload: &[u8]) -> Result<Value, String> {
+    if payload.is_empty() {
+        Ok(json!({}))
+    } else {
+        serde_json::from_slice(payload)
+            .map_err(|error| format!("{PLUGIN_NAME} payload must be JSON: {error}"))
     }
 }
 
@@ -187,17 +277,19 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch};
+    use fr_wire::services::plugin_manager as manager_wire;
 
     fn bare_state() -> ShellState {
         ShellState { host: None }
     }
 
     #[test]
-    fn descriptor_declares_the_w0_row_shape() {
+    fn descriptor_declares_the_two_services() {
         let value: serde_json::Value =
             serde_json::from_str(&descriptor_json()).expect("descriptor is JSON");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
+        assert_eq!(value["inject"], serde_json::json!(super::INJECTED_SERVICES));
     }
 
     #[test]
@@ -212,5 +304,62 @@ mod tests {
     fn unknown_methods_fail_loud() {
         let error = dispatch(&bare_state(), 99, b"").expect_err("unknown method fails");
         assert!(error.contains("unknown"), "{error}");
+    }
+
+    #[test]
+    fn install_and_exemption_refusals_are_structured() {
+        let install = dispatch(
+            &bare_state(),
+            manager_wire::METHOD_INSTALL_BUNDLE,
+            br#"{"spec": "some-bundle"}"#,
+        )
+        .expect("install answers");
+        let value: serde_json::Value = serde_json::from_slice(&install).expect("JSON");
+        assert_eq!(value["changed"], serde_json::json!(false));
+        assert_eq!(value["application"], serde_json::json!("failed"));
+        assert_eq!(value["error"]["code"], serde_json::json!("operation-error"));
+        assert!(
+            value["error"]["diagnostic"]
+                .as_str()
+                .expect("diagnostic")
+                .contains("no carrier in fr"),
+            "the fr-authored diagnostic rides"
+        );
+
+        let exemptions = dispatch(
+            &bare_state(),
+            manager_wire::METHOD_LIST_VERSION_EXEMPTIONS,
+            b"",
+        )
+        .expect("exemptions answers");
+        let value: serde_json::Value = serde_json::from_slice(&exemptions).expect("JSON");
+        assert_eq!(value["ok"], serde_json::json!(false));
+        assert!(
+            value["error"]["diagnostic"]
+                .as_str()
+                .expect("diagnostic")
+                .contains("no runtime compatibility machinery"),
+        );
+    }
+
+    #[test]
+    fn wait_and_cancel_are_the_no_install_faces() {
+        let wait = dispatch(
+            &bare_state(),
+            manager_wire::METHOD_WAIT_FOR_INSTALL,
+            br#"{"requestId": "r1"}"#,
+        )
+        .expect("wait answers");
+        let value: serde_json::Value = serde_json::from_slice(&wait).expect("JSON");
+        assert_eq!(value["result"], serde_json::Value::Null);
+
+        let cancel = dispatch(
+            &bare_state(),
+            manager_wire::METHOD_CANCEL_INSTALL,
+            br#"{"requestId": "r1"}"#,
+        )
+        .expect("cancel answers");
+        let value: serde_json::Value = serde_json::from_slice(&cancel).expect("JSON");
+        assert_eq!(value["status"], serde_json::json!("not-running"));
     }
 }

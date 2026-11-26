@@ -424,6 +424,10 @@ mod tests {
         fn max_file_bytes(&self) -> u64 {
             0
         }
+        fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
+            unimplemented!("unused arm")
+        }
+
         fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
             Err("unused".to_owned())
         }

@@ -95,12 +95,12 @@ pub fn dispatch(
 }
 
 /// A domain failure as a `RpcResult` with the code, message, and details.
-fn failure(code: &str, message: impl Into<String>, details: Value) -> RpcResult {
+pub(crate) fn failure(code: &str, message: impl Into<String>, details: Value) -> RpcResult {
     RpcResult::failure(RpcError::new(code, message, details))
 }
 
 /// A `gateway/bad-request` failure with an empty details map.
-fn bad_request(message: impl Into<String>) -> RpcResult {
+pub(crate) fn bad_request(message: impl Into<String>) -> RpcResult {
     failure(
         fr_wire::web_rpc::CODE_BAD_REQUEST,
         message,
@@ -906,7 +906,10 @@ fn prompt(
     clippy::result_large_err,
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
 )]
-fn admit_content(services: &dyn Services, content: &[Value]) -> Result<Vec<Value>, RpcResult> {
+pub(crate) fn admit_content(
+    services: &dyn Services,
+    content: &[Value],
+) -> Result<Vec<Value>, RpcResult> {
     let images: Vec<Value> = content
         .iter()
         .filter(|part| part.get("type").and_then(Value::as_str) == Some("image"))
@@ -967,7 +970,7 @@ fn admit_content(services: &dyn Services, content: &[Value]) -> Result<Vec<Value
 
 /// Builds the durable user message a prompt admits (the dsh
 /// `createUserMessage` over `{rpcId, clientTimeZone}`).
-fn user_message(args: &Value, blocks: &[Value]) -> Value {
+pub(crate) fn user_message(args: &Value, blocks: &[Value]) -> Value {
     let request_id = args
         .get("requestId")
         .and_then(Value::as_str)
@@ -988,7 +991,7 @@ fn user_message(args: &Value, blocks: &[Value]) -> Value {
 
 /// Whether prompt content carries non-whitespace text or an attachment
 /// (the dsh `hasPromptContent`).
-fn has_prompt_content(content: &[Value]) -> bool {
+pub(crate) fn has_prompt_content(content: &[Value]) -> bool {
     content
         .iter()
         .any(|part| match part.get("type").and_then(Value::as_str) {
@@ -1004,7 +1007,7 @@ fn has_prompt_content(content: &[Value]) -> bool {
 /// Whether one zone string is `UTC` or a syntactically valid IANA name (the
 /// dsh `canonicalClientTimeZone` gate without the host tz database: the
 /// accepted grammar is enforced, alias resolution is deferred to the reader).
-fn valid_time_zone(zone: &str) -> bool {
+pub(crate) fn valid_time_zone(zone: &str) -> bool {
     if zone.is_empty() || zone.trim() != zone {
         return false;
     }
@@ -1293,7 +1296,7 @@ fn mint_session_id() -> String {
 }
 
 /// Mints one message identity.
-fn mint_message_id() -> String {
+pub(crate) fn mint_message_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
