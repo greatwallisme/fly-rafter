@@ -24,8 +24,13 @@ use crate::loop_inbox::EVENT_INBOX_SPLICED;
 use crate::turn_boundary::{self, TurnBoundaryState};
 
 /// The registration rows the setup face posts to the relay
-/// (`{key, stateVersion, fold}`); each fold endpoint is this
+/// (`{key, stateVersion, fold, view?}`); each endpoint is this
 /// activation's own `agent` service at its method selector.
+///
+/// `inbox` declares dsh's `view: state => state`; `turnBoundary` declares
+/// no wire at all (dsh `turnBoundaryProjectionDefinition` has no `wire`
+/// field), so it registers without a view endpoint and no delivery edge
+/// serves it.
 #[must_use]
 pub fn registrations(method_fold: u32, method_fold_inbox: u32) -> Vec<Value> {
     [
@@ -33,22 +38,50 @@ pub fn registrations(method_fold: u32, method_fold_inbox: u32) -> Vec<Value> {
             turn_boundary::PROJECTION_KEY,
             turn_boundary::STATE_VERSION,
             method_fold,
+            None,
         ),
         (
             inbox::PROJECTION_KEY,
             inbox::STATE_VERSION,
             method_fold_inbox,
+            Some(crate::agent_service::METHOD_VIEW_INBOX),
         ),
     ]
     .into_iter()
-    .map(|(key, version, method)| {
-        json!({
+    .map(|(key, version, method, view)| {
+        let mut row = json!({
             "key": key,
             "stateVersion": version,
             "fold": { "service": crate::agent_service::SERVICE_NAME, "method": method },
-        })
+        });
+        if let Some(view) = view {
+            row["view"] = json!({
+                "service": crate::agent_service::SERVICE_NAME,
+                "method": view,
+            });
+        }
+        row
     })
     .collect()
+}
+
+/// Serves one view call (the `inbox` unit's `view: state => state`).
+///
+/// # Errors
+///
+/// The payload decode refusal when the request carries no object.
+pub fn serve_view(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("view payload must be JSON: {error}"))?;
+    // A request without a state declines the row (no `value` key), matching
+    // every other owner endpoint: the relay omits the key instead of failing
+    // the whole read.
+    let Some(state) = request.get("state").cloned() else {
+        return serde_json::to_vec(&json!({}))
+            .map_err(|error| format!("view reply encode failed: {error}"));
+    };
+    let reply = json!({ "value": state });
+    serde_json::to_vec(&reply).map_err(|error| format!("view reply encode failed: {error}"))
 }
 
 /// Serves one fold call.

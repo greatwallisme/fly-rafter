@@ -1,9 +1,10 @@
-/** Sidebar column (W1-e-3; sample `sidebarCol`/`sbRoot` DOM transcribed).
+/** The sidebar column (W1-e-3; sample `sidebarCol`/`sbRoot` DOM transcribed).
  *
  * The brand/new-session rows and the workspace browser seat are the sample's
  * geometry; the session rows inside come from `SessionList`. The panel list
- * renders the chat row active (the other panels arrive with later slices and
- * stay out of this build per the sample-fidelity rule: no invented entries).
+ * renders the rows this build can draw: chat, terminal (W4-c), and settings
+ * (W5-e-0c). The panel faces arrive slice by slice — an entry exists only
+ * once its view does (the sample-fidelity rule: no invented entries).
  */
 
 import type { JSX } from 'react'
@@ -11,6 +12,9 @@ import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
 import { createWebConnectionRpc } from '../api/index.ts'
+
+/** The center-column faces the sidebar can select. */
+export type SidebarPanel = 'chat' | 'terminal' | 'settings'
 
 /** The sidebar's presentation inputs. */
 export interface SidebarProps {
@@ -20,10 +24,10 @@ export interface SidebarProps {
   readonly onSelect: (sessionId: string) => void
   readonly onNewSession: () => void
   readonly onSearch: ((query: string) => void) | undefined
-  /** The right-side face toggle (W4-c: the terminal page row; absent
-   * keeps the chat-only nav). */
-  readonly panel?: 'chat' | 'terminal'
-  readonly onPanel?: (panel: 'chat' | 'terminal') => void
+  /** The right-side face toggle (W4-c terminal page row; W5-e-0c settings
+   * page row; absent keeps the chat-only nav). */
+  readonly panel?: SidebarPanel
+  readonly onPanel?: (panel: SidebarPanel) => void
 }
 
 /** The sidebar column. */
@@ -32,7 +36,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // refusal leaves the flat list intact (capability absence).
   const rpc = createWebConnectionRpc()
   const { baseline } = useWorkspaceBaseline(rpc)
-  const visibleIds = new Set(props.rows.map((row) => row.sessionId))
+  // A subagent child never becomes a sidebar row (the dsh `sessionVisible`):
+  // the backend lists children so their parent titles resolve and so a child
+  // can be addressed, and the catalogue's dropdown is the only way in.
+  const ordinaryRows = props.rows.filter((row) => row.origin !== 'subagent')
+  const visibleIds = new Set(ordinaryRows.map((row) => row.sessionId))
   return (
     <div className="sidebarCol">
       <div className="sbRoot" id="sidebarRoot">
@@ -104,7 +112,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             <div className="listArea">
               <div className="treeBody">
                 <SessionList
-                  rows={props.rows}
+                  rows={ordinaryRows}
                   selectedId={props.selectedId}
                   error={props.error}
                   onSelect={props.onSelect}
@@ -129,7 +137,14 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         <div className="footArea">
           <div className="footerActions" />
           <div className="settingsArea">
-            <button type="button" className="panelRow" data-panel="settings" style={{ width: '100%' }}>
+            <button
+              type="button"
+              className={`panelRow${props.panel === 'settings' ? ' panelActive' : ''}`}
+              data-panel="settings"
+              aria-current={props.panel === 'settings' ? 'page' : undefined}
+              style={{ width: '100%' }}
+              onClick={() => props.onPanel?.('settings')}
+            >
               <span className="panelGlyph" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" strokeLinecap="round" /></svg>
               </span>

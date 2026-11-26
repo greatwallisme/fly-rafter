@@ -17,7 +17,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::{
-    ApprovalSetPolicy, PermissionPresets, SandboxModeRead, SessionLog, fold_permissions_from,
+    ApprovalSetPolicy, PermissionPresets, PermissionProjectionState, SandboxModeRead, SessionLog,
+    fold_permissions_from,
 };
 
 /// Decodes one required string field.
@@ -40,6 +41,9 @@ pub const METHOD_FOLD: u32 = 2;
 /// Method selector: the `/permission` command's behavior face
 /// (`{agent, rawInput}`).
 pub const METHOD_COMMAND: u32 = 3;
+
+/// Method selector: the `permissions` projection's wire view.
+pub const METHOD_VIEW: u32 = 4;
 
 /// The `'permission-presets'` service over one assembled domain and its
 /// read seams.
@@ -106,6 +110,23 @@ impl PresetService {
                 let state = fold_permissions_from(seed, from_seq, &events)?;
                 Ok(serde_json::to_vec(&serde_json::json!({ "state": state })).unwrap_or_default())
             }
+            METHOD_VIEW => {
+                let request: Value = serde_json::from_slice(payload)
+                    .map_err(|error| format!("view payload must be JSON: {error}"))?;
+                let state: PermissionProjectionState = serde_json::from_value(
+                    request
+                        .get("state")
+                        .cloned()
+                        .ok_or_else(|| "projection view requires a state".to_owned())?,
+                )
+                .map_err(|error| format!("permissions view state decode failed: {error}"))?;
+                let mode = self.mode_read.sandbox_mode()?;
+                let current = self.domain.derive(&state.knobs, &mode);
+                Ok(serde_json::to_vec(&serde_json::json!({
+                    "value": { "currentValue": current },
+                }))
+                .unwrap_or_default())
+            }
             METHOD_COMMAND => {
                 let request: Value = serde_json::from_slice(payload)
                     .map_err(|error| format!("command payload must be JSON: {error}"))?;
@@ -149,7 +170,7 @@ fn expect_empty(payload: &[u8], face: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{METHOD_CATALOG, METHOD_DESCRIBE, METHOD_FOLD, PresetService};
+    use super::{METHOD_CATALOG, METHOD_DESCRIBE, METHOD_FOLD, METHOD_VIEW, PresetService};
     use crate::{
         ApprovalPolicy, PermissionProjectionState, SandboxMode, SessionLog, baked_presets,
         fold_permissions,
@@ -283,6 +304,42 @@ mod tests {
         );
     }
 
+    /// The `permissions` wire view derives the preset name on the owner side
+    /// (dsh `view: state => ({ currentValue: this.derive(state) })`), because
+    /// the derivation needs this plugin's preset table and the live sandbox
+    /// mode.
+    #[test]
+    fn the_permissions_view_derives_the_preset_name() {
+        let service = service();
+        // The knob state matches a table entry (workspace-write under the
+        // fixed sandbox mode and the `ask` default).
+        let matched = call(
+            &service,
+            METHOD_VIEW,
+            &serde_json::json!({ "state": { "preset": null, "sandbox": "workspace-write", "approval": "ask", "seeded": false } }),
+        )
+        .expect("view");
+        assert_eq!(
+            matched["value"]["currentValue"],
+            serde_json::json!("workspace-write")
+        );
+
+        // A knob combination no table entry matches derives `custom`.
+        let custom = call(
+            &service,
+            METHOD_VIEW,
+            &serde_json::json!({ "state": { "preset": null, "sandbox": "read-only", "approval": "never", "seeded": false } }),
+        )
+        .expect("view");
+        assert_eq!(custom["value"]["currentValue"], serde_json::json!("custom"));
+
+        // The internal knob state never reaches the browser.
+        assert!(
+            matched["value"].get("sandbox").is_none() && matched["value"].get("seeded").is_none(),
+            "the wire value is `currentValue` alone: {matched}"
+        );
+    }
+
     #[test]
     fn malformed_payloads_and_unknown_methods_fail_with_text() {
         let service = service();
@@ -292,9 +349,10 @@ mod tests {
                 .expect_err("bad json")
                 .contains("fold payload must be JSON")
         );
+        // 4 is the `permissions` view arm, so the unknown probe sits past it.
         assert_eq!(
-            service.serve(4, b"{}").expect_err("unknown method"),
-            "unknown permission-presets method 4"
+            service.serve(5, b"{}").expect_err("unknown method"),
+            "unknown permission-presets method 5"
         );
     }
 }

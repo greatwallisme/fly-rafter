@@ -1,0 +1,581 @@
+/* Fly Rafter Web 样本页 — composer 家族（2026-11-22 附录 v3 裁决⑤/§10 W1-e 前置）
+ *
+ * 逐值来源（dsh 检出 687f282e）：
+ *  - 附件面：packages/client/ui-attachment/src/{AttachmentRail,FileCard,DropOverlay}.tsx +
+ *    client/ComposerAttachments.tsx 与同名 .module.css
+ *  - 斜杠菜单：packages/client/ui-input-trigger/src/client/MenuView.tsx + .module.css
+ *  - 弹壳选项：packages/client/ui-commands/src/client/PopupSelectView.tsx + .module.css
+ *  - 菜单底座：packages/client/ui-primitives/src/MenuSurface.module.css
+ *  - Plan chip：packages/client/ui-plan/src/client/PlanModeControl.tsx + .module.css
+ *
+ * 静态样本：焦点/悬停语义与 dsh 一致；combobox（斜杠菜单焦点留在输入区）与
+ * 弹壳持焦（搜索框聚焦）的行为差异见 app.js 注释。
+ */
+
+/* ---------- 斜杠命令菜单（MenuView） ---------- */
+
+.slashMenu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  max-height: 400px;
+  padding: 4px;
+  overflow: hidden;
+  border: none;
+  border-radius: var(--dsw-radius-lg);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  background-color: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  scrollbar-width: thin;
+}
+
+.slashMenu[hidden] {
+  display: none;
+}
+
+.slashViewport {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.slashItem {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.slashItemActive,
+.slashItem:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.slashItemIcon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  color: var(--dsw-alias-menu-icon);
+}
+
+.slashItemName {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slashItemAlias {
+  max-width: 20%;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slashItemDesc {
+  flex: 1;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slashSectionTitle {
+  min-height: 23px;
+  padding: 5px 8px 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.slashSectionTitle + .slashSectionTitle {
+  margin-top: 3px;
+}
+
+.slashDrillHint {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.slashItemActive .slashDrillHint {
+  display: inline-flex;
+}
+
+.slashDrillHint kbd {
+  padding: 0 4px;
+  border-radius: var(--dsw-radius-xs);
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  font-family: inherit;
+}
+
+/* ---------- 弹壳选项（PopupSelectView：命令参数选择） ---------- */
+
+.cmdSelect {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  min-width: min(220px, 100%);
+  max-width: 100%;
+  max-height: 320px;
+  padding: 4px;
+  overflow-y: auto;
+  border: none;
+  border-radius: var(--dsw-radius-lg);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  background-color: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+}
+
+.cmdSelect[hidden] {
+  display: none;
+}
+
+.cmdSearch {
+  margin: 2px 2px 3px;
+  padding: 5px 7px;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-md);
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+}
+
+.cmdRow {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 5px 7px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmdRowActive,
+.cmdRow:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+.cmdBadge {
+  margin-top: -1px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 8px;
+  line-height: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+.cmdDetail {
+  flex: 1;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdCheck {
+  display: inline-flex;
+  margin-left: auto;
+  align-items: center;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.cmdStatus {
+  padding: 7px 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+/* ---------- Plan chip（PlanModeControl：business 蓝实心变体） ---------- */
+
+.planChipWrap {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.planChip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 28px;
+  min-width: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  outline: none;
+  background-color: var(--dsw-alias-state-business-tertiary);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.planChip:hover:not(:disabled) {
+  background-color: color-mix(in srgb,
+    var(--dsw-alias-state-business-tertiary),
+    var(--dsw-alias-state-business-primary) 6%);
+}
+
+.planChip:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+
+.planChip:disabled {
+  opacity: 0.6;
+}
+
+.planChipGlyph {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+}
+
+.planChipGlyph .planRest {
+  display: block;
+}
+
+.planChipGlyph .planExit {
+  display: none;
+}
+
+.planChip:hover .planRest,
+.planChip:focus-visible .planRest {
+  display: none;
+}
+
+.planChip:hover .planExit,
+.planChip:focus-visible .planExit {
+  display: block;
+}
+
+.planChipError {
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* ---------- 附件轨道（ComposerAttachments / AttachmentRail / FileCard） ---------- */
+
+.attRail {
+  display: flex;
+  gap: 10px;
+  padding: 2px 10px 0;
+  margin-bottom: -6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.attRail::-webkit-scrollbar {
+  display: none;
+}
+
+.attItem {
+  position: relative;
+  display: flex;
+  flex: none;
+  height: 64px;
+}
+
+.attThumb {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-xl);
+  overflow: hidden;
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  cursor: zoom-in;
+}
+
+.attThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.attRemove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  corner-shape: round;
+  opacity: 0;
+  background-color: var(--dsw-alias-button-contrast-fill);
+  color: var(--dsw-alias-label-primary-inverted);
+  transition: opacity 0.2s ease-in-out;
+  cursor: pointer;
+}
+
+.attItem:hover .attRemove,
+.attRemove:focus-visible {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .attRemove {
+    opacity: 1;
+  }
+}
+
+.attArrow {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  corner-shape: round;
+  transform: translateY(-50%);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2-darkmode-thin);
+  box-shadow: var(--dsw-elevation-panel);
+  background-color: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.attArrow:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover-solid);
+}
+
+.attArrowLeft {
+  left: 4px;
+}
+
+.attArrowRight {
+  right: 4px;
+}
+
+/* FileCard：240x64 文件卡（上传中 spinner / 就绪 / 失败） */
+.fileCard {
+  position: relative;
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  width: 240px;
+  height: 64px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
+  border-radius: var(--dsw-radius-lg);
+  background-color: var(--dsw-specific-input-major, transparent);
+}
+
+.fileCardFailed {
+  border-color: var(--dsw-alias-state-error-primary, #d54941);
+}
+
+.fileCardIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.fileCardSpinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: file-card-spin 0.8s linear infinite;
+}
+
+@keyframes file-card-spin {
+  to { transform: rotate(360deg); }
+}
+
+.fileCardBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.fileCardName {
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileCard:hover .fileCardName {
+  padding-right: 18px;
+}
+
+.fileCardMeta {
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileCardMetaFailed {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.fileCardRemove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  opacity: 0;
+  background-color: var(--dsw-alias-button-contrast-fill, rgba(0, 0, 0, 0.72));
+  color: var(--dsw-alias-label-primary-inverted);
+  cursor: pointer;
+}
+
+.fileCard:hover .fileCardRemove,
+.fileCardRemove:focus-visible {
+  opacity: 1;
+}
+
+.fileCardProgressTrack {
+  position: absolute;
+  right: 12px;
+  bottom: 5px;
+  left: 12px;
+  height: 2px;
+  border-radius: 1px;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+}
+
+.fileCardProgress {
+  height: 100%;
+  background-color: var(--dsw-alias-state-business-primary);
+  animation: file-card-progress 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes file-card-progress {
+  from { transform: translateX(-70%); }
+  to { transform: translateX(220%); }
+}
+
+/* DropOverlay：拖拽遮罩（body 级 fixed） */
+.dropMask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background-color: var(--dsw-alias-bg-mask-drop);
+  backdrop-filter: blur(10px);
+  animation: fr-fade-in 160ms ease-out;
+}
+
+.dropMask[hidden] {
+  display: none;
+}
+
+@keyframes fr-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.dropWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: -3%;
+  padding: 0 40px;
+}
+
+.dropIllustration {
+  width: 115px;
+  height: 84px;
+}
+
+.dropTitle {
+  margin-top: 16px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+}
+
+.dropDesc {
+  margin-top: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 14px;
+  line-height: 22px;
+  white-space: pre-wrap;
+}
+
+/* overlayAnchor：斜杠菜单/弹壳的零高锚（dsh InputBar.module.css:119-123） */
+.overlayAnchor {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0;
+}

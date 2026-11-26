@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`) are not listed; a deployment patch enables them (PRD 19.2 条 55).
 
-Tools: 35.
+Tools: 36.
 
 ## `bash`
 
@@ -122,6 +122,16 @@ Record and update a task list to plan multi-step work and show progress; skip it
 | `todos` | array | 是 | — | — | The COMPLETE task list, replacing any previous list. |
 
 输出 schema 顶层键：todos, counts。
+
+## `present`
+
+Declare existing files as final deliverables for the user. Use it when the user needs a separate file, especially Office documents, spreadsheets, and slide decks; prefer your final response when that suffices. The user opens the current files; their contents are not copied.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `files` | array | 是 | — | — | Usually the 1-2 most important deliverables; at most 4 per call. |
+
+输出 schema 顶层键：turn, files。
 
 ## `get_goal`
 

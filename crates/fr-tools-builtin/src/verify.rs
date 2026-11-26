@@ -1046,3 +1046,54 @@ fn session_query_registrations_match_the_frozen_catalog() {
         assert!(registration.get("timeoutMs").is_none());
     }
 }
+
+/// The `present` registration equals the frozen catalog extraction and
+/// carries the partial face the dsh `tool-present` source declares: no
+/// `isConcurrencySafe` key (exclusive), no presentCall/presentResult/
+/// presentationMeta endpoints, and the `output.render` line the dsh
+/// supplies instead.
+#[test]
+fn present_registration_matches_the_frozen_catalog() {
+    let frozen: Value = serde_json::from_str(catalog_gen::PRESENT_PARAMETERS_JSON)
+        .expect("the frozen table parses");
+    assert_eq!(crate::schema::present_parameters(), frozen);
+    let registration = crate::plugin_shell::present_registration();
+    assert_eq!(
+        registration["description"],
+        Value::String(catalog_gen::PRESENT_DESCRIPTION.to_owned())
+    );
+    assert_eq!(registration["parameters"], frozen);
+    assert!(
+        registration.get("isConcurrencySafe").is_none(),
+        "present stays exclusive"
+    );
+    for absent in ["presentCall", "presentResult", "presentationMeta"] {
+        assert!(
+            registration.get(absent).is_none(),
+            "the dsh source declares no {absent} endpoint"
+        );
+    }
+    assert_eq!(
+        registration["output"]["render"]["method"],
+        Value::from(crate::service::METHOD_PRESENT_RENDER)
+    );
+    // The output schema is the dsh `output.schema`: turn plus the files
+    // list, closed.
+    let output = crate::schema::present_output_schema();
+    assert_eq!(output["additionalProperties"], false);
+    // The composed tables carry the schemastery per-property flag; the
+    // normalizer lifts it to the canonical `required` array (the same
+    // row form `todo_write` ships).
+    assert_eq!(output["properties"]["turn"]["required"], true);
+    assert_eq!(output["properties"]["files"]["required"], true);
+    assert_eq!(
+        output["properties"]["files"]["items"]["properties"]["path"]["required"],
+        true
+    );
+    assert!(
+        output["properties"]["files"]["items"]["properties"]
+            .get("description")
+            .is_some_and(|description| description.get("required").is_none()),
+        "the description is optional (the dsh schema marks path alone)"
+    );
+}

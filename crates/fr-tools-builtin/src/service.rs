@@ -153,6 +153,18 @@ pub const METHOD_USER_QUESTIONS_FOLD: u32 = 903;
 pub const METHOD_PLAN_FOLD: u32 = 904;
 /// Method selector: the dynamic `plan:policy` section text endpoint.
 pub const METHOD_PLAN_POLICY_SECTION: u32 = 905;
+/// Method selector: the `todos` projection's wire view (`{state}` →
+/// `{value}`); the unit's wire value is the fold state itself.
+pub const METHOD_TODOS_VIEW: u32 = 921;
+/// Method selector: the `goal` projection's wire view (the unit's
+/// `current` projection, or null).
+pub const METHOD_GOAL_VIEW: u32 = 922;
+/// Method selector: the `userQuestions` projection's wire view (the
+/// unit's `questions` view).
+pub const METHOD_USER_QUESTIONS_VIEW: u32 = 923;
+/// Method selector: the `plan` projection's wire view (`{active,
+/// pending}`).
+pub const METHOD_PLAN_VIEW: u32 = 924;
 /// Method selector: the `job_output` tool body.
 pub const METHOD_JOB_OUTPUT_EXECUTE: u32 = 102;
 /// Method selector: the `job_output` render projection.
@@ -362,6 +374,10 @@ pub const METHOD_SKILL_EXECUTE: u32 = 201;
 pub const METHOD_SKILL_RENDER: u32 = 202;
 /// Method selector: the `skill` pending-call presentation.
 pub const METHOD_SKILL_PRESENT_CALL: u32 = 203;
+/// Method selector: the `present` tool body.
+pub const METHOD_PRESENT_EXECUTE: u32 = 204;
+/// Method selector: the `present` render projection.
+pub const METHOD_PRESENT_RENDER: u32 = 205;
 
 /// The escalate-to modes this composition advertises (the dsh
 /// `ESCALATION_TARGETS` words in table order).
@@ -406,6 +422,7 @@ pub struct BuiltinTools {
     web_search_provider: Option<String>,
     web_fetch_provider: Option<String>,
     skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
+    present: std::sync::Arc<crate::present_tool::PresentTool>,
 }
 
 impl std::fmt::Debug for BuiltinTools {
@@ -442,6 +459,7 @@ impl BuiltinTools {
         web_search_provider: Option<String>,
         web_fetch_provider: Option<String>,
         skills: Option<std::sync::Arc<crate::skill_tools::SkillRuntime>>,
+        present: crate::present_tool::PresentTool,
     ) -> Result<Self, String> {
         Ok(Self {
             seams,
@@ -460,7 +478,15 @@ impl BuiltinTools {
             web_search_provider,
             web_fetch_provider,
             skills,
+            present: std::sync::Arc::new(present),
         })
+    }
+
+    /// The hosted present tool (the deliverables declaration body over
+    /// the same fs domain).
+    #[must_use]
+    pub const fn present(&self) -> &std::sync::Arc<crate::present_tool::PresentTool> {
+        &self.present
     }
 
     /// The hosted session-query runtime (the five bodies' engine and
@@ -750,6 +776,29 @@ impl BuiltinTools {
             METHOD_SKILL_PRESENT_CALL => {
                 let args = request.get("args").cloned().unwrap_or(Value::Null);
                 json!(crate::skill_tools::present_call(&args))
+            }
+            METHOD_PRESENT_EXECUTE => {
+                let call = request
+                    .get("call")
+                    .ok_or_else(|| "builtin-tools execute payload requires call".to_string())?;
+                let call_id = call
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let agent = call.get("agent").and_then(Value::as_str);
+                let arguments = call.get("arguments").cloned().unwrap_or(Value::Null);
+                return match self.present.execute(&arguments, agent, call_id) {
+                    Ok(value) => serde_json::to_vec(&json!({ "value": value }))
+                        .map_err(|error| format!("body reply encode failed: {error}")),
+                    Err(error) => serde_json::to_vec(&json!({
+                        "error": { "message": error.message, "name": error.name },
+                    }))
+                    .map_err(|error| format!("body error encode failed: {error}")),
+                };
+            }
+            METHOD_PRESENT_RENDER => {
+                let value = request.get("value").cloned().unwrap_or(Value::Null);
+                json!(crate::present_tool::PresentTool::render(&value))
             }
             METHOD_TODOS_FOLD => {
                 let state = crate::todo::fold(
@@ -1051,6 +1100,10 @@ impl BuiltinTools {
                 );
                 json!({ "state": state })
             }
+            METHOD_TODOS_VIEW => json!({ "value": view_todos(&request)? }),
+            METHOD_GOAL_VIEW => json!({ "value": view_goal(&request)? }),
+            METHOD_USER_QUESTIONS_VIEW => json!({ "value": view_user_questions(&request)? }),
+            METHOD_PLAN_VIEW => json!({ "value": view_plan(&request)? }),
             METHOD_PLAN_FOLD => {
                 let state = crate::plan_mode::fold(
                     &request
@@ -1714,6 +1767,46 @@ fn serve_terminal_finalize(tools: &BuiltinTools, request: &Value) -> Result<Vec<
         },
     }))
     .map_err(|error| format!("finalize reply encode failed: {error}"))
+}
+
+/// The push-state part of one view request (`{state}`).
+///
+/// # Errors
+///
+/// Returns the shape refusal text when the payload carries no state.
+fn state_of(request: &Value) -> Result<Value, String> {
+    request
+        .get("state")
+        .cloned()
+        .ok_or_else(|| "projection view requires a state".to_owned())
+}
+
+/// The `todos` unit's wire view (dsh `view: state => state`).
+fn view_todos(request: &Value) -> Result<Value, String> {
+    state_of(request)
+}
+
+/// The `goal` unit's wire view (dsh `view: state => state.current`).
+fn view_goal(request: &Value) -> Result<Value, String> {
+    Ok(state_of(request)?
+        .get("current")
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+/// The `userQuestions` unit's wire view (`view: state => state.questions`).
+fn view_user_questions(request: &Value) -> Result<Value, String> {
+    let state: crate::user_questions::FoldState = serde_json::from_value(state_of(request)?)
+        .map_err(|error| format!("userQuestions view state decode failed: {error}"))?;
+    serde_json::to_value(state.questions)
+        .map_err(|error| format!("userQuestions view encode failed: {error}"))
+}
+
+/// The `plan` unit's wire view (the plan-mode `wire_view` crop).
+fn view_plan(request: &Value) -> Result<Value, String> {
+    let state: crate::plan_mode::PlanUnitState = serde_json::from_value(state_of(request)?)
+        .map_err(|error| format!("plan view state decode failed: {error}"))?;
+    Ok(crate::plan_mode::wire_view(&state))
 }
 
 /// The dsh `finalizeJobContent`: the producer's cap for the named job

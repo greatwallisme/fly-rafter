@@ -21,7 +21,9 @@ use dougong_abi::{
 use fr_wire::services::session_persistence;
 use serde_json::{Value, json};
 
-use crate::projections::{ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, Projections};
+use crate::projections::{
+    ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, Projections, ViewCaller, ViewEndpoint,
+};
 
 /// The dylib artifact's plugin name.
 const PLUGIN_NAME: &str = "fr-session-projections";
@@ -246,6 +248,32 @@ impl FoldCaller for WireFoldCaller {
     }
 }
 
+/// The client-view seam over one copied vtable: calls the registrant's
+/// view endpoint (`{state}` → `{value}`) — the dsh `wire.view` executed on
+/// the owner side.
+struct WireViewCaller {
+    link: HostLink,
+}
+
+impl ViewCaller for WireViewCaller {
+    fn call_view(
+        &self,
+        endpoint: &ViewEndpoint,
+        state: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let bytes = serde_json::to_vec(&serde_json::json!({ "state": state }))
+            .map_err(|error| format!("projection view encode failed: {error}"))?;
+        let reply = self
+            .link
+            .require(&endpoint.service, endpoint.method, &bytes)?;
+        let reply: serde_json::Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("projection view reply decode failed: {error}"))?;
+        // `{value}` is the wire value; a reply without the key is the
+        // registrant declining this state (the dsh view-throws arm).
+        Ok(reply.get("value").cloned())
+    }
+}
+
 /// The shell state: the projections registry (the persistence-side state
 /// stayed behind in fr-session).
 pub struct ShellState {
@@ -274,6 +302,7 @@ impl ShellState {
         );
         projections.attach_owner_probe(Arc::new(link));
         projections.attach_change_sink(Arc::new(link));
+        projections.attach_view_caller(Arc::new(WireViewCaller { link }));
         Some(Self { projections })
     }
 

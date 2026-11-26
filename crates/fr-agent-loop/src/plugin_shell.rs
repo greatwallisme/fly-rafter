@@ -56,7 +56,8 @@ pub use crate::agent_service::{
     METHOD_CANCEL, METHOD_CREATE, METHOD_DESCRIBE, METHOD_DISPOSE, METHOD_FOLD, METHOD_FOLD_INBOX,
     METHOD_FOLLOWUP, METHOD_INBOX_MUTATE, METHOD_INJECT, METHOD_LIVE, METHOD_LIVE_SET,
     METHOD_MAINTENANCE_BEGIN, METHOD_MAINTENANCE_END, METHOD_MAINTENANCE_POLL, METHOD_REALM_ADOPT,
-    METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, SERVICE_NAME,
+    METHOD_RESUME, METHOD_SEND, METHOD_SET_OPTIONS, METHOD_STATUS, METHOD_STEER, METHOD_VIEW_INBOX,
+    SERVICE_NAME,
 };
 
 /// The dylib artifact's plugin name.
@@ -1278,6 +1279,7 @@ fn dispatch_lifecycle(
             _ => parent_dispose_arm(state, payload),
         }),
         METHOD_FOLD | METHOD_FOLD_INBOX => Some(crate::fold_endpoint::serve(method, payload)),
+        METHOD_VIEW_INBOX => Some(crate::fold_endpoint::serve_view(payload)),
         _ => None,
     }
 }

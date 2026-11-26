@@ -76,6 +76,24 @@ pub struct FoldEndpoint {
     pub method: u32,
 }
 
+/// One registration's client-view endpoint on the registrant's service
+/// (fold state to wire value; no outbound requires inside — the dsh
+/// `ProjectionDefinition.wire.view` executed on the owner side).
+///
+/// A unit registered without one is host-only: dsh's `snapshot()`,
+/// `cachedSnapshot()` and change feed all skip a viewless unit outright,
+/// so every delivery edge here skips it too. The endpoint exists because
+/// a central crop table cannot reproduce views that need owner-local
+/// facts — the `permissions` unit derives its preset name from the
+/// plugin's preset table plus the live sandbox/approval configuration.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ViewEndpoint {
+    /// The registrant's provided-service name.
+    pub service: String,
+    /// The view method selector.
+    pub method: u32,
+}
+
 /// The cold-read log one relay pass hands the fold endpoint.
 ///
 /// The session header, the inherited prefix length, and the full typed
@@ -121,6 +139,21 @@ pub trait FoldCaller: Send + Sync {
     ) -> Result<Value, String>;
 }
 
+/// The view-call seam: invokes one registrant's pure client-view endpoint.
+///
+/// Returns `None` when the registrant's endpoint declines to view — the
+/// dsh `wire.viewSchema.parse(view(state))` throw arm, where a damaged
+/// state has no valid wire value and the delivery edge omits the key
+/// rather than publishing a value the browser schema would reject.
+pub trait ViewCaller: Send + Sync {
+    /// Applies the endpoint's client view to one host-fold state value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or decode refusal text.
+    fn call_view(&self, endpoint: &ViewEndpoint, state: &Value) -> Result<Option<Value>, String>;
+}
+
 /// One pushed cell for one (session, unit) pair: the registrant-held
 /// state and the highest event seq it has folded.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,11 +163,13 @@ struct Cell {
 }
 
 /// One registered unit: the fold endpoint (relay mode) or the pushed
-/// cells (push mode, the 3A ruling), plus the sharing count.
+/// cells (push mode, the 3A ruling), the client-view endpoint (absent for
+/// a host-only unit), plus the sharing count.
 #[derive(Debug)]
 struct Registration {
     state_version: u64,
     fold: Option<FoldEndpoint>,
+    view: Option<ViewEndpoint>,
     refs: u64,
 }
 
@@ -183,6 +218,10 @@ pub struct Projections {
     cells: HashMap<String, HashMap<String, Cell>>,
     read: Arc<dyn ColdLogRead>,
     fold: Arc<dyn FoldCaller>,
+    /// The client-view caller; an unattached service declines every view
+    /// (no delivery edge exists without a vtable, so an attached one is
+    /// the only real shape).
+    view: Option<Arc<dyn ViewCaller>>,
     /// Owner-keyed registrations (the `watch` release face); an
     /// unattached service records none.
     owners: HashMap<u64, Vec<String>>,
@@ -209,10 +248,16 @@ impl Projections {
             cells: HashMap::new(),
             read,
             fold,
+            view: None,
             owners: HashMap::new(),
             probe: None,
             changes: None,
         }
+    }
+
+    /// Attaches the client-view caller (the shell's copied vtable).
+    pub fn attach_view_caller(&mut self, view: Arc<dyn ViewCaller>) {
+        self.view = Some(view);
     }
 
     /// Attaches the owner probe (the shell's copied vtable).
@@ -259,6 +304,15 @@ impl Projections {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|error| format!("register fold endpoint decode: {error}"))?;
+        // The view endpoint is likewise optional, and its absence is a
+        // declaration: a host-only unit that no delivery edge serves (the
+        // dsh `ProjectionDefinition.wire` absent arm).
+        let view: Option<ViewEndpoint> = request
+            .get("view")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("register view endpoint decode: {error}"))?;
         match self.registrations.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let existing = entry.get_mut();
@@ -270,12 +324,29 @@ impl Projections {
                         state_version
                     ));
                 }
+                // A shared key must agree on its client visibility: one
+                // registrant declaring a wire view while another hides the
+                // unit would make the delivered shape depend on activation
+                // order.
+                if existing.view != view {
+                    return Err(format!(
+                        "session projection key {} is already registered {} a view endpoint; refusing to share it with a registrant that declares {}",
+                        quote(&key),
+                        if existing.view.is_some() {
+                            "with"
+                        } else {
+                            "without"
+                        },
+                        if view.is_some() { "one" } else { "none" }
+                    ));
+                }
                 existing.refs += 1;
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(Registration {
                     state_version,
                     fold,
+                    view,
                     refs: 1,
                 });
             }
@@ -395,6 +466,16 @@ folded watermark {existing}",
             Some(existing) if seq < 0 => existing,
             _ => seq,
         };
+        // The change frame carries the registrant's WIRE value (`view` in the
+        // push payload), never the fold state: the relay must not call back
+        // into the pushing activation — that would be an owner → relay →
+        // owner instance-lock cycle (`reentrancy_cycle`). dsh computes
+        // `wire.view` in the registrant too; this is the same split with the
+        // value riding the push instead of a callback.
+        let view = request
+            .get("view")
+            .cloned()
+            .filter(|value| !value.is_null());
         // Capture the outgoing value before the insert: the change gate is the
         // value comparison (dsh's `!Object.is(prev, next)`), so a same-value push
         // publishes no change frame and does not scroll a control consumer.
@@ -407,18 +488,22 @@ folded watermark {existing}",
         self.cells.entry(id.clone()).or_default().insert(
             key.clone(),
             Cell {
-                state: state.clone(),
+                state,
                 observed_seq: stored_seq,
             },
         );
         // The cell is now authoritative. Publish the change only when the value
         // actually changed, and never let a notification failure fail or rewind
         // the publish (the cell stays the source of truth).
-        if changed && let Some(sink) = self.changes.as_ref() {
+        //
+        // A host-only unit publishes nothing: dsh skips viewless units in the
+        // change feed exactly as it skips them in snapshots, and a browser
+        // frame carries the WIRE value, not the fold state.
+        if changed && let (Some(sink), Some(view)) = (self.changes.as_ref(), view) {
             let change = ProjectionChange {
                 session_id: id,
                 key,
-                value: state,
+                value: view,
                 seq: stored_seq,
             };
             sink.publish(&change);
@@ -585,7 +670,9 @@ folded watermark {existing}",
 
     /// Views stored checkpoint rows as one version-filtered block
     /// (REQ-FR-SESSION-23): only rows whose `ver` matches the live unit's
-    /// stateVersion are served, and `asOfSeq` is the lowest served
+    /// stateVersion are served, only units that declared a wire view are
+    /// served at all (the dsh `wire` absent skip), each served row passes
+    /// through its unit's client view, and `asOfSeq` is the lowest served
     /// watermark.
     fn serve_view(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let request: Value = serde_json::from_slice(payload)
@@ -613,18 +700,44 @@ folded watermark {existing}",
             let Some(registration) = self.registrations.get(&key) else {
                 continue;
             };
+            let Some(view) = registration.view.clone() else {
+                continue;
+            };
             if row.get("ver").and_then(Value::as_u64) != Some(registration.state_version) {
                 continue;
             }
+            // One unit's refusing view omits only ITS row (the dsh
+            // `wire.viewSchema.parse` throw arm: the caller sees that unit's
+            // key missing, never a failed read of every other unit). A
+            // transport failure of the endpoint itself is different — that
+            // is a wiring fault and still fails the read.
+            let state = match self.viewed(&view, row.get("val").unwrap_or(&Value::Null)) {
+                Ok(Some(state)) => state,
+                Ok(None) => continue,
+                Err(error) => return Err(error),
+            };
             let seq = row.get("seq").and_then(Value::as_i64).unwrap_or(-1);
             as_of_seq = Some(as_of_seq.map_or(seq, |current| current.min(seq)));
-            values.insert(key, row.get("val").cloned().unwrap_or(Value::Null));
+            values.insert(key, state);
         }
         Ok(serde_json::to_vec(&serde_json::json!({
             "values": Value::Object(values),
             "asOfSeq": as_of_seq.unwrap_or(-1),
         }))
         .unwrap_or_default())
+    }
+
+    /// Applies one unit's client view through the attached caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport refusal text; an unattached caller is a
+    /// wiring failure (no delivery edge exists without a vtable).
+    fn viewed(&self, view: &ViewEndpoint, state: &Value) -> Result<Option<Value>, String> {
+        self.view
+            .as_ref()
+            .ok_or_else(|| "no client-view caller is attached".to_owned())?
+            .call_view(view, state)
     }
 
     /// Materializes one fold unit from the stored log and caches it.
@@ -755,7 +868,7 @@ mod tests {
     use super::{
         ColdLog, ColdLogRead, FoldCaller, FoldEndpoint, METHOD_CHECKPOINT, METHOD_HYDRATE,
         METHOD_REGISTER, METHOD_RELEASE_BY_OWNER, METHOD_STATE_OF, METHOD_UPDATE, METHOD_VIEW,
-        OwnerProbe, Projections,
+        OwnerProbe, Projections, ViewCaller, ViewEndpoint,
     };
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -813,6 +926,34 @@ mod tests {
         )
     }
 
+    /// A scripted view caller: every endpoint answers `{value: state}` (the
+    /// registrant whose view is the identity, except where a test overrides).
+    #[derive(Debug, Default)]
+    struct IdentityView {
+        seen: std::sync::Mutex<Vec<(ViewEndpoint, Value)>>,
+    }
+
+    impl ViewCaller for IdentityView {
+        fn call_view(
+            &self,
+            endpoint: &ViewEndpoint,
+            state: &Value,
+        ) -> Result<Option<Value>, String> {
+            self.seen
+                .lock()
+                .expect("lock")
+                .push((endpoint.clone(), state.clone()));
+            Ok(Some(state.clone()))
+        }
+    }
+
+    /// Attaches the scripted identity view caller.
+    fn with_view(mut service: Projections) -> (Projections, Arc<IdentityView>) {
+        let view = Arc::new(IdentityView::default());
+        service.attach_view_caller(Arc::clone(&view) as Arc<dyn ViewCaller>);
+        (service, view)
+    }
+
     fn register(
         service: &mut Projections,
         key: &str,
@@ -823,6 +964,21 @@ mod tests {
             "key": key,
             "stateVersion": version,
             "fold": { "service": "permission-presets", "method": method },
+            "view": { "service": "permission-presets", "method": method + 100 },
+        });
+        service.serve(METHOD_REGISTER, payload.to_string().as_bytes())
+    }
+
+    /// Registers one push-mode unit that declares a wire view.
+    fn register_push_view(
+        service: &mut Projections,
+        key: &str,
+        version: u64,
+    ) -> Result<Vec<u8>, String> {
+        let payload = json!({
+            "key": key,
+            "stateVersion": version,
+            "view": { "service": "unit-service", "method": 7 },
         });
         service.serve(METHOD_REGISTER, payload.to_string().as_bytes())
     }
@@ -1163,16 +1319,24 @@ mod tests {
     }
 
     #[test]
-    fn view_serves_only_version_matching_rows_at_the_lowest_watermark() {
-        let (mut service, _fold) = projections(None, json!("unused"));
-        service
-            .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
-            .expect("push registration");
+    fn view_serves_only_version_matching_view_bearing_rows_at_the_lowest_watermark() {
+        let (service, _fold) = projections(None, json!("unused"));
+        let (mut service, view) = with_view(service);
+        register_push_view(&mut service, "todos", 2).expect("push registration");
         register(&mut service, "permissions", &json!(2), 2).expect("fold registration");
+        // A host-only unit: no view endpoint means no delivery edge serves it
+        // (the dsh `ProjectionDefinition.wire` absent arm).
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"turnBoundary","stateVersion":2}"#,
+            )
+            .expect("host-only registration");
         let payload = json!({
             "rows": {
                 "todos": {"ver": 2, "seq": 4, "val": {"a": 1}},
                 "permissions": {"ver": 1, "seq": 9, "val": {"old": true}},
+                "turnBoundary": {"ver": 2, "seq": 2, "val": {"lastTurn": 3}},
                 "unknown": {"ver": 2, "seq": 1, "val": {"x": 1}}
             }
         });
@@ -1182,6 +1346,146 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&reply).expect("json");
         assert_eq!(parsed["values"], json!({"todos": {"a": 1}}));
         assert_eq!(parsed["asOfSeq"], json!(4), "the lowest served watermark");
+        let seen = view.seen.lock().expect("lock");
+        assert_eq!(seen.len(), 1, "only the served row's view ran");
+        assert_eq!(seen[0].0.service, "unit-service");
+        assert_eq!(seen[0].0.method, 7);
+        assert_eq!(seen[0].1, json!({"a": 1}));
+    }
+
+    /// One unit's view changes the delivered shape: the delivery edge serves
+    /// what the registrant's view returned, never the fold state.
+    #[test]
+    fn view_delivers_the_registrant_view_not_the_fold_state() {
+        #[derive(Debug)]
+        struct CroppedView;
+
+        impl ViewCaller for CroppedView {
+            fn call_view(
+                &self,
+                _endpoint: &ViewEndpoint,
+                state: &Value,
+            ) -> Result<Option<Value>, String> {
+                Ok(Some(state.get("totals").cloned().unwrap_or(Value::Null)))
+            }
+        }
+
+        let (service, _fold) = projections(None, json!("unused"));
+        let mut service = service;
+        service.attach_view_caller(Arc::new(CroppedView) as Arc<dyn ViewCaller>);
+        register_push_view(&mut service, "tokenUsage", 2).expect("registration");
+        let payload = json!({
+            "rows": {"tokenUsage": {"ver": 2, "seq": 5,
+                "val": {"totals": {"outputTokens": 3}, "last": {"turn": 1}}}}
+        });
+        let reply = service
+            .serve(METHOD_VIEW, payload.to_string().as_bytes())
+            .expect("view");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["values"]["tokenUsage"],
+            json!({"outputTokens": 3}),
+            "the wire value is the view output"
+        );
+    }
+
+    /// A declining view omits the key rather than publishing a shape the
+    /// browser schema would reject (the dsh view-throws arm).
+    #[test]
+    fn a_declining_view_omits_the_row() {
+        #[derive(Debug)]
+        struct DecliningView;
+
+        impl ViewCaller for DecliningView {
+            fn call_view(
+                &self,
+                _endpoint: &ViewEndpoint,
+                _state: &Value,
+            ) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+        }
+
+        let mut service = projections(None, json!("unused")).0;
+        service.attach_view_caller(Arc::new(DecliningView) as Arc<dyn ViewCaller>);
+        register_push_view(&mut service, "subagent", 2).expect("registration");
+        let payload = json!({
+            "rows": {"subagent": {"ver": 2, "seq": 3, "val": {"identity": null}}}
+        });
+        let reply = service
+            .serve(METHOD_VIEW, payload.to_string().as_bytes())
+            .expect("view");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["values"], json!({}));
+        assert_eq!(parsed["asOfSeq"], json!(-1));
+    }
+
+    /// One unit's refusing view omits only its own row: every other unit's
+    /// value still arrives (the dsh `viewSchema.parse` throw arm never fails
+    /// the whole read).
+    #[test]
+    fn one_refusing_view_keeps_the_other_units_readable() {
+        /// Refuses the `goal` state (the damaged-projection arm) and passes
+        /// everything else through.
+        #[derive(Debug)]
+        struct RefuseGoal;
+
+        impl ViewCaller for RefuseGoal {
+            fn call_view(
+                &self,
+                _endpoint: &ViewEndpoint,
+                state: &Value,
+            ) -> Result<Option<Value>, String> {
+                Ok(state.get("goal").is_none().then(|| state.clone()))
+            }
+        }
+
+        let mut service = projections(None, json!("unused")).0;
+        service.attach_view_caller(Arc::new(RefuseGoal) as Arc<dyn ViewCaller>);
+        register_push_view(&mut service, "plan", 3).expect("plan");
+        register_push_view(&mut service, "goal", 6).expect("goal");
+        let payload = json!({
+            "rows": {
+                "plan": {"ver": 3, "seq": 7, "val": {"active": true, "pending": false}},
+                "goal": {"ver": 6, "seq": 7, "val": {"goal": {"id": "g"}}}
+            }
+        });
+        let reply = service
+            .serve(METHOD_VIEW, payload.to_string().as_bytes())
+            .expect("the read still succeeds");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(
+            parsed["values"]["plan"],
+            json!({"active": true, "pending": false}),
+            "the healthy unit still arrives: {parsed}"
+        );
+        assert!(
+            parsed["values"].get("goal").is_none(),
+            "the refusing unit's row is omitted: {parsed}"
+        );
+        assert_eq!(
+            parsed["asOfSeq"],
+            json!(7),
+            "the omitted row does not drag the watermark down"
+        );
+    }
+
+    /// A shared key must agree on its client visibility: two registrants
+    /// disagreeing about the wire view would make the delivered shape depend
+    /// on activation order.
+    #[test]
+    fn register_refuses_a_view_declaration_mismatch() {
+        let mut service = projections(None, json!("unused")).0;
+        register_push_view(&mut service, "todos", 2).expect("first registration");
+        let mismatch = service
+            .serve(METHOD_REGISTER, br#"{"key":"todos","stateVersion":2}"#)
+            .expect_err("a viewless re-registration must be refused");
+        assert!(
+            mismatch.contains("already registered with a view endpoint"),
+            "{mismatch}"
+        );
+        // The same declaration re-registers as a shared reference.
+        register_push_view(&mut service, "todos", 2).expect("matching registration");
     }
 
     #[test]
@@ -1342,14 +1646,28 @@ mod tests {
     }
 
     fn push_value(key: &str, seq: i64, value: &str) -> String {
+        json!({
+            "id": "s1",
+            "key": key,
+            "seq": seq,
+            "state": { "v": value },
+            "view": { "v": value },
+        })
+        .to_string()
+    }
+
+    /// A push for a unit that carries the host fold state but declares no wire
+    /// view (the host-only arm).
+    fn push_state_only(key: &str, seq: i64, value: &str) -> String {
         json!({ "id": "s1", "key": key, "seq": seq, "state": { "v": value } }).to_string()
     }
 
     #[test]
     fn update_emits_only_when_the_value_changes() {
         let (mut service, _fold) = projections(None, json!({}));
-        register(&mut service, "todos", &json!(1), 3).expect("register");
-        let (mut service, sink) = with_sink(service);
+        register_push_view(&mut service, "todos", 1).expect("register");
+        let (service, sink) = with_sink(service);
+        let (mut service, _view) = with_view(service);
         service
             .serve(METHOD_UPDATE, push_value("todos", 1, "v1").as_bytes())
             .expect("first publish");
@@ -1370,11 +1688,48 @@ mod tests {
         assert_eq!(changes[1].seq, 3);
     }
 
+    /// A host-only unit publishes nothing: dsh skips viewless units in the
+    /// change feed exactly as it skips them in snapshots.
+    #[test]
+    fn a_viewless_unit_publishes_no_change_frame() {
+        let (mut service, _fold) = projections(None, json!({}));
+        service
+            .serve(
+                METHOD_REGISTER,
+                br#"{"key":"turnBoundary","stateVersion":2}"#,
+            )
+            .expect("host-only register");
+        let (mut service, sink) = with_sink(service);
+        service
+            .serve(
+                METHOD_UPDATE,
+                push_state_only("turnBoundary", 1, "v1").as_bytes(),
+            )
+            .expect("push accepted");
+        assert_eq!(sink.changes.lock().expect("lock").len(), 0);
+    }
+
+    /// The change frame carries the WIRE value, not the pushed fold state.
+    #[test]
+    fn a_change_frame_carries_the_viewed_value() {
+        let (mut service, _fold) = projections(None, json!({}));
+        register_push_view(&mut service, "todos", 1).expect("register");
+        let (service, sink) = with_sink(service);
+        let (mut service, _view) = with_view(service);
+        service
+            .serve(METHOD_UPDATE, push_value("todos", 1, "wire").as_bytes())
+            .expect("publish");
+        let changes = sink.changes.lock().expect("lock");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].value, json!({ "v": "wire" }));
+    }
+
     #[test]
     fn a_failed_emit_does_not_roll_back_the_published_cell() {
         let (mut service, _fold) = projections(None, json!({}));
-        register(&mut service, "todos", &json!(1), 3).expect("register");
+        register_push_view(&mut service, "todos", 1).expect("register");
         service.attach_change_sink(Arc::new(FailingSink) as Arc<dyn super::ChangeSink>);
+        service.attach_view_caller(Arc::new(IdentityView::default()) as Arc<dyn ViewCaller>);
         service
             .serve(METHOD_UPDATE, push_value("todos", 5, "kept").as_bytes())
             .expect("serve_update succeeds despite the failing sink");
@@ -1392,7 +1747,7 @@ mod tests {
     #[test]
     fn an_emit_without_an_attached_sink_is_a_no_op() {
         let (mut service, _fold) = projections(None, json!({}));
-        register(&mut service, "todos", &json!(1), 3).expect("register");
+        register_push_view(&mut service, "todos", 1).expect("register");
         // No sink attached: the publish still succeeds (the notification is the
         // only thing skipped).
         service

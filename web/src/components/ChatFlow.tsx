@@ -16,6 +16,9 @@ import type { TimelineState } from '../state/app-store.ts'
 export interface ChatFlowProps {
   readonly sessionId: string | undefined
   readonly timeline: TimelineState
+  /** The per-message action row seat (W5-e-0b): copy/branch plus the
+   * feedback controls. Absent renders no action row at all. */
+  readonly actions?: MessageActions
 }
 
 /** The payload document of one wire event (the `data` member). */
@@ -60,8 +63,30 @@ function toolNameOf(event: SessionEventLike): string {
   return typeof name === 'string' ? name : ''
 }
 
+/** One message id, carried by an `assistant/message` payload's `message.id`. */
+function messageIdOf(event: SessionEventLike): string | undefined {
+  const message = payloadOf(event).message
+  if (typeof message !== 'object' || message === null) return undefined
+  const id = (message as Record<string, unknown>).id
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/** The per-message action row (sample `turnTail` + `iconActions`): copy and
+ * branch, plus the feedback seat the caller fills. Actions the backend does
+ * not expose stay out — the row never advertises a dead affordance. */
+export interface MessageActions {
+  readonly onCopy?: (text: string) => void
+  readonly onBranch?: (messageId: string) => void
+  /** The feedback controls seat (rendered after copy/branch). */
+  readonly feedback?: (messageId: string) => JSX.Element | null
+}
+
 /** One timeline row. */
-function TimelineRow({ event }: { readonly event: SessionEventLike }): JSX.Element {
+function TimelineRow(props: {
+  readonly event: SessionEventLike
+  readonly actions?: MessageActions
+}): JSX.Element {
+  const { event } = props
   const type = event.type
   if (type === 'user/message') {
     return (
@@ -74,9 +99,55 @@ function TimelineRow({ event }: { readonly event: SessionEventLike }): JSX.Eleme
     )
   }
   if (type === 'assistant/message') {
+    const text = messageTextOf(event)
+    const messageId = messageIdOf(event)
+    const actions = props.actions
+    const showActions = actions !== undefined
+      && (actions.onCopy !== undefined || actions.onBranch !== undefined
+        || (actions.feedback !== undefined && messageId !== undefined))
     return (
       <div className="flowItem flowItemResponse" data-chat-group-part="response">
-        <div className="assistantRoot"><div className="assistantBody">{messageTextOf(event)}</div></div>
+        <div className="assistantRoot"><div className="assistantBody">{text}</div></div>
+        {showActions
+          ? (
+              <div className="turnTail">
+                <div className="turnTailActions">
+                  <div className="iconActions">
+                    {actions.onCopy !== undefined
+                      ? (
+                          <button
+                            type="button"
+                            className="iconAction"
+                            aria-label="复制"
+                            title="复制"
+                            onClick={() => { actions.onCopy?.(text) }}
+                          >
+                            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><rect x="5" y="5" width="7.5" height="7.5" rx="1.5" /><path d="M9.5 5V3.5A1.5 1.5 0 0 0 8 2H3.5A1.5 1.5 0 0 0 2 3.5V8a1.5 1.5 0 0 0 1.5 1.5H5" strokeLinejoin="round" /></svg>
+                          </button>
+                        )
+                      : null}
+                    {actions.onBranch !== undefined && messageId !== undefined
+                      ? (
+                          <button
+                            type="button"
+                            className="iconAction"
+                            aria-label="在新对话中分支"
+                            title="在新对话中分支"
+                            onClick={() => { actions.onBranch?.(messageId) }}
+                          >
+                            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="4" cy="3.5" r="1.6" /><circle cx="4" cy="11.5" r="1.6" /><circle cx="11" cy="7.5" r="1.6" /><path d="M4 5.1v4.8M5.6 3.6c3 .3 4 1.3 4 3.9" strokeLinecap="round" /></svg>
+                          </button>
+                        )
+                      : null}
+                    {actions.feedback !== undefined && messageId !== undefined
+                      ? actions.feedback(messageId)
+                      : null}
+                    <span className="iconActionTime">{formatTime(event.time)}</span>
+                  </div>
+                </div>
+              </div>
+            )
+          : null}
       </div>
     )
   }
@@ -140,7 +211,7 @@ function TerminalRow({ terminal }: { readonly terminal: TimelineState['terminal'
   )
 }
 
-/** The chat flow column. */
+/** The chat flow column (W5-e-0b adds the per-message action row seat). */
 export function ChatFlow(props: ChatFlowProps): JSX.Element {
   const timeline = props.timeline
   return (
@@ -148,7 +219,11 @@ export function ChatFlow(props: ChatFlowProps): JSX.Element {
       <div className="chatScroll">
         <div className="chatColumn" data-chat-flow="">
           {timeline.events.map((event) => (
-            <TimelineRow key={`${String(event.seq)}`} event={event} />
+            <TimelineRow
+              key={`${String(event.seq)}`}
+              event={event}
+              actions={props.actions}
+            />
           ))}
           <ShimmerRow frames={timeline.assistant} />
           <TerminalRow terminal={timeline.terminal} />

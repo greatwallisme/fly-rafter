@@ -67,6 +67,14 @@ pub const METHOD_FOLD_TIMING: u32 = shared::METHOD_FOLD_TIMING;
 pub const METHOD_FOLD_IDENTITY: u32 = shared::METHOD_FOLD_IDENTITY;
 /// The `agentPreset` projection fold relay.
 pub const METHOD_FOLD_AGENT_PRESET: u32 = shared::METHOD_FOLD_AGENT_PRESET;
+/// The `subagentCatalog` projection's wire view.
+pub const METHOD_VIEW_CATALOG: u32 = shared::METHOD_VIEW_CATALOG;
+/// The `subagentTiming` projection's wire view.
+pub const METHOD_VIEW_TIMING: u32 = shared::METHOD_VIEW_TIMING;
+/// The `subagent` identity projection's wire view.
+pub const METHOD_VIEW_IDENTITY: u32 = shared::METHOD_VIEW_IDENTITY;
+/// The `agentPreset` projection's wire view.
+pub const METHOD_VIEW_AGENT_PRESET: u32 = shared::METHOD_VIEW_AGENT_PRESET;
 /// The `tool:subagent:depth` context text provider.
 pub const METHOD_CONTEXT_DEPTH_TEXT: u32 = shared::METHOD_CONTEXT_DEPTH_TEXT;
 /// The `subagent:delegation` context text provider.

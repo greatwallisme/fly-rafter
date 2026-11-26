@@ -119,6 +119,16 @@ pub const METHOD_LIVE_SET: u32 = 18;
 /// thread commits — exactly the `steer`/`followup` path.
 pub const METHOD_INBOX_MUTATE: u32 = 19;
 
+/// Method selector: the `inbox` projection's wire view (`{state}` →
+/// `{value}`).
+///
+/// dsh declares `view: state => state` for `inbox`, so the wire value is
+/// the fold state itself; the endpoint exists so the relay never calls
+/// back into this activation (an owner → relay → owner instance-lock
+/// cycle is a `reentrancy_cycle`). `turnBoundary` declares no wire at all
+/// in dsh, so it registers without one and no delivery edge serves it.
+pub const METHOD_VIEW_INBOX: u32 = 20;
+
 #[cfg(test)]
 mod tests {
     /// The local face pins the shared protocol table selector-for-selector

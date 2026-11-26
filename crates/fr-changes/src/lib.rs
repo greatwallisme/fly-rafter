@@ -21,6 +21,8 @@ pub mod numstat;
 pub mod paths;
 pub mod plugin_shell;
 pub mod recorder;
+#[cfg(test)]
+pub(crate) mod scratch;
 
 pub use capture::{Capture, capture_file, same_capture};
 pub use compare::{Comparison, compare_text};

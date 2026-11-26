@@ -686,19 +686,16 @@ fn projections_relay_resolves_over_real_dylibs() {
             .ctx
             .require::<Invoker>("session-projections")
             .expect("the projections relay resolves from its own artifact");
+        // The owner plugin already registered `permissions` (stateVersion 2
+        // with its fold AND view endpoints); re-registering it here would
+        // either duplicate or contradict that declaration, so this probe
+        // only reads the live unit through the relay. The registration
+        // document below is the one the retired-band assertion reuses.
         let registration = serde_json::json!({
             "key": "permissions",
             "stateVersion": 2,
             "fold": { "service": "permission-presets", "method": 2 },
         });
-        let reply = projections
-            .call(1000, registration.to_string().into_bytes())
-            .await
-            .expect("register");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&reply).expect("json"),
-            Value::Null
-        );
 
         let reply = projections
             .call(

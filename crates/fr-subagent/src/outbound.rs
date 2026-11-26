@@ -519,19 +519,46 @@ fn declare_vocabulary(outbound: &Outbound) -> Result<(), String> {
     }
 }
 
-/// Registers the four projection folds.
+/// Registers the four projection folds, each with its wire view.
+///
+/// The view endpoint matters for every key here: all four units publish a
+/// cropped shape to the browser (the catalogue materializes its
+/// chunked-list state, the identity narrows to `identity ?? null`, the
+/// timing drops its host-only bookkeeping), and the relay may not call
+/// back into this activation mid-push.
 fn register_projections(outbound: &Outbound) -> Result<(), String> {
     let folds = [
-        ("subagentCatalog", 6_u32, wire::METHOD_FOLD_CATALOG),
-        ("subagentTiming", 3, wire::METHOD_FOLD_TIMING),
-        ("subagent", 2, wire::METHOD_FOLD_IDENTITY),
-        ("agentPreset", 1, wire::METHOD_FOLD_AGENT_PRESET),
+        (
+            "subagentCatalog",
+            6_u32,
+            wire::METHOD_FOLD_CATALOG,
+            wire::METHOD_VIEW_CATALOG,
+        ),
+        (
+            "subagentTiming",
+            3,
+            wire::METHOD_FOLD_TIMING,
+            wire::METHOD_VIEW_TIMING,
+        ),
+        (
+            "subagent",
+            2,
+            wire::METHOD_FOLD_IDENTITY,
+            wire::METHOD_VIEW_IDENTITY,
+        ),
+        (
+            "agentPreset",
+            1,
+            wire::METHOD_FOLD_AGENT_PRESET,
+            wire::METHOD_VIEW_AGENT_PRESET,
+        ),
     ];
-    for (key, state_version, method) in folds {
+    for (key, state_version, method, view) in folds {
         let bytes = serde_json::to_vec(&json!({
             "key": key,
             "stateVersion": state_version,
             "fold": { "service": wire::SERVICE_NAME, "method": method },
+            "view": { "service": wire::SERVICE_NAME, "method": view },
         }))
         .map_err(|error| format!("projection encode failed: {error}"))?;
         outbound

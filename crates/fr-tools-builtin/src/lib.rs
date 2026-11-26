@@ -59,6 +59,7 @@ pub mod plan_controller;
 pub mod plan_mode;
 pub mod plugin_manager_tools;
 pub mod plugin_shell;
+pub mod present_tool;
 pub mod render;
 pub mod schedule_domain;
 pub mod schedule_forward;

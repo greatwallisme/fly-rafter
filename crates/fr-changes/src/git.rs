@@ -630,17 +630,14 @@ fn mkdtemp(base: &str, prefix: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn repo_with_commits(tag: &str) -> (String, String) {
-        let base = std::env::temp_dir().join(format!(
-            "fr-changes-git-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|value| value.as_nanos())
-                .unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&base).expect("scratch dir creates");
-        let root = base.join("repo");
+    /// A seeded repository plus the guard owning its temporary root.
+    ///
+    /// The guard removes the whole root on drop, so a panicking assertion
+    /// cannot leave a `fr-changes-git-*` directory behind (the `residue`
+    /// gate reads that prefix).
+    fn repo_with_commits(tag: &str) -> (String, crate::scratch::TempDir) {
+        let base = crate::scratch::TempDir::create(&format!("fr-changes-git-{tag}-"));
+        let root = base.path().join("repo");
         std::fs::create_dir_all(&root).expect("repo dir creates");
         let env = [
             ("GIT_AUTHOR_NAME", "t"),
@@ -670,14 +667,14 @@ mod tests {
             run(&["commit", "-q", "-m", "init"], &root_text).exit_code,
             Some(0)
         );
-        (root_text, base.to_string_lossy().into_owned())
+        (root_text, base)
     }
 
     #[test]
     fn locate_finds_a_repo_and_reports_none_outside() {
         let (root, base) = repo_with_commits("locate");
         let runner = GitRunner::locate().expect("git resolves");
-        let workspace = locate_git_workspace(&runner, &root, &base)
+        let workspace = locate_git_workspace(&runner, &root, &base.text())
             .expect("locate succeeds")
             .expect("the repo is found");
         assert_eq!(workspace.root, root);
@@ -688,16 +685,16 @@ mod tests {
                 .iter()
                 .any(|(key, _)| key == "GIT_OBJECT_DIRECTORY")
         );
-        let outside = locate_git_workspace(&runner, &base, &base).expect("locate succeeds");
+        let outside =
+            locate_git_workspace(&runner, &base.text(), &base.text()).expect("locate succeeds");
         assert!(outside.is_none());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn snapshot_and_diff_track_a_change() {
         let (root, base) = repo_with_commits("snapshot");
         let runner = GitRunner::locate().expect("git resolves");
-        let workspace = locate_git_workspace(&runner, &root, &base)
+        let workspace = locate_git_workspace(&runner, &root, &base.text())
             .expect("locate")
             .expect("repo");
         let before = snapshot_tree(&runner, &workspace).expect("snapshot writes");
@@ -718,14 +715,13 @@ mod tests {
         assert_eq!(blob.size, 4);
         let text = blob_text(&runner, &workspace, &blob.oid, 1024).expect("blob reads");
         assert_eq!(text, "one\n");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn snapshots_stay_off_the_repository_object_store_and_index() {
         let (root, base) = repo_with_commits("private");
         let runner = GitRunner::locate().expect("git resolves");
-        let workspace = locate_git_workspace(&runner, &root, &base)
+        let workspace = locate_git_workspace(&runner, &root, &base.text())
             .expect("locate")
             .expect("repo");
         let _ = snapshot_tree(&runner, &workspace).expect("snapshot writes");
@@ -790,7 +786,6 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert_eq!(staged_oid, committed_oid);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -805,7 +800,7 @@ mod tests {
         std::fs::write(std::path::Path::new(&root).join("ignored.txt"), "x\n")
             .expect("ignored writes");
         std::fs::write(std::path::Path::new(&root).join("kept.txt"), "y\n").expect("kept writes");
-        let workspace = locate_git_workspace(&runner, &root, &base)
+        let workspace = locate_git_workspace(&runner, &root, &base.text())
             .expect("locate")
             .expect("repo");
         let ignored = ignored_paths(
@@ -818,7 +813,6 @@ mod tests {
         assert!(!ignored.contains("kept.txt"));
         let links = gitlink_paths(&runner, &workspace).expect("ls-files runs");
         assert!(links.is_empty());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -730,6 +730,9 @@ pub mod working_directory {
     /// the dsh `systemPrompt.context` text plus its assemble prepend
     /// listener).
     pub const METHOD_CONTEXT_TEXT: u32 = 906;
+    /// The `workingDirectory` projection's wire view (`{state}` →
+    /// `{value}`; dsh `view: state => state`).
+    pub const METHOD_VIEW: u32 = 907;
 }
 
 /// The `'approval'` service face (owner crate `fr-approval`).
@@ -770,10 +773,14 @@ pub mod approval {
 pub mod session_projections {
     /// The provided service name consumers inject.
     pub const SERVICE_NAME: &str = "session-projections";
-    /// Register one projection unit (`{key, stateVersion, fold}`).
+    /// Register one projection unit (`{key, stateVersion, fold?, view?}`).
     ///
     /// Q110′A′: `fold` names the registrant's pure folding endpoint
-    /// (full log to state, no outbound requires inside).
+    /// (full log to state, no outbound requires inside). `view` names the
+    /// registrant's client-view endpoint (`{state}` → `{value}`); its
+    /// absence declares a host-only unit that no delivery edge serves —
+    /// the dsh `ProjectionDefinition.wire` absent arm, which `snapshot()`
+    /// and `viewCheckpoint()` both skip outright.
     pub const METHOD_REGISTER: u32 = 1000;
     /// Read one unit's state (`{id, key}`) — the registry relay.
     pub const METHOD_STATE_OF: u32 = 1001;
@@ -804,9 +811,10 @@ pub mod session_projections {
     /// View stored checkpoint rows as one version-filtered block
     /// (`{rows, keys?}` → `{values, asOfSeq}`).
     ///
-    /// Only rows whose `ver` matches the live unit's stateVersion are
-    /// served; `asOfSeq` is the lowest served watermark (the listing
-    /// hint face, REQ-FR-SESSION-23).
+    /// Only rows whose `ver` matches the live unit's stateVersion and
+    /// whose unit declared a wire view are served (a viewless unit is
+    /// host-only, the dsh `wire` absent arm); `asOfSeq` is the lowest
+    /// served watermark (the listing hint face, REQ-FR-SESSION-23).
     pub const METHOD_VIEW: u32 = 1008;
     /// Release every projection registration owned by one activation
     /// (`{owner}`; the ABI v8 `watch` delivery target).
@@ -864,6 +872,13 @@ pub mod session_title {
     /// log to `{state: {first, count, lastSeq}|null}` (the bounded
     /// aggregate).
     pub const METHOD_FOLD_TITLE_INPUT: u32 = 1706;
+    /// The `title` projection's wire view (`{state}` → `{value}`; dsh
+    /// `view: state => state`).
+    ///
+    /// `titleInput` declares no wire at all in dsh (it is the title
+    /// provider's own bookkeeping), so it registers without a view and no
+    /// delivery edge serves it.
+    pub const METHOD_VIEW_TITLE: u32 = 1707;
 }
 
 /// The `'permission-presets'` service face (owner crate
@@ -881,6 +896,13 @@ pub mod permission_presets {
     /// The `/permission` command's behavior face (`{agent, rawInput}`) —
     /// the leg the Phase 18 command registry calls.
     pub const METHOD_COMMAND: u32 = 3;
+    /// The `permissions` projection's wire view (`{state}` → `{value:
+    /// {currentValue}}`).
+    ///
+    /// dsh `view: state => ({ currentValue: this.derive(state) })`: the
+    /// derived name needs this plugin's preset table plus the live sandbox
+    /// mode, which is exactly why the view executes on the owner side.
+    pub const METHOD_VIEW: u32 = 4;
 }
 
 /// The `'sandbox-policy'` service face (owner crate `fr-sandbox`).
@@ -1404,6 +1426,15 @@ pub mod token_meter {
     /// `{blocks: [ContentBlock]}` → `{tokens}` (the dsh instance face
     /// `estimateContent`).
     pub const METHOD_ESTIMATE_CONTENT: u32 = 6;
+    /// `{state}` → `{value}`: the `tokenUsage` unit's wire view (`view:
+    /// state => state.totals`).
+    pub const METHOD_VIEW_TOKEN_USAGE: u32 = 7;
+    /// `{state}` → `{value}`: the `contextPressure` unit's wire view (the
+    /// published pressure/projection/capacity triple).
+    pub const METHOD_VIEW_CONTEXT_PRESSURE: u32 = 8;
+    /// `{state}` → `{value}`: the `contextBreakdown` unit's wire view
+    /// (`view: state => state.breakdown`).
+    pub const METHOD_VIEW_CONTEXT_BREAKDOWN: u32 = 9;
 }
 
 /// The `'terminals'` service face (the fr-shell PTY registry band; PRD
@@ -1959,6 +1990,19 @@ pub mod subagents {
     /// The `agentPreset` projection fold relay (the cold-resume
     /// restoration requirement; fr-subagent owns the fold in M1).
     pub const METHOD_FOLD_AGENT_PRESET: u32 = 903;
+    /// The `subagentCatalog` projection's wire view (`{state}` →
+    /// `{value}`): the chunked-list state materialized to its direct-child
+    /// rows (dsh `subagentCatalogEntries`).
+    pub const METHOD_VIEW_CATALOG: u32 = 921;
+    /// The `subagentTiming` projection's wire view (the state's three
+    /// published fields; the pending-start and descriptor-seen host keys
+    /// stay behind).
+    pub const METHOD_VIEW_TIMING: u32 = 922;
+    /// The `subagent` identity projection's wire view (`state.identity ??
+    /// null`).
+    pub const METHOD_VIEW_IDENTITY: u32 = 923;
+    /// The `agentPreset` projection's wire view (`view: state => state`).
+    pub const METHOD_VIEW_AGENT_PRESET: u32 = 924;
     /// The `tool:subagent:depth` context text provider (dynamic per
     /// agent: the verbatim cap wording only at max depth).
     pub const METHOD_CONTEXT_DEPTH_TEXT: u32 = 906;

@@ -387,6 +387,14 @@ TOOLS = {
         [],
         "none",
     ),
+    # The deliverables declaration tool (PRD 19.2 entry 60: the 19.1 present
+    # exclusion is lifted for M5 web, where the deliverables card consumes
+    # the `deliverables/presented` event this tool appends).
+    "present": (
+        "PRESENT",
+        [],
+        "none",
+    ),
 }
 
 # The persistent-shell pair reuses the `bash`/`pwsh` tool names inside

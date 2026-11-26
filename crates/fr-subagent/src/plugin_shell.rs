@@ -318,6 +318,10 @@ impl ShellState {
             | wire::METHOD_INTERRUPT_TOOL_RENDER
             | wire::METHOD_LIST_AGENTS_TOOL_RENDER => Ok(tool_render(method, request)),
             wire::METHOD_FOLD_CATALOG => Ok(fold_catalog(request)),
+            wire::METHOD_VIEW_CATALOG => Ok(view_catalog(request)),
+            wire::METHOD_VIEW_TIMING => Ok(view_timing(request)),
+            wire::METHOD_VIEW_IDENTITY => Ok(view_identity(request)),
+            wire::METHOD_VIEW_AGENT_PRESET => Ok(view_agent_preset(request)),
             wire::METHOD_FOLD_TIMING => {
                 Ok(fold_projection(request, crate::projection::fold_timing))
             }
@@ -831,6 +835,85 @@ fn fold_catalog(request: &Value) -> Value {
 }
 
 /// Folds one pure projection over the relay's cold-log request.
+/// The shape one view request carries (`{state}`).
+///
+/// # Errors
+///
+/// Returns the shape refusal text when the payload carries no state.
+fn view_state(request: &Value) -> Result<Value, String> {
+    request
+        .get("state")
+        .cloned()
+        .ok_or_else(|| "projection view requires a state".to_owned())
+}
+
+/// The `subagentCatalog` wire view: the chunked-list state materialized to
+/// its direct-child rows (dsh `view: subagentCatalogEntries`).
+///
+/// A request without a state declines the row (no `value` key) instead of
+/// answering an empty list: an empty answer would tell the browser the
+/// session has no children, which is a claim this view cannot make.
+fn view_catalog(request: &Value) -> Value {
+    let Ok(state) = view_state(request) else {
+        return json!({});
+    };
+    let rows: Vec<Value> = crate::catalog::entries(Some(&state))
+        .into_iter()
+        .map(|entry| {
+            let mut row = serde_json::Map::new();
+            row.insert("id".to_owned(), json!(entry.id));
+            row.insert("createdAt".to_owned(), json!(entry.created_at));
+            row.insert("mode".to_owned(), json!(entry.mode));
+            if let Some(label) = entry.label {
+                row.insert("label".to_owned(), json!(label));
+            }
+            Value::Object(row)
+        })
+        .collect();
+    json!({ "value": rows })
+}
+
+/// The `subagentTiming` wire view: the three published fields, with the
+/// host-only `pendingTurnStart`/`descriptorSeen` keys left behind.
+///
+/// A request without a state declines the row (no `value` key): the dsh
+/// schema requires `settledMs`, so an absent state has no valid wire value.
+fn view_timing(request: &Value) -> Value {
+    let Ok(state) = view_state(request) else {
+        return json!({});
+    };
+    let mut view = serde_json::Map::new();
+    view.insert(
+        "settledMs".to_owned(),
+        state.get("settledMs").cloned().unwrap_or_else(|| json!(0)),
+    );
+    if let Some(active) = state.get("active").filter(|value| !value.is_null()) {
+        view.insert("active".to_owned(), active.clone());
+    }
+    if let Some(completed) = state
+        .get("lastTurnCompleted")
+        .filter(|value| !value.is_null())
+    {
+        view.insert("lastTurnCompleted".to_owned(), completed.clone());
+    }
+    json!({ "value": Value::Object(view) })
+}
+
+/// The `subagent` identity wire view (dsh `view: state => state.identity
+/// ?? null`).
+fn view_identity(request: &Value) -> Value {
+    let identity = view_state(request)
+        .ok()
+        .and_then(|state| state.get("identity").cloned())
+        .unwrap_or(Value::Null);
+    json!({ "value": identity })
+}
+
+/// The `agentPreset` wire view (dsh `view: state => state`).
+fn view_agent_preset(request: &Value) -> Value {
+    json!({ "value": view_state(request).unwrap_or(Value::Null) })
+}
+
 fn fold_projection(request: &Value, fold: fn(Option<Value>, &Value) -> Value) -> Value {
     let from_seq = request.get("fromSeq").and_then(Value::as_i64);
     let mut state: Option<Value> = request
@@ -1633,5 +1716,92 @@ mod tests {
         _out_len: *mut usize,
     ) -> i32 {
         dougong_abi::STATUS_OK
+    }
+}
+
+/// The catalogue view materializes the chunked-list state into direct-child
+/// rows (dsh `view: subagentCatalogEntries`).
+#[cfg(test)]
+mod view_tests {
+    use super::{view_catalog, view_identity, view_timing};
+    use serde_json::json;
+
+    #[test]
+    fn the_catalog_view_materializes_the_chunked_rows() {
+        // Two chunks: the older one full, the newer one holding the last row.
+        let older = json!({ "values": [
+            { "version": 0, "childId": "a", "childCreatedAt": 1, "mode": "continuable", "label": "worker" },
+        ] });
+        let state = json!({
+            "inheritedEventCount": 0,
+            "head": {
+                "values": [
+                    { "version": 0, "childId": "b", "childCreatedAt": 2, "mode": "one-shot" },
+                ],
+                "previous": older,
+            },
+        });
+        let reply = view_catalog(&json!({ "state": state }));
+        assert_eq!(
+            reply["value"],
+            json!([
+                { "id": "a", "createdAt": 1, "mode": "continuable", "label": "worker" },
+                { "id": "b", "createdAt": 2, "mode": "one-shot" },
+            ]),
+            "the wire value is the rows in insertion order: {reply}"
+        );
+        assert!(
+            reply["value"]
+                .get(0)
+                .and_then(|row| row.get("head"))
+                .is_none(),
+            "the internal chunk list never leaks"
+        );
+    }
+
+    /// A request without a state declines the row: an empty catalogue answer
+    /// would claim "no children", which the view cannot know.
+    #[test]
+    fn a_stateless_view_request_declines_the_row() {
+        assert_eq!(view_catalog(&json!({})), json!({}));
+        assert_eq!(view_timing(&json!({})), json!({}));
+        // The identity's null sentinel is a real wire value, so it still
+        // answers (a missing descriptor is `null`, not an absent row).
+        assert_eq!(view_identity(&json!({})), json!({ "value": null }));
+    }
+
+    #[test]
+    fn the_identity_and_timing_views_publish_only_their_fields() {
+        let identity = view_identity(&json!({
+            "state": { "identity": { "mode": "continuable", "label": "worker", "seq": 3 } },
+        }));
+        assert_eq!(
+            identity["value"],
+            json!({ "mode": "continuable", "label": "worker", "seq": 3 })
+        );
+        assert_eq!(
+            view_identity(&json!({ "state": {} }))["value"],
+            json!(null),
+            "a missing identity is the kebab-null sentinel"
+        );
+
+        let timing = view_timing(&json!({
+            "state": {
+                "settledMs": 1500,
+                "active": { "since": 10, "through": 20 },
+                "pendingTurnStart": 5,
+                "descriptorSeen": true,
+                "lastTurnCompleted": false,
+            },
+        }));
+        assert_eq!(
+            timing["value"],
+            json!({
+                "settledMs": 1500,
+                "active": { "since": 10, "through": 20 },
+                "lastTurnCompleted": false,
+            }),
+            "the host-only bookkeeping stays behind: {timing}"
+        );
     }
 }

@@ -132,15 +132,19 @@ fn a_non_session_namespace_is_left_to_the_next_adapter() {
 }
 
 #[test]
-fn list_answers_visible_ordinary_rows_sorted_by_activity() {
+fn list_answers_every_cwd_bearing_row_sorted_by_activity() {
+    // dsh's `list` lists every persisted session (subagent children
+    // included) and skips only records without a cwd; the browser hides
+    // child rows itself (`sessionVisible`).
     let services = Scripted::default().with(
         session_persistence::SERVICE_NAME,
         session_persistence::METHOD_PERSISTED_LIST,
         Ok(json!({
             "sessions": [
                 {"header": {"id": "s1", "createdAt": 100, "cwd": "/a"}},
-                {"header": {"id": "child", "createdAt": 200, "origin": "subagent", "parentSession": "s1"}},
-                {"header": {"id": "s2", "createdAt": 300}}
+                {"header": {"id": "child", "createdAt": 200, "cwd": "/a",
+                            "origin": "subagent", "parentSession": "s1"}},
+                {"header": {"id": "nocwd", "createdAt": 400}}
             ]
         })),
     );
@@ -148,8 +152,10 @@ fn list_answers_visible_ordinary_rows_sorted_by_activity() {
         .as_array()
         .cloned()
         .expect("items");
-    assert_eq!(items.len(), 2, "the subagent child is excluded");
-    assert_eq!(items[0]["sessionId"], "s2");
+    assert_eq!(items.len(), 2, "the cwd-less row is skipped");
+    assert_eq!(items[0]["sessionId"], "child");
+    assert_eq!(items[0]["origin"], "subagent");
+    assert_eq!(items[0]["parentSessionId"], "s1");
     assert_eq!(items[1]["sessionId"], "s1");
     assert_eq!(items[1]["cwd"], "/a");
     assert_eq!(items[1]["agentAvailable"], false);
@@ -245,11 +251,10 @@ fn projections_read_the_live_checkpoint_block() {
 
 #[test]
 fn the_projections_read_serves_the_client_view_values() {
-    // The registry already holds client-view values (the push chain
-    // renders them — `plan` cropped, `goal` narrowed); the read face
-    // must deliver them verbatim, no re-shaping (the dsh snapshot()
-    // contract: each value passes its unit's viewSchema before
-    // leaving).
+    // The registry's `view` face already serves each unit's WIRE value: the
+    // registrant's own view endpoint ran on the owner side (the dsh
+    // `viewCell`). This adapter must deliver them verbatim — a second crop
+    // would re-derive `plan` from an already-cropped `{active, pending}`.
     let services = Scripted::default()
         .with(
             session_projections::SERVICE_NAME,
@@ -269,11 +274,8 @@ fn the_projections_read_serves_the_client_view_values() {
             session_projections::METHOD_VIEW,
             Ok(json!({
                 "values": {
-                    "plan": {
-                        "active": true, "wanted": null, "running": null,
-                        "activeAtLastHeader": false,
-                    },
-                    "goal": { "current": null },
+                    "plan": { "active": true, "pending": true },
+                    "goal": null,
                 },
                 "asOfSeq": 7,
             })),
@@ -281,15 +283,10 @@ fn the_projections_read_serves_the_client_view_values() {
     let result = value(run(&services, "projections", &json!({ "sessionId": "s1" })));
     assert_eq!(
         result["values"]["plan"],
-        json!({ "active": true, "pending": false })
+        json!({ "active": true, "pending": true }),
+        "the wire value passes through untouched"
     );
     assert_eq!(result["values"]["goal"], json!(null));
-    let plan = result["values"]["plan"].as_object().expect("plan object");
-    assert_eq!(
-        plan.len(),
-        2,
-        "the cropped view has exactly active+pending: {plan:?}"
-    );
 }
 
 #[test]
@@ -971,6 +968,127 @@ fn follow_rejects_a_foreign_subagent_parent() {
 }
 
 #[test]
+fn a_plain_address_never_names_a_subagent_child() {
+    // dsh `validateAddress`: a `session` address on a child is
+    // `session/agent-busy` with the routing reason — the child's timeline is
+    // read through its durable parent address.
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_COLD_READ,
+        Ok(json!({
+            "log": {
+                "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                           "origin": "subagent", "parentSession": "parent-a"},
+                "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+            }
+        })),
+    );
+    let args = json!({ "address": {"kind": "session", "sessionId": "child"} });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &args,
+        },
+    )
+    .expect("owned")
+    .expect_err("a plain child address fails");
+    assert_eq!(error.code, "session/agent-busy");
+    assert_eq!(
+        error.details["reason"],
+        "use subagent delivery for this child session"
+    );
+}
+
+#[test]
+fn a_subagent_address_rejects_a_mode_the_descriptor_does_not_carry() {
+    // dsh `validateAddress`: the address mode must match the folded
+    // descriptor identity unless the caller states `unknown`.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({
+                "log": {
+                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                               "origin": "subagent", "parentSession": "parent-a"},
+                    "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+                }
+            })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            Ok(json!({ "state": { "mode": "continuable", "label": "worker", "seq": 2 } })),
+        );
+    let mismatch = json!({
+        "address": {"kind": "subagent", "childSessionId": "child",
+                    "parentSessionId": "parent-a", "mode": "one-shot"}
+    });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &mismatch,
+        },
+    )
+    .expect("owned")
+    .expect_err("a mode mismatch fails");
+    assert_eq!(error.code, "subagent/unauthorized");
+
+    // The stated `unknown` never disagrees, so the read proceeds.
+    let unknown = json!({
+        "address": {"kind": "subagent", "childSessionId": "child",
+                    "parentSessionId": "parent-a", "mode": "unknown"}
+    });
+    super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &unknown,
+        },
+    )
+    .expect("owned")
+    .expect("the unknown mode reads through");
+}
+
+#[test]
+fn a_subagent_address_without_a_descriptor_answers_the_catalog_diagnostic() {
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({
+                "log": {
+                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                               "origin": "subagent", "parentSession": "parent-a"},
+                    "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+                }
+            })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            Ok(json!({ "state": null })),
+        );
+    let args = json!({
+        "address": {"kind": "subagent", "childSessionId": "child",
+                    "parentSessionId": "parent-a", "mode": "continuable"}
+    });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &args,
+        },
+    )
+    .expect("owned")
+    .expect_err("a null descriptor fails");
+    assert_eq!(error.code, "subagent/catalog-diagnostic");
+    assert_eq!(error.details["reason"], "corrupt");
+}
+
+#[test]
 fn follow_omits_the_assistant_stream_baseline_unless_requested() {
     // The adapter never emits the assistant baseline itself (the gateway folds it);
     // it only reports the opt-in on the subscription so the gateway knows to
@@ -1105,14 +1223,13 @@ fn control_opens_with_a_baseline_of_every_visible_session() {
         .with(
             session_projections::SERVICE_NAME,
             session_projections::METHOD_VIEW,
-            Ok(json!({"values": {"plan": {
-                "active": false, "wanted": null, "running": null,
-                "activeAtLastHeader": false,
-            }}, "asOfSeq": 4})),
+            Ok(json!({"values": {"plan": {"active": false, "pending": false}}, "asOfSeq": 4})),
         );
     let blocks = control_baseline(&run_stream(&services, "control", &json!({})));
     let blocks = blocks.as_object().expect("projections is an object");
     assert_eq!(blocks.len(), 2, "every visible session gets a block");
+    // The baseline carries the registry's wire values verbatim (the view ran
+    // on the owner side); the gateway/adapter never crop again.
     assert_eq!(
         blocks["s1"],
         json!({"asOfSeq": 4, "values": {"plan": {"active": false, "pending": false}}})

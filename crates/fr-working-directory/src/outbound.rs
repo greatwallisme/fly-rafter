@@ -336,6 +336,10 @@ pub fn projection_registration_spec() -> Value {
             "service": SERVICE_NAME,
             "method": METHOD_FOLD,
         },
+        "view": {
+            "service": SERVICE_NAME,
+            "method": crate::core::METHOD_VIEW,
+        },
     })
 }
 

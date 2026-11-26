@@ -42,6 +42,14 @@ pub const METHOD_FOLD_CONTEXT_PRESSURE: u32 =
 /// Method selector: fold the `contextBreakdown` unit (stateVersion 6).
 pub const METHOD_FOLD_CONTEXT_BREAKDOWN: u32 =
     fr_wire::services::token_meter::METHOD_FOLD_CONTEXT_BREAKDOWN;
+/// Method selector: the `tokenUsage` unit's wire view.
+pub const METHOD_VIEW_TOKEN_USAGE: u32 = fr_wire::services::token_meter::METHOD_VIEW_TOKEN_USAGE;
+/// Method selector: the `contextPressure` unit's wire view.
+pub const METHOD_VIEW_CONTEXT_PRESSURE: u32 =
+    fr_wire::services::token_meter::METHOD_VIEW_CONTEXT_PRESSURE;
+/// Method selector: the `contextBreakdown` unit's wire view.
+pub const METHOD_VIEW_CONTEXT_BREAKDOWN: u32 =
+    fr_wire::services::token_meter::METHOD_VIEW_CONTEXT_BREAKDOWN;
 
 /// The descriptor the loader consumes: provides `token-meter`, injects
 /// the three consumed services, and listens for nothing (the dsh eager
@@ -189,23 +197,30 @@ impl std::fmt::Debug for ShellState {
     }
 }
 
-/// The unit registrations (key, stateVersion, fold method) the setup
-/// issues, in dsh constructor order.
-const REGISTRATIONS: [(&str, u64, u32); 3] = [
+/// The unit registrations (key, stateVersion, fold method, view method)
+/// the setup issues, in dsh constructor order.
+///
+/// Every token unit crops its wire value (`totals`, the pressure triple,
+/// `breakdown`), so each carries a view endpoint: the relay serves the
+/// crop and may never call back into this activation mid-push.
+const REGISTRATIONS: [(&str, u64, u32, u32); 3] = [
     (
         "tokenUsage",
         2,
         fr_wire::services::token_meter::METHOD_FOLD_TOKEN_USAGE,
+        fr_wire::services::token_meter::METHOD_VIEW_TOKEN_USAGE,
     ),
     (
         "contextPressure",
         5,
         fr_wire::services::token_meter::METHOD_FOLD_CONTEXT_PRESSURE,
+        fr_wire::services::token_meter::METHOD_VIEW_CONTEXT_PRESSURE,
     ),
     (
         "contextBreakdown",
         6,
         fr_wire::services::token_meter::METHOD_FOLD_CONTEXT_BREAKDOWN,
+        fr_wire::services::token_meter::METHOD_VIEW_CONTEXT_BREAKDOWN,
     ),
 ];
 
@@ -222,11 +237,12 @@ impl ShellState {
             SERVICE_NAME,
         )
         .ok()?;
-        for (key, state_version, method) in REGISTRATIONS {
+        for (key, state_version, method, view) in REGISTRATIONS {
             let registration = json!({
                 "key": key,
                 "stateVersion": state_version,
                 "fold": { "service": SERVICE_NAME, "method": method },
+                "view": { "service": SERVICE_NAME, "method": view },
             });
             let bytes = serde_json::to_vec(&registration).ok()?;
             link.require(
@@ -304,9 +320,53 @@ impl ShellState {
                 crate::breakdown_projection::fold_context_breakdown_from(seed, events)
                     .map(|state| serde_json::to_value(state).unwrap_or(Value::Null))
             }),
+            METHOD_VIEW_TOKEN_USAGE => serve_view(payload, |state| {
+                // `totals` is required by the dsh wire schema: an absent key
+                // has no valid wire value, so the row is declined rather than
+                // answered with a fabricated `null`.
+                state
+                    .get("totals")
+                    .cloned()
+                    .ok_or_else(|| "tokenUsage state carries no totals".to_owned())
+            }),
+            METHOD_VIEW_CONTEXT_PRESSURE => serve_view(payload, |state| {
+                let parsed: crate::usage_projection::ContextPressureState =
+                    serde_json::from_value(state.clone())
+                        .map_err(|error| format!("contextPressure view state decode: {error}"))?;
+                serde_json::to_value(crate::projection::ContextPressureProjection::view(&parsed))
+                    .map_err(|error| format!("contextPressure view encode: {error}"))
+            }),
+            METHOD_VIEW_CONTEXT_BREAKDOWN => serve_view(payload, |state| {
+                // `breakdown` is required by the dsh wire schema (see the
+                // `tokenUsage` arm above).
+                state
+                    .get("breakdown")
+                    .cloned()
+                    .ok_or_else(|| "contextBreakdown state carries no breakdown".to_owned())
+            }),
             other => Err(format!("unknown token-meter method {other}")),
         }
     }
+}
+
+/// Serves one view call: applies `view` to the push state and answers
+/// `{value}` (the dsh `wire.view` crop, executed on the owner side).
+///
+/// # Errors
+///
+/// The payload decode refusal, or the view's own state-shape refusal.
+fn serve_view(
+    payload: &[u8],
+    view: impl Fn(&Value) -> Result<Value, String>,
+) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("view payload must be JSON: {error}"))?;
+    let state = request
+        .get("state")
+        .cloned()
+        .ok_or_else(|| "projection view requires a state".to_owned())?;
+    let reply = json!({ "value": view(&state)? });
+    serde_json::to_vec(&reply).map_err(|error| format!("view reply encode failed: {error}"))
 }
 
 impl ShellState {
@@ -855,11 +915,26 @@ mod tests {
         let requires = host.requires.lock().expect("lock");
         assert_eq!(requires.len(), 3, "exactly three registrations");
         let keys = [
-            ("tokenUsage", 2, METHOD_FOLD_TOKEN_USAGE),
-            ("contextPressure", 5, METHOD_FOLD_CONTEXT_PRESSURE),
-            ("contextBreakdown", 6, METHOD_FOLD_CONTEXT_BREAKDOWN),
+            (
+                "tokenUsage",
+                2,
+                METHOD_FOLD_TOKEN_USAGE,
+                METHOD_VIEW_TOKEN_USAGE,
+            ),
+            (
+                "contextPressure",
+                5,
+                METHOD_FOLD_CONTEXT_PRESSURE,
+                METHOD_VIEW_CONTEXT_PRESSURE,
+            ),
+            (
+                "contextBreakdown",
+                6,
+                METHOD_FOLD_CONTEXT_BREAKDOWN,
+                METHOD_VIEW_CONTEXT_BREAKDOWN,
+            ),
         ];
-        for (outbound, (key, version, fold_method)) in requires.iter().zip(keys) {
+        for (outbound, (key, version, fold_method, view_method)) in requires.iter().zip(keys) {
             assert_eq!(outbound.service, "session-projections");
             assert_eq!(
                 outbound.method,
@@ -870,6 +945,11 @@ mod tests {
             assert_eq!(
                 outbound.payload["fold"],
                 json!({"service": SERVICE_NAME, "method": fold_method})
+            );
+            assert_eq!(
+                outbound.payload["view"],
+                json!({"service": SERVICE_NAME, "method": view_method}),
+                "each unit carries its wire view"
             );
         }
     }
@@ -1070,7 +1150,81 @@ mod tests {
     #[test]
     fn unknown_methods_fail_with_text() {
         let (mut state, _host) = linked_state(&[]);
-        let failure = state.serve(9, b"{}").expect_err("unknown method");
-        assert_eq!(failure, "unknown token-meter method 9");
+        // 9 is the `contextBreakdown` view arm, so the unknown probe sits past it.
+        let failure = state.serve(10, b"{}").expect_err("unknown method");
+        assert_eq!(failure, "unknown token-meter method 10");
+    }
+
+    /// Each unit's wire view crops the host state to its published fields
+    /// (dsh `wire.view`).
+    #[test]
+    fn the_token_views_crop_to_their_published_fields() {
+        let views = super::serve_view(
+            &serde_json::to_vec(&json!({
+                "state": {
+                    "totals": { "uncachedInputTokens": 3, "outputTokens": 4,
+                                "cacheReadTokens": 0, "cacheWriteTokens": 0 },
+                    "last": { "turn": 1, "step": 0, "buckets": {} },
+                },
+            }))
+            .expect("encode"),
+            |state| Ok(state.get("totals").cloned().unwrap_or(Value::Null)),
+        )
+        .expect("tokenUsage view");
+        let parsed: Value = serde_json::from_slice(&views).expect("json");
+        assert_eq!(parsed["value"]["outputTokens"], json!(4));
+        assert!(
+            parsed["value"].get("last").is_none(),
+            "the sample slot stays behind"
+        );
+
+        // contextPressure publishes the derived triple only.
+        let pressure = super::serve_view(
+            &serde_json::to_vec(&json!({
+                "state": {
+                    "pressureTokens": 100,
+                    "surfaceTokens": 250,
+                    "sampledSurfaceTokens": 200,
+                    "contextWindow": 8000,
+                    "claim": { "start": 1, "end": 2, "tokens": 9 },
+                },
+            }))
+            .expect("encode"),
+            |state| {
+                let parsed: crate::usage_projection::ContextPressureState =
+                    serde_json::from_value(state.clone()).expect("state");
+                serde_json::to_value(crate::projection::ContextPressureProjection::view(&parsed))
+                    .map_err(|error| format!("encode: {error}"))
+            },
+        )
+        .expect("contextPressure view");
+        let parsed: Value = serde_json::from_slice(&pressure).expect("json");
+        assert_eq!(parsed["value"]["pressureTokens"], json!(100));
+        assert_eq!(parsed["value"]["contextWindow"], json!(8000));
+        assert!(
+            parsed["value"].get("surfaceTokens").is_none(),
+            "host total stays behind"
+        );
+        assert!(
+            parsed["value"].get("claim").is_none(),
+            "the armed claim stays behind"
+        );
+
+        // contextBreakdown publishes the composition only.
+        let breakdown = super::serve_view(
+            &serde_json::to_vec(&json!({
+                "state": {
+                    "systems": [],
+                    "surfaceTokens": 12,
+                    "breakdown": { "systemTokens": 1, "toolsTokens": 2, "messageTokens": 3 },
+                },
+            }))
+            .expect("encode"),
+            |state| Ok(state.get("breakdown").cloned().unwrap_or(Value::Null)),
+        )
+        .expect("contextBreakdown view");
+        let parsed: Value = serde_json::from_slice(&breakdown).expect("json");
+        assert_eq!(parsed["value"]["messageTokens"], json!(3));
+        assert!(parsed["value"].get("systems").is_none());
     }
 }

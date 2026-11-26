@@ -1828,12 +1828,10 @@ fn projection_changed(state: &ShellState, payload: &Value) -> Result<String, Str
         return serde_json::to_string(&json!({ "delivered": false }))
             .map_err(|error| format!("projection reply encode: {error}"));
     };
-    // The delivery edge applies the client view (the dsh `wire.view` crop):
-    // the change event carries the host fold state, the browser frame
-    // carries the wire view (`plan` cropped, `goal` narrowed).
-    let value = payload.get("value").cloned().map_or(Value::Null, |value| {
-        fr_wire::delivery_view::client_view_of(key, &value)
-    });
+    // The change value is already the WIRE value: the registrant's own view
+    // endpoint produced it (the dsh `wire.view` executes on the owner
+    // side), so this edge must not crop again.
+    let value = payload.get("value").cloned().unwrap_or(Value::Null);
     let seq = payload.get("seq").cloned().unwrap_or(Value::Null);
     let frame = json!({
         "type": "projection",
@@ -3025,12 +3023,11 @@ mod tests {
             "the owner sees every session block"
         );
         // A projection change broadcasts a replacement frame to the stream.
-        // The event carries the host fold state; the delivered frame carries
-        // the client view (the `wire.view` crop at the delivery edge).
+        // The event already carries the WIRE value (the registrant's own view
+        // endpoint ran on the owner side), so the gateway relays it verbatim.
         let event = serde_json::json!({
             "sessionId": "sess-A", "key": "plan",
-            "value": { "active": true, "wanted": false, "running": null,
-                       "activeAtLastHeader": false }, "seq": 7
+            "value": { "active": true, "pending": true }, "seq": 7
         })
         .to_string();
         dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
@@ -3059,8 +3056,7 @@ mod tests {
         let _ = poll_frames(&state, &["c1"]); // drain the baseline
         let event = serde_json::json!({
             "sessionId": "sess-A", "key": "plan",
-            "value": { "active": true, "wanted": false, "running": null,
-                       "activeAtLastHeader": false }, "seq": 7
+            "value": { "active": true, "pending": true }, "seq": 7
         })
         .to_string();
         dispatch_on_event(&state, super::EVENT_PROJECTION_CHANGED, event.as_bytes());
@@ -3073,7 +3069,7 @@ mod tests {
         assert_eq!(
             frame["value"],
             serde_json::json!({ "active": true, "pending": true }),
-            "the client view crop: {frame}"
+            "the wire value relays verbatim: {frame}"
         );
         assert_eq!(frame["seq"], 7);
     }

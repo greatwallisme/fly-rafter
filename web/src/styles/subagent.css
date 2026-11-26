@@ -1,0 +1,331 @@
+/* Fly Rafter Web — subagent lineage face (W5-e-2).
+ *
+ * Geometry transcribed value-for-value from the dsh
+ * `packages/client/ui-subagent/src/client/SubagentHeaderLineage.module.css`
+ * (`.root` … `.refresh`), with the two class-name collisions resolved the way
+ * the sample resolves them: the lineage trigger/menu rows keep their own
+ * `sa*` names so the sample's `.subagentBadge`/`.subagentComposer` keep
+ * working unchanged, and the sample's own two rules stay in `roster.css`.
+ *
+ * The module maps CSS-Module class names to these semantic names 1:1
+ * (`.menu` -> `.saMenu`, `.row` -> `.saRow`, ...) — the same mapping rule the
+ * sample's README states for every other transplanted face. */
+
+/* ================= 谱系根（header 内的切换器容器） ================= */
+
+.saRoot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.saSwitcherRoot {
+  min-width: 0;
+  margin-left: 6px;
+}
+
+.saTrigger,
+.saSwitcherTrigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 3px 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.saTrigger {
+  gap: 4px;
+}
+
+.saSwitcherTrigger {
+  gap: 4px;
+  min-width: 0;
+  max-width: 244px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.saAncestorSwitcherTrigger {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
+}
+
+.saSwitcherTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saSwitcherTrigger svg {
+  flex: none;
+}
+
+.saActivitySlot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.saTrigger:hover,
+.saTrigger:focus-visible {
+  color: var(--dsw-alias-label-primary);
+}
+
+.saSwitcherTrigger:hover,
+.saSwitcherTrigger:focus-visible {
+  color: var(--dsw-alias-label-primary);
+}
+
+.saAncestorSwitcherTrigger:hover,
+.saAncestorSwitcherTrigger:focus-visible {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.saTrigger svg,
+.saSwitcherTrigger svg {
+  transition: transform 120ms ease;
+}
+
+.saTriggerOpen {
+  transform: rotate(180deg);
+}
+
+/* ================= 下拉目录（portal 到 body） ================= */
+
+.saMenu {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 336px;
+  max-width: min(400px, calc(100vw - 32px));
+  max-height: min(560px, calc(100vh - 140px));
+  padding: 4px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-lg);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+/* The menu skin rides a pseudo-element: `backdrop-filter` on the menu itself
+ * would make it the containing block for fixed descendants, re-anchoring any
+ * tooltip into the menu and clipping it through the hidden overflow. */
+.saMenu::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--dsw-specific-menu);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+}
+
+.saMenuBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.saNode {
+  position: relative;
+  min-width: 0;
+}
+
+.saMenuBody > .saNode {
+  margin-left: -2px;
+}
+
+.saRow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 7px 6px 9px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 17px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.saRow:hover > .saClickarea,
+.saRow:focus-visible > .saClickarea {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.saClickarea {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin: -6px -7px -6px;
+  padding: 6px 7px;
+  border-radius: var(--dsw-radius-md);
+}
+
+.saRowActivitySlot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 17px;
+}
+
+.saDisclosure,
+.saDisclosureSpace {
+  flex: none;
+  width: 14px;
+  height: 17px;
+}
+
+.saDisclosure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.saDisclosure svg {
+  width: 12px;
+  height: 12px;
+}
+
+.saDisclosure:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.saDisclosureOpen {
+  transform: rotate(90deg);
+}
+
+.saContent {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.saLabel,
+.saSummary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saLabel {
+  color: inherit;
+  font-weight: 400;
+}
+
+.saCurrentLabel {
+  font-weight: 600;
+}
+
+.saSummary,
+.saMetrics {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.saMetrics {
+  display: grid;
+  grid-template-rows: 17px 15px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.saChildren {
+  position: relative;
+  margin-left: 16px;
+  padding-left: 3px;
+}
+
+.saChildren::before,
+.saChildren > .saNode::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  border-left: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.saChildren::before {
+  top: -23px;
+  height: 23px;
+}
+
+.saChildren[aria-busy='true']::before {
+  content: none;
+}
+
+.saChildren > .saNode::before {
+  top: 0;
+  bottom: 0;
+  left: -3px;
+}
+
+.saChildren > .saNode:last-child::before {
+  bottom: auto;
+  height: 15px;
+}
+
+.saChildren > .saNode > .saRow::before {
+  content: '';
+  position: absolute;
+  top: 14px;
+  left: -3px;
+  width: 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.saNotice,
+.saError {
+  padding: 8px 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.saError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--dsw-alias-state-error-primary);
+}

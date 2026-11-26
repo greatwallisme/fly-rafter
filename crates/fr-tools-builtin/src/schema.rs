@@ -1983,6 +1983,42 @@ pub fn persistent_pwsh_parameters() -> Value {
         .expect("the frozen persistent pwsh table parses")
 }
 
+/// The `present` parameter table (the catalog-frozen base).
+///
+/// # Panics
+///
+/// Panics when the frozen catalog JSON drifts.
+#[must_use]
+pub fn present_parameters() -> Value {
+    serde_json::from_str(crate::catalog_gen::PRESENT_PARAMETERS_JSON)
+        .expect("the frozen present table parses")
+}
+
+/// The `present` output contract (the dsh `output.schema`: the turn the
+/// files were declared in plus the canonical file list).
+#[must_use]
+pub fn present_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "turn": { "type": "integer", "required": true },
+            "files": {
+                "type": "array",
+                "required": true,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "path": { "type": "string", "required": true },
+                        "description": { "type": "string" },
+                    },
+                },
+            },
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     /// The five session-query tables pin their catalog rows (Q97-A:

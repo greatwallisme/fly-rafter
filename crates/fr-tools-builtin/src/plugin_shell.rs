@@ -917,13 +917,7 @@ impl ProjectionCells {
     /// `ProjectionCheckpoint` contract, `val: structuredClone(cell.state)`:
     /// the host-side readers (the plan controller's narration/policy reads,
     /// the goal service's projection replay state) consume the same
-    /// state-of/checkpoint faces and need the host keys.
-    ///
-    /// The CLIENT view (the dsh `wire.view` crop: plan cropped to
-    /// `{active, pending}`, goal narrowed to the current projection) is
-    /// applied at the browser delivery edge — the web api's `view_rows`
-    /// projection — not here: cropping at the push would break those
-    /// in-host consumers (the 2026-11-26 code-review correction).
+    /// state-of/checkpoint faces and need the host keys).
     fn states(&self) -> std::collections::BTreeMap<&'static str, Value> {
         let mut states = std::collections::BTreeMap::new();
         states.insert(crate::todo::PROJECTION_KEY, self.todos.clone());
@@ -937,6 +931,40 @@ impl ProjectionCells {
             serde_json::to_value(&self.plan).unwrap_or_else(|_| json!({})),
         );
         states
+    }
+
+    /// The CLIENT views (the dsh `wire.view` crops) for the same four keys.
+    ///
+    /// They ride every push next to the internal states: the relay must
+    /// never call back into this activation to compute a view — that would
+    /// be an owner → relay → owner instance-lock cycle (`reentrancy_cycle`).
+    /// dsh computes `wire.view` in the registrant for the same reason; here
+    /// the value rides the push instead of a callback, which is the only
+    /// structural difference.
+    fn views(&self) -> std::collections::BTreeMap<&'static str, Value> {
+        let mut views = std::collections::BTreeMap::new();
+        // `todos`: `view: state => state`.
+        views.insert(crate::todo::PROJECTION_KEY, self.todos.clone());
+        // `goal`: `view: state => state.current`.
+        views.insert(
+            crate::goal::PROJECTION_KEY,
+            self.goal
+                .to_value()
+                .get("current")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        // `userQuestions`: `view: state => state.questions`.
+        views.insert(
+            crate::user_questions::PROJECTION_KEY,
+            serde_json::to_value(&self.questions.questions).unwrap_or_else(|_| json!({})),
+        );
+        // `plan`: the `{active, pending}` crop.
+        views.insert(
+            crate::plan_mode::PROJECTION_KEY,
+            crate::plan_mode::wire_view(&self.plan),
+        );
+        views
     }
 }
 
@@ -1041,6 +1069,7 @@ fn declare_change_event(link: &HostLink) -> Option<()> {
                 crate::todo::CHANGE_EVENT,
                 crate::goal::CHANGE_EVENT,
                 crate::plan_mode::CHANGE_EVENT,
+                crate::present_tool::PRESENTED_EVENT,
             ]
         }))
         .ok()?
@@ -1323,16 +1352,26 @@ fn register_sections(link: &HostLink) -> Option<()> {
 /// prompt-assembly ring stays cut). (The `workingDirectory` projection
 /// registers in its owner plugin since 18d.)
 fn register_projection(link: &HostLink) -> Option<()> {
-    for (key, version) in [
-        (crate::todo::PROJECTION_KEY, crate::todo::STATE_VERSION),
-        (crate::goal::PROJECTION_KEY, crate::goal::STATE_VERSION),
+    for (key, version, view) in [
+        (
+            crate::todo::PROJECTION_KEY,
+            crate::todo::STATE_VERSION,
+            crate::service::METHOD_TODOS_VIEW,
+        ),
+        (
+            crate::goal::PROJECTION_KEY,
+            crate::goal::STATE_VERSION,
+            crate::service::METHOD_GOAL_VIEW,
+        ),
         (
             crate::user_questions::PROJECTION_KEY,
             crate::user_questions::STATE_VERSION,
+            crate::service::METHOD_USER_QUESTIONS_VIEW,
         ),
         (
             crate::plan_mode::PROJECTION_KEY,
             crate::plan_mode::STATE_VERSION,
+            crate::service::METHOD_PLAN_VIEW,
         ),
     ] {
         step(
@@ -1342,6 +1381,7 @@ fn register_projection(link: &HostLink) -> Option<()> {
             serde_json::to_vec(&json!({
                 "key": key,
                 "stateVersion": version,
+                "view": { "service": crate::service::SERVICE_NAME, "method": view },
             }))
             .ok()?
             .as_slice(),
@@ -1380,6 +1420,7 @@ fn push_projection_states(
     seq: i64,
     seeded: Option<&Value>,
 ) -> Option<()> {
+    let views = cells.views();
     for (key, state) in cells.states() {
         let row_seq = seeded
             .and_then(|rows| rows.get(key))
@@ -1390,6 +1431,7 @@ fn push_projection_states(
             "id": id,
             "key": key,
             "state": state,
+            "view": views.get(key).cloned().unwrap_or(Value::Null),
             "seq": row_seq,
         }))
         .ok()?;
@@ -1664,6 +1706,16 @@ fn register_tools(
         serde_json::to_vec(&todo_write_registration())
             .ok()?
             .as_slice(),
+    )?;
+    // The deliverables declaration tool (dsh `tool-present`, the M5 web
+    // face; PRD 19.2 entry 60). The partial-face precedent: exclusive
+    // scheduling, no presentResult/presentationMeta — the dsh source
+    // declares neither, only an `output.render`.
+    step(
+        link,
+        fr_wire::services::tools::SERVICE_NAME,
+        fr_wire::services::tools::METHOD_REGISTER,
+        serde_json::to_vec(&present_registration()).ok()?.as_slice(),
     )?;
     // The three goal controls (dsh `tool-goal`; the same partial-face
     // shape: exclusive scheduling, no presentResult/presentationMeta,
@@ -2722,6 +2774,82 @@ pub fn todo_write_registration() -> Value {
     })
 }
 
+/// The `present` registration row (dsh `tool-present` `defineTool`,
+/// call-for-call).
+///
+/// No `isConcurrencySafe` key (the fail-closed exclusive default), no
+/// presentCall/presentResult/presentationMeta endpoints (the dsh source
+/// declares none — it supplies only an `output.render`).
+#[must_use]
+pub fn present_registration() -> Value {
+    json!({
+        "name": "present",
+        "description": crate::catalog_gen::PRESENT_DESCRIPTION,
+        "parameters": crate::schema::present_parameters(),
+        "output": {
+            "schema": crate::schema::present_output_schema(),
+            "render": {
+                "service": crate::service::SERVICE_NAME,
+                "method": crate::service::METHOD_PRESENT_RENDER,
+            },
+        },
+        "execute": {
+            "service": crate::service::SERVICE_NAME,
+            "method": crate::service::METHOD_PRESENT_EXECUTE,
+        },
+    })
+}
+
+/// The present tool's wire seams: the working-directory ensure (the
+/// composed `'working-directory'` service), the projection relay read
+/// (the open-turn gate), and the durable `deliverables/presented`
+/// append. The three faces reuse the existing wire seals rather than
+/// re-encoding their payloads.
+struct WirePresentSeams {
+    link: HostLink,
+}
+
+impl crate::present_tool::PresentSeams for WirePresentSeams {
+    fn working_directory_ensure(&self, agent: &str) -> Result<String, String> {
+        let mut payload = json!({ "agent": agent });
+        let _ = &mut payload;
+        let bytes = serde_json::to_vec(&payload)
+            .map_err(|error| format!("working-directory encode failed: {error}"))?;
+        let reply = self
+            .link
+            .require(
+                fr_wire::services::working_directory::SERVICE_NAME,
+                fr_wire::services::working_directory::METHOD_ENSURE,
+                &bytes,
+            )
+            .map_err(|detail| fr_wire::outbound::error_message(&detail))?;
+        let parsed: Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("working-directory decode failed: {error}"))?;
+        parsed
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "working-directory ensure answered no cwd".to_owned())
+    }
+
+    fn projection_state(&self, session: &str, key: &str) -> Result<Option<Value>, String> {
+        <WireGoalSeams as crate::goal_service::GoalSeams>::projection_state(
+            &WireGoalSeams { link: self.link },
+            session,
+            key,
+        )
+    }
+
+    fn append(&self, session: &str, event_type: &str, data: &Value) -> Result<(), String> {
+        crate::todo::SessionAppend::append(
+            &WireSessionAppend { link: self.link },
+            session,
+            event_type,
+            data,
+        )
+    }
+}
+
 /// Registers the two capped-result spill listeners (dsh
 /// `ctx.on('tools/post-execute')` in the apply functions; the fr
 /// tools-pipeline registration face).
@@ -2962,6 +3090,11 @@ impl BuiltinState {
             Some(crate::web_tools::BAKED_SEARCH_PROVIDER.to_owned()),
             Some(crate::web_tools::BAKED_FETCH_PROVIDER.to_owned()),
             Some(std::sync::Arc::clone(&skills)),
+            crate::present_tool::PresentTool::new(
+                crate::present_tool::DEFAULT_MAX_FILES,
+                std::sync::Arc::clone(&fs),
+                Box::new(WirePresentSeams { link }),
+            ),
         )
         .ok()?;
 
@@ -5088,6 +5221,9 @@ mod tests {
             "job_kill",
             "job_list",
             "job_output",
+            // `present` is the M5 web deliverables declaration (PRD 19.2
+            // entry 60 lifts the 19.1 exclusion for this entry).
+            "present",
             "pwsh",
             "read",
             "read_image",
@@ -5136,6 +5272,8 @@ mod tests {
             })
             .map(|(_, _, payload)| payload["name"].as_str().expect("registration name"))
             .collect();
+        // `present` left this list in W5-e: PRD 19.2 entry 60 lifts the
+        // 19.1 exclusion so the M5 web deliveries card has a producer.
         for excluded in [
             "ralph",
             "workflow",
@@ -5144,7 +5282,6 @@ mod tests {
             "wait_agent",
             "stagehand",
             "create_worktree",
-            "present",
             "plugin_market",
         ] {
             assert!(
@@ -5333,16 +5470,26 @@ mod tests {
             calls.clone()
         };
         assert_eq!(recorded.len(), 4, "four foldless registers");
-        for (index, (key, version)) in [
-            (crate::todo::PROJECTION_KEY, crate::todo::STATE_VERSION),
-            (crate::goal::PROJECTION_KEY, crate::goal::STATE_VERSION),
+        for (index, (key, version, view)) in [
+            (
+                crate::todo::PROJECTION_KEY,
+                crate::todo::STATE_VERSION,
+                crate::service::METHOD_TODOS_VIEW,
+            ),
+            (
+                crate::goal::PROJECTION_KEY,
+                crate::goal::STATE_VERSION,
+                crate::service::METHOD_GOAL_VIEW,
+            ),
             (
                 crate::user_questions::PROJECTION_KEY,
                 crate::user_questions::STATE_VERSION,
+                crate::service::METHOD_USER_QUESTIONS_VIEW,
             ),
             (
                 crate::plan_mode::PROJECTION_KEY,
                 crate::plan_mode::STATE_VERSION,
+                crate::service::METHOD_PLAN_VIEW,
             ),
         ]
         .into_iter()
@@ -5358,7 +5505,11 @@ mod tests {
             );
             assert_eq!(
                 recorded[index].2,
-                serde_json::json!({ "key": key, "stateVersion": version })
+                serde_json::json!({
+                    "key": key,
+                    "stateVersion": version,
+                    "view": { "service": crate::service::SERVICE_NAME, "method": view },
+                })
             );
             assert!(
                 recorded[index].2.get("fold").is_none(),
@@ -5459,11 +5610,11 @@ mod tests {
         assert!(s2_empty, "the new session starts from empty cells");
     }
 
-    /// The push values are the units' INTERNAL fold states (the dsh
-    /// `ProjectionCheckpoint` contract): the host-side readers (the plan
-    /// controller, the goal service) consume the same cells. The browser
-    /// sees the client views through the delivery-edge crop
-    /// (`fr_wire::delivery_view`), never directly.
+    /// The push carries both the units' INTERNAL fold states (the dsh
+    /// `ProjectionCheckpoint` contract — the host-side readers, the plan
+    /// controller and the goal service, consume the same cells) and each
+    /// unit's CLIENT view (the dsh `wire.view` crop), because the relay may
+    /// never call back into this activation to compute a view.
     #[test]
     fn the_push_values_are_the_host_fold_states() {
         let cells = super::ProjectionCells {
@@ -5525,6 +5676,64 @@ mod tests {
                 .and_then(|value| value.get("current")),
             Some(&serde_json::Value::Null),
             "a cleared goal folds to current null"
+        );
+    }
+
+    /// The push's companion view map carries the dsh `wire.view` crops: the
+    /// plan `{active, pending}` pair, the goal's `current` or null, the
+    /// questions view, and the todos list unchanged.
+    #[test]
+    fn the_push_views_are_the_client_crops() {
+        let cells = super::ProjectionCells {
+            todos: serde_json::json!([{ "content": "a", "status": "pending" }]),
+            goal: crate::goal::GoalProjectionState {
+                current: Some(crate::goal::GoalProjection {
+                    goal: crate::goal::GoalSnapshot {
+                        id: "goal-1".to_owned(),
+                        revision: 2,
+                        objective: "ship".to_owned(),
+                        phase: "active".to_owned(),
+                        max_goal_rounds: 8,
+                        blocked_reason: None,
+                    },
+                    rounds_started: 1,
+                    created_at: 10,
+                    updated_at: 20,
+                }),
+                seen_goal_ids: vec!["goal-0".to_owned()],
+                failure: None,
+            },
+            questions: crate::user_questions::FoldState::default(),
+            plan: crate::plan_mode::PlanUnitState {
+                active: true,
+                wanted: Some(false),
+                running: None,
+                active_at_last_header: Some(true),
+            },
+        };
+        let views = cells.views();
+        assert_eq!(
+            views.get(crate::plan_mode::PROJECTION_KEY),
+            Some(&serde_json::json!({ "active": true, "pending": true })),
+            "plan views to the pending pair"
+        );
+        let goal_view = views.get(crate::goal::PROJECTION_KEY).expect("goal view");
+        assert_eq!(goal_view["goal"]["id"], serde_json::json!("goal-1"));
+        assert!(
+            goal_view.get("seenGoalIds").is_none(),
+            "the goal view is `current`, not the host bookkeeping: {goal_view}"
+        );
+        let questions = views
+            .get(crate::user_questions::PROJECTION_KEY)
+            .expect("questions view");
+        assert!(
+            questions.get("questions").is_none() && questions.get("timed").is_none(),
+            "the questions view is the questions view itself, not the fold state: {questions}"
+        );
+        assert_eq!(
+            views.get(crate::todo::PROJECTION_KEY),
+            Some(&serde_json::json!([{ "content": "a", "status": "pending" }])),
+            "todos views to the fold state itself"
         );
     }
 

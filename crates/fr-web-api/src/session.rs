@@ -133,6 +133,13 @@ fn require_string(args: &Value, field: &str) -> Result<String, RpcResult> {
 // ---- reads -----------------------------------------------------------
 
 /// Reads the visible stored-session rows (the dsh `ApiSessionList.list`).
+///
+/// Every persisted session is listed, subagent children included: dsh's
+/// `list` never filters by origin (only sessions without a `cwd` are
+/// skipped), and the browser hides child rows itself
+/// (`sessionVisible: session.origin === 'subagent' -> false`). The child
+/// rows are what lets the sidebar resolve a child's parent title and what
+/// makes a child selectable as a read-only addressed conversation.
 fn list(services: &dyn Services) -> RpcResult {
     let Ok(listing) = services.call(
         session_persistence::SERVICE_NAME,
@@ -154,9 +161,9 @@ fn list(services: &dyn Services) -> RpcResult {
         let Some(session_id) = header.get("id").and_then(Value::as_str) else {
             continue;
         };
-        // The list surface carries ordinary sessions; a subagent child is a
-        // read-only descendant the timeline surfaces through its trace.
-        if header.get("origin").and_then(Value::as_str) == Some("subagent") {
+        // dsh `list` skips a record without a cwd: such a row has no
+        // display title and no workspace to attach to.
+        if header.get("cwd").is_none_or(Value::is_null) {
             continue;
         }
         let updated_at = header
@@ -423,9 +430,13 @@ fn projections(services: &dyn Services, args: &Value) -> RpcResult {
 }
 
 /// Runs the projection registry's `view` over stored rows and returns the
-/// `(values, asOfSeq)` pair when non-empty. The values pass through the
-/// client-view crop (the dsh `viewCell` delivery edge): the registry holds
-/// host fold states, the browser sees the wire views.
+/// `(values, asOfSeq)` pair when non-empty.
+///
+/// The registry's `view` face already serves each unit's WIRE value: the
+/// registrant's own view endpoint executes on the owner side (the dsh
+/// `viewCell`), so nothing here may crop again — a second crop would
+/// re-derive `plan` from an already-cropped `{active, pending}` and answer
+/// `pending: false` for every value.
 fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i64)> {
     let rows = rows.filter(|value| value.is_object())?;
     let reply = services
@@ -439,18 +450,11 @@ fn view_rows(services: &dyn Services, rows: Option<&Value>) -> Option<(Value, i6
     if values.as_object().is_some_and(serde_json::Map::is_empty) {
         return None;
     }
-    let mut viewed = serde_json::Map::new();
-    for (key, value) in values.as_object().expect("checked object") {
-        viewed.insert(
-            key.clone(),
-            fr_wire::delivery_view::client_view_of(key, value),
-        );
-    }
     let as_of = reply
         .get("asOfSeq")
         .and_then(Value::as_i64)
         .unwrap_or_default();
-    Some((Value::Object(viewed), as_of))
+    Some((values.clone(), as_of))
 }
 
 /// Builds the browser model catalog (the dsh `buildModelCatalog`).
@@ -1781,15 +1785,25 @@ fn is_subagent_address(address: Option<&Value>) -> bool {
     reason = "RpcResult is the wire error document; boxing it would only relocate the same bytes"
 )]
 fn validate_address(
-    _services: &dyn Services,
+    services: &dyn Services,
     address: Option<&Value>,
     header: &Value,
     session_id: &str,
 ) -> Result<(), RpcResult> {
-    // A non-subagent address needs no parent check.
-    let Some(address) = address.filter(|_| is_subagent_address(address)) else {
+    // A plain session address must not name a child: the timeline read
+    // routes children through their durable parent (the dsh
+    // `session/agent-busy` arm with the `use subagent delivery` reason).
+    if !is_subagent_address(address) {
+        if header.get("origin").and_then(Value::as_str) == Some("subagent") {
+            return Err(failure(
+                "session/agent-busy",
+                "subagent Sessions require their durable parent address",
+                json!({ "reason": "use subagent delivery for this child session" }),
+            ));
+        }
         return Ok(());
-    };
+    }
+    let address = address.expect("a subagent address is present");
     let parent = address
         .get("parentSessionId")
         .and_then(Value::as_str)
@@ -1804,6 +1818,40 @@ fn validate_address(
             "subagent does not belong to the supplied parent",
             json!({ "childSessionId": session_id }),
         ));
+    }
+    // The descriptor identity gates the rest (dsh `validateAddress`): a
+    // corrupt or unsupported descriptor answers the catalogue diagnostic,
+    // and a stated mode must match the identity's.
+    let identity = services
+        .call(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            &json!({ "id": session_id, "key": "subagent" }),
+        )
+        .ok()
+        .and_then(|reply| reply.get("state").cloned())
+        .unwrap_or(Value::Null);
+    if identity.is_null() {
+        return Err(failure(
+            "subagent/catalog-diagnostic",
+            "subagent descriptor is corrupt",
+            json!({
+                "parentSessionId": parent,
+                "childSessionId": session_id,
+                "reason": "corrupt",
+            }),
+        ));
+    }
+    if let Some(identity) = identity.as_object() {
+        let mode = address.get("mode").and_then(Value::as_str);
+        let identity_mode = identity.get("mode").and_then(Value::as_str);
+        if mode.is_some_and(|mode| mode != "unknown" && Some(mode) != identity_mode) {
+            return Err(failure(
+                "subagent/unauthorized",
+                "subagent mode does not match the supplied address",
+                json!({ "childSessionId": session_id }),
+            ));
+        }
     }
     Ok(())
 }

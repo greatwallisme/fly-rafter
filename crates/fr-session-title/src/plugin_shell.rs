@@ -239,6 +239,10 @@ impl ShellState {
                     "service": session_title::SERVICE_NAME,
                     "method": session_title::METHOD_FOLD_TITLE,
                 },
+                "view": {
+                    "service": session_title::SERVICE_NAME,
+                    "method": session_title::METHOD_VIEW_TITLE,
+                },
             }),
         )
         .map_err(|error| format!("session-title projection register failed: {error}"))?;
@@ -323,6 +327,10 @@ impl ShellState {
             }
             session_title::METHOD_FOLD_TITLE => Self::fold_title(&request)?,
             session_title::METHOD_FOLD_TITLE_INPUT => Self::fold_title_input(&request)?,
+            // dsh `view: state => state`.
+            session_title::METHOD_VIEW_TITLE => json!({
+                "value": request.get("state").cloned().unwrap_or(Value::Null),
+            }),
             other => return Err(format!("unknown session-title method {other}")),
         };
         serde_json::to_vec(&reply)

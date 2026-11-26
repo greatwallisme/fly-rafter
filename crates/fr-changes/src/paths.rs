@@ -258,18 +258,13 @@ mod tests {
 
     #[test]
     fn canonical_path_falls_back_through_the_nearest_existing_ancestor() {
-        let scratch = std::env::temp_dir().join(format!(
-            "fr-changes-paths-{}-{}",
-            std::process::id(),
-            uuid_like()
-        ));
-        let nested = scratch.join("missing/dir/file.txt");
+        let scratch = crate::scratch::TempDir::create("fr-changes-paths-");
+        let nested = scratch.path().join("missing/dir/file.txt");
         let canonical = canonical_path(&nested.to_string_lossy());
         // The existing prefix resolves (possibly through a symlinked
         // temp root); the missing tail rides verbatim.
         assert!(canonical.ends_with("missing/dir/file.txt"));
         assert!(canonical.contains("fr-changes-paths"));
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -284,16 +279,10 @@ mod tests {
                 .iter()
                 .any(|root| root == &std::env::temp_dir().to_string_lossy())
         );
-        let scratch = std::env::temp_dir().join(format!(
-            "fr-changes-tmp-{}-{pid}",
-            uuid_like(),
-            pid = std::process::id()
-        ));
-        std::fs::create_dir_all(&scratch).expect("scratch dir creates");
-        let path = scratch.join("x.txt");
+        let scratch = crate::scratch::TempDir::create("fr-changes-tmp-");
+        let path = scratch.path().join("x.txt");
         assert!(is_temporary_path(&path.to_string_lossy(), &roots));
         assert!(!is_temporary_path("/repo/x.txt", &roots));
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -321,15 +310,5 @@ mod tests {
         assert_eq!(compare_display("../a", "b"), Ordering::Less);
         assert_eq!(compare_display("a.txt", "a.txt"), Ordering::Equal);
         assert_eq!(compare_display("z.txt", "a.txt"), Ordering::Greater);
-    }
-
-    /// A short unique suffix without pulling the uuid crate into this
-    /// module's tests.
-    fn uuid_like() -> String {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_nanos())
-            .unwrap_or_default();
-        format!("{now:x}")
     }
 }

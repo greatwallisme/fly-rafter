@@ -23,7 +23,6 @@ pub mod base64;
 pub mod call_config;
 pub mod content;
 pub mod context;
-pub mod delivery_view;
 pub mod event;
 pub mod ids;
 pub mod mcp;

@@ -32,6 +32,10 @@ use crate::wire::CHANGE_EVENT;
 
 /// The projection key (dsh `workingDirectory`).
 pub const PROJECTION_KEY: &str = "workingDirectory";
+
+/// Method selector: the `workingDirectory` projection's wire view
+/// (`{state}` → `{value}`; dsh `view: state => state`).
+pub const METHOD_VIEW: u32 = fr_wire::services::working_directory::METHOD_VIEW;
 /// The projection format version (dsh `stateVersion: 1`).
 pub const STATE_VERSION: u64 = 1;
 

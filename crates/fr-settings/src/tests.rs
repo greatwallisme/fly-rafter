@@ -4,7 +4,7 @@
 //! conflict, the describe idempotence, and the open-document gate.
 
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -14,15 +14,14 @@ use crate::document::{
     replace_change, update_change,
 };
 
-/// One temp fr home per test (removed on drop; the fr-config `TempHome`
-/// precedent at the module level since the shell's own tests need one too).
-static TEST_HOME_ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let root = std::env::temp_dir().join(format!("fr-settings-tests-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("temp root");
-    root
-});
-
+/// A fresh fr home directory; removed when the guard drops.
+///
+/// Each home lives directly under the platform temp directory in its own
+/// uniquely named directory — there is no shared parent. A `LazyLock` parent
+/// would never be dropped (a static's value is not finalized at process
+/// exit), so the shared root would outlive every run as an empty shell under
+/// the platform temp directory (the `fr-settings-tests-*` residue the
+/// `residue` gate reads).
 /// A fresh home directory; removed when the guard drops.
 struct TempHome {
     dir: PathBuf,
@@ -30,7 +29,11 @@ struct TempHome {
 
 impl TempHome {
     fn new(label: &str) -> Self {
-        let dir = TEST_HOME_ROOT.join(format!("{label}-{}", uuid_like()));
+        let dir = std::env::temp_dir().join(format!(
+            "fr-settings-tests-{}-{label}-{}",
+            std::process::id(),
+            uuid_like()
+        ));
         std::fs::create_dir_all(&dir).expect("mkdir");
         Self { dir }
     }

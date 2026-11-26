@@ -22,6 +22,9 @@ use std::sync::Arc;
 use dougong_abi::{HostExports, STATUS_CAPACITY, STATUS_FAILED, STATUS_OK, write_out};
 use serde_json::{Value, json};
 
+/// The projection's wire view selector (re-exported for the shell tests
+/// that pin the registration shape).
+pub use crate::core::METHOD_VIEW;
 use crate::core::{ColdLog, ProjectionState, WorkingDirectories, fold_from};
 use crate::outbound::{
     Outbound, WireAgentInject, WireSessionLog, declare_change_event, register_context,
@@ -112,6 +115,9 @@ impl ShellState {
                 json!({ "cwd": self.domain.ensure(agent)? })
             }
             METHOD_FOLD => json!({ "state": fold_log(&request) }),
+            crate::core::METHOD_VIEW => json!({
+                "value": request.get("state").cloned().unwrap_or(Value::Null),
+            }),
             METHOD_CONTEXT_TEXT => {
                 // dsh reads `context.agent.session`; the assemble context
                 // carries it as `sessionId`, while direct callers may pass

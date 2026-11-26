@@ -1742,6 +1742,40 @@ pub const PLUGIN_MANAGER_PARAMETERS_JSON: &str = r#"{
   ]
 }"#;
 
+/// The `present` tool description (catalog-verbatim).
+pub const PRESENT_DESCRIPTION: &str = r"Declare existing files as final deliverables for the user. Use it when the user needs a separate file, especially Office documents, spreadsheets, and slide decks; prefer your final response when that suffices. The user opens the current files; their contents are not copied.";
+
+/// The `present` parameter table (the json block, verbatim).
+pub const PRESENT_PARAMETERS_JSON: &str = r#"{
+  "type": "object",
+  "properties": {
+    "files": {
+      "type": "array",
+      "description": "Usually the 1-2 most important deliverables; at most 4 per call.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path of an existing regular file. Relative paths use the Session working directory."
+          },
+          "description": {
+            "type": "string",
+            "description": "Brief description for the user."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  "required": [
+    "files"
+  ]
+}"#;
+
 /// The persistent `bash` tool description (catalog-verbatim; the dsh `@deepseek-ai/dsh-tool-bash-persistent` package section).
 pub const BASH_PERSISTENT_DESCRIPTION: &str = r"Run commands in a persistent bash shell. State, including the current directory and exported environment variables, persists across calls for this agent.";
 

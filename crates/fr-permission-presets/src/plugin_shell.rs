@@ -567,6 +567,7 @@ impl ShellState {
             "key": PROJECTION_KEY,
             "stateVersion": PROJECTION_STATE_VERSION,
             "fold": { "service": service::SERVICE_NAME, "method": service::METHOD_FOLD },
+            "view": { "service": service::SERVICE_NAME, "method": service::METHOD_VIEW },
         });
         let bytes = serde_json::to_vec(&registration).ok()?;
         link.require(
@@ -1155,6 +1156,7 @@ mod tests {
                 "key": "permissions",
                 "stateVersion": 2,
                 "fold": { "service": "permission-presets", "method": 2 },
+                "view": { "service": "permission-presets", "method": 4 },
             })
         );
     }

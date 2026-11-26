@@ -154,6 +154,12 @@ pub trait SessionSeam: Send + Sync {
 /// # Errors
 ///
 /// The probe failure when it is not the detach refusal.
+///
+/// Compiled under the plugin export arm (the only production caller) and
+/// under tests, where the pin exercises the rule directly; a consumer that
+/// links this crate as a plain rlib without the export feature has no
+/// liveness probe at all.
+#[cfg(any(feature = "plugin-export", test))]
 pub(crate) fn classify_liveness(answer: Result<(), String>) -> Result<bool, String> {
     match answer {
         Ok(()) => Ok(true),

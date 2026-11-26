@@ -8,7 +8,9 @@ const repo = fileURLToPath(new URL('../../', import.meta.url))
 const repoUrl = pathToFileURL(repo)
 const read = (p: string): string => readFileSync(new URL(p, repoUrl), 'utf8')
 
-/** The seven stylesheets copied verbatim from the sample page (appendix v3 §10). */
+/** The seventeen stylesheets copied verbatim from the sample page
+ * (W5-e-0a: six token sheets, the shell `theme.css`, and the ten component
+ * sheets the sample `index.html` links). */
 const SAMPLE_SHEETS = [
   'tokens.css',
   'dsh-base.css',
@@ -17,6 +19,33 @@ const SAMPLE_SHEETS = [
   'dsh-corner-shape.css',
   'dsh-focus.css',
   'theme.css',
+  'layout.css',
+  'sidebar.css',
+  'conversation.css',
+  'chat.css',
+  'composer.css',
+  'tool.css',
+  'blocks.css',
+  'logview.css',
+  'modals.css',
+  'roster.css',
+] as const
+
+/** The sample `index.html` link order: six selectors are declared in two
+ * sheets, and CSS resolves them by source order. */
+const SAMPLE_LINK_ORDER = [
+  'tokens.css',
+  'theme.css',
+  'layout.css',
+  'sidebar.css',
+  'conversation.css',
+  'chat.css',
+  'composer.css',
+  'tool.css',
+  'blocks.css',
+  'logview.css',
+  'modals.css',
+  'roster.css',
 ] as const
 
 /** The nine spec-pinned devDependencies (REQ-FR-WEB-FRONTEND-1, verbatim). */
@@ -45,13 +74,34 @@ describe('sample-source contract (REQ-FR-WEB-FRONTEND-2)', () => {
     const main = read('web/src/main.tsx')
     expect(main).toContain("getElementById('root')")
     expect(main).toContain('createRoot')
-    // Every token sheet is imported by the entry, in sample order.
+    // Every sampled sheet is imported by the entry.
     for (const name of SAMPLE_SHEETS) {
       expect(main).toContain(`./styles/${name}`)
     }
     const html = read('web/index.html')
     expect(html).toContain('<div id="root"></div>')
     expect(html).toContain('/src/main.tsx')
+  })
+
+  it('preserves_the_sample_stylesheet_order', () => {
+    const main = read('web/src/main.tsx')
+    const imported = main
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("import './styles/"))
+      .map((line) => line.slice("import './styles/".length, -1))
+    const orderOf = (name: string): number => imported.indexOf(name)
+    const positions = SAMPLE_LINK_ORDER.map(orderOf)
+    expect(positions).not.toContain(-1)
+    for (let index = 1; index < positions.length; index += 1) {
+      expect(positions[index], `${SAMPLE_LINK_ORDER[index]} sample order`).toBeGreaterThan(positions[index - 1])
+    }
+    // The slice-transcribed sheets follow the sample ones so their
+    // roster-derived rules win over the declarations they duplicate.
+    const lastSample = orderOf('roster.css')
+    for (const name of ['plan-goal.css', 'schedule.css', 'terminal-jobs.css']) {
+      expect(orderOf(name), `${name} after the sample sheets`).toBeGreaterThan(lastSample)
+    }
   })
 })
 

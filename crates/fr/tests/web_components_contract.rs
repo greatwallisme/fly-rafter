@@ -1022,3 +1022,130 @@ fn the_web_components_contract_pins_the_job_menu_anchors() {
         );
     }
 }
+
+/// The subagent read face (W5-e-2): the lineage switcher, the read-only
+/// composer and the wire calls all carry the dsh faces and the sample's
+/// copy verbatim.
+#[test]
+fn the_web_components_contract_pins_the_subagent_face_anchors() {
+    let lineage = read_web("src/components/SubagentLineage.tsx");
+    for anchor in [
+        "saRoot",
+        "saSwitcherTrigger",
+        "saSwitcherTitle",
+        "saTrigger",
+        "saTriggerOpen",
+        "saMenu",
+        "saMenuBody",
+        "saNode",
+        "saRow",
+        "saClickarea",
+        "saRowActivitySlot",
+        "saDisclosure",
+        "saContent",
+        "saLabel",
+        "saCurrentLabel",
+        "saSummary",
+        "subagentComposer",
+        "subagentBadge",
+        "子智能体会话",
+        "切换子智能体：",
+        "个子智能体",
+        "正在加载子智能体…",
+        "一次性任务不支持后续消息",
+        "读取子会话后才能确定是否可继续",
+        "父会话当前不在线",
+        "subagentCatalog",
+    ] {
+        assert!(
+            lineage.contains(anchor),
+            "the subagent lineage component carries the sample anchor {anchor}"
+        );
+    }
+    let api = read_web("src/api/subagents.ts");
+    for anchor in [
+        "subagents/prompt",
+        "subagents/interruptByParent",
+        "SubagentPromptRequest",
+        "SubagentCatalogEntry",
+        "continuable",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the subagents api names the wire face {anchor}"
+        );
+    }
+    // The catalogue projection wire shape (one entry per direct child), which
+    // only exists because the registry now serves the owner-side view.
+    assert!(
+        api.contains("createdAt") && api.contains("catalogueOf"),
+        "the subagents api decodes the catalogue wire rows"
+    );
+    let stylesheet = read_web("src/styles/subagent.css");
+    assert!(
+        stylesheet.contains(".saSwitcherTrigger") && stylesheet.contains(".saChildren"),
+        "the subagent stylesheet carries the dsh lineage geometry"
+    );
+    // The sidebar hides child rows (the dsh `sessionVisible`).
+    let sidebar = read_web("src/components/Sidebar.tsx");
+    assert!(
+        sidebar.contains("origin !== 'subagent'"),
+        "the sidebar filters subagent rows out of the session list"
+    );
+}
+
+/// The catalogue decoder accepts only wire-shaped rows: the pre-view host
+/// fold shape (`{inheritedEventCount, head}`) must never decode as a
+/// catalogue, and an unknown mode is dropped rather than rendered.
+#[test]
+fn the_web_components_contract_decodes_only_catalogue_shaped_rows() {
+    let api = read_web("src/api/subagents.ts");
+    for anchor in [
+        "export function catalogueOf",
+        "export function joinActivity",
+        "export function rowLabel",
+        // The three decodable modes plus the projection's own `unknown` arm.
+        "'one-shot'",
+        "'continuable'",
+        "'external'",
+        "'unknown'",
+        "Array.isArray(value)",
+        "typeof createdAt !== 'number'",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the catalogue decoder carries the shape gate {anchor}"
+        );
+    }
+    // A `throw`-free fallback to the id keeps a label-less row addressable.
+    assert!(
+        api.contains("return entry.label ?? entry.id"),
+        "a label-less row keeps its id as the display label"
+    );
+}
+
+/// The read-only composer's three arms carry the dsh copy verbatim, and the
+/// selector that drives it is keyed on the identity projection alone.
+#[test]
+fn the_web_components_contract_pins_the_read_only_composer_copy() {
+    let lineage = read_web("src/components/SubagentLineage.tsx");
+    for anchor in [
+        "一次性任务不支持后续消息，可在这里查看完整执行记录。",
+        "读取子会话后才能确定是否可继续。",
+        "父会话当前不在线，重新打开父会话后即可继续发送消息。",
+    ] {
+        assert!(
+            lineage.contains(anchor),
+            "the read-only composer carries the dsh copy {anchor}"
+        );
+    }
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("readOnlyReasonOf") && app.contains("identity === null"),
+        "the composer owner is keyed on the identity projection"
+    );
+    assert!(
+        app.contains("mode === 'one-shot'"),
+        "a one-shot identity claims the read-only composer"
+    );
+}

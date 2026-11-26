@@ -23,12 +23,14 @@ fn repo_root() -> &'static Path {
 
 fn read(relative: &str) -> String {
     std::fs::read_to_string(repo_root().join(relative))
-        .unwrap_or_else(|error| panic!("test fixture read {relative}: {error}"))
+        .unwrap_or_else(|error| format!("<unreadable {relative}: {error}>"))
 }
 
 /// The stylesheets copied verbatim from the sample page (appendix v3 §10):
-/// six token sheets plus the shell `theme.css`.
-const SAMPLE_SHEETS: [&str; 7] = [
+/// six token sheets, the shell `theme.css`, and the ten component sheets the
+/// sample `index.html` links (W5-e-0a: the shell/base sheets the earlier
+/// slices left out, so the built page carries real geometry).
+const SAMPLE_SHEETS: [&str; 17] = [
     "tokens.css",
     "dsh-base.css",
     "dsh-elevation-font.css",
@@ -36,6 +38,34 @@ const SAMPLE_SHEETS: [&str; 7] = [
     "dsh-corner-shape.css",
     "dsh-focus.css",
     "theme.css",
+    "layout.css",
+    "sidebar.css",
+    "conversation.css",
+    "chat.css",
+    "composer.css",
+    "tool.css",
+    "blocks.css",
+    "logview.css",
+    "modals.css",
+    "roster.css",
+];
+
+/// The sample `index.html` link order, which resolves the six cross-sheet
+/// selector collisions (`body`, `.headerActions`, `.fileCard`, `.titleRow`,
+/// `from`, `to`) — a re-order silently changes which rule wins.
+const SAMPLE_LINK_ORDER: [&str; 12] = [
+    "tokens.css",
+    "theme.css",
+    "layout.css",
+    "sidebar.css",
+    "conversation.css",
+    "chat.css",
+    "composer.css",
+    "tool.css",
+    "blocks.css",
+    "logview.css",
+    "modals.css",
+    "roster.css",
 ];
 
 /// The spec-pinned devDependency baseline (REQ-FR-WEB-FRONTEND-1, verbatim
@@ -83,6 +113,47 @@ fn the_entry_imports_every_token_sheet_and_mounts_the_root() {
     let html = read("web/index.html");
     assert!(html.contains("<div id=\"root\"></div>"));
     assert!(html.contains("/src/main.tsx"));
+}
+
+/// The sample `index.html` link order is load-bearing: six selectors are
+/// declared in two sheets with different bodies, and CSS resolves them by
+/// source order. The entry must therefore import the twelve sample sheets in
+/// exactly the sample's order, and the three slice-transcribed sheets must
+/// come after them so their roster-derived rules win deterministically.
+#[test]
+fn the_entry_preserves_the_sample_stylesheet_order() {
+    let main = read("web/src/main.tsx");
+    let imported: Vec<&str> = main
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("import './styles/"))
+        .filter_map(|rest| rest.strip_suffix('\''))
+        .collect();
+    let order_of = |name: &str| imported.iter().position(|candidate| *candidate == name);
+    for name in SAMPLE_LINK_ORDER {
+        assert!(
+            order_of(name).is_some(),
+            "the entry must import ./styles/{name}"
+        );
+    }
+    let positions: Vec<usize> = SAMPLE_LINK_ORDER
+        .iter()
+        .filter_map(|name| order_of(name))
+        .collect();
+    assert_eq!(positions.len(), SAMPLE_LINK_ORDER.len());
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the twelve sample sheets must keep the sample index.html link order \
+         (six selectors are declared twice and resolve by source order)"
+    );
+    // The three slice-transcribed sheets come last so their roster-derived
+    // rules win over the sample sheet that declares the same selectors.
+    let last_sample = order_of("roster.css").unwrap_or_default();
+    for name in ["plan-goal.css", "schedule.css", "terminal-jobs.css"] {
+        assert!(
+            order_of(name).is_some_and(|at| at > last_sample),
+            "{name} must follow the sample sheets so its rules win"
+        );
+    }
 }
 
 #[test]

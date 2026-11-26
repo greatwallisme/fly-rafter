@@ -40,9 +40,24 @@ import { Composer } from './components/Composer.tsx'
 import { exitPlanModeFace } from './components/PlanChip.tsx'
 import { GoalBar } from './components/GoalBar.tsx'
 import { ApprovalCard, QuestionCard } from './components/QuestionComposer.tsx'
-import { Sidebar } from './components/Sidebar.tsx'
+import { Sidebar, type SidebarPanel } from './components/Sidebar.tsx'
+import { SessionHeader, type ConversationView } from './components/SessionHeader.tsx'
+import {
+  SubagentLineage,
+  SubagentReadOnlyComposer,
+  type ReadOnlyReason,
+} from './components/SubagentLineage.tsx'
+import { SettingsPage } from './components/SettingsPage.tsx'
+import { displayTitleOf } from './components/presentation.ts'
 import { Toasts } from './components/Toasts.tsx'
 import type { WaterfallDelivery } from './transport/index.ts'
+
+/** The center-column views this build can draw, in the sample tab order. */
+const CENTER_VIEWS: readonly ConversationView[] = [
+  { id: 'chat', label: '对话' },
+  { id: 'terminal', label: '终端' },
+  { id: 'settings', label: '设置' },
+]
 
 /** The goal bar slot (W3-c): renders the strip when the live goal snapshot
  * exists (the loading tri-state passes straight through — undefined renders
@@ -95,7 +110,7 @@ export function App(): JSX.Element {
   // The right-side face toggle (the sample's viewArea family: the
   // terminal page replaces the chat frame; the schedule page keeps its
   // own sample wiring).
-  const [panel, setPanel] = useState<'chat' | 'terminal'>('chat')
+  const [panel, setPanel] = useState<SidebarPanel>('chat')
   const [prompting, setPrompting] = useState(false)
 
   // One client per mounted tree; the disposer stops the ladder and drops
@@ -432,6 +447,26 @@ export function App(): JSX.Element {
     ?? state.questions[state.questions.length - 1]
   const selectedRow = state.sessions.rows.find((row) => row.sessionId === selectedId)
   const running = selectedRow?.running === true
+  // The header lineage (W5-e-0b): the display-title chain over the selected
+  // row; a subagent child resolves its parent's title from the same list.
+  const headerTitle = selectedRow === undefined || selectedId === undefined
+    ? '新会话'
+    : displayTitleOf(undefined, selectedRow.cwd, selectedId)
+  const headerParent = selectedRow?.parentSessionId === undefined
+    ? undefined
+    : state.sessions.rows.find((row) => row.sessionId === selectedRow.parentSessionId)
+  const headerParentTitle = headerParent === undefined
+    ? undefined
+    : displayTitleOf(undefined, headerParent.cwd, headerParent.sessionId)
+  // The composer owner for an addressed child (the dsh `selectReadOnlySubagent`):
+  // a one-shot child is history only, an unknown-mode child must be read
+  // before its continuation is known, and an offline parent owns nothing —
+  // all three replace the normal composer. A running parent-offline child
+  // keeps the default composer so its Stop stays reachable.
+  const readOnlyReason: ReadOnlyReason | undefined = readOnlyReasonOf(
+    selectedRow,
+    useProjection(selectedRow?.origin === 'subagent' ? selectedId : undefined, 'subagent'),
+  )
   return (
     <div className="frame" id="frame">
       <Sidebar
@@ -446,45 +481,78 @@ export function App(): JSX.Element {
       />
       <div className="centerCol">
         <div className="convRoot" id="convRoot" data-phase="active">
-          <div className="body">
-            <div className="scrollBody" data-conversation-scroll="" id="convScroll">
-              {panel === 'terminal'
-                ? (
-                    <div className="viewArea" id="rightTerminal">
-                      <TerminalPage rpc={scheduleRpc} streams={terminalStreams} sessionId={selectedId} />
-                    </div>
-                  )
-                : (
-                    <div className="viewArea chatFrame" id="viewChat">
-                      <ChatFlow sessionId={selectedId} timeline={selectedTimeline} />
-                  <div className="toBottomSlot" id="toBottomSlot" hidden>
-                    <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </button>
-                  </div>
-                    </div>
-                  )}
-            </div>
-            <div className="composerSeat" data-composer-seat="">
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <SessionHeader
+            title={headerTitle}
+            parentTitle={headerParentTitle}
+            subagent={selectedRow?.origin === 'subagent'}
+            lineage={selectedId === undefined || selectedRow?.origin !== 'subagent'
+              ? undefined
+              : (
+                  <SubagentLineage
+                    sessionId={selectedId}
+                    displayTitle={headerTitle}
+                    parentSessionId={selectedRow.parentSessionId}
+                    rows={state.sessions.rows}
+                    onOpenChild={(childSessionId) => {
+                      void selectSession(childSessionId)
+                      setPanel('chat')
+                    }}
+                  />
+                )}
+            views={CENTER_VIEWS}
+            view={panel}
+            onView={(view) => { setPanel(view === 'terminal' || view === 'settings' ? view : 'chat') }}
+            utilities={(
+              <>
                 <JobMenu
                   rpc={scheduleRpc}
                   streams={jobStreams}
                   sessionId={selectedId}
                 />
-              </div>
-              <ScheduleCatalog
-                rpc={scheduleRpc}
-                events={created && clientRef.current !== undefined
-                  ? {
-                      subscribeChanged: (listener) => {
-                        const client = clientRef.current
-                        if (client === undefined) return () => {}
-                        return client.events.subscribe('schedule/changed', listener)
-                      },
-                    }
-                  : undefined}
-              />
+                <ScheduleCatalog
+                  rpc={scheduleRpc}
+                  events={created && clientRef.current !== undefined
+                    ? {
+                        subscribeChanged: (listener) => {
+                          const client = clientRef.current
+                          if (client === undefined) return () => {}
+                          return client.events.subscribe('schedule/changed', listener)
+                        },
+                      }
+                    : undefined}
+                />
+              </>
+            )}
+          />
+          <div className="body">
+            <div className="scrollBody" data-conversation-scroll="" id="convScroll">
+              {panel === 'settings'
+                ? (
+                    <div className="viewArea" id="viewSettingsPane">
+                      <SettingsPage />
+                    </div>
+                  )
+                : panel === 'terminal'
+                  ? (
+                      <div className="viewArea" id="rightTerminal">
+                        <TerminalPage rpc={scheduleRpc} streams={terminalStreams} sessionId={selectedId} />
+                      </div>
+                    )
+                  : (
+                      <div className="viewArea chatFrame" id="viewChat">
+                        <ChatFlow sessionId={selectedId} timeline={selectedTimeline} />
+                  <div className="toBottomSlot" id="toBottomSlot" hidden>
+                    <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </button>
+                  </div>
+                      </div>
+                    )}
+            </div>
+            {panel === 'settings'
+              ? null
+              : (
+            <div className="composerSeat" data-composer-seat="">
               {activeApproval !== undefined
                 ? <ApprovalCard card={activeApproval} onAnswer={answerApproval} />
                 : null}
@@ -497,25 +565,53 @@ export function App(): JSX.Element {
                 activation={goalLive.activation}
                 onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
               />
-              <Composer
-                sessionId={selectedId}
-                connection={state.connection}
-                busyError={busyError}
-                prompting={prompting}
-                running={running}
-                plan={usePlanProjection(selectedId)}
-                onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
-                onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
-                onPrompt={(text) => { void submitPrompt(text) }}
-                onCancel={() => { void cancelRun() }}
-              />
+              {readOnlyReason !== undefined
+                ? <SubagentReadOnlyComposer reason={readOnlyReason} />
+                : (
+                  <Composer
+                    sessionId={selectedId}
+                    connection={state.connection}
+                    busyError={busyError}
+                    prompting={prompting}
+                    running={running}
+                    plan={usePlanProjection(selectedId)}
+                    onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
+                    onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
+                    onPrompt={(text) => { void submitPrompt(text) }}
+                    onCancel={() => { void cancelRun() }}
+                  />
+                )}
             </div>
+                )}
           </div>
         </div>
       </div>
       <Toasts lines={state.toasts} />
     </div>
   )
+}
+
+/** The read-only composer decision (the dsh `selectReadOnlySubagent`):
+ * a one-shot child is history, an unknown-mode child must be read first, and a
+ * continuable child whose parent is offline cannot be continued. `undefined`
+ * keeps the normal composer.
+ *
+ * The parent-offline arm is keyed on the `subagent` identity projection, which
+ * this build serves as `identity ?? null`: a `null` identity is a missing or
+ * damaged descriptor, never a claim about the parent's liveness. dsh reads
+ * `subagent.parentAvailable`, a host summary fr does not publish, so this
+ * build leaves that arm out rather than guessing (PRD 19.2 条 61).
+ */
+function readOnlyReasonOf(
+  row: { readonly origin?: 'subagent' } | undefined,
+  identity: unknown,
+): ReadOnlyReason | undefined {
+  if (row?.origin !== 'subagent') return undefined
+  if (identity === null) return 'unknown'
+  if (typeof identity !== 'object') return undefined
+  const mode = (identity as Record<string, unknown>).mode
+  if (mode === 'one-shot') return 'one-shot'
+  return undefined
 }
 
 /** The plan projection hook binding for the composer seat (the W3-c value

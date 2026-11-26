@@ -33,6 +33,8 @@ fn no_family_residue_under_temp_dir() {
         "fr-22e-",
         "fr-acp-",
         "fr-bin-",
+        "fr-changes-",
+        "fr-settings-tests-",
         "fr-image-residency-",
         "fr-provider-",
         "fr-sdk-",

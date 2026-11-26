@@ -652,6 +652,9 @@ pub mod event_type {
     /// `plan/mode`, the log-only plan-mode state record (the plan-mode
     /// group; dsh `SessionEventMap` merge extension, plan-mode/src/index.ts:46-54).
     pub const PLAN_MODE: &str = "plan/mode";
+    /// `deliverables/presented`, the declared-file delivery record (the
+    /// `fr-tools-builtin` present tool; dsh `known-event-types.ts:36`).
+    pub const DELIVERABLES_PRESENTED: &str = "deliverables/presented";
 }
 
 /// The append-only source of truth for one agent interaction: an immutable
