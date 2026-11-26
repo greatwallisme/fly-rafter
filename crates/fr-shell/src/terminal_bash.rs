@@ -45,11 +45,6 @@ use crate::terminal_session::{
     LocalPtySession, SendResult, SessionConfig, ShellDialect, WaitReason,
 };
 
-/// The baked composition judgment for the terminal group (the
-/// `BAKED_STR_REPLACE_EDITOR` precedent): the dsh base bundle assembles
-/// no terminal rows, so the backend mounts only under the opt-in.
-pub const BAKED_TERMINAL_BACKEND: bool = false;
-
 /// The bash dialect default executable.
 pub const DEFAULT_BASH_SHELL: &str = "/bin/bash";
 /// The bash dialect default arguments (interactive, profile-free).
@@ -770,6 +765,10 @@ mod tests {
             _submit: bool,
         ) -> Result<Arc<crate::terminal_session::SendOperation>, String> {
             Err("the fence test never sends".to_owned())
+        }
+
+        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+            Ok(())
         }
 
         fn close(self: Arc<Self>, _reason: &str) -> Arc<crate::terminal_session::CloseSlot> {

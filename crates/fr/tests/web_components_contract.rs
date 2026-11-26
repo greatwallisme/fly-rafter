@@ -912,3 +912,113 @@ fn the_web_components_contract_pins_the_schedule_catalog_anchors() {
         "the shared fixture carries both catalogue rows"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Rule: w4c-terminal-jobs — the terminal page and jobs menu faces (W4-c)
+// ---------------------------------------------------------------------------
+
+/// The W4-c faces: the terminal page carries the sample dockkit geometry
+/// and the zh dictionary lines; the jobs menu carries the trigger/menu
+/// anchors and the ui-jobs dictionary lines (the vitest half pins the
+/// behavior; this Rust face pins the sources exist and name the sample
+/// classes — the cargo-only `TestVerifier` judgment).
+#[test]
+fn the_web_components_contract_pins_the_terminal_page_anchors() {
+    let page = read_web("src/components/TerminalPage.tsx");
+    for anchor in [
+        "dkStrip",
+        "dkTab",
+        "dkTabActive",
+        "dkTabClose",
+        "dkStripFill",
+        "dkStripChrome",
+        "dkAddTab",
+        "termRoot",
+        "termScreen",
+        "termCursor",
+        "termStatus",
+        "termError",
+        "新建终端",
+        "连接已断开。",
+        "重新连接",
+        "终端数量已达上限",
+    ] {
+        assert!(
+            page.contains(anchor),
+            "the terminal page component carries the sample anchor {anchor}"
+        );
+    }
+    let api = read_web("src/api/terminal.ts");
+    for anchor in [
+        "terminal/environment",
+        "terminal/shells",
+        "terminal/list",
+        "terminal/create",
+        "terminal/rename",
+        "terminal/close",
+        "terminal/retain",
+        "terminal/attach",
+        "TerminalCreateRequest",
+        "WebTerminalInfo",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the terminal api names the wire face {anchor}"
+        );
+    }
+    // The stylesheet transcription exists and names the terminal faces.
+    let stylesheet = read_web("src/styles/terminal-jobs.css");
+    assert!(
+        stylesheet.contains(".dkStrip") && stylesheet.contains(".termScreen"),
+        "the terminal stylesheet carries the sample geometry"
+    );
+}
+
+#[test]
+fn the_web_components_contract_pins_the_job_menu_anchors() {
+    let menu = read_web("src/components/JobMenu.tsx");
+    for anchor in [
+        "jobTrigger",
+        "jobMenu",
+        "jobMenuBody",
+        "jobSectionHeader",
+        "jobRowLine",
+        "jobRow",
+        "jobMain",
+        "jobPrimary",
+        "jobLabel",
+        "jobSecondary",
+        "jobKind",
+        "jobStatus",
+        "jobDuration",
+        "jobChevronBox",
+        "jobStop",
+        "jobRowSettled",
+        "进行中",
+        "已结束",
+        "再次点击确认停止",
+        "停止失败",
+        "个后台任务运行中",
+    ] {
+        assert!(
+            menu.contains(anchor),
+            "the job menu component carries the sample anchor {anchor}"
+        );
+    }
+    let api = read_web("src/api/jobs.ts");
+    for anchor in [
+        "job/kill",
+        "job/list",
+        "job/follow",
+        "outputLimitBytes",
+        "startedAt",
+        "finishedAt",
+        "spillPaths",
+        "already-finished",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the jobs api names the wire face {anchor}"
+        );
+    }
+}

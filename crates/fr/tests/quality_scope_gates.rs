@@ -1122,7 +1122,10 @@ fn service_seams_and_events_match_the_prd_44_roster() {
 /// Collects the values of every `pub const SERVICE_NAME` in a source
 /// text (hand-rolled; the declaration shape is frozen).
 fn service_name_consts(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = text
+    // One service may carry several method bands under one name (the
+    // W4-c browser band reuses the `terminals` name), so the set
+    // deduplicates.
+    let seen: std::collections::BTreeSet<String> = text
         .lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -1131,8 +1134,7 @@ fn service_name_consts(text: &str) -> Vec<String> {
             Some(value.to_owned())
         })
         .collect();
-    out.sort_unstable();
-    out
+    seen.into_iter().collect()
 }
 
 /// The raw text of every non-exempt Rust source (event presence scans

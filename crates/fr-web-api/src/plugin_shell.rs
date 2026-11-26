@@ -87,6 +87,12 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // the migrated plugin (the undeclared gate refuses an un-injected
     // require — the real-boot probe caught the missing row).
     "schedule",
+    // The W4-c faces: the terminal adapter forwards the browser band
+    // (4000+) and the job adapter forwards the observation band
+    // (1009-1013); the cwd chain reuses the `working-directory` row
+    // above (the fileReferences judgment; one inject edge per service).
+    "jobs",
+    "terminals",
 ];
 
 /// Method selector: face metadata echo.
@@ -111,6 +117,8 @@ pub const METHOD_SESSION_RESOURCE: u32 = web_api::METHOD_SESSION_RESOURCE;
 pub const METHOD_WAIT_SETTLED: u32 = web_api::METHOD_WAIT_SETTLED;
 /// Method selector: one adapter-tail increment poll (the W4-a poll).
 pub const METHOD_STREAM_POLL: u32 = web_api::METHOD_STREAM_POLL;
+/// Method selector: one uplink deposit (the W4-c web terminal input).
+pub const METHOD_UPLINK: u32 = web_api::METHOD_UPLINK;
 
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
@@ -230,6 +238,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
         METHOD_SESSION_RESOURCE => session_resource(payload),
         METHOD_WAIT_SETTLED => wait_settled(state, payload),
         METHOD_STREAM_POLL => stream_poll(state, payload),
+        METHOD_UPLINK => uplink_deposit(state, payload),
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
 }
@@ -240,6 +249,10 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
 /// `{frames, cursor, closed}` — the frames queued since `cursor`, the
 /// new watermark, and `false` (the workspace generation has no natural
 /// end; the carrier cancels it).
+#[expect(
+    clippy::option_if_let_else,
+    reason = "the prefix ladder reads as the routing table one arm per domain; a map_or_else chain would hide the correspondence"
+)]
 fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let document: Value =
         serde_json::from_slice(payload).map_err(|error| format!("stream-poll decode: {error}"))?;
@@ -247,21 +260,103 @@ fn stream_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         .get("cursor")
         .and_then(Value::as_u64)
         .ok_or_else(|| "stream-poll payload requires cursor".to_owned())?;
+    let stream_id = document
+        .get("streamId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let link = link_of(state)?;
-    let reply = link
-        .require(
+    // The W4-c multi-domain routing (the stream-id prefix carries the
+    // domain; the workspace tail keeps its legacy no-prefix shape).
+    // The workspace tail keeps its legacy no-prefix shape.
+    let (service, method, request) = if let Some(rest) = stream_id.strip_prefix("job-list-") {
+        poll_route(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_ROWS,
+            json!({ "token": rest, "cursor": cursor }),
+        )
+    } else if let Some(rest) = stream_id.strip_prefix("job-follow-") {
+        poll_route(
+            fr_wire::services::jobs::SERVICE_NAME,
+            fr_wire::services::jobs::METHOD_FOLLOW_POLL,
+            json!({ "token": rest }),
+        )
+    } else if let Some(rest) = stream_id.strip_prefix("term-retain-") {
+        poll_route(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_RETAIN_POLL,
+            json!({ "streamId": format!("term-retain-{rest}"), "cursor": cursor }),
+        )
+    } else if let Some(rest) = stream_id.strip_prefix("term-attach-") {
+        poll_route(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
+            json!({ "streamId": format!("term-attach-{rest}"), "cursor": cursor }),
+        )
+    } else {
+        poll_route(
             fr_wire::services::workspace::SERVICE_NAME,
             fr_wire::services::workspace::METHOD_FOLLOW_POLL,
-            &serde_json::to_vec(&json!({ "cursor": cursor }))
+            json!({ "cursor": cursor }),
+        )
+    };
+    let reply = link
+        .require(
+            service,
+            method,
+            &serde_json::to_vec(&request)
                 .map_err(|error| format!("stream-poll encode: {error}"))?,
         )
         .map_err(|error| format!("stream-poll require: {error}"))?;
     let mut parsed: Value =
         serde_json::from_slice(&reply).map_err(|error| format!("stream-poll decode: {error}"))?;
-    if let Some(object) = parsed.as_object_mut() {
+    if let Some(object) = parsed.as_object_mut()
+        && !object.contains_key("closed")
+    {
         object.insert("closed".to_owned(), json!(false));
     }
     serde_json::to_vec(&parsed).map_err(|error| format!("stream-poll reply encode: {error}"))
+}
+
+/// One poll route (the prefix's domain face + payload; the const keeps
+/// the routing table a pure projection).
+const fn poll_route(
+    service: &'static str,
+    method: u32,
+    request: Value,
+) -> (&'static str, u32, Value) {
+    (service, method, request)
+}
+
+/// One uplink deposit (the W4-c web terminal input face): the gateway
+/// folds a browser `item` frame addressed to one adapter stream and
+/// hands `{streamId, item}` here outside its lock. The deposit rides
+/// the terminal attach poll face's queue (the `deposit` field); the
+/// stream's own poll drains it against the domain's input validation.
+fn uplink_deposit(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let document: Value =
+        serde_json::from_slice(payload).map_err(|error| format!("uplink decode: {error}"))?;
+    let stream_id = document
+        .get("streamId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "uplink payload requires streamId".to_owned())?;
+    let Some(item) = document.get("item") else {
+        return Err("uplink payload requires item".to_owned());
+    };
+    // The terminal attach streams are the one uplink face in this
+    // build; the workspace follow and jobs feeds carry no client input.
+    if !stream_id.starts_with("term-attach-") {
+        return Err(format!("stream {stream_id} accepts no client uplink"));
+    }
+    let link = link_of(state)?;
+    link.require(
+        fr_wire::services::terminals_browser::SERVICE_NAME,
+        fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
+        &serde_json::to_vec(&json!({ "streamId": stream_id, "deposit": item }))
+            .map_err(|error| format!("uplink encode: {error}"))?,
+    )
+    .map_err(|error| format!("uplink deposit: {error}"))?;
+    serde_json::to_vec(&json!({})).map_err(|error| format!("uplink reply encode: {error}"))
 }
 
 /// One access-resource read (`{args:[<args doc>]}` → `{resources:[...]}`): the
@@ -341,6 +436,33 @@ fn stream_open(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         endpoint,
         args: &args,
     };
+    // The W4-c streams open through the terminal/job adapter: the two
+    // terminal generations (retain hold, attach screen+input) and the
+    // two jobs observation streams (roster rows, per-job follow).
+    if matches!(
+        endpoint,
+        "terminal/retain" | "terminal/attach" | "job/list" | "job/follow"
+    ) {
+        let reply = match crate::roster::terminal_jobs::terminal_job_stream_dispatch(
+            &services, endpoint, &args,
+        ) {
+            Some(Ok(open)) => json!({ "frames": open.frames, "tail": open.tail }),
+            Some(Err(error)) => json!({ "error": {
+                "code": error.code,
+                "message": error.message,
+                "details": error.details,
+            } }),
+            None => json!({
+                "error": {
+                    "code": fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+                    "message": "this build exports no such stream method",
+                    "details": { "endpoint": endpoint },
+                }
+            }),
+        };
+        return serde_json::to_vec(&reply)
+            .map_err(|error| format!("stream-open reply encode: {error}"));
+    }
     // The W4-a roster streams open through the roster adapter: the
     // `workspace.follow` tail is the adapter-poll subscription (the
     // registry's increment queue), and `workspaceFiles.changes`
@@ -463,11 +585,18 @@ fn roster_dispatch(
     args: &Value,
 ) -> Option<fr_wire::web_rpc::RpcResult> {
     let (namespace, method) = fr_wire::web_rpc::parse_endpoint(endpoint)?;
-    let owned = matches!(namespace, "workspace" | "workspaceFiles" | "schedule");
+    let owned = matches!(
+        namespace,
+        "workspace" | "workspaceFiles" | "schedule" | "terminal" | "job"
+    );
     let outcome = match namespace {
         "workspace" => crate::roster::workspace_dispatch(services, method, args),
         "workspaceFiles" => crate::roster::workspace_files_dispatch(services, method, args),
         "schedule" => crate::roster::schedule_dispatch(services, method, args),
+        // The W4-c faces: the terminal six-unary set and the human kill
+        // (the four streams dispatch through the stream-open face).
+        "terminal" => crate::roster::terminal_jobs::terminal_dispatch(services, method, args),
+        "job" => crate::roster::terminal_jobs::job_dispatch(services, method, args),
         _ => None,
     };
     if owned && outcome.is_none() {
@@ -1694,5 +1823,184 @@ mod tests {
         // The reply always reports the bridge outcome; the emit failure only
         // warns (the kernel producer is not failed by a lost notification).
         assert!(result.contains("\"bridged\":true"), "{result:?}");
+    }
+}
+
+#[cfg(test)]
+mod w4c_stream_poll_tests {
+    use super::*;
+
+    /// The poll log records the (service, method, token/streamId) each
+    /// scripted require observed.
+    static POLLS: Mutex<Vec<(String, u32, String)>> = Mutex::new(Vec::new());
+
+    /// The shell state over a scripted vtable that records each poll and
+    /// answers per band (the W4-c routing judgment: one stream-id
+    /// prefix, one domain face).
+    fn routed_state() -> ShellState {
+        extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            service: *const u8,
+            service_len: usize,
+            method: u32,
+            in_data: *const u8,
+            in_len: usize,
+            out_buf: *mut u8,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            // SAFETY: the host passes valid buffers for their lengths.
+            let service = unsafe {
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(service, service_len))
+            };
+            let request: Value = if in_len == 0 || in_data.is_null() {
+                Value::Null
+            } else {
+                // SAFETY: nonzero length with a valid pointer.
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(in_data, in_len) })
+                    .unwrap_or(Value::Null)
+            };
+            let key = request
+                .get("token")
+                .or_else(|| request.get("streamId"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            POLLS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((service.to_owned(), method, key));
+            let reply = match (service, method) {
+                ("jobs", m) if m == fr_wire::services::jobs::METHOD_ROWS => {
+                    serde_json::json!({ "changed": true, "cursor": 3, "rows": [] })
+                }
+                ("jobs", m) if m == fr_wire::services::jobs::METHOD_FOLLOW_POLL => {
+                    serde_json::json!({ "frames": [], "cursor": 7, "closed": true })
+                }
+                ("terminals", m)
+                    if m == fr_wire::services::terminals_browser::METHOD_ATTACH_POLL =>
+                {
+                    serde_json::json!({ "frames": [], "cursor": 5, "closed": false })
+                }
+                ("workspace", m) if m == fr_wire::services::workspace::METHOD_FOLLOW_POLL => {
+                    serde_json::json!({ "frames": [], "cursor": 2 })
+                }
+                _ => serde_json::json!({ "error": "unscripted" }),
+            };
+            let bytes = reply.to_string();
+            if bytes.len() > cap {
+                return 1; // STATUS_CAPACITY
+            }
+            // SAFETY: capacity was checked; the lengths are the host's contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
+                *out_len = bytes.len();
+            }
+            0
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        ShellState::new(Some(host), Value::Null)
+    }
+
+    #[test]
+    fn stream_poll_routes_by_prefix() {
+        // Four streams ride one poll face: the stream-id prefix names
+        // the domain (the W4-c multi-domain routing judgment); the
+        // cursor stays independent per stream and a domain `closed`
+        // rides through.
+        POLLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let state = routed_state();
+        let poll = |stream_id: &str, cursor: u64| -> Value {
+            let payload =
+                serde_json::json!({ "streamId": stream_id, "cursor": cursor }).to_string();
+            let reply = dispatch(&state, super::METHOD_STREAM_POLL, payload.as_bytes())
+                .expect("poll answers");
+            serde_json::from_slice(&reply).expect("poll JSON")
+        };
+        let rows = poll("job-list-9", 0);
+        assert_eq!(rows["changed"], true, "{rows}");
+        assert_eq!(rows["cursor"], 3);
+        let follow = poll("job-follow-4", 0);
+        assert_eq!(follow["closed"], true, "{follow}");
+        let attach = poll("term-attach-2", 1);
+        assert_eq!(attach["closed"], false, "{attach}");
+        assert_eq!(attach["cursor"], 5);
+        let workspace = poll("ws-legacy", 0);
+        assert_eq!(workspace["cursor"], 2, "{workspace}");
+        assert!(
+            workspace.get("closed").is_some(),
+            "the workspace tail answers closed"
+        );
+        // The recorded requires: exactly the four domain faces in order.
+        let faces: Vec<(String, u32, String)> = POLLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            faces,
+            vec![
+                (
+                    "jobs".to_owned(),
+                    fr_wire::services::jobs::METHOD_ROWS,
+                    "9".to_owned()
+                ),
+                (
+                    "jobs".to_owned(),
+                    fr_wire::services::jobs::METHOD_FOLLOW_POLL,
+                    "4".to_owned()
+                ),
+                (
+                    "terminals".to_owned(),
+                    fr_wire::services::terminals_browser::METHOD_ATTACH_POLL,
+                    "term-attach-2".to_owned()
+                ),
+                (
+                    "workspace".to_owned(),
+                    fr_wire::services::workspace::METHOD_FOLLOW_POLL,
+                    String::new()
+                ),
+            ],
+            "each prefix routes to its own domain face: {faces:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod w4c_inject_tests {
+    use super::*;
+
+    /// The W4-c inject rows: the terminal adapter forwards the browser
+    /// band and the observation band; the environment/create cwd chain
+    /// reads the working-directory face (the undeclared gate refuses an
+    /// un-injected require — the real-boot probe caught the missing
+    /// schedule row in W4-b).
+    #[test]
+    fn the_descriptor_pins_the_static_inject_set() {
+        let value: Value = serde_json::from_slice(&descriptor_bytes()).expect("descriptor is JSON");
+        let inject = value["inject"].as_array().expect("inject rows");
+        for row in ["jobs", "terminals", "working-directory"] {
+            assert!(
+                inject.contains(&serde_json::json!(row)),
+                "the static inject set carries {row}: {inject:?}"
+            );
+        }
+        // The domain constants stay the injected service names (an
+        // equality pin: the adapter requires exactly these faces).
+        assert_eq!(fr_wire::services::jobs::SERVICE_NAME, "jobs");
+        assert_eq!(
+            fr_wire::services::terminals_browser::SERVICE_NAME,
+            "terminals"
+        );
+        assert_eq!(
+            fr_wire::services::working_directory::SERVICE_NAME,
+            "working-directory"
+        );
     }
 }

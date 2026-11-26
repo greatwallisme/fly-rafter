@@ -993,6 +993,38 @@ pub mod jobs {
     /// Kill every job registered under one tool call (the caller-abort
     /// kill carrier; idempotent against settled or absent jobs).
     pub const METHOD_KILL_BY_TOOL_CALL: u32 = 1008;
+    /// Subscribe one session's visible-set lifecycle feed (the web
+    /// `job.list` stream's change half; the dsh `registry.events`
+    /// subscription projected onto the wire).
+    ///
+    /// `{sessionId?}` → `{token, cursor}`. The registry queues one
+    /// watermark entry per lifecycle commit that touches a visible job
+    /// (registration, progress, stopping request, settlement, removal —
+    /// the dsh rows cadence: output appends never refresh the roster),
+    /// coalesced over the 100 ms flush window; the web adapter's poll
+    /// reads `METHOD_ROWS` at the returned cursor.
+    pub const METHOD_LIFECYCLE_SUBSCRIBE: u32 = 1009;
+    /// `{token, cursor, sessionId?}` →
+    /// `{changed: bool, cursor: u64, rows?: JobView[]}`.
+    ///
+    /// The whole visible set when `changed`, keyed camelCase (the dsh
+    /// `JobListFrame.rows` shape; the model's consuming read keeps its
+    /// existing value shape).
+    pub const METHOD_ROWS: u32 = 1010;
+    /// `{sessionId?, jobId, from?}` → `{token, opened:{job, from}}` or
+    /// the value-shaped refusal (`job/not-found`; the safe-integer
+    /// offset check verbatim).
+    pub const METHOD_FOLLOW_OPEN: u32 = 1011;
+    /// `{token, cursor}` → `{frames:[output|status], cursor, closed}`.
+    ///
+    /// Coalesced `output` chunks (64 KiB frame budget, one larger chunk
+    /// ships whole), then the terminal `status` once settled and drained
+    /// (`closed: true` after it).
+    pub const METHOD_FOLLOW_POLL: u32 = 1012;
+    /// `{sessionId, jobId}` → `{outcome:'requested'|'already-finished'}`
+    /// or the `job/not-found` value (the human kill; the reason records
+    /// `cancelled by the user` verbatim).
+    pub const METHOD_WEB_KILL: u32 = 1013;
 }
 
 /// The `'shell'` service face (owner crate `fr-shell`).
@@ -1390,6 +1422,65 @@ pub mod terminals {
     /// the send pull source; the closure cannot cross the wire, so the
     /// job registration lives here — the `shell.start` judgment).
     pub const METHOD_SEND_BACKGROUND: u32 = 3010;
+}
+
+/// The `'terminals'` browser band (the W4-c web user-terminal face; the
+/// dsh `api/terminal-controller` eight-`@Remote` set over the same
+/// artifact's PTY kernel).
+///
+/// Method numbering continues the terminals artifact band in a disjoint
+/// 4000+ browser range (the per-artifact method-space judgment: one
+/// export table, artifact-unique). The adapter-poll faces follow the
+/// workspace follow precedent: an open call mints the stream identity
+/// and the opening frame(s), each poll drains the process-local queue
+/// since `cursor`, and `closed: true` ends the generation. Error values
+/// are the dsh `RemoteError` words verbatim
+/// (`terminal/unavailable`, `terminal/control-unavailable` with
+/// `{reason}`, `terminal/limit-reached` with `{limit}`) riding the
+/// `{error: {code, message, details}}` value shape.
+pub mod terminals_browser {
+    /// The provided service name consumers inject (one service, two
+    /// method bands — the descriptor `inject` row stays `terminals`).
+    pub const SERVICE_NAME: &str = "terminals";
+    /// `{agent}` → the `TerminalEnvironment` value (cwd read without
+    /// filesystem validation plus the deployment limits).
+    pub const METHOD_ENVIRONMENT: u32 = 4000;
+    /// `{agent}` → the verified `TerminalShell[]` (default first, kind
+    /// deduplicated; the dsh `shells` discovery face).
+    pub const METHOD_SHELLS: u32 = 4001;
+    /// `{sessionId}` → the retained `WebTerminalInfo[]` without
+    /// activating an agent (the dsh `list`).
+    pub const METHOD_LIST: u32 = 4002;
+    /// `{agent, request{shellPath?, id, cols, rows}}` →
+    /// `{terminal: WebTerminalInfo}` or the value-shaped refusal.
+    ///
+    /// The refusal arms: the identity regex, the dimensions, the
+    /// idempotent open, the closed-ids permanent refusal, the
+    /// limit-reached cap, and the spawn failure.
+    pub const METHOD_CREATE: u32 = 4003;
+    /// `{agent, id}` → `{streamId, open:{type:'retained'}}` — mints the
+    /// retain stream identity and its opening frame (the hold ride).
+    pub const METHOD_RETAIN_OPEN: u32 = 4004;
+    /// `{streamId, cursor}` → `{frames, cursor, closed}` — the retain
+    /// generation drains; `closed` when the terminal or its owner died.
+    pub const METHOD_RETAIN_POLL: u32 = 4005;
+    /// `{agent, id}` → `{streamId, open: snapshot}` — mints the attach
+    /// stream identity, takes exclusive input control, and answers the
+    /// opening `snapshot` frame (the screen recovery).
+    pub const METHOD_ATTACH_OPEN: u32 = 4006;
+    /// `{streamId, cursor}` → `{frames, cursor, closed}` — output,
+    /// state, and ack frames since the cursor; consumes the stream's
+    /// uplink queue (the `TerminalInput` commands) per poll.
+    pub const METHOD_ATTACH_POLL: u32 = 4007;
+    /// `{agent, id, title}` → `{}` or the title-refusal value (the dsh
+    /// `rename` validation verbatim).
+    pub const METHOD_RENAME: u32 = 4008;
+    /// `{agent, id}` → `{}` — idempotent close; the identity joins the
+    /// closed set permanently (a later create refuses).
+    pub const METHOD_CLOSE: u32 = 4009;
+    /// The session-id env var the spawned browser terminal carries (the
+    /// dsh `DSH_SESSION_ID` face; FR-prefixed per the naming rules).
+    pub const SESSION_ENV_VAR: &str = "FR_SESSION_ID";
 }
 
 /// The `'compaction'` service face (owner crate `fr-compaction`).
@@ -2187,6 +2278,15 @@ pub mod web_api {
     /// domain queue); a cross-dylib call cannot push, so the carrier's
     /// 16 ms poll is the delivery rhythm.
     pub const METHOD_STREAM_POLL: u32 = 10;
+    /// One uplink deposit (the W4-c web terminal input face): the
+    /// gateway folds a browser `item` frame addressed to one adapter
+    /// stream and forwards `{streamId, item}` outside its lock.
+    ///
+    /// The adapter deposits the value onto the named stream's domain
+    /// queue (`{}` on success); the stream's own poll drains it. An
+    /// unknown stream answers the `Err` face (the budget overflow arm
+    /// rides the same channel with its own diagnostic).
+    pub const METHOD_UPLINK: u32 = 11;
     /// The path `/api/file` (the inline file/image read).
     pub const PATH_FILE: &str = "/api/file";
     /// The path `/api/session.export` (the session-log ZIP).

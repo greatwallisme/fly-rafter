@@ -1125,3 +1125,111 @@ fn web_assembly_serves_the_schedule_face() {
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
 }
+
+/// The W4-c probe: the terminal face serves over the real assembly
+/// (environment answers the limits verbatim; an unknown terminal
+/// refuses with the dsh code; the jobs kill of an unknown job answers
+/// the not-found value; the descriptor table carries the new rows).
+#[test]
+fn web_assembly_serves_the_terminal_face() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("terminal-probe");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        // The environment read answers the deployment limits verbatim
+        // (the dsh Config defaults; the cwd rides the working-directory
+        // face's default).
+        let environment = probe_until_named(
+            &gateway,
+            "probe-w4c-environment",
+            "terminal/environment",
+            &serde_json::json!({ "agentId": "probe-session" }),
+        )
+        .await;
+        assert_eq!(environment["result"]["ok"], true, "{environment}");
+        let value = &environment["result"]["value"];
+        assert_eq!(value["maxInputBytes"], 64 * 1024, "{environment}");
+        assert_eq!(value["maxBufferedBytes"], 2 * 1024 * 1024);
+        assert_eq!(value["maxCols"], 500);
+        assert_eq!(value["maxRows"], 200);
+        assert_eq!(value["scrollback"], 1000);
+        // The attach of an unknown terminal refuses with the dsh code
+        // (the stream open's error frame arm).
+        let unavailable = probe_until_named(
+            &gateway,
+            "probe-w4c-attach",
+            "terminal/attach",
+            &serde_json::json!({ "agentId": "probe-session", "id": "ghost" }),
+        )
+        .await;
+        assert_eq!(unavailable["result"]["ok"], false, "{unavailable}");
+        // The human kill of an unknown job answers the not-found value.
+        let kill = probe_until_named(
+            &gateway,
+            "probe-w4c-kill",
+            "job/kill",
+            &serde_json::json!({ "sessionId": "probe-session", "jobId": "bash-ghost" }),
+        )
+        .await;
+        assert_eq!(kill["result"]["ok"], false, "{kill}");
+        assert_eq!(
+            kill["result"]["error"]["code"], "job/not-found",
+            "{kill}"
+        );
+        // An unknown terminal method refuses before the adapter (the
+        // descriptor lookup misses; the code pins the truthful refusal).
+        let unknown_envelope = serde_json::json!({
+            "type": "client-request",
+            "rpcId": "probe-w4c-unknown",
+            "method": "terminal/paste",
+            "payload": { "args": {} }
+        })
+        .to_string();
+        let unknown_request = fr_wire::web::RouteRequest {
+            method: "POST".to_owned(),
+            path: "/api/terminal/paste".to_owned(),
+            query: String::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: fr_wire::base64::encode_base64(unknown_envelope.as_bytes()),
+            peer: Some(
+                serde_json::json!({ "id": "probe", "principal": "owner", "interactions": "answer" }),
+            ),
+        };
+        let unknown_payload =
+            serde_json::to_vec(&unknown_request).expect("request JSON");
+        let unknown_reply = gateway
+            .call(
+                fr_wire::services::typert_gateway::METHOD_RPC_DISPATCH,
+                unknown_payload,
+            )
+            .await
+            .expect("rpc-dispatch answers");
+        let unknown: fr_wire::web::RouteReply =
+            serde_json::from_slice(&unknown_reply).expect("route reply JSON");
+        let unknown_body = fr_wire::base64::decode_base64(&unknown.body).expect("body base64");
+        let unknown_parsed: serde_json::Value =
+            serde_json::from_slice(&unknown_body).expect("body JSON");
+        assert_eq!(unknown_parsed["result"]["ok"], false, "{unknown_parsed}");
+        assert_eq!(
+            unknown_parsed["result"]["error"]["code"], "gateway/invocation-unavailable",
+            "{unknown_parsed}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}

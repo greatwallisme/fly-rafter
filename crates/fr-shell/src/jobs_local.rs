@@ -19,6 +19,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::jobs_types::JOB_REGISTERED_EVENT;
@@ -38,6 +39,7 @@ use crate::jobs_types::JobToolCall;
 use crate::jobs_types::JobView;
 use crate::pump::PumpSink;
 use crate::pump::PumpStop;
+
 use crate::pump::start_pump;
 use crate::recover;
 use crate::ring::OutputRing;
@@ -297,6 +299,29 @@ pub struct LocalJobRegistry {
     announce: Arc<dyn SettlementAnnounce>,
     config: RegistryConfig,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
+    /// The web `job.list` lifecycle-feed generations (the dsh
+    /// `registry.events` subscription projected onto the adapter-poll
+    /// channel; the W4-c face).
+    feeds: Mutex<HashMap<u64, WebFeed>>,
+    /// The next feed token.
+    next_feed: Mutex<u64>,
+    /// The monotonic lifecycle watermark (the rows cursor space; one
+    /// increment per visible-set change, never reset).
+    lifecycle_watermark: Mutex<u64>,
+}
+
+/// One `job.list` feed generation (the dsh per-stream subscription).
+#[derive(Debug, Clone)]
+struct WebFeed {
+    /// The session whose visible set the feed mirrors; `None` mirrors
+    /// every job's visible-set commits (the dsh `owners: 'all'`
+    /// subscription with the session filter applied at read time).
+    session: Option<String>,
+    /// The lifecycle watermark the generation last delivered.
+    cursor: u64,
+    /// The observed job of a `job.follow` generation (`None` for the
+    /// roster feeds; the dsh per-job observation keyed on open).
+    job: Option<String>,
 }
 
 impl std::fmt::Debug for LocalJobRegistry {
@@ -451,6 +476,9 @@ impl LocalJobRegistry {
             announce,
             config,
             clock: Box::new(epoch_ms),
+            feeds: Mutex::new(HashMap::new()),
+            next_feed: Mutex::new(1),
+            lifecycle_watermark: Mutex::new(0),
         })
     }
 
@@ -484,6 +512,10 @@ impl LocalJobRegistry {
     #[expect(
         clippy::significant_drop_tightening,
         reason = "each registry mutation is one atomic critical section under the lock (the dsh single-threaded event-loop equivalence)"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the dsh start admission preflights in one ordered ladder; splitting it would scatter the refusal order"
     )]
     pub fn start(self: &Arc<Self>, spec: JobSpec) -> Result<String, String> {
         {
@@ -589,6 +621,15 @@ impl LocalJobRegistry {
             }
         }
         self.record_session_event(&id);
+        // The web roster feed wakes on the registration commit (the dsh
+        // rows cadence; the feed's session filter runs at read time).
+        {
+            let owner = recover(&self.state)
+                .store
+                .get(&id)
+                .and_then(|job| job.owner.clone());
+            self.touch_lifecycle(owner.as_deref());
+        }
 
         // Registration is complete and cannot fail from here: the
         // record, the durable lifecycle event, and (when sources were
@@ -750,10 +791,6 @@ impl LocalJobRegistry {
     /// # Errors
     ///
     /// Unknown or foreign job, or a failing producer cancel.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the producer cancel runs under the registry lock: the dsh event loop serializes the same callback against the same record"
-    )]
     pub fn kill(
         &self,
         id: &str,
@@ -762,7 +799,11 @@ impl LocalJobRegistry {
     ) -> Result<&'static str, String> {
         let mut state = recover(&self.state);
         let job = Self::expect(&mut state, id, caller)?;
-        Self::kill_tracked(job, reason)
+        let owner = job.owner.clone();
+        let outcome = Self::kill_tracked(job, reason);
+        drop(state);
+        self.touch_lifecycle(owner.as_deref());
+        outcome
     }
 
     /// Requests cancellation of the live job created by the tool
@@ -901,13 +942,9 @@ impl LocalJobRegistry {
     /// # Errors
     ///
     /// A live, unknown, or foreign job (the dsh text verbatim).
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the terminal check and the record drop are one atomic removal under the lock"
-    )]
     pub fn remove(&self, id: &str, caller: Option<&str>) -> Result<(), String> {
         let mut state = recover(&self.state);
-        {
+        let owner = {
             let job = Self::expect(&mut state, id, caller)?;
             if !job.status.is_terminal() {
                 return Err(format!(
@@ -915,12 +952,15 @@ impl LocalJobRegistry {
                     job.status.as_str()
                 ));
             }
-        }
+            job.owner.clone()
+        };
         drop(state);
         self.join_pump(id);
         let mut state = recover(&self.state);
         state.store.remove(id);
         recover(&self.spills).remove(id);
+        drop(state);
+        self.touch_lifecycle(owner.as_deref());
         Ok(())
     }
 
@@ -1138,10 +1178,6 @@ impl LocalJobRegistry {
     }
 
     /// Producer progress write against a settled job drops.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the progress write is one atomic field mutation under the lock"
-    )]
     fn producer_progress(&self, id: &str, line: &str) {
         let mut state = recover(&self.state);
         let Some(job) = state.store.get_mut(id) else {
@@ -1151,6 +1187,9 @@ impl LocalJobRegistry {
             return;
         }
         job.progress = Some(line.to_owned());
+        let owner = job.owner.clone();
+        drop(state);
+        self.touch_lifecycle(owner.as_deref());
     }
 
     /// Records the first terminal outcome, releases the pump, and marks
@@ -1244,6 +1283,13 @@ impl LocalJobRegistry {
             });
             self.announce.settled(&payload);
         }
+        {
+            let owner = recover(&self.state)
+                .store
+                .get(id)
+                .and_then(|job| job.owner.clone());
+            self.touch_lifecycle(owner.as_deref());
+        }
         self.settled.notify_all();
     }
 
@@ -1309,10 +1355,332 @@ impl Drop for ControllerGuard {
     }
 }
 
+/// The web wire projection of one job (the dsh `JobView` value shape
+/// keyed camelCase; the model's consuming read keeps the existing
+/// shape untouched).
+fn web_projection(job: &TrackedJob, spill_paths: Option<Vec<String>>) -> Value {
+    let mut document = serde_json::json!({
+        "id": job.id,
+        "kind": job.kind,
+        "label": job.label,
+        "status": job.status.as_str(),
+        "startedAt": job.started_at,
+        "output": {
+            "total": job.ring.total(),
+            "earliest": job.ring.earliest(),
+        },
+    });
+    if let Some(owner) = &job.owner {
+        document["owner"] = serde_json::json!(owner);
+    }
+    if let Some(limit) = job.output_limit_bytes {
+        document["outputLimitBytes"] = serde_json::json!(limit);
+    }
+    if let Some(progress) = &job.progress {
+        document["progress"] = serde_json::json!(progress);
+    }
+    if let Some(detail) = &job.detail {
+        document["detail"] = serde_json::json!(detail);
+    }
+    if let Some(finished_at) = job.finished_at {
+        document["finishedAt"] = serde_json::json!(finished_at);
+    }
+    let paths = spill_paths.unwrap_or_default();
+    if !paths.is_empty() {
+        document["output"]["spillPaths"] = serde_json::json!(paths);
+    }
+    document
+}
+
+impl LocalJobRegistry {
+    /// Bumps the lifecycle watermark and wakes every matching feed (the
+    /// dsh `registry.events` wake; the flushMs coalescing rides the
+    /// adapter-poll rhythm, so a touched feed needs only its cursor
+    /// left behind).
+    fn touch_lifecycle(&self, job_owner: Option<&str>) {
+        let current = {
+            let mut watermark = self
+                .lifecycle_watermark
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *watermark += 1;
+            *watermark
+        };
+        {
+            let mut feeds = self
+                .feeds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for feed in feeds.values_mut() {
+                let matches = feed
+                    .session
+                    .as_deref()
+                    .is_none_or(|session| job_owner.is_none_or(|owner| owner == session));
+                if matches {
+                    // The feed's cursor stays behind the watermark: the
+                    // next rows read observes `changed`.
+                    feed.cursor = feed.cursor.min(current.saturating_sub(1));
+                }
+            }
+        }
+    }
+
+    /// Mints one `job.list` feed generation (the wire 1009 face).
+    #[must_use]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the prune holds the feeds guard across the eviction loop (one atomic admission; the dsh subscribe equivalence)"
+    )]
+    pub fn lifecycle_subscribe(&self, session: Option<&str>) -> (u64, u64) {
+        // The feed cap: a feed whose mux stream died is never explicitly
+        // unsubscribed (the adapter-poll tail has no close callback —
+        // the PRD 19.2 W4-c deviation), so the table prunes the oldest
+        // feeds past the cap instead of growing unbounded.
+        const MAX_FEEDS: usize = 256;
+        {
+            let mut feeds = self
+                .feeds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while feeds.len() >= MAX_FEEDS
+                && let Some(oldest) = feeds.keys().copied().min()
+            {
+                feeds.remove(&oldest);
+            }
+        }
+        let token = {
+            let mut next = self
+                .next_feed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let token = *next;
+            *next += 1;
+            token
+        };
+        let cursor = {
+            let watermark = self
+                .lifecycle_watermark
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *watermark
+        };
+        self.feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                token,
+                WebFeed {
+                    session: session.map(str::to_owned),
+                    cursor,
+                    job: None,
+                },
+            );
+        (token, cursor)
+    }
+
+    /// Drops one feed generation.
+    pub fn lifecycle_unsubscribe(&self, token: u64) {
+        self.feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&token);
+    }
+
+    /// Whether one feed's cursor is behind the watermark (the wire 1010
+    /// change arm; the rows ride the dsh `JobListFrame` shape keyed
+    /// camelCase).
+    #[must_use]
+    pub fn lifecycle_rows(&self, token: u64) -> Option<(bool, u64, Option<Vec<Value>>)> {
+        let mut feeds = self
+            .feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let feed = feeds.get_mut(&token)?;
+        let watermark = {
+            let watermark = self
+                .lifecycle_watermark
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *watermark
+        };
+        let changed = watermark > feed.cursor;
+        if !changed {
+            return Some((false, feed.cursor, None));
+        }
+        // Advance the feed cursor to the delivered watermark BEFORE the
+        // state projection (the flood fix: one change, one rows frame).
+        feed.cursor = watermark;
+        let session = feed.session.clone();
+        drop(feeds);
+        let rows: Vec<Value> = {
+            let state = recover(&self.state);
+            state
+                .store
+                .values()
+                .filter(|job| {
+                    job.committed
+                        && session.as_deref().is_none_or(|session| {
+                            job.owner.as_deref().is_none_or(|owner| owner == session)
+                        })
+                })
+                .map(|job| {
+                    let paths = self.spill_paths_for(&job.id);
+                    web_projection(job, paths)
+                })
+                .collect()
+        };
+        Some((true, watermark, Some(rows)))
+    }
+
+    /// Mints one `job.follow` generation (the wire 1011 face).
+    ///
+    /// # Errors
+    ///
+    /// The unknown or foreign job (the dsh fenced read), or the
+    /// safe-integer offset refusal.
+    pub fn follow_open(
+        &self,
+        session: Option<&str>,
+        id: &str,
+        from: Option<f64>,
+    ) -> Result<(u64, Value, u64), String> {
+        if let Some(offset) = from
+            && (!offset.is_finite() || offset < 0.0 || offset.fract() != 0.0)
+        {
+            return Err(format!(
+                "invalid observe offset: expected a non-negative safe integer, got {}",
+                crate::service::js_number(offset)
+            ));
+        }
+        let (token, view, from_offset) = {
+            let mut state = recover(&self.state);
+            let job = Self::expect(&mut state, id, session)?;
+            let earliest = job.ring.earliest();
+            let from_offset = from.map_or(earliest, offset_u64);
+            let view = web_projection(job, self.spill_paths_for(id));
+            drop(state);
+            let token = {
+                let mut next = self
+                    .next_feed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let token = *next;
+                *next += 1;
+                token
+            };
+            self.feeds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    token,
+                    WebFeed {
+                        session: session.map(str::to_owned),
+                        cursor: from_offset,
+                        job: Some(id.to_owned()),
+                    },
+                );
+            (token, view, from_offset)
+        };
+        Ok((token, view, from_offset))
+    }
+
+    /// Reads one follow generation's retained output past the cursor
+    /// (the wire 1012 face): coalesced `output` frames under the frame
+    /// budget, then the terminal `status` once settled and drained.
+    ///
+    /// # Errors
+    ///
+    /// An unknown generation token.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the drain is one atomic critical section across the state and feed locks (the dsh follower read equivalence)"
+    )]
+    pub fn follow_poll(&self, token: u64) -> Option<(Vec<Value>, u64, bool)> {
+        // The read walks the ring under the state lock; the frame budget
+        // splits large batches (one larger chunk ships whole). The lock
+        // order is feeds → state (lifecycle_rows' order; the ABBA fix),
+        // and the feeds guard spans the whole poll — the cursor commit
+        // rides the same critical section (the self-deadlock fix).
+        const FRAME_BUDGET: usize = 64 * 1024;
+        let feeds = self
+            .feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let feed = feeds.get(&token)?;
+        let job_id = feed.job.as_deref()?.to_owned();
+        let cursor = feed.cursor;
+        drop(feeds);
+        let state = recover(&self.state);
+        let Some(job) = state.store.get(&job_id) else {
+            let mut feeds = self
+                .feeds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            feeds.remove(&token);
+            return Some((
+                vec![serde_json::json!({ "type": "status", "job": Value::Null })],
+                0,
+                true,
+            ));
+        };
+        let read = job.ring.read_from(cursor);
+        let mut frames = Vec::new();
+        let mut next = cursor;
+        if !read.chunks.is_empty() || read.lossy {
+            let mut batch: Vec<Value> = Vec::new();
+            let mut bytes = 0usize;
+            for chunk in &read.chunks {
+                let encoded = serde_json::to_value(chunk).unwrap_or_else(|_| Value::Null);
+                let cost = encoded.to_string().len();
+                if bytes + cost > FRAME_BUDGET && !batch.is_empty() {
+                    frames.push(serde_json::json!({
+                        "type": "output",
+                        "chunks": batch,
+                        "next": next,
+                    }));
+                    batch = Vec::new();
+                    bytes = 0;
+                }
+                batch.push(encoded);
+                bytes += cost;
+                next = chunk.at + u64::try_from(chunk.text.len()).unwrap_or(u64::MAX);
+            }
+            if !batch.is_empty() {
+                let mut frame = serde_json::json!({
+                    "type": "output",
+                    "chunks": batch,
+                    "next": next,
+                });
+                if read.lossy {
+                    frame["lossy"] = serde_json::json!(true);
+                }
+                frames.push(frame);
+            }
+        }
+        // The terminal arm: settled and drained closes the generation.
+        if job.status.is_terminal() && next >= job.ring.total() {
+            let view = web_projection(job, self.spill_paths_for(&job_id));
+            frames.push(serde_json::json!({ "type": "status", "job": view }));
+            drop(state);
+            self.feeds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&token);
+            return Some((frames, next, true));
+        }
+        drop(state);
+        self.feeds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(token)
+            .and_modify(|feed| feed.cursor = next);
+        Some((frames, next, false))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     /// The baked `RegistryConfig` defaults equal the declared config-schema
     /// defaults for the jobs-local group (the fr-schema `fr-shell`

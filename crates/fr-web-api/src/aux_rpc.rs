@@ -1635,6 +1635,20 @@ mod tests {
             ("schedule".to_owned(), "history".to_owned()),
             ("schedule".to_owned(), "delete".to_owned()),
             ("schedule".to_owned(), "update".to_owned()),
+            // The W4-c terminal/job rows dispatch from the roster
+            // adapter (the schedule judgment; the four streams ride the
+            // stream-open face).
+            ("terminal".to_owned(), "environment".to_owned()),
+            ("terminal".to_owned(), "shells".to_owned()),
+            ("terminal".to_owned(), "list".to_owned()),
+            ("terminal".to_owned(), "create".to_owned()),
+            ("terminal".to_owned(), "rename".to_owned()),
+            ("terminal".to_owned(), "close".to_owned()),
+            ("terminal".to_owned(), "retain".to_owned()),
+            ("terminal".to_owned(), "attach".to_owned()),
+            ("job".to_owned(), "list".to_owned()),
+            ("job".to_owned(), "follow".to_owned()),
+            ("job".to_owned(), "kill".to_owned()),
         ]);
         let dispatcher = dispatcher
             .into_iter()

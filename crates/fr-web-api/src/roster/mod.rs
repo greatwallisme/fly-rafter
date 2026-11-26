@@ -12,6 +12,8 @@
 //! the opening frames answer at open, the tail names the domain queue
 //! the gateway's 16 ms `METHOD_STREAM_POLL` drains.
 
+pub mod terminal_jobs;
+
 use fr_wire::services::fs as fs_wire;
 use fr_wire::services::{schedule as schedule_wire, workspace as workspace_wire};
 use serde_json::{Value, json};

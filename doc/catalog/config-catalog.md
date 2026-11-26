@@ -340,6 +340,7 @@ Plugins: 40.
 | `shell-dialect` | string 或 null 或 表达式（!!js） | 否 | bash | — | Interactive shell dialect; selects the argv, environment, and startup defaults. |
 | `shell-path` | string 或 null 或 表达式（!!js） | 否 | — | — | Interactive shell executable; empty selects the dialect default. |
 | `shell-args` | array 或 null 或 表达式（!!js） | 否 | — | — | Shell argument list; empty selects the dialect default. |
+| `terminal-backend` | boolean 或 null 或 表达式（!!js） | 否 | false | — | Mount the local PTY backend family (the web profile's browser-terminal band; the dsh web bundle mounts the terminal controller while the base bundle mounts none). |
 | `rows` | number 或 null 或 表达式（!!js） | 否 | 40.0 | — | Terminal rows. |
 | `cols` | number 或 null 或 表达式（!!js） | 否 | 160.0 | — | Terminal columns. |
 | `scrollback-lines` | number 或 null 或 表达式（!!js） | 否 | 10000.0 | — | Maximum retained logical lines. |

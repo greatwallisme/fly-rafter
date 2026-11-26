@@ -87,6 +87,22 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("schedule", "history"),
     ("schedule", "delete"),
     ("schedule", "update"),
+    // The W4-c terminal rows (appendix v3 §8.5 row 3): the dsh
+    // eight-`@Remote` set — six unary plus the two streams (the
+    // `retain`/`attach` faces; the terminal bytes ride stream frames).
+    ("terminal", "environment"),
+    ("terminal", "shells"),
+    ("terminal", "list"),
+    ("terminal", "create"),
+    ("terminal", "rename"),
+    ("terminal", "close"),
+    ("terminal", "retain"),
+    ("terminal", "attach"),
+    // The W4-c job rows (appendix v3 §8.5 row 4): the dsh three-method
+    // set — the roster and observation streams plus the human kill.
+    ("job", "list"),
+    ("job", "follow"),
+    ("job", "kill"),
 ];
 
 /// One W3-b config-batch method's parameters (`None` for a row outside
@@ -577,6 +593,55 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
                 text("prompt", false),
             ],
             false,
+        )),
+        // The W4-c terminal rows: the dsh `lookup:agent` faces carry the
+        // explicit `agentId` (the goals/commands judgment); `list` and
+        // `retain` read the session id directly (the schedule rows'
+        // explicit-sessionId judgment). `create` carries the request
+        // object; `rename` validates the title server-side.
+        ("terminal", "environment" | "shells") => {
+            Some(("unary", vec![text("agentId", true)], true))
+        }
+        ("terminal", "list") => Some(("unary", vec![text("sessionId", true)], true)),
+        ("terminal", "create") => Some((
+            "unary",
+            vec![text("agentId", true), any("request", true)],
+            true,
+        )),
+        ("terminal", "rename") => Some((
+            "unary",
+            vec![text("agentId", true), text("id", true), text("title", true)],
+            true,
+        )),
+        ("terminal", "close") => {
+            Some(("unary", vec![text("agentId", true), text("id", true)], true))
+        }
+        ("terminal", "retain") => Some((
+            "stream",
+            vec![text("sessionId", true), text("id", true)],
+            true,
+        )),
+        ("terminal", "attach") => Some((
+            "stream",
+            vec![text("agentId", true), text("id", true)],
+            true,
+        )),
+        // The W4-c job rows: the roster/observation streams and the
+        // human kill (the request fields ride verbatim).
+        ("job", "list") => Some(("stream", vec![text("sessionId", true)], true)),
+        ("job", "follow") => Some((
+            "stream",
+            vec![
+                text("sessionId", false),
+                text("jobId", true),
+                any("from", false),
+            ],
+            true,
+        )),
+        ("job", "kill") => Some((
+            "unary",
+            vec![text("sessionId", true), text("jobId", true)],
+            true,
         )),
         _ => None,
     };

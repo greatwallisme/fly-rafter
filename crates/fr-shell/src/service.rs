@@ -365,6 +365,8 @@ pub struct ShellService {
     run_threads: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     /// The PTY session registry (the `'terminals'` 3000+ band).
     terminals: Arc<TerminalRegistry>,
+    /// The browser-terminal domain (the `'terminals'` 4000+ web band).
+    browser: crate::terminal_browser::BrowserTerminals,
     /// The live send operations keyed by `(owner, session id)`.
     sends: Mutex<HashMap<(String, String), Arc<SendOperation>>>,
 }
@@ -384,12 +386,13 @@ impl ShellService {
     /// bundle-row override). The per-kind configurations ride the dsh
     /// bundle rows: bash carries `timeoutMs: 60000`, pwsh the package
     /// default. The PTY registry mounts with the caller's owner-liveness
-    /// closure; the shell backend rides the baked opt-in.
+    /// closure; the shell backend rides the row's `terminal-backend`
+    /// flag.
     ///
     /// # Errors
     ///
     /// The default-mode read failure, or the backend configuration
-    /// failure under the baked opt-in.
+    /// failure under the mounted opt-in.
     pub fn new(
         registry: Arc<LocalJobRegistry>,
         confine: Arc<dyn SandboxConfine>,
@@ -397,11 +400,13 @@ impl ShellService {
         configs: executors::ExecutorConfigs,
         terminals: Arc<TerminalRegistry>,
         backend: &crate::terminal_bash::RawBackendConfig,
+        mount_terminal: bool,
     ) -> Result<Self, String> {
-        // The backend row reaches the resolver here; the baked opt-in
-        // still decides whether the terminal family mounts at all (the
-        // dsh base bundle assembles no terminal rows).
-        if crate::terminal_bash::BAKED_TERMINAL_BACKEND {
+        // The backend row reaches the resolver here; the row's
+        // `terminal-backend` flag decides whether the terminal family
+        // mounts at all (the dsh base bundle assembles no terminal rows;
+        // the web bundle mounts the controller family).
+        if mount_terminal {
             let resolved = crate::terminal_bash::resolve_config(backend)?;
             let backend = crate::terminal_bash::BashTerminalBackend::new(
                 resolved,
@@ -436,6 +441,7 @@ impl ShellService {
             started: Mutex::new(HashMap::new()),
             run_threads: Arc::new(Mutex::new(Vec::new())),
             sends: Mutex::new(HashMap::new()),
+            browser: crate::terminal_browser::BrowserTerminals::new(Arc::clone(&terminals)),
             terminals,
         })
     }
@@ -445,6 +451,13 @@ impl ShellService {
     #[must_use]
     pub const fn terminals(&self) -> &Arc<TerminalRegistry> {
         &self.terminals
+    }
+
+    /// The hosted browser-terminal domain (tests drive the web band
+    /// directly).
+    #[must_use]
+    pub const fn browser(&self) -> &crate::terminal_browser::BrowserTerminals {
+        &self.browser
     }
 
     /// The hosted registry (tests drive the jobs face directly).
@@ -687,8 +700,10 @@ impl ShellService {
             self.serve_jobs(method, &request)?
         } else if method < fr_wire::services::terminals::METHOD_DESCRIBE {
             self.serve_shell(method, &request)?
-        } else {
+        } else if method < fr_wire::services::terminals_browser::METHOD_ENVIRONMENT {
             self.serve_terminals(method, &request)?
+        } else {
+            self.serve_terminal_browser(method, &request)?
         };
         serde_json::to_vec(&reply)
             .map_err(|error| format!("shell service reply encode failed: {error}"))
@@ -838,7 +853,12 @@ impl ShellService {
     }
 
     /// Serves the `'jobs'` 1000+ band (the registry's fence and
-    /// validation texts ride through verbatim).
+    /// validation texts ride through verbatim; the 1009-1013 web band
+    /// projects the dsh job-controller faces).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the band table mirrors the wire face one arm per method; splitting it would hide the correspondence"
+    )]
     fn serve_jobs(&self, method: u32, request: &Value) -> Result<Value, String> {
         match method {
             1000 => Ok(json!({
@@ -921,6 +941,74 @@ impl ShellService {
                     result
                 };
                 Ok(json!({ "result": word }))
+            }
+            // ---- the W4-c web observation band (1010-1013; the dsh
+            // job-controller faces; the lifecycle subscribe/open mints
+            // their generations at 1009/1011) ----
+            1009 => {
+                let session = opt_str(request, "sessionId");
+                let (token, cursor) = self.registry.lifecycle_subscribe(session.as_deref());
+                Ok(json!({ "token": token, "cursor": cursor }))
+            }
+            1010 => {
+                let token = request
+                    .get("token")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "jobs rows payload requires token".to_owned())?;
+                self.registry.lifecycle_rows(token).ok_or_else(|| {
+                    format!("jobs rows: feed {token} is not open")
+                }).map(|(changed, cursor, rows)| {
+                    json!({ "changed": changed, "cursor": cursor, "rows": rows.unwrap_or_default() })
+                })
+            }
+            1011 => {
+                let session = opt_str(request, "sessionId");
+                let job_id = require_str(request, "jobId", "jobs follow")?;
+                let from = request.get("from").and_then(Value::as_f64);
+                let (token, opened, cursor) = self
+                    .registry
+                    .follow_open(session.as_deref(), &job_id, from)
+                    .map_err(|error| {
+                        json!({ "error": {
+                            "code": "job/not-found",
+                            "message": error,
+                            "details": { "jobId": job_id },
+                        }})
+                    })
+                    .map_err(|envelope| {
+                        serde_json::to_string(&envelope)
+                            .unwrap_or_else(|_| "jobs follow refused".to_owned())
+                    })?;
+                Ok(json!({ "token": token, "opened": opened, "cursor": cursor }))
+            }
+            1012 => {
+                let token = request
+                    .get("token")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "jobs follow poll payload requires token".to_owned())?;
+                self.registry.follow_poll(token).ok_or_else(|| {
+                    format!("jobs follow poll: feed {token} is not open")
+                }).map(|(frames, cursor, closed)| {
+                    json!({ "frames": frames, "cursor": cursor, "closed": closed })
+                })
+            }
+            1013 => {
+                let session_id = require_str(request, "sessionId", "jobs web kill")?;
+                let job_id = require_str(request, "jobId", "jobs web kill")?;
+                // The fenced read first: unknown and foreign jobs answer
+                // the same job/not-found value (the dsh one-story arm).
+                if self.registry.get(&job_id, Some(&session_id)).is_err() {
+                    return Ok(json!({ "error": {
+                        "code": "job/not-found",
+                        "message": "the session's job list no longer carries a killable row under that id",
+                        "details": { "sessionId": session_id, "jobId": job_id },
+                    }}));
+                }
+                let outcome = self
+                    .registry
+                    .kill(&job_id, Some(&session_id), Some("cancelled by the user"))
+                    .map_err(|error| format!("jobs web kill: {error}"))?;
+                Ok(json!({ "outcome": outcome }))
             }
             other => Err(format!("unknown jobs method {other}")),
         }
@@ -1156,6 +1244,120 @@ impl ShellService {
                 let (delta, truncated) = operation.read_output();
                 Ok(json!({ "delta": delta, "truncated": truncated }))
             }
+        }
+    }
+
+    /// Serves the `'terminals'` browser band (the W4-c web
+    /// user-terminal face over [`Self::browser`]). The cwd rides the
+    /// payload (the web adapter reads it through its own
+    /// working-directory edge — the shell artifact gains no inject
+    /// beyond the tool band). Value-shaped refusals ride the OK channel
+    /// as `{error: BrowserFailure}` documents; transport faults stay
+    /// the `Err` face.
+    fn serve_terminal_browser(&self, method: u32, request: &Value) -> Result<Value, String> {
+        use fr_wire::services::terminals_browser as wire;
+        // One refusal projection: the domain's typed failure onto the
+        // value channel (the dsh RemoteError face).
+        let refused = |failure: crate::terminal_browser::BrowserFailure| -> Value {
+            json!({ "error": failure.to_value() })
+        };
+        match method {
+            wire::METHOD_ENVIRONMENT => {
+                let cwd = opt_str(request, "cwd").unwrap_or_else(|| "/".to_owned());
+                Ok(crate::terminal_browser::BrowserTerminals::environment(&cwd).to_value())
+            }
+            wire::METHOD_SHELLS => {
+                let shells = crate::terminal_browser::discover_shells(&[
+                    "zsh",
+                    "bash",
+                    "fish",
+                    "pwsh",
+                    "powershell",
+                    "cmd",
+                ]);
+                Ok(json!({ "shells": shells
+                    .iter()
+                    .map(crate::terminal_browser::TerminalShell::to_value)
+                    .collect::<Vec<_>>() }))
+            }
+            wire::METHOD_LIST => {
+                let session_id = require_str(request, "sessionId", "terminals list")?;
+                Ok(json!({ "terminals": self.browser().list(&session_id) }))
+            }
+            wire::METHOD_CREATE => {
+                let session_id = require_str(request, "sessionId", "terminals create")?;
+                let cwd = opt_str(request, "cwd").unwrap_or_else(|| "/".to_owned());
+                let Some(request_value) = request.get("request") else {
+                    return Ok(refused(crate::terminal_browser::BrowserFailure {
+                        code: "terminal/unavailable",
+                        message: "the create request carries no terminal request document",
+                        details: json!({}),
+                    }));
+                };
+                self.browser()
+                    .create(&session_id, request_value, &cwd)
+                    .map_or_else(
+                        |failure| Ok(refused(failure)),
+                        |terminal| Ok(json!({ "terminal": terminal })),
+                    )
+            }
+            wire::METHOD_RETAIN_OPEN => {
+                let session_id = require_str(request, "sessionId", "terminals retain")?;
+                let id = require_str(request, "id", "terminals retain")?;
+                self.browser().retain_open(&session_id, &id).map_or_else(
+                    |failure| Ok(refused(failure)),
+                    |open| Ok(json!({ "stream": open })),
+                )
+            }
+            wire::METHOD_RETAIN_POLL => {
+                let stream_id = require_str(request, "streamId", "terminals retain poll")?;
+                let cursor = request.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+                let (frames, next, closed) = self
+                    .browser()
+                    .retain_poll(&stream_id, cursor)
+                    .map_err(|error| format!("terminals retain poll: {error}"))?;
+                Ok(json!({ "frames": frames, "cursor": next, "closed": closed }))
+            }
+            wire::METHOD_ATTACH_OPEN => {
+                let session_id = require_str(request, "sessionId", "terminals attach")?;
+                let id = require_str(request, "id", "terminals attach")?;
+                self.browser().attach_open(&session_id, &id).map_or_else(
+                    |failure| Ok(refused(failure)),
+                    |open| Ok(json!({ "stream": open })),
+                )
+            }
+            wire::METHOD_ATTACH_POLL => {
+                let stream_id = require_str(request, "streamId", "terminals attach poll")?;
+                let cursor = request.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+                // The gateway's uplink deposit rides the poll face: the
+                // deposit command lands on the generation's input queue
+                // before the drain runs (one wire call, one delivery).
+                if let Some(item) = request.get("deposit").filter(|item| !item.is_null()) {
+                    self.browser()
+                        .deposit_input(&stream_id, item)
+                        .map_err(|error| format!("terminals attach deposit: {error}"))?;
+                }
+                let (frames, next, closed) = self
+                    .browser()
+                    .attach_poll(&stream_id, cursor)
+                    .map_err(|error| format!("terminals attach poll: {error}"))?;
+                Ok(json!({ "frames": frames, "cursor": next, "closed": closed }))
+            }
+            wire::METHOD_RENAME => {
+                let session_id = require_str(request, "sessionId", "terminals rename")?;
+                let id = require_str(request, "id", "terminals rename")?;
+                let title = require_str(request, "title", "terminals rename")?;
+                self.browser()
+                    .rename(&session_id, &id, &title)
+                    .map_or_else(|failure| Ok(refused(failure)), |()| Ok(json!({})))
+            }
+            wire::METHOD_CLOSE => {
+                let session_id = require_str(request, "sessionId", "terminals close")?;
+                let id = require_str(request, "id", "terminals close")?;
+                let closed = self.browser().close(&session_id, &id);
+                Ok(json!({ "closed": closed }))
+            }
+            other => Err(format!("unknown terminals browser method {other}")),
         }
     }
 
@@ -1673,6 +1875,7 @@ mod tests {
             executors::ExecutorConfigs::default_configs(),
             test_terminals(),
             &crate::terminal_bash::RawBackendConfig::default(),
+            false,
         )
         .expect("service")
     }
@@ -1885,6 +2088,7 @@ mod tests {
             executors::ExecutorConfigs::default_configs(),
             test_terminals(),
             &crate::terminal_bash::RawBackendConfig::default(),
+            false,
         )
         .expect("service");
         let resolve: Value = serde_json::from_slice(
@@ -2587,6 +2791,7 @@ mod tests {
             executors::ExecutorConfigs::bundle(),
             test_terminals(),
             &crate::terminal_bash::RawBackendConfig::default(),
+            false,
         )
         .expect("service");
         let base =
@@ -2662,6 +2867,7 @@ mod tests {
             executors::ExecutorConfigs::default_configs(),
             terminals,
             &crate::terminal_bash::RawBackendConfig::default(),
+            false,
         )
         .expect("service")
     }
@@ -2673,6 +2879,104 @@ mod tests {
                 .expect("terminals call"),
         )
         .expect("decode")
+    }
+
+    // ---- the W4-c web band pins (the browser-terminal face and the
+    // jobs observation face; the owner-side local selectors bind the
+    // fr-wire table by equality) ----
+
+    #[test]
+    fn the_web_band_selectors_bind_the_fr_wire_table() {
+        use fr_wire::services::jobs as jobs_wire;
+        use fr_wire::services::terminals_browser as wire;
+        // The band dispatches exactly the wire table (one wrong selector
+        // would strand a web call in the wrong serve arm).
+        assert_eq!(wire::METHOD_ENVIRONMENT, 4000);
+        assert_eq!(wire::METHOD_SHELLS, 4001);
+        assert_eq!(wire::METHOD_LIST, 4002);
+        assert_eq!(wire::METHOD_CREATE, 4003);
+        assert_eq!(wire::METHOD_RETAIN_OPEN, 4004);
+        assert_eq!(wire::METHOD_RETAIN_POLL, 4005);
+        assert_eq!(wire::METHOD_ATTACH_OPEN, 4006);
+        assert_eq!(wire::METHOD_ATTACH_POLL, 4007);
+        assert_eq!(wire::METHOD_RENAME, 4008);
+        assert_eq!(wire::METHOD_CLOSE, 4009);
+        assert_eq!(jobs_wire::METHOD_LIFECYCLE_SUBSCRIBE, 1009);
+        assert_eq!(jobs_wire::METHOD_ROWS, 1010);
+        assert_eq!(jobs_wire::METHOD_FOLLOW_OPEN, 1011);
+        assert_eq!(jobs_wire::METHOD_FOLLOW_POLL, 1012);
+        assert_eq!(jobs_wire::METHOD_WEB_KILL, 1013);
+    }
+
+    #[test]
+    fn the_web_band_refuses_unknown_methods_and_serves_environment() {
+        let service = danger_service();
+        let environment = terminals_call(
+            &service,
+            4000,
+            &json!({ "sessionId": "s1", "cwd": "/tmp/ws" }),
+        );
+        assert_eq!(environment["cwd"], "/tmp/ws");
+        assert_eq!(environment["maxInputBytes"], 64 * 1024);
+        assert_eq!(environment["maxBufferedBytes"], 2 * 1024 * 1024);
+        assert_eq!(environment["maxCols"], 500);
+        assert_eq!(environment["maxRows"], 200);
+        assert_eq!(environment["scrollback"], 1000);
+        let error = service
+            .serve(4010, &serde_json::to_vec(&json!({})).expect("encode"))
+            .unwrap_err();
+        assert!(
+            error.contains("unknown terminals browser method"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_web_band_refuses_a_missing_browser_terminal_before_close() {
+        let service = danger_service();
+        // attach of an unknown identity answers the dsh unavailable value
+        // on the OK channel (the dsh RemoteError projection).
+        let reply = terminals_call(&service, 4006, &json!({ "sessionId": "s1", "id": "ghost" }));
+        assert_eq!(reply["error"]["code"], "terminal/unavailable", "{reply}");
+        // rename of an unknown identity answers the same channel.
+        let reply = terminals_call(
+            &service,
+            4008,
+            &json!({ "sessionId": "s1", "id": "ghost", "title": "x" }),
+        );
+        assert_eq!(reply["error"]["code"], "terminal/unavailable", "{reply}");
+        // close of an unknown identity is idempotent success (the dsh
+        // repeated-close arm).
+        let reply = terminals_call(&service, 4009, &json!({ "sessionId": "s1", "id": "ghost" }));
+        assert_eq!(reply["closed"], true, "{reply}");
+    }
+
+    #[test]
+    fn the_web_jobs_band_mints_feeds_and_answers_kill_values() {
+        let service = danger_service();
+        // An empty session's rows feed opens at the live watermark and
+        // observes no change until a commit lands.
+        let opened = terminals_call(&service, 1009, &json!({ "sessionId": "s-web" }));
+        let token = opened["token"].as_u64().expect("token");
+        let rows = terminals_call(&service, 1010, &json!({ "token": token }));
+        assert_eq!(rows["changed"], false, "{rows}");
+        // The human kill of an unknown job answers the job/not-found
+        // value (the dsh one-story arm).
+        let reply = terminals_call(
+            &service,
+            1013,
+            &json!({ "sessionId": "s-web", "jobId": "bash-ghost" }),
+        );
+        assert_eq!(reply["error"]["code"], "job/not-found", "{reply}");
+        // The follow poll of an unknown token refuses (the bookkeeping
+        // refusal face).
+        let error = service
+            .serve(
+                1012,
+                &serde_json::to_vec(&json!({ "token": 999_999 })).expect("encode"),
+            )
+            .unwrap_err();
+        assert!(error.contains("is not open"), "{error}");
     }
 
     #[test]

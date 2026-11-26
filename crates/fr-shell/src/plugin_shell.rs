@@ -284,6 +284,10 @@ pub struct RowConfig {
     pub(crate) registry: crate::jobs_local::RegistryConfig,
     pub(crate) executor: crate::executors::ExecutorConfig,
     pub(crate) backend: crate::terminal_bash::RawBackendConfig,
+    /// The web profile's browser-terminal band mount (the dsh web bundle
+    /// mounts the terminal controller while the base bundle mounts none;
+    /// the bake gate stays the row's default-false arm).
+    pub(crate) terminal_backend: bool,
 }
 
 impl Default for RowConfig {
@@ -292,6 +296,7 @@ impl Default for RowConfig {
             registry: crate::jobs_local::RegistryConfig::default(),
             executor: crate::executors::ExecutorConfigs::bundle().bash,
             backend: crate::terminal_bash::RawBackendConfig::default(),
+            terminal_backend: false,
         }
     }
 }
@@ -353,6 +358,14 @@ impl RowReader<'_> {
             Some(_) => Err(format!(
                 "fr-shell config: {key} must be an array of strings"
             )),
+        }
+    }
+
+    fn boolean(&self, key: &str) -> Result<Option<bool>, String> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::Bool(flag)) => Ok(Some(*flag)),
+            Some(_) => Err(format!("fr-shell config: {key} must be a boolean")),
         }
     }
 }
@@ -432,6 +445,9 @@ impl RowConfig {
         }
         config.backend.shell_path = row.string("shell-path")?;
         config.backend.shell_args = row.strings("shell-args")?;
+        // The web profile's browser-terminal band mount (default false;
+        // the dsh base bundle assembles no terminal rows).
+        config.terminal_backend = row.boolean("terminal-backend")?.unwrap_or(false);
         if let Some(parsed) = row.number("rows")? {
             config.backend.rows = Some(row_number_u16("rows", parsed)?);
         }
@@ -589,6 +605,7 @@ impl ShellState {
             },
             Arc::clone(&terminals),
             &config.backend,
+            config.terminal_backend,
         )
         .ok()?;
         Some(Self { service })
@@ -753,8 +770,10 @@ unsafe extern "C" fn on_event(
     };
     // The notify-only dispatch: this listener never bails, so it advances
     // no chain continuation and answers the empty object every
-    // non-deferring listener returns.
+    // non-deferring listener returns. The browser domain rides the same
+    // owner word sweep (the `web:` prefix lives inside the domain).
     let _outcome = state.service().terminals().dispose_owned(&owner);
+    state.service().browser().dispose_session(&owner);
     // SAFETY: host buffer contract; an empty JSON object reply.
     if unsafe { write_out(b"{}", out, cap, out_len) } {
         STATUS_OK

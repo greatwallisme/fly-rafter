@@ -291,6 +291,15 @@ impl StreamTable {
         Some(stream.queue.drain(..).collect())
     }
 
+    /// Whether one stream id carries an `Adapter` subscription (the
+    /// gateway's uplink routing probe; a plain mux stream never does).
+    #[must_use]
+    pub fn is_adapter_stream(&self, stream_id: &str) -> bool {
+        self.streams
+            .get(stream_id)
+            .is_some_and(|stream| matches!(stream.subscription, Some(Subscription::Adapter { .. })))
+    }
+
     /// Queues one adapter poll's frames and advances the cursor. The
     /// generation has no natural end (`closed: false` in the reply), so
     /// no terminal frame rides here — the carrier cancels the stream.

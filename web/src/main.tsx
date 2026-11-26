@@ -10,6 +10,7 @@ import './styles/dsh-focus.css'
 import './styles/theme.css'
 import './styles/plan-goal.css'
 import './styles/schedule.css'
+import './styles/terminal-jobs.css'
 import { App } from './App'
 
 const el = document.getElementById('root')

@@ -20,3 +20,5 @@ export {
   rowStateOf,
   workspaceTitleOf,
 } from './presentation.ts'
+export { JobMenu, jobDuration, type JobMenuProps } from './JobMenu.tsx'
+export { TerminalPage, type TerminalPageProps } from './TerminalPage.tsx'

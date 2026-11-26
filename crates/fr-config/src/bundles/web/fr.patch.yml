@@ -92,8 +92,13 @@
       config:
         allow-parallel-in-progress: true
         sample-over-cap-glob-results: false
+    # The web profile mounts the browser-terminal family (the dsh web
+    # bundle mounts the terminal controller; the base bundles none —
+    # the `terminal-backend` rail flag, W4-c).
     - id: shell
       name: fr-shell
+      config:
+        terminal-backend: true
     - id: compaction
       name: fr-compaction
       config:

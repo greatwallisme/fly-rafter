@@ -29,6 +29,10 @@ import {
 import { RemoteStreamTerminalError } from './transport/index.ts'
 import { appStore } from './state/app-store.ts'
 import { ScheduleCatalog } from './components/ScheduleCatalog.tsx'
+import { JobMenu } from './components/JobMenu.tsx'
+import { TerminalPage } from './components/TerminalPage.tsx'
+import type { JobListFrame, JobFollowFrame, JobStreams } from './api/jobs.ts'
+import type { TerminalFrame, TerminalStreams } from './api/terminal.ts'
 import { projectionStores } from './state/projections.ts'
 import { useAppState, useProjection } from './state/hooks.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
@@ -67,8 +71,31 @@ export function App(): JSX.Element {
   const state = useAppState()
   const clientRef = useRef<WebClient | undefined>(undefined)
   const scheduleRpc = useMemo(() => createWebConnectionRpc(), [])
+  // The W4-c stream faces ride the app mux (the typed adapters; the
+  // mux client's open is the transport face both panels consume).
+  const jobStreams = useMemo<JobStreams | undefined>(() => {
+    const client = clientRef.current
+    if (client === undefined) return undefined
+    return {
+      openJobStream: (endpoint, args, signal) =>
+        client.mux.open(endpoint, { args }, signal) as AsyncIterable<JobListFrame | JobFollowFrame>,
+    }
+    // The client lands once at assembly; the mux face is stable.
+  }, [])
+  const terminalStreams = useMemo<TerminalStreams | undefined>(() => {
+    const client = clientRef.current
+    if (client === undefined) return undefined
+    return {
+      openTerminalStream: (endpoint, args, signal, uplink) =>
+        client.mux.open(endpoint, { args }, signal, uplink) as AsyncIterable<TerminalFrame>,
+    }
+  }, [])
   const [created, setCreated] = useState(false)
   const [busyError, setBusyError] = useState<string | undefined>(undefined)
+  // The right-side face toggle (the sample's viewArea family: the
+  // terminal page replaces the chat frame; the schedule page keeps its
+  // own sample wiring).
+  const [panel, setPanel] = useState<'chat' | 'terminal'>('chat')
   const [prompting, setPrompting] = useState(false)
 
   // One client per mounted tree; the disposer stops the ladder and drops
@@ -411,24 +438,41 @@ export function App(): JSX.Element {
         rows={state.sessions.rows}
         selectedId={selectedId}
         error={state.sessions.error}
-        onSelect={(sessionId) => { void selectSession(sessionId) }}
+        onSelect={(sessionId) => { void selectSession(sessionId); setPanel('chat') }}
         onNewSession={() => { void newSession() }}
         onSearch={undefined}
+        panel={panel}
+        onPanel={setPanel}
       />
       <div className="centerCol">
         <div className="convRoot" id="convRoot" data-phase="active">
           <div className="body">
             <div className="scrollBody" data-conversation-scroll="" id="convScroll">
-              <div className="viewArea chatFrame" id="viewChat">
-                <ChatFlow sessionId={selectedId} timeline={selectedTimeline} />
-                <div className="toBottomSlot" id="toBottomSlot" hidden>
-                  <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                  </button>
-                </div>
-              </div>
+              {panel === 'terminal'
+                ? (
+                    <div className="viewArea" id="rightTerminal">
+                      <TerminalPage rpc={scheduleRpc} streams={terminalStreams} sessionId={selectedId} />
+                    </div>
+                  )
+                : (
+                    <div className="viewArea chatFrame" id="viewChat">
+                      <ChatFlow sessionId={selectedId} timeline={selectedTimeline} />
+                  <div className="toBottomSlot" id="toBottomSlot" hidden>
+                    <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </button>
+                  </div>
+                    </div>
+                  )}
             </div>
             <div className="composerSeat" data-composer-seat="">
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <JobMenu
+                  rpc={scheduleRpc}
+                  streams={jobStreams}
+                  sessionId={selectedId}
+                />
+              </div>
               <ScheduleCatalog
                 rpc={scheduleRpc}
                 events={created && clientRef.current !== undefined

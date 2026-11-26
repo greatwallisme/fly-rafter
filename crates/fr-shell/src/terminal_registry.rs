@@ -261,6 +261,14 @@ pub trait BackendSession: Send + Sync + crate::host_exit::HostExitTarget {
     /// Returns the backend's rejection text.
     fn start_send(self: Arc<Self>, text: &str, submit: bool) -> Result<Arc<SendOperation>, String>;
 
+    /// Resizes the terminal window (the browser attach band; the dsh
+    /// handle resize face).
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's resize failure text.
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String>;
+
     /// Closes the session idempotently behind its fence.
     ///
     /// Returns the fence promptly; the settle rides the slot, so a slow
@@ -813,6 +821,26 @@ impl TerminalRegistry {
             operation
         };
         Ok(operation)
+    }
+
+    /// Resizes one owned session's window (the browser attach band;
+    /// the registry face keeps the ownership fence).
+    ///
+    /// # Errors
+    ///
+    /// Returns the ownership failure or the backend's resize text.
+    pub fn resize(
+        &self,
+        owner: &str,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), TerminalFailure> {
+        let session = {
+            let mut state = self.lock();
+            Arc::clone(&state.expect_owned(owner, session_id)?.session)
+        };
+        session.resize(cols, rows).map_err(TerminalFailure::plain)
     }
 
     /// Reads one bounded scrollback page from an owned session.
@@ -1372,6 +1400,10 @@ mod tests {
                 .send_op
                 .clone()
                 .expect("the fake session carries a send operation"))
+        }
+
+        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+            Ok(())
         }
 
         fn close(self: Arc<Self>, reason: &str) -> Arc<CloseSlot> {

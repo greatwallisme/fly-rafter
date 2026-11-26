@@ -20,6 +20,10 @@ export interface SidebarProps {
   readonly onSelect: (sessionId: string) => void
   readonly onNewSession: () => void
   readonly onSearch: ((query: string) => void) | undefined
+  /** The right-side face toggle (W4-c: the terminal page row; absent
+   * keeps the chat-only nav). */
+  readonly panel?: 'chat' | 'terminal'
+  readonly onPanel?: (panel: 'chat' | 'terminal') => void
 }
 
 /** The sidebar column. */
@@ -63,11 +67,29 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         </button>
 
         <nav className="panelList" aria-label="全局面板">
-          <button type="button" className="panelRow panelActive" data-panel="chat" aria-current="page">
+          <button
+            type="button"
+            className={`panelRow${(props.panel ?? 'chat') === 'chat' ? ' panelActive' : ''}`}
+            data-panel="chat"
+            aria-current={(props.panel ?? 'chat') === 'chat' ? 'page' : undefined}
+            onClick={() => props.onPanel?.('chat')}
+          >
             <span className="panelGlyph" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M13.5 8.2c0 2.7-2.46 4.8-5.5 4.8-.62 0-1.22-.09-1.78-.26L3 14l.62-2.1C2.6 11.05 2 9.7 2 8.2 2 5.5 4.46 3.4 7.5 3.4s6 2.1 6 4.8Z" strokeLinejoin="round" /></svg>
             </span>
             <span className="panelTitle wide">对话</span>
+          </button>
+          <button
+            type="button"
+            className={`panelRow${props.panel === 'terminal' ? ' panelActive' : ''}`}
+            data-panel="terminal"
+            aria-current={props.panel === 'terminal' ? 'page' : undefined}
+            onClick={() => props.onPanel?.('terminal')}
+          >
+            <span className="panelGlyph" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v8A1.5 1.5 0 0 1 12 13.5H4A1.5 1.5 0 0 1 2.5 12Z" strokeLinejoin="round" /><path d="m4.5 6 2 2-2 2M8 10.5h3.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </span>
+            <span className="panelTitle wide">终端</span>
           </button>
         </nav>
 

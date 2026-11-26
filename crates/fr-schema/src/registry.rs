@@ -97,6 +97,11 @@ fn build_table() -> Vec<(&'static str, Schema)> {
                     "shell-args",
                     "Shell argument list; empty selects the dialect default.",
                 ),
+                boolean_default_property(
+                    "terminal-backend",
+                    false,
+                    "Mount the local PTY backend family (the web profile's browser-terminal band; the dsh web bundle mounts the terminal controller while the base bundle mounts none).",
+                ),
                 number_property("rows", None, None, 40.0, "Terminal rows."),
                 number_property("cols", None, None, 160.0, "Terminal columns."),
                 number_property(
@@ -2764,6 +2769,7 @@ mod tests {
                 "shell-dialect",
                 "shell-path",
                 "shell-args",
+                "terminal-backend",
                 "rows",
                 "cols",
                 "scrollback-lines",

@@ -789,6 +789,10 @@ impl BackendSession for LocalPtySession {
         Self::start_send(&self, text, submit)
     }
 
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.handle.resize(cols, rows)
+    }
+
     fn close(self: Arc<Self>, _reason: &str) -> Arc<CloseSlot> {
         // The close reason is diagnostic-only in the dsh session close; the
         // local session close carries no reason plumbing.

@@ -1003,6 +1003,16 @@ fn mux_frame(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
             });
         }
     };
+    // An adapter stream's uplink item rides the W4-c deposit face: the
+    // value forwards to `webApi#uplink` outside the gateway lock (each
+    // require re-enters this activation's lock — the attach-wait
+    // judgment), and the domain's own poll drains the queue. The budget
+    // check runs first under the lock (the mux inbox accounting).
+    if let ClientFrame::Item { stream_id, value } = &frame
+        && state.gateway().streams.is_adapter_stream(stream_id)
+    {
+        return forward_adapter_uplink(state, stream_id, value.as_ref());
+    }
     let outcome = {
         let mut gateway = state.gateway();
         // A stream-endpoint stream lives in the StreamTable, not the mux table, so
@@ -1016,6 +1026,43 @@ fn mux_frame(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     encode_mux_reply(MuxReply {
         downlinks: outcome.downlinks,
         close: outcome.close,
+    })
+}
+
+/// Forwards one adapter stream's uplink item to the adapter's deposit
+/// face (fail-closed: an unknown stream or an over-budget deposit
+/// fails the stream with a diagnosable error frame, the dsh uplink
+/// overflow judgment).
+fn forward_adapter_uplink(
+    state: &ShellState,
+    stream_id: &str,
+    value: Option<&Value>,
+) -> Result<Vec<u8>, String> {
+    let Some(host) = state.host else {
+        return Err("no host vtable".to_owned());
+    };
+    let request = serde_json::to_vec(&json!({
+        "streamId": stream_id,
+        "item": value.cloned().unwrap_or(Value::Null),
+    }))
+    .map_err(|error| format!("uplink encode: {error}"))?;
+    let outcome = crate::wire_faces::require(
+        &host,
+        fr_wire::services::web_api::SERVICE_NAME,
+        fr_wire::services::web_api::METHOD_UPLINK,
+        &request,
+    );
+    if let Err(error) = outcome {
+        state.gateway().streams.fail(
+            stream_id,
+            crate::mux::CODE_UPLINK_OVERFLOW,
+            &format!("the adapter uplink deposit failed: {error}"),
+            json!({ "streamId": stream_id }),
+        );
+    }
+    encode_mux_reply(MuxReply {
+        downlinks: Vec::new(),
+        close: None,
     })
 }
 
@@ -1993,6 +2040,17 @@ mod tests {
                     })
                 }
             }
+            ("webApi", m) if m == fr_wire::services::web_api::METHOD_UPLINK => {
+                // The scripted deposit: the attach stream accepts; an
+                // unknown stream answers the failure arm (the deposit
+                // face's own refusal, which forwards to the stream fail).
+                let stream_id = request["streamId"].as_str().unwrap_or_default();
+                if stream_id.starts_with("term-attach-") {
+                    serde_json::json!({})
+                } else {
+                    serde_json::json!({ "error": "unscripted deposit" })
+                }
+            }
             ("webApi", m) if m == fr_wire::services::web_api::METHOD_STREAM_POLL => {
                 // The scripted adapter queue: frame A at watermark 1,
                 // frame B at 2; a poll from cursor N answers frames
@@ -2350,6 +2408,70 @@ mod tests {
         let reply = dispatch(&state, super::METHOD_MUX_POLL, poll.as_bytes()).expect("poll");
         let out: Value = serde_json::from_slice(&reply).expect("poll JSON");
         assert_eq!(out["downlinks"].as_array().expect("downlinks").len(), 0);
+    }
+
+    // ---- the W4-c pins (the uplink routing and the adapter tail) ----
+
+    /// Opens one W4-c adapter stream through the scripted adapter (the
+    /// terminal attach arm; the tail names the term-attach identity).
+    fn open_terminal_stream(state: &ShellState, stream_id: &str) {
+        let text = serde_json::json!({
+            "type": "open",
+            "streamId": stream_id,
+            "endpoint": "terminal/attach",
+            "payload": { "args": { "agentId": "s1", "id": "t1" } }
+        })
+        .to_string();
+        let payload = serde_json::json!({
+            "text": text,
+            "bytes": text.len(),
+            "peer": { "id": "owner", "principal": "owner", "interactions": "answer" },
+        })
+        .to_string();
+        dispatch(state, METHOD_MUX_FRAME, payload.as_bytes()).expect("open terminal stream");
+    }
+
+    #[test]
+    fn mux_frame_routes_adapter_stream_items_to_the_uplink_face() {
+        // An adapter stream's uplink item forwards to webApi#uplink
+        // outside the gateway lock; a plain mux stream's item does not
+        // (the W4-c routing judgment).
+        let state = scripeted_stream_state();
+        register_follow_descriptor(&state);
+        open_terminal_stream(&state, "term-attach-1");
+        let item = serde_json::json!({
+            "text": "{\"type\":\"item\",\"streamId\":\"term-attach-1\",\"value\":{\"type\":\"write\",\"sequence\":1,\"data\":\"ls\"}}",
+            "bytes": 80,
+            "peer": { "id": "owner", "principal": "owner", "interactions": "answer" }
+        })
+        .to_string();
+        let reply = dispatch(&state, METHOD_MUX_FRAME, item.as_bytes()).expect("item");
+        let value = frame_reply(&reply);
+        assert!(
+            value["close"].is_null(),
+            "a deposited item does not close the socket: {value:?}"
+        );
+        // A plain mux stream's item still rides the mux table (budget
+        // accounting only, no deposit).
+        let plain = serde_json::json!({
+            "text": "{\"type\":\"open\",\"streamId\":\"p1\",\"endpoint\":\"custom/x\",\"payload\":{}}",
+            "bytes": 60,
+            "peer": { "id": "owner", "principal": "owner", "interactions": "answer" }
+        })
+        .to_string();
+        dispatch(&state, METHOD_MUX_FRAME, plain.as_bytes()).expect("plain open");
+        let plain_item = serde_json::json!({
+            "text": "{\"type\":\"item\",\"streamId\":\"p1\",\"value\":1}",
+            "bytes": 40,
+            "peer": { "id": "owner", "principal": "owner", "interactions": "answer" }
+        })
+        .to_string();
+        let reply = dispatch(&state, METHOD_MUX_FRAME, plain_item.as_bytes()).expect("plain item");
+        let value = frame_reply(&reply);
+        assert!(
+            value["close"].is_null(),
+            "a plain item does not fail: {value:?}"
+        );
     }
 
     #[test]
