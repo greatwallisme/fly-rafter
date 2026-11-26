@@ -1467,7 +1467,9 @@ impl Manager {
                 observation.inherited_event_count,
             ));
         }
-        Ok(crate::catalog::entries(state.as_ref()))
+        crate::catalog::entries(state.as_ref()).map_err(|detail| {
+            SubagentError::new("SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE", detail)
+        })
     }
 
     /// Recursively lists reachable catalogs in stable pre-order (dsh

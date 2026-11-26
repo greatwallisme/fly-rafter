@@ -153,6 +153,24 @@ fn list(services: &dyn Services) -> RpcResult {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // The liveness of every listed session in one round trip (the dsh
+    // `ctx.sessions.get(...)` probe): `agentAvailable` is a live fact, and
+    // `running` is only meaningful for a live one.
+    let candidate_ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.get("header"))
+        .filter(|header| header.get("cwd").is_some_and(|cwd| !cwd.is_null()))
+        .filter_map(|header| header.get("id").and_then(Value::as_str))
+        .collect();
+    let live = services
+        .call(
+            agent::SERVICE_NAME,
+            agent::METHOD_LIVE_SET,
+            &json!({ "sessionIds": candidate_ids }),
+        )
+        .ok()
+        .and_then(|reply| reply.get("live").cloned())
+        .unwrap_or_else(|| json!({}));
     let mut items: Vec<Value> = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(header) = row.get("header") else {
@@ -170,7 +188,17 @@ fn list(services: &dyn Services) -> RpcResult {
             .get("createdAt")
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        items.push(session_summary(header, session_id, updated_at));
+        let available = live
+            .get(session_id)
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        items.push(session_summary(
+            header,
+            session_id,
+            updated_at,
+            available,
+            available && session_running(services, session_id),
+        ));
     }
     items.sort_by(|left, right| {
         let left_at = left
@@ -186,13 +214,41 @@ fn list(services: &dyn Services) -> RpcResult {
     RpcResult::value(json!({ "items": items }))
 }
 
-/// One `SessionSummary` row (the dsh `summarizeCold` projection).
-fn session_summary(header: &Value, session_id: &str, updated_at: i64) -> Value {
+/// Whether one LIVE session's loop reports `Running` (the dsh
+/// `agents.get(id)?.status === 'running'`). Only asked for a session the
+/// batch liveness read already proved live: `METHOD_STATUS` builds a mailbox,
+/// which must never happen for a cold session.
+fn session_running(services: &dyn Services, session_id: &str) -> bool {
+    services
+        .call(
+            agent::SERVICE_NAME,
+            agent::METHOD_STATUS,
+            &json!({ "sessionId": session_id }),
+        )
+        .ok()
+        .and_then(|reply| {
+            reply
+                .get("status")
+                .and_then(Value::as_str)
+                .map(|s| s == "running")
+        })
+        .unwrap_or(false)
+}
+
+/// One `SessionSummary` row (the dsh `summarizeCold` projection, plus the
+/// live facts the dsh `summaryFor` arm carries).
+fn session_summary(
+    header: &Value,
+    session_id: &str,
+    updated_at: i64,
+    agent_available: bool,
+    running: bool,
+) -> Value {
     let mut summary = serde_json::Map::new();
     summary.insert("sessionId".to_owned(), json!(session_id));
     summary.insert("updatedAt".to_owned(), json!(updated_at));
-    summary.insert("agentAvailable".to_owned(), json!(false));
-    summary.insert("running".to_owned(), json!(false));
+    summary.insert("agentAvailable".to_owned(), json!(agent_available));
+    summary.insert("running".to_owned(), json!(running));
     summary.insert("blank".to_owned(), json!(false));
     for (wire, key) in [
         ("parentSessionId", "parentSession"),
@@ -264,7 +320,15 @@ fn page(services: &dyn Services, args: &Value) -> RpcResult {
     // mode. Without this, the two read faces would disagree about who may
     // read a child.
     let header = log.get("header").cloned().unwrap_or(Value::Null);
-    if let Err(failure) = validate_address(services, args.get("address"), &header, &session_id) {
+    if let Err(failure) = validate_address(
+        services,
+        args.get("address"),
+        &header,
+        log.get("inheritedEventCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        &session_id,
+    ) {
         return failure;
     }
     let events = log
@@ -771,6 +835,18 @@ fn fork(services: &dyn Services, args: &Value) -> RpcResult {
     reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
 )]
 fn ensure_live(services: &dyn Services, session_id: &str) -> Result<(), RpcResult> {
+    // Subagent routing owns a child's identity: dsh's `resolveAgent` answers
+    // `session/agent-busy` for `origin === 'subagent'` before any resume or
+    // delivery, so generic session faces never continue a child. A child is
+    // continued only through `subagents.prompt`, which carries the durable
+    // parent authority.
+    if header_origin(services, session_id).as_deref() == Some("subagent") {
+        return Err(failure(
+            "session/agent-busy",
+            format!("session \"{session_id}\" is owned by subagent routing"),
+            json!({ "reason": "use subagent delivery for this child session" }),
+        ));
+    }
     let live = services
         .call(
             agent::SERVICE_NAME,
@@ -1253,6 +1329,16 @@ fn read_log(services: &dyn Services, session_id: &str) -> Result<Option<Value>, 
     Ok(reply.get("log").filter(|value| !value.is_null()).cloned())
 }
 
+/// One stored session header's `origin` word (`None` when the read fails or
+/// the header carries none).
+fn header_origin(services: &dyn Services, session_id: &str) -> Option<String> {
+    let header = stored_header(services, session_id).ok().flatten()?;
+    header
+        .get("origin")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Reads one stored session's header row (`None` when absent).
 fn stored_header(services: &dyn Services, session_id: &str) -> Result<Option<Value>, String> {
     let listing = services.call(
@@ -1486,7 +1572,15 @@ fn follow(services: &dyn Services, args: &Value) -> Result<StreamOpen, RpcResult
         Err(error) => return Err(internal(format!("session follow read failed: {error}"))),
     };
     let header = log.get("header").cloned().unwrap_or(Value::Null);
-    validate_address(services, address, &header, &session_id)?;
+    validate_address(
+        services,
+        address,
+        &header,
+        log.get("inheritedEventCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        &session_id,
+    )?;
     let events = log
         .get("events")
         .and_then(Value::as_array)
@@ -1797,6 +1891,7 @@ fn validate_address(
     services: &dyn Services,
     address: Option<&Value>,
     header: &Value,
+    inherited_event_count: u64,
     session_id: &str,
 ) -> Result<(), RpcResult> {
     // A plain session address must not name a child: the timeline read
@@ -1828,18 +1923,25 @@ fn validate_address(
             json!({ "childSessionId": session_id }),
         ));
     }
-    // The descriptor identity gates the rest (dsh `validateAddress`): a
-    // corrupt or unsupported descriptor answers the catalogue diagnostic,
-    // and a stated mode must match the identity's.
-    let identity = services
-        .call(
-            session_projections::SERVICE_NAME,
-            session_projections::METHOD_STATE_OF,
-            &json!({ "id": session_id, "key": "subagent" }),
-        )
-        .ok()
-        .and_then(|reply| reply.get("state").cloned())
-        .unwrap_or(Value::Null);
+    // The descriptor identity gates the rest (dsh `validateAddress`).
+    //
+    // A projection read that FAILS is a wiring fault, not a corrupt child: the
+    // dsh chain (`ctx.sessionProjections.snapshot`, in-process) has no such
+    // failure mode, so a cross-plugin transport error must not be reported as
+    // `corrupt` — that would point the operator at a healthy log forever.
+    let reply = match services.call(
+        session_projections::SERVICE_NAME,
+        session_projections::METHOD_STATE_OF,
+        &json!({ "id": session_id, "key": "subagent" }),
+    ) {
+        Ok(reply) => reply,
+        Err(error) => {
+            return Err(internal(format!(
+                "subagent identity read failed for \"{session_id}\": {error}"
+            )));
+        }
+    };
+    let identity = reply.get("state").cloned().unwrap_or(Value::Null);
     if identity.is_null() {
         return Err(failure(
             "subagent/catalog-diagnostic",
@@ -1848,6 +1950,21 @@ fn validate_address(
                 "parentSessionId": parent,
                 "childSessionId": session_id,
                 "reason": "corrupt",
+            }),
+        ));
+    }
+    // dsh's other diagnostic arm: an identity folded from a FORK-INHERITED
+    // ancestor descriptor (`seq < inheritedEventCount`) is not the child's own
+    // fact, so the row is `unsupported` until the child writes its own.
+    let identity_seq = identity.get("seq").and_then(Value::as_u64);
+    if identity_seq.is_some_and(|seq| seq < inherited_event_count) {
+        return Err(failure(
+            "subagent/catalog-diagnostic",
+            "subagent descriptor is unavailable",
+            json!({
+                "parentSessionId": parent,
+                "childSessionId": session_id,
+                "reason": "unsupported",
             }),
         ));
     }

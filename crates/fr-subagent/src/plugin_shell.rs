@@ -857,7 +857,12 @@ fn view_catalog(request: &Value) -> Value {
     let Ok(state) = view_state(request) else {
         return json!({});
     };
-    let rows: Vec<Value> = crate::catalog::entries(Some(&state))
+    // A corrupt row makes the catalogue unreadable (dsh rejects it while
+    // folding): decline the whole row rather than publish a shorter child list.
+    let Ok(entries) = crate::catalog::entries(Some(&state)) else {
+        return json!({});
+    };
+    let rows: Vec<Value> = entries
         .into_iter()
         .map(|entry| {
             let mut row = serde_json::Map::new();
@@ -882,11 +887,14 @@ fn view_timing(request: &Value) -> Value {
     let Ok(state) = view_state(request) else {
         return json!({});
     };
+    // `settledMs` is REQUIRED by the dsh wire schema: a state without it has
+    // no valid wire value, so the row is declined instead of published with a
+    // fabricated `0` (which would render a real-looking duration).
+    let Some(settled_ms) = state.get("settledMs").cloned() else {
+        return json!({});
+    };
     let mut view = serde_json::Map::new();
-    view.insert(
-        "settledMs".to_owned(),
-        state.get("settledMs").cloned().unwrap_or_else(|| json!(0)),
-    );
+    view.insert("settledMs".to_owned(), settled_ms);
     if let Some(active) = state.get("active").filter(|value| !value.is_null()) {
         view.insert("active".to_owned(), active.clone());
     }
@@ -1769,6 +1777,36 @@ mod view_tests {
                 .and_then(|row| row.get("head"))
                 .is_none(),
             "the internal chunk list never leaks"
+        );
+    }
+
+    /// A corrupt catalogue row declines the whole row (dsh rejects it while
+    /// folding) instead of publishing a shorter child list.
+    #[test]
+    fn a_corrupt_catalog_row_declines_the_view() {
+        let state = json!({
+            "inheritedEventCount": 0,
+            "head": { "values": [
+                { "version": 0, "childId": "good", "childCreatedAt": 1,
+                  "mode": "continuable", "label": "w" },
+                { "version": 0, "childId": "bad", "mode": "continuable" },
+            ] },
+        });
+        assert_eq!(
+            view_catalog(&json!({ "state": state })),
+            json!({}),
+            "one unparsable row makes the catalogue unreadable, not shorter"
+        );
+    }
+
+    /// The timing view declines a state without `settledMs`: the dsh schema
+    /// requires it, so answering `{settledMs: 0}` would fabricate a duration.
+    #[test]
+    fn a_timing_state_without_settled_ms_declines_the_view() {
+        assert_eq!(
+            view_timing(&json!({ "state": { "active": { "since": 1, "through": 2 } } })),
+            json!({}),
+            "no settledMs means no valid wire value"
         );
     }
 

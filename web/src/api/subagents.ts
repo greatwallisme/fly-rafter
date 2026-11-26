@@ -44,25 +44,31 @@ export interface SubagentPromptRequest {
   readonly clientTimeZone?: string
 }
 
-/** Decodes the catalogue projection value; anything else is an absent
- * capability (`undefined`), never a fabricated list. */
+/** Decodes the catalogue projection value.
+ *
+ * `undefined` means capability absence (no value has landed) and a malformed
+ * payload ALSO answers `undefined`: a damaged row must not be reported as an
+ * authoritative empty catalogue, because the lineage would then claim "this
+ * session has no children" while the log still lists them. The caller keeps
+ * rendering `loading` instead.
+ */
 export function catalogueOf(value: unknown): readonly SubagentCatalogEntry[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.flatMap((entry): SubagentCatalogEntry[] => {
-    if (typeof entry !== 'object' || entry === null) return []
+  const rows: SubagentCatalogEntry[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) return undefined
     const row = entry as Record<string, unknown>
     const id = row.id
     const createdAt = row.createdAt
     const mode = row.mode
-    if (typeof id !== 'string' || typeof createdAt !== 'number') return []
+    if (typeof id !== 'string' || typeof createdAt !== 'number') return undefined
     if (mode !== 'one-shot' && mode !== 'continuable' && mode !== 'external' && mode !== 'unknown') {
-      return []
+      return undefined
     }
     const label = typeof row.label === 'string' ? row.label : undefined
-    return [label === undefined
-      ? { id, createdAt, mode }
-      : { id, createdAt, mode, label }]
-  })
+    rows.push(label === undefined ? { id, createdAt, mode } : { id, createdAt, mode, label })
+  }
+  return rows
 }
 
 /** Joins the catalogue against the session list's running flags (the dsh

@@ -39,8 +39,12 @@ describe('subagent_catalogue_decoding', () => {
     // The pre-view host fold shape must never decode as a catalogue: its
     // `head` chunk list is internal state, not rows.
     expect(catalogueOf({ inheritedEventCount: 0, head: { values: [] } })).toBeUndefined()
-    expect(catalogueOf([{ id: 'x' }])).toEqual([])
-    expect(catalogueOf([{ id: 'x', createdAt: 1, mode: 'bogus' }])).toEqual([])
+    // A malformed row is ALSO capability absence: reporting it as an empty
+    // catalogue would claim "no children" while the log lists them.
+    expect(catalogueOf([{ id: 'x' }])).toBeUndefined()
+    expect(catalogueOf([{ id: 'x', createdAt: 1, mode: 'bogus' }])).toBeUndefined()
+    expect(catalogueOf([{ id: 'ok', createdAt: 1, mode: 'one-shot' }, { id: 'bad' }]))
+      .toBeUndefined()
   })
 
   it('joins activity from the session list and labels fall back to the id', () => {

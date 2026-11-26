@@ -198,19 +198,26 @@ pub fn fold(state: Option<Value>, event: &Value, inherited_event_count: u64) -> 
 
 /// Materializes the current direct-child rows in catalog event order
 /// (dsh `subagentCatalogEntries`).
-#[must_use]
-pub fn entries(state: Option<&Value>) -> Vec<CatalogEntry> {
+///
+/// # Errors
+///
+/// Returns the first row's shape refusal. dsh rejects a corrupt row while
+/// FOLDING (`eventDataSchema.parse` in `apply`), which makes the whole unit
+/// unusable; swallowing it here would silently drop a child that the log
+/// still lists, so the caller must refuse rather than publish a shorter list.
+pub fn entries(state: Option<&Value>) -> Result<Vec<CatalogEntry>, String> {
     let head = state.and_then(|value| value.get("head"));
-    iterate_chunked(head)
-        .iter()
-        .filter_map(|value| parse_row(value).ok())
-        .map(|row| CatalogEntry {
+    let mut rows = Vec::new();
+    for value in iterate_chunked(head) {
+        let row = parse_row(&value)?;
+        rows.push(CatalogEntry {
             id: row.child_id,
             created_at: row.child_created_at,
             mode: row.mode.to_owned(),
             label: row.label,
-        })
-        .collect()
+        });
+    }
+    Ok(rows)
 }
 
 /// The local-child catalog fact (dsh `establishCatalogChild`).
@@ -271,7 +278,7 @@ mod tests {
             "data": local_row("own-child", 9, "research"),
         });
         let state = fold(Some(folded), &own, 2);
-        let rows = entries(Some(&state));
+        let rows = entries(Some(&state)).expect("the folded rows parse");
         assert_eq!(
             rows,
             [CatalogEntry {

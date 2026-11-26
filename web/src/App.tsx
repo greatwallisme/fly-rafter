@@ -613,10 +613,15 @@ function readOnlyReasonOf(
   identity: unknown,
 ): ReadOnlyReason | undefined {
   if (row?.origin !== 'subagent') return undefined
-  if (identity === null) return 'unknown'
-  if (typeof identity !== 'object') return undefined
+  // `undefined` = the capability has not landed yet, `null` = no valid
+  // descriptor: BOTH are "the continuation is not known yet", which dsh
+  // claims with `reason: 'unknown'` instead of handing back a writable
+  // composer for a child the generic prompt face will reject.
+  if (identity === undefined || identity === null) return 'unknown'
+  if (typeof identity !== 'object') return 'unknown'
   const mode = (identity as Record<string, unknown>).mode
   if (mode === 'one-shot') return 'one-shot'
+  if (mode !== 'continuable') return 'unknown'
   return undefined
 }
 

@@ -132,6 +132,54 @@ fn a_non_session_namespace_is_left_to_the_next_adapter() {
 }
 
 #[test]
+fn list_reports_the_live_agent_and_running_flags() {
+    // dsh's `summaryFor` carries live facts; the lineage's activity join reads
+    // exactly these two fields, so a hardcoded `false` would render every
+    // child as "not running" forever.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    {"header": {"id": "live-busy", "createdAt": 100, "cwd": "/a"}},
+                    {"header": {"id": "live-idle", "createdAt": 200, "cwd": "/a"}},
+                    {"header": {"id": "cold", "createdAt": 300, "cwd": "/a"}}
+                ]
+            })),
+        )
+        .with(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_LIVE_SET,
+            Ok(json!({ "live": { "live-busy": true, "live-idle": true, "cold": false } })),
+        );
+    let services = services.with(
+        fr_wire::services::agent::SERVICE_NAME,
+        fr_wire::services::agent::METHOD_STATUS,
+        Ok(json!({ "status": "running" })),
+    );
+    let items = value(run(&services, "list", &json!({})))["items"]
+        .as_array()
+        .cloned()
+        .expect("items");
+    let of = |id: &str| {
+        items
+            .iter()
+            .find(|row| row["sessionId"] == json!(id))
+            .expect("row")
+    };
+    assert_eq!(of("live-busy")["agentAvailable"], json!(true));
+    assert_eq!(of("live-busy")["running"], json!(true));
+    assert_eq!(of("live-idle")["agentAvailable"], json!(true));
+    assert_eq!(of("cold")["agentAvailable"], json!(false));
+    assert_eq!(
+        of("cold")["running"],
+        json!(false),
+        "a cold session never queries status (which would build a mailbox)"
+    );
+}
+
+#[test]
 fn list_answers_every_cwd_bearing_row_sorted_by_activity() {
     // dsh's `list` lists every persisted session (subagent children
     // included) and skips only records without a cwd; the browser hides
@@ -965,6 +1013,115 @@ fn follow_rejects_a_foreign_subagent_parent() {
     .expect_err("a foreign parent fails");
     assert_eq!(error.code, "subagent/unauthorized");
     assert_eq!(error.details["childSessionId"], "child");
+}
+
+#[test]
+fn a_fork_inherited_descriptor_is_not_the_childs_own() {
+    // dsh's second `validateAddress` diagnostic arm: an identity folded from an
+    // inherited ancestor descriptor (`seq < inheritedEventCount`) is
+    // `unsupported` until the child writes its own.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({
+                "log": {
+                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                               "origin": "subagent", "parentSession": "parent-a"},
+                    "inheritedEventCount": 10,
+                    "events": [{"type": "turn/start", "seq": 10, "time": 1, "data": {"turn": 1}}]
+                }
+            })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            Ok(json!({ "state": { "mode": "continuable", "label": "ancestor", "seq": 3 } })),
+        );
+    let args = json!({
+        "address": {"kind": "subagent", "childSessionId": "child",
+                    "parentSessionId": "parent-a", "mode": "continuable"}
+    });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &args,
+        },
+    )
+    .expect("owned")
+    .expect_err("an inherited descriptor does not authorize the child");
+    assert_eq!(error.code, "subagent/catalog-diagnostic");
+    assert_eq!(error.details["reason"], "unsupported");
+}
+
+#[test]
+fn a_identity_read_failure_is_not_reported_as_a_corrupt_child() {
+    // A wiring fault (the projections relay unreachable) must stay a wiring
+    // fault: reporting it as `corrupt` would point the operator at a healthy
+    // log forever.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            Ok(json!({
+                "log": {
+                    "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
+                               "origin": "subagent", "parentSession": "parent-a"},
+                    "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
+                }
+            })),
+        )
+        .with(
+            session_projections::SERVICE_NAME,
+            session_projections::METHOD_STATE_OF,
+            Err("the projections relay is unavailable".to_owned()),
+        );
+    let args = json!({
+        "address": {"kind": "subagent", "childSessionId": "child",
+                    "parentSessionId": "parent-a", "mode": "continuable"}
+    });
+    let error = super::dispatch_stream(
+        &services,
+        super::Call {
+            endpoint: "session/follow",
+            args: &args,
+        },
+    )
+    .expect("owned")
+    .expect_err("a transport failure is not a corrupt child");
+    assert_eq!(error.code, "gateway/internal");
+    assert!(
+        error.message.contains("identity read failed"),
+        "the wiring fault survives: {}",
+        error.message
+    );
+}
+
+#[test]
+fn a_child_prompt_is_refused_by_the_generic_session_face() {
+    // dsh's `resolveAgent` answers `session/agent-busy` for a subagent-owned
+    // session before any resume or delivery; the browser continues a child
+    // only through `subagents.prompt` (which carries the parent authority).
+    let services = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_PERSISTED_LIST,
+        Ok(json!({
+            "sessions": [{"header": {"id": "child", "createdAt": 1, "cwd": "/a",
+                                     "origin": "subagent", "parentSession": "parent-a"}}]
+        })),
+    );
+    let failure = failure_of(run(
+        &services,
+        "prompt",
+        &json!({ "sessionId": "child", "requestId": "r1", "mode": "queue",
+                 "content": [{ "type": "text", "text": "hi" }] }),
+    ));
+    assert_eq!(failure.error.code, "session/agent-busy");
+    assert_eq!(
+        failure.error.details["reason"],
+        "use subagent delivery for this child session"
+    );
 }
 
 #[test]
