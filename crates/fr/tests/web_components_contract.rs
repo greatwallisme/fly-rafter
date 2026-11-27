@@ -1326,3 +1326,309 @@ fn the_web_components_contract_pins_the_feedback_face() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// W6-a: the attachment face (REQ-FR-WEB-W6A)
+// ---------------------------------------------------------------------------
+
+/// The upload module carries BOTH dsh carriers: the unary encoding arm for
+/// exact bytes and the raw route for a browser Blob, with the dsh route
+/// constant and the `credentials:'include'` posture on the raw arm.
+#[test]
+fn the_upload_api_surface_carries_both_dsh_carriers() {
+    let upload = read_web("src/api/upload.ts");
+    // The raw route constant is the wire path with its leading slash dropped
+    // (the dsh `FILE_UPLOAD_ROUTE`).
+    assert!(
+        upload.contains("'/api/session/uploadFileBinary'"),
+        "the upload module names the raw route"
+    );
+    assert!(
+        upload.contains("FILE_UPLOAD_PATH.slice(1)"),
+        "the browser-relative form drops the leading slash"
+    );
+    // Arm 1: the unary call, wrapped in the shared `/api` envelope.
+    assert!(
+        upload.contains("callApi<FileUploadValue>"),
+        "exact bytes ride the unary endpoint"
+    );
+    assert!(
+        upload.contains("'fileUploads/upload'"),
+        "the unary endpoint is the dsh namespace/method"
+    );
+    assert!(
+        upload.contains("bytesToBase64"),
+        "bytes are canonical base64"
+    );
+    // Arm 2: the raw route with its octet-stream content type.
+    assert!(
+        upload.contains("'application/octet-stream'"),
+        "the raw arm declares octet-stream"
+    );
+    assert!(
+        upload.contains("credentials: 'include'"),
+        "the raw arm carries the auth cookie"
+    );
+    assert!(
+        upload.contains("file upload transport failed with HTTP"),
+        "a non-200 raw answer refuses with the dsh text"
+    );
+}
+
+/// A malformed success envelope and a wrong status are refused rather than
+/// surfacing undefined fields (the dsh `parseFileUploadResult` guards).
+#[test]
+fn the_upload_envelope_guards_reject_malformed_answers() {
+    let upload = read_web("src/api/upload.ts");
+    for guard in [
+        "file upload transport returned an invalid result",
+        "file upload transport returned an invalid failure",
+        "file upload transport returned an invalid receipt",
+    ] {
+        assert!(upload.contains(guard), "the parser raises: {guard}");
+    }
+    // Every receipt field is type-checked before it is handed back.
+    assert!(
+        upload.contains("Number.isSafeInteger(file.bytes)"),
+        "the byte count is validated as a safe integer"
+    );
+}
+
+/// The front-end raw route and the backend route table agree byte for byte.
+#[test]
+fn the_upload_route_matches_the_backend_table() {
+    let upload = read_web("src/api/upload.ts");
+    assert!(
+        upload.contains(fr_wire::services::web_api::PATH_SESSION_UPLOAD_BINARY),
+        "the front-end path equals fr-wire's PATH_SESSION_UPLOAD_BINARY"
+    );
+    // The backend registers it POST-only with streaming body semantics.
+    let shell = std::fs::read_to_string(repo_root().join("crates/fr-web-api/src/plugin_shell.rs"))
+        .expect("the fr-web-api shell reads");
+    assert!(
+        shell.contains("(web_api::PATH_SESSION_UPLOAD_BINARY, &[\"POST\"], \"streaming\")"),
+        "the backend route is POST + streaming"
+    );
+}
+
+/// The draft split follows the backend's admission arms: a raster image stays
+/// in the page (base64 at prompt time), every other file uploads for a
+/// receipt. dsh's four accepted media types are the split's boundary.
+#[test]
+fn the_draft_split_follows_the_backend_admission_arms() {
+    let drafts = read_web("src/api/drafts.ts");
+    for media in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+        assert!(drafts.contains(media), "the image arm accepts {media}");
+    }
+    // The image draft keeps the browser file and a preview URL; the file
+    // draft starts an upload immediately.
+    assert!(
+        drafts.contains("previewUrl"),
+        "image drafts carry a preview"
+    );
+    assert!(
+        drafts.contains("beginUpload(sessionId, draft)"),
+        "file drafts upload on intake"
+    );
+    assert!(
+        drafts.contains("IMAGE_MEDIA_TYPES"),
+        "the split is one named table, not scattered literals"
+    );
+}
+
+/// The upload queue honours the dsh concurrency cap (2) and drains FIFO;
+/// removing a draft aborts its upload and revokes its preview.
+#[test]
+fn the_upload_queue_pumps_under_the_dsh_concurrency_cap() {
+    let drafts = read_web("src/api/drafts.ts");
+    assert!(
+        drafts.contains("concurrency: 2"),
+        "the browser host defaults to the dsh cap of 2"
+    );
+    assert!(
+        drafts.contains("active < concurrency"),
+        "the pump runs at most the cap at once"
+    );
+    assert!(drafts.contains("queue.shift()"), "the queue drains FIFO");
+    assert!(
+        drafts.contains("operation?.abort()"),
+        "a removed draft aborts its in-flight upload"
+    );
+    assert!(
+        drafts.contains("revokePreviewUrl"),
+        "a removed image draft revokes its object URL"
+    );
+    assert!(
+        drafts.contains("operation.abort()"),
+        "dispose aborts every live upload"
+    );
+}
+
+/// The rail renders the sample's `attRail` family and the three card states
+/// the copy table names.
+#[test]
+fn the_attachment_rail_carries_the_sample_anchors() {
+    let rail = read_web("src/components/AttachmentRail.tsx");
+    for anchor in [
+        "attRail",
+        "attItem",
+        "attThumb",
+        "attRemove",
+        "fileCard",
+        "fileCardFailed",
+        "fileCardSpinner",
+        "fileCardProgressTrack",
+    ] {
+        assert!(
+            rail.contains(anchor),
+            "the rail carries the sample anchor {anchor}"
+        );
+    }
+    let copy = read_web("src/api/attachment-copy.ts");
+    for line in [
+        "上传中…",
+        "上传失败，点击重试",
+        "文件还在上传，请等待上传完成后发送",
+    ] {
+        assert!(copy.contains(line), "the copy table carries {line}");
+    }
+}
+
+/// The drop listeners count nested drags, gate on the `Files` type, and reset
+/// on a viewport exit.
+#[test]
+fn the_drop_events_count_nested_drags() {
+    let intake = read_web("src/components/attachment-intake.ts");
+    assert!(
+        intake.contains("dragDepth.current += 1"),
+        "enter increments the depth"
+    );
+    assert!(
+        intake.contains("Math.max(0, dragDepth.current - 1)"),
+        "leave decrements without going negative"
+    );
+    assert!(
+        intake.contains("includes('Files')"),
+        "only a file drag is intercepted"
+    );
+    assert!(
+        intake.contains("dropEffect = canAcceptDrop() ? 'copy' : 'none'"),
+        "the cursor follows the accept decision"
+    );
+    assert!(
+        intake.contains("leftViewport"),
+        "a viewport exit resets outright"
+    );
+    assert!(
+        intake.contains("webkitGetAsEntry"),
+        "the entry API identifies dropped directories"
+    );
+}
+
+/// Paste intake prefers file items, consumes a file-only clipboard, and leaves
+/// a text-only paste to the browser default it then replaces with its own.
+#[test]
+fn the_paste_intake_prefers_files_then_text() {
+    let intake = read_web("src/components/attachment-intake.ts");
+    assert!(
+        intake.contains("clipboardData"),
+        "the paste face reads the clipboard"
+    );
+    assert!(
+        intake.contains("item.kind !== 'file'"),
+        "only file items enter intake"
+    );
+    assert!(
+        intake.contains("getData('text/plain')"),
+        "plain text keeps its own path"
+    );
+    assert!(
+        intake.contains("if (files.length > 0) event.preventDefault()"),
+        "a file-only clipboard is consumed"
+    );
+}
+
+/// The prompt serializer orders attachments before the text part, refuses an
+/// unready receipt, and releases drafts only after the backend accepts.
+#[test]
+fn the_prompt_serialization_orders_attachments_before_text() {
+    let assembly = read_web("src/api/prompt-attachments.ts");
+    assert!(
+        assembly.contains("type: 'image'"),
+        "image drafts serialize as base64 parts"
+    );
+    assert!(
+        assembly.contains("type: 'file', receiptId"),
+        "file drafts serialize as receipt references"
+    );
+    assert!(
+        assembly.contains("if (text !== '') parts.push({ type: 'text', text })"),
+        "the text part rides last and only when present"
+    );
+    assert!(
+        assembly.contains("refusal: { key: 'file.stillUploading' }"),
+        "an unready file draft refuses the submission"
+    );
+    assert!(
+        assembly.contains("registry.release(drafts.map((draft) => draft.id))"),
+        "drafts release only on success"
+    );
+}
+
+/// The admission gate names every limit arm in the copy table's vocabulary.
+#[test]
+fn the_admission_gate_uses_the_limits_when_present() {
+    let assembly = read_web("src/api/prompt-attachments.ts");
+    for key in [
+        "image.tooMany",
+        "image.fileTooLarge",
+        "image.totalTooLarge",
+        "image.dimensionTooLarge",
+        "image.unsupportedType",
+    ] {
+        assert!(assembly.contains(key), "the gate raises {key}");
+    }
+    assert!(
+        assembly.contains("if (limits === undefined) return undefined"),
+        "an absent ceiling admits everything"
+    );
+    // The App reads the ceiling through the unary face, not a projection.
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("'fileUploads/limits'"),
+        "the ceiling comes from the unary face"
+    );
+    assert!(
+        app.contains("parseImageLimits"),
+        "a partial ceiling document is not trusted as a gate"
+    );
+}
+
+/// The failure copy maps every dsh `attachmentErrorText` arm and falls back
+/// with the reason intact.
+#[test]
+fn the_attachment_failure_copy_maps_the_dsh_codes() {
+    let copy = read_web("src/api/attachment-copy.ts");
+    for reason in [
+        "MODEL_DOES_NOT_SUPPORT_IMAGES",
+        "FILE_NOT_STAGED",
+        "IMAGE_TOO_MANY_PIXELS",
+        "IMAGE_DIMENSION_TOO_LARGE",
+        "INVALID_IMAGE",
+        "INVALID_IMAGE_BASE64",
+        "IMAGE_TYPE_MISMATCH",
+        "TOO_MANY_IMAGES",
+        "IMAGE_TOO_LARGE",
+        "IMAGES_TOO_LARGE",
+    ] {
+        assert!(copy.contains(reason), "the switch covers {reason}");
+    }
+    assert!(
+        copy.contains("copyOf('image.sendFailed', { reason })"),
+        "an unknown reason keeps its own text"
+    );
+    assert!(
+        copy.contains("文件尚未上传成功，请重新添加后再试"),
+        "the FILE_NOT_STAGED line is the dsh zh text"
+    );
+}

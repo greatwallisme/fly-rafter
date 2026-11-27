@@ -53,6 +53,17 @@ import { turnDeliverablesOf } from './api/deliverables.ts'
 import { PluginInventoryCard } from './components/PluginInventoryCard.tsx'
 import { FeedbackDialog, MessageFeedbackActions, useFeedbackSurface } from './components/FeedbackActions.tsx'
 import { messageFeedbackControllers } from './api/feedback-controller.ts'
+import { browserDraftHost, createDraftRegistry, type DraftRegistry } from './api/drafts.ts'
+import {
+  browserImageEncoder,
+  submitDrafts,
+  type ImageLimits,
+} from './api/prompt-attachments.ts'
+import { attachmentFailureText, copyOf } from './api/attachment-copy.ts'
+import { callApi } from './api/rpc.ts'
+import { useAttachmentIntake } from './components/attachment-intake.ts'
+import { createFileUploadApi } from './api/upload.ts'
+import { DropOverlay } from './components/AttachmentRail.tsx'
 import { displayTitleOf } from './components/presentation.ts'
 import { Toasts } from './components/Toasts.tsx'
 import type { WaterfallDelivery } from './transport/index.ts'
@@ -112,11 +123,21 @@ export function App(): JSX.Element {
   }, [])
   const [created, setCreated] = useState(false)
   const [busyError, setBusyError] = useState<string | undefined>(undefined)
+  // The draft attachment registry (W6-a): one per mounted tree, rebuilt
+  // when the connection caller changes (a new client means a new rpc face).
+  const [drafts, setDrafts] = useState<readonly import('./api/drafts.ts').DraftAttachment[]>([])
+  const registryRef = useRef<DraftRegistry | undefined>(undefined)
+  // The registry instance in STATE, so the render path sees readiness. A ref
+  // alone never re-renders, which would leave the add button and rail absent
+  // until some unrelated state change.
+  const [registry, setRegistry] = useState<DraftRegistry | undefined>(undefined)
   // The right-side face toggle (the sample's viewArea family: the
   // terminal page replaces the chat frame; the schedule page keeps its
   // own sample wiring).
   const [panel, setPanel] = useState<SidebarPanel>('chat')
   const [prompting, setPrompting] = useState(false)
+  // The draft image preview (the sample's zoom-in thumbnail; W6-a).
+  const [previewImage, setPreviewImage] = useState<string | undefined>(undefined)
 
   // One client per mounted tree; the disposer stops the ladder and drops
   // every registration (StrictMode's mount/unmount/mount exercises this).
@@ -278,21 +299,100 @@ export function App(): JSX.Element {
     }
   }, [refreshSessions])
 
+  // The draft registry: one per mounted tree (the StrictMode-safe
+  // disposer aborts every in-flight upload). A new client tears the old
+  // registry down so no upload outlives its rpc face.
+  useEffect(() => {
+    const client = clientRef.current
+    if (client === undefined) return
+    const uploadApi = createFileUploadApi(createWebConnectionRpc())
+    const registry = createDraftRegistry(
+      uploadApi,
+      browserDraftHost,
+      // `drafts()` answers a fresh array every notification, so this one
+      // state set both refreshes the rail and re-reads each upload's live
+      // state through the seat below.
+      () => { setDrafts(registry.drafts()) },
+    )
+    registryRef.current = registry
+    setRegistry(registry)
+    return () => {
+      registry.dispose()
+      registryRef.current = undefined
+      setRegistry(undefined)
+      setDrafts([])
+    }
+  }, [created])
+
+  // The deployment's real admission ceilings (W6-a). Read once per client
+  // and kept: absent means "no local gate" — the backend still fail-closes,
+  // and guessing a ceiling would refuse files the host would accept.
+  const [imageLimits, setImageLimits] = useState<ImageLimits | undefined>(undefined)
+  useEffect(() => {
+    const client = clientRef.current
+    if (!created || client === undefined) return
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const raw = await callApi<unknown>(createWebConnectionRpc(), 'fileUploads/limits', {}, controller.signal)
+        if (!controller.signal.aborted) setImageLimits(parseImageLimits(raw))
+      } catch {
+        // An unreachable limits face leaves the gate open: the backend is
+        // the authority and a local refusal on guessed numbers is worse.
+      }
+    })()
+    return () => { controller.abort() }
+  }, [created])
+
+  const addFiles = useCallback((files: readonly File[]) => {
+    const registry = registryRef.current
+    const sessionId = appStore.getSnapshot().sessions.selectedId
+    if (registry === undefined || sessionId === undefined) return
+    const added = registry.addFiles(sessionId, files)
+    setDrafts(registry.drafts())
+    void added
+  }, [])
+
   const submitPrompt = useCallback(async (text: string) => {
     const client = clientRef.current
     const sessionId = appStore.getSnapshot().sessions.selectedId
     if (client === undefined || sessionId === undefined) return
     if (prompting) return
+    const registry = registryRef.current
+    if (registry === undefined) return
     setBusyError(undefined)
     setPrompting(true)
     try {
-      await client.sessions.prompt({
-        requestId: randomUuid(),
-        sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text }],
-        clientTimeZone: clientTimeZone(),
-      })
+      const outcome = await submitDrafts(
+        registry.drafts(),
+        text,
+        registry,
+        imageLimits,
+        browserImageEncoder,
+        (content) => client.sessions.prompt({
+          requestId: randomUuid(),
+          sessionId,
+          mode: 'queue',
+          // The serializer's parts are the dsh content union; the prompt
+          // request type narrows `text` today, so the union rides through
+          // the one place that knows the wire accepts all three arms.
+          content: content as never,
+          clientTimeZone: clientTimeZone(),
+        }),
+      )
+      if (outcome.kind === 'refused') {
+        setBusyError(attachmentFailureText({ kind: 'refusal', refusal: outcome.refusal }, imageLimits))
+      } else if (outcome.kind === 'error') {
+        // A structured backend refusal goes through the dsh reason table (the
+        // user-solvable arm); anything else shows the raw text unchanged.
+        setBusyError(outcome.backend === undefined
+          ? outcome.reason
+          : attachmentFailureText(
+              { kind: 'backend', code: outcome.backend.code, reason: outcome.backend.reason },
+              imageLimits,
+            ))
+      }
+      setDrafts(registry.drafts())
     } catch (error) {
       if (error instanceof ApiError) {
         setBusyError(`${error.code}: ${error.message}`)
@@ -302,7 +402,7 @@ export function App(): JSX.Element {
     } finally {
       setPrompting(false)
     }
-  }, [prompting])
+  }, [prompting, imageLimits])
 
   const cancelRun = useCallback(async () => {
     const client = clientRef.current
@@ -450,6 +550,26 @@ export function App(): JSX.Element {
     }
   }, [])
 
+  const attachmentSeat = selectedId === undefined || registry === undefined
+    ? undefined
+    : {
+        registry,
+        drafts,
+        upload: (id: string) => registry.upload(id),
+        limits: imageLimits,
+        onAddFiles: addFiles,
+        onRemove: (id: string) => {
+          registry.remove(id)
+          setDrafts(registry.drafts())
+        },
+        onRetry: (id: string) => {
+          registry.retry(id)
+          setDrafts(registry.drafts())
+        },
+        onDirectoryRefused: () => { appStore.toast(copyOf('attachment.directoryDesktopOnly')) },
+        onPreview: (url: string) => { setPreviewImage(url) },
+      }
+
   const selectedTimeline = state.timelines[selectedId ?? ''] ?? {
     events: [],
     hasMore: false,
@@ -513,6 +633,26 @@ export function App(): JSX.Element {
     selectedRow,
     useProjection(selectedRow?.origin === 'subagent' ? selectedId : undefined, 'subagent'),
   )
+  // The intake hook owns the document drop listeners and the overlay state.
+  // One predicate for both the drop listener and the overlay: dsh passes
+  // `disabled={!canAcceptDrop}` to the overlay, so an invitation must never
+  // appear while the listener would refuse the drop.
+  const canAcceptDrop = selectedId !== undefined && !prompting && readOnlyReason === undefined
+  const intakeState = useAttachmentIntake({
+    canAcceptDrop,
+    onAddFiles: (intake) => {
+      // A directory drop is refused with its own line (the entry API is the
+      // only source of that fact); every plain file enters normal intake.
+      const plain = intake.files.filter((file) => !intake.directories.has(file))
+      if (intake.directories.size > 0) appStore.toast(copyOf('attachment.directoryDesktopOnly'))
+      if (plain.length > 0) addFiles(plain)
+    },
+    onPasteText: () => true,
+    onPasteFiles: (intake) => {
+      const plain = intake.files.filter((file) => !intake.directories.has(file))
+      if (plain.length > 0) addFiles(plain)
+    },
+  })
   return (
     <div className="frame" id="frame">
       <Sidebar
@@ -632,6 +772,7 @@ export function App(): JSX.Element {
                     onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
                     onPrompt={(text) => { void submitPrompt(text) }}
                     onCancel={() => { void cancelRun() }}
+                    attachments={attachmentSeat}
                   />
                 )}
             </div>
@@ -644,9 +785,73 @@ export function App(): JSX.Element {
         target={feedback.target}
         onClose={feedback.close}
       />
+      {intakeState.dragActive
+        ? (
+            <DropOverlay
+              disabled={!canAcceptDrop}
+              limits={imageLimits === undefined
+                ? undefined
+                : {
+                    count: imageLimits.maxImagesPerMessage,
+                    size: `${String(Math.round(imageLimits.maxImageBytes / (1024 * 1024)))} MB`,
+                  }}
+            />
+          )
+        : null}
+      {previewImage === undefined
+        ? null
+        : (
+            <div
+              className="dropMask"
+              role="dialog"
+              aria-label={copyOf('image.original')}
+              onClick={() => { setPreviewImage(undefined) }}
+            >
+              <img
+                src={previewImage}
+                alt={copyOf('image.original')}
+                style={{ maxWidth: '90vw', maxHeight: '90vh', objectFit: 'contain' }}
+              />
+            </div>
+          )}
       <Toasts lines={state.toasts} />
     </div>
   )
+}
+
+/** Parse one `imageLimits` projection value into the typed gate input.
+ *
+ * The wire document is the `fr-attachment` limits snapshot verbatim. A
+ * partially shaped or absent value answers `undefined`, which means "no
+ * local gate": the backend remains the authority and a guessed ceiling must
+ * never refuse a file the host would accept.
+ */
+export function parseImageLimits(value: unknown): ImageLimits | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const number = (key: string): number | undefined => {
+    const raw = record[key]
+    return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
+  }
+  const maxImageBytes = number('maxImageBytes')
+  const maxImagesPerMessage = number('maxImagesPerMessage')
+  const maxMessageImageBytes = number('maxMessageImageBytes')
+  const maxImagePixels = number('maxImagePixels')
+  const maxImageDimension = number('maxImageDimension')
+  const mediaTypes = Array.isArray(record.mediaTypes)
+    ? record.mediaTypes.filter((entry): entry is string => typeof entry === 'string')
+    : undefined
+  if (
+    maxImageBytes === undefined
+    || maxImagesPerMessage === undefined
+    || maxMessageImageBytes === undefined
+    || maxImagePixels === undefined
+    || maxImageDimension === undefined
+    || mediaTypes === undefined
+  ) {
+    return undefined
+  }
+  return { maxImageBytes, maxImagesPerMessage, maxMessageImageBytes, maxImagePixels, maxImageDimension, mediaTypes }
 }
 
 /** The read-only composer decision (the dsh `selectReadOnlySubagent`):

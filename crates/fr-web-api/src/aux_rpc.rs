@@ -1611,6 +1611,7 @@ mod tests {
         dispatcher.extend(skills_dispatch_owned());
         dispatcher.extend(file_references_dispatch_owned());
         dispatcher.push(("fileUploads".to_owned(), "upload".to_owned()));
+        dispatcher.push(("fileUploads".to_owned(), "limits".to_owned()));
         // The settings namespace dispatches from its own adapter (W3-a); the
         // five descriptor rows must equal its `METHODS` list exactly.
         dispatcher.extend(

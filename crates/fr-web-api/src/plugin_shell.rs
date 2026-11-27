@@ -125,7 +125,6 @@ pub const METHOD_WAIT_SETTLED: u32 = web_api::METHOD_WAIT_SETTLED;
 pub const METHOD_STREAM_POLL: u32 = web_api::METHOD_STREAM_POLL;
 /// Method selector: one uplink deposit (the W4-c web terminal input).
 pub const METHOD_UPLINK: u32 = web_api::METHOD_UPLINK;
-
 /// The attach event id the descriptor's `listen` map binds.
 const EVENT_ATTACH: u32 = 1;
 /// The `agent/status` listener id (api-session/status).
@@ -693,12 +692,59 @@ fn upload_dispatch(
                 request,
             ))
         }
+        // The deployment's admission ceilings (the dsh `imageLimits`
+        // projection's data, served as a plain read).
+        //
+        // dsh models this as a session projection whose wire view calls
+        // `attachments.imageLimits`. fr cannot: the projection relay invokes
+        // a unit's view endpoint while holding its own instance lock, so a
+        // `webApi`-owned view would close `webApi -> relay -> webApi` into
+        // dougong's reentrancy_cycle (observed). Serving the same document as
+        // a unary read keeps the chain one-way and the observable value
+        // identical — PRD 19.2 records the shape difference.
+        "limits" => Some(limits_read(state)),
         _ => Some(fr_wire::web_rpc::RpcResult::failure(
             fr_wire::web_rpc::RpcError::at_endpoint(
                 fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
                 endpoint,
                 "this build exports no such fileUploads method",
             ),
+        )),
+    }
+}
+
+/// `fileUploads.limits` — the attachment admission snapshot, verbatim.
+///
+/// The wire document is `fr-attachment`'s `image-limits` reply
+/// (`{maxImageBytes, maxImagesPerMessage, maxMessageImageBytes,
+/// maxImagePixels, maxImageDimension, mediaTypes}`). An unreachable
+/// `attachments` face is `gateway/internal`: a fabricated ceiling would
+/// silently refuse files the host would accept.
+fn limits_read(state: &ShellState) -> fr_wire::web_rpc::RpcResult {
+    let Ok(link) = link_of(state) else {
+        return fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::new(
+            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE,
+            "the attachment limits face is unreachable before attach",
+            json!({}),
+        ));
+    };
+    match link.require(
+        fr_wire::services::attachments::SERVICE_NAME,
+        fr_wire::services::attachments::METHOD_IMAGE_LIMITS,
+        b"{}",
+    ) {
+        Ok(reply) => match serde_json::from_slice::<Value>(&reply) {
+            Ok(value) => fr_wire::web_rpc::RpcResult::value(value),
+            Err(error) => fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::new(
+                "gateway/internal",
+                format!("the attachment limits reply is not JSON: {error}"),
+                json!({}),
+            )),
+        },
+        Err(error) => fr_wire::web_rpc::RpcResult::failure(fr_wire::web_rpc::RpcError::new(
+            "gateway/internal",
+            format!("the attachment limits face is unavailable: {error}"),
+            json!({}),
         )),
     }
 }
@@ -1681,6 +1727,51 @@ mod tests {
     }
 
     #[test]
+    fn limits_read_refuses_before_attach() {
+        // A hostless activation cannot read `attachments`: the ceiling read
+        // refuses the truthful invocation code rather than inventing limits.
+        let result = super::limits_read(&bare_state());
+        let failure = match result {
+            fr_wire::web_rpc::RpcResult::Err(failure) => failure,
+            fr_wire::web_rpc::RpcResult::Ok(_) => panic!("a hostless limits read must refuse"),
+        };
+        assert_eq!(
+            failure.error.code,
+            fr_wire::web_rpc::CODE_INVOCATION_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn limits_read_reports_an_unreachable_store_as_internal() {
+        // A live vtable whose `attachments` require fails must answer the
+        // truthful `gateway/internal`, never a fabricated ceiling set.
+        unsafe extern "C" fn require(
+            _host: *mut std::os::raw::c_void,
+            _service: *const u8,
+            _service_len: usize,
+            _method: u32,
+            _in_data: *const u8,
+            _in_len: usize,
+            _out_buf: *mut u8,
+            _cap: usize,
+            _out_len: *mut usize,
+        ) -> i32 {
+            -1
+        }
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            require,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::new(Some(host), Value::Null);
+        let failure = match super::limits_read(&state) {
+            fr_wire::web_rpc::RpcResult::Err(failure) => failure,
+            fr_wire::web_rpc::RpcResult::Ok(_) => panic!("an unreachable store must refuse"),
+        };
+        assert_eq!(failure.error.code, "gateway/internal");
+    }
+
+    #[test]
     fn the_exact_routes_cover_file_export_and_deliverables() {
         let paths: Vec<&str> = ROUTES.iter().map(|(path, _, _)| *path).collect();
         assert!(paths.contains(&"/api/file"));
@@ -1775,7 +1866,7 @@ mod tests {
             0
         }
         fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
-            unimplemented!("unused arm")
+            Err("unused".to_owned())
         }
 
         fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {

@@ -37,6 +37,7 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("skills", "list"),
     ("fileReferences", "list"),
     ("fileUploads", "upload"),
+    ("fileUploads", "limits"),
     // The settings namespace (W3-a). The gateway's exact-named-args gate is a
     // strict key set (undeclared keys refuse), so the write rows declare the
     // payload fields they accept; the engine still validates the values.

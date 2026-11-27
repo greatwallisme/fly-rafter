@@ -1233,3 +1233,55 @@ fn web_assembly_serves_the_terminal_face() {
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
 }
+
+/// The W6-a admission-ceiling read: a real boot must serve the deployment's
+/// attachment limits so the browser can gate image drafts on real numbers.
+///
+/// dsh publishes this as a session projection; fr serves it as
+/// `fileUploads/limits` because the projection relay would close a
+/// reentrancy cycle through `webApi` (PRD 19.2). The observable document is
+/// the `fr-attachment` snapshot either way.
+#[test]
+fn web_assembly_serves_the_image_limits_read() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("image-limits-probe");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let reply = probe_until_named(
+            &gateway,
+            "probe-w6a-limits",
+            "fileUploads/limits",
+            &serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(reply["result"]["ok"], true, "{reply}");
+        let limits = &reply["result"]["value"];
+        assert_eq!(limits["maxImagesPerMessage"], 20, "{limits}");
+        assert_eq!(limits["maxImageBytes"], 20_971_520, "{limits}");
+        assert_eq!(limits["maxMessageImageBytes"], 209_715_200, "{limits}");
+        assert_eq!(limits["maxImagePixels"], 64_000_000, "{limits}");
+        assert_eq!(limits["maxImageDimension"], 8192, "{limits}");
+        assert_eq!(
+            limits["mediaTypes"],
+            serde_json::json!(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+            "{limits}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}
