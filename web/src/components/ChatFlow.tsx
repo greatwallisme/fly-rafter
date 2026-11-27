@@ -21,9 +21,11 @@ export interface ChatFlowProps {
   readonly actions?: MessageActions
   /** The turn-tail seat (W5-e-3; the dsh `conversation.chat.turnTail`):
    * rendered right after a `turn/end` event closes its turn, so a turn's
-   * deliverables (presented files, changed files) sit at that turn's foot
-   * exactly as the dsh slot does. Absent renders no turn tail. */
-  readonly turnTail?: (turn: number) => JSX.Element | null
+   * deliverables (presented files, changed files) and the branch action sit at
+   * that turn's foot exactly as the dsh slot does. The `endSeq` is the
+   * `turn/end` event's seq — the fork boundary the branch action sends (dsh
+   * `forkAt(seq)`). Absent renders no turn tail. */
+  readonly turnTail?: (turn: number, endSeq: number) => JSX.Element | null
 }
 
 /** The payload document of one wire event (the `data` member). */
@@ -81,8 +83,7 @@ function messageIdOf(event: SessionEventLike): string | undefined {
  * not expose stay out — the row never advertises a dead affordance. */
 export interface MessageActions {
   readonly onCopy?: (text: string) => void
-  readonly onBranch?: (messageId: string) => void
-  /** The feedback controls seat (rendered after copy/branch). */
+  /** The feedback controls seat (rendered after copy). */
   readonly feedback?: (messageId: string) => JSX.Element | null
 }
 
@@ -108,7 +109,7 @@ function TimelineRow(props: {
     const messageId = messageIdOf(event)
     const actions = props.actions
     const showActions = actions !== undefined
-      && (actions.onCopy !== undefined || actions.onBranch !== undefined
+      && (actions.onCopy !== undefined
         || (actions.feedback !== undefined && messageId !== undefined))
     return (
       <div className="flowItem flowItemResponse" data-chat-group-part="response">
@@ -128,19 +129,6 @@ function TimelineRow(props: {
                             onClick={() => { actions.onCopy?.(text) }}
                           >
                             <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><rect x="5" y="5" width="7.5" height="7.5" rx="1.5" /><path d="M9.5 5V3.5A1.5 1.5 0 0 0 8 2H3.5A1.5 1.5 0 0 0 2 3.5V8a1.5 1.5 0 0 0 1.5 1.5H5" strokeLinejoin="round" /></svg>
-                          </button>
-                        )
-                      : null}
-                    {actions.onBranch !== undefined && messageId !== undefined
-                      ? (
-                          <button
-                            type="button"
-                            className="iconAction"
-                            aria-label="在新对话中分支"
-                            title="在新对话中分支"
-                            onClick={() => { actions.onBranch?.(messageId) }}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="4" cy="3.5" r="1.6" /><circle cx="4" cy="11.5" r="1.6" /><circle cx="11" cy="7.5" r="1.6" /><path d="M4 5.1v4.8M5.6 3.6c3 .3 4 1.3 4 3.9" strokeLinecap="round" /></svg>
                           </button>
                         )
                       : null}
@@ -238,7 +226,9 @@ export function ChatFlow(props: ChatFlowProps): JSX.Element {
             return (
               <Fragment key={`${String(event.seq)}`}>
                 <TimelineRow event={event} actions={props.actions} />
-                {closed === undefined || turnTail === undefined ? null : turnTail(closed)}
+                {closed === undefined || turnTail === undefined
+                  ? null
+                  : turnTail(closed, event.seq)}
               </Fragment>
             )
           })}

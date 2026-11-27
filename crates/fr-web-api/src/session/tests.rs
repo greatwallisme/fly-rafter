@@ -45,7 +45,7 @@ impl Services for Scripted {
         0
     }
     fn fs_mkdir(&self, _path: &str) -> Result<(), String> {
-        unimplemented!("unused arm")
+        Err("unused".to_owned())
     }
 
     fn fs_list_dir(&self, _t: &FsTarget) -> Result<Result<Vec<DirEntryRow>, String>, String> {
@@ -114,6 +114,39 @@ fn value(result: RpcResult) -> Value {
         RpcResult::Ok(success) => success.value.unwrap_or(Value::Null),
         RpcResult::Err(failure) => panic!("expected success, got {:?}", failure.error.code),
     }
+}
+
+/// The fork orchestration's baseline script: a seed reply, an Agent create
+/// echo, an empty workspace baseline, and an empty provider catalog (so the
+/// child is created without a route).
+fn fork_script() -> Scripted {
+    Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_FORK_SEED,
+            Ok(json!({
+                "seed": [{ "type": "session/end-seed", "seq": 3, "time": 1, "data": { "inherited": true } }],
+                "inheritedEventCount": 3,
+                "cwd": "/repo",
+                "parentSession": "s1",
+                "agentPreset": "reviewer",
+            })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-child" })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_BASELINE,
+            Ok(json!({ "items": [], "archivedSessionIds": [], "pinnedSessionIds": [] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [] })),
+        )
 }
 
 #[test]
@@ -476,30 +509,72 @@ fn rename_maps_the_title_snapshot_and_title_invalid() {
 }
 
 #[test]
-fn fork_forwards_the_boundary_and_reports_unavailable() {
-    let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_SESSION_FORK,
-        Ok(json!({ "sessionId": "session-child" })),
-    );
+fn fork_builds_a_live_child_through_agent_create() {
+    let services = fork_script();
     let forked = value(run(
         &services,
         "fork",
         &json!({ "sessionId": "s1", "atSeq": 3 }),
     ));
     assert_eq!(forked["sessionId"], "session-child");
-    let (_, _, payload) = services
+    let calls = services.calls();
+    let (_, _, seed_payload) = calls
+        .iter()
+        .find(|(_, method, _)| *method == session_persistence::METHOD_SESSION_FORK_SEED)
+        .expect("the fork seed is read first");
+    assert_eq!(seed_payload["boundary"], 3);
+    assert_eq!(seed_payload["source"], "s1");
+    let (_, _, create_payload) = calls
+        .iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("the child Agent is created over the seed");
+    assert_eq!(create_payload["inheritedEventCount"], 3);
+    assert_eq!(create_payload["meta"]["isSeeded"], true);
+    assert_eq!(create_payload["meta"]["parentSession"], "s1");
+    assert_eq!(create_payload["meta"]["cwd"], "/repo");
+    assert_eq!(create_payload["meta"]["agentPreset"], "reviewer");
+    assert_eq!(
+        create_payload["seed"].as_array().map(std::vec::Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn fork_omits_cwd_when_the_source_has_none() {
+    // dsh never substitutes the process cwd for a source that recorded none.
+    let services = fork_script()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_FORK_SEED,
+            Ok(json!({
+                "seed": [{ "type": "session/end-seed", "seq": 3, "time": 1, "data": { "inherited": true } }],
+                "inheritedEventCount": 3,
+                "parentSession": "s1",
+            })),
+        );
+    value(run(&services, "fork", &json!({ "sessionId": "s1" })));
+    let (_, _, create) = services
         .calls()
         .into_iter()
-        .find(|(_, method, _)| *method == session_persistence::METHOD_SESSION_FORK)
-        .expect("fork forwarded");
-    assert_eq!(payload["boundary"], 3);
-    assert_eq!(payload["source"], "s1");
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create");
+    assert!(create.get("cwd").is_none(), "no cwd is substituted");
+    assert!(
+        create["meta"].get("cwd").is_none(),
+        "no meta.cwd is substituted"
+    );
+}
 
+#[test]
+fn fork_maps_the_boundary_refusals() {
     let unavailable = Scripted::default().with(
         session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_SESSION_FORK,
-        Err("fork boundary 9 does not exist".to_owned()),
+        session_persistence::METHOD_SESSION_FORK_SEED,
+        Err("event 9 does not exist in session \"s1\" (last seq: 3)".to_owned()),
     );
     assert_eq!(
         code(&run(
@@ -509,6 +584,215 @@ fn fork_forwards_the_boundary_and_reports_unavailable() {
         )),
         "session/fork-unavailable"
     );
+
+    let no_turn = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_FORK_SEED,
+        Err("session \"s1\" has no completed turn to fork from".to_owned()),
+    );
+    assert_eq!(
+        code(&run(&no_turn, "fork", &json!({ "sessionId": "s1" }))),
+        "session/fork-unavailable"
+    );
+
+    let missing = Scripted::default().with(
+        session_persistence::SERVICE_NAME,
+        session_persistence::METHOD_SESSION_FORK_SEED,
+        Err("session \"s1\" not found".to_owned()),
+    );
+    assert_eq!(
+        code(&run(&missing, "fork", &json!({ "sessionId": "s1" }))),
+        "session/not-found"
+    );
+}
+
+#[test]
+fn fork_rejects_an_invalid_boundary_before_any_read() {
+    let services = Scripted::default();
+    assert_eq!(
+        code(&run(
+            &services,
+            "fork",
+            &json!({ "sessionId": "s1", "atSeq": -1 })
+        )),
+        "gateway/bad-request"
+    );
+    assert!(
+        services.calls().is_empty(),
+        "an invalid boundary must not read the source or create a child"
+    );
+}
+
+#[test]
+fn fork_attaches_the_child_to_the_source_workspace() {
+    let services = fork_script()
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_BASELINE,
+            Ok(json!({
+                "items": [{ "workspaceId": "w1", "sessionIds": ["s1"] }],
+                "archivedSessionIds": [],
+                "pinnedSessionIds": [],
+            })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_ATTACH_SESSION,
+            Ok(json!({ "workspace": { "workspaceId": "w1", "sessionIds": ["s1", "session-child"] } })),
+        );
+    let forked = value(run(&services, "fork", &json!({ "sessionId": "s1" })));
+    assert_eq!(forked["sessionId"], "session-child");
+    let (_, _, attach) = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == fr_wire::services::workspace::METHOD_ATTACH_SESSION)
+        .expect("the child is attached");
+    assert_eq!(attach["workspaceId"], "w1");
+    assert_eq!(attach["sessionId"], "session-child");
+}
+
+#[test]
+fn fork_walks_ancestors_for_a_subagent_source() {
+    // The source is a subagent child with no account of its own; its parent
+    // holds the Workspace. The walk reads the source header's parentSession
+    // and resolves the parent's account.
+    let services = fork_script()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_FORK_SEED,
+            Ok(json!({
+                "seed": [{ "type": "session/end-seed", "seq": 3, "time": 1, "data": { "inherited": true } }],
+                "inheritedEventCount": 3,
+                "cwd": "/repo",
+                "parentSession": "child-1",
+                "origin": "subagent",
+            })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_BASELINE,
+            Ok(json!({
+                "items": [{ "workspaceId": "w2", "sessionIds": ["parent-1"] }],
+                "archivedSessionIds": [],
+                "pinnedSessionIds": [],
+            })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({
+                "sessions": [
+                    { "header": { "id": "child-1", "parentSession": "parent-1", "origin": "subagent" } },
+                ],
+            })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_ATTACH_SESSION,
+            Ok(json!({ "workspace": { "workspaceId": "w2", "sessionIds": ["parent-1", "session-child"] } })),
+        );
+    value(run(&services, "fork", &json!({ "sessionId": "child-1" })));
+    let (_, _, attach) = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == fr_wire::services::workspace::METHOD_ATTACH_SESSION)
+        .expect("the child is attached to the ancestor's workspace");
+    assert_eq!(attach["workspaceId"], "w2");
+}
+
+#[test]
+fn fork_survives_a_missing_workspace() {
+    // No account holds the source and its lineage has none: the child is
+    // still built, and no attach is attempted.
+    let services = fork_script();
+    let forked = value(run(&services, "fork", &json!({ "sessionId": "s1" })));
+    assert_eq!(forked["sessionId"], "session-child");
+    assert!(
+        services
+            .calls()
+            .iter()
+            .all(|(_, method, _)| *method != fr_wire::services::workspace::METHOD_ATTACH_SESSION),
+        "a workspace-less source must not attempt an attach"
+    );
+}
+
+#[test]
+fn fork_reports_a_workspace_attach_failure() {
+    let services = fork_script()
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_BASELINE,
+            Ok(json!({
+                "items": [{ "workspaceId": "w1", "sessionIds": ["s1"] }],
+                "archivedSessionIds": [],
+                "pinnedSessionIds": [],
+            })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_ATTACH_SESSION,
+            Err("attach refused".to_owned()),
+        );
+    let failure = failure_of(run(&services, "fork", &json!({ "sessionId": "s1" })));
+    assert_eq!(failure.error.code, "session/workspace-attach-failed");
+    assert_eq!(failure.error.details["workspaceId"], "w1");
+    assert_eq!(failure.error.details["sessionId"], "session-child");
+}
+
+#[test]
+fn fork_reports_an_agent_create_failure() {
+    let services = fork_script().with(
+        agent::SERVICE_NAME,
+        agent::METHOD_CREATE,
+        Err("driver boot failed".to_owned()),
+    );
+    assert_eq!(
+        code(&run(&services, "fork", &json!({ "sessionId": "s1" }))),
+        "gateway/internal"
+    );
+}
+
+#[test]
+fn fork_omits_the_route_when_no_model_is_routable() {
+    let services = fork_script();
+    value(run(&services, "fork", &json!({ "sessionId": "s1" })));
+    let (_, _, create) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create");
+    assert!(
+        create.get("provider").is_none(),
+        "no route without a catalog"
+    );
+    assert!(create.get("model").is_none(), "no route without a catalog");
+}
+
+#[test]
+fn fork_carries_the_first_routable_route() {
+    let services = fork_script()
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_PROVIDERS,
+            Ok(json!({ "providers": [{ "id": "p1" }] })),
+        )
+        .with(
+            llm::SERVICE_NAME,
+            llm::METHOD_LIST_MODELS,
+            Ok(json!({ "models": [{ "id": "m1" }] })),
+        );
+    value(run(&services, "fork", &json!({ "sessionId": "s1" })));
+    let (_, _, create) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create");
+    assert_eq!(create["provider"], "p1");
+    assert_eq!(create["model"], "m1");
 }
 
 #[test]

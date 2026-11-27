@@ -33,6 +33,8 @@ import './styles/terminal-jobs.css'
 import './styles/subagent.css'
 import './styles/feedback.css'
 import './styles/composer-slash.css'
+import './styles/menu.css'
+import './styles/session-actions.css'
 import { App } from './App'
 
 const el = document.getElementById('root')

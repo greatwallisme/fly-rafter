@@ -1,0 +1,139 @@
+/* Session row actions (W6-c): the row hover buttons' geometry and the
+ * rename dialog's shell. The sample page has no menu or dialog DOM, so these
+ * rules are new; they read the shared tokens the sample declares. */
+
+.saRowButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.saRowButton:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+/* --- rename dialog ----------------------------------------------------- */
+
+.saModalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--dsw-bg-mask, rgb(0 0 0 / 32%));
+}
+
+.saModal {
+  box-sizing: border-box;
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.saModalTitle {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.saRenameInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
+.saRenameInput:focus-visible {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.saRenameError {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.saModalFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.saButton {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.saButton:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.saButtonPrimary {
+  border-color: transparent;
+  background: var(--dsw-alias-state-business-primary);
+  color: #fff;
+}
+
+/* --- row shell --------------------------------------------------------- */
+
+/* The row and its action strip are siblings: the strip floats at the right
+ * edge over the row's time cell, exactly where the sample's hover strip sits. */
+.sessionRowWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sessionRowWrap .sessionRow {
+  flex: 1;
+  min-width: 0;
+}
+
+.sessionRowWrap .rowActions {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.sessionRowWrap:hover .rowActions,
+.sessionRowWrap.selected .rowActions,
+.sessionRowWrap .rowActions:has([aria-expanded='true']) {
+  display: inline-flex;
+}
+
+.sessionRowWrap:hover .time,
+.sessionRowWrap .rowActions:has([aria-expanded='true']) ~ .time {
+  display: none;
+}

@@ -253,6 +253,21 @@ pub mod session_persistence {
     /// not-found text. The selector sits past the projections band like
     /// the other persisted faces.
     pub const METHOD_PERSISTED_COLD_APPEND: u32 = 1011;
+    /// The balanced fork seed over an exact inclusive source prefix.
+    ///
+    /// `{source, boundary?}` → `{seed, inheritedEventCount, cwd,
+    /// parentSession, agentPreset?, origin?}` (the dsh
+    /// `SessionCommandController.fork` pre-create half: `observeSession` →
+    /// boundary select → `buildForkSeed`). The source resolution is live-then-cold (`SESSION_READ` first, then
+    /// `PERSISTED_COLD_READ`), so a cold session forks without resuming its
+    /// Agent. An omitted boundary selects the latest completed-turn prefix
+    /// (the dsh `latestCompletedPrefixBoundary`): the last `turn/end` seq
+    /// advanced over the standalone rows that follow it, stopping before the
+    /// next `turn/start`, an appended `user/message`, or an
+    /// `agent/inbox/spliced`. The reply never writes and never mutates the
+    /// source. The selector sits past the projections band like the other
+    /// persisted faces.
+    pub const METHOD_SESSION_FORK_SEED: u32 = 1012;
 }
 
 /// The `'session-query'` service face (owner crate `fr-tools-builtin`;
@@ -2493,6 +2508,15 @@ pub mod workspace {
     /// `{watermark: u64}`; a new follow generation opens its cursor
     /// here so it never steals another live stream's pending frames).
     pub const METHOD_FOLLOW_WATERMARK: u32 = 13;
+    /// Add one known Session to a Workspace's account (`{workspaceId,
+    /// sessionId}` → `{workspace}`; the dsh `Workspace.attachSession`).
+    ///
+    /// The dsh face is an in-process object method (the session controller
+    /// calls it directly after building a child), so it has no Remote row in
+    /// the appendix §11.4 table; fr crosses a plugin boundary and therefore
+    /// carries it explicitly. Idempotent: a session already in the account
+    /// is not inserted twice.
+    pub const METHOD_ATTACH_SESSION: u32 = 14;
 }
 
 /// The `'workspaceFiles'` service face (owner crate `fr-workspace`,

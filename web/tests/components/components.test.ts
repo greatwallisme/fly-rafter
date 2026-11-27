@@ -218,7 +218,9 @@ describe('component rendering (renderToStaticMarkup)', () => {
       })),
     ]
     const markup = renderToStaticMarkup(createElement(SessionList, listProps(rows) as never))
-    expect((markup.match(/class="sessionRow/g) ?? []).length).toBe(WATERMARK_BASE)
+    // Count the row cells only: the action wrapper's `sessionRowWrap` class
+    // must not be mistaken for a row.
+    expect((markup.match(/class="sessionRow(?: |")/g) ?? []).length).toBe(WATERMARK_BASE)
     expect(markup).toContain('sessionRow selected')
     expect(markup).toContain('>fly-rafter</span>')
     expect(markup).toContain('dotRunning')

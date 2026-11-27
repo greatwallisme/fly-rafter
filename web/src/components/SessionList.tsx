@@ -8,7 +8,7 @@
  * render as status lines verbatim.
  */
 
-import { useState, type JSX } from 'react'
+import { useState, type JSX, type ReactNode } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import {
   WATERMARK_BASE,
@@ -31,6 +31,9 @@ export interface SessionListProps {
    * fragments render ahead of the flat group (the dsh sidebar shape:
    * grouped rows first). Absent keeps the W1-e-3 flat behavior. */
   readonly workspaceGroups?: JSX.Element
+  /** The row menu face (W6-c): the anchor plus dropdown for one row. Absent
+   * keeps the plain row (no dead action button). */
+  readonly rowMenu?: (row: SessionSummaryRow) => ReactNode
 }
 
 /** The workspace session browser (`.wbRoot` inner list face). */
@@ -61,28 +64,15 @@ export function SessionList(props: SessionListProps): JSX.Element {
         {shown.map((row) => {
           const state = rowStateOf(row)
           return (
-            <button
-              type="button"
+            <SessionRow
               key={row.sessionId}
-              className={row.sessionId === props.selectedId ? 'sessionRow selected' : 'sessionRow'}
-              data-id={row.sessionId}
-              onClick={() => props.onSelect(row.sessionId)}
-            >
-              {state === 'idle'
-                ? <span className="slot" />
-                : (
-                    <span className="slot">
-                      <span className={`dot ${dotClass(state)}`} />
-                    </span>
-                  )}
-              <span className="rowTitle">{displayTitleOf(undefined, row.cwd, row.sessionId)}</span>
-              <span className="rowActions">
-                <span className="rowActionButton" aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M2 4h10M2 7h10M2 10h10" strokeLinecap="round" /></svg>
-                </span>
-              </span>
-              <span className="time">{relativeTime(row.updatedAt, now())}</span>
-            </button>
+              row={row}
+              state={state}
+              selected={row.sessionId === props.selectedId}
+              time={relativeTime(row.updatedAt, now())}
+              onSelect={props.onSelect}
+              rowMenu={props.rowMenu}
+            />
           )
         })}
         {hidden > 0
@@ -111,6 +101,46 @@ export function SessionList(props: SessionListProps): JSX.Element {
           props.onSearch?.(event.target.value)
         }}
       />
+    </div>
+  )
+}
+
+/** One session row: the selectable row and the action strip are siblings (a
+ * menu trigger nested inside the row button would be an invalid control
+ * nesting), so the strip's clicks never also open the session. */
+function SessionRow(props: {
+  readonly row: SessionSummaryRow
+  readonly state: ReturnType<typeof rowStateOf>
+  readonly selected: boolean
+  readonly time: string
+  readonly onSelect: (sessionId: string) => void
+  readonly rowMenu: ((row: SessionSummaryRow) => ReactNode) | undefined
+}): JSX.Element {
+  const title = displayTitleOf(undefined, props.row.cwd, props.row.sessionId)
+  return (
+    <div
+      className={`sessionRowWrap${props.selected ? ' selected' : ''}`}
+      data-id={props.row.sessionId}
+    >
+      <button
+        type="button"
+        className={props.selected ? 'sessionRow selected' : 'sessionRow'}
+        data-id={props.row.sessionId}
+        onClick={() => props.onSelect(props.row.sessionId)}
+      >
+        {props.state === 'idle'
+          ? <span className="slot" />
+          : (
+              <span className="slot">
+                <span className={`dot ${dotClass(props.state)}`} />
+              </span>
+            )}
+        <span className="rowTitle">{title}</span>
+        <span className="time">{props.time}</span>
+      </button>
+      {props.rowMenu !== undefined
+        ? <span className="rowActions" onClick={(event) => { event.stopPropagation() }}>{props.rowMenu(props.row)}</span>
+        : null}
     </div>
   )
 }

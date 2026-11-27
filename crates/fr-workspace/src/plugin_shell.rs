@@ -504,8 +504,7 @@ fn descriptor_json() -> String {
     reason = "the match table mirrors the wire face one arm per method; splitting it would hide the correspondence (the builtin-tools serve precedent)"
 )]
 pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_FOLLOW_WATERMARK)
-        .contains(&method)
+    if !(workspace_wire::METHOD_DESCRIBE..=workspace_wire::METHOD_ATTACH_SESSION).contains(&method)
     {
         return Err(format!("unknown workspace method {method}"));
     }
@@ -611,6 +610,12 @@ pub fn serve_workspace(state: &ShellState, method: u32, payload: &[u8]) -> Resul
                 .ok_or_else(|| "follow poll payload requires cursor".to_owned())?;
             let (frames, next) = registry.follow_poll(cursor)?;
             json!({ "frames": frames, "cursor": next })
+        }
+        workspace_wire::METHOD_ATTACH_SESSION => {
+            let id = require_str(&request, "workspaceId")?;
+            let session = require_str(&request, "sessionId")?;
+            let view = registry.attach_session(&id, &session)?;
+            json!({ "workspace": workspace_view_value(&view) })
         }
         other => return Err(format!("unknown workspace method {other}")),
     };
@@ -888,5 +893,70 @@ mod tests {
         let reply = dispatch(&bare_state(), 3000, b"").expect("describe");
         let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
         assert_eq!(value["service"], "workspaceFiles");
+    }
+
+    #[test]
+    fn attach_session_joins_the_workspace_ids() {
+        let t = crate::support::harness();
+        t.paths.directory("/tmp/ws-a");
+        t.registry.create("/tmp/ws-a").expect("workspace");
+        t.headers.push("s1", Some("/tmp/ws-a"), 100);
+        t.registry.start().expect("starts");
+        let workspace_id = t.registry.baseline().expect("baseline").items[0]
+            .workspace_id
+            .clone();
+        let state = registry_state(t.registry);
+        let payload = serde_json::json!({ "workspaceId": workspace_id, "sessionId": "s1" });
+        let reply = dispatch(
+            &state,
+            super::workspace_wire::METHOD_ATTACH_SESSION,
+            payload.to_string().as_bytes(),
+        )
+        .expect("attach");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["workspace"]["sessionIds"], serde_json::json!(["s1"]));
+    }
+
+    #[test]
+    fn attach_session_is_idempotent() {
+        let t = crate::support::harness();
+        t.paths.directory("/tmp/ws-a");
+        t.registry.create("/tmp/ws-a").expect("workspace");
+        t.headers.push("s1", Some("/tmp/ws-a"), 100);
+        t.registry.start().expect("starts");
+        let workspace_id = t.registry.baseline().expect("baseline").items[0]
+            .workspace_id
+            .clone();
+        let state = registry_state(t.registry);
+        let payload = serde_json::json!({ "workspaceId": workspace_id, "sessionId": "s1" });
+        let method = super::workspace_wire::METHOD_ATTACH_SESSION;
+        dispatch(&state, method, payload.to_string().as_bytes()).expect("first attach");
+        let reply =
+            dispatch(&state, method, payload.to_string().as_bytes()).expect("second attach");
+        let value: serde_json::Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(value["workspace"]["sessionIds"], serde_json::json!(["s1"]));
+    }
+
+    #[test]
+    fn attach_session_rejects_an_unknown_workspace() {
+        let t = crate::support::harness();
+        t.registry.start().expect("starts");
+        let state = registry_state(t.registry);
+        let payload = serde_json::json!({ "workspaceId": "nope", "sessionId": "s1" });
+        let error = dispatch(
+            &state,
+            super::workspace_wire::METHOD_ATTACH_SESSION,
+            payload.to_string().as_bytes(),
+        )
+        .expect_err("unknown workspace refuses");
+        assert!(error.contains("nope"), "{error}");
+    }
+
+    fn registry_state(registry: crate::registry::WorkspaceRegistry) -> super::ShellState {
+        super::ShellState {
+            host: None,
+            registry: Some(registry),
+            link: None,
+        }
     }
 }

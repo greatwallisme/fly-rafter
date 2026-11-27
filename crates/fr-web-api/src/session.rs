@@ -16,11 +16,13 @@
 //! search-disabled terminal state, so `search` answers the dsh
 //! "no provider mounted" text rather than fabricating hits.
 
+use std::io::Write;
+
 use serde_json::{Value, json};
 
 use fr_wire::services::{
     agent, agent_presets as agent_presets_wire, attachments, llm, session_persistence,
-    session_projections, session_title,
+    session_projections, session_title, workspace,
 };
 use fr_wire::web_rpc::{RpcError, RpcResult};
 
@@ -39,6 +41,10 @@ mod projection_cache {
 
 /// The dsh session-search query cap in UTF-16 code units.
 const SEARCH_QUERY_MAX_CHARS: usize = 500;
+
+/// The ancestor-walk bound for `forkWorkspace` (the subagent recursion limit:
+/// a lineage deeper than this is not a fork target chain).
+const MAX_ANCESTOR_WALK: usize = 8;
 
 /// One decoded RPC call: the endpoint's arguments plus the correlation id.
 #[derive(Debug, Clone, Copy)]
@@ -782,12 +788,22 @@ fn rename(services: &dyn Services, args: &Value) -> RpcResult {
     }
 }
 
-/// Forks one session at an exact event prefix (the dsh `fork`).
+/// Forks one session into a live child (the dsh
+/// `SessionCommandController.fork` orchestration, `commands.ts:227-320`).
+///
+/// The three steps the dsh api layer owns: resolve the seed over an exact
+/// source prefix through `session-persistence#SESSION_FORK_SEED` (which reads
+/// live-then-cold, so a cold source forks without resuming its Agent), create
+/// the child Agent over that seed, and attach the child to the source's
+/// Workspace.
 fn fork(services: &dyn Services, args: &Value) -> RpcResult {
     let session_id = match require_string(args, "sessionId") {
         Ok(id) => id,
         Err(error) => return error,
     };
+    // `atSeq` is validated before any read: the dsh `SessionSeq` brand throws
+    // for a negative or non-safe-integer boundary and the adapter answers
+    // `gateway/bad-request` without touching the source.
     let at_seq = match args.get("atSeq") {
         None | Some(Value::Null) => None,
         Some(value) => match value.as_u64() {
@@ -795,32 +811,214 @@ fn fork(services: &dyn Services, args: &Value) -> RpcResult {
             None => return bad_request("atSeq must be a non-negative safe integer"),
         },
     };
-    let child_id = mint_session_id();
-    let mut request = json!({ "source": session_id, "childId": child_id });
+    let mut seed_request = json!({ "source": session_id });
     if let Some(at_seq) = at_seq {
-        request["boundary"] = json!(at_seq);
+        seed_request["boundary"] = json!(at_seq);
     }
-    match services.call(
+    let seed_reply = match services.call(
         session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_SESSION_FORK,
-        &request,
+        session_persistence::METHOD_SESSION_FORK_SEED,
+        &seed_request,
     ) {
-        Ok(reply) => {
-            let forked = reply
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or(&child_id)
-                .to_owned();
-            RpcResult::value(json!({ "sessionId": forked }))
+        Ok(reply) => reply,
+        Err(error) if error.contains("not found") => return session_not_found(&session_id),
+        Err(error) if error.contains("no completed turn") || error.contains("does not exist") => {
+            return failure(
+                "session/fork-unavailable",
+                error,
+                json!({ "sessionId": session_id }),
+            );
         }
-        Err(error) if error.contains("not found") => session_not_found(&session_id),
-        Err(error) if error.contains("does not exist") || error.contains("boundary") => failure(
-            "session/fork-unavailable",
-            error,
-            json!({ "sessionId": session_id }),
-        ),
-        Err(error) => internal(format!("failed to fork session: {error}")),
+        Err(error) => return internal(format!("failed to fork session: {error}")),
+    };
+    let child_id = mint_session_id();
+    let seed = seed_reply.get("seed").cloned().unwrap_or_else(|| json!([]));
+    let inherited = seed_reply
+        .get("inheritedEventCount")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    // dsh omits `cwd` from the child when the source header carries none
+    // (`...(source.header.cwd === undefined ? {} : { cwd })`); it never
+    // substitutes the process cwd, which would silently plant the child in a
+    // directory the source never named.
+    let cwd = seed_reply
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .map(str::to_owned);
+    let mut meta = json!({
+        "parentSession": session_id,
+        "isSeeded": true,
+    });
+    if let Some(cwd) = &cwd {
+        meta["cwd"] = json!(cwd);
     }
+    if let Some(preset) = seed_reply.get("agentPreset").and_then(Value::as_str) {
+        meta["agentPreset"] = json!(preset);
+    }
+    let mut create_request = json!({
+        "sessionId": child_id,
+        "seed": seed,
+        "inheritedEventCount": inherited,
+    });
+    if let Some(cwd) = &cwd {
+        create_request["cwd"] = json!(cwd);
+    }
+    create_request["meta"] = meta;
+    // The route fields ride the same "first routable model" selection the
+    // default-model initializer uses; an absent catalog leaves them off (the
+    // driver then takes its own default) rather than refusing the fork.
+    if let Some((provider, model)) = first_routable_model(services) {
+        create_request["provider"] = json!(provider);
+        create_request["model"] = json!(model);
+    }
+    let created = match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &create_request) {
+        Ok(reply) => reply
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or(&child_id)
+            .to_owned(),
+        Err(error) => {
+            return internal(format!("failed to fork session \"{session_id}\": {error}"));
+        }
+    };
+    let source_is_subagent = seed_reply.get("origin").and_then(Value::as_str) == Some("subagent");
+    if let Err(reply) = attach_forked_child(services, &session_id, &created, source_is_subagent) {
+        return reply;
+    }
+    RpcResult::value(json!({ "sessionId": created }))
+}
+
+/// Attaches a freshly forked child beside its source. A missing Workspace (or
+/// an ancestor chain that has none) is not a failure: the child is already
+/// built, so the caller still answers success.
+///
+/// # Errors
+///
+/// Returns the `session/workspace-attach-failed` failure when the attach
+/// itself refuses, or `gateway/internal` when the workspace resolution fails.
+#[expect(
+    clippy::result_large_err,
+    reason = "RpcResult is the wire error document and is intentionally rich; boxing it would only relocate the same bytes"
+)]
+fn attach_forked_child(
+    services: &dyn Services,
+    session_id: &str,
+    created: &str,
+    source_is_subagent: bool,
+) -> Result<(), RpcResult> {
+    let workspace_id = match fork_workspace(services, session_id, source_is_subagent) {
+        Ok(None) => return Ok(()),
+        Ok(Some(workspace_id)) => workspace_id,
+        Err(error) => {
+            return Err(internal(format!(
+                "failed to resolve fork workspace for session \"{session_id}\": {error}"
+            )));
+        }
+    };
+    let attach = json!({ "workspaceId": workspace_id, "sessionId": created });
+    if let Err(error) = services.call(
+        workspace::SERVICE_NAME,
+        workspace::METHOD_ATTACH_SESSION,
+        &attach,
+    ) {
+        return Err(failure(
+            "session/workspace-attach-failed",
+            format!(
+                "session \"{created}\" was created but could not attach to workspace \"{workspace_id}\": {error}"
+            ),
+            json!({ "sessionId": created, "workspaceId": workspace_id }),
+        ));
+    }
+    Ok(())
+}
+
+/// The first routable `(provider, model)` from the model catalog (the dsh
+/// `agentDefaultModel.currentSelection`; the same shape
+/// `initializeDefaultModel` answers).
+fn first_routable_model(services: &dyn Services) -> Option<(String, String)> {
+    let catalog = model_catalog(services);
+    let RpcResult::Ok(success) = catalog else {
+        return None;
+    };
+    success
+        .value
+        .as_ref()?
+        .get("groups")?
+        .as_array()?
+        .iter()
+        .find_map(|group| {
+            let provider = group.get("id")?.as_str()?;
+            let model = group
+                .get("models")?
+                .as_array()?
+                .first()?
+                .get("id")?
+                .as_str()?;
+            Some((provider.to_owned(), model.to_owned()))
+        })
+}
+
+/// Resolves the Workspace that should receive a fork of `session_id` (the dsh
+/// `forkWorkspace`, `commands.ts:550-560`).
+///
+/// The source's own account wins. Only a subagent source walks its lineage
+/// (dsh returns the direct lookup unchanged for `origin !== 'subagent'`); the
+/// walk follows the stored `header.parentSession` chain, bounded by the
+/// subagent recursion limit, and the nearest ancestor that carries an account
+/// is the target.
+///
+/// # Errors
+///
+/// The workspace baseline read, or the ancestor header reads.
+fn fork_workspace(
+    services: &dyn Services,
+    session_id: &str,
+    walk_ancestors: bool,
+) -> Result<Option<String>, String> {
+    let baseline = services.call(
+        workspace::SERVICE_NAME,
+        workspace::METHOD_BASELINE,
+        &json!({}),
+    )?;
+    let items = baseline
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let holder = |session: &str| -> Option<String> {
+        items.iter().find_map(|item| {
+            let holds = item
+                .get("sessionIds")?
+                .as_array()?
+                .iter()
+                .any(|id| id.as_str() == Some(session));
+            if !holds {
+                return None;
+            }
+            item.get("workspaceId")?.as_str().map(str::to_owned)
+        })
+    };
+    if let Some(direct) = holder(session_id) {
+        return Ok(Some(direct));
+    }
+    if !walk_ancestors {
+        return Ok(None);
+    }
+    let mut cursor = session_id.to_owned();
+    for _ in 0..MAX_ANCESTOR_WALK {
+        let Some(header) = stored_header(services, &cursor)? else {
+            return Ok(None);
+        };
+        let Some(parent) = header.get("parentSession").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        if let Some(found) = holder(parent) {
+            return Ok(Some(found));
+        }
+        parent.clone_into(&mut cursor);
+    }
+    Ok(None)
 }
 
 /// Admits one prompt into the target Agent inbox (the dsh `prompt`).
@@ -1265,7 +1463,10 @@ fn select_model(services: &dyn Services, args: &Value) -> RpcResult {
                 session_persistence::METHOD_SESSION_APPEND,
                 &json!({ "id": session_id, "type": "model/selection", "data": selected }),
             ) {
-                eprintln!("fr-web-api: model/selection append failed: {error}");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "fr-web-api: model/selection append failed ({error}); the live pick stands"
+                );
             }
             RpcResult::value(json!({ "selected": selected }))
         }

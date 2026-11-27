@@ -12,6 +12,8 @@ import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
 import { createWebConnectionRpc } from '../api/index.ts'
+import type { RowActions } from './session-actions/rows.tsx'
+import type { RowMembership } from '../api/session-row-menu.tsx'
 
 /** The center-column faces the sidebar can select. */
 export type SidebarPanel = 'chat' | 'terminal' | 'settings'
@@ -28,6 +30,10 @@ export interface SidebarProps {
    * page row; absent keeps the chat-only nav). */
   readonly panel?: SidebarPanel
   readonly onPanel?: (panel: SidebarPanel) => void
+  /** The row action callbacks (W6-c). Absent keeps the plain rows. */
+  readonly rowActions?: RowActions
+  /** The per-row menu renderer (built by the app from the baseline facts). */
+  readonly rowMenu?: (row: SessionSummaryRow, membership: RowMembership) => JSX.Element
 }
 
 /** The sidebar column. */
@@ -117,6 +123,15 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   error={props.error}
                   onSelect={props.onSelect}
                   onSearch={props.onSearch}
+                  rowMenu={props.rowMenu === undefined
+                    ? undefined
+                    : (row) => props.rowMenu?.(
+                      row,
+                      {
+                        pinned: baseline?.pinnedSessionIds.includes(row.sessionId) ?? false,
+                        archived: baseline?.archivedSessionIds.includes(row.sessionId) ?? false,
+                      },
+                    )}
                   workspaceGroups={
                     baseline === undefined ? undefined : (
                       <WorkspaceGroups

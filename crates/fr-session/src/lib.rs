@@ -31,7 +31,8 @@ pub use message_projection::{
 };
 pub use service::{
     METHOD_SESSION_APPEND, METHOD_SESSION_CREATE, METHOD_SESSION_DRAIN, METHOD_SESSION_FLUSH,
-    METHOD_SESSION_FORK, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME, SessionService,
+    METHOD_SESSION_FORK, METHOD_SESSION_FORK_SEED, METHOD_SESSION_RESTORE, METHOD_SESSION_RESUME,
+    SessionService,
 };
 pub use session::derive_event_message_with;
 pub use session::{Session, SurfaceIntent, canonical_header, derive_event_message};

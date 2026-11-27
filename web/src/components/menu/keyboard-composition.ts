@@ -1,0 +1,44 @@
+/** Composition lifetime for local keyboard handlers, including a late closing
+ * keydown (W6-c; transcribed from dsh
+ * `ui-primitives/keyboard-composition.ts`).
+ */
+
+/** The composition guard one document observes. */
+export interface Composition {
+  /** Whether this keyboard event belongs to an in-flight composition. */
+  guards(event: KeyboardEvent): boolean
+  /** Detach every listener. */
+  dispose(): void
+}
+
+/**
+ * Observe composition until its closing key is released or consumed.
+ * @param document - document whose input events belong to the caller.
+ * @returns an event guard and a disposer for all listeners.
+ */
+export function observeComposition(document: Document): Composition {
+  let composing = false
+  let ended = false
+  const start = (): void => { composing = true }
+  const end = (): void => { composing = false; ended = true }
+  const release = (): void => { ended = false }
+  const blur = (): void => { composing = false; ended = false }
+  document.addEventListener('compositionstart', start, true)
+  document.addEventListener('compositionend', end, true)
+  document.addEventListener('keyup', release, true)
+  document.defaultView?.addEventListener('blur', blur)
+  return {
+    guards: (event) => {
+      // `keyCode === 229` covers engines that do not set `isComposing`.
+      const guarded = composing || ended || event.isComposing || event.keyCode === 229
+      ended = false
+      return guarded
+    },
+    dispose: () => {
+      document.removeEventListener('compositionstart', start, true)
+      document.removeEventListener('compositionend', end, true)
+      document.removeEventListener('keyup', release, true)
+      document.defaultView?.removeEventListener('blur', blur)
+    },
+  }
+}

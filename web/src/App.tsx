@@ -67,6 +67,25 @@ import { DropOverlay } from './components/AttachmentRail.tsx'
 import { displayTitleOf } from './components/presentation.ts'
 import { useSlashSurfaces } from './components/slash/use-slash.ts'
 import { Toasts } from './components/Toasts.tsx'
+import {
+  forkSession as forkSessionCall,
+  renameSession,
+  sessionArchive,
+  sessionPin,
+  sessionUnarchive,
+  sessionUnpin,
+  copySessionId,
+  SessionForkError,
+} from './api/session-actions.ts'
+import {
+  useSessionRowMenu,
+  useRenameRequest,
+  useRowNotice,
+  type RowMembership,
+} from './api/session-row-menu.tsx'
+import { SessionRenameDialog } from './components/session-actions/rows.tsx'
+import type { RowActions } from './components/session-actions/rows.tsx'
+import type { SessionSummaryRow } from './api/rpc.ts'
 import type { WaterfallDelivery } from './transport/index.ts'
 
 /** The center-column views this build can draw, in the sample tab order. */
@@ -299,6 +318,105 @@ export function App(): JSX.Element {
       appStore.toast(reason)
     }
   }, [refreshSessions])
+
+  // ---- session row actions (W6-c) -------------------------------------
+  // Every row verb raises through the row-notice hook so a refused or failed
+  // action surfaces instead of reading as a dead control; the notice renders
+  // through the app's toast surface (the dsh keyed row toast, reduced to the
+  // one notice line the toast carries).
+  const noticeActions = useMemo(() => ({
+    undoArchive: (sessionId: string) => {
+      void sessionUnarchive(scheduleRpc, sessionId)
+        .then(() => refreshSessions())
+        .catch(() => { appStore.toast('取消归档失败，请稍后重试') })
+    },
+    showArchived: () => { appStore.toast('已归档会话在分组中隐藏') },
+    openForkSource: (sessionId: string) => {
+      const row = appStore.getSnapshot().sessions.rows.find((item) => item.sessionId === sessionId)
+      if (row === undefined) {
+        appStore.toast('已归档对话暂时无法查看，请取消归档后查看')
+        return
+      }
+      appStore.selectSession(sessionId)
+    },
+  }), [scheduleRpc, refreshSessions])
+  const rowNotice = useRowNotice(noticeActions, (presented) => {
+    appStore.toast(presented.text, presented.holdMs)
+  })
+  const rename = useRenameRequest()
+
+  const rowActions = useMemo<RowActions>(() => ({
+    pinSession: (sessionId: string) => {
+      void sessionPin(scheduleRpc, sessionId)
+        .then(() => { void refreshSessions() })
+        .catch(() => { rowNotice.raise({ kind: 'pinFailed' }) })
+    },
+    unpinSession: (sessionId: string) => {
+      void sessionUnpin(scheduleRpc, sessionId)
+        .then(() => { void refreshSessions() })
+        .catch(() => { rowNotice.raise({ kind: 'unpinFailed' }) })
+    },
+    archiveSession: (sessionId: string) => {
+      // fr's provider-less registry never refuses for running work, so the
+      // archive is direct (no stop-and-archive confirmation).
+      void sessionArchive(scheduleRpc, sessionId)
+        .then(() => {
+          rowNotice.raise({ kind: 'archived', sessionId })
+          if (appStore.getSnapshot().sessions.selectedId === sessionId) {
+            appStore.selectSession(undefined)
+          }
+          void refreshSessions()
+        })
+        .catch((reason: unknown) => {
+          appStore.toast(reason instanceof Error ? reason.message : String(reason))
+        })
+    },
+    unarchiveSession: (sessionId: string) => {
+      void sessionUnarchive(scheduleRpc, sessionId)
+        .then(() => { void refreshSessions() })
+        .catch((reason: unknown) => {
+          appStore.toast(reason instanceof Error ? reason.message : String(reason))
+        })
+    },
+    forkSession: (sessionId: string) => {
+      const row = appStore.getSnapshot().sessions.rows.find((item) => item.sessionId === sessionId)
+      void forkSessionCall(
+        scheduleRpc,
+        { sessionId, allowMigration: false },
+        row === undefined ? undefined : displayTitleOf(undefined, row.cwd, row.sessionId),
+      ).then(() => {
+        // The child arrives through the Host list beside its source; the
+        // selection stays on the source (the dsh `forkSession` leaves the
+        // child unselected).
+        void refreshSessions()
+      }).catch((reason: unknown) => {
+        // Only the migration gate reaches the UI in dsh; fr's v4-only world
+        // never produces it, so every fork failure stays silent (the dsh
+        // `apply.client.spec` three-shape silence).
+        if (reason instanceof SessionForkError
+          && reason.rpcError.code === 'session/migration-required') {
+          rowNotice.raise({ kind: 'forkRequiresOpen', sessionId })
+        }
+      })
+    },
+    copySessionId: (sessionId: string) => {
+      void copySessionId(sessionId).then((copied) => {
+        rowNotice.raise({ kind: copied ? 'sessionIdCopied' : 'sessionIdCopyFailed' })
+      })
+    },
+    requestSessionRename: (sessionId: string, currentTitle: string) => {
+      rename.open(sessionId, currentTitle)
+    },
+  }), [scheduleRpc, refreshSessions, rowNotice, rename])
+
+  const rowMenu = useSessionRowMenu(
+    (_row: SessionSummaryRow, membership: RowMembership) => ({
+      pinned: membership.pinned,
+      archived: membership.archived,
+      forkAllowed: true,
+    }),
+    rowActions,
+  )
 
   // The draft registry: one per mounted tree (the StrictMode-safe
   // disposer aborts every in-flight upload). A new client tears the old
@@ -613,6 +731,23 @@ export function App(): JSX.Element {
     assistant: [],
     terminal: undefined,
   }
+  // The turn-tail branch action (W6-c): fork at the turn/end seq, then open
+  // the child. Failure leaves the source view unchanged and silent (the dsh
+  // `apply.ts` branch comment: "Fork or child-title failure leaves the source
+  // view unchanged.").
+  const branchAt = useCallback((endSeq: number) => {
+    const sourceId = appStore.getSnapshot().sessions.selectedId
+    if (sourceId === undefined) return
+    const row = appStore.getSnapshot().sessions.rows.find((item) => item.sessionId === sourceId)
+    void forkSessionCall(
+      scheduleRpc,
+      { sessionId: sourceId, atSeq: endSeq, allowMigration: false },
+      row === undefined ? undefined : displayTitleOf(undefined, row.cwd, row.sessionId),
+    ).then((childId) => {
+      void refreshSessions().then(() => { appStore.selectSession(childId) })
+    }).catch(() => {})
+  }, [scheduleRpc, refreshSessions])
+
   // The turn-tail deliverable lookup (W5-e-3): the timeline's presented and
   // changed-files events grouped by turn, so the seat under a `turn/end` row
   // renders that turn's deliveries. Recomputed only when the event list
@@ -621,11 +756,39 @@ export function App(): JSX.Element {
     () => new Map(turnDeliverablesOf(selectedTimeline.events).map((row) => [row.turn, row])),
     [selectedTimeline.events],
   )
-  const turnTail = useCallback((turn: number): JSX.Element | null => {
+  const turnTail = useCallback((turn: number, endSeq: number): JSX.Element | null => {
+    if (selectedId === undefined) return null
     const deliverables = turnDeliverables.get(turn)
-    if (deliverables === undefined || selectedId === undefined) return null
-    return <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />
-  }, [selectedId, turnDeliverables])
+    // The branch action sits at the turn's foot and forks at the turn/end seq
+    // (the dsh `forkAt(seq)`); a turn with a later chat node cannot be a fork
+    // point, so it is marked unavailable (the sample's
+    // `.iconAction[data-unavailable='true']`).
+    const hasLater = selectedTimeline.events.some((event) => event.seq > endSeq)
+    return (
+      <>
+        <div className="turnTail">
+          <div className="turnTailActions">
+            <div className="iconActions">
+              <button
+                type="button"
+                className="iconAction"
+                aria-label="在新对话中分支"
+                title="在新对话中分支"
+                data-unavailable={hasLater ? 'true' : undefined}
+                disabled={hasLater}
+                onClick={() => { branchAt(endSeq) }}
+              >
+                <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="4" cy="3.5" r="1.6" /><circle cx="4" cy="11.5" r="1.6" /><circle cx="11" cy="7.5" r="1.6" /><path d="M4 5.1v4.8M5.6 3.6c3 .3 4 1.3 4 3.9" strokeLinecap="round" /></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        {deliverables === undefined
+          ? null
+          : <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />}
+      </>
+    )
+  }, [selectedId, turnDeliverables, selectedTimeline.events, branchAt])
   // The message-feedback surface (W5-e-3): one controller per session binds
   // every assistant message's rating controls, and the surface owns the one
   // dialog. The rpc face is the same connection caller the other slices use.
@@ -724,6 +887,8 @@ export function App(): JSX.Element {
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
+        rowActions={rowActions}
+        rowMenu={(row, membership) => rowMenu(row, membership)}
       />
       <div className="centerCol">
         <div className="convRoot" id="convRoot" data-phase="active">
@@ -887,6 +1052,14 @@ export function App(): JSX.Element {
               />
             </div>
           )}
+      <SessionRenameDialog
+        request={rename.request}
+        settle={rename.settle}
+        renameSession={async (sessionId: string, title: string) => {
+          await renameSession(scheduleRpc, sessionId, title)
+          await refreshSessions()
+        }}
+      />
       <Toasts lines={state.toasts} />
     </div>
   )

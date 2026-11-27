@@ -1,0 +1,386 @@
+/* The dropdown menu material and geometry (W6-c). Transcribed from dsh
+ * `ui-primitives/Menu.module.css`, `MenuSurface.module.css`, and
+ * `ShortcutKeys.module.css`; module class names are mapped onto the local
+ * `menu*` / `ms*` / `sk*` names the ported components emit. Loaded last so
+ * its rules win deterministically (main.tsx).
+ */
+
+.menuRoot {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Compact translucent dropdown card shared by feature menus. */
+.menuList,
+.menuSubmenu {
+  /* min-widths below are the design's outer card widths — include the pad. */
+  box-sizing: border-box;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens. */
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+/* Primary cards grow with their content between compact and readable bounds. */
+.menuList {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 100;
+  min-width: 144px;
+  max-width: 360px;
+}
+
+/* Portal mode: fixed in the viewport, coordinates supplied inline from the
+ * anchor rect. Portaled lists must layer above modal overlays (z 1000). */
+.menuPortal {
+  position: fixed;
+  top: auto;
+  left: auto;
+  z-index: 1100;
+}
+
+/* Open above the anchor. */
+.menuSideTop {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.menuAlignEnd {
+  left: auto;
+  right: 0;
+}
+
+/* Viewport fit: the card stops 12px short of the viewport's edges and taller
+ * content scrolls inside .menuViewport, so a pinned .menuFooter stays visible.
+ * Menus with submenu rows skip this class — the overflow clip would crop the
+ * side card. */
+.menuScrollable {
+  max-height: calc(100vh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
+}
+
+.menuViewport {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.menuScrollable .menuViewport {
+  overflow-y: auto;
+}
+
+/* Pinned rows below the scroll region. */
+.menuFooter {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.menuItemWrap {
+  position: relative;
+}
+
+/* Menu cell: compact text, icon, and selection spacing. */
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+}
+
+.menuItem:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Arrow navigation moves real focus, so the row the keyboard is on carries the
+ * same fill the pointer gets. */
+.menuItem:focus-visible:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  outline: none;
+}
+
+.menuDenseList .menuItem {
+  min-height: 30px;
+  padding-block: 4px;
+}
+
+.menuDenseList .menuHeading {
+  padding-block: 3px;
+}
+
+.menuList.menuCompactList,
+.menuSubmenu.menuCompactList {
+  min-width: 156px;
+  padding: 4px;
+}
+
+.menuCompactList .menuItem {
+  min-height: 24px;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.menuCompactList .menuItemIcon {
+  width: 12px;
+  height: 12px;
+}
+
+.menuCompactList .menuSeparator {
+  margin: 2px;
+}
+
+.menuCompactList .menuHeading {
+  padding: 3px 6px;
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.menuItem:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.menuItemIcon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-menu-icon);
+}
+
+.menuItemIcon svg,
+.menuCheck {
+  width: 14px;
+  height: 14px;
+}
+
+.menuCompactList .menuItemIcon svg,
+.menuCompactList .menuCheck {
+  width: 12px;
+  height: 12px;
+}
+
+.menuItemLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menuShortcut {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.menuShortcut .menuShortcutKeys {
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.menuCheck {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Selected cell keeps the plain fill (marker is the trailing check). */
+.menuSelected {
+  background: transparent;
+}
+
+/* Fill-mode selection: the row holds the hover fill instead of a check. */
+.menuSelectedFill {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Destructive row: error text/icon, danger hover fill. */
+.menuDanger {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.menuDanger .menuItemIcon {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.menuDanger:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+.menuDanger:focus-visible:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  outline: none;
+}
+
+/* Heading row: non-interactive small grey text, padding aligned with items. */
+.menuHeading {
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Separator cell: py 4 / px 2 around the hairline. */
+.menuSeparator {
+  height: 0.5px;
+  margin: 3px 2px;
+  background: var(--dsw-alias-border-l2);
+}
+
+/* A data separator directly followed by a row that starts a group draws one
+ * line, not two; a group start on the list's first row draws none. */
+.menuSeparator + .menuSeparator,
+.menuSeparator + .menuItemWrap > .menuSeparator:first-child,
+.menuItemWrap:first-child > .menuSeparator:first-child {
+  display: none;
+}
+
+/* The submenu aligns with the parent's bottom edge. Its hit bridge covers the
+ * menu inset and the 6px gap so pointer movement keeps it open. */
+.menuSubmenu {
+  position: absolute;
+  top: auto;
+  bottom: -4px;
+  left: calc(100% + 10px);
+  z-index: 101;
+  min-width: 163px;
+}
+
+.menuSubmenu::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -10px;
+  width: 10px;
+}
+
+/* --- MenuSurface ------------------------------------------------------- */
+
+.msSurface,
+.msBacking {
+  border-radius: var(--dsw-radius-lg);
+}
+
+.msCompact {
+  border-radius: var(--dsw-radius-md);
+}
+
+.msSurface {
+  position: relative;
+  anchor-name: var(--dsh-menu-anchor);
+  isolation: isolate;
+}
+
+/* Filtering only the background keeps nested menus and fixed overlays free of
+ * an ancestor backdrop root or a new fixed-position containing block. */
+.msMaterial {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  pointer-events: none;
+}
+
+.msBacking {
+  display: none;
+}
+
+/* Chromium needs opaque pixels behind the page content to blur it over native
+ * vibrancy. CSS anchors limit the backing to this menu without a layout
+ * observer. */
+html[data-platform='darwin'] .msBacking {
+  display: block;
+  position: fixed;
+  position-anchor: var(--dsh-menu-anchor);
+  top: anchor(top);
+  left: anchor(left);
+  width: anchor-size(width, 0px);
+  height: anchor-size(height, 0px);
+  z-index: -1;
+  background: var(--dsw-alias-bg-base);
+  pointer-events: none;
+}
+
+/* --- ShortcutKeys ------------------------------------------------------ */
+
+.skKeys {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.skKey {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+}
+
+.skTooltip {
+  color: inherit;
+  font-size: 11px;
+  line-height: 14px;
+  gap: 2px;
+}
+
+.skTooltip .skKey {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 2px;
+  border-radius: 4px;
+  border: 0;
+  background: var(--dsw-alias-tooltip-key-bg);
+}
+
+.skSeparator {
+  font: inherit;
+}
+
+.skJoined {
+  box-sizing: border-box;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--dsw-alias-tooltip-key-bg);
+}
+
+.skJoined .skKey {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}

@@ -1939,3 +1939,282 @@ fn the_web_bundle_turns_the_web_commands_switch_on() {
         "the tui bundle leaves the export switch off"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Rule: menu-primitive — the dropdown menu (W6-c)
+// ---------------------------------------------------------------------------
+
+/// The ported menu keeps the dsh keyboard walk contract: Tab settles the
+/// focused row, Escape/Shift+Tab close and refocus the anchor, the arrows
+/// cycle through enabled rows, disabled rows are skipped by the
+/// `button:not(:disabled)` selector, and a submenu parent opens its card
+/// without selecting.
+#[test]
+fn the_menu_primitive_carries_the_dsh_keyboard_walk() {
+    let menu = read_web("src/components/menu/Menu.tsx");
+    for anchor in [
+        // Tab settles the focused menuitem, and from the trigger it enters.
+        "if (focused instanceof Element && focused.getAttribute('role') === 'menuitem')",
+        "selectingWithTab.current = true",
+        "const row = list.querySelector<HTMLButtonElement>('button:not(:disabled)')",
+        // Escape and Shift+Tab close and hand the keyboard back.
+        "if (e.key === 'Escape' && !e.shiftKey) {",
+        "refocusAnchor(true)",
+        // The directional walk wraps and skips disabled rows.
+        "(from + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length",
+        "const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))",
+        // The submenu parent opens its card and does not select.
+        "if (hasSub) {",
+        "aria-haspopup={hasSub ? 'menu' : undefined}",
+    ] {
+        assert!(menu.contains(anchor), "the menu primitive carries {anchor}");
+    }
+}
+
+/// The ported menu's placement keeps the dsh viewport clamp and portal
+/// contract: fixed positioning from the anchor rect, a 12px margin clamped on
+/// both axes, the frame's overlay inset on top, and the modal-layer yield.
+#[test]
+fn the_menu_primitive_carries_the_dsh_overlay_placement() {
+    let menu = read_web("src/components/menu/Menu.tsx");
+    for anchor in [
+        "const MARGIN = 12",
+        "y = Math.min(Math.max(y, overlayTopMargin(MARGIN)), vh - lh - MARGIN)",
+        "x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN)",
+        "createPortal(list, document.body)",
+        "if (composition.guards(e) || isBehindModal(rootRef.current)",
+    ] {
+        assert!(menu.contains(anchor), "the menu placement carries {anchor}");
+    }
+    let surface = read_web("src/components/menu/MenuSurface.tsx");
+    assert!(
+        surface.contains("document.body.appendChild(backingRef.current)"),
+        "the macOS backing portal mounts before placement"
+    );
+    assert!(
+        surface.contains("--dsh-menu-anchor"),
+        "the surface publishes its CSS anchor name"
+    );
+}
+
+/// The six support modules the menu composes are all present with their dsh
+/// behavior anchors.
+#[test]
+fn the_menu_primitive_carries_the_dsh_support_modules() {
+    let grace = read_web("src/components/menu/pointer-grace.ts");
+    assert!(grace.contains("export const POINTER_GRACE_MS = 200"));
+    assert!(grace.contains("export function usePointerGrace"));
+    let inset = read_web("src/components/menu/overlay-top-margin.ts");
+    assert!(inset.contains("export function overlayTopMargin"));
+    assert!(inset.contains("--dsh-frame-top-clearance"));
+    let modal = read_web("src/components/menu/useModalLayer.ts");
+    assert!(modal.contains("export function useModalLayer"));
+    assert!(modal.contains("export function isBehindModal"));
+    let composition = read_web("src/components/menu/keyboard-composition.ts");
+    assert!(composition.contains("export function observeComposition"));
+    assert!(composition.contains("event.keyCode === 229"));
+    let shortcuts = read_web("src/components/menu/ShortcutKeys.tsx");
+    assert!(shortcuts.contains("export function ShortcutKeys"));
+    let focus = read_web("src/components/menu/focus.ts");
+    assert!(focus.contains("export function focusWithoutRing"));
+    assert!(focus.contains("data-dsh-automatic-focus"));
+}
+
+// ---------------------------------------------------------------------------
+// Rule: row-menu — the five session row actions (W6-c)
+// ---------------------------------------------------------------------------
+
+/// The row menu carries the five fixed entries in the dsh order and honours
+/// the archived / pinned / access conditions; the row trigger is a real
+/// focusable control, not the dead decorative span the sample shipped.
+#[test]
+fn the_session_row_menu_carries_the_five_dsh_actions() {
+    let wiring = read_web("src/api/session-row-menu.tsx");
+    let order = [
+        "<PinSessionMenuItem",
+        "<RenameSessionMenuItem",
+        "<ForkSessionMenuItem",
+        "<ArchiveSessionMenuItem",
+        "<SessionIdMenuItem",
+    ];
+    let mut at = 0;
+    for entry in order {
+        let found = wiring[at..]
+            .find(entry)
+            .unwrap_or_else(|| panic!("the row menu carries {entry} after offset {at}"));
+        at += found + entry.len();
+    }
+    assert!(
+        wiring.contains("aria-haspopup=\"menu\"") && wiring.contains("aria-expanded={open}"),
+        "the row trigger is a real menu control"
+    );
+    let rows = read_web("src/components/session-actions/rows.tsx");
+    for anchor in [
+        "export function PinSessionMenuItem",
+        "if (props.state.archived) return null",
+        "export function ForkSessionMenuItem",
+        "if (!props.state.forkAllowed) return null",
+        "export function ArchiveSessionMenuItem",
+        "export function SessionIdMenuItem",
+        "export function PinSessionRowButton",
+        "export function ArchiveSessionRowButton",
+        // Menu-dismiss-before-act is the shared ordering.
+        "props.setMenuOpen(false)",
+    ] {
+        assert!(rows.contains(anchor), "the row actions carry {anchor}");
+    }
+    // The dead decorative strip the sample shipped is gone: the list renders
+    // the injected menu instead.
+    let list = read_web("src/components/SessionList.tsx");
+    assert!(
+        !list.contains("rowActionButton\" aria-hidden=\"true\""),
+        "the dead action strip must not remain"
+    );
+    assert!(
+        list.contains("props.rowMenu(props.row)") || list.contains("props.rowMenu(row)"),
+        "the row renders the injected menu"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: rename-dialog / row-toasts (W6-c)
+// ---------------------------------------------------------------------------
+
+/// The rename dialog keeps the dsh submission rules: an unchanged title is NOT
+/// blocked, a blank title is, an IME composition Enter does not submit, and a
+/// failure renders inside the dialog as an alert.
+#[test]
+fn the_rename_dialog_carries_the_dsh_submission_rules() {
+    let rows = read_web("src/components/session-actions/rows.tsx");
+    for anchor in [
+        "export function SessionRenameDialog",
+        // Only a blank draft blocks; the unchanged title is allowed.
+        "const blocked = renaming || trimmed === ''",
+        // The IME guard on Enter.
+        "if (event.key === 'Enter' && !composingRef.current) {",
+        "onCompositionStart",
+        "onCompositionEnd",
+        // The in-dialog alert.
+        "<div className=\"saRenameError\" role=\"alert\">",
+    ] {
+        assert!(rows.contains(anchor), "the rename dialog carries {anchor}");
+    }
+}
+
+/// The row notices carry the seven dsh kinds with their tones and hold times.
+#[test]
+fn the_session_row_toasts_carry_the_dsh_kinds() {
+    let rows = read_web("src/components/session-actions/rows.tsx");
+    for anchor in [
+        "export function presentNotice",
+        "会话已归档，可",
+        "已停止并归档，可",
+        "请先打开原会话完成迁移，再创建分支",
+        "Session ID 已复制",
+        "复制失败，请重试",
+        "置顶失败，请稍后重试",
+        "取消置顶失败，请稍后重试",
+        "已归档对话暂时无法查看，请取消归档后查看",
+        "holdMs: 6000",
+    ] {
+        assert!(rows.contains(anchor), "the row toasts carry {anchor}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule: fork-front-end — the client fork orchestration (W6-c)
+// ---------------------------------------------------------------------------
+
+/// The client fork orchestration keeps the dsh title arithmetic and the
+/// create-then-rename ordering with no rollback on a failed rename.
+#[test]
+fn the_fork_front_end_increases_the_child_title() {
+    let actions = read_web("src/api/session-actions.ts");
+    for anchor in [
+        // The three arithmetic arms, verbatim.
+        "const ascii = /^(.*?)\\((\\d+)\\)$/u.exec(title)",
+        "const fullWidth = /^(.*?)（(\\d+)）$/u.exec(title)",
+        "return `${title} (1)`",
+        // The create-then-rename ordering, and the no-rollback rule.
+        "export async function forkSession",
+        "opts.onCreated?.(childId)",
+        "title: increasedForkTitle(sourceTitle)",
+        // The refusal wrapper carries the code.
+        "export class SessionForkError",
+    ] {
+        assert!(
+            actions.contains(anchor),
+            "the fork front end carries {anchor}"
+        );
+    }
+    let app = read_web("src/App.tsx");
+    // A fork failure is silent except the migration gate, and the child is
+    // never selected by the row path.
+    assert!(
+        app.contains("reason.rpcError.code === 'session/migration-required'"),
+        "only the migration gate reaches the row notice"
+    );
+    // The row fork refreshes the list on success (the child arrives beside
+    // its source) and never selects the child.
+    assert!(
+        app.contains("void refreshSessions()") && app.contains("rowActions")
+            || app.contains("forkSession: (sessionId: string) =>"),
+        "a successful row fork refreshes the list"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule: branch-button (W6-c)
+// ---------------------------------------------------------------------------
+
+/// The turn-tail branch button forks at the `turn/end` seq (not a message id),
+/// opens the child on success, and marks itself unavailable when a later chat
+/// node exists.
+#[test]
+fn the_turn_tail_branch_button_forks_at_the_turn_end_seq() {
+    let flow = read_web("src/components/ChatFlow.tsx");
+    for anchor in [
+        "readonly turnTail?: (turn: number, endSeq: number) => JSX.Element | null",
+        ": turnTail(closed, event.seq)",
+    ] {
+        assert!(flow.contains(anchor), "the chat flow carries {anchor}");
+    }
+    // The per-message branch seat is gone (the turn-tail owns it now).
+    assert!(
+        !flow.contains("onBranch"),
+        "the per-message branch seat must not remain"
+    );
+    let app = read_web("src/App.tsx");
+    for anchor in [
+        "const branchAt = useCallback((endSeq: number)",
+        "atSeq: endSeq",
+        "data-unavailable={hasLater ? 'true' : undefined}",
+        "appStore.selectSession(childId)",
+    ] {
+        assert!(app.contains(anchor), "the branch action carries {anchor}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule: archive-without-confirm (W6-c)
+// ---------------------------------------------------------------------------
+
+/// The archive path never fabricates a `workspace/session-active` refusal: it
+/// archives directly and raises the undo notice.
+#[test]
+fn the_archive_surface_never_fabricates_session_active() {
+    let actions = read_web("src/api/session-actions.ts");
+    assert!(
+        actions.contains("fr never returns this code"),
+        "the session-actions module documents the unreachable activity arm"
+    );
+    let app = read_web("src/App.tsx");
+    assert!(
+        app.contains("rowNotice.raise({ kind: 'archived', sessionId })"),
+        "archive raises the undo notice"
+    );
+    assert!(
+        !app.contains("session-active"),
+        "the app never fabricates session-active"
+    );
+}

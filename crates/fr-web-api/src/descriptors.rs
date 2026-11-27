@@ -340,7 +340,10 @@ const METHODS: &[Method] = &[
             text("sessionId", true),
             integer("atSeq", false),
             // dsh `SessionForkRequest.allowMigration` (the `session/migration-required`
-            // opt-in).
+            // opt-in). The declared shape stays; the gate itself is
+            // structurally unreachable in fr — the v4-only artifact has no
+            // migration state to report, so the adapter never answers
+            // `session/migration-required` (PRD 19.2).
             boolean("allowMigration", false),
         ],
         session_scoped: true,

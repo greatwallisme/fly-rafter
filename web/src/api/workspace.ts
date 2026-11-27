@@ -162,3 +162,44 @@ export async function runWorkspaceFollow(
 export type WorkspaceFollowFrame =
   | { readonly type: 'baseline'; readonly value: WorkspaceBaseline }
   | WorkspaceFollowIncrement
+
+/** Archives one session (the dsh `workspace.archiveSession`). fr's provider-less
+ * registry never refuses for running work, so this is the direct call. */
+export async function workspaceArchiveSession(
+  rpc: RpcCaller,
+  sessionId: string,
+): Promise<{ archivedSessionIds: readonly string[] }> {
+  return await call(rpc, 'workspace/archiveSession', { sessionId }) as {
+    archivedSessionIds: readonly string[]
+  }
+}
+
+/** Restores one archived session (the dsh `workspace.unarchiveSession`). */
+export async function workspaceUnarchiveSession(
+  rpc: RpcCaller,
+  sessionId: string,
+): Promise<{ archivedSessionIds: readonly string[] }> {
+  return await call(rpc, 'workspace/unarchiveSession', { sessionId }) as {
+    archivedSessionIds: readonly string[]
+  }
+}
+
+/** Pins one session (the dsh `workspace.pinSession`). */
+export async function workspacePinSession(
+  rpc: RpcCaller,
+  sessionId: string,
+): Promise<{ pinnedSessionIds: readonly string[] }> {
+  return await call(rpc, 'workspace/pinSession', { sessionId }) as {
+    pinnedSessionIds: readonly string[]
+  }
+}
+
+/** Drops one session's pin (the dsh `workspace.unpinSession`). */
+export async function workspaceUnpinSession(
+  rpc: RpcCaller,
+  sessionId: string,
+): Promise<{ pinnedSessionIds: readonly string[] }> {
+  return await call(rpc, 'workspace/unpinSession', { sessionId }) as {
+    pinnedSessionIds: readonly string[]
+  }
+}

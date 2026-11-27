@@ -141,12 +141,12 @@ Scenario: rename 映射标题非法
 Scenario: fork 边界与不可用
   Test:
     Package: fr-web-api
-    Filter: fork_forwards_the_boundary_and_reports_unavailable
+    Filter: fork_builds_a_live_child_through_agent_create
   层级: unit
   替身: 脚本化 Services 假
   假设 `atSeq=3` 成功；`atSeq=9` 边界不存在
   当 `session/fork`
-  那么 前者转发 `boundary=3` 返回子 id；后者 `session/fork-unavailable`
+  那么 前者经 fork-seed 取边界 3 的前缀并经 agent#create 建出子会话；后者 session/fork-unavailable
 
 Scenario: prompt 空白与非法时区拒绝
   Test:

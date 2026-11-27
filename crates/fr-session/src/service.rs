@@ -50,7 +50,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use fr_wire::event::{SessionEvent, SessionEventData, SurfaceOp};
+use fr_wire::event::{SessionEvent, SessionEventData, SessionHeader, SurfaceOp, event_type};
 use fr_wire::ids::SessionId;
 
 use crate::persist::tracker::lock;
@@ -155,6 +155,13 @@ pub const METHOD_PERSISTED_EXPORT_TEXT: u32 =
 /// the messageFeedback cold-write arm, the dsh open('write') pair).
 pub const METHOD_PERSISTED_COLD_APPEND: u32 =
     fr_wire::services::session_persistence::METHOD_PERSISTED_COLD_APPEND;
+/// Method selector: build one balanced fork seed over an exact source prefix.
+///
+/// `{source, boundary?}` → `{seed, inheritedEventCount, cwd, parentSession,
+/// agentPreset?, origin?}` (the dsh `SessionCommandController.fork` pre-create
+/// half).
+pub const METHOD_SESSION_FORK_SEED: u32 =
+    fr_wire::services::session_persistence::METHOD_SESSION_FORK_SEED;
 
 /// Which store edge one mirror record carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -798,13 +805,157 @@ fn service_fork(
     Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
 }
 
+/// Builds one balanced fork seed over an exact source prefix (the dsh
+/// `SessionCommandController.fork` pre-create half: `observeSession` →
+/// boundary select → `buildForkSeed`).
+///
+/// The source resolves live-first, then cold, so a cold session forks
+/// without resuming its Agent. An omitted boundary selects the latest
+/// completed-turn prefix (the dsh `latestCompletedPrefixBoundary`). Nothing
+/// is written: the reply is a pure projection of the source's stored events.
+///
+/// # Errors
+///
+/// The source is unknown to both the live store and persistence
+/// (`session "X" not found`), no turn has completed (`no completed turn to
+/// fork from`), an explicit boundary is not a contiguous event seq, or the
+/// seed construction itself refuses.
+fn service_fork_seed(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let source = require_id(request, "source")?;
+    let requested = optional_u64(request, "boundary")?;
+    let (header, events) = read_fork_source(service, &source)?;
+    let boundary = match requested {
+        Some(boundary) => boundary,
+        None => latest_completed_prefix_boundary(&events)
+            .ok_or_else(|| format!("session \"{source}\" has no completed turn to fork from"))?,
+    };
+    let last = u64::try_from(events.len()).unwrap_or(u64::MAX);
+    if boundary >= last {
+        let tail = if last == 0 {
+            "none".to_owned()
+        } else {
+            format!("{}", last - 1)
+        };
+        return Err(format!(
+            "event {boundary} does not exist in session \"{source}\" (last seq: {tail})"
+        ));
+    }
+    let seed =
+        crate::fork::build_fork_seed(&events, boundary).map_err(|error| error.to_string())?;
+    let inherited = boundary + 1;
+    let seed_rows = seed
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("fork seed encode failed: {error}"))?;
+    let mut reply = serde_json::json!({
+        "seed": seed_rows,
+        "inheritedEventCount": inherited,
+        "parentSession": source.as_str(),
+    });
+    if let Some(cwd) = &header.cwd {
+        reply["cwd"] = serde_json::Value::String(cwd.clone());
+    }
+    // The preset the child inherits is the one the source is CURRENTLY running
+    // under, not just its creation header (the dsh `presetForObservation` reads
+    // the projected value, which the last `agent-preset/selected` advances).
+    if let Some(preset) = current_source_preset(&header, &events) {
+        reply["agentPreset"] = serde_json::Value::String(preset);
+    }
+    if let Some(origin) = &header.origin {
+        reply["origin"] = serde_json::to_value(origin)
+            .map_err(|error| format!("fork seed origin encode failed: {error}"))?;
+    }
+    Ok(reply)
+}
+
+/// The preset a source session is currently running under: its creation header
+/// advanced by the last `agent-preset/selected` record (the dsh
+/// `presetForObservation`, which reads the projected `agentPreset`, not the
+/// header alone). A malformed record is skipped here — the source's log must
+/// still fork; the adopt gate is the loud one, not this read.
+fn current_source_preset(header: &SessionHeader, events: &[SessionEvent]) -> Option<String> {
+    let mut preset = header.agent_preset.clone();
+    for event in events {
+        let SessionEventData::Unknown(unknown) = &event.data else {
+            continue;
+        };
+        if unknown.type_name != "agent-preset/selected" {
+            continue;
+        }
+        if let Some(selected) = unknown
+            .data
+            .get("agentPreset")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            preset = Some(selected.to_owned());
+        }
+    }
+    preset
+}
+
+/// Resolves one fork source's header and complete event log, live-first then
+/// cold (the dsh `observeSession` live-preferred corpus read).
+///
+/// # Errors
+///
+/// The cold read's persistence refusal (corruption classified with the
+/// shared prefix), or the both-absent `session "X" not found`.
+fn read_fork_source(
+    service: &SessionService,
+    source: &SessionId,
+) -> Result<(SessionHeader, Vec<SessionEvent>), String> {
+    if let Some(session) = service.store.get(source) {
+        return Ok((session.header().clone(), session.events().to_vec()));
+    }
+    let loaded = service
+        .backend
+        .cold_read(source)
+        .map_err(persisted_cold_read_text)?;
+    let Some(loaded) = loaded else {
+        return Err(format!("session \"{source}\" not found"));
+    };
+    Ok((loaded.meta, loaded.events))
+}
+
+/// The last completed-turn prefix boundary (the dsh
+/// `latestCompletedPrefixBoundary`, commands.ts:80-90): the last `turn/end`
+/// seq advanced over the standalone rows that follow it, stopping before the
+/// next `turn/start`, an appended `user/message`, or an
+/// `agent/inbox/spliced`.
+///
+/// `None` when no turn has completed.
+fn latest_completed_prefix_boundary(events: &[SessionEvent]) -> Option<u64> {
+    let last_end = events
+        .iter()
+        .rposition(|event| event.data.type_name() == event_type::TURN_END)?;
+    let mut boundary = u64::try_from(last_end).ok()?;
+    for event in &events[last_end + 1..] {
+        if event.data.type_name() == event_type::TURN_START {
+            break;
+        }
+        if event.data.type_name() == event_type::USER_MESSAGE
+            && matches!(event.surface_op, Some(SurfaceOp::Append(_)))
+        {
+            break;
+        }
+        if event.data.type_name() == "agent/inbox/spliced" {
+            break;
+        }
+        boundary = event.seq.get();
+    }
+    Some(boundary)
+}
+
 fn service_resume(
     service: &mut SessionService,
     request: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let id = require_id(request, "id")?;
-    // Write ownership FIRST: a live resume holds the claim, so a second
-    // resume of the same id refuses before any I/O (dsh resumeWith).
     let handle = service
         .backend
         .open(&id, SessionAccess::Write)
@@ -1377,6 +1528,7 @@ pub fn dispatch(
         METHOD_SESSION_APPEND => service_append(service, &request)?,
         METHOD_SESSION_FLUSH => service_flush(service, &request)?,
         METHOD_SESSION_FORK => service_fork(service, &request)?,
+        METHOD_SESSION_FORK_SEED => service_fork_seed(service, &request)?,
         METHOD_SESSION_RESUME => service_resume(service, &request)?,
         METHOD_SESSION_RESTORE => service_restore(service, &request)?,
         METHOD_SESSION_DISPOSE => service_dispose(service, &request)?,
@@ -2278,6 +2430,340 @@ mod tests {
             live.header().parent_session.as_ref().map(SessionId::as_str),
             Some("p")
         );
+    }
+
+    #[test]
+    fn fork_seed_cuts_an_explicit_boundary_and_marks_the_seed() {
+        let root = temp_root("fork-seed-explicit");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "user/message",
+                "data": user_message("hi"), "surfaceOp": "append"
+            }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+            serde_json::json!({ "id": "p", "type": "session/title", "data": { "title": "after" } }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p", "boundary": 2 }),
+        )
+        .expect("fork seed");
+        assert_eq!(reply["inheritedEventCount"], 3);
+        assert_eq!(reply["parentSession"], "p");
+        assert_eq!(reply["cwd"], "/repo");
+        let seed = reply["seed"].as_array().expect("seed array");
+        let last = seed.last().expect("seed non-empty");
+        assert_eq!(last["type"], "session/end-seed");
+        assert_eq!(last["data"]["inherited"], true);
+    }
+
+    #[test]
+    fn fork_seed_closes_an_open_turn_with_forked_closers() {
+        let root = temp_root("fork-seed-closers");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "user/message",
+                "data": user_message("hi"), "surfaceOp": "append"
+            }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p", "boundary": 1 }),
+        )
+        .expect("fork seed");
+        assert_eq!(reply["inheritedEventCount"], 2);
+        let seed = reply["seed"].as_array().expect("seed array");
+        let marker = seed
+            .iter()
+            .position(|row| row["type"] == "session/end-seed")
+            .expect("marker present");
+        assert_eq!(marker, 2, "the marker sits right after the copied prefix");
+        let closer = seed.last().expect("closer");
+        assert_eq!(closer["type"], "turn/end");
+        assert_eq!(closer["data"]["reason"]["kind"], "forked");
+    }
+
+    #[test]
+    fn fork_seed_default_boundary_swallows_standalone_tail_events() {
+        let root = temp_root("fork-seed-default-tail");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+            serde_json::json!({ "id": "p", "type": "session/title", "data": { "title": "after" } }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p" }),
+        )
+        .expect("fork seed");
+        assert_eq!(
+            reply["inheritedEventCount"], 3,
+            "the standalone session/title after the completed turn stays in the prefix"
+        );
+    }
+
+    #[test]
+    fn fork_seed_default_boundary_stops_at_the_next_turn_start() {
+        let root = temp_root("fork-seed-default-stop");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 2 } }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p" }),
+        )
+        .expect("fork seed");
+        assert_eq!(
+            reply["inheritedEventCount"], 2,
+            "the next turn/start is not swallowed into the prefix"
+        );
+    }
+
+    #[test]
+    fn fork_seed_default_boundary_stops_at_pending_input() {
+        let root = temp_root("fork-seed-default-pending");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+            serde_json::json!({
+                "id": "p", "type": "user/message",
+                "data": user_message("queued"), "surfaceOp": "append"
+            }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p" }),
+        )
+        .expect("fork seed");
+        assert_eq!(
+            reply["inheritedEventCount"], 2,
+            "an appended user/message is not swallowed into the prefix"
+        );
+    }
+
+    #[test]
+    fn fork_seed_reports_no_completed_turn() {
+        let root = temp_root("fork-seed-no-turn");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+        )
+        .expect("append");
+        let error = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p" }),
+        )
+        .expect_err("no completed turn");
+        assert_eq!(error, "session \"p\" has no completed turn to fork from");
+    }
+
+    #[test]
+    fn fork_seed_rejects_a_boundary_past_the_log() {
+        let root = temp_root("fork-seed-past");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let error = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p", "boundary": 999 }),
+        )
+        .expect_err("past the log");
+        assert_eq!(
+            error,
+            "event 999 does not exist in session \"p\" (last seq: 1)"
+        );
+    }
+
+    #[test]
+    fn fork_seed_reads_a_cold_source_without_writing_it() {
+        let root = temp_root("fork-seed-cold");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "p", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "user/message",
+                "data": user_message("hi"), "surfaceOp": "append"
+            }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        call(
+            &mut service,
+            METHOD_SESSION_FLUSH,
+            &serde_json::json!({ "id": "p" }),
+        )
+        .expect("flush");
+        service.teardown().expect("teardown");
+        drop(service);
+
+        let mut cold = make_service_at(root.path());
+        let reply = call(
+            &mut cold,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p" }),
+        )
+        .expect("cold fork seed");
+        assert_eq!(reply["inheritedEventCount"], 3);
+        assert!(
+            cold.store().get(&SessionId::new("p")).is_none(),
+            "the cold read must not make the source live"
+        );
+        let stored = cold
+            .backend()
+            .cold_read(&SessionId::new("p"))
+            .expect("cold read")
+            .expect("still stored");
+        assert_eq!(stored.events.len(), 3, "the port must not write the source");
+    }
+
+    #[test]
+    fn fork_seed_inherits_the_source_preset_advanced_by_a_selection() {
+        // The creation header names "reviewer"; a later `agent-preset/selected`
+        // switches to "review"; the child must inherit the CURRENT preset (the
+        // dsh `presetForObservation` reads the projected value, not the header).
+        let root = temp_root("fork-seed-preset");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({
+                "id": "p",
+                "meta": { "cwd": "/repo", "agentPreset": "reviewer" }
+            }),
+        )
+        .expect("create");
+        for body in [
+            serde_json::json!({
+                "id": "p", "type": "agent-preset/selected",
+                "data": { "agentPreset": "review" }
+            }),
+            serde_json::json!({ "id": "p", "type": "turn/start", "data": { "turn": 1 } }),
+            serde_json::json!({
+                "id": "p", "type": "turn/end",
+                "data": { "turn": 1, "reason": { "kind": "completed" } }
+            }),
+        ] {
+            call(&mut service, METHOD_SESSION_APPEND, &body).expect("append");
+        }
+        let reply = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "p" }),
+        )
+        .expect("fork seed");
+        assert_eq!(reply["agentPreset"], "review");
+    }
+
+    #[test]
+    fn fork_seed_reports_a_missing_source() {
+        let root = temp_root("fork-seed-missing");
+        let mut service = make_service_at(root.path());
+        let error = call(
+            &mut service,
+            METHOD_SESSION_FORK_SEED,
+            &serde_json::json!({ "source": "nope" }),
+        )
+        .expect_err("missing source");
+        assert_eq!(error, "session \"nope\" not found");
     }
 
     #[test]
