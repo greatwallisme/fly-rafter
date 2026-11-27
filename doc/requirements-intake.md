@@ -9947,7 +9947,7 @@ Rule: REQ-FR-WEB-UPLOAD-4 — 聚合归属
 ## Requirements
 
 - [REQ-FR-WEB-SETTINGS-1] describe MUST（dsh describe :97 + SettingsForms.describe :217 + namespaceView 投影）：无参 → `{writable:true, hasDocument:true, namespaces:[<view>...]}`；view=行级投影 `{ns:<装配行 id>, autoGenerate:true, schema:<fr-schema JSON Schema 投影>, value:<合并后 config（条 48 即时事实）>, base:<bundle/根层贡献，缺省 null>, user:<用户层字面 config，缺省 null>, applies:'live', secrets:[], revision:<单调计数>}`；键序逐字（ns/autoGenerate/schema/value/base/user/applies/secrets/revision）；空 config 行 `value:null`。fr 对位注记（spec Decisions 全文）：dsh ns=profile entry id（cordis Config schema 所有者）；fr 行=装配行（bundle+用户层组合），全部装配行有 schema（PRD 6.3）；行 schema 查缺 → 行不进 namespaces（dsh absent 标注语义）。
-- [REQ-FR-WEB-SETTINGS-2] 写入三法 MUST（dsh update/replace/mutate → write :295）：`settings.update{ns,patch,expectedRevision?}` → 用户层行 config 与 patch 做 mergeLayers（对象递归合并、其余整体替换、undefined=跳过）；`settings.replace{ns,section,expectedRevision?}` → `mergeLayers(base_user, section)`（base_user=用户层既有 config，非 bundle 基值）；`settings.mutate{ns,ops,expectedRevision?}` → 逐 op set/unset 路径编辑（set 创中间对象；unset 对数组索引=删除元素、对路径=删键，与 dsh applyPathOp 同形；mutate set/unset 以用户层既有值为基——dsh unset 先读 base 回填继承值的继承臂在 fr 无载体，见 REQ-FR-WEB-SETTINGS-5）；全部写入经 cloneJsonShaped 全量校验（仅 JSON 数据：对象/数组/字符串/有限数/布尔/null；非有限数/循环引用/非纯对象根 → `settings/rejected`）。写入持久化到 `<FR_HOME>/fr.patch.yml` 用户层行（无行则追加、有行则只改其 config 键、其他行字节保留按 serde_yaml_ng 全文重写），成功应答 `{value:<新合并>}`；bump revision + 发射事件（REQ-FR-WEB-SETTINGS-3）。行值重启生效（条 48）。`ns` 空/非串 → `gateway/bad-request`；`expectedRevision` 非整数或负 → `gateway/bad-request`；未知 ns → `settings/rejected`（`no configurable plugin entry "<ns>"` 文案逐字）。
+- [REQ-FR-WEB-SETTINGS-2] 写入三法 MUST（dsh update/replace/mutate → write :295）：`settings.update{ns,patch,expectedRevision?}` → 用户层行 config 与 patch 做 mergeLayers（对象递归合并、其余整体替换、undefined=跳过）；`settings.replace{ns,section,expectedRevision?}` → `mergeLayers(base_user, section)`（base_user=用户层既有 config，非 bundle 基值）；`settings.mutate{ns,ops,expectedRevision?}` → 逐 op set/unset 路径编辑（set 创中间对象；unset 对数组索引=删除元素、对路径=删键，与 dsh applyPathOp 同形；mutate set/unset 以用户层既有值为基——dsh unset 先读 base 回填继承值的继承臂在 fr 无载体，见 REQ-FR-WEB-SETTINGS-5）；全部写入经 cloneJsonShaped 全量校验（仅 JSON 数据：对象/数组/字符串/有限数/布尔/null；非有限数/循环引用/非纯对象根 → `settings/rejected`）。写入持久化到 `<FR_HOME>/fr.patch.yml` 用户层行（无行则追加、有行则只改其 config 键、其他行字节保留按 serde_yaml_ng 全文重写），成功应答**完整 redacted 命名空间视图**（dsh `settings-controller` 的 `namespaceView` 形：`{ns, autoGenerate, schema, value, base, user, applies, secrets, revision}`，含 bump 后的新 revision 与秘密剥离；2026-11-27 W6-d 用户裁决「修后端对齐 dsh」——此前 fr 只回 `{value}`，dsh 前端靠该 view 折入 describe 镜像做 revision 围栏；无 fr-schema 声明的行答 `schema: null` 而仍如实回 view，`describe` 的 absent 过滤不变）；bump revision + 发射事件（REQ-FR-WEB-SETTINGS-3）。行值重启生效（条 48）。`ns` 空/非串 → `gateway/bad-request`；`expectedRevision` 非整数或负 → `gateway/bad-request`；未知 ns → `settings/rejected`（`no configurable plugin entry "<ns>"` 文案逐字）。
 - [REQ-FR-WEB-SETTINGS-3] revision 与 document-updated MUST（dsh SettingsForms.revisions + emit）：每行 revision 单调计数（进程内 BTreeMap，键=装配行 id），变更持久化（按 id 键（条 48 收敛——重启后行集合可能不同），外部编辑不可见（无 watcher）；describe 幂等（同状态重复读不 bump）；写入（update/replace/mutate）成功后 bump + emit `settings/document-updated` 载荷 `{ns, revision}`（bus emit；网关白名单条目自动广播）；write 后 describe 幂等不重复发射。
 - [REQ-FR-WEB-SETTINGS-4] 乐观并发 MUST（dsh write :295 冲突臂 + SettingsConflictError）：带 `expectedRevision` 的写入在变更应用前校验（check+apply 同锁原子——双写竞争一胜一负）；`expectedRevision ≠ 当前` → `settings/conflict` `{ns, expected:<提交值>, actual:<当前值>}`（消息 `settings namespace "<ns>" changed since it was read (expected revision E, now A)` 逐字）；省略 expectedRevision → 无条件写。
 - [REQ-FR-WEB-SETTINGS-5] openSettingsDocument MUST（dsh :166 + 条 49 裁决）：无参 → 物化（fr.patch.yml 路径已存在即为物化完成）→ 头部环境检测（`DISPLAY`/`WAYLAND_DISPLAY` 皆缺 → `gateway/internal` `settings document open failed: no desktop environment`，不 spawn）→ `xdg-open <path>` spawn（不等待退出）；成功 → `{opened:true}`；xdg-open spawn 失败 → `gateway/internal` `path open failed: ...`（dsh 文案族逐字）；`settings/document-updated` **不**发射（无写入）。
@@ -9977,7 +9977,17 @@ Rule: REQ-FR-WEB-SETTINGS-2 — 写入三法
 场景: update 深合并与整体替换
   假设 用户层 web-entry config={compression:{level:1,threshold:1024}}
   当 settings.update{ns:'web-entry',patch:{compression:{level:6}}}
-  那么 用户层 config={compression:{level:6,threshold:1024}}（对象递归合并）；应答 value 为合并后；文档重写且其他行字节保留
+  那么 用户层 config={compression:{level:6,threshold:1024}}（对象递归合并）；应答为完整命名空间视图（value=合并后、revision=新值、secrets=剥离清单）；文档重写且其他行字节保留
+
+场景: 写应答携带完整视图与秘密剥离
+  假设 web-entry 行有 fr-schema 声明；patch 含 api-key 字面量
+  当 settings.update{ns:'web-entry',patch:{port:3099,'api-key':'sk-x'}}
+  那么 应答键序 ns/autoGenerate/schema/value/base/user/applies/secrets/revision；revision=1；值不含 sk-x 而 secrets 含 {path:['api-key'],set:true}；schema 为对象
+
+场景: 无声明行的写应答
+  假设 assembly 含一行无 fr-schema 声明（如 settings 行）
+  当 settings.update{ns:'settings',patch:{note:'x'}}
+  那么 应答 schema=null 且 value.note='x'、revision=1；describe 仍不含该行
 
 场景: replace 以用户层为基
   假设 用户层 web-entry config={port:3080,openBrowser...}（既有）；bundle 基值不同
@@ -11914,4 +11924,248 @@ Rule: REQ-FR-WEB-W6C-9 — 归档不确认
 - 2026-11-27 用户两裁：整菜单 5 项 + 分支钮；persistence 出 fork-seed 端口、web-api 编排 agent#create
 - 2026-11-27 用户裁：直接修订 REQ-FR-WEB-SESSION-2 与 W2-b 合约的 fork 场景
 - confidence: high（后端既有 store.fork/attach_session/open_turn_closers 全部在手；缺的是端口、编排、菜单原语与前端接线）
+<!-- /agent-spec:requirement -->
+
+<!-- agent-spec:requirement id=REQ-FR-WEB-W6D title="Web 设置页真数据面：describe 镜像 + 配置表单族 + 逐行设置节 + 外观本地偏好（M5 W6-d 切片模型）" tags=web,entry,settings,form,m5 source=doc/appendix-web-v3.md#8.4 -->
+## Problem
+
+M5 的设置页（`web/src/components/SettingsPage.tsx`）只是 75 行静态壳：三张样本卡（外观/模型/审批）写死文案，加一个插件清单卡座位，**没有任何 describe 读取、表单、写入**。后端端面却已全绿：`settings.describe/update/replace/mutate/openSettingsDocument`（`crates/fr-settings`，W3-a，REQ-FR-WEB-SETTINGS）、`credentials.describe/set/unset` + `llm.listProviders/listConfigurableProviders/remoteDiscoverModels` + `agentPresets.*`（`crates/fr-web-api/src/config_batch.rs`，W3-b）。缺口 100% 在前端。
+
+dsh 的设置真面是十二个包：`ui-settings`（1061 行，describe 镜像 + 配置表单服务 + 节槽契约）、`ui-settings-general`（1286 行 + 418 CSS，壳与 General 行族）、`ui-settings-models`（4560 行 + 916 CSS，provider 卡/API key/模型列表/推理档/发现）、`ui-settings-agent-loop`（218）、`ui-settings-shell`（244）、`ui-settings-subagent`（955 + 189 CSS）、`ui-settings-web-search`（601 + 30 CSS）、`ui-settings-session-log`（164 + 20 CSS）、`ui-settings-plugins`（248 + 108 CSS）、`ui-settings-plugin-inventory`（740 + 488 CSS，fr 已在 W5-e-3 交付只读清单）、`ui-secret-mask`（878 + 62 CSS）、`ui-theme`（1368 + 1145 CSS），外加表单原语 `ui-primitives/src/settings-form/`（816 行 + 251 CSS）。
+
+fr 的载体差异必须如实处置：`settings.describe` 的 ns 是**装配行 id**（`web-entry`/`llm-primary`/`agent-loop`/`shell`/`subagent`/`tools-builtin`/…），不是 dsh 的 profile entry id（`general`/`models`/`bash-sandbox`/`web-search-deepseek`/…）；fr 没有 `ui-theme` 宿主行，也没有 `session-log-deepseek` 行。
+
+## Requirements
+
+- [REQ-FR-WEB-W6D-1] describe 镜像 MUST（dsh `ui-settings/src/client/settings-mirror.ts` 逐源）：`SettingsDescribeMirror` 持 `{status: idle|loading|ready, view: {namespaces, writable, hasDocument}|undefined, error}`；`load()` 在途时只标记一次 rerun（`ensure()` 复用同一在途读，`status==='idle'` 才起读）；`generation` 单调，写应答折入（`acceptView`）使在途读失效；`acceptView` 在无 held view 时不发布部分文档，且有在途读时置 rerun；读失败时无 view 回 idle（下次 ensure 重试）、有 view 保留并只报 error。订阅者每次快照替换被通知。
+
+- [REQ-FR-WEB-W6D-2] 配置表单 MUST（dsh `ui-settings/src/client/config-form.ts` 逐源）：`ConfigFormController` 从镜像派生一份快照 `{status: loading|ready|unavailable, value, base, user, revision, writable}`；`value` 为对象（非对象/数组判不可用）；`mutate(ops, expectedRevision?)` 串行排队（一个失败的订阅者不得截断后续），revision 取 `expectedRevision ?? pendingRevision ?? snapshot.revision`，成功后最新代折入镜像（`acceptView`），被更新代超越时只记录 `pendingRevision`；失败时最新代 `mirror.load()` 恢复；`set`/`unset` 是 `mutate` 的单字段包装；`dispose` 停止派生、停止排队、等在途结算。
+
+- [REQ-FR-WEB-W6D-3] 分阶段表单 MUST（dsh `ui-primitives/src/settings-form/form-model.ts` 逐源）：`SettingsFormModel` 暂存草稿、**只 save 才写**；`field(field)` 答 `{text, overridden, invalid}`——无草稿时 `text=spec.format(sectionValue)`、`overridden=user 层含该键（Object.hasOwn，不是值比较）`、`invalid=false`；有草稿时 `overridden=(write.kind==='set')`、`invalid=(write===undefined)`；`resetField` 暂存 `clear:true` 并把 `baseValue` 格式化后显示；`plan()` 逐字段产 op——`clear` 只在 `stored(field)` 时产 `unset`，草稿等于当前格式化值时不产 op，空白数字草稿=clear；`shell()` 答六态 `{available, writable, dirty, invalid, saving, failed}`；`save()` 在 `invalid`/`saving`/不可写时直接返回，成功后清草稿，失败保留草稿。
+
+- [REQ-FR-WEB-W6D-4] 表单控件 MUST（dsh `fields.tsx` + `SettingsForm.tsx` 逐源）：`SettingsValueField` 渲染 label、覆盖徽标（`overridden`）、重置按钮、hint/invalid 消息（`aria-describedby`）、可选 help 折叠区（`aria-expanded`/`aria-controls`）、`numeric` 只提示键盘不约束草稿、`disabled` 统一关断；`SettingsSecretField` 是 `type=password` + `autocomplete=new-password`，只报「已配置/未配置」状态，空白草稿不写；`SettingsForm` 在命名空间不可用时只渲一行说明，加只读提示条、失败提示条与保存按钮（`disabled = !dirty || invalid || saving`）。
+
+- [REQ-FR-WEB-W6D-5] 写后重启生效提示 MUST（PRD 19.2 条 48 + 2026-11-27 用户裁③）：保存成功后在表单内以 `role="status"` 给出一行「已保存，重启后生效」提示；**不得**暗示或伪造热生效；该提示随下一次编辑或保存清除。
+
+- [REQ-FR-WEB-W6D-6] 设置节 MUST（2026-11-27 用户裁②：按 fr 装配行 id 自建节，不映射 dsh 名）：
+  - `WebServiceSection`：`web-entry` 行的全部声明字段（host/port/tls.cert-file/tls.key-file/compression/compression-level/compression-threshold-bytes/open-browser/print-url/public-url/surface-context），字段由行 schema 驱动（JSON Schema 遍历：`anyOf` 取非 loaderExpression 分支、`enum` 出下拉、`minimum`/`maximum` 出数字边界、`default`/`description` 出提示）。
+  - `ModelsSection`：`llm-primary`/`llm-openai`/`llm-anthropic` 三行；provider 目录 = `llm.listProviders`（活路由）join `llm.listConfigurableProviders`（声明目录）；每个 provider 的 API key 走 `credentials.describe/set/unset`，ref 为目录行的 `settingsPath` 所指 `api-key-env`，未声明时按 `<ROUTE>_API_KEY` 派生；模型列表与推理档源自行 schema，模型发现走 `llm.remoteDiscoverModels`。
+  - `AgentLoopSection`：`agent-loop` 的 `max-parallel-tool-calls`（数字字段）。
+  - `ShellSection`：`shell` 的 `timeout-ms` 与 `bash-local.max-output-bytes`（dsh 两执行器合一，字段以 fr 行 schema 为准）。
+  - `SubagentSection`：`subagent` 的 `max-depth`（≥0）/`max-active-subagents`（≥1）/`model-selection.*`。
+  - `WebSearchSection`：`tools-builtin` 的 `web.search-provider`/`web.fetch-provider`/`web-deepseek-api.*`/`web-search-*` 字段（fr 三组并入一行，nested 前缀保留）。
+  - `ApprovalSection`/`SandboxSection`/`CompactionSection`：`approval-policy`/`sandbox`/`compaction` 行，schema 驱动。
+  - `PluginsSection`：tabs——「插件清单」tab 复用已交付的 `PluginInventoryCard`（W5-e-3），各配置页 tab 复用上述节。
+  - **不存在**的行如实不渲染该节（`session-log-deepseek` 无 fr 对位、`ui-theme` 无宿主行）；不伪造命名空间。
+
+- [REQ-FR-WEB-W6D-7] 外观本地偏好 MUST（fr 无 theme 宿主行的如实处置，PRD 19.2 登记）：`AppearanceSection` 提供三个偏好（light/dark/system）+ 三个字号 + 三个字体族；写入 `localStorage`（键 `fr-theme-preference`/`fr-font-size-*`/`fr-font-family-*`），生效为 `document.body[data-ds-dark-theme]` 属性与 `--dsh-content-font-size`/`--dsh-code-font-size`/`--dsh-terminal-font-size` 变量；首帧由 `theme.ts` 的 boot 装配应用（与样本页 `app.js` 的深色开关同语义）；不写 settings 文档、不调 `settings.*`。
+
+- [REQ-FR-WEB-W6D-8] 设置壳 MUST（dsh `ui-settings-general/src/client/SettingsRoot.tsx` 对位）：左侧节导航（按 `order` 排序，`aria-current` 标当前）、右侧内容列、关闭按钮、Escape/遮罩点击关闭、焦点入面板；节列表由本片的节注册表投影；`openSettingsDocument` 只在 owner principal 显示（读 `__FR_REMOTE_ACCESS__.owner`），失败如实展示后端 `gateway/internal` 文案。
+
+- [REQ-FR-WEB-W6D-9] 失效刷新 MUST：订阅 `settings/document-updated`、`credentials/record-updated`、`credentials/reference-updated`、`llm/adapters-updated` 四条已转发的 live 事件，收到即调镜像 `load()`（且 Models 页只在已加载后才刷新，未打开的页不后台取数）；连接重建同样刷新。
+
+## Scenarios
+
+Rule: REQ-FR-WEB-W6D-1 — describe 镜像
+
+场景: 首次 ensure 起一次读
+  假设 镜像 status=idle 且无在途读
+  当 调用 ensure 两次
+  那么 只发出一次 settings/describe，两次 ensure 复用同一在途结算
+
+场景: 在途失效只排一次重跑
+  假设 一次读在途
+  当 连续两次 load
+  那么 在途读结束后恰好再跑一次，不并发第二次读
+
+场景: 写应答折入
+  假设 镜像已 held 一份 view（两行）
+  当 acceptView 带来同名行（新 revision）
+  那么 该行被替换、其余行保留；无在途读被标记
+
+场景: 无 held view 的折入不发布部分文档
+  假设 镜像尚未 hold 任何 view
+  当 acceptView 带来一行
+  那么 view 仍为 undefined，且若当时有在途读则标记重跑
+
+场景: 读失败保留既有视图
+  假设 镜像已 hold 一份 view
+  当 下一次读失败
+  那么 status 保持 ready、view 不变、error 置为该失败文案
+
+Rule: REQ-FR-WEB-W6D-2 — 配置表单
+
+场景: 值非对象即不可用
+  假设 镜像行 value 是数组或 null
+  当 派生该行的表单快照
+  那么 status=unavailable，不发布 value
+
+场景: 串行排队保留顺序
+  假设 连续两次 mutate
+  当 第一次未结算
+  那么 第二次在第一次结算后才发出，且携带第一次的 revision
+
+场景: 冲突触发恢复读
+  假设 mutate 应答 settings/conflict
+  当 该写为最新代
+  那么 返回 false 且发出一次镜像 load
+
+场景: 被超越的写只记 revision
+  假设 写 A 在途时又发出写 B
+  当 A 先结算
+  那么 A 的结果不折入镜像，只把其 revision 记为 pendingRevision 供 B 取用
+
+Rule: REQ-FR-WEB-W6D-3 — 分阶段表单
+
+场景: 覆盖判据是用户层含键
+  假设 user 层含 maxParallelToolCalls=10 且 base 也是 10
+  当 读该字段状态
+  那么 overridden=true（值相等仍是覆盖）
+
+场景: 草稿等于现值不产写
+  假设 字段现值为 10
+  当 键入 10 后保存
+  那么 不发出任何 op
+
+场景: 空白数字草稿即清除
+  假设 用户层含 timeoutMs
+  当 清空该字段并保存
+  那么 产出一个 unset op
+
+场景: 非法草稿阻塞保存
+  假设 数字字段草稿为 "abc"
+  当 保存
+  那么 shell invalid=true 且不发出任何 mutate
+
+场景: 重置回到组合层基值
+  假设 base.timeoutMs=120000 且用户层覆盖为 60000
+  当 点重置
+  那么 草稿显示 120000 且保存产出 unset
+
+Rule: REQ-FR-WEB-W6D-4 — 表单控件
+
+场景: 不可用命名空间只渲染一行说明
+  假设 表单 state.available=false
+  当 渲染 SettingsForm
+  那么 只出 status 行，不出控件与保存按钮
+
+场景: 只读文档禁写
+  假设 state.writable=false 且已有草稿
+  当 渲染表单
+  那么 显示只读提示且保存按钮 disabled
+
+场景: 秘密字段不回显
+  假设 credentials.describe 答 configured=true
+  当 渲染 API key 控件
+  那么 type=password、初值空白、显示「已配置」；空白草稿不产出写
+
+Rule: REQ-FR-WEB-W6D-5 — 重启生效提示
+
+场景: 保存成功给出重启提示
+  假设 一次保存被 Host 接受
+  当 保存结算
+  那么 表单内出现 role=status 的「已保存，重启后生效」行
+
+场景: 再次编辑清除提示
+  假设 重启提示正在显示
+  当 用户再次编辑任一字段
+  那么 提示消失
+
+Rule: REQ-FR-WEB-W6D-6 — 设置节
+
+场景: web 服务节由行 schema 驱动
+  假设 web-entry 行 schema 声明 11 个字段
+  当 渲染 WebServiceSection
+  那么 渲染 11 个控件；port 是数字（0..65535）；compression 是 enum（none/gzip）
+
+场景: 模型节 join 三个来源
+  假设 listProviders 答 deepseek-official，listConfigurableProviders 答同一 provider
+  当 渲染 ModelsSection
+  那么 该 provider 只出现一行且标为 active，不重复
+
+场景: 模型节派生 API key 引用
+  假设 目录行未在 settingsPath 指向处声明 api-key-env
+  当 计算该 provider 的凭据引用
+  那么 引用为 <PROVIDER>_API_KEY（大写、非字母数字折下划线）
+
+场景: 无宿主行不渲染该节
+  假设 设置节注册表含 session-log 条目但 describe 无对应命名空间
+  当 渲染导航
+  那么 该节不出现（明示空白，不伪造）
+
+场景: 插件节复用只读清单
+  假设 describe 含 plugin-inventory 行
+  当 打开插件 tab
+  那么 渲染既有 PluginInventoryCard 的真实快照（不新增安装入口）
+
+Rule: REQ-FR-WEB-W6D-7 — 外观本地偏好
+
+场景: 偏好落 localStorage
+  假设 localStorage 无主题键
+  当 选择深色
+  那么 localStorage 写入 dark 且 body 带上 data-ds-dark-theme
+
+场景: 外观不写设置文档
+  假设 用户切换主题并改字号
+  当 观察网络
+  那么 不发出任何 settings.* 请求
+
+场景: system 偏好跟随媒体查询
+  假设 偏好为 system 且系统为深色
+  当 应用 boot 装配
+  那么 body 带 data-ds-dark-theme 且 aria/pressed 状态按 system 选中
+
+Rule: REQ-FR-WEB-W6D-8 — 设置壳
+
+场景: 节导航排序与选中
+  假设 注册了 order 10/15/20 三个节
+  当 打开设置
+  那么 导航按 10/15/20 排序，首个节为当前节且带 aria-current
+
+场景: Escape 关闭设置
+  假设 设置面板打开
+  当 按 Escape
+  那么 面板关闭且焦点回到触发器
+
+场景: 打开文档只在 owner 显示
+  假设 __FR_REMOTE_ACCESS__.owner=false
+  当 渲染设置头
+  那么 不出现「打开设置文档」按钮
+
+场景: 打开文档失败如实展示
+  假设 openSettingsDocument 答 gateway/internal
+  当 点击该按钮
+  那么 展示后端文案，不宣称成功
+
+Rule: REQ-FR-WEB-W6D-9 — 失效刷新
+
+场景: document-updated 触发重读
+  假设 镜像已 ready
+  当 收到 settings/document-updated
+  那么 发出一次 settings/describe
+
+场景: 未打开的模型页不后台取数
+  假设 模型页从未加载过（status=idle）
+  当 收到 llm/adapters-updated
+  那么 不发出模型目录读
+
+## Dependencies
+
+- REQ-FR-WEB-SETTINGS
+- REQ-FR-WEB-CREDENTIALS
+- REQ-FR-WEB-LLM
+- REQ-FR-WEB-AGENT-PRESETS
+- REQ-FR-WEB-COMPONENTS
+- REQ-FR-WEB-FRONTEND
+- REQ-FR-WEB
+
+## Source Trace
+
+- doc/appendix-web-v3.md#8.4（settings / credentials / llm / agentPresets）、#11.3（settings/credentials/llm 端点行）、#13 第 5 条（settings 面验收）
+- dsh 检出 687f282e: packages/client/ui-settings/src/client/{index.ts,settings-mirror.ts,config-form.ts,schema.ts,config-form-types.ts,contract/slots.ts}、ui-settings-general/src/client/{SettingsRoot.tsx,GeneralSection.tsx,index.ts,shell-contract.ts}、ui-settings-models/src/client/{store.ts,operations.ts,schema-operations.ts,ModelsSection.tsx,ProviderEditor.tsx,ModelListEditor.tsx,ModelRow.tsx,DeepSeekModelsEditor.tsx,CustomProviderCard.tsx,ModelReasoningEfforts.tsx,ApiKeyInput.tsx,apiKey.ts,EditorFooter.tsx,ModelInputTypes.tsx,WelcomeNotice.tsx,welcome-store.ts,DeepSeekOnboardingDialog.tsx,slot-contract.ts}、ui-settings-agent-loop/src/client/*、ui-settings-shell/src/client/*、ui-settings-subagent/src/client/*、ui-settings-web-search/src/client/*、ui-settings-session-log/src/client/*、ui-settings-plugins/src/client/*、ui-settings-plugin-inventory/src/client/*、ui-theme/src/{index.ts,theme-settings.ts,boot-theme.ts,client/{index.ts,AppearanceRow.tsx,settings-store.ts,FontSizeRow.tsx,FontFamilyRow.tsx,FontSettingsGroup.tsx}}、ui-primitives/src/settings-form/{form-model.ts,SettingsForm.tsx,fields.tsx}、api/settings-controller/src/index.ts
+- fr 承载：crates/fr-settings/src/{document.rs,plugin_shell.rs,tests.rs}、crates/fr-web-api/src/{settings.rs,config_batch.rs,descriptors.rs}、crates/fr-wire/src/services.rs（settings/credentials/llm/agent_presets 模块）、web/src/components/{SettingsPage.tsx,PluginInventoryCard.tsx}、web/src/api/{plugins.ts,events.ts,rpc.ts}、web/src/styles/{theme.css,tokens.css}
+- 2026-11-27 用户三裁：全量十二包逐源移植；节 id 按 fr 装配行 id 自建；写入如实提示重启生效
+- 2026-11-27 用户裁：修 fr-settings 写应答为完整 NamespaceView（对齐 dsh）
+- REQ-FR-WEB-SETTINGS-2 的应答分句随该裁决修订
+- confidence: high（describe/credentials/llm/agentPresets 端面全绿并有生命周期证据；缺口在表单与节渲染）
 <!-- /agent-spec:requirement -->

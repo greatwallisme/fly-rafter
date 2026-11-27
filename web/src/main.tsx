@@ -35,7 +35,14 @@ import './styles/feedback.css'
 import './styles/composer-slash.css'
 import './styles/menu.css'
 import './styles/session-actions.css'
+import './styles/settings.css'
 import { App } from './App'
+import { bootAppearance } from './components/theme.ts'
+
+// Paint the stored appearance before the shell mounts, so the first frame is
+// not a flash of the wrong palette (the dsh boot-theme body script's fr form;
+// fr keeps the preference in localStorage — see components/theme.ts).
+bootAppearance()
 
 const el = document.getElementById('root')
 if (el === null) throw new Error('web app: missing #root')

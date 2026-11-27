@@ -2218,3 +2218,367 @@ fn the_archive_surface_never_fabricates_session_active() {
         "the app never fabricates session-active"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Rule: settings-page (W6-d)
+// ---------------------------------------------------------------------------
+
+/// The describe mirror carries the dsh in-flight/rerun/generation invariants:
+/// one wire read at a time, exactly one rerun for a mid-read invalidation, the
+/// in-flight slot cleared in the same segment that observes `rerun === false`,
+/// and a write answer invalidating an older read through a generation bump.
+#[test]
+fn the_settings_mirror_folds_reads_and_write_answers() {
+    let mirror = read_web("src/state/settings-mirror.ts");
+    for anchor in [
+        "private inFlight: Promise<void> | undefined",
+        "private rerun = false",
+        "private generation = 0",
+        "if (this.inFlight !== undefined) {\n      this.rerun = true\n      return this.inFlight",
+        "this.rerun = false",
+        "const generation = ++this.generation",
+        "if (generation !== this.generation) continue",
+        "} finally {\n      this.inFlight = undefined",
+    ] {
+        assert!(
+            mirror.contains(anchor),
+            "the describe mirror carries {anchor:?}"
+        );
+    }
+    // The fold replaces one row and appends an unheld one; no held view means
+    // no partial document.
+    assert!(
+        mirror.contains("before.view.namespaces.some(row => row.ns === view.ns)"),
+        "acceptView replaces the matching row"
+    );
+    assert!(
+        mirror.contains("if (before.view === undefined) return"),
+        "acceptView never publishes a partial document"
+    );
+}
+
+/// The config form derives only object sections and fences every write with
+/// the latest revision, recording a superseded write's revision for its
+/// successor and recovering through one mirror read on refusal.
+#[test]
+fn the_config_form_fences_writes_with_the_latest_revision() {
+    let form = read_web("src/state/config-form.ts");
+    for anchor in [
+        "private pendingRevision: number | undefined",
+        "const revision = expectedRevision ?? this.pendingRevision ?? this.snapshot.revision",
+        "this.pendingRevision = answer.revision",
+        "await this.mirror.load()",
+        "status: 'unavailable' as const, value: undefined",
+        "private enqueue(operation: () => Promise<boolean>): Promise<boolean>",
+    ] {
+        assert!(form.contains(anchor), "the config form carries {anchor:?}");
+    }
+    // The queue tail stays fulfilled so one failed write cannot strand later
+    // operations.
+    assert!(
+        form.contains("this.tail = task.then(\n      () => {},\n      () => {},\n    )"),
+        "the queue tail swallows settlement failures"
+    );
+}
+
+/// The staged form model writes only on save, marks an override by user-layer
+/// presence (not value equality), plans an unset only for a stored field, and
+/// refuses to save an invalid draft.
+#[test]
+fn the_settings_form_model_stages_edits_and_plans_writes() {
+    let model = read_web("src/components/settings/form-model.ts");
+    for anchor in [
+        "return user !== undefined && Object.hasOwn(user, field)",
+        "if (this.stored(field)) plan.push({ field, op: { op: 'unset', path: [field] } })",
+        "if (staged.text === spec.format(this.sectionValue(field))) continue",
+        "plan.some(item => item.run === undefined && item.op === undefined)",
+        "export function settingsNumberField(field: string): SettingsFieldSpec",
+        "export function settingsTextField(field: string): SettingsFieldSpec",
+    ] {
+        assert!(
+            model.contains(anchor),
+            "the staged form model carries {anchor:?}"
+        );
+    }
+    assert!(
+        model.contains("this.saved = true"),
+        "a landed save records the restart-to-apply notice"
+    );
+}
+
+/// The form frame renders the unavailable line in place of controls, gates the
+/// save on writability, and states the restart-to-apply fact after a landed
+/// save (the user decision).
+#[test]
+fn the_settings_form_frame_carries_the_dsh_gates() {
+    let frame = read_web("src/components/settings/SettingsForm.tsx");
+    for anchor in [
+        "if (!state.available)",
+        "role=\"status\"",
+        "disabled={blocked}",
+        "const blocked = !state.dirty || state.invalid || state.saving",
+        "saved: '已保存，重启后生效'",
+        "useEffect(() => () => {\n    discard.current()\n  }, [])",
+    ] {
+        assert!(frame.contains(anchor), "the form frame carries {anchor:?}");
+    }
+    let fields = read_web("src/components/settings/fields.tsx");
+    for anchor in [
+        "type=\"password\"",
+        "autoComplete=\"new-password\"",
+        "aria-invalid",
+        "export function SettingsSecretField",
+        "export function SettingsSwitchField",
+        "export function SettingsChoiceField",
+    ] {
+        assert!(
+            fields.contains(anchor),
+            "the form controls carry {anchor:?}"
+        );
+    }
+}
+
+/// The section registry is built from fr assembly-row ids, states the absence
+/// of a row rather than fabricating one, and the models section joins the two
+/// provider sources with the derived credential reference.
+#[test]
+fn the_settings_sections_are_built_from_fr_row_ids() {
+    let page = read_web("src/components/settings/SettingsPage.tsx");
+    for anchor in [
+        "{ id: 'web', ns: 'web-entry', label: 'Web 服务', order: SECTION_ORDER.web }",
+        "{ id: 'agent-loop', ns: 'agent-loop', label: 'Agent 循环', order: SECTION_ORDER.agentLoop }",
+        "{ id: 'shell', ns: 'shell', label: 'Shell', order: SECTION_ORDER.shell }",
+        "{ id: 'subagent', ns: 'subagent', label: '子代理', order: SECTION_ORDER.subagent }",
+        "{ id: 'web-tools', ns: 'tools-builtin', label: 'Web 工具', order: SECTION_ORDER.webTools }",
+    ] {
+        assert!(
+            page.contains(anchor),
+            "the section registry carries {anchor:?}"
+        );
+    }
+    // No fabricated session-log or theme namespace: fr composes neither.
+    assert!(
+        !page.contains("session-log-deepseek"),
+        "the page never fabricates the dsh session-log namespace"
+    );
+    let sections = read_web("src/components/settings/SchemaSection.tsx");
+    assert!(
+        sections.contains("for (const name of declaredFieldsOf(schema))"),
+        "the schema section renders only the row's declared fields"
+    );
+}
+
+/// The models section joins the live routes with the declared directory
+/// without duplicating a provider, orders the two official routes first, and
+/// derives the credential reference when the profile names none.
+#[test]
+fn the_models_section_joins_the_provider_directory() {
+    let models = read_web("src/components/settings/sections/ModelsSection.tsx");
+    for anchor in [
+        "export function joinProviderDirectory(",
+        "return `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`",
+        "provider === 'deepseek-account' ? 0 : provider === 'deepseek-official' ? 1 : 2",
+        "if (declared.has(provider.id)) continue",
+        "export function apiKeyRefOf(",
+    ] {
+        assert!(
+            models.contains(anchor),
+            "the models section carries {anchor:?}"
+        );
+    }
+}
+
+/// Every const/enum candidate is read from fr's JSON Schema projection (never
+/// the schemastery internal shape), the loader-expression wrapper is skipped,
+/// and an undeclared field resolves to null.
+#[test]
+fn the_schema_field_tree_reads_the_json_schema_projection() {
+    let tree = read_web("src/components/settings/schema-form.ts");
+    for anchor in [
+        "export function fieldNodeOf(",
+        "export function declaredFieldsOf(",
+        "export function getPath(",
+        "export function protocolChoices(",
+        "if (candidate.$ref !== undefined) continue",
+        "const choices = values.filter((value): value is string => typeof value === 'string')",
+    ] {
+        assert!(tree.contains(anchor), "the schema tree carries {anchor:?}");
+    }
+    // The schemastery shape must not leak in.
+    assert!(
+        !tree.contains("node.type === 'union'"),
+        "the tree reads JSON Schema, not the schemastery node shape"
+    );
+}
+
+/// The appearance section is a browser-local preference: it persists through
+/// localStorage and applies to the document, and never calls `settings.*`.
+#[test]
+fn the_appearance_section_stays_a_local_preference() {
+    let theme = read_web("src/components/theme.ts");
+    for anchor in [
+        "fr-theme-preference",
+        "export function writeAppearance(",
+        "export function applyAppearance(",
+        "document.body.toggleAttribute('data-ds-dark-theme', active)",
+        "export function bootAppearance(",
+    ] {
+        assert!(
+            theme.contains(anchor),
+            "the theme module carries {anchor:?}"
+        );
+    }
+    let section = read_web("src/components/settings/sections/AppearanceSection.tsx");
+    assert!(
+        !section.contains("settings/") && !section.contains("settingsMutate"),
+        "the appearance section never calls a settings endpoint"
+    );
+}
+
+/// The document opener is owner-gated (the dsh `isLoopback` counterpart), and
+/// the shell closes on Escape and mask click.
+#[test]
+fn the_settings_shell_gates_the_document_action_on_owner() {
+    let root = read_web("src/components/settings/SettingsRoot.tsx");
+    for anchor in [
+        "export function isOwnerPage(): boolean",
+        "snapshot?.owner === true",
+        "if (event.key === 'Escape'",
+        "className=\"viewArea settingsView\" id=\"viewSettings\"",
+        "role=\"tablist\" aria-label=\"设置分区\"",
+        "aria-selected={selected}",
+    ] {
+        assert!(
+            root.contains(anchor),
+            "the settings shell carries {anchor:?}"
+        );
+    }
+    assert!(
+        !root.contains("createPortal"),
+        "the settings page is a view, not a portalled modal (the sample shape)"
+    );
+    let page = read_web("src/components/settings/SettingsPage.tsx");
+    assert!(
+        page.contains("const actions = owner && rpc !== undefined"),
+        "the document action is owner-gated"
+    );
+}
+
+/// The invalidation subscriptions are exactly the four forwarded notifications
+/// the existing whitelist already carries.
+#[test]
+fn the_settings_invalidations_refresh_the_mirror() {
+    let page = read_web("src/components/settings/SettingsPage.tsx");
+    for event in [
+        "'settings/document-updated'",
+        "'credentials/record-updated'",
+        "'credentials/reference-updated'",
+        "'llm/adapters-updated'",
+    ] {
+        assert!(page.contains(event), "the page subscribes to {event}");
+    }
+    // The names come from the live emit whitelist, not a second source.
+    let events = read_web("src/api/events.ts");
+    for name in [
+        "'settings/document-updated'",
+        "'credentials/record-updated'",
+        "'credentials/reference-updated'",
+        "'llm/adapters-updated'",
+    ] {
+        assert!(events.contains(name), "the forwarded table carries {name}");
+    }
+}
+
+/// The new modules export through their barrels, the settings stylesheet is
+/// prefixed and the sample sheets stay byte-identical, and the entry mounts
+/// the stylesheet plus the boot appearance.
+#[test]
+fn the_settings_modules_export_through_the_barrel_files() {
+    let api = read_web("src/api/index.ts");
+    assert!(
+        api.contains("settingsDescribe"),
+        "the api barrel re-exports the settings face"
+    );
+    assert!(
+        api.contains("credentialsDescribe"),
+        "the api barrel re-exports credentials"
+    );
+    let state = read_web("src/state/index.ts");
+    assert!(
+        state.contains("SettingsDescribeMirror"),
+        "the state barrel re-exports the mirror"
+    );
+    assert!(
+        state.contains("ConfigFormController"),
+        "the state barrel re-exports the config form"
+    );
+    let components = read_web("src/components/index.ts");
+    assert!(
+        components.contains("SettingsRoot"),
+        "the components barrel re-exports the shell"
+    );
+    assert!(
+        components.contains("bootAppearance"),
+        "the components barrel re-exports the appearance boot"
+    );
+
+    // The stylesheet anchors every rule on a settings-prefixed class.
+    let css = read_web("src/styles/settings.css");
+    for line in css.lines() {
+        let selector = line.trim_end();
+        if !selector.ends_with('{') || selector.starts_with('@') || selector.starts_with("/*") {
+            continue;
+        }
+        let head = selector
+            .trim_start_matches(|c: char| c.is_whitespace())
+            .trim_end_matches('{')
+            .trim();
+        if head.is_empty()
+            || head.starts_with("body[data-ds-dark-theme]")
+            || head.starts_with(":root")
+        {
+            continue;
+        }
+        let anchored: Vec<&str> = head.split(',').map(str::trim).collect();
+        assert!(
+            anchored.iter().all(|part| part.starts_with(".settings")
+                || part.starts_with("body[data-ds-dark-theme] .settings")),
+            "every settings rule anchors a settings class: {head}"
+        );
+    }
+
+    let main = read_web("src/main.tsx");
+    assert!(
+        main.contains("import './styles/settings.css'"),
+        "the entry imports the settings sheet"
+    );
+    assert!(
+        main.contains("bootAppearance()"),
+        "the entry paints the stored appearance before mount"
+    );
+    let sample_index = main
+        .find("import './styles/session-actions.css'")
+        .expect("sample sheet import");
+    let settings_index = main
+        .find("import './styles/settings.css'")
+        .expect("settings sheet import");
+    assert!(
+        sample_index < settings_index,
+        "the settings sheet follows the sample sheets"
+    );
+}
+
+/// The config form derives only object sections: a null or an array value is
+/// reported unavailable instead of publishing a value no control can render.
+#[test]
+fn the_config_form_derives_only_object_sections() {
+    let form = read_web("src/state/config-form.ts");
+    for anchor in [
+        "const editable = typeof view.value === 'object' && view.value !== null && !Array.isArray(view.value)",
+        "? { status: 'ready' as const, value: view.value }",
+        ": { status: 'unavailable' as const, value: undefined }",
+        "if (view === undefined) {\n      this.publish({ ...this.snapshot, status: 'unavailable', writable })",
+    ] {
+        assert!(form.contains(anchor), "the config form carries {anchor:?}");
+    }
+}

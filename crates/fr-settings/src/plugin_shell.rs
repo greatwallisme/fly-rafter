@@ -213,8 +213,9 @@ fn serve_inner(method: u32, payload: &[u8]) -> Result<Vec<u8>, WireFailure> {
 }
 
 /// One write arm: decode the namespace-specific payload field, build the
-/// engine change from it, run the write, answer the composed value, and
-/// emit the update event.
+/// engine change from it, run the write, answer the full redacted namespace
+/// view (the dsh `namespaceView` reply: bumped revision + secrets), and emit
+/// the update event.
 fn write_arm(
     request: &Value,
     field: &str,
@@ -233,9 +234,12 @@ fn write_arm(
         details: error.details,
     };
     let (_, _, revision) = engine().write(&ns, &change, expected).map_err(failure)?;
-    let value = engine().composed_after_write(&ns).map_err(failure)?;
+    // The reply is the whole namespace view (the dsh `settings.update`
+    // contract): the client folds it straight into its describe mirror, so
+    // the bumped revision and the secret slots must ride, not just `value`.
+    let view = engine().view_after_write(&ns).map_err(failure)?;
     emit_document_updated(&ns, revision);
-    Ok(json!({ "value": value }))
+    Ok(view.to_value())
 }
 
 /// The `gateway/bad-request` failure for one malformed payload field.

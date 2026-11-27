@@ -64,3 +64,26 @@ export {
 } from './connection.ts'
 export { createWebConnectionRpc, randomUuid } from '../transport/index.ts'
 export type { WaterfallDelivery, RemoteEventReplyOutcome } from '../transport/index.ts'
+
+export {
+  SETTINGS_NAMESPACE,
+  credentialsDescribe,
+  credentialsSet,
+  credentialsUnset,
+  llmDiscoverModels,
+  llmListConfigurableProviders,
+  llmListProviders,
+  settingsDescribe,
+  settingsMutate,
+  settingsOpenDocument,
+  settingsReplace,
+  settingsUpdate,
+  type CredentialInfo,
+  type LlmConfigurableProvider,
+  type LlmDiscoveredModel,
+  type LlmProviderInfo,
+  type SettingsDescribeValue,
+  type SettingsNamespaceView,
+  type SettingsPathOp,
+  type SettingsSecretSlot,
+} from './settings.ts'

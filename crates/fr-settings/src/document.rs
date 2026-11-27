@@ -620,10 +620,38 @@ impl SettingsEngine {
     ///
     /// The revision lock being poisoned.
     pub fn view_of(&self, ns: &str) -> Result<Option<NamespaceView>, SettingsError> {
-        let Some(row) = self.snapshot.row(ns) else {
+        if self.snapshot.row(ns).is_none() {
             return Ok(None);
-        };
-        let Some(schema) = self.snapshot.schema_of(ns) else {
+        }
+        self.build_view(ns)
+    }
+
+    /// The layer view one write answers with (the dsh `namespaceView` reply
+    /// shape): the full redacted view carrying the bumped revision, so the
+    /// client can fold it into its describe mirror without a second read.
+    ///
+    /// Unlike [`Self::view_of`], a row without a fr-schema declaration still
+    /// answers (with `schema: null`): the write arm accepts every declared
+    /// row (REQ-FR-WEB-SETTINGS-2), so the reply must be truthful about the
+    /// row it just wrote rather than degrade to an error.
+    ///
+    /// # Errors
+    ///
+    /// The revision lock or a document re-read failing.
+    pub fn view_after_write(&self, ns: &str) -> Result<NamespaceView, SettingsError> {
+        self.build_view(ns)?.ok_or_else(|| {
+            SettingsError::rejected(ns, format!("settings row \"{ns}\" left the assembly"))
+        })
+    }
+
+    /// Builds the redacted layer view of one snapshot row; `None` when the
+    /// row is absent. A row without a declaration reports `schema: null`.
+    ///
+    /// # Errors
+    ///
+    /// The revision lock or a document re-read failing.
+    fn build_view(&self, ns: &str) -> Result<Option<NamespaceView>, SettingsError> {
+        let Some(row) = self.snapshot.row(ns) else {
             return Ok(None);
         };
         let revision = self.revision_of(ns)?;
@@ -636,7 +664,7 @@ impl SettingsEngine {
         let value = user_config.clone().unwrap_or_else(|| row.config.clone());
         Ok(Some(NamespaceView {
             ns: ns.to_owned(),
-            schema,
+            schema: self.snapshot.schema_of(ns).unwrap_or(Value::Null),
             value,
             // The base face (W3-b 移交项三; 用户裁决「快照行 config 即
             // base」): the boot-layer composition fact — the row's config
@@ -656,6 +684,11 @@ impl SettingsEngine {
     pub fn describe(&self) -> Result<Vec<NamespaceView>, SettingsError> {
         let mut views = Vec::new();
         for id in self.snapshot.ids() {
+            // Rows without a declaration stay out of `describe` (the dsh
+            // `absent` semantics) even though a write can address them.
+            if self.snapshot.schema_of(&id).is_none() {
+                continue;
+            }
             if let Some(view) = self.view_of(&id)? {
                 views.push(view);
             }

@@ -1,0 +1,401 @@
+/* Fly Rafter Web — 设置页样式表（W6-d）。
+ *
+ * 样本页只有静态三卡的 DOM（doc/appendix-web-sample/index.html:217-300），没有
+ * 设置面板/表单的样式；按 17 份样本转写表逐字节纪律，本表独立新增，每条选择器
+ * 都锚定 settings 前缀的类名，不与样本表既有类名冲突。
+ */
+
+.settingsView {
+  overflow-y: auto;
+}
+
+.settingsTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 8%));
+  padding-bottom: 8px;
+}
+
+.settingsTab {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #4a5060);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settingsTab:hover {
+  background: var(--dsw-alias-bg-hover, rgb(0 0 0 / 5%));
+}
+
+.settingsTabActive {
+  background: var(--dsw-alias-bg-selected, rgb(0 0 0 / 8%));
+  color: var(--dsw-alias-label-primary, #0f1115);
+  font-weight: 500;
+}
+
+.settingsPanelBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  padding: 18px 0 0;
+}
+
+.settingsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settingsSectionHead {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settingsSectionTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.settingsSectionDesc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+}
+
+.settingsFields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settingsField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settingsFieldHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settingsFieldLabelGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settingsFieldLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.settingsFieldBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settingsTag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-selected, rgb(0 0 0 / 8%));
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #4a5060);
+}
+
+.settingsTagQuiet {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 12%));
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, #8a90a0);
+}
+
+.settingsInput {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid var(--dsw-alias-input-border, rgb(0 0 0 / 14%));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base, #fff);
+  color: var(--dsw-alias-label-primary, #0f1115);
+  font: inherit;
+  font-size: 13px;
+}
+
+.settingsInput:disabled {
+  background: var(--dsw-alias-bg-secondary, #f5f5f5);
+  color: var(--dsw-alias-label-tertiary, #8a90a0);
+}
+
+.settingsInput[aria-invalid='true'] {
+  border-color: var(--dsw-alias-danger, #d93a3a);
+}
+
+.settingsHint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+}
+
+.settingsInvalid {
+  margin: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-danger, #d93a3a);
+}
+
+.settingsWarn {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-warning, #b7791f);
+}
+
+.settingsEmpty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+}
+
+.settingsUnavailable {
+  margin: 0;
+  padding: 24px 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+}
+
+.settingsReset {
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 14%));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #4a5060);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.settingsReset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.settingsHelpButton {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 16%));
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.settingsHelp {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-secondary, #f7f7f8);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #4a5060);
+}
+
+.settingsCubes {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settingsCube {
+  padding: 6px 12px;
+  border: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 14%));
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-base, #fff);
+  color: var(--dsw-alias-label-secondary, #4a5060);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settingsCubeSelected {
+  border-color: var(--dsw-alias-accent, #3b6cf0);
+  color: var(--dsw-alias-accent, #3b6cf0);
+  background: var(--dsw-alias-accent-soft, rgb(59 108 240 / 10%));
+}
+
+.settingsSwitchRow {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settingsSwitch {
+  position: relative;
+  display: inline-flex;
+  width: 36px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.settingsSwitch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.settingsSwitchThumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-divider, rgb(0 0 0 / 18%));
+  transition: background 0.15s ease;
+}
+
+.settingsSwitch input:checked + .settingsSwitchThumb {
+  background: var(--dsw-alias-accent, #3b6cf0);
+}
+
+.settingsForm {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settingsFormFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.settingsSave {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--dsw-alias-accent, #3b6cf0);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settingsSave:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.settingsSaveFailed {
+  margin: 0 auto 0 0;
+  font-size: 12px;
+  color: var(--dsw-alias-danger, #d93a3a);
+}
+
+.settingsSaved {
+  margin: 0 auto 0 0;
+  font-size: 12px;
+  color: var(--dsw-alias-success, #2f855a);
+}
+
+.settingsReadOnly {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--dsw-alias-warning-soft, rgb(183 121 31 / 12%));
+  font-size: 12px;
+  color: var(--dsw-alias-warning, #b7791f);
+}
+
+.settingsProviderList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settingsProviderCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 10%));
+  border-radius: 12px;
+}
+
+.settingsProviderHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settingsProviderName {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.settingsProviderNs {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, #8a90a0);
+}
+
+.settingsProviderActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settingsModelList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settingsModelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-secondary, #f7f7f8);
+  font-size: 12px;
+}
+
+.settingsDiscovery {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+body[data-ds-dark-theme] .settingsInput,
+body[data-ds-dark-theme] .settingsCube {
+  background: var(--dsw-alias-bg-secondary, #1f2026);
+  border-color: rgb(255 255 255 / 14%);
+  color: var(--dsw-alias-label-primary, #e8eaef);
+}
+
+body[data-ds-dark-theme] .settingsModelRow,
+body[data-ds-dark-theme] .settingsHelp {
+  background: var(--dsw-alias-bg-tertiary, #23252c);
+}

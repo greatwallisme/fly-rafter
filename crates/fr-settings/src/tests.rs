@@ -13,6 +13,10 @@ use crate::document::{
     AssemblySnapshot, PathOp, SettingsEngine, decode_ops, merge_layers, mutate_change,
     replace_change, update_change,
 };
+#[cfg(test)]
+use crate::plugin_shell::{
+    METHOD_MUTATE, METHOD_OPEN_DOCUMENT, METHOD_REPLACE, METHOD_UPDATE, serve_for_test,
+};
 
 /// A fresh fr home directory; removed when the guard drops.
 ///
@@ -405,12 +409,92 @@ fn the_base_face_carries_the_boot_composition_fact() {
 }
 
 #[test]
+fn a_write_answers_the_full_namespace_view_with_the_bumped_revision() {
+    // The dsh `settings.update/replace/mutate` reply is the whole redacted
+    // namespace view, not `{value}`: the client folds it straight into its
+    // describe mirror, so the bumped revision and the secret slots must ride
+    // (W6-d 用户裁决「修后端对齐 dsh」).
+    let (engine, _home) = engine("write-reply");
+    // A secret-named field proves the reply runs the same redaction walk as
+    // `describe` (PRD 19.2 条 51): the literal never rides the answer.
+    let payload = json!({ "port": 3099, "api-key": "sk-reply-secret" });
+    let (_, _, revision) = engine
+        .write("web-entry", &update_change(payload), None)
+        .expect("write lands");
+    assert_eq!(revision, 1);
+    let view = engine.view_after_write("web-entry").expect("view");
+    let document = view.to_value();
+    let keys: Vec<&str> = document
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "ns",
+            "autoGenerate",
+            "schema",
+            "value",
+            "base",
+            "user",
+            "applies",
+            "secrets",
+            "revision"
+        ],
+        "the write reply carries the dsh namespace-view key order"
+    );
+    assert_eq!(document["ns"], json!("web-entry"));
+    assert_eq!(document["revision"], json!(1), "the bumped revision rides");
+    assert_eq!(document["value"]["port"], json!(3099));
+    assert!(
+        !document.to_string().contains("sk-reply-secret"),
+        "the secret literal never rides the write reply: {document}"
+    );
+    let secrets = document["secrets"].as_array().expect("secrets array");
+    assert!(
+        secrets
+            .iter()
+            .any(|slot| slot["path"] == json!(["api-key"]) && slot["set"] == json!(true)),
+        "{secrets:?}"
+    );
+    // The schema face is the row's rail: a declared row answers its
+    // projection, never null.
+    assert!(
+        document["schema"].is_object(),
+        "a declared row reports its schema: {document}"
+    );
+}
+
+#[test]
+fn a_write_reply_for_an_undeclared_row_reports_a_null_schema() {
+    // The write arm accepts every assembled row (REQ-FR-WEB-SETTINGS-2), so
+    // the reply must be truthful about a row with no fr-schema declaration:
+    // `schema: null` rather than an error that would hide the write it just
+    // committed (the `describe` `absent` filter still keeps such rows out).
+    let (engine, _home) = engine("write-reply-absent");
+    engine
+        .write("settings", &update_change(json!({ "note": "x" })), None)
+        .expect("an undeclared row still writes");
+    let view = engine.view_after_write("settings").expect("view");
+    let document = view.to_value();
+    assert_eq!(document["ns"], json!("settings"));
+    assert_eq!(document["schema"], Value::Null);
+    assert_eq!(document["value"]["note"], json!("x"));
+    assert_eq!(document["revision"], json!(1));
+    // `describe` keeps excluding the undeclared row (the dsh `absent` rule).
+    let described = engine.describe().expect("describe");
+    assert!(
+        !described.iter().any(|view| view.ns == "settings"),
+        "the undeclared row stays out of describe"
+    );
+}
+
+#[test]
 fn the_serve_validation_arms_refuse_the_verbatim_payload_faults() {
     // 移交项一：shell serve/write_arm 校验臂（ns 空 / 缺 field /
     // expectedRevision 非法 / 未知 method / describe 全链）。
-    use crate::plugin_shell::{
-        METHOD_MUTATE, METHOD_OPEN_DOCUMENT, METHOD_REPLACE, METHOD_UPDATE, serve_for_test,
-    };
     // ns 空串（dsh ns.min(1) 对位）。
     let failure = serve_for_test(METHOD_UPDATE, br#"{"ns":"","patch":{}}"#).expect_err("empty ns");
     assert!(

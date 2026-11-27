@@ -17,3 +17,14 @@ export {
   ProjectionValueStore,
   projectionStores,
 } from './projections.ts'
+
+export {
+  SettingsDescribeMirror,
+  type DescribeRead,
+  type SettingsMirrorSnapshot,
+} from './settings-mirror.ts'
+export {
+  ConfigFormController,
+  type ConfigFormSnapshot,
+  type MutateWrite,
+} from './config-form.ts'

@@ -14,7 +14,7 @@ tags: [web, entry, rpc, settings]
 ## Requirements
 
 - [REQ-FR-WEB-SETTINGS-1] describe MUST（dsh describe :97 + SettingsForms.describe :217 + namespaceView 投影）：无参 → `{writable:true, hasDocument:true, namespaces:[<view>...]}`；view=行级投影 `{ns:<装配行 id>, autoGenerate:true, schema:<fr-schema JSON Schema 投影>, value:<合并后 config（条 48 即时事实）>, base:<bundle/根层贡献，缺省 null>, user:<用户层字面 config，缺省 null>, applies:'live', secrets:[], revision:<单调计数>}`；键序逐字（ns/autoGenerate/schema/value/base/user/applies/secrets/revision）；空 config 行 `value:null`。fr 对位注记（spec Decisions 全文）：dsh ns=profile entry id（cordis Config schema 所有者）；fr 行=装配行（bundle+用户层组合），全部装配行有 schema（PRD 6.3）；行 schema 查缺 → 行不进 namespaces（dsh absent 标注语义）。
-- [REQ-FR-WEB-SETTINGS-2] 写入三法 MUST（dsh update/replace/mutate → write :295）：`settings.update{ns,patch,expectedRevision?}` → 用户层行 config 与 patch 做 mergeLayers（对象递归合并、其余整体替换、undefined=跳过）；`settings.replace{ns,section,expectedRevision?}` → `mergeLayers(base_user, section)`（base_user=用户层既有 config，非 bundle 基值）；`settings.mutate{ns,ops,expectedRevision?}` → 逐 op set/unset 路径编辑（set 创中间对象；unset 对数组索引=删除元素、对路径=删键，与 dsh applyPathOp 同形；mutate set/unset 以用户层既有值为基——dsh unset 先读 base 回填继承值的继承臂在 fr 无载体，见 REQ-FR-WEB-SETTINGS-5）；全部写入经 cloneJsonShaped 全量校验（仅 JSON 数据：对象/数组/字符串/有限数/布尔/null；非有限数/循环引用/非纯对象根 → `settings/rejected`）。写入持久化到 `<FR_HOME>/fr.patch.yml` 用户层行（无行则追加、有行则只改其 config 键、其他行字节保留按 serde_yaml_ng 全文重写），成功应答 `{value:<新合并>}`；bump revision + 发射事件（REQ-FR-WEB-SETTINGS-3）。行值重启生效（条 48）。`ns` 空/非串 → `gateway/bad-request`；`expectedRevision` 非整数或负 → `gateway/bad-request`；未知 ns → `settings/rejected`（`no configurable plugin entry "<ns>"` 文案逐字）。
+- [REQ-FR-WEB-SETTINGS-2] 写入三法 MUST（dsh update/replace/mutate → write :295）：`settings.update{ns,patch,expectedRevision?}` → 用户层行 config 与 patch 做 mergeLayers（对象递归合并、其余整体替换、undefined=跳过）；`settings.replace{ns,section,expectedRevision?}` → `mergeLayers(base_user, section)`（base_user=用户层既有 config，非 bundle 基值）；`settings.mutate{ns,ops,expectedRevision?}` → 逐 op set/unset 路径编辑（set 创中间对象；unset 对数组索引=删除元素、对路径=删键，与 dsh applyPathOp 同形；mutate set/unset 以用户层既有值为基——dsh unset 先读 base 回填继承值的继承臂在 fr 无载体，见 REQ-FR-WEB-SETTINGS-5）；全部写入经 cloneJsonShaped 全量校验（仅 JSON 数据：对象/数组/字符串/有限数/布尔/null；非有限数/循环引用/非纯对象根 → `settings/rejected`）。写入持久化到 `<FR_HOME>/fr.patch.yml` 用户层行（无行则追加、有行则只改其 config 键、其他行字节保留按 serde_yaml_ng 全文重写），成功应答**完整 redacted 命名空间视图**（dsh `settings-controller` 的 `namespaceView` 形：`{ns, autoGenerate, schema, value, base, user, applies, secrets, revision}`，含 bump 后的新 revision 与秘密剥离；2026-11-27 W6-d 用户裁决「修后端对齐 dsh」——此前 fr 只回 `{value}`，dsh 前端靠该 view 折入 describe 镜像做 revision 围栏；无 fr-schema 声明的行答 `schema: null` 而仍如实回 view，`describe` 的 absent 过滤不变）；bump revision + 发射事件（REQ-FR-WEB-SETTINGS-3）。行值重启生效（条 48）。`ns` 空/非串 → `gateway/bad-request`；`expectedRevision` 非整数或负 → `gateway/bad-request`；未知 ns → `settings/rejected`（`no configurable plugin entry "<ns>"` 文案逐字）。
 - [REQ-FR-WEB-SETTINGS-3] revision 与 document-updated MUST（dsh SettingsForms.revisions + emit）：每行 revision 单调计数（进程内 BTreeMap，键=装配行 id），变更持久化（按 id 键（条 48 收敛——重启后行集合可能不同），外部编辑不可见（无 watcher）；describe 幂等（同状态重复读不 bump）；写入（update/replace/mutate）成功后 bump + emit `settings/document-updated` 载荷 `{ns, revision}`（bus emit；网关白名单条目自动广播）；write 后 describe 幂等不重复发射。
 - [REQ-FR-WEB-SETTINGS-4] 乐观并发 MUST（dsh write :295 冲突臂 + SettingsConflictError）：带 `expectedRevision` 的写入在变更应用前校验（check+apply 同锁原子——双写竞争一胜一负）；`expectedRevision ≠ 当前` → `settings/conflict` `{ns, expected:<提交值>, actual:<当前值>}`（消息 `settings namespace "<ns>" changed since it was read (expected revision E, now A)` 逐字）；省略 expectedRevision → 无条件写。
 - [REQ-FR-WEB-SETTINGS-5] openSettingsDocument MUST（dsh :166 + 条 49 裁决）：无参 → 物化（fr.patch.yml 路径已存在即为物化完成）→ 头部环境检测（`DISPLAY`/`WAYLAND_DISPLAY` 皆缺 → `gateway/internal` `settings document open failed: no desktop environment`，不 spawn）→ `xdg-open <path>` spawn（不等待退出）；成功 → `{opened:true}`；xdg-open spawn 失败 → `gateway/internal` `path open failed: ...`（dsh 文案族逐字）；`settings/document-updated` **不**发射（无写入）。
@@ -44,7 +44,17 @@ Rule: REQ-FR-WEB-SETTINGS-2 — 写入三法
 场景: update 深合并与整体替换
   假设 用户层 web-entry config={compression:{level:1,threshold:1024}}
   当 settings.update{ns:'web-entry',patch:{compression:{level:6}}}
-  那么 用户层 config={compression:{level:6,threshold:1024}}（对象递归合并）；应答 value 为合并后；文档重写且其他行字节保留
+  那么 用户层 config={compression:{level:6,threshold:1024}}（对象递归合并）；应答为完整命名空间视图（value=合并后、revision=新值、secrets=剥离清单）；文档重写且其他行字节保留
+
+场景: 写应答携带完整视图与秘密剥离
+  假设 web-entry 行有 fr-schema 声明；patch 含 api-key 字面量
+  当 settings.update{ns:'web-entry',patch:{port:3099,'api-key':'sk-x'}}
+  那么 应答键序 ns/autoGenerate/schema/value/base/user/applies/secrets/revision；revision=1；值不含 sk-x 而 secrets 含 {path:['api-key'],set:true}；schema 为对象
+
+场景: 无声明行的写应答
+  假设 assembly 含一行无 fr-schema 声明（如 settings 行）
+  当 settings.update{ns:'settings',patch:{note:'x'}}
+  那么 应答 schema=null 且 value.note='x'、revision=1；describe 仍不含该行
 
 场景: replace 以用户层为基
   假设 用户层 web-entry config={port:3080,openBrowser...}（既有）；bundle 基值不同

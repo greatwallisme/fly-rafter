@@ -22,3 +22,16 @@ export {
 } from './presentation.ts'
 export { JobMenu, jobDuration, type JobMenuProps } from './JobMenu.tsx'
 export { TerminalPage, type TerminalPageProps } from './TerminalPage.tsx'
+
+export { SettingsRoot, isOwnerPage, useSettingsShell, SECTION_ORDER, type SettingsRootProps, type SettingsSectionRow } from './settings/SettingsRoot.tsx'
+export { SettingsPage, SETTINGS_INVALIDATION_EVENTS, type SettingsInvalidations, type SettingsPageProps } from './settings/SettingsPage.tsx'
+export {
+  applyAppearance,
+  bootAppearance,
+  readAppearance,
+  resolvesDark,
+  THEME_PREFERENCES,
+  writeAppearance,
+  type AppearanceState,
+  type ThemePreference,
+} from './theme.ts'

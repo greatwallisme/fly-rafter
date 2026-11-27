@@ -47,10 +47,10 @@ import {
   SubagentReadOnlyComposer,
   type ReadOnlyReason,
 } from './components/SubagentLineage.tsx'
-import { SettingsPage } from './components/SettingsPage.tsx'
+import { SettingsPage, type SettingsInvalidations } from './components/settings/SettingsPage.tsx'
+import { useSettingsShell } from './components/settings/SettingsRoot.tsx'
 import { TurnDeliverablesCards } from './components/DeliverablesCard.tsx'
 import { turnDeliverablesOf } from './api/deliverables.ts'
-import { PluginInventoryCard } from './components/PluginInventoryCard.tsx'
 import { FeedbackDialog, MessageFeedbackActions, useFeedbackSurface } from './components/FeedbackActions.tsx'
 import { messageFeedbackControllers } from './api/feedback-controller.ts'
 import { browserDraftHost, createDraftRegistry, type DraftRegistry } from './api/drafts.ts'
@@ -155,6 +155,21 @@ export function App(): JSX.Element {
   // terminal page replaces the chat frame; the schedule page keeps its
   // own sample wiring).
   const [panel, setPanel] = useState<SidebarPanel>('chat')
+  // The settings panel's own shell state (open flag, active section) and the
+  // invalidation face its describe mirror subscribes to (W6-d).
+  const settingsShell = useSettingsShell('web')
+  const settingsInvalidations = useMemo<SettingsInvalidations | undefined>(() => {
+    if (clientRef.current === undefined) return undefined
+    return {
+      subscribe: (event, listener) => {
+        const client = clientRef.current
+        if (client === undefined) return () => {}
+        return client.events.subscribe(event, listener)
+      },
+    }
+    // The client lands once at assembly; the event face is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [created])
   const [prompting, setPrompting] = useState(false)
   // The draft image preview (the sample's zoom-in thumbnail; W6-a).
   const [previewImage, setPreviewImage] = useState<string | undefined>(undefined)
@@ -939,11 +954,14 @@ export function App(): JSX.Element {
             <div className="scrollBody" data-conversation-scroll="" id="convScroll">
               {panel === 'settings'
                 ? (
-                    <div className="viewArea" id="viewSettingsPane">
-                      <SettingsPage>
-                        <PluginInventoryCard rpc={created ? scheduleRpc : undefined} />
-                      </SettingsPage>
-                    </div>
+                    <SettingsPage
+                      rpc={created ? scheduleRpc : undefined}
+                      open
+                      activeId={settingsShell.activeId}
+                      onSelect={settingsShell.select}
+                      onClose={() => { setPanel('chat') }}
+                      invalidations={settingsInvalidations}
+                    />
                   )
                 : panel === 'terminal'
                   ? (
