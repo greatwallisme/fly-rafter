@@ -1,0 +1,20 @@
+/* Fly Rafter Web — the W5-e-3 slice supplements (the disciplines the
+ * sample page does not carry).
+ *
+ * The ten component sheets stay byte-for-byte copies of the sample
+ * (`web/tests/sample-source.test.ts` pins that), so a rule the sample does
+ * not declare lives here instead of inside a copied sheet. Each rule names
+ * the dsh module it mirrors so a later fidelity check can trace it back.
+ */
+
+/* The feedback failure line (the dsh `MessageFeedbackActions.module.css`
+ * `.failure` / `FeedbackDialog` failure toast tier). The sample's submit only
+ * shows a toast and has no inline failure affordance; fr surfaces the
+ * backend's own business code copy beside the controls and in the dialog
+ * rather than fabricating a success. */
+.fbFailure {
+  padding-left: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+}

@@ -1149,3 +1149,180 @@ fn the_web_components_contract_pins_the_read_only_composer_copy() {
         "a one-shot identity claims the read-only composer"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Rule: w5e3-faces — the four W5-e-3 faces (plugin inventory / deliverables /
+// message feedback / subagent badge)
+// ---------------------------------------------------------------------------
+
+/// The plugin inventory card reads the real `pluginInventory.list` face and
+/// renders the sample's `invCard` geometry. No install affordance is
+/// advertised (fr has no npm carrier), and no row fabricates a `fiberPhase`.
+#[test]
+fn the_web_components_contract_pins_the_plugin_inventory_card() {
+    let api = read_web("src/api/plugins.ts");
+    for anchor in [
+        "pluginInventory/list",
+        "PluginInventoryEntry",
+        "moduleName",
+        "fiberPhase",
+        "inventoryMatches",
+        "inventoryCounts",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the plugins api names the face {anchor}"
+        );
+    }
+    let card = read_web("src/components/PluginInventoryCard.tsx");
+    for anchor in [
+        "invSectionHead",
+        "invStatus",
+        "invCatalog",
+        "invSearch",
+        "invCards",
+        "invCard",
+        "invCardContent",
+        "invCardMainRow",
+        "invCardTitle",
+        "invPhaseDot",
+        "invCardDescription",
+        "invCardMeta",
+        "invCardIdentity",
+        "搜索插件",
+        "读取中…",
+    ] {
+        assert!(
+            card.contains(anchor),
+            "the plugin inventory card carries the sample anchor {anchor}"
+        );
+    }
+    // No install affordance: the npm family has no carrier (PRD 19.2 items
+    // 26/31), so the card never calls the manager band.
+    assert!(
+        !card.contains("installBundle") && !card.contains("removeBundle"),
+        "the inventory card advertises no install/remove affordance"
+    );
+}
+
+/// The deliverables cards read the two real data sources — the durable
+/// `deliverables/presented` / `workspace/changes` events and the
+/// `/api/changes.summary` route — and render the sample's `presentedCard` /
+/// `changedFilesCard` geometry. The open affordance reports the route's
+/// refusal instead of a fabricated success.
+#[test]
+fn the_web_components_contract_pins_the_deliverables_cards() {
+    let api = read_web("src/api/deliverables.ts");
+    for anchor in [
+        "deliverables/presented",
+        "workspace/changes",
+        "/api/changes.summary",
+        "/api/present.open",
+        "presentedPayloadOf",
+        "changesTurnOf",
+        "turnDeliverablesOf",
+        "decodeChangesSummary",
+        "fetchChangesSummary",
+        "requestPresentedOpen",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the deliverables api names the face {anchor}"
+        );
+    }
+    let card = read_web("src/components/DeliverablesCard.tsx");
+    for anchor in [
+        "presentedCard",
+        "presentedCardIcon",
+        "presentedFileBody",
+        "presentedFileName",
+        "presentedFileDesc",
+        "presentedCardActions",
+        "changedFilesCard",
+        "changedFilesHeader",
+        "changedFilesTile",
+        "changedFilesTitles",
+        "changedFilesTitle",
+        "changedFilesStat",
+        "changedFilesList",
+        "changedFileRow",
+        "changedFilePath",
+        "changedFileCounts",
+        "changedFilesToggle",
+    ] {
+        assert!(
+            card.contains(anchor),
+            "the deliverables card carries the sample anchor {anchor}"
+        );
+    }
+    // The turn-tail seat is the dsh `conversation.chat.turnTail`: the chat
+    // flow renders it right after a `turn/end` closes its turn.
+    let flow = read_web("src/components/ChatFlow.tsx");
+    assert!(
+        flow.contains("turnTail") && flow.contains("turn/end"),
+        "the chat flow renders the turn tail after a turn/end"
+    );
+}
+
+/// The message-feedback controls and dialog carry the sample's
+/// `fbAction`/`fbModal` geometry, the seven real durable category ids, and
+/// the dsh controller's version-reconcile semantics. The regression this
+/// slice fixed (the `ifVersion: null` cold write) is pinned on the Rust side
+/// in `fr-web-api::roster::tests`.
+#[test]
+fn the_web_components_contract_pins_the_feedback_face() {
+    let api = read_web("src/api/feedback.ts");
+    for anchor in [
+        "messageFeedback/list",
+        "messageFeedback/put",
+        "messageFeedback/delete",
+        "sessionFeedback/record",
+        "task-result",
+        "instruction-following",
+        "product-interaction",
+        "service-stability",
+        "resource-cost",
+        "security-privacy-permission",
+        "other",
+        "任务结果",
+        "安全隐私与权限",
+        "describeFeedbackCode",
+    ] {
+        assert!(
+            api.contains(anchor),
+            "the feedback api names the face {anchor}"
+        );
+    }
+    let controller = read_web("src/api/feedback-controller.ts");
+    for anchor in [
+        "MessageFeedbackController",
+        "version-conflict",
+        "currentItemOf",
+        "operationTail",
+        "observed?.version ?? null",
+    ] {
+        assert!(
+            controller.contains(anchor),
+            "the feedback controller carries the dsh semantics {anchor}"
+        );
+    }
+    let face = read_web("src/components/FeedbackActions.tsx");
+    for anchor in [
+        "fbAction",
+        "fbModal",
+        "fbDialog",
+        "fbCategories",
+        "fbChip",
+        "fbChipActive",
+        "fbDetail",
+        "fbSubmit",
+        "好的回答",
+        "有问题的回答",
+        "提交反馈",
+    ] {
+        assert!(
+            face.contains(anchor),
+            "the feedback face carries the sample anchor {anchor}"
+        );
+    }
+}

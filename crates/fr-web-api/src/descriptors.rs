@@ -682,6 +682,15 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
         // the dsh types.ts carries verbatim — the put carries the
         // desired item fields plus the observed version token; delete
         // the observed token; the session record the optional remark.
+        //
+        // The put's `ifVersion` is the dsh `MessageFeedbackVersion | null`
+        // (a required field whose value may be `null` for the first
+        // rating), which the fr-schema vocabulary cannot express (its
+        // Union has no null alternative), so the descriptor declares the
+        // opaque `any` kind and the roster adapter's `version_argument`
+        // gate enforces the exact `null | non-empty string` face (the same
+        // adapter-validated-nested-argument judgment `address`/`content`
+        // follow).
         ("messageFeedback", "put") => Some((
             "unary",
             vec![
@@ -690,7 +699,7 @@ fn aux_method_document(namespace: &str, method: &str) -> Value {
                 text("rating", true),
                 text("note", false),
                 text("category", false),
-                text("ifVersion", true),
+                any("ifVersion", true),
             ],
             false,
         )),

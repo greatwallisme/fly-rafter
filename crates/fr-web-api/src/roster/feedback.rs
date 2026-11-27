@@ -23,22 +23,72 @@ pub fn message_feedback_dispatch(
     method: &str,
     args: &Value,
 ) -> Option<RpcResult> {
-    let (wire_method, requires) = match method {
-        "list" => (wire::METHOD_LIST, &["sessionId"][..]),
-        "put" => (
-            wire::METHOD_PUT,
-            &["sessionId", "messageId", "rating", "ifVersion"][..],
-        ),
-        "delete" => (
-            wire::METHOD_DELETE,
-            &["sessionId", "messageId", "ifVersion"][..],
-        ),
-        _ => return None,
-    };
-    if let Some(refusal) = missing_fields(args, requires) {
-        return Some(refusal);
+    // The dsh `MessageFeedbackPutRequest.ifVersion` is `Version | null`:
+    // `null` is the requirement "no item may exist yet" (the first
+    // rating), so a present key with a `null` value is a valid argument,
+    // not a missing one. A present-but-illegal value (a number, an empty
+    // string) stays a refusal. `delete`'s version is a bare
+    // `MessageFeedbackVersion` (dsh types.ts), so it keeps the string-only
+    // gate below.
+    match method {
+        "list" => {
+            if let Some(refusal) = missing_fields(args, &["sessionId"]) {
+                return Some(refusal);
+            }
+            Some(call(services, wire::SERVICE_NAME, wire::METHOD_LIST, args))
+        }
+        "put" => {
+            if let Some(refusal) = missing_fields(args, &["sessionId", "messageId", "rating"]) {
+                return Some(refusal);
+            }
+            // The dsh `MessageFeedbackPutRequest.ifVersion` is a REQUIRED
+            // field of type `Version | null`: `null` is the demand "no item
+            // may exist yet" (the first rating), so the key must be
+            // present and its value must be `null` or a non-empty string.
+            // A missing key or an illegal value is refused here. `delete`'s
+            // version is a bare `MessageFeedbackVersion` (dsh types.ts), so
+            // it keeps the string-only gate above.
+            if !version_is_legal(args) {
+                return Some(version_refusal());
+            }
+            Some(call(services, wire::SERVICE_NAME, wire::METHOD_PUT, args))
+        }
+        "delete" => {
+            if let Some(refusal) = missing_fields(args, &["sessionId", "messageId", "ifVersion"]) {
+                return Some(refusal);
+            }
+            Some(call(
+                services,
+                wire::SERVICE_NAME,
+                wire::METHOD_DELETE,
+                args,
+            ))
+        }
+        _ => None,
     }
-    Some(call(services, wire::SERVICE_NAME, wire_method, args))
+}
+
+/// Whether the put's required `ifVersion` holds a legal argument (the dsh
+/// `Version | null`): an explicit `null` is the cold-write demand and a
+/// non-empty string is the observed token; a missing key or any other value
+/// is not. The value itself rides through verbatim to the domain face, so
+/// this gate only decides admission.
+fn version_is_legal(args: &Value) -> bool {
+    match args.get("ifVersion") {
+        Some(Value::Null) => true,
+        Some(Value::String(text)) => !text.is_empty(),
+        None | Some(_) => false,
+    }
+}
+
+/// The refusal for an `ifVersion` that is missing or neither `null` nor a
+/// non-empty string.
+fn version_refusal() -> RpcResult {
+    RpcResult::failure(RpcError::new(
+        fr_wire::web_rpc::CODE_BAD_REQUEST,
+        "messageFeedback.put requires ifVersion to be a non-empty string or null".to_owned(),
+        json!({ "fields": ["ifVersion"] }),
+    ))
 }
 
 /// Dispatches one `sessionFeedback/*` call, answering `Some` when this

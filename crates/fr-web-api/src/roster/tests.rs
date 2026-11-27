@@ -627,10 +627,76 @@ fn message_feedback_put_refuses_missing_fields_and_unknown_methods() {
         "{}",
         failure.error.message
     );
-    assert!(failure.error.message.contains("ifVersion"));
     // An unowned method answers None (the dispatcher's
     // invocation-unavailable arm owns the namespace refusal).
     assert!(message_feedback_dispatch(&services, "undo", &json!({})).is_none());
+}
+
+/// The put's `ifVersion` is the dsh `MessageFeedbackVersion | null`: the
+/// first rating passes an explicit `null`, a later one passes the observed
+/// token, and a missing key or an illegal value is refused. Regression for
+/// the cold-write arm, which the string-only gate used to reject.
+#[test]
+fn message_feedback_put_accepts_an_explicit_null_version_and_refuses_the_illegal_arm() {
+    let services = Scripted::default().with(
+        message_feedback_wire::SERVICE_NAME,
+        message_feedback_wire::METHOD_PUT,
+        json!({ "ok": true, "value": { "messageId": "m1", "rating": "positive", "version": "v-2" } }),
+    );
+    // The cold write: `null` says "no item may exist yet".
+    let cold = message_feedback_dispatch(
+        &services,
+        "put",
+        &json!({
+            "sessionId": "s1", "messageId": "m1", "rating": "positive", "ifVersion": null
+        }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(cold)["value"]["version"], json!("v-2"));
+    // The versioned update after a read.
+    let versioned = message_feedback_dispatch(
+        &services,
+        "put",
+        &json!({
+            "sessionId": "s1", "messageId": "m1", "rating": "positive", "ifVersion": "v-1"
+        }),
+    )
+    .expect("owned");
+    assert_eq!(value_of(versioned)["value"]["version"], json!("v-2"));
+    assert_eq!(
+        services.calls_of(
+            message_feedback_wire::SERVICE_NAME,
+            message_feedback_wire::METHOD_PUT
+        ),
+        2
+    );
+    // A missing key is a refusal (the field is required), and a present
+    // non-null, non-string value is the illegal arm.
+    for illegal in [
+        json!({ "sessionId": "s1", "messageId": "m1", "rating": "positive" }),
+        json!({ "sessionId": "s1", "messageId": "m1", "rating": "positive", "ifVersion": 7 }),
+        json!({ "sessionId": "s1", "messageId": "m1", "rating": "positive", "ifVersion": "" }),
+    ] {
+        let RpcResult::Err(failure) =
+            message_feedback_dispatch(&services, "put", &illegal).expect("owned")
+        else {
+            panic!("an illegal ifVersion is refused: {illegal}");
+        };
+        assert_eq!(failure.error.code, fr_wire::web_rpc::CODE_BAD_REQUEST);
+        assert!(
+            failure.error.message.contains("ifVersion"),
+            "{}",
+            failure.error.message
+        );
+    }
+    // The refused calls never reach the domain face.
+    assert_eq!(
+        services.calls_of(
+            message_feedback_wire::SERVICE_NAME,
+            message_feedback_wire::METHOD_PUT
+        ),
+        2
+    );
 }
 
 #[test]

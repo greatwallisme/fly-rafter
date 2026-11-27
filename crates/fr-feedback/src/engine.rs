@@ -559,9 +559,48 @@ mod tests {
     use super::Engine;
     use crate::engine::Host;
 
-    /// One scripted host: every `assistant/message` event carries an id
-    /// the put target lookups need; the log is frozen per engine (the
-    /// list fold and the round-trip fold read the same store).
+    /// A scripted host whose cold log is shared and mutable, so the write
+    /// faces (put/delete/record) can append and the next read sees the
+    /// appended event (the dsh `sessionPersistence` round trip).
+    #[derive(Default, Clone)]
+    struct AppendingHost {
+        log: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    impl Host for AppendingHost {
+        fn call(&self, service: &str, method: u32, payload: &Value) -> Result<Value, String> {
+            use fr_wire::services::agent;
+            use fr_wire::services::session_persistence as persist;
+            let id = payload["id"].as_str().unwrap_or_default();
+            if id != "s1" {
+                return Ok(json!({}));
+            }
+            match (service, method) {
+                (agent::SERVICE_NAME, agent::METHOD_LIVE) => Ok(json!({ "live": false })),
+                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_COLD_READ) => {
+                    let log = self.log.lock().expect("log lock").clone();
+                    Ok(json!({ "log": { "events": log } }))
+                }
+                (persist::SERVICE_NAME, persist::METHOD_PERSISTED_COLD_APPEND) => {
+                    let mut log = self.log.lock().expect("log lock");
+                    let seq = log.len() as u64;
+                    log.push(json!({
+                        "type": payload["type"],
+                        "seq": seq,
+                        "time": 2_000,
+                        "data": payload["data"].clone(),
+                    }));
+                    // Release the scripted log lock before building the
+                    // reply (the guard is not needed past the push).
+                    drop(log);
+                    Ok(json!({ "seq": seq }))
+                }
+                (service, method) => Err(format!("scripted host: unknown call {service}#{method}")),
+            }
+        }
+    }
+
+    /// A scripted host whose cold append refuses (the write-admission gate).
     #[derive(Default, Clone)]
     struct ScriptHost {
         log: Vec<Value>,
@@ -695,5 +734,48 @@ mod tests {
             .put("s1", "m1", "positive", None, Some("not-a-category"), None)
             .expect("transport ok");
         assert_eq!(bad_category["error"]["code"], json!("invalid-category"));
+    }
+
+    /// The cold-write arm (the dsh `ifVersion: null` semantics): the first
+    /// rating creates the item against an absent version, a stale observed
+    /// version conflicts with the authoritative current item, and a
+    /// matching version replaces it. This is the store the patch surface
+    /// could not reach while the wire gate demanded a non-empty string.
+    #[test]
+    fn put_cold_writes_then_gates_on_the_observed_version() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        seed_message(&mut log.lock().expect("log lock"), "m1");
+        let engine = Engine::new(
+            Box::new(AppendingHost {
+                log: std::sync::Arc::clone(&log),
+            }),
+            super::DEFAULT_MAX_NOTE_BYTES,
+        );
+        // `None` is the explicit `null`: create against an absent item.
+        let created = engine
+            .put("s1", "m1", "positive", None, None, None)
+            .expect("transport ok");
+        assert_eq!(created["ok"], json!(true), "{created}");
+        let version = created["value"]["version"]
+            .as_str()
+            .expect("the created item carries a version")
+            .to_owned();
+        // A stale observed version conflicts and reports the current item.
+        let conflict = engine
+            .put("s1", "m1", "negative", None, None, Some("stale-version"))
+            .expect("transport ok");
+        assert_eq!(conflict["error"]["code"], json!("version-conflict"));
+        assert_eq!(conflict["error"]["current"]["version"], json!(version));
+        // The matching version replaces the rating and mints a new token.
+        let replaced = engine
+            .put("s1", "m1", "negative", None, None, Some(&version))
+            .expect("transport ok");
+        assert_eq!(replaced["value"]["rating"], json!("negative"));
+        assert_ne!(replaced["value"]["version"], json!(version));
+        // A second explicit-null write now conflicts (an item exists).
+        let second_cold = engine
+            .put("s1", "m1", "positive", None, None, None)
+            .expect("transport ok");
+        assert_eq!(second_cold["error"]["code"], json!("version-conflict"));
     }
 }

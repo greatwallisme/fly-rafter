@@ -31,6 +31,7 @@ import './styles/plan-goal.css'
 import './styles/schedule.css'
 import './styles/terminal-jobs.css'
 import './styles/subagent.css'
+import './styles/feedback.css'
 import { App } from './App'
 
 const el = document.getElementById('root')

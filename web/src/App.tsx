@@ -48,6 +48,11 @@ import {
   type ReadOnlyReason,
 } from './components/SubagentLineage.tsx'
 import { SettingsPage } from './components/SettingsPage.tsx'
+import { TurnDeliverablesCards } from './components/DeliverablesCard.tsx'
+import { turnDeliverablesOf } from './api/deliverables.ts'
+import { PluginInventoryCard } from './components/PluginInventoryCard.tsx'
+import { FeedbackDialog, MessageFeedbackActions, useFeedbackSurface } from './components/FeedbackActions.tsx'
+import { messageFeedbackControllers } from './api/feedback-controller.ts'
 import { displayTitleOf } from './components/presentation.ts'
 import { Toasts } from './components/Toasts.tsx'
 import type { WaterfallDelivery } from './transport/index.ts'
@@ -136,6 +141,10 @@ export function App(): JSX.Element {
       clientRef.current = undefined
       client.dispose()
       appStore.failOpenWaterfalls()
+      // Drop every per-session feedback controller: each holds subscribers and
+      // an operation tail, and a session's controller must not outlive the
+      // surface that owns it (a stale one would also bind the dead rpc face).
+      messageFeedbackControllers.disposeAll()
     }
   }, [])
 
@@ -447,6 +456,37 @@ export function App(): JSX.Element {
     assistant: [],
     terminal: undefined,
   }
+  // The turn-tail deliverable lookup (W5-e-3): the timeline's presented and
+  // changed-files events grouped by turn, so the seat under a `turn/end` row
+  // renders that turn's deliveries. Recomputed only when the event list
+  // changes; a session without a deliveries event yields no tail.
+  const turnDeliverables = useMemo(
+    () => new Map(turnDeliverablesOf(selectedTimeline.events).map((row) => [row.turn, row])),
+    [selectedTimeline.events],
+  )
+  const turnTail = useCallback((turn: number): JSX.Element | null => {
+    const deliverables = turnDeliverables.get(turn)
+    if (deliverables === undefined || selectedId === undefined) return null
+    return <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />
+  }, [selectedId, turnDeliverables])
+  // The message-feedback surface (W5-e-3): one controller per session binds
+  // every assistant message's rating controls, and the surface owns the one
+  // dialog. The rpc face is the same connection caller the other slices use.
+  const feedbackController = selectedId === undefined
+    ? undefined
+    : messageFeedbackControllers.for(selectedId, scheduleRpc)
+  const feedback = useFeedbackSurface(feedbackController)
+  const messageActions = useMemo(() => ({
+    feedback: (messageId: string): JSX.Element | null => feedbackController === undefined
+      ? null
+      : (
+          <MessageFeedbackActions
+            messageId={messageId}
+            controller={feedbackController}
+            openDialog={feedback.openDialog}
+          />
+        ),
+  }), [feedbackController, feedback.openDialog])
   const activeApproval = [...state.approvals].reverse().find((card) => card.settled === undefined)
     ?? state.approvals[state.approvals.length - 1]
   const activeQuestion = [...state.questions].reverse().find((card) => card.settled === undefined)
@@ -535,7 +575,9 @@ export function App(): JSX.Element {
               {panel === 'settings'
                 ? (
                     <div className="viewArea" id="viewSettingsPane">
-                      <SettingsPage />
+                      <SettingsPage>
+                        <PluginInventoryCard rpc={created ? scheduleRpc : undefined} />
+                      </SettingsPage>
                     </div>
                   )
                 : panel === 'terminal'
@@ -546,7 +588,12 @@ export function App(): JSX.Element {
                     )
                   : (
                       <div className="viewArea chatFrame" id="viewChat">
-                        <ChatFlow sessionId={selectedId} timeline={selectedTimeline} />
+                        <ChatFlow
+                          sessionId={selectedId}
+                          timeline={selectedTimeline}
+                          turnTail={turnTail}
+                          actions={messageActions}
+                        />
                   <div className="toBottomSlot" id="toBottomSlot" hidden>
                     <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -592,6 +639,11 @@ export function App(): JSX.Element {
           </div>
         </div>
       </div>
+      <FeedbackDialog
+        controller={feedbackController}
+        target={feedback.target}
+        onClose={feedback.close}
+      />
       <Toasts lines={state.toasts} />
     </div>
   )

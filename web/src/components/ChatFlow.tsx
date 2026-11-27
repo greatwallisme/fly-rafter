@@ -8,7 +8,7 @@
  * types render as a quiet skipped row — never a fabricated card.
  */
 
-import type { JSX } from 'react'
+import { Fragment, type JSX } from 'react'
 import type { SessionEventLike, AssistantStreamFrame } from '../api/stream.ts'
 import type { TimelineState } from '../state/app-store.ts'
 
@@ -19,6 +19,11 @@ export interface ChatFlowProps {
   /** The per-message action row seat (W5-e-0b): copy/branch plus the
    * feedback controls. Absent renders no action row at all. */
   readonly actions?: MessageActions
+  /** The turn-tail seat (W5-e-3; the dsh `conversation.chat.turnTail`):
+   * rendered right after a `turn/end` event closes its turn, so a turn's
+   * deliverables (presented files, changed files) sit at that turn's foot
+   * exactly as the dsh slot does. Absent renders no turn tail. */
+  readonly turnTail?: (turn: number) => JSX.Element | null
 }
 
 /** The payload document of one wire event (the `data` member). */
@@ -211,20 +216,32 @@ function TerminalRow({ terminal }: { readonly terminal: TimelineState['terminal'
   )
 }
 
-/** The chat flow column (W5-e-0b adds the per-message action row seat). */
+/** The turn ordinal one `turn/end` event closes (its payload `turn`), or
+ * `undefined` for any other event. */
+function closedTurnOf(event: SessionEventLike): number | undefined {
+  if (event.type !== 'turn/end') return undefined
+  const turn = payloadOf(event).turn
+  return typeof turn === 'number' && Number.isSafeInteger(turn) ? turn : undefined
+}
+
+/** The chat flow column (W5-e-0b adds the per-message action row seat; W5-e-3
+ * adds the turn-tail seat). */
 export function ChatFlow(props: ChatFlowProps): JSX.Element {
   const timeline = props.timeline
   return (
     <div className="chatRoot">
       <div className="chatScroll">
         <div className="chatColumn" data-chat-flow="">
-          {timeline.events.map((event) => (
-            <TimelineRow
-              key={`${String(event.seq)}`}
-              event={event}
-              actions={props.actions}
-            />
-          ))}
+          {timeline.events.map((event) => {
+            const turnTail = props.turnTail
+            const closed = turnTail === undefined ? undefined : closedTurnOf(event)
+            return (
+              <Fragment key={`${String(event.seq)}`}>
+                <TimelineRow event={event} actions={props.actions} />
+                {closed === undefined || turnTail === undefined ? null : turnTail(closed)}
+              </Fragment>
+            )
+          })}
           <ShimmerRow frames={timeline.assistant} />
           <TerminalRow terminal={timeline.terminal} />
         </div>
