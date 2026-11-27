@@ -54,7 +54,18 @@ pub const PROVIDED_SERVICES: &[&str] = &[changes_wire::SERVICE_NAME];
 /// direct-rlib judgment); the capture and summary consumers reach this
 /// artifact through the D31 grants this setup issues, not through their
 /// descriptors.
-pub const INJECTED_SERVICES: &[&str] = &[session_persistence::SERVICE_NAME];
+pub const INJECTED_SERVICES: &[&str] = &[
+    session_persistence::SERVICE_NAME,
+    // The two D31 grant targets: the loader commits a statically injected
+    // dependency before it runs this setup, so the startup grants below
+    // resolve instead of racing a target that has not committed yet
+    // (`grant_impl` resolves through `ctx.get::<Invoker>`, which answers
+    // `inactive_dependency` for a not-yet-active fiber — the 2026-11-27
+    // real-boot finding). Neither target declares a static edge back, so
+    // the descriptor stays acyclic.
+    "builtin-tools",
+    "webApi",
+];
 
 /// The descriptor listener ids.
 const EVENT_SESSION_EVENT: u32 = 1;

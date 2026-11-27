@@ -1252,8 +1252,20 @@ fn select_model(services: &dyn Services, args: &Value) -> RpcResult {
     match services.call(agent::SERVICE_NAME, agent::METHOD_SET_OPTIONS, &options) {
         Ok(_reply) => {
             let mut selected = json!({ "provider": provider, "model": model });
-            if let Some(effort) = reasoning_effort {
+            if let Some(effort) = &reasoning_effort {
                 selected["reasoningEffort"] = json!(effort);
+            }
+            // The dsh `selectForNextRequest` durable record: `model/selection`
+            // makes the pick survive a reload and feeds the `modelSelection`
+            // projection's pending slot (dsh agent.ts:339-341). A failed
+            // append does not undo the applied selection — dsh warns and
+            // keeps the live pick, so the caller's success stands.
+            if let Err(error) = services.call(
+                session_persistence::SERVICE_NAME,
+                session_persistence::METHOD_SESSION_APPEND,
+                &json!({ "id": session_id, "type": "model/selection", "data": selected }),
+            ) {
+                eprintln!("fr-web-api: model/selection append failed: {error}");
             }
             RpcResult::value(json!({ "selected": selected }))
         }

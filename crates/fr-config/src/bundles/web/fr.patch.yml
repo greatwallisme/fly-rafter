@@ -112,9 +112,14 @@
       config:
         provider: spawn
     # The slash-command face (the web `commands.list/execute` adapters
-    # require it; the tui bundle precedent, W3-c).
+    # require it; the tui bundle precedent, W3-c). `web-commands` adds the
+    # Web-only `/export` row: dsh mounts `session-log-export` in the
+    # web-app bundle only, so the tui bundle leaves the switch off and no
+    # `/export` exists there (W6-b; PRD 19.2 structural difference).
     - id: commands
       name: fr-commands
+      config:
+        web-commands: true
     # ---- M5 web rows (appendix v3 §9.1 B-case) ----
     # fr-web owns the entry face (web-startup) and the webServer/webApp
     # services in one artifact. fr-web <-> fr-web-connection consume each

@@ -655,6 +655,10 @@ pub mod event_type {
     /// `deliverables/presented`, the declared-file delivery record (the
     /// `fr-tools-builtin` present tool; dsh `known-event-types.ts:36`).
     pub const DELIVERABLES_PRESENTED: &str = "deliverables/presented";
+    /// `model/selection`, the durable model-selection intent record (the
+    /// `fr-agent-loop` model-selection group; dsh
+    /// `packages/core/session/src/known-event-types.ts:49`).
+    pub const MODEL_SELECTION: &str = "model/selection";
 }
 
 /// The append-only source of truth for one agent interaction: an immutable

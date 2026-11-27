@@ -1284,6 +1284,12 @@ mod tests {
         children: Mutex<HashMap<String, std::process::Child>>,
         counters: AtomicU64,
         outputs: Mutex<HashMap<String, StreamPair>>,
+        /// The stdout/stderr reader thread joins per handle: `subprocess_wait`
+        /// joins them before reporting `settled`, so the collected buffers are
+        /// fully written when the caller reads them (the reader is otherwise
+        /// fire-and-forget, so a fast exit races the drain — the real bug the
+        /// full-workspace run exposed).
+        readers: Mutex<HashMap<String, Vec<std::thread::JoinHandle<()>>>>,
     }
 
     /// One child's collected stream pair (the reader-thread buffers).
@@ -1303,6 +1309,7 @@ mod tests {
                 children: Mutex::new(HashMap::new()),
                 counters: AtomicU64::new(1),
                 outputs: Mutex::new(HashMap::new()),
+                readers: Mutex::new(HashMap::new()),
             }
         }
     }
@@ -1448,9 +1455,10 @@ mod tests {
             let mut child = command.spawn().map_err(|error| error.to_string())?;
             let stdout_buffer = Arc::new(Mutex::new(String::new()));
             let stderr_buffer = Arc::new(Mutex::new(String::new()));
+            let mut readers: Vec<std::thread::JoinHandle<()>> = Vec::new();
             if let Some(stdout) = child.stdout.take() {
                 let buffer = Arc::clone(&stdout_buffer);
-                std::thread::spawn(move || {
+                readers.push(std::thread::spawn(move || {
                     use std::io::Read;
                     let mut stdout = stdout;
                     let mut text = String::new();
@@ -1458,11 +1466,11 @@ mod tests {
                     *buffer
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = text;
-                });
+                }));
             }
             if let Some(stderr) = child.stderr.take() {
                 let buffer = Arc::clone(&stderr_buffer);
-                std::thread::spawn(move || {
+                readers.push(std::thread::spawn(move || {
                     use std::io::Read;
                     let mut stderr = stderr;
                     let mut text = String::new();
@@ -1470,12 +1478,16 @@ mod tests {
                     *buffer
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = text;
-                });
+                }));
             }
             let id = self
                 .counters
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 .to_string();
+            self.readers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.clone(), readers);
             self.outputs
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1543,6 +1555,21 @@ mod tests {
                 };
                 if let Some((mut child, status)) = exited {
                     let _ = child.wait();
+                    // Join the reader threads before answering: they write the
+                    // collected buffers, and the caller reads them immediately
+                    // after `settled`. A fast exit otherwise leaves an empty
+                    // buffer behind (the real-boot finding: a grep over a tiny
+                    // file raced its own drain).
+                    let readers = self
+                        .readers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(handle);
+                    if let Some(readers) = readers {
+                        for reader in readers {
+                            let _ = reader.join();
+                        }
+                    }
                     let exit_code = status.code();
                     let signal = exit_code.is_none().then(|| "SIGKILL".to_owned());
                     let mut reply = json!({ "settled": true });
@@ -1564,6 +1591,12 @@ mod tests {
 
         fn subprocess_dispose(&self, handle: &str) -> Result<(), String> {
             self.children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(handle);
+            // A disposed handle's readers end on pipe EOF once the child is
+            // reaped; dropping the handles here keeps the map from growing.
+            self.readers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(handle);

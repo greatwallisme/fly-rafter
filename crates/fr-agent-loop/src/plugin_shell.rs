@@ -1278,8 +1278,13 @@ fn dispatch_lifecycle(
             Role::Child => dispose_local_session(state, payload),
             _ => parent_dispose_arm(state, payload),
         }),
-        METHOD_FOLD | METHOD_FOLD_INBOX => Some(crate::fold_endpoint::serve(method, payload)),
+        METHOD_FOLD | METHOD_FOLD_INBOX | crate::model_selection::METHOD_FOLD_MODEL_SELECTION => {
+            Some(crate::fold_endpoint::serve(method, payload))
+        }
         METHOD_VIEW_INBOX => Some(crate::fold_endpoint::serve_view(payload)),
+        crate::model_selection::METHOD_VIEW_MODEL_SELECTION => {
+            Some(crate::fold_endpoint::serve_model_selection_view(payload))
+        }
         _ => None,
     }
 }
@@ -2278,7 +2283,11 @@ unsafe extern "C" fn setup(
         eprintln!("fr-agent-loop: grant session-projections <- agent failed: {error:?}");
         return std::ptr::null_mut();
     }
-    for registration in crate::fold_endpoint::registrations(METHOD_FOLD, METHOD_FOLD_INBOX) {
+    for registration in crate::fold_endpoint::registrations(
+        METHOD_FOLD,
+        METHOD_FOLD_INBOX,
+        crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+    ) {
         let Ok(bytes) = serde_json::to_vec(&registration) else {
             return std::ptr::null_mut();
         };
@@ -2300,7 +2309,12 @@ unsafe extern "C" fn setup(
     // share one global session service, so the re-activation rides the
     // idempotent ensure arm: the redundant declaration never surfaces as
     // a failed require (the 2026-11-08 real-run noise finding).
-    let declare = serde_json::json!({ "types": ["agent/inbox/spliced"] });
+    // `model/selection` joins the same declare (the fold's own event); the
+    // append comes from the web `selectModel` adapter, so this activation
+    // owns only the vocabulary row for the read path.
+    let declare = serde_json::json!({
+        "types": ["agent/inbox/spliced", fr_wire::event::event_type::MODEL_SELECTION],
+    });
     if let Ok(bytes) = serde_json::to_vec(&declare)
         && let Err(_error) = outbound.require(
             fr_wire::services::session_persistence::SERVICE_NAME,
@@ -2736,7 +2750,11 @@ mod tests {
                     && *method == fr_wire::services::session_projections::METHOD_REGISTER
             })
             .collect();
-        assert_eq!(registers.len(), 2, "exactly two projection registrations");
+        assert_eq!(
+            registers.len(),
+            3,
+            "exactly three projection registrations (turnBoundary, inbox, modelSelection)"
+        );
         let rows: Vec<serde_json::Value> = registers
             .iter()
             .map(|(_, _, payload)| serde_json::from_slice(payload).expect("register payload json"))
@@ -2752,6 +2770,21 @@ mod tests {
         assert_eq!(
             rows[1]["fold"],
             serde_json::json!({"service": "agent", "method": super::METHOD_FOLD_INBOX})
+        );
+        assert_eq!(rows[2]["key"], "modelSelection");
+        assert_eq!(
+            rows[2]["fold"],
+            serde_json::json!({
+                "service": "agent",
+                "method": crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+            })
+        );
+        assert_eq!(
+            rows[2]["view"],
+            serde_json::json!({
+                "service": "agent",
+                "method": crate::model_selection::METHOD_VIEW_MODEL_SELECTION,
+            })
         );
     }
 

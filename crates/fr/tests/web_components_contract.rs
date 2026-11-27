@@ -1632,3 +1632,310 @@ fn the_attachment_failure_copy_maps_the_dsh_codes() {
         "the FILE_NOT_STAGED line is the dsh zh text"
     );
 }
+
+// ---------------------------------------------------------------------------
+// W6-b: the slash surfaces (REQ-FR-WEB-W6B)
+// ---------------------------------------------------------------------------
+
+/// The trigger core carries the dsh word-boundary rules verbatim: the URL
+/// scheme carve-out, the double-slash carve-out, the `@` shared grammar, and
+/// the three guard tiers. The vitest face (`tests/components/slash.test.ts`)
+/// drives the behavior; this probe pins the rules are present at all.
+#[test]
+fn the_slash_trigger_core_carries_the_dsh_word_boundary_rules() {
+    let detect = read_web("src/components/slash/detect.ts");
+    for anchor in [
+        // the two URL carve-outs
+        "if (prev === '/') return false",
+        "if (prev === ':' && index >= 2 && !WHITESPACE.test(draft.charAt(index - 2))) return false",
+        // the shared `@` grammar (quoted opens first)
+        "/(?:^|\\s)(@\"([^\"]*))$/u",
+        "/(?:^|\\s)(@([^\\s]*))$/u",
+        // the three guard tiers
+        "if (guard.tier === 'frozen') return null",
+        "if (guard.tier === 'claimed') continue",
+        // the position split
+        "position: draft.search(/\\S/u) === start ? 'leading' : 'inline'",
+    ] {
+        assert!(detect.contains(anchor), "the trigger core carries {anchor}");
+    }
+}
+
+/// The menu reducer is the dsh `menuReduce`: generation-gated settlements,
+/// stale-while-revalidate on a new hit, auto-close on every-ready-empty,
+/// cross-group move, and ready-only hover.
+#[test]
+fn the_slash_menu_reducer_carries_the_dsh_reduction_rules() {
+    let menu = read_web("src/components/slash/menu.ts");
+    for anchor in [
+        "export const MENU_CLOSED",
+        "export function seedGroups",
+        "export function menuReduce",
+        "if (!state.open || event.generation !== state.generation) return state",
+        "groups: state.groups.map(group => ({ ...group, status: 'pending' as const }))",
+        "if (allReadyEmpty(groups)) return closed(state)",
+        "(at + event.dir + order.length) % order.length",
+        "const target = validHighlight(",
+    ] {
+        assert!(menu.contains(anchor), "the menu reducer carries {anchor}");
+    }
+}
+
+/// The catalogue synthesis keeps the dsh two sections in usage order, the
+/// localized built-in faces, and the collision-throws rule.
+#[test]
+fn the_slash_catalogue_carries_the_dsh_sections_and_collision() {
+    let catalogue = read_web("src/components/slash/catalogue.ts");
+    for anchor in [
+        "export const SECTION_ROWS",
+        "add: ['file', 'goal', 'plan', 'feedback']",
+        "commands: ['compact', 'permission', 'model', 'export']",
+        "collides with a host command",
+        "export function sectionRows",
+        "export function composeCandidates",
+        // the localized zh faces (dsh `locales.ts`)
+        "label: '目标'",
+        "label: '下载日志'",
+        "token: '导出'",
+    ] {
+        assert!(catalogue.contains(anchor), "the catalogue carries {anchor}");
+    }
+}
+
+/// The pick paths keep the three dsh columns: the attachment refusal text,
+/// the typed-spelling claim token, and the catalogue-name submit line.
+#[test]
+fn the_slash_pick_paths_carry_the_dsh_three_columns() {
+    let pick = read_web("src/components/slash/pick.ts");
+    for anchor in [
+        "不接受附件，请先移除附件",
+        "export function pickFromMenu",
+        "export function claimAtSpace",
+        "export function matchEnter",
+        "return leadingClaim(descriptor, typedName)",
+        "function resolveTyped",
+    ] {
+        assert!(pick.contains(anchor), "the pick paths carry {anchor}");
+    }
+}
+
+/// The `@` grammar mirrors dsh `formatFileMention` and the row composition
+/// keeps the child-session ordering plus the drill/settle split.
+#[test]
+fn the_reference_grammar_and_rows_carry_the_dsh_shapes() {
+    let at = read_web("src/components/reference/at-token.ts");
+    for anchor in [
+        "export function formatFileMention",
+        "if (/[\\u0000-\\u001F\\u007F-\\u009F\"]/u.test(path)) return undefined",
+        "if (candidate.kind === 'directory') return `@\"${path}`",
+        "export function composeReferenceRows",
+        "export function pickReference",
+        "export function crumbsFor",
+        "if (!drilled) return undefined",
+        "continue: true",
+    ] {
+        assert!(at.contains(anchor), "the reference source carries {anchor}");
+    }
+}
+
+/// The popupSelect shell keeps the dsh focus/keys contract and the
+/// unselectable failure row.
+#[test]
+fn the_model_popup_shell_carries_the_dsh_popup_contract() {
+    let popup = read_web("src/components/slash/popup.ts");
+    for anchor in [
+        "export class PopupController",
+        "export const POPUP_CLOSED",
+        "export function filterOptions",
+        "export function initialHighlight",
+        "export function groupOptions",
+    ] {
+        assert!(popup.contains(anchor), "the popup shell carries {anchor}");
+    }
+    let view = read_web("src/components/ModelSelect.tsx");
+    for anchor in [
+        // the sample shell classes
+        "cmdSelect",
+        "cmdSearch",
+        "cmdRow",
+        "cmdDetail",
+        "cmdCheck",
+        "cmdStatus",
+        // the held-focus keys
+        "case 'Escape':",
+        "case 'Tab':",
+        "searchRef.current?.focus()",
+        // a failure row never settles a selection
+        "if (option.group === undefined) return",
+    ] {
+        assert!(view.contains(anchor), "the popup view carries {anchor}");
+    }
+}
+
+/// The `/model` directory reads the catalogue and submits through
+/// `session.selectModel`; its current value is `projected.next ?? default`
+/// with no third fallback.
+#[test]
+fn the_model_directory_reads_the_catalogue_and_selects() {
+    let directory = read_web("src/api/model-directory.ts");
+    for anchor in [
+        "session/modelCatalog",
+        "session/selectModel",
+        "export function currentSelection",
+        "if (projected?.next !== undefined && projected.next !== null) return projected.next",
+        "if (catalog !== undefined && catalog.default !== null) return catalog.default",
+        "return null",
+        "目录加载失败",
+    ] {
+        assert!(
+            directory.contains(anchor),
+            "the model directory carries {anchor}"
+        );
+    }
+    let backends = read_web("src/api/commands.ts");
+    for anchor in ["commands/list", "invalidate"] {
+        assert!(
+            backends.contains(anchor),
+            "the command catalogue carries {anchor}"
+        );
+    }
+    let refs = read_web("src/api/references.ts");
+    for anchor in [
+        "fileReferences/list",
+        "sessionReferenceResolver/remoteExportCandidates",
+        "onDegraded",
+    ] {
+        assert!(refs.contains(anchor), "the reference api carries {anchor}");
+    }
+}
+
+/// The menu surface renders the sample `slashMenu` family, and the composer
+/// mounts it in the sample `overlayAnchor` seat with the sample placeholder.
+#[test]
+fn the_slash_surface_carries_the_sample_slash_menu_anchors() {
+    let menu = read_web("src/components/SlashMenu.tsx");
+    for anchor in [
+        "className=\"slashMenu\"",
+        "className=\"slashViewport\"",
+        "role=\"listbox\"",
+        "slashItemIcon",
+        "slashItemName",
+        "slashItemAlias",
+        "slashItemDesc",
+        "slashSectionTitle",
+    ] {
+        assert!(menu.contains(anchor), "the slash menu carries {anchor}");
+    }
+    let composer = read_web("src/components/Composer.tsx");
+    for anchor in [
+        "overlayAnchor",
+        "SlashMenu",
+        "ModelSelect",
+        // the keyboard arbitration order: the open surface first
+        "menu.session.arbitrate(",
+        "menu.session.adjudicateEnter(",
+    ] {
+        assert!(composer.contains(anchor), "the composer carries {anchor}");
+    }
+    let styles = read_web("src/styles/composer-slash.css");
+    for anchor in [
+        "slashCrumbs",
+        "slashCrumb",
+        "cmdViewport",
+        "cmdGroupTitle",
+        "cmdError",
+    ] {
+        assert!(
+            styles.contains(anchor),
+            "the supplementary sheet carries {anchor}"
+        );
+    }
+}
+
+/// The wiring that makes the surfaces live: the pipeline-owned drill fact
+/// (a typed slash query publishes no breadcrumb), the `/file` action opening
+/// the composer's own picker, the `commands/change` cache drop, and the
+/// durable `modelSelection` projection reaching the directory on its first
+/// open. Each was a dead path the first transcription left dangling.
+#[test]
+fn the_slash_surfaces_are_wired_end_to_end() {
+    // The drilled fact is threaded, not inferred from `query.includes('/')`:
+    // the reference source reads the flag the pipeline threads.
+    let source = read_web("src/components/reference/source.ts");
+    assert!(
+        source.contains("crumbsFor(hit.query, hit.quoted, drilled)"),
+        "the reference header reads the threaded drill fact"
+    );
+    assert!(
+        !source.contains("hit.query.includes('/')"),
+        "the reference header never infers drill from the query text"
+    );
+    // The session records the drill before the composer re-tracks, and clears
+    // it when the menu closes.
+    let session = read_web("src/components/slash/session.ts");
+    assert!(
+        session.contains("this.drilled = true"),
+        "the drill pick records the pipeline-owned fact"
+    );
+    assert!(
+        session.contains("source.header?.({ ...hit }, this.drilled)"),
+        "the header poll threads the drill fact"
+    );
+    // `/file` runs its own action (open the composer's file picker), not a
+    // silent no-op.
+    let hook = read_web("src/components/slash/use-slash.ts");
+    assert!(
+        hook.contains("else if (name === 'file') pickFilesRef.current?.()"),
+        "the /file contribution opens the composer's picker"
+    );
+    assert!(
+        hook.contains("created.applyProjection(projectionRef.current.value)"),
+        "a directory created after a projection frame is seeded from it"
+    );
+    let composer = read_web("src/components/Composer.tsx");
+    assert!(
+        composer.contains("bindPickFiles"),
+        "the composer binds the /file picker"
+    );
+    // The App drops the catalogue on `commands/change` and forwards the
+    // selected session's `modelSelection` projection.
+    let app = read_web("src/App.tsx");
+    for anchor in [
+        "client.events.subscribe('commands/change'",
+        "slash.invalidateCommands(",
+        "useProjection(selectedId, 'modelSelection')",
+        "slash.applyProjection(selectedId, modelSelection)",
+    ] {
+        assert!(app.contains(anchor), "the App wiring carries {anchor}");
+    }
+}
+
+/// The web bundle turns the `web-commands` switch on for the commands row, so
+/// the Web-only `/export` row registers there and the TUI bundle (which never
+/// sets it) stays at the five core commands (REQ-FR-WEB-W6B-5).
+#[test]
+fn the_web_bundle_turns_the_web_commands_switch_on() {
+    let web =
+        std::fs::read_to_string(repo_root().join("crates/fr-config/src/bundles/web/fr.patch.yml"))
+            .expect("the web bundle patch reads");
+    // The commands row is the only one that names fr-commands; the switch must
+    // sit in its config block (the next `- id:` line closes the row).
+    let row_start = web
+        .find("name: fr-commands")
+        .expect("the web bundle mounts the commands row");
+    let row = &web[row_start..];
+    let row_end = row.find("\n    - id:").unwrap_or(row.len());
+    let row = &row[..row_end];
+    assert!(
+        row.contains("web-commands: true"),
+        "the web commands row turns the export switch on: {row}"
+    );
+    // The TUI bundle has no such switch, so `/export` never registers there.
+    let tui =
+        std::fs::read_to_string(repo_root().join("crates/fr-config/src/bundles/tui/fr.patch.yml"))
+            .expect("the tui bundle patch reads");
+    assert!(
+        !tui.contains("web-commands"),
+        "the tui bundle leaves the export switch off"
+    );
+}

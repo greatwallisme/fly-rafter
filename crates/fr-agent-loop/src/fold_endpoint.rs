@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::inbox::{self, InboxState};
 use crate::loop_inbox::EVENT_INBOX_SPLICED;
+use crate::model_selection;
 use crate::turn_boundary::{self, TurnBoundaryState};
 
 /// The registration rows the setup face posts to the relay
@@ -30,9 +31,13 @@ use crate::turn_boundary::{self, TurnBoundaryState};
 /// `inbox` declares dsh's `view: state => state`; `turnBoundary` declares
 /// no wire at all (dsh `turnBoundaryProjectionDefinition` has no `wire`
 /// field), so it registers without a view endpoint and no delivery edge
-/// serves it.
+/// serves it. `modelSelection` declares the dsh `{lastUsed, next}` view.
 #[must_use]
-pub fn registrations(method_fold: u32, method_fold_inbox: u32) -> Vec<Value> {
+pub fn registrations(
+    method_fold: u32,
+    method_fold_inbox: u32,
+    method_fold_model_selection: u32,
+) -> Vec<Value> {
     [
         (
             turn_boundary::PROJECTION_KEY,
@@ -45,6 +50,12 @@ pub fn registrations(method_fold: u32, method_fold_inbox: u32) -> Vec<Value> {
             inbox::STATE_VERSION,
             method_fold_inbox,
             Some(crate::agent_service::METHOD_VIEW_INBOX),
+        ),
+        (
+            model_selection::PROJECTION_KEY,
+            model_selection::STATE_VERSION,
+            method_fold_model_selection,
+            Some(model_selection::METHOD_VIEW_MODEL_SELECTION),
         ),
     ]
     .into_iter()
@@ -63,6 +74,25 @@ pub fn registrations(method_fold: u32, method_fold_inbox: u32) -> Vec<Value> {
         row
     })
     .collect()
+}
+
+/// Serves one view call (`inbox`'s `view: state => state`, and
+/// `modelSelection`'s `{lastUsed, next}` projection over the same input).
+///
+/// # Errors
+///
+/// The payload decode refusal when the request carries no object, or a
+/// model-selection state the decoder refuses.
+pub fn serve_model_selection_view(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let request: Value = serde_json::from_slice(payload)
+        .map_err(|error| format!("view payload must be JSON: {error}"))?;
+    let Some(state) = request.get("state").filter(|value| !value.is_null()) else {
+        return serde_json::to_vec(&json!({}))
+            .map_err(|error| format!("view reply encode failed: {error}"));
+    };
+    let decoded = model_selection::decode_state(state)?;
+    let reply = json!({ "value": model_selection::view(&decoded) });
+    serde_json::to_vec(&reply).map_err(|error| format!("view reply encode failed: {error}"))
 }
 
 /// Serves one view call (the `inbox` unit's `view: state => state`).
@@ -92,9 +122,10 @@ pub fn serve_view(payload: &[u8]) -> Result<Vec<u8>, String> {
 /// rejected persisted splice (the dsh verbatim `invalid persisted
 /// inbox splice at session seq N` text).
 pub fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let turn_boundary_fold = match method {
-        crate::agent_service::METHOD_FOLD => true,
-        crate::agent_service::METHOD_FOLD_INBOX => false,
+    let kind = match method {
+        crate::agent_service::METHOD_FOLD => FoldKind::TurnBoundary,
+        crate::agent_service::METHOD_FOLD_INBOX => FoldKind::Inbox,
+        model_selection::METHOD_FOLD_MODEL_SELECTION => FoldKind::ModelSelection,
         other => return Err(format!("unknown fold method {other}")),
     };
     let request: Value = serde_json::from_slice(payload)
@@ -105,13 +136,51 @@ pub fn serve(method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "fold payload requires an events array".to_owned())?;
     let seed = request.get("seed").filter(|value| !value.is_null());
     let from_seq = request.get("fromSeq").and_then(Value::as_i64);
-    let state = if turn_boundary_fold {
-        fold_turn_boundary_rows(seed, from_seq, events)?
-    } else {
-        fold_inbox_rows(seed, from_seq, events)?
+    let state = match kind {
+        FoldKind::TurnBoundary => fold_turn_boundary_rows(seed, from_seq, events)?,
+        FoldKind::Inbox => fold_inbox_rows(seed, from_seq, events)?,
+        FoldKind::ModelSelection => fold_model_selection_rows(seed, from_seq, events)?,
     };
     let reply = json!({ "state": state });
     serde_json::to_vec(&reply).map_err(|error| format!("fold reply encode: {error}"))
+}
+
+/// The three activation-level projection units this crate folds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldKind {
+    /// `turnBoundary` (the turn boundary fold).
+    TurnBoundary,
+    /// `inbox` (the durable inbox splice fold).
+    Inbox,
+    /// `modelSelection` (the durable model-selection fold).
+    ModelSelection,
+}
+
+fn fold_model_selection_rows(
+    seed: Option<&Value>,
+    from_seq: Option<i64>,
+    events: &[Value],
+) -> Result<Value, String> {
+    let mut state: model_selection::ModelSelectionState = seed
+        .map(model_selection::decode_state)
+        .transpose()?
+        .unwrap_or_default();
+    for row in events {
+        let event = decode_row(row)?;
+        if skip_row(event.seq.get(), from_seq) {
+            continue;
+        }
+        let data = match &event.data {
+            fr_wire::event::SessionEventData::Unknown(unknown) => {
+                Value::Object(unknown.data.clone())
+            }
+            fr_wire::event::SessionEventData::RequestHeader(header) => serde_json::to_value(header)
+                .map_err(|error| format!("modelSelection fold row encode: {error}"))?,
+            _ => continue,
+        };
+        state = model_selection::apply(&state, event.event_type(), &data);
+    }
+    Ok(model_selection::encode_state(&state))
 }
 
 fn fold_turn_boundary_rows(
@@ -195,7 +264,7 @@ fn decode_messages(rows: &[Value]) -> Result<Vec<fr_wire::message::Message>, Str
 
 #[cfg(test)]
 mod tests {
-    use super::{registrations, serve};
+    use super::{registrations, serve, serve_model_selection_view};
     use crate::agent_service::{METHOD_FOLD, METHOD_FOLD_INBOX};
     use crate::inbox;
     use crate::loop_inbox::EVENT_INBOX_SPLICED;
@@ -279,19 +348,88 @@ mod tests {
 
     #[test]
     fn registrations_carry_each_owns_endpoint() {
-        let rows = registrations(METHOD_FOLD, METHOD_FOLD_INBOX);
-        assert_eq!(rows.len(), 2);
+        let rows = registrations(
+            METHOD_FOLD,
+            METHOD_FOLD_INBOX,
+            crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+        );
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["key"], json!(turn_boundary::PROJECTION_KEY));
         assert_eq!(rows[0]["stateVersion"], json!(turn_boundary::STATE_VERSION));
         assert_eq!(
             rows[0]["fold"],
             json!({"service": "agent", "method": METHOD_FOLD})
         );
+        assert!(
+            rows[0].get("view").is_none(),
+            "turnBoundary declares no wire"
+        );
         assert_eq!(rows[1]["key"], json!(inbox::PROJECTION_KEY));
         assert_eq!(rows[1]["stateVersion"], json!(inbox::STATE_VERSION));
         assert_eq!(
             rows[1]["fold"],
             json!({"service": "agent", "method": METHOD_FOLD_INBOX})
+        );
+        assert_eq!(
+            rows[2]["key"],
+            json!(crate::model_selection::PROJECTION_KEY)
+        );
+        assert_eq!(
+            rows[2]["stateVersion"],
+            json!(crate::model_selection::STATE_VERSION)
+        );
+        assert_eq!(
+            rows[2]["fold"],
+            json!({
+                "service": "agent",
+                "method": crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+            })
+        );
+        assert_eq!(
+            rows[2]["view"],
+            json!({
+                "service": "agent",
+                "method": crate::model_selection::METHOD_VIEW_MODEL_SELECTION,
+            })
+        );
+    }
+
+    /// The model-selection fold advances on the two event types the dsh
+    /// projection names, and its view answers `{lastUsed, next}`.
+    #[test]
+    fn the_model_selection_fold_and_view_agree() {
+        let rows = vec![
+            json!({ "seq": 1, "time": 1, "type": "model/selection",
+                "data": { "provider": "openai", "model": "gpt-x" } }),
+            json!({ "seq": 2, "time": 2, "type": "request/header",
+                "data": { "header": { "config": { "provider": "openai", "model": "gpt-x" } },
+                    "reason": "initial" } }),
+        ];
+        let request = fold_request(&rows, &Value::Null, &Value::Null);
+        let reply: Value = serde_json::from_slice(
+            &serve(
+                crate::model_selection::METHOD_FOLD_MODEL_SELECTION,
+                request.to_string().as_bytes(),
+            )
+            .expect("fold"),
+        )
+        .expect("reply decodes");
+        assert_eq!(
+            reply["state"]["lastUsed"],
+            json!({ "provider": "openai", "model": "gpt-x" })
+        );
+        assert!(
+            reply["state"]["pending"].is_null(),
+            "the header retired the pick"
+        );
+        let view_request = json!({ "state": reply["state"].clone() });
+        let viewed: Value = serde_json::from_slice(
+            &serve_model_selection_view(view_request.to_string().as_bytes()).expect("view"),
+        )
+        .expect("view decodes");
+        assert_eq!(
+            viewed["value"]["next"],
+            json!({ "provider": "openai", "model": "gpt-x" })
         );
     }
 

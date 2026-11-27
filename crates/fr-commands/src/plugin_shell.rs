@@ -189,12 +189,15 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
 
 unsafe extern "C" fn setup(
     host: *const HostExports,
-    _config: *const u8,
-    _config_len: usize,
+    config: *const u8,
+    config_len: usize,
 ) -> *mut std::os::raw::c_void {
     if host.is_null() {
         return std::ptr::null_mut();
     }
+    let Some(web_commands) = read_web_commands(config, config_len) else {
+        return std::ptr::null_mut();
+    };
     // SAFETY: the host exports pointer is valid for the duration of
     // `setup`; the vtable is copied by value (v3 contract).
     let host = unsafe { *host };
@@ -205,14 +208,43 @@ unsafe extern "C" fn setup(
     let mut executor = Executor::new(true);
     // One registration-change notification per built-in (the dsh
     // `commands/change` broadcast; the payload is empty).
-    if crate::builtins::register_builtins_with(executor.registry_mut(), || {
+    let on_change = || {
         link.emit(fr_wire::services::events::EVENT_COMMANDS_CHANGE, "{}");
-    })
-    .is_err()
-    {
+    };
+    let registered = if web_commands {
+        crate::builtins::register_builtins_with_web(executor.registry_mut(), on_change)
+    } else {
+        crate::builtins::register_builtins_with(executor.registry_mut(), on_change)
+    };
+    if registered.is_err() {
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(ShellState { link, executor })).cast::<std::os::raw::c_void>()
+}
+
+/// Reads the `web-commands` switch (absent config means the column is off,
+/// matching the TUI bundle where dsh mounts no `session-log-export`).
+///
+/// `None` (a refused read) declines activation: a config carrying the key
+/// with a non-boolean value is a deployment error, not a silent default.
+fn read_web_commands(config: *const u8, config_len: usize) -> Option<bool> {
+    let bytes: &[u8] = if config.is_null() {
+        b"null"
+    } else {
+        // SAFETY: the activation contract keeps `config` readable for this
+        // call; absent config arrives as null (the fr-ptc judgment).
+        unsafe { std::slice::from_raw_parts(config, config_len) }
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return None;
+    };
+    // The crate declares no fr-schema row (the config catalog records the
+    // `absent` dump status), so the one switch is read directly here.
+    match value.get("web-commands") {
+        None => Some(false),
+        Some(Value::Bool(flag)) => Some(*flag),
+        Some(_) => None,
+    }
 }
 
 unsafe extern "C" fn call(

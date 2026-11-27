@@ -14,13 +14,17 @@
  * releases them only after the backend accepts.
  */
 
-import { useRef, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX, type RefObject } from 'react'
 import type { ConnectionState } from '../state/app-store.ts'
 import { PlanChip } from './PlanChip.tsx'
 import { AttachmentRail } from './AttachmentRail.tsx'
 import type { DraftAttachment, DraftFileUpload, DraftRegistry } from '../api/drafts.ts'
 import type { ImageLimits } from '../api/prompt-attachments.ts'
 import { readClipboard } from './attachment-intake.ts'
+import { SlashMenu } from './SlashMenu.tsx'
+import { ModelSelect } from './ModelSelect.tsx'
+import type { MenuSession, MenuSnapshot } from './slash/session.ts'
+import type { PopupController, PopupState } from './slash/popup.ts'
 
 /** The composer's presentation inputs. */
 export interface ComposerProps {
@@ -55,6 +59,28 @@ export interface ComposerProps {
   }
   /** Whether a file drag is over the page right now (the overlay gate). */
   readonly dropActive?: boolean
+  /** The App-owned input element handle (the popup returns focus here). */
+  readonly inputRef?: RefObject<HTMLInputElement | null>
+  /** The trigger menu session (W6-b). Absent leaves the draft plain text. */
+  readonly menu?: {
+    readonly session: MenuSession
+    readonly snapshot: MenuSnapshot
+    /** A refusal the Enter adjudication raised (the composer surfaces it). */
+    readonly onRefused: (message: string) => void
+    /** Registers the composer's draft-span replacer (the session calls it on
+     * a pick; the composer owns its own `text` state). */
+    readonly bindReplaceSpan: (
+      replace: (span: { readonly start: number; readonly end: number }, value: string) => void,
+    ) => void
+    /** Registers the composer's file-picker (the `/file` contribution's
+     * action opens this composer's own file input). */
+    readonly bindPickFiles: (pick: () => void) => void
+  }
+  /** The popupSelect controller for the `/model` contribution (W6-b). */
+  readonly popup?: {
+    readonly controller: PopupController
+    readonly state: PopupState
+  }
 }
 
 /** The input card (`.inputBarRoot` face). */
@@ -74,6 +100,46 @@ export function Composer(props: ComposerProps): JSX.Element {
     || disconnected
     || props.prompting
   const attachments = props.attachments
+  const menu = props.menu
+  const popup = props.popup
+  // Feed every draft/caret change through the trigger menu (dsh `track`).
+  // The session owns the hit and the fetch. The guard mirrors the dsh
+  // `guardOf` tiers: an open popup or a submit in flight freezes both
+  // triggers (dsh treats `adjudicating`/`submitting` as `frozen`), so typing
+  // mid-submit never re-opens the menu the submission closed.
+  const track = (value: string, caret: number): void => {
+    if (props.menu === undefined) return
+    const frozen = (props.popup?.state.open ?? false) || props.prompting
+    const guard = frozen ? { tier: 'frozen' as const } : { tier: 'plain' as const }
+    props.menu.session.track(value, caret, guard)
+  }
+  // Replace one trigger span in the draft and put the caret at its end
+  // (dsh `slash/input-insert-text` / `insert-reference`; the span CAS is the
+  // session's hit, which this mirror simply applies).
+  const replaceSpan = (span: { readonly start: number; readonly end: number }, value: string): void => {
+    const next = text.slice(0, span.start) + value + text.slice(span.end)
+    setText(next)
+    const caret = span.start + value.length
+    queueMicrotask(() => {
+      const input = inputRef.current
+      if (input === null) return
+      input.setSelectionRange(caret, caret)
+      track(next, caret)
+    })
+  }
+  // Hand the session this composer's span replacer (it owns `text`, the
+  // session only computes the replacement text and the caret).
+  const bindReplaceSpan = props.menu?.bindReplaceSpan
+  useEffect(() => {
+    bindReplaceSpan?.(replaceSpan)
+  })
+  // The `/file` contribution opens this composer's own file input (dsh
+  // `ui-conversation`'s file action `pickFiles`); bound once, the handler
+  // reads the live ref at call time.
+  const bindPickFiles = props.menu?.bindPickFiles
+  useEffect(() => {
+    bindPickFiles?.(() => { fileInputRef.current?.click() })
+  })
   const railItems = attachments === undefined
     ? []
     : attachments.drafts.map((draft) => ({
@@ -105,6 +171,41 @@ export function Composer(props: ComposerProps): JSX.Element {
                 event.target.value = ''
               }}
             />
+            <div className="overlayAnchor" data-overlay-anchor="">
+              {menu !== undefined
+                ? (
+                    <SlashMenu
+                      menu={menu.snapshot.menu}
+                      groupTitles={menu.snapshot.groupTitles}
+                      crumbs={menu.snapshot.crumbs}
+                      onPick={(source, index, action) => { menu.session.pick(source, index, action) }}
+                      onCrumb={(source, index) => { menu.session.pickCrumb(source, index) }}
+                      onHover={(source, index) => { menu.session.hover(source, index) }}
+                    />
+                  )
+                : null}
+              {popup !== undefined
+                ? (
+                    <ModelSelect
+                      state={popup.state}
+                      onSearch={(value) => { popup.controller.setSearch(value) }}
+                      onMove={(direction) => { popup.controller.move(direction) }}
+                      onHighlight={(index) => { popup.controller.highlight(index) }}
+                      onSelect={() => { void popup.controller.select() }}
+                      onDismiss={() => { popup.controller.close({ focusComposer: true }) }}
+                      onRetry={() => { popup.controller.retry() }}
+                      labels={{
+                        searchPlaceholder: '搜索模型…',
+                        searchAria: '筛选选项',
+                        loading: '正在加载选项…',
+                        applying: '正在应用…',
+                        empty: '无选项',
+                        retry: '重试',
+                      }}
+                    />
+                  )
+                : null}
+            </div>
             <div className="inputScroll">
               <div className="inputGrow">
                 <input
@@ -115,7 +216,10 @@ export function Composer(props: ComposerProps): JSX.Element {
                   aria-multiline
                   aria-label="消息输入"
                   value={text}
-                  onChange={(event) => { setText(event.target.value) }}
+                  onChange={(event) => {
+                    setText(event.target.value)
+                    track(event.target.value, event.target.selectionStart ?? event.target.value.length)
+                  }}
                   onCompositionStart={() => { setComposing(true) }}
                   onCompositionEnd={() => { setComposing(false) }}
                   onPaste={(event) => {
@@ -137,12 +241,47 @@ export function Composer(props: ComposerProps): JSX.Element {
                     // The sample's IME guard: a conversion-confirming Enter
                     // commits the candidate, it never posts the prompt.
                     if (composing || event.nativeEvent.isComposing) return
-                    if (event.key === 'Enter' && !event.shiftKey) {
+                    const key = event.key
+                    const shift = event.shiftKey
+                    // The open surface owns the keyboard first: the menu's
+                    // arrows/Tab/Escape/Enter settle rows, the popup's own
+                    // handler owning its keys (it holds focus, so this only
+                    // matters for the menu).
+                    if (menu !== undefined && key !== 'Enter') {
+                      const verb = key === 'ArrowUp'
+                        ? 'up'
+                        : key === 'ArrowDown'
+                          ? 'down'
+                          : key === 'Escape'
+                            ? 'escape'
+                            : key === 'Tab' ? (shift ? 'tabBack' : 'tab') : undefined
+                      if (verb !== undefined && menu.session.arbitrate(verb, false)) {
+                        event.preventDefault()
+                        return
+                      }
+                    }
+                    if (key === 'Enter' && !shift) {
                       event.preventDefault()
-                      if (!disabled) {
+                      if (disabled) return
+                      if (menu === undefined) {
                         props.onPrompt(text)
                         setText('')
+                        return
                       }
+                      if (menu.session.arbitrate('enter', false)) return
+                      const attachmentsCount = attachments?.drafts.length ?? 0
+                      void menu.session.adjudicateEnter(text, attachmentsCount).then((consumed) => {
+                        if (consumed) {
+                          setText('')
+                          return
+                        }
+                        props.onPrompt(text)
+                        setText('')
+                      }, (error: unknown) => {
+                        // A refused submission (the attachment refusal) leaves
+                        // the draft and attachments intact.
+                        menu.onRefused(error instanceof Error ? error.message : String(error))
+                      })
                     }
                   }}
                 />

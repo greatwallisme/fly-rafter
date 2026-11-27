@@ -2,6 +2,7 @@
 //! The five built-in commands and their shared service-call helpers.
 
 pub mod compact;
+pub mod export;
 pub mod feedback;
 pub mod goal;
 pub mod permission;
@@ -111,7 +112,11 @@ pub fn send_user_message(
     .map(|_| ())
 }
 
-/// Every built-in definition, in registration order.
+/// Every built-in definition, in registration order (the core five).
+///
+/// `/export` is not here: dsh mounts it in the web-app bundle only
+/// (`packages/bundle/web-app/cordis.patch.yml:76`), so it joins the
+/// global layer through [`register_builtins_with_web`]'s switch.
 #[must_use]
 pub fn definitions() -> Vec<CommandDefinition> {
     vec![
@@ -123,6 +128,14 @@ pub fn definitions() -> Vec<CommandDefinition> {
     ]
 }
 
+/// Every built-in definition including the Web-only rows.
+#[must_use]
+pub fn definitions_with_web() -> Vec<CommandDefinition> {
+    let mut definitions = definitions();
+    definitions.push(export::definition());
+    definitions
+}
+
 /// Registers every built-in into the global layer, calling `on_change`
 /// once per successful registration (the `commands/change` broadcast).
 ///
@@ -131,9 +144,29 @@ pub fn definitions() -> Vec<CommandDefinition> {
 /// A duplicate or validation refusal.
 pub fn register_builtins_with(
     registry: &mut Registry,
+    on_change: impl FnMut(),
+) -> Result<(), String> {
+    register_with(registry, definitions(), on_change)
+}
+
+/// Registers the built-ins with the web-only rows included.
+///
+/// # Errors
+///
+/// A duplicate or validation refusal.
+pub fn register_builtins_with_web(
+    registry: &mut Registry,
+    on_change: impl FnMut(),
+) -> Result<(), String> {
+    register_with(registry, definitions_with_web(), on_change)
+}
+
+fn register_with(
+    registry: &mut Registry,
+    definitions: Vec<CommandDefinition>,
     mut on_change: impl FnMut(),
 ) -> Result<(), String> {
-    for definition in definitions() {
+    for definition in definitions {
         registry.register_global(definition)?;
         on_change();
     }
@@ -151,7 +184,7 @@ pub fn register_builtins(registry: &mut Registry) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    /// The built-in surface is exactly the five dsh commands — no
+    /// The core built-in surface is exactly the five dsh commands — no
     /// credential/login command exists (spec: TUI bundle 挂行与无命令面).
     #[test]
     fn credential_surface_tui_has_no_command() {
@@ -163,6 +196,27 @@ mod tests {
             names,
             vec!["goal", "compact", "feedback", "permission", "plan"],
             "no credential command joins the built-in surface"
+        );
+    }
+
+    /// The web surface appends exactly `/export` (the web-app bundle's
+    /// one command row).
+    #[test]
+    fn the_web_surface_appends_the_export_command() {
+        let names: Vec<String> = super::definitions_with_web()
+            .iter()
+            .map(|definition| definition.name.clone())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "goal",
+                "compact",
+                "feedback",
+                "permission",
+                "plan",
+                "export"
+            ]
         );
     }
 }

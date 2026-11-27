@@ -1,0 +1,135 @@
+/** The slash and reference menu surfaces (W6-b): the sample sheets carry the
+ * menu family (`composer.css:17-135`), this sheet adds only the rules the
+ * sample has no element for — the breadcrumb strip, skeleton rows, and the
+ * failure-row / retry affordances of the popupSelect shell.
+ *
+ * Every value below resolves through an existing token so the surfaces stay in
+ * the sample's elevation and typography families. The seventeen transcribed
+ * sample sheets are untouched (the byte-for-byte pin in
+ * `tests/sample-source.test.ts`).
+ */
+
+/* ---- slash menu additions ---- */
+
+.slashCrumbs {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px 3px 5px;
+  margin-bottom: 2px;
+  align-items: center;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.slashCrumb {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  padding: 2px 5px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.slashCrumb:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.slashCrumbCurrent,
+.slashCrumbCurrent:hover {
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: default;
+}
+
+.slashCrumbSep {
+  flex: none;
+  color: var(--dsw-alias-menu-icon);
+}
+
+.slashSkeleton {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+}
+
+.slashSkeleton > span {
+  height: 18px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-skeleton);
+  animation: fr-slash-skeleton 2s cubic-bezier(0.36, 0, 0.64, 1) infinite;
+}
+
+@keyframes fr-slash-skeleton {
+  0% { opacity: 1; }
+  40% { opacity: 0.6; }
+  80%, 100% { opacity: 1; }
+}
+
+.slashDrillChevron {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--dsw-radius-xs);
+  color: var(--dsw-alias-menu-icon);
+  cursor: pointer;
+}
+
+.slashDrillChevron:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ---- popupSelect shell additions ---- */
+
+.cmdViewport {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.cmdGroupTitle {
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.cmdLabel {
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdError {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 7px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+}
+
+.cmdRetry {
+  flex: none;
+  padding: 2px 6px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}

@@ -65,6 +65,7 @@ import { useAttachmentIntake } from './components/attachment-intake.ts'
 import { createFileUploadApi } from './api/upload.ts'
 import { DropOverlay } from './components/AttachmentRail.tsx'
 import { displayTitleOf } from './components/presentation.ts'
+import { useSlashSurfaces } from './components/slash/use-slash.ts'
 import { Toasts } from './components/Toasts.tsx'
 import type { WaterfallDelivery } from './transport/index.ts'
 
@@ -484,6 +485,42 @@ export function App(): JSX.Element {
     saveExportBlob(outcome.filename, outcome.blob)
   }, [])
 
+  // One `commands.execute` line (the slash menu's submit path). The result
+  // rides the unary reply: a matched line logs its lifecycle host-side, and
+  // the Web-only `/export` starts the ZIP download from this client's own
+  // request (dsh listens for `command/executed`; fr's reply already names the
+  // outcome, so no extra event face exists).
+  const executeCommandLine = useCallback(async (line: string) => {
+    const client = clientRef.current
+    const sessionId = appStore.getSnapshot().sessions.selectedId
+    if (client === undefined || sessionId === undefined) return
+    const rpc = createWebConnectionRpc()
+    try {
+      const interactions = createInteractionApi(rpc)
+      const reply = await interactions.commandsExecute({ agentId: sessionId, line })
+      if (reply === null) {
+        appStore.toast(`未知或格式错误的命令：${line}`)
+        return
+      }
+      const result = (reply as { readonly result?: { readonly kind?: string, readonly text?: string } }).result
+      const name = line.trim().startsWith('/')
+        ? line.trim().slice(1).split(/\s/u)[0]
+        : line.trim()
+      if (result?.kind === 'error') {
+        appStore.toast(result.text ?? `/${name} 执行失败`)
+        return
+      }
+      if (name === 'export' && result?.kind === 'success') {
+        await exportSession(sessionId)
+      } else if (result?.text !== undefined && result.text !== '') {
+        appStore.toast(result.text)
+      }
+    } catch (error) {
+      const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
+      appStore.toast(reason)
+    }
+  }, [exportSession])
+
   // The waterfall cards: one delivery handler routes approval/question by
   // event name; a delivery whose signal aborts settles its card unavailable.
   useEffect(() => {
@@ -633,6 +670,29 @@ export function App(): JSX.Element {
     selectedRow,
     useProjection(selectedRow?.origin === 'subagent' ? selectedId : undefined, 'subagent'),
   )
+  // The slash surfaces (W6-b): the trigger menu over the cached command
+  // catalogue plus the `@` reference source, and the `/model` popupSelect.
+  const composerInputRef = useRef<HTMLInputElement | null>(null)
+  const slash = useSlashSurfaces({
+    created,
+    inputRef: composerInputRef,
+    readOnly: readOnlyReason !== undefined,
+    executeCommandLine,
+  })
+  // A forwarded `commands/change` frame drops the warm command catalogue (the
+  // dsh `directory.invalidateAll`); the next `/` menu re-reads it.
+  useEffect(() => {
+    const client = clientRef.current
+    if (!created || client === undefined) return
+    return client.events.subscribe('commands/change', () => { slash.invalidateCommands(false) })
+  }, [created, slash.invalidateCommands])
+  // Forward the selected session's durable `modelSelection` projection (its
+  // `{lastUsed, next}` view) into the `/model` directory so the popup parks on
+  // the value the host actually uses (dsh `ModelDirectory.syncInputs`).
+  const modelSelection = useProjection(selectedId, 'modelSelection')
+  useEffect(() => {
+    if (modelSelection !== undefined) slash.applyProjection(selectedId, modelSelection)
+  }, [modelSelection, selectedId, slash.applyProjection])
   // The intake hook owns the document drop listeners and the overlay state.
   // One predicate for both the drop listener and the overlay: dsh passes
   // `disabled={!canAcceptDrop}` to the overlay, so an invitation must never
@@ -773,6 +833,19 @@ export function App(): JSX.Element {
                     onPrompt={(text) => { void submitPrompt(text) }}
                     onCancel={() => { void cancelRun() }}
                     attachments={attachmentSeat}
+                    inputRef={composerInputRef}
+                    menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
+                      ? undefined
+                      : {
+                          session: slash.menuSession,
+                          snapshot: slash.menuSnapshot,
+                          onRefused: (message) => { appStore.toast(message) },
+                          bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
+                          bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
+                        }}
+                    popup={slash.popupState === undefined || slash.popupController === undefined
+                      ? undefined
+                      : { controller: slash.popupController, state: slash.popupState }}
                   />
                 )}
             </div>

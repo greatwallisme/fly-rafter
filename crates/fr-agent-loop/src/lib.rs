@@ -24,6 +24,7 @@ pub mod fold_endpoint;
 pub mod inbox;
 pub mod llm_client;
 pub mod loop_inbox;
+pub mod model_selection;
 pub mod outbound;
 pub mod phase;
 pub mod plugin_shell;
