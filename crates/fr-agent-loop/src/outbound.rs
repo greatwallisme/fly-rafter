@@ -431,6 +431,43 @@ impl Outbound {
         }
     }
 
+    /// Hands one committed activation the right to address `realm` through its
+    /// own `realm_require`/`realm_audit` (ABI v10, D37).
+    ///
+    /// Only the realm's **owner** may call this — the call is made on the
+    /// activation that opened the realm. `target` resolves the same way
+    /// `grant` resolves its target; an uncommitted name answers
+    /// `STATUS_INACTIVE`. An empty `target` revokes every delegation of this
+    /// realm. The delegation is one-way and non-transitive and dies with this
+    /// activation; it widens *who may call* the realm, never *what the realm
+    /// exposes*.
+    ///
+    /// Registration, not communication: it makes no call into the delegatee
+    /// and does not participate in reentrancy detection, so it is callable
+    /// from any plugin thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host status on a non-OK terminal status (`realm_not_owned`
+    /// when this activation did not open the realm, `inactive_dependency` for
+    /// an uncommitted target). The face carries no detail document.
+    pub fn realm_delegate(&self, realm: u64, target: &str) -> Result<(), RequireError> {
+        // SAFETY: the copied vtable is live until this activation's `teardown`
+        // returns; the target bytes are valid for this call (the ABI's
+        // valid-for-this-call rule). Registration never blocks.
+        let status = unsafe {
+            (self.host.realm_delegate)(self.host.host_handle, realm, target.as_ptr(), target.len())
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(RequireError {
+                status,
+                detail: Vec::new(),
+            })
+        }
+    }
+
     /// Disposes one child this activation spawned (ABI v6, D33) and
     /// returns once the child's teardown has settled. Status-only like
     /// [`Self::grant`]; the failure cleanup leg of the parent lifecycle

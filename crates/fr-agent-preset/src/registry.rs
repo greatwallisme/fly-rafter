@@ -9,7 +9,24 @@
 //! engine uses (the boot-snapshot judgment: `EvalContext::process(true)`
 //! boot-same-source evaluation). The `plugins` child list stays as the
 //! boot-composed literal (the `!!js` conditions are evaluated facts at
-//! this point) — readDocument renders it, nothing mounts it (条 52(e)).
+//! this point) — readDocument renders it, nothing mounts it.
+//!
+//! Why nothing mounts it, re-confirmed 2026-11-29 against dougong 0.12.0
+//! (ABI v10): the kernel capability now exists (`realm_spawn` + config /
+//! `realm_audit` / `realm_delegate`, D36/D37), but a full classification of
+//! the four web preset lists (58 rows) finds **no plugin row that meets dsh's
+//! own agent-plane criterion**. dsh states it in
+//! `packages/bundle/web-app/cordis.patch.yml`: "a host row that injects a
+//! service is the criterion for host-plane ownership". 54 of the 58 rows
+//! carry inject edges (21 `fr-tools-builtin`, 16 injecting `agent`, 10
+//! `fr-shell`, 3 `fr-time-context`, 4 `fr-tools`) and the remaining 4 are the
+//! `preset-*` declaration rows themselves. `fr-compaction` / `fr-subagent` /
+//! `fr-ptc` inject `agent`, which the session realm's spawner
+//! (`fr-agent-loop`) provides — measured on the 0.12.0 tree, their calls to
+//! `agent` answer a deterministic `reentrancy_cycle` (they do not hang; that
+//! diagnostic landed in 0.11.0). So the child list stays read-only metadata
+//! because dsh's own judgment places these rows on the host plane, not
+//! because fr lacks the kernel ability. See PRD 19.2 条 52(e).
 
 use fr_config::{EvalContext, compose, load_optional_patches, parse_patch_lines};
 use serde_json::{Value, json};
