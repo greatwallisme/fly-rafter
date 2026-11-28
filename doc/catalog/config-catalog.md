@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55).
 
-Plugins: 42.
+Plugins: 43.
 
 ## `fr-acp`
 
@@ -417,6 +417,17 @@ Plugins: 42.
 | `project-root-markers` | array 或 null 或 表达式（!!js） | 否 | — | — | Directory entries that identify the project root while walking upward from the current working directory. |
 | `max-bytes` | number 或 null 或 表达式（!!js） | 否 | 65536.0 | — | UTF-8 byte cap for one rendered baseline or dynamic batch; non-positive or non-finite disables loading. |
 | `max-source-bytes` | number 或 null 或 表达式（!!js） | 否 | — | — | Maximum UTF-8 bytes read from one instruction file; larger files are ignored. |
+
+## `fr-time-context`
+
+- 配置行 id：`time-context`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `time-zone` | string 或 null 或 表达式（!!js） | 否 | — | — | Fallback display zone when the open turn has no unique browser zone; omitted uses the process zone. |
+| `refresh-interval-ms` | number 或 null 或 表达式（!!js） | 否 | 600000.0 | — | Minimum milliseconds between durable injections in one session; 0 injects at every eligible step. |
 
 ## `fr-tools`
 

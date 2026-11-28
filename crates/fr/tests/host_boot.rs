@@ -34,6 +34,7 @@ const EXPECTED_SERVICES: &[&str] = &[
     "guard-repeat-reminder",
     "session-persistence",
     "session-projections",
+    "time-context",
     "system-prompt",
     "tools",
     "shell",

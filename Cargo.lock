@@ -1823,6 +1823,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-time-context"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "jiff",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-timeout"
 version = "0.1.0"
 

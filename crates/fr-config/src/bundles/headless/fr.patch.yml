@@ -108,6 +108,13 @@
       name: fr-mcp-resources
     - id: ptc
       name: fr-ptc
+    # The request clock (the dsh `dsh-time-context` twin): one durable,
+    # source-attributed time reading per eligible step, throttled to one per
+    # ten minutes by default. Its `time-zone` fallback is the process zone,
+    # so the reading renders the local offset on every entry; a browser zone
+    # on the prompt overrides it (the web entry carries one).
+    - id: time-context
+      name: fr-time-context
     - id: subagent
       name: fr-subagent
       config:

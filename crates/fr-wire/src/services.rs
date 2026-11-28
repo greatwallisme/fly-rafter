@@ -923,6 +923,25 @@ pub mod session_title {
     pub const METHOD_VIEW_TITLE: u32 = 1707;
 }
 
+/// The `'time-context'` service face (owner crate `fr-time-context`).
+///
+/// The dsh `@deepseek-ai/dsh-time-context` twin: an opt-in request clock
+/// that appends a durable, source-attributed reading to eligible steps.
+/// The dsh package exposes no cross-plugin service — its whole surface is
+/// the `agent/pre-step` listener plus the `timeContext` projection — so
+/// this face carries only the describe echo and the fold endpoint the
+/// relay needs for cold reads.
+pub mod time_context {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "time-context";
+    /// Face metadata echo (`{name, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// The relay's fold selector for the `timeContext` projection
+    /// (dsh `stateVersion: 2`): `{header, inheritedEventCount, events}`
+    /// → `{state}`.
+    pub const METHOD_FOLD: u32 = 1800;
+}
+
 /// The `'permission-presets'` service face (owner crate
 /// `fr-permission-presets`).
 pub mod permission_presets {

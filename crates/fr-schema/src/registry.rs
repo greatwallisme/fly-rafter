@@ -711,6 +711,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-llm-anthropic", llm_provider_row("fr-llm-anthropic")),
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
+        ("fr-time-context", time_context_row()),
         ("fr-agent-default-model", agent_default_model_row()),
         ("fr-subagent", subagent_row()),
         ("fr-subagent-acp", subagent_acp_row()),
@@ -989,6 +990,33 @@ fn working_directory_row() -> Schema {
         "default-directory",
         "Absolute execution-world fallback directory; omitted values use the launch directory.",
     )])
+}
+
+/// The `fr-time-context` declaration (the dsh `dsh-time-context` Config
+/// 1:1, `packages/context/time-context/src/index.ts`): the fallback display
+/// zone and the durable-injection interval. Both keys are optional; the
+/// defaults live in the row so a composed row without a config still
+/// resolves to the dsh behaviour (process zone, ten minutes).
+///
+/// `refresh-interval-ms` is declared as a number with a `0` floor: dsh
+/// accepts any non-negative safe integer, and `0` is the documented
+/// "inject at every eligible step" value. The safe-integer ceiling is
+/// enforced by the activation (the dsh `Number.isSafeInteger` check),
+/// not by the rail, because the rail's number domain is f64.
+fn time_context_row() -> Schema {
+    object(vec![
+        optional_string_property(
+            "time-zone",
+            "Fallback display zone when the open turn has no unique browser zone; omitted uses the process zone.",
+        ),
+        number_property(
+            "refresh-interval-ms",
+            Some(0.0),
+            None,
+            600_000.0,
+            "Minimum milliseconds between durable injections in one session; 0 injects at every eligible step.",
+        ),
+    ])
 }
 
 /// The `fr-agent-default-model` declaration (dsh
@@ -2501,6 +2529,56 @@ mod tests {
         assert!(violations_empty(
             schema,
             &serde_json::json!({ "default-directory": "/repo" })
+        ));
+        assert!(
+            first_message(schema, &serde_json::json!({ "unknown": true })).contains("unknown"),
+            "a foreign key names the rail"
+        );
+    }
+
+    #[test]
+    fn time_context_rail_pins_the_zone_and_interval_keys() {
+        let schema = lookup("fr-time-context").expect("the time-context declaration");
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = schema
+        else {
+            panic!("the time-context declaration is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, ["time-zone", "refresh-interval-ms"]);
+        // Both keys are optional: the bare row resolves to the dsh
+        // behaviour (process zone, ten minutes).
+        assert!(violations_empty(schema, &serde_json::json!({})));
+        assert!(violations_empty(
+            schema,
+            &serde_json::json!({ "time-zone": "Asia/Shanghai", "refresh-interval-ms": 0 })
+        ));
+        // `0` is the documented every-step value, so the floor admits it.
+        let interval_default = properties
+            .iter()
+            .find(|property| property.name == "refresh-interval-ms")
+            .and_then(|property| match &property.schema {
+                Schema::Number { default, min, .. } => Some((*default, *min)),
+                _ => None,
+            })
+            .expect("the interval is a number property");
+        assert_eq!(
+            interval_default.0.map(crate::schema::Finite::get),
+            Some(600_000.0)
+        );
+        assert_eq!(interval_default.1, Some(0.0));
+        // A negative interval is refused by the rail floor (the dsh
+        // activation check narrows the same domain further).
+        assert!(!violations_empty(
+            schema,
+            &serde_json::json!({ "refresh-interval-ms": -1 })
         ));
         assert!(
             first_message(schema, &serde_json::json!({ "unknown": true })).contains("unknown"),

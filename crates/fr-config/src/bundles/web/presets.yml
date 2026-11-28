@@ -9,9 +9,15 @@
 # row (PRD 19.2 条 52: fr 同名插件行直接对位、dsh 独有件如实省行).
 #
 # Dropped dsh rows across all four files (the fr counterpart is absent):
-# persona, agent-instructions, time-context, skill-filesystem, tool-web,
-# tool-present, agent-tool-presentation (mode: ptc), tool-plugin-manager,
+# persona, agent-instructions, skill-filesystem, tool-web, tool-present,
+# agent-tool-presentation (mode: ptc), tool-plugin-manager,
 # tool-plugin-market, tool-cordis, workflow-ptc, tool-workflow.
+#
+# `time-context` keeps the dsh declaration: standard/ptc/cordis list it and
+# `minimal` does not. fr composes the plugin from the web bundle's own row
+# (PRD 19.2 条 52(e) — a preset's child list is read-only metadata, not a
+# runtime mount), so the list here records the dsh composition while the
+# row above decides what actually runs.
 # The `!!js` conditions on the bash/pwsh rows use the fr restricted
 # subset's `platform` word (cond.rs Expr::Platform = host_platform; the
 # dsh files say `process.platform === 'win32'` — same fact, the fr
@@ -32,6 +38,8 @@
         id: standard
         order: 1
         plugins:
+          - id: time-context
+            name: fr-time-context
           - id: tool-bash
             name: fr-shell
             disabled: !!js platform === 'windows'
@@ -95,6 +103,8 @@
         id: ptc
         order: 2
         plugins:
+          - id: time-context
+            name: fr-time-context
           - id: tool-bash
             name: fr-shell
             disabled: !!js platform === 'windows'
@@ -216,6 +226,8 @@
         id: cordis
         order: 4
         plugins:
+          - id: time-context
+            name: fr-time-context
           - id: tool-bash
             name: fr-shell
             disabled: !!js platform === 'windows'

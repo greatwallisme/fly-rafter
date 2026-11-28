@@ -1,0 +1,40 @@
+[package]
+name = "fr-time-context"
+description = "Fly Rafter request clock context plugin: the dsh time-context twin (durable per-step time readings with browser-zone policy and elapsed time)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Zero doctests in this crate; the harness's empty doctest stage trips the
+# cargo uplift race on the `cdylib, rlib` dependency's unhashed rlib path
+# (E0463 with 0 tests to run). Skipping the empty stage loses nothing.
+doctest = false
+
+[dependencies]
+# The activation-side config re-validation (PRD 6.3 dual-side check).
+fr-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# The cross-plugin wire vocabulary (the service face lives in
+# `fr_wire::services::time_context`; consumers depend on fr-wire, not on
+# this plugin's rlib — the release duplicate-export finding, 2026-11-14).
+fr-wire.workspace = true
+
+# Kernel family edge for the C-ABI dylib artifact (PRD 4.5): the plugin
+# shell links only dougong-abi across the kernel boundary.
+dougong-abi.workspace = true
+
+# The calendar layer (the fr-schedule Q16c-4A ruling): the bundled tzdb
+# keeps IANA zone resolution independent of the host's zoneinfo install,
+# and `static` pins the same table fr-schedule compiles against.
+jiff = { version = "0.2", features = ["static"] }
+
+[lints]
+workspace = true

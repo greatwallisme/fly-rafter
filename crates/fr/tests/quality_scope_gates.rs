@@ -97,6 +97,7 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "subprocess",
     "system-prompt",
     "terminals",
+    "time-context",
     "token-meter",
     "tools",
     "user-questions",

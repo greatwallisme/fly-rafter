@@ -1623,6 +1623,64 @@ impl LoopDriver {
     }
 
     /// Decodes a short-circuited `agent/pre-step` chain value (the dsh
+    /// Inserts the runtime-context snapshot where dsh's innermost tail puts
+    /// it when a kernel listener short-circuited the chain.
+    ///
+    /// The in-process `waterfall_pre_step` tail runs only on the identity
+    /// continuation (`reply == bytes`). A short-circuiting dylib listener
+    /// receives the batch, appends its own messages, and settles the
+    /// decision; the tail never ran, so the snapshot is missing from the
+    /// decision. `admit_step_inputs` would then commit it after the whole
+    /// batch, which reverses dsh's order (`[...claimed, context,
+    /// append...]`) because dsh's prepended listener appends to a batch
+    /// whose tail already carries the snapshot.
+    ///
+    /// The claimed prefix is the batch the listener received; every
+    /// message past it is a post-context append (a reading, a skill, an
+    /// instructions fold), so the snapshot lands between them.
+    fn insert_runtime_context_after_batch(
+        &self,
+        decision: PreStepDecision,
+        claimed: &[Message],
+        joined_sections: &str,
+        context_sections: &[fr_wire::message::ContextSnapshotSection],
+    ) -> PreStepDecision {
+        let PreStepDecision::Enter {
+            mut messages,
+            starts_request_series,
+        } = decision
+        else {
+            return decision;
+        };
+        // The identity-continuation chain is the only other route into this
+        // arm, and it already ran the tail, so an existing snapshot takes no
+        // second insertion.
+        if messages.iter().any(is_runtime_context_message) {
+            return PreStepDecision::Enter {
+                messages,
+                starts_request_series,
+            };
+        }
+        let Some(context) =
+            self.runtime_context
+                .project(joined_sections, context_sections, &self.next_id)
+        else {
+            return PreStepDecision::Enter {
+                messages,
+                starts_request_series,
+            };
+        };
+        // A listener appends after the batch it received, so the split is
+        // the claimed prefix length. A listener that rewrote the batch
+        // shorter than the prefix bounds the split at the batch itself.
+        let split = claimed.len().min(messages.len());
+        messages.insert(split, context);
+        PreStepDecision::Enter {
+            messages,
+            starts_request_series,
+        }
+    }
+
     /// `PreStepDecision` wire form: `{"kind":"reject"}` or
     /// `{"kind":"enter","messages":[...],"startsRequestSeries"?}`).
     fn decode_pre_step_decision(bytes: &[u8]) -> Result<PreStepDecision, DriverError> {
@@ -1714,7 +1772,22 @@ impl LoopDriver {
                 }),
             )
         } else {
-            Self::decode_pre_step_decision(&reply)?
+            let decision = Self::decode_pre_step_decision(&reply)?;
+            // The kernel chain short-circuited, so the in-process
+            // runtime-context tail (the innermost continuation in dsh's
+            // single waterfall) never ran. dsh's order is
+            // `[...claimed, context, reading]`: the prepended listener
+            // appends after a tail that has already put the snapshot in
+            // the batch. A short-circuiting listener appends its own
+            // messages after the batch it received, so every message past
+            // the claimed prefix is a post-context append and the snapshot
+            // belongs before them.
+            self.insert_runtime_context_after_batch(
+                decision,
+                &wire.messages,
+                &assembly.joined_sections,
+                &assembly.context_sections,
+            )
         };
         self.poll()?;
         // The skills pre-step transform (the 16f batch-2 service band):
