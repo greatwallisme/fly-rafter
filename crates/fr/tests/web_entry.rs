@@ -213,14 +213,40 @@ fn web_e2e_specs_cover_the_acceptance_surface() {
         chat.contains("mocked answer"),
         "the full-turn case asserts the streamed answer reaches the timeline"
     );
+    // W6-g: the timeline renders the streamed reasoning block (PRD 18.5 item 3),
+    // asserted in the real browser against the scripted provider's thinking
+    // burst.
+    assert!(
+        chat.contains(".reasoningRoot"),
+        "the full-turn case asserts the reasoning disclosure renders"
+    );
     let roster = read("web/tests/e2e/roster.spec.ts");
     for needle in [
         "#rightTerminal",
         ".schedMenu",
         "#viewSettings",
         "#sessionList",
+        // W6-g: the roster RPC face (every unary namespace answers over /api)
+        // and the fork/slash browser seats.
+        "every roster namespace answers over /api",
+        "sessionRowMenuTrigger",
+        "分叉会话",
+        ".slashMenu",
     ] {
         assert!(roster.contains(needle), "roster covers {needle}");
+    }
+    // W6-g: the roster probes must call the real namespaces whose inject gap was
+    // fixed (a regression to a dead `undeclared_dependency` face fails here).
+    for endpoint in [
+        "pluginInventory/list",
+        "pluginManager/listBundles",
+        "officeToPdf/getGeneration",
+        "directoryPicker/list",
+    ] {
+        assert!(
+            roster.contains(endpoint),
+            "the roster RPC probe covers {endpoint}"
+        );
     }
     let tls = read("web/tests/e2e/tls-proxy.spec.ts");
     for needle in ["--tls-cert", "--public-url", "--trusted-host"] {
@@ -1389,4 +1415,455 @@ fn web_assembly_serves_the_image_limits_read() {
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
+}
+
+// ---------------------------------------------------------------------------
+// §13 item 3: a web turn's session log carries the same event-type set and
+// per-event field-path set as the frozen dsh golden (the headless acceptance-3
+// cross-check, `golden_session.rs`, replayed through the web entry).
+//
+// The golden's dimensions are the tool-name set, the event-type set, and each
+// event type's field-path set; cross-type ordering and event counts are not
+// asserted (the golden's cli-mock flips reasoning effort at step 2, and the
+// host event pump seeds asynchronously). The web driver and the headless driver
+// run the same agent-loop over the same canonical path, so the same task must
+// produce the same shape.
+
+#[path = "common/mod.rs"]
+mod common;
+
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde_json::Value;
+
+/// The one task both the golden and this probe run (verbatim from the golden's
+/// prompt).
+const WEB_TASK_PROMPT: &str =
+    "Prove the product headless profile path with one real tool round trip.";
+
+/// The dsh golden's first exchange: one reasoning block and the bash tool call
+/// (the deepseek SSE `tool_use` shape), copied verbatim from `golden_session.rs`
+/// so the two runs drive the identical script.
+const WEB_TOOL_CALL_BODY: &str = ": ping
+
+event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Inspecting the task before the tool call.\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":0}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"cli-smoke-call\",\"name\":\"bash\",\"input\":{}}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"printf CLI_TOOL_ROUND_TRIP\\\",\\\"description\\\":\\\"Prove the CLI tool round trip.\\\"}\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":1}
+
+event: message_delta
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}
+
+event: message_stop
+data: {\"type\":\"message_stop\"}
+
+";
+
+/// The dsh golden's final answer after the tool result.
+const WEB_FINAL_BODY: &str = ": ping
+
+event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}
+
+event: content_block_start
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}
+
+event: content_block_delta
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CLI tool round trip complete: CLI_TOOL_ROUND_TRIP\"}}
+
+event: content_block_stop
+data: {\"type\":\"content_block_stop\",\"index\":0}
+
+event: message_delta
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}
+
+event: message_stop
+data: {\"type\":\"message_stop\"}
+
+";
+
+/// One scripted Messages provider for the web turn (the `golden_session`
+/// `MockMessages` shape: connection N receives `bodies[N]`, the auxiliary title
+/// request is rejected without consuming a scripted body).
+struct WebMockProvider {
+    stop: std::sync::Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    port: u16,
+}
+
+impl WebMockProvider {
+    fn spawn_scripted(bodies: Vec<&'static str>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the mock binds");
+        let port = listener.local_addr().expect("the mock addr").port();
+        listener
+            .set_nonblocking(true)
+            .expect("the mock goes nonblocking");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop_thread = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut served = 0_usize;
+            while !stop_thread.load(Ordering::Acquire) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let request = common::read_http_request(&mut stream);
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
+                        continue;
+                    }
+                    let body = bodies[served.min(bodies.len() - 1)];
+                    common::answer_scripted(&mut stream, body);
+                    served += 1;
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+            port,
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+impl Drop for WebMockProvider {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Protocol-declared subtrees the shape comparison excludes (copied from
+/// `golden_session.rs` so both faces share one exclusion set).
+const WEB_EXCLUDED_SUBTREES: &[&str] = &[
+    "data.header.config",
+    "data.header.adapterDefaults",
+    "data.header.tools",
+    "data.usage",
+    "data.stream[].chunk.usage",
+    "data.stream[].chunk.replayState",
+    "data.message.source.replayState",
+    "data.meta",
+];
+
+/// Optional per-event paths the golden does not carry (copied from
+/// `golden_session.rs`).
+const WEB_OPTIONAL_PATHS: &[&str] = &[
+    "data.contextWindow",
+    "data.systemPromptUpdate",
+    "data.startsSeries",
+    "data.interrupted",
+    "data.error",
+    "data.error.name",
+    "data.error.code",
+    "data.error.reason",
+    // The Web entry records the prompting caller on the user message source
+    // (dsh `session-controller/src/index.ts:480-486`: `rpcId: request.requestId`
+    // plus the optional `clientTimeZone`/`principal`). The golden is generated
+    // by the headless entry, which carries none of the three, so a web turn
+    // legitimately adds exactly these source paths — the entry difference, not
+    // a wire divergence.
+    "data.inserted[].source.rpcId",
+    "data.inserted[].source.clientTimeZone",
+    "data.inserted[].source.principal",
+    "data.source.rpcId",
+    "data.source.clientTimeZone",
+    "data.source.principal",
+];
+
+fn web_excluded(path: &str) -> bool {
+    WEB_EXCLUDED_SUBTREES
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}.")))
+        || path == "seq"
+        || path == "time"
+}
+
+fn web_walk(value: &Value, path: &str, out: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let child_path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if web_excluded(&child_path) {
+                    continue;
+                }
+                out.insert(child_path.clone());
+                web_walk(child, &child_path, out);
+            }
+        }
+        Value::Array(items) => {
+            let item_path = format!("{path}[]");
+            if items.is_empty() {
+                out.insert(item_path.clone());
+            }
+            for item in items {
+                web_walk(item, &item_path, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn web_shapes(
+    events: &[Value],
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut map: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for event in events {
+        let Some(event_type) = event.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        web_walk(event, "", map.entry(event_type.to_owned()).or_default());
+    }
+    map
+}
+
+fn web_tool_names(events: &[Value]) -> std::collections::BTreeSet<String> {
+    events
+        .iter()
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some("tool/call"))
+        .filter_map(|event| event.pointer("/data/name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn web_walk_logs(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            web_walk_logs(&path, found);
+        } else if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("session.v4.jsonl"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+fn web_read_session_log(home: &Path) -> String {
+    let mut found = Vec::new();
+    web_walk_logs(&home.join("sessions"), &mut found);
+    assert_eq!(found.len(), 1, "one session log for the web run");
+    let log = found.remove(0);
+    let bytes = std::fs::read(&log).expect("the log reads");
+    let text = if log.to_string_lossy().ends_with(".zstd") {
+        zstd::stream::decode_all(bytes.as_slice()).expect("the log decodes")
+    } else {
+        bytes
+    };
+    String::from_utf8(text).expect("the log is utf-8")
+}
+
+fn web_parse_log(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{line}: {error}")))
+        .collect()
+}
+
+/// Drives one full bash round trip through the real web composition over the
+/// gateway `rpc-dispatch` face (create → prompt → wait for `turn/end`), with the
+/// `llm-primary` row patched at the scripted provider. Returns nothing: the
+/// durable log it wrote is what the caller compares.
+fn drive_web_turn_log(home: &Path, provider: &WebMockProvider) {
+    // SAFETY: every publisher of process env vars in this binary holds
+    // [`FR_HOME_GATE`]; the neutral snapshot is unaffected by the ambient value
+    // because the row key outranks it. `FR_PERMISSION_MODE` is the golden's own
+    // switch (`golden_session.rs` sets it on the child): this host has no
+    // sandbox backend, so the default `workspace-write` would refuse the bash
+    // call with `SANDBOX_UNAVAILABLE` and the turn would never reach the tool
+    // round trip.
+    unsafe {
+        std::env::set_var("FR_WEB_TURN_KEY", "test-key");
+        std::env::set_var("FR_PERMISSION_MODE", "danger-full-access");
+    }
+    let patch = home.join("web-turn.patch.yml");
+    let patch_text = [
+        "- id: web-entry\n  config:\n    host: 127.0.0.1\n    port: 0".to_owned(),
+        format!(
+            "- id: llm-primary\n  config:\n    base-url: \"{}\"\n    api-key-env: FR_WEB_TURN_KEY",
+            provider.base_url()
+        ),
+    ]
+    .join("\n");
+    std::fs::write(&patch, patch_text).expect("the web turn patch writes");
+    let invocation = BootInvocation::new("web", None, vec![patch]);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(&invocation, home, &fr_config::EnvSnapshot::neutral())
+            .await
+            .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let created = probe_until_named(
+            &gateway,
+            "probe-w6g-create",
+            "session/create",
+            &serde_json::json!({ "cwd": home.display().to_string() }),
+        )
+        .await;
+        assert_eq!(created["result"]["ok"], true, "{created}");
+        let session_id = created["result"]["value"]["sessionId"]
+            .as_str()
+            .expect("the created session id")
+            .to_owned();
+        let prompted = probe_until_named(
+            &gateway,
+            "probe-w6g-prompt",
+            "session/prompt",
+            &serde_json::json!({
+                "requestId": uuid::Uuid::new_v4().to_string(),
+                "sessionId": session_id,
+                "mode": "queue",
+                "content": [{ "type": "text", "text": WEB_TASK_PROMPT }],
+                "clientTimeZone": "UTC",
+            }),
+        )
+        .await;
+        assert_eq!(prompted["result"]["ok"], true, "{prompted}");
+        wait_for_turn_end(home).await;
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+    // SAFETY: the gate is still held here.
+    unsafe {
+        std::env::remove_var("FR_WEB_TURN_KEY");
+        std::env::remove_var("FR_PERMISSION_MODE");
+    }
+}
+
+/// Polls the sessions dir until any stored log carries a `turn/end` (the turn
+/// settled) or the window expires.
+async fn wait_for_turn_end(home: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let mut found = Vec::new();
+        web_walk_logs(&home.join("sessions"), &mut found);
+        let settled = found.iter().any(|log| {
+            let bytes = std::fs::read(log).unwrap_or_default();
+            let text = if log.to_string_lossy().ends_with(".zstd") {
+                zstd::stream::decode_all(bytes.as_slice()).unwrap_or_default()
+            } else {
+                bytes
+            };
+            String::from_utf8(text).is_ok_and(|text| {
+                web_parse_log(&text)
+                    .iter()
+                    .any(|event| event.get("type").and_then(Value::as_str) == Some("turn/end"))
+            })
+        });
+        if settled {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the web turn settles (turn/end) within the window; logs under {}",
+            home.join("sessions").display()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// Compares one web-turn log with the frozen dsh golden on the three
+/// acceptance-3 dimensions and asserts the bash round trip's marker.
+fn assert_web_log_matches_golden(home: &Path) {
+    let golden_text = std::fs::read_to_string(
+        repo_root().join("crates/fr-session/tests/fixtures/golden/headless-bash.session.v4.jsonl"),
+    )
+    .expect("the golden fixture reads");
+    let golden = web_parse_log(&golden_text);
+    let live = web_parse_log(&web_read_session_log(home));
+
+    assert_eq!(
+        web_tool_names(&live),
+        web_tool_names(&golden),
+        "the web tool-name set differs from the golden"
+    );
+    let golden_shapes = web_shapes(&golden);
+    let live_shapes = web_shapes(&live);
+    assert_eq!(
+        live_shapes
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>(),
+        golden_shapes
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>(),
+        "the web event-type set differs from the golden"
+    );
+    let optional: std::collections::BTreeSet<&str> = WEB_OPTIONAL_PATHS.iter().copied().collect();
+    for (event_type, golden_paths) in &golden_shapes {
+        let live_paths = live_shapes
+            .get(event_type)
+            .unwrap_or_else(|| panic!("{event_type} present in both logs"));
+        let missing: Vec<&String> = golden_paths.difference(live_paths).collect();
+        assert!(
+            missing.is_empty(),
+            "web {event_type} lacks golden field paths {missing:?}"
+        );
+        let extra: Vec<&String> = live_paths
+            .difference(golden_paths)
+            .filter(|path| !optional.contains(path.as_str()))
+            .collect();
+        assert!(
+            extra.is_empty(),
+            "web {event_type} carries field paths outside the frozen golden: {extra:?}"
+        );
+    }
+    assert!(
+        live.iter().any(|event| {
+            event.get("type").and_then(Value::as_str) == Some("tool/result")
+                && event
+                    .pointer("/data/message/content/0/text")
+                    .and_then(Value::as_str)
+                    == Some("CLI_TOOL_ROUND_TRIP")
+        }),
+        "the web turn ran the bash round trip and returned the golden marker"
+    );
+}
+
+#[test]
+fn web_turn_session_log_matches_the_frozen_dsh_structure() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("web-turn-log");
+    let provider = WebMockProvider::spawn_scripted(vec![WEB_TOOL_CALL_BODY, WEB_FINAL_BODY]);
+    drive_web_turn_log(home.path(), &provider);
+    assert_web_log_matches_golden(home.path());
 }

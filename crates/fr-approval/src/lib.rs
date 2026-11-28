@@ -907,6 +907,36 @@ mod tests {
         assert_eq!(outcome, ApprovalOutcome::Cancelled);
     }
 
+    /// The web answerer's real shape: it IS a registered answerer, but with no
+    /// browser generation holding the waterfall its wait exits on the budget and
+    /// replies `delegate` (fail-closed). A chain whose every answerer delegates
+    /// must land on `Unavailable` — the tail of the fail-closed ladder (appendix
+    /// §13 item 2). The zero-answerer and throwing arms are pinned by
+    /// `request_without_answerers_fails_closed_with_audit_pair` and the thrower
+    /// arm above; this is the remaining one.
+    #[test]
+    fn an_exhausted_delegating_chain_fails_closed_with_the_audit_pair() {
+        let log = Arc::new(FakeLog::default());
+        let (service, _inject) = service_with(ApprovalPolicy::Ask, Arc::clone(&log));
+        open_turn(&log);
+        let web_answerer = probe(Ok(Answer::Delegate));
+        service.register_answerer(Arc::clone(&web_answerer) as Arc<dyn Answerer>);
+        let outcome = service.request(&ask("bash")).expect("request");
+        assert_eq!(outcome, ApprovalOutcome::Unavailable);
+        assert_eq!(
+            web_answerer.calls.lock().expect("lock").as_slice(),
+            ["bash"],
+            "the delegating answerer was dispatched"
+        );
+        // The audit pair records the fail-closed outcome (`ask` mints the id,
+        // `decided` carries it), exactly like the zero-answerer arm.
+        let events = log.read_all("s1").expect("read");
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["type"], "approval/asked");
+        assert_eq!(events[2]["type"], "approval/decided");
+        assert_eq!(events[2]["data"]["outcome"], "unavailable");
+    }
+
     #[test]
     fn an_uncommitted_audit_append_rejects_the_request() {
         let log = Arc::new(FakeLog::default());

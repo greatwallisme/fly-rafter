@@ -253,6 +253,32 @@ export function IconCheckOutlineRegular(props: IconProps): JSX.Element {
   return <IconCheckOutline {...props} strokeWidth={ICON_REGULAR_STROKE} />
 }
 
+/** The think glyph a reasoning row leads with (transcribed from the sample
+ * page's `thinkSvg`: 14px box, 1.3 stroke, the same three paths). */
+function IconThinkOutline({
+  size = 14, className,
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      width={size}
+      height={size}
+      className={className}
+      viewBox="0 0 14 14"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      strokeWidth={1.3}
+    >
+      <path d="M7 1.8a3.6 3.6 0 0 1 3.6 3.6c0 1.3-.7 2.2-1.4 2.9-.5.5-.7 1-.7 1.7v.4H5.5v-.4c0-.7-.2-1.2-.7-1.7C4.1 7.6 3.4 6.7 3.4 5.4A3.6 3.6 0 0 1 7 1.8ZM5.5 12h3" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** The reasoning row's leading icon (the sample `thinkSvg`). */
+export function IconThinkOutlineRegular(props: IconProps): JSX.Element {
+  return <IconThinkOutline {...props} />
+}
+
 /** Regular ellipsis (the row menu trigger). */
 export function IconEllipsisOutlineRegular(props: IconProps): JSX.Element {
   return <IconEllipsisOutline {...props} strokeWidth={ICON_REGULAR_STROKE} />

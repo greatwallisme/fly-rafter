@@ -327,6 +327,87 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(markup).toContain('bash')
     expect(markup).toContain('userMeta')
   })
+
+  // PRD 18.5 item 3 lists reasoning on the timeline; the dsh ReasoningRow folds
+  // one message's reasoning blocks into a single disclosure. A message carrying
+  // both a reasoning block and a text block must render BOTH: the summary is the
+  // reasoning's first line, and the text block is still the answer body.
+  it('renders a reasoning row beside the answer text', () => {
+    const timeline = {
+      events: [
+        {
+          seq: 0,
+          time: 1700000000000,
+          type: 'assistant/message',
+          data: {
+            message: {
+              content: [
+                { type: 'reasoning', text: '先确认形状。\n再动手实现。' },
+                { type: 'text', text: '答案正文' },
+              ],
+            },
+          },
+        },
+      ],
+      hasMore: false,
+      assistant: [],
+      terminal: undefined,
+    }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    // The reasoning disclosure's roots and copy.
+    expect(markup).toContain('reasoningRoot')
+    expect(markup).toContain('reasoningTitle')
+    expect(markup).toContain('reasoningSummary')
+    expect(markup).toContain('thinkBody')
+    expect(markup).toContain('思考')
+    // The collapsed summary is the first non-empty line only.
+    expect(markup).toContain('先确认形状。')
+    // The answer body is still the text block, not the reasoning.
+    expect(markup).toContain('答案正文')
+  })
+
+  // A message whose only block is reasoning (a pure-thinking assistant turn) must
+  // still show the reasoning row — the earlier contentText dropped it entirely and
+  // left an empty assistant body.
+  it('renders a reasoning-only message without an empty answer line', () => {
+    const timeline = {
+      events: [
+        {
+          seq: 0,
+          time: 1700000000000,
+          type: 'assistant/message',
+          data: { message: { content: [{ type: 'reasoning', text: '只有思考' }] } },
+        },
+      ],
+      hasMore: false,
+      assistant: [],
+      terminal: undefined,
+    }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    expect(markup).toContain('reasoningRoot')
+    expect(markup).toContain('只有思考')
+  })
+
+  // A message with no reasoning block renders no reasoning row (no fabricated
+  // empty disclosure).
+  it('renders no reasoning row when the message carries none', () => {
+    const timeline = {
+      events: [
+        {
+          seq: 0,
+          time: 1700000000000,
+          type: 'assistant/message',
+          data: { message: { content: [{ type: 'text', text: '普通回答' }] } },
+        },
+      ],
+      hasMore: false,
+      assistant: [],
+      terminal: undefined,
+    }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    expect(markup).not.toContain('reasoningRoot')
+    expect(markup).toContain('普通回答')
+  })
 })
 
 describe('forwarded-event registry', () => {

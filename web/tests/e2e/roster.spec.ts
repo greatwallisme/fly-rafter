@@ -9,6 +9,7 @@
 
 import { expect, test } from '@playwright/test'
 import { bootWebHost } from './fixtures/host'
+import { callApi } from './fixtures/api'
 
 test('item 7: the terminal panel mounts its seats', async ({ page }) => {
   const host = await bootWebHost()
@@ -70,6 +71,142 @@ test('item 7: the session list renders the workspace seat', async ({ page }) => 
     // empty deployment shows the empty list, never a missing seat).
     await expect(page.locator('#sessionList')).toBeAttached({ timeout: 30_000 })
     await expect(page.locator('#brandNewSession')).toBeVisible()
+  } finally {
+    await host.stop()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Appendix §13 item 7: EVERY roster namespace answers end to end through the
+// real transport. The UI-seat cases above prove the sampled seats render; these
+// cases prove the RPC faces behind the ones without a bespoke seat (the profile's
+// own shape: the browser calls `/api/<namespace>/<method>` with the same cookie
+// the SPA uses). The failure mode this guards against is the one the W6-f
+// judgment found: descriptors that never register (every call answers
+// `gateway/invocation-unavailable`) or an adapter with no service behind it.
+// A `gateway/invocation-unavailable` answer here is a hard failure; a business
+// answer (a value, or a structured domain refusal like `unavailable`) is a pass.
+
+test('item 7: every roster namespace answers over /api (not invocation-unavailable)', async ({ page }) => {
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+
+    // One representative call per roster namespace the profile mounts. The args
+    // are the smallest legal documents (the descriptor schema validates them
+    // before the adapter runs); a namespace that registers but whose adapter has
+    // no backing service answers `gateway/invocation-unavailable`, which this
+    // loop treats as a failure — the exact gap the case exists to catch.
+    // Only the UNARY roster rows ride `/api`; the stream rows (`job/list`,
+    // `job/follow`, `terminal/retain`, `terminal/attach`, `workspace/follow`,
+    // `workspaceFiles/changes`) ride the mux and are covered by the Rust mux
+    // probes. Every entry here is a real descriptor with its required args.
+    const calls: readonly (readonly [string, Record<string, unknown>])[] = [
+      ['workspace/baseline', {}],
+      ['workspaceFiles/list', { workspaceFileScope: { sessionId: 'probe-session' }, path: '.' }],
+      ['schedule/list', { sessionId: 'probe-session' }],
+      ['schedule/catalog', {}],
+      ['terminal/environment', { agentId: 'probe' }],
+      ['terminal/list', { sessionId: 'probe' }],
+      ['job/kill', { sessionId: 'probe', jobId: 'none' }],
+      ['directoryPicker/list', {}],
+      ['directoryPicker/pick', {}],
+      ['messageFeedback/list', { sessionId: 'probe-session' }],
+      ['sessionFeedback/record', { sessionId: 'probe-session', kind: 'x' }],
+      ['sessionReferenceResolver/remoteExportCandidates', { query: '' }],
+      ['officeToPdf/getGeneration', {}],
+      ['pluginInventory/list', {}],
+      ['pluginManager/listBundles', {}],
+      ['pluginManager/registries', {}],
+    ]
+    for (const [endpoint, args] of calls) {
+      const outcome = await callApi(page, endpoint, args)
+      // The descriptor registration + adapter dispatch is the contract; the
+      // business answer (ok value or a structured domain refusal) is the pass.
+      // `gateway/invocation-unavailable` means the endpoint never registered.
+      if (!outcome.ok) {
+        expect(outcome.code, `${endpoint} answered invocation-unavailable (descriptor/adapter gap)`).not.toBe(
+          'gateway/invocation-unavailable',
+        )
+      }
+    }
+
+    // A namespace with a real service behind it answers a business value, not
+    // just "not unavailable" — pluginInventory.list is the read the settings page
+    // consumes, so it must return the inventory document.
+    const inventory = await callApi(page, 'pluginInventory/list')
+    expect(inventory.ok, `pluginInventory/list answers a value, got ${JSON.stringify(inventory)}`).toBe(true)
+    if (inventory.ok) {
+      expect(Array.isArray((inventory.value as { entries?: unknown }).entries) || typeof inventory.value === 'object').toBe(true)
+    }
+  } finally {
+    await host.stop()
+  }
+})
+
+test('item 7: deliverables routes answer through /api (presented/changed files)', async ({ page }) => {
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    // The deliverables metadata route answers the desktop-unavailable shape
+    // (fr has no native opener; PRD 19.2 item 59(7)). A 200/404/409 status is a
+    // live route; a 404 from "no route" and the desktop arm's 409 are
+    // distinguishable by the body, so call it through the exact route.
+    const result = await page.evaluate(async () => {
+      const response = await fetch('/api/present.host', { method: 'GET' })
+      return { status: response.status, body: await response.text() }
+    })
+    // The route is registered (not a 404-from-no-route): the desktop arm answers
+    // 409 with its own body, or a 200 with metadata when a desktop exists.
+    expect([200, 409], `present.host status ${String(result.status)} body ${result.body}`).toContain(result.status)
+  } finally {
+    await host.stop()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Appendix §13 item 8: the 18.5 conversation-tree surfaces that need a REAL
+// session to exist (a fresh deployment has none, so the earlier cases only see
+// the empty seats). Create one through the browser, then assert the session list
+// row, its row-menu, and the fork entry — items 2 (list/reuse) and 8 (fork).
+
+test('item 8: a created session shows its list row, row menu, and fork entry', async ({ page }) => {
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    // New session through the sample's brand button (item 2: create/list).
+    await page.locator('#brandNewSession').click()
+    // The row mounts in the list (one created session).
+    await expect(page.locator('#sessionList .sessionRow').first()).toBeVisible({ timeout: 30_000 })
+    // Its overflow trigger opens the five-entry row menu (item 8: the fork seat).
+    // The menu root is the shared `role="menu"` surface (the sample's generic
+    // Menu, not the subagent `saMenu`).
+    await page.locator('#sessionList .sessionRowMenuTrigger').first().click()
+    const menu = page.locator('[role="menu"]').last()
+    await expect(menu).toBeVisible({ timeout: 15_000 })
+    // The fork entry is present in the menu (the session/fork face reachable
+    // from the browser). The rename/pin/archive seats share the same menu.
+    await expect(menu).toContainText('分叉会话')
+  } finally {
+    await host.stop()
+  }
+})
+
+test('item 8: the slash menu opens from the composer with its command rows', async ({ page }) => {
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#brandNewSession').click()
+    await expect(page.locator('#composerInput')).toBeVisible({ timeout: 30_000 })
+    // The slash menu is item 6 of 18.5 (斜杠命令): typing `/` opens it over the
+    // composer. The command rows load from commands.list; the menu root mounts
+    // regardless of load timing.
+    await page.locator('#composerInput').fill('/')
+    await expect(page.locator('.slashMenu')).toBeAttached({ timeout: 15_000 })
   } finally {
     await host.stop()
   }

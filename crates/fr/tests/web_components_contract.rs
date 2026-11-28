@@ -625,6 +625,49 @@ fn the_wire_table_shape_is_the_28_row_dsh_whitelist() {
     }
 }
 
+/// W6-g (PRD 18.5 item 3): the timeline renders the reasoning disclosure the
+/// sample `thinkRow` draws. The text-only reader (`contentText`) dropped every
+/// `reasoning` block, so a reasoning-only assistant message rendered an empty
+/// body. The row is transcribed value for value from the sample: the five class
+/// roots and the think glyph's three-path 14px artwork.
+#[test]
+fn the_web_components_contract_pins_the_reasoning_row_anchors() {
+    let flow = read_web("src/components/ChatFlow.tsx");
+    for class in [
+        "reasoningRoot",
+        "reasoningTitle",
+        "reasoningSummary",
+        "reasoningSummaryText",
+        "thinkBody",
+    ] {
+        assert!(
+            flow.contains(class),
+            "the chat flow must carry the sample reasoning class {class}"
+        );
+    }
+    // The message branch reads `reasoning` blocks (not just `text`); the first
+    // non-empty line is the collapsed summary.
+    assert!(
+        flow.contains("record.type === 'reasoning'"),
+        "the timeline must read reasoning content blocks"
+    );
+    assert!(
+        flow.contains("firstLineOf"),
+        "the collapsed summary is the first non-empty line"
+    );
+    // The think glyph is the sample `thinkSvg`: a 14px box with the three
+    // thinking paths (the crescent pair plus the centre dot).
+    let icons = read_web("src/components/icons.tsx");
+    assert!(
+        icons.contains("IconThinkOutlineRegular"),
+        "the reasoning row leads with the think glyph"
+    );
+    assert!(
+        icons.contains("M7 1.8a3.6 3.6 0 0 1 3.6 3.6"),
+        "the think glyph carries the sample `thinkSvg` artwork"
+    );
+}
+
 // Rule: plan-goal — the W3-c plan chip, goal bar, projection store, and
 // export wiring (REQ-FR-WEB-PLAN-GOAL-3/4/5; the sample geometry anchors
 // and the wire facts, all nodeless source probes).

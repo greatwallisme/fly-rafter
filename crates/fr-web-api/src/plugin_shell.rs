@@ -106,6 +106,18 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // gate refuses an un-injected require — the W4-b schedule judgment).
     "messageFeedback",
     "sessionFeedback",
+    // The W5 roster tails: the subagent control pair (the `subagents` service
+    // band), the office converter (its render is structured-refused when the
+    // backend is absent, but the service must resolve so the adapter does not
+    // fail `undeclared_dependency` — the directoryPicker live-browse judgment),
+    // and the plugin inventory/manager band. Without these inject rows the
+    // `pluginInventory/list` read and the office/subagent endpoints answer
+    // `undeclared_dependency` even though their descriptors registered (the
+    // W6-g acceptance probe caught exactly this).
+    "subagents",
+    "officeToPdf",
+    "pluginInventory",
+    "pluginManager",
 ];
 
 /// Method selector: face metadata echo.
@@ -1761,6 +1773,42 @@ mod tests {
             registered, expected,
             "every exported descriptor is registered exactly once"
         );
+    }
+
+    #[test]
+    fn every_roster_domain_service_is_injected() {
+        // The W6-g acceptance probe caught real undeclared-dependency refusals:
+        // the `pluginInventory`/`pluginManager`/`officeToPdf`/`subagents`
+        // descriptors registered, but `web-api` did not inject their services,
+        // so every call answered `undeclared_dependency` (rendered to the
+        // browser as a dead roster face). This pins the inject set against the
+        // domain services the roster adapters actually require so the gap
+        // cannot silently return.
+        for service in [
+            // The W5 roster tails (the undeclared gate refuses an un-injected
+            // require — the same judgment the settings/schedule rows carry).
+            "subagents",
+            "officeToPdf",
+            "pluginInventory",
+            "pluginManager",
+            // The domain reads the earlier roster rows already depend on; kept
+            // here so a future edit that drops one is caught at this seam.
+            "workspace",
+            "schedule",
+            "jobs",
+            "terminals",
+            "messageFeedback",
+            "sessionFeedback",
+            "fs",
+            "session-persistence",
+            "agent",
+        ] {
+            assert!(
+                INJECTED_SERVICES.contains(&service),
+                "the web-api descriptor must inject the roster domain service {service:?}; \
+                 an un-injected require fails `undeclared_dependency` and the browser face is dead"
+            );
+        }
     }
 
     #[test]

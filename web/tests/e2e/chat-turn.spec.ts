@@ -44,6 +44,13 @@ test('item 1: a full turn streams in the browser', async ({ page }) => {
     // surface's end state; per-frame assertions belong to the Rust mux
     // probes). The wait budget covers the session create + prompt + stream.
     await expect(page.locator('#convScroll')).toContainText('mocked answer', { timeout: 90_000 })
+    // The scripted SSE carries a thinking block before the answer text; the
+    // timeline must render it as a reasoning disclosure (PRD 18.5 item 3). The
+    // title is the fixed `思考` label; the collapsed summary is the reasoning
+    // text's first line (the scripted `pondering`).
+    await expect(page.locator('#convScroll .reasoningRoot')).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('#convScroll .reasoningTitle')).toContainText('思考')
+    await expect(page.locator('#convScroll .reasoningSummary')).toContainText('pondering')
     expect(provider.turnCount()).toBeGreaterThan(0)
   } finally {
     await host.stop()
@@ -56,6 +63,15 @@ test('item 2: no phantom approval card mounts before any turn asks', async ({ pa
   // produce the card; without a tools-capable script the card never appears,
   // which is the correct closed state. This case pins the *absence* is a clean
   // composer, never a phantom approval.
+  //
+  // The fail-closed chain itself (an ask with no live answerer resolves
+  // `'unavailable'`, and the continued path's expiry maps to `ASK_TIMED_OUT`)
+  // is proven where it lives: the Rust probes
+  // `request_without_answerers_fails_closed_with_audit_pair`,
+  // `an_expired_answerer_wait_delegates_and_reports_the_exit`, and the
+  // `ask_timed` expiry mapping. A browser cannot reach that chain without a
+  // tool-call script that escalates the sandbox, and the closed-session
+  // timeout is the 600 s production ceiling — neither belongs in this lane.
   const provider = await startMockProvider()
   const host = await bootWebHost({
     env: { DEEPSEEK_API_KEY: 'e2e-key', DEEPSEEK_BASE_URL: provider.baseUrl },
@@ -63,9 +79,12 @@ test('item 2: no phantom approval card mounts before any turn asks', async ({ pa
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    // No approval card is mounted before any turn asks for one.
+    // No approval card is mounted before any turn asks for one. The card root is
+    // the real `.qcFrame` seat the composer mounts (the earlier
+    // `[data-approval-card]` selector never existed in the DOM, so its zero
+    // count was vacuous).
     await expect(page.locator('#composerInput')).toBeVisible()
-    await expect(page.locator('[data-approval-card]')).toHaveCount(0)
+    await expect(page.locator('#composerSeat .qcFrame')).toHaveCount(0)
   } finally {
     await host.stop()
     await provider.stop()

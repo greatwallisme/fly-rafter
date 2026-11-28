@@ -8,9 +8,10 @@
  * types render as a quiet skipped row — never a fabricated card.
  */
 
-import { Fragment, type JSX } from 'react'
+import { Fragment, useState, type JSX } from 'react'
 import type { SessionEventLike, AssistantStreamFrame } from '../api/stream.ts'
 import type { TimelineState } from '../state/app-store.ts'
+import { IconThinkOutlineRegular } from './icons.tsx'
 
 /** The chat flow column's presentation inputs. */
 export interface ChatFlowProps {
@@ -64,6 +65,50 @@ function contentText(content: unknown): string | undefined {
   }).join('')
 }
 
+/** Join one content array's `reasoning` parts into one block, `undefined` when
+ * the array carries none (PRD 18.5: the timeline renders reasoning alongside
+ * text; the dsh `ReasoningRow` folds every reasoning block of one message into
+ * a single disclosure). */
+function reasoningTextOf(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  let found = false
+  const joined = content.map((block) => {
+    if (typeof block === 'object' && block !== null) {
+      const record = block as Record<string, unknown>
+      if (record.type === 'reasoning' && typeof record.text === 'string') {
+        found = true
+        return record.text
+      }
+    }
+    return ''
+  }).join('')
+  return found ? joined : undefined
+}
+
+/** The reasoning text of one message payload (the direct content carrier, then
+ * the assistant message's nested one). */
+function reasoningTextOfEvent(event: SessionEventLike): string | undefined {
+  const payload = payloadOf(event)
+  const direct = reasoningTextOf(payload.content)
+  if (direct !== undefined) return direct
+  const message = payload.message
+  if (typeof message === 'object' && message !== null) {
+    return reasoningTextOf((message as Record<string, unknown>).content)
+  }
+  return undefined
+}
+
+/** The first line of a reasoning text (the collapsed summary the sample's
+ * `thinkRow` shows; a blank leading line is skipped so the summary is the
+ * first non-empty line). */
+function firstLineOf(text: string): string {
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed !== '') return trimmed
+  }
+  return ''
+}
+
 /** The tool name of one `tool/call` event's payload. */
 function toolNameOf(event: SessionEventLike): string {
   const name = payloadOf(event).name
@@ -87,6 +132,45 @@ export interface MessageActions {
   readonly feedback?: (messageId: string) => JSX.Element | null
 }
 
+/** The reasoning disclosure (the sample `thinkRow`, transcribed: the
+ * `disclosureRoot reasoningRoot` root, the `disclosureRow` button with the think
+ * glyph + hover chevron, the `reasoningTitle`, the `toolSep` decoration, the
+ * `reasoningSummary` first-line, and the `thinkBody` full text). The text is
+ * React-escaped verbatim — the sample's `escapeHtml` equivalent, never a rich
+ * render. Collapsed shows the summary; opening mirrors the sample
+ * `bindDisclosures` toggle (`data-expanded` + `hidden`). */
+function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="disclosureRoot reasoningRoot" data-expanded={open ? '' : undefined}>
+      <div className="disclosureHeader">
+        <button
+          type="button"
+          className="disclosureRow"
+          data-expandable="true"
+          aria-expanded={open}
+          onClick={() => { setOpen(!open) }}
+        >
+          <span className="disclosureLeading" aria-hidden="true">
+            <span className="disclosureIconIdle"><IconThinkOutlineRegular /></span>
+            <span className="disclosureChevronHover">
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="m4 6 3-3 3 3M4 8l3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </span>
+          </span>
+          <span className="disclosureTitle reasoningTitle">思考</span>
+          <span className="toolSep" data-shimmer-decoration aria-hidden="true" />
+          <span className="reasoningSummary" data-streaming="false">
+            <span className="reasoningSummaryText">{firstLineOf(text)}</span>
+          </span>
+        </button>
+      </div>
+      <div className="disclosureBody" hidden={!open}>
+        <div className="thinkBody">{text}</div>
+      </div>
+    </div>
+  )
+}
+
 /** One timeline row. */
 function TimelineRow(props: {
   readonly event: SessionEventLike
@@ -106,6 +190,7 @@ function TimelineRow(props: {
   }
   if (type === 'assistant/message') {
     const text = messageTextOf(event)
+    const reasoning = reasoningTextOfEvent(event)
     const messageId = messageIdOf(event)
     const actions = props.actions
     const showActions = actions !== undefined
@@ -113,6 +198,9 @@ function TimelineRow(props: {
         || (actions.feedback !== undefined && messageId !== undefined))
     return (
       <div className="flowItem flowItemResponse" data-chat-group-part="response">
+        {reasoning === undefined || reasoning.trim() === ''
+          ? null
+          : <ReasoningRow text={reasoning} />}
         <div className="assistantRoot"><div className="assistantBody">{text}</div></div>
         {showActions
           ? (
