@@ -868,6 +868,12 @@ export function App(): JSX.Element {
   // `{lastUsed, next}` view) into the `/model` directory so the popup parks on
   // the value the host actually uses (dsh `ModelDirectory.syncInputs`).
   const modelSelection = useProjection(selectedId, 'modelSelection')
+  // The plan projection feeds the composer's plan chip. It must be called
+  // unconditionally at the component top: a hook inside the composer's JSX
+  // would only run while the chat panel is mounted, so switching to settings
+  // (or terminal) renders fewer hooks than the previous pass and React throws
+  // `Rendered fewer hooks than expected` (the real defect this lane caught).
+  const planProjection = usePlanProjection(selectedId)
   useEffect(() => {
     if (modelSelection !== undefined) slash.applyProjection(selectedId, modelSelection)
   }, [modelSelection, selectedId, slash.applyProjection])
@@ -1010,7 +1016,7 @@ export function App(): JSX.Element {
                     busyError={busyError}
                     prompting={prompting}
                     running={running}
-                    plan={usePlanProjection(selectedId)}
+                    plan={planProjection}
                     onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
                     onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
                     onPrompt={(text) => { void submitPrompt(text) }}

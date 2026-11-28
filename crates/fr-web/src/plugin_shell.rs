@@ -18,6 +18,7 @@ use dougong_abi::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::io::Write as _;
 use std::sync::Mutex;
 
 use crate::endpoints::Caller;
@@ -25,6 +26,7 @@ use crate::http::listener::{Listener, LoopLimits};
 use crate::routes::{
     BodyMode, Endpoint, IndexTap, InjectionContributor, Route, RouteKind, RouteTables, UpgradeRoute,
 };
+use crate::runtime_glue::RuntimeHost as _;
 
 /// The dylib artifact's plugin name.
 pub const PLUGIN_NAME: &str = "fr-web";
@@ -33,7 +35,31 @@ pub const PLUGIN_NAME: &str = "fr-web";
 pub const PROVIDED_SERVICES: &[&str] = &["web-startup", "webServer", "webApp"];
 
 /// Every service this artifact injects (descriptor static edges).
+///
+/// Empty by design (the B-case invariant): the carrier reaches `connection`
+/// only indirectly. The URL line is announced BY the connection row at attach
+/// (it owns the secret, the scheme, and the surface), so fr-web never requires
+/// it — a startup require from inside this entry's call frame while the
+/// connection row holds its own attach frame closes a `reentrancy_cycle`
+/// (measured: `44 -> 21 -> 44`).
 pub const INJECTED_SERVICES: &[&str] = &[];
+
+/// The static seat's fallback endpoint service name.
+///
+/// The seat lives inside this crate (the listener runs `serve_static` and
+/// `render_index`), so the endpoint names a fr-web-internal face rather than a
+/// cross-plugin service: the index gate reads it through the same endpoint
+/// caller the built-in composition's rows use. This mirrors dsh's
+/// `frontend-static` fallback registration, which passes its own handler.
+pub const FRONTEND_STATIC_SERVICE: &str = "fr-web/frontend-static";
+/// The static fallback seat's single method (the index gate).
+///
+/// The seat serves assets and the rendered index itself; the endpoint exists
+/// so the tables carry a fallback owner (the gate's `allow` answer).
+pub const FRONTEND_STATIC_DESCRIBE: u32 = 0;
+
+/// The listened event id for the connection row's ready announcement.
+pub const EVENT_RUNTIME_READY: u32 = 1;
 
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
@@ -80,7 +106,12 @@ fn descriptor_json() -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "provide": PROVIDED_SERVICES,
         "inject": INJECTED_SERVICES,
-        "listen": {},
+        // The connection row announces the authenticated URL once it owns the
+        // launch secret (see `WEB_RUNTIME_READY_EVENT`): the carrier prints the
+        // URL line, runs the exposure warning and `FR_WEB_URL`, and hands the
+        // URL to the browser. Listening (not requiring) is what keeps the two
+        // activation frames from closing a reentrancy cycle.
+        "listen": { fr_wire::services::WEB_RUNTIME_READY_EVENT: EVENT_RUNTIME_READY },
     })
     .to_string()
 }
@@ -101,6 +132,14 @@ pub struct ShellState {
     /// The connection link built at attach (installed into a later-bound
     /// listener, and consulted per request when one exists).
     connection: Mutex<Option<std::sync::Arc<crate::connection_link::ConnectionLink>>>,
+    /// The listener config with the command-line overlay applied (the dsh
+    /// `!!js ctx.webStartup.host ?? '127.0.0.1'` precedence at the fr road: a
+    /// flag beats the declared row value). `None` until the facts relay
+    /// resolves the app argv, and for a bare unit-test state.
+    effective_config: Mutex<Option<Value>>,
+    /// The resolved `open-browser`/`print-url`/`public-url`/`surface-context`
+    /// runtime keys after the overlay (None for a bare unit-test state).
+    effective_runtime: Mutex<Option<crate::config::RuntimeConfig>>,
 }
 
 impl ShellState {
@@ -120,6 +159,8 @@ impl ShellState {
             }),
             setup_config: Value::Null,
             connection: Mutex::new(None),
+            effective_config: Mutex::new(None),
+            effective_runtime: Mutex::new(None),
         }
     }
 
@@ -157,6 +198,141 @@ impl ShellState {
             Ok(slot) => Ok(slot.clone()),
             Err(error) => Err(format!("{PLUGIN_NAME} facts mutex poisoned: {error}")),
         }
+    }
+
+    /// Resolves the app argv into the command-line overlay, refuses a usage
+    /// error (the dsh commander refusal), and stores the listener config the
+    /// carrier binds and the runtime keys the URL line reads.
+    ///
+    /// A `--help` request is answered by the caller (it prints the flag family
+    /// and asks the host to exit 0), so this only ever stores the values arm.
+    ///
+    /// # Errors
+    ///
+    /// The verbatim usage refusal from [`crate::web_startup::parse`].
+    fn apply_startup_overlay(&self) -> Result<(), String> {
+        let argv = self.app_argv();
+        let values = match crate::web_startup::parse(&argv)? {
+            crate::web_startup::StartupOutcome::Help => {
+                // The caller branches on `is_help` before reaching here; a
+                // state whose argv was already classified keeps this arm total.
+                return Ok(());
+            }
+            crate::web_startup::StartupOutcome::Values(values) => values,
+        };
+        let overlaid = crate::web_startup::apply_overlay(&self.setup_config, &values);
+        let runtime = crate::config::parse_runtime(&overlaid);
+        *self
+            .effective_config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(overlaid);
+        *self
+            .effective_runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(runtime);
+        Ok(())
+    }
+
+    /// Announces the ready URL the connection row handed over (the
+    /// `web/runtime/ready` payload): the exposure warning, `FR_WEB_URL`, the
+    /// URL line, and the browser handoff.
+    ///
+    /// This runs on the listener's event frame, never inside a `connection`
+    /// require — that direction is what closed a reentrancy cycle. The
+    /// advertised root prefers the configured `public-url` over the payload's
+    /// own root (they agree unless a flag overrode the row).
+    ///
+    /// # Errors
+    ///
+    /// A malformed payload, or a refused `FR_WEB_URL` registration (a
+    /// duplicate key owner). The latter is fatal on purpose: the runtime face
+    /// promised the variable.
+    fn announce_from_ready(&self, document: &Value) -> Result<(), String> {
+        let authenticated = document
+            .get("authenticatedUrl")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "runtime-ready payload carries no authenticatedUrl".to_owned())?;
+        let advertised_root = document
+            .get("advertisedRoot")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let runtime = self.runtime_config();
+        let (protocol, bind_host) = {
+            let slot = self.slot();
+            slot.listener.as_ref().map_or_else(
+                || ("http:".to_owned(), String::new()),
+                |listener| (listener.protocol().to_owned(), listener.host().to_owned()),
+            )
+        };
+        let is_loopback = crate::addr::parse_ip_literal(&bind_host)
+            .is_some_and(crate::addr::BindAddress::is_loopback);
+        let host = crate::runtime_glue::ProcessRuntimeHost::default();
+        let plan = crate::runtime_glue::plan(&crate::runtime_glue::RuntimeFacts {
+            protocol: &protocol,
+            bind_host: &bind_host,
+            is_loopback,
+            open_browser: runtime.open_browser,
+            print_url: runtime.print_url,
+            surface_context: runtime.surface_context,
+            launched_through_ssh: host.launched_through_ssh(),
+        });
+        let advertised =
+            crate::runtime_glue::advertised_root(runtime.public_url.as_deref(), advertised_root);
+        crate::runtime_glue::apply_pre_announce(&host, &plan, &advertised)?;
+        let _ = crate::runtime_glue::announce(&host, &plan, authenticated);
+        Ok(())
+    }
+
+    /// The app argv from the boot facts.
+    ///
+    /// The host bakes this document into the entry slot's config at setup AND
+    /// relays it at adopt, so both carry `app.argv`; the setup document is read
+    /// first (the pre-relay arm needs the flags to classify `--help` before the
+    /// adopt reply), the adopted facts second.
+    fn app_argv(&self) -> Vec<String> {
+        let from = |document: &Value| -> Vec<String> {
+            document
+                .get("app")
+                .and_then(|app| app.get("argv"))
+                .and_then(Value::as_array)
+                .map(|argv| {
+                    argv.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let declared = from(&self.setup_config);
+        if !declared.is_empty() {
+            return declared;
+        }
+        self.facts_snapshot()
+            .ok()
+            .flatten()
+            .map(|facts| from(&facts))
+            .unwrap_or_default()
+    }
+
+    /// The listener config document after the command-line overlay: the
+    /// overlaid document when the facts relay resolved, else the declared
+    /// setup config (the bare/listen-face arm).
+    fn listener_document(&self) -> Value {
+        self.effective_config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| self.setup_config.clone())
+    }
+
+    /// The runtime keys after the overlay (the declared setup config when the
+    /// facts relay never resolved).
+    fn runtime_config(&self) -> crate::config::RuntimeConfig {
+        self.effective_runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| crate::config::parse_runtime(&self.setup_config))
     }
 
     /// The listener slot guard.
@@ -246,17 +422,24 @@ impl ShellState {
     /// Surfaces a malformed setup config (the listen face reports the same
     /// refusal).
     fn attach_payload(&self) -> Value {
-        let section = crate::config::row_section(&self.setup_config).unwrap_or(&Value::Null);
+        // The overlaid document: a `--public-url`/`--host` flag must reach the
+        // connection row (it computes the authenticated URL from `surface`).
+        let document = self.listener_document();
+        let section = crate::config::row_section(&document).unwrap_or(&Value::Null);
         let scheme = if section.get("tls").is_some_and(|tls| !tls.is_null()) {
             "https:"
         } else {
             "http:"
         };
         let bind_host = section.get("host").and_then(Value::as_str);
-        let surface = crate::config::parse_runtime(&self.setup_config);
-        // The advertised root only when declared; otherwise the connection row
-        // mints its token URL lazily once the listener origin is known.
-        let surface_root = surface.public_url;
+        let runtime = self.runtime_config();
+        // The advertised root: the configured `public-url`, else the listener
+        // origin (dsh `publicUrl ?? ctx.webServer.getOrigin()`). Without the
+        // origin fallback the connection row would have no root to
+        // authenticate and the URL line would stay bare.
+        let surface_root = runtime
+            .public_url
+            .or_else(|| self.slot().listener.as_ref().and_then(|l| l.origin().ok()));
         // The connection row reads its own declared config from ITS setup
         // document (only the entry row receives the boot facts), so the attach
         // carries only the carrier-side listener facts.
@@ -434,6 +617,24 @@ fn describe() -> Result<Vec<u8>, String> {
 fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     let facts: Value = decode(payload)?;
     state.adopt(&facts)?;
+    // The `--help` path: print the web flag family and ask the host to exit 0
+    // without binding a port (dsh provides no `webStartup` service on the help
+    // path, so no server binds). This is the entry's only other serving gate.
+    if state.host.is_some()
+        && matches!(
+            crate::web_startup::parse(&state.app_argv()),
+            Ok(crate::web_startup::StartupOutcome::Help)
+        )
+    {
+        // The help text is the entry's stdout contract (dsh's commander
+        // `--help`); an explicit write keeps a closed pipe from panicking the
+        // host.
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", crate::web_startup::HELP_TEXT);
+        state.emit(fr_wire::services::WEB_EXIT_EVENT, &json!({ "code": 0 }))?;
+        return serde_json::to_vec(&json!({ "adopted": true, "help": true }))
+            .map_err(|error| format!("adopt reply encode: {error}"));
+    }
     // The whole tree is joined and re-armed here (the host relays facts only
     // after `join_tree` + `rearm_parked`): this is the entry's one serving
     // moment, so the carrier self-binds its listener from the setup config
@@ -445,6 +646,10 @@ fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
     // config) records the facts and stops — the W1-a tests drive the explicit
     // `listen`/registration faces instead.
     if state.host.is_some() && crate::config::row_section(&state.setup_config).is_some() {
+        // Resolve the command-line overlay FIRST: the listener binds the
+        // flag-beaten config, and the attach/URL line read the same document
+        // (a usage refusal is fatal here — a bad flag must not half-serve).
+        state.apply_startup_overlay()?;
         // The entry's one serving moment: self-bind the listener from the setup
         // config FIRST, so the route tables exist before any consumer registers
         // a route. Binding before the attach emits lets `install_connection_link`
@@ -453,7 +658,8 @@ fn adopt(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         // bind failure is fatal — the Web entry cannot serve without its
         // listener.
         if state.slot().listener.is_none() {
-            bind_listener(state, &state.setup_config)?;
+            let document = state.listener_document();
+            bind_listener(state, &document)?;
         }
         // Emit the attach so the connection row grants its face to this
         // now-committed webServer owner, then build the one-directional link
@@ -488,13 +694,19 @@ fn listen(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
 fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String> {
     let config =
         crate::config::parse_listener(document).map_err(|error| error.message().to_owned())?;
-    let runtime = crate::config::parse_runtime(document);
+    // The runtime keys come from the shell's overlaid document when the facts
+    // relay resolved (a listener-face bind after adopt sees the posted flags);
+    // the explicit `listen` payload otherwise carries them.
+    let runtime = state.runtime_config();
     let tls = match &config.tls {
         Some(paths) => Some(crate::tls::load_server_config(paths)?),
         None => None,
     };
-    let dist = std::env::var_os("FR_WEB_DIST")
-        .map(|path| crate::static_files::DistConfig::from_index(std::path::PathBuf::from(path)));
+    // `FR_WEB_DIST` names the dist DIRECTORY (`web/dist`); the index is
+    // `<dist>/index.html` (dsh `distIndex` = `<dist>/index.html`).
+    let dist = std::env::var_os("FR_WEB_DIST").map(|path| {
+        crate::static_files::DistConfig::from_directory(std::path::PathBuf::from(path))
+    });
     let host = state.host.ok_or("fr-web listen: no host vtable copied")?;
     let caller = std::sync::Arc::new(VtableCaller { host });
     let tables = std::sync::Arc::new(RouteTables::new());
@@ -503,6 +715,20 @@ fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String
         if slot.listener.is_some() {
             return Err("fr-web listen: a listener is already bound".to_owned());
         }
+    }
+    // The static dist seat claims the fallback seat (dsh `frontend-static`
+    // apply(): a composition with a dist anchor serves the built page). The
+    // fallback endpoint feeds the index gate and the render rows: with no
+    // connection row the W1-a bool gate on it decides (its absence would skip
+    // the gate and serve unconditionally, so a dist anchor always claims it).
+    if dist.is_some() {
+        let fallback = Endpoint {
+            service: FRONTEND_STATIC_SERVICE.to_owned(),
+            method: FRONTEND_STATIC_DESCRIBE,
+        };
+        tables
+            .claim_fallback(fallback)
+            .map_err(|error| error.message().to_owned())?;
     }
     let mut listener = Listener::bind(
         config,
@@ -759,19 +985,54 @@ unsafe extern "C" fn call(
     }
 }
 
-const unsafe extern "C" fn on_event(
-    _handle: *mut std::os::raw::c_void,
-    _event: u32,
+unsafe extern "C" fn on_event(
+    handle: *mut std::os::raw::c_void,
+    event: u32,
     _mode: u32,
-    _in_data: *const u8,
-    _in_len: usize,
+    in_data: *const u8,
+    in_len: usize,
     _next_available: u32,
     _out: *mut u8,
     _cap: usize,
     _out_len: *mut usize,
 ) -> i32 {
-    // No listeners are declared (the registration face replaces the emit).
-    STATUS_FAILED
+    if handle.is_null() {
+        return STATUS_FAILED;
+    }
+    // SAFETY: live handle per the export-table contract.
+    let state = unsafe { &*(handle.cast::<ShellState>()) };
+    let payload = if in_len == 0 || in_data.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: `in_len` is nonzero and `in_data` non-null for the declared
+        // length per the host contract.
+        unsafe { std::slice::from_raw_parts(in_data, in_len) }
+    };
+    match event {
+        EVENT_RUNTIME_READY => {
+            let document: Value = match serde_json::from_slice(payload) {
+                Ok(document) => document,
+                Err(error) => {
+                    eprintln!("fr-web: runtime-ready payload decode failed: {error}");
+                    return STATUS_FAILED;
+                }
+            };
+            match state.announce_from_ready(&document) {
+                Ok(()) => STATUS_OK,
+                Err(error) => {
+                    // The URL line is the supervisor's readiness signal; a
+                    // refused announcement reports itself and never kills the
+                    // already-serving listener.
+                    eprintln!("fr-web: runtime announcement failed: {error}");
+                    STATUS_FAILED
+                }
+            }
+        }
+        other => {
+            eprintln!("fr-web: unexpected event id {other}");
+            STATUS_FAILED
+        }
+    }
 }
 
 const unsafe extern "C" fn on_next(
@@ -814,8 +1075,9 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{
-        METHOD_ADOPT_FACTS, METHOD_CLAIM_FALLBACK, METHOD_LISTEN, METHOD_REGISTER_ROUTE,
-        METHOD_STOP, PLUGIN_NAME, PROVIDED_SERVICES, ShellState, descriptor_json, dispatch,
+        EVENT_RUNTIME_READY, METHOD_ADOPT_FACTS, METHOD_CLAIM_FALLBACK, METHOD_LISTEN,
+        METHOD_REGISTER_ROUTE, METHOD_STOP, PLUGIN_NAME, PROVIDED_SERVICES, ShellState,
+        descriptor_json, dispatch,
     };
 
     fn bare_state() -> ShellState {
@@ -932,6 +1194,200 @@ mod tests {
         let reply = dispatch(&state, METHOD_STOP, b"").expect("stop is idempotent");
         let value: serde_json::Value = serde_json::from_slice(&reply).expect("stop reply");
         assert_eq!(value["stopped"], true);
+    }
+
+    #[test]
+    fn the_command_line_overlay_beats_the_declared_row_config() {
+        // A declared row config (the bundle's web-entry values) plus the app
+        // argv the host relays: the flags must win before the listener binds.
+        let declared = serde_json::json!({
+            "app": { "argv": ["--host", "127.0.0.1", "--port", "0", "--no-open"] },
+            "entryConfig": {
+                "host": "127.0.0.1",
+                "port": 3080,
+                "open-browser": true,
+                "print-url": true,
+            },
+        });
+        let state = ShellState::with_config(None, declared);
+        state
+            .adopt(&serde_json::json!({ "app": { "argv": ["--port", "0", "--no-open"] } }))
+            .expect("facts adopt");
+        state.apply_startup_overlay().expect("overlay applies");
+        let document = state.listener_document();
+        assert_eq!(document["entryConfig"]["port"], serde_json::json!(0));
+        assert_eq!(
+            document["entryConfig"]["open-browser"],
+            serde_json::json!(false)
+        );
+        // The declared host survives an unnamed flag.
+        assert_eq!(
+            document["entryConfig"]["host"],
+            serde_json::json!("127.0.0.1")
+        );
+        let runtime = state.runtime_config();
+        assert!(
+            !runtime.open_browser,
+            "the --no-open flag reaches the runtime keys"
+        );
+    }
+
+    #[test]
+    fn a_usage_refusal_from_the_overlay_is_fatal() {
+        let declared = serde_json::json!({
+            "app": { "argv": ["--host", "0.0.0.0"] },
+            "entryConfig": { "host": "127.0.0.1", "port": 3080 },
+        });
+        let state = ShellState::with_config(None, declared);
+        let error = state
+            .apply_startup_overlay()
+            .expect_err("a wildcard flag refuses");
+        assert!(error.contains("unspecified (wildcard) address"), "{error}");
+    }
+
+    /// One recorded emit: the event name and the payload it carried.
+    static EMITS: std::sync::Mutex<Vec<(String, serde_json::Value)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Records every `emit` call over the inert vtable (the help-path probe).
+    unsafe extern "C" fn record_emit(
+        _handle: *mut std::os::raw::c_void,
+        event: *const u8,
+        event_len: usize,
+        data: *const u8,
+        data_len: usize,
+    ) -> i32 {
+        // SAFETY: the emit contract passes readable buffers for the declared
+        // lengths.
+        let name = unsafe { std::slice::from_raw_parts(event, event_len) };
+        let body = if data_len == 0 || data.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: same contract as the name buffer.
+            unsafe { std::slice::from_raw_parts(data, data_len) }
+        };
+        EMITS.lock().expect("lock").push((
+            String::from_utf8_lossy(name).into_owned(),
+            serde_json::from_slice(body).unwrap_or(serde_json::Value::Null),
+        ));
+        dougong_abi::STATUS_OK
+    }
+
+    #[test]
+    fn the_help_path_requests_exit_zero_without_binding() {
+        EMITS.lock().expect("lock").clear();
+        let host = dougong_abi::HostExports {
+            host_handle: std::ptr::null_mut(),
+            emit: record_emit,
+            ..fr_wire::vtable::inert_host_exports()
+        };
+        let state = ShellState::with_config(
+            Some(host),
+            serde_json::json!({
+                "app": { "argv": ["--help"] },
+                "entryConfig": { "host": "127.0.0.1", "port": 3080 },
+            }),
+        );
+        dispatch(
+            &state,
+            METHOD_ADOPT_FACTS,
+            br#"{"app":{"argv":["--help"]}}"#,
+        )
+        .expect("help adopt succeeds");
+        let emits = EMITS.lock().expect("lock").clone();
+        assert!(
+            emits
+                .iter()
+                .any(|(name, payload)| name == fr_wire::services::WEB_EXIT_EVENT
+                    && payload["code"] == serde_json::json!(0)),
+            "the help path must emit web/exit code 0: {emits:?}"
+        );
+        assert!(
+            !emits
+                .iter()
+                .any(|(name, _)| name == fr_wire::services::WEB_ATTACH_EVENT),
+            "the help path must bind nothing (no attach emit): {emits:?}"
+        );
+        assert!(
+            state.slot().listener.is_none(),
+            "the help path never binds a listener"
+        );
+    }
+
+    #[test]
+    fn the_descriptor_declares_the_runtime_ready_listener_and_zero_inject() {
+        let value: serde_json::Value =
+            serde_json::from_str(&descriptor_json()).expect("descriptor JSON");
+        assert_eq!(
+            value["inject"],
+            serde_json::json!([]),
+            "fr-web declares zero static inject"
+        );
+        assert_eq!(
+            value["listen"][fr_wire::services::WEB_RUNTIME_READY_EVENT],
+            serde_json::json!(EVENT_RUNTIME_READY),
+            "fr-web listens for the connection row's ready announcement"
+        );
+    }
+
+    #[test]
+    fn the_ready_announcement_reads_the_handed_url_without_a_cross_row_call() {
+        // The payload the connection row emits carries the authenticated URL;
+        // announcing it must not require anything (the cycle the direction
+        // avoids). A state with no bound listener still announces: the
+        // protocol falls back to plain http and the loopback test keeps the
+        // exposure warning silent.
+        let state = ShellState::with_config(
+            None,
+            serde_json::json!({
+                "host": "127.0.0.1",
+                "port": 3080,
+                "print-url": false,
+                "open-browser": false,
+                "surface-context": false,
+            }),
+        );
+        state
+            .announce_from_ready(&serde_json::json!({
+                "authenticatedUrl": "http://127.0.0.1:3080/?token=abc",
+                "advertisedRoot": "http://127.0.0.1:3080",
+            }))
+            .expect("the announcement accepts the payload");
+        // A payload without the URL refuses loudly instead of printing a bare
+        // line (a supervisor would RPC an unauthenticated origin).
+        let error = state
+            .announce_from_ready(&serde_json::json!({ "advertisedRoot": "x" }))
+            .expect_err("a missing URL refuses");
+        assert!(error.contains("authenticatedUrl"), "{error}");
+    }
+
+    #[test]
+    fn the_attach_payload_falls_back_to_the_listener_origin() {
+        // Without `--public-url`, the attach must still carry a root the
+        // connection row can authenticate (the dsh `publicUrl ?? getOrigin()`).
+        let state = ShellState::with_config(
+            None,
+            serde_json::json!({ "host": "127.0.0.1", "port": 3080 }),
+        );
+        let payload = state.attach_payload();
+        assert_eq!(payload["scheme"], serde_json::json!("http:"));
+        assert_eq!(payload["bindHost"], serde_json::json!("127.0.0.1"));
+        // No listener bound in this bare state: the origin fallback is absent,
+        // so the surface is null (the real entry binds first).
+        assert!(payload["surface"].is_null(), "{payload}");
+    }
+
+    #[test]
+    fn the_dist_anchor_resolves_its_index_from_the_directory() {
+        // `FR_WEB_DIST` names the directory; the index is `<dist>/index.html`.
+        let config = crate::static_files::DistConfig::from_directory(std::path::PathBuf::from(
+            "/tmp/web-dist",
+        ));
+        assert_eq!(
+            config.index,
+            std::path::PathBuf::from("/tmp/web-dist/index.html")
+        );
+        assert_eq!(config.root, std::path::PathBuf::from("/tmp/web-dist"));
     }
 
     #[test]

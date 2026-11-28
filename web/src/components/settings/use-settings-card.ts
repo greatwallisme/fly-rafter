@@ -23,6 +23,11 @@ import {
 export interface SettingsCard {
   readonly controller: ConfigFormController
   readonly model: SettingsFormModel
+  /** The specs the model was built with. A later render's `specs` may differ
+   * (a namespace that resolved after this card mounted); the model only knows
+   * the set it was constructed over, so consumers read fields through THIS
+   * set, never a render-current one. */
+  readonly specs: readonly SettingsFieldSpec[]
 }
 
 /** The hook inputs a card supplies. */
@@ -46,9 +51,10 @@ export function useSettingsCard(options: SettingsCardOptions): SettingsCard | un
   const [card, setCard] = useState<SettingsCard | undefined>(undefined)
 
   useEffect(() => {
+    const specs = options.specs
     const controller = new ConfigFormController(options.ns, options.mirror, options.write)
-    const model = new SettingsFormModel(controller, options.specs, options.secrets ?? [])
-    setCard({ controller, model })
+    const model = new SettingsFormModel(controller, specs, options.secrets ?? [])
+    setCard({ controller, model, specs })
     return () => {
       // Dispose the model then the controller: a queued write settles against a
       // live controller before its own teardown waits for the tail.

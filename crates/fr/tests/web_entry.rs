@@ -125,6 +125,21 @@ fn require_artifacts() {
     );
 }
 
+/// The repository root (this file sits at `crates/fr/tests/`).
+fn repo_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/fr is two levels below the root")
+}
+
+/// Reads one repository-relative file, failing loudly with the reason.
+fn read(relative: &str) -> String {
+    let path = repo_root().join(relative);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
+
 /// The web boot invocation: the web profile, no overlays.
 fn invocation() -> BootInvocation {
     BootInvocation::new("web", None, Vec::new())
@@ -133,6 +148,86 @@ fn invocation() -> BootInvocation {
 /// W0 scenario: the web composition boots over real cdylib artifacts and
 /// every provided service resolves from the host context (both ends of the
 /// fr-web <-> fr-web-connection lazy consumption are usable).
+/// The browser-e2e gate's own preconditions (appendix §13 item 8): the gate
+/// script fail-louds when the host binary, the built dist, or a Playwright
+/// browser is missing, and serialises instances. These are cheap file facts
+/// (the real browser run lives behind `scripts/check-web-e2e.sh`, never in
+/// `cargo test` — node stays out of the Rust gate).
+#[test]
+fn web_e2e_gate_carries_its_preconditions() {
+    let gate = read("scripts/check-web-e2e.sh");
+    assert!(
+        gate.contains("target/debug/fr"),
+        "the gate needs the host binary"
+    );
+    assert!(
+        gate.contains("web/dist/index.html"),
+        "the gate needs the built dist"
+    );
+    assert!(gate.contains("playwright"), "the gate runs Playwright");
+    assert!(
+        gate.contains("playwright install chromium"),
+        "the gate tells the operator how to install the browser"
+    );
+    assert!(gate.contains("flock"), "the gate serialises instances");
+    assert!(
+        gate.contains("npx playwright test"),
+        "the gate is the Playwright runner"
+    );
+    // The Rust four-gate must never shell out to node: the e2e lane is a
+    // separate entry point by design.
+    let rust_gate = read("scripts/check.sh");
+    assert!(
+        !rust_gate.contains("check-web-e2e"),
+        "check.sh must not invoke the browser gate"
+    );
+}
+
+/// The browser lane covers the acceptance surface: a boot smoke, the settings
+/// page, attachments, the four roster seats, one HTTPS session, and the
+/// reverse-proxy deployment. The turn-dependent case is `test.fixme` and
+/// points at its defect report (W6-f), so the lane neither fakes a pass nor
+/// sits red.
+#[test]
+fn web_e2e_specs_cover_the_acceptance_surface() {
+    let config = read("web/playwright.config.ts");
+    assert!(
+        config.contains("testDir: './tests/e2e'"),
+        "the lane scope: {config}"
+    );
+    for spec in [
+        "boot-smoke.spec.ts",
+        "chat-turn.spec.ts",
+        "roster.spec.ts",
+        "tls-proxy.spec.ts",
+    ] {
+        let text = read(&format!("web/tests/e2e/{spec}"));
+        assert!(!text.trim().is_empty(), "{spec} must exist with content");
+    }
+    let chat = read("web/tests/e2e/chat-turn.spec.ts");
+    assert!(
+        chat.contains("test.fixme"),
+        "the turn case is deferred, not asserted green"
+    );
+    assert!(
+        chat.contains("doc/w6f-web-turn-not-driven.md"),
+        "the deferred case names its defect report"
+    );
+    let roster = read("web/tests/e2e/roster.spec.ts");
+    for needle in [
+        "#rightTerminal",
+        ".schedMenu",
+        "#viewSettings",
+        "#sessionList",
+    ] {
+        assert!(roster.contains(needle), "roster covers {needle}");
+    }
+    let tls = read("web/tests/e2e/tls-proxy.spec.ts");
+    for needle in ["--tls-cert", "--public-url", "--trusted-host"] {
+        assert!(tls.contains(needle), "the deployment faces cover {needle}");
+    }
+}
+
 #[test]
 fn web_assembly_boots_real_dylibs() {
     let _gate = home_gate();
@@ -299,9 +394,19 @@ fn web_descriptor_graph_has_no_web_cycle() {
     };
     let web_inject = read_inject_line("fr-web");
     let connection_inject = read_inject_line("fr-web-connection");
+    // fr-web keeps zero static inject: the URL line is announced BY the
+    // connection row (which owns the launch secret) through the
+    // `web/runtime/ready` event, so the carrier never requires `connection`.
+    // A startup require from inside the entry's own call frame while the
+    // connection row holds its attach frame closes a reentrancy cycle
+    // (measured `44 -> 21 -> 44`); listening is the sanctioned direction.
     assert!(
         !web_inject.contains("\"connection\""),
-        "fr-web must not statically inject connection (lazy): {web_inject}"
+        "fr-web must not statically inject connection: {web_inject}"
+    );
+    assert!(
+        web_inject.contains("&[]"),
+        "fr-web declares an empty static inject set: {web_inject}"
     );
     assert!(
         !connection_inject.contains("\"webServer\"")

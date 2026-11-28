@@ -25,6 +25,14 @@ use fr_wire::access::{Principal, ResourceResolution, ResourceSource};
 /// The `/api` prefix seat the gateway registers on the carrier.
 pub const API_PREFIX: &str = "/api";
 
+/// The mux WebSocket upgrade path (appendix v3 §11).
+///
+/// The browser's transport constant `REMOTE_STREAM_MUX_PATH`. The listener
+/// serves an upgrade only through its UPGRADE table, so this exact path must
+/// be registered as an upgrade route; the `/api` prefix seat does not serve a
+/// 101.
+pub const MUX_UPGRADE_PATH: &str = "/api/remote.mux";
+
 /// The endpoint-segment charset (verbatim dsh `ENDPOINT_SEGMENT_PATTERN`): a
 /// segment outside this set makes the whole path 404.
 const ENDPOINT_SEGMENT_ALLOWED: fn(char) -> bool =

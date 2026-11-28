@@ -109,6 +109,14 @@ impl DistConfig {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         Self { root, index }
     }
+
+    /// Resolves the dist from one directory (the `FR_WEB_DIST` anchor, which
+    /// names `web/dist`; the index is `dist/index.html`).
+    #[must_use]
+    pub fn from_directory(dist: PathBuf) -> Self {
+        let index = dist.join("index.html");
+        Self { root: dist, index }
+    }
 }
 
 /// Whether one target resolves to the dist root itself or stays strictly

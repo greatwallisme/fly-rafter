@@ -29,6 +29,13 @@ pub const EVENT_ACP_EXIT: &str = "acp/exit";
 /// The SDK exit request event (the M4 退出轨): payload `{"code": N}`.
 pub const EVENT_SDK_EXIT: &str = "sdk/exit";
 
+/// The M5 Web exit request event: payload `{"code": N}`.
+///
+/// The web entry uses it for the `--help` path, which prints its flag family
+/// and exits 0 without binding a port (dsh's commander action provides no
+/// `webStartup` service on the help path, so no server binds).
+pub const EVENT_WEB_EXIT: &str = "web/exit";
+
 /// The receiver half of the exit lane: the serve loop races it against
 /// the signal wait.
 #[derive(Debug)]
@@ -103,79 +110,39 @@ pub async fn spawn_watcher(
         "fr-exit-watcher",
         vec![],
         move |ctx: Context, _config: Value| {
-            let headless_tx = Arc::clone(&tx);
-            let tui_tx = Arc::clone(&tx);
-            let acp_tx = Arc::clone(&tx);
-            let sdk_tx = Arc::clone(&tx);
+            // The dougong plugin body is a plain `Fn`, so each constructor call
+            // takes its own handle; the loop below clones per listener.
+            let tx = Arc::clone(&tx);
             Box::pin(async move {
-                ctx.on(
+                // One listener per entry's exit event, all forwarding the same
+                // `{"code": N}` payload onto the one lane. The set is data, not
+                // five copy-pasted closures: a new entry adds a name here.
+                for event in [
                     EVENT_HEADLESS_EXIT,
-                    Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
-                        let tx = Arc::clone(&headless_tx);
-                        Box::pin(async move {
-                            let _ = serve_event(&payload, &tx);
-                            Ok(payload)
-                        }) as BoxFuture<dougong::Result<Value>>
-                    }),
-                )
-                .await
-                .map_err(|error| {
-                    dougong::Error::new(
-                        "exit_watcher_listener_failed",
-                        format!("exit watcher listener: {error}"),
-                    )
-                })?;
-                ctx.on(
                     EVENT_TUI_EXIT,
-                    Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
-                        let tx = Arc::clone(&tui_tx);
-                        Box::pin(async move {
-                            let _ = serve_event(&payload, &tx);
-                            Ok(payload)
-                        }) as BoxFuture<dougong::Result<Value>>
-                    }),
-                )
-                .await
-                .map_err(|error| {
-                    dougong::Error::new(
-                        "exit_watcher_listener_failed",
-                        format!("exit watcher listener: {error}"),
-                    )
-                })?;
-                ctx.on(
                     EVENT_ACP_EXIT,
-                    Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
-                        let tx = Arc::clone(&acp_tx);
-                        Box::pin(async move {
-                            let _ = serve_event(&payload, &tx);
-                            Ok(payload)
-                        }) as BoxFuture<dougong::Result<Value>>
-                    }),
-                )
-                .await
-                .map_err(|error| {
-                    dougong::Error::new(
-                        "exit_watcher_listener_failed",
-                        format!("exit watcher listener: {error}"),
-                    )
-                })?;
-                ctx.on(
                     EVENT_SDK_EXIT,
-                    Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
-                        let tx = Arc::clone(&sdk_tx);
-                        Box::pin(async move {
-                            let _ = serve_event(&payload, &tx);
-                            Ok(payload)
-                        }) as BoxFuture<dougong::Result<Value>>
-                    }),
-                )
-                .await
-                .map_err(|error| {
-                    dougong::Error::new(
-                        "exit_watcher_listener_failed",
-                        format!("exit watcher listener: {error}"),
+                    EVENT_WEB_EXIT,
+                ] {
+                    let tx = Arc::clone(&tx);
+                    ctx.on(
+                        event,
+                        Arc::new(move |_ctx: Context, payload: Value, _next: Next| {
+                            let tx = Arc::clone(&tx);
+                            Box::pin(async move {
+                                let _ = serve_event(&payload, &tx);
+                                Ok(payload)
+                            }) as BoxFuture<dougong::Result<Value>>
+                        }),
                     )
-                })?;
+                    .await
+                    .map_err(|error| {
+                        dougong::Error::new(
+                            "exit_watcher_listener_failed",
+                            format!("exit watcher listener: {error}"),
+                        )
+                    })?;
+                }
                 Ok(())
             })
         },
@@ -194,8 +161,8 @@ pub async fn spawn_watcher(
 #[cfg(test)]
 mod tests {
     use super::{
-        EVENT_ACP_EXIT, EVENT_HEADLESS_EXIT, EVENT_SDK_EXIT, EVENT_TUI_EXIT, ExitRequest,
-        serve_event,
+        EVENT_ACP_EXIT, EVENT_HEADLESS_EXIT, EVENT_SDK_EXIT, EVENT_TUI_EXIT, EVENT_WEB_EXIT,
+        ExitRequest, serve_event,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -206,6 +173,7 @@ mod tests {
         assert_eq!(EVENT_TUI_EXIT, "tui/exit");
         assert_eq!(EVENT_ACP_EXIT, "acp/exit");
         assert_eq!(EVENT_SDK_EXIT, "sdk/exit");
+        assert_eq!(EVENT_WEB_EXIT, "web/exit");
     }
 
     #[tokio::test]

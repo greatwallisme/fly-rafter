@@ -93,6 +93,10 @@ pub struct ConnectionLimits {
     pub max_request_body_bytes: usize,
     /// The listener scheme (`http:` / `https:`).
     pub scheme: String,
+    /// The advertised root carrying the launch token, when the connection row
+    /// has a surface to authenticate (the URL line reads it; `None` when the
+    /// row answered without one).
+    pub authenticated_url: Option<String>,
 }
 
 impl ConnectionLink {
@@ -198,7 +202,18 @@ impl ConnectionLink {
     /// An endpoint failure refuses (the carrier falls back to the W1-a 1 MiB
     /// cap and the plain scheme).
     pub fn limits(&self) -> Result<ConnectionLimits, String> {
-        let reply = self.call(self.endpoints.limits, &json!({}))?;
+        self.limits_for(None)
+    }
+
+    /// Reads the bridge cap, the listener scheme, and the authenticated URL for
+    /// one advertised root (the URL line passes `publicUrl ?? listener origin`).
+    ///
+    /// # Errors
+    ///
+    /// An endpoint failure or a reply without the bridge cap.
+    pub fn limits_for(&self, base: Option<&str>) -> Result<ConnectionLimits, String> {
+        let request = base.map_or_else(|| json!({}), |base| json!({ "base": base }));
+        let reply = self.call(self.endpoints.limits, &request)?;
         let max_request_body_bytes = reply
             .get("maxRequestBodyBytes")
             .and_then(Value::as_u64)
@@ -209,9 +224,14 @@ impl ConnectionLink {
             .and_then(Value::as_str)
             .unwrap_or("http:")
             .to_owned();
+        let authenticated_url = reply
+            .get("authenticatedUrl")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         Ok(ConnectionLimits {
             max_request_body_bytes,
             scheme,
+            authenticated_url,
         })
     }
 }

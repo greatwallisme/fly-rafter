@@ -7,7 +7,7 @@
  * once its view does (the sample-fidelity rule: no invented entries).
  */
 
-import type { JSX } from 'react'
+import { useMemo, type JSX } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
@@ -39,8 +39,12 @@ export interface SidebarProps {
 /** The sidebar column. */
 export function Sidebar(props: SidebarProps): JSX.Element {
   // The workspace groups face (W4-a): one baseline read per mount; a
-  // refusal leaves the flat list intact (capability absence).
-  const rpc = createWebConnectionRpc()
+  // refusal leaves the flat list intact (capability absence). The rpc face
+  // must be memoized: `useWorkspaceBaseline`'s refresh is keyed on it, so a
+  // fresh object per render re-runs the effect forever (an unthrottled
+  // `workspace/baseline` loop that starves the event loop — the defect this
+  // lane caught when a prompt never started its turn).
+  const rpc = useMemo(() => createWebConnectionRpc(), [])
   const { baseline } = useWorkspaceBaseline(rpc)
   // A subagent child never becomes a sidebar row (the dsh `sessionVisible`):
   // the backend lists children so their parent titles resolve and so a child

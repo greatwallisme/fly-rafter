@@ -207,7 +207,7 @@ function SchemaCard(props: {
   if (card === undefined) {
     return <p className="settingsUnavailable" role="status">正在读取设置…</p>
   }
-  return <SchemaCardBody title={props.title} ns={props.ns} schema={schema} card={card} specs={specs} view={view} />
+  return <SchemaCardBody title={props.title} ns={props.ns} schema={schema} card={card} view={view} />
 }
 
 /** The schema card once its pair exists (a separate component so the hooks
@@ -216,11 +216,14 @@ function SchemaCardBody(props: {
   readonly title: string
   readonly ns: string
   readonly schema: unknown
-  readonly specs: ReturnType<typeof schemaFieldSpecs>
   readonly card: NonNullable<ReturnType<typeof useSettingsCard>>
   readonly view: SettingsNamespaceView | undefined
 }): JSX.Element {
-  const state = useSectionState(props.card.model, props.specs)
+  // The model's own spec set (not the render-current one): a namespace that
+  // resolved after this card mounted rebuilds the model in an effect, and a
+  // render between the two would otherwise read fields the live model does not
+  // declare (`settings card has no field ...`).
+  const state = useSectionState(props.card.model, props.card.specs)
   return (
     <SettingsForm
       state={state}

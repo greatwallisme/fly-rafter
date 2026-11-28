@@ -2214,6 +2214,25 @@ pub mod connection {
 /// edge.
 pub const WEB_ATTACH_EVENT: &str = "web/connection/attach";
 
+/// The `web/exit` event name: the web entry's process-exit request lane.
+///
+/// The `--help` path prints the web flag family and asks the host to exit 0
+/// without binding a port; the host's exit watcher forwards the `{"code": N}`
+/// payload to the serve loop (the `headless/exit` precedent).
+pub const WEB_EXIT_EVENT: &str = "web/exit";
+
+/// The `web/runtime/ready` event name: the connection row announces the
+/// authenticated launch URL once it owns the secret, the scheme, and the
+/// advertised surface.
+///
+/// The carrier (`fr-web`) listens and prints the URL line, runs the exposure
+/// warning and `FR_WEB_URL` registration, and hands the URL to the browser.
+/// Direction matters: the carrier declares zero static inject, so it can never
+/// require `connection` from inside its own activation frame while that row
+/// holds its attach frame (`reentrancy_cycle`, measured `44 -> 21 -> 44`).
+/// Payload: `{authenticatedUrl, advertisedRoot}`.
+pub const WEB_RUNTIME_READY_EVENT: &str = "web/runtime/ready";
+
 /// The `'typertGateway'` service face (owner crate `fr-web-gateway`,
 /// appendix v3 §9.1: mux/schema/events).
 ///

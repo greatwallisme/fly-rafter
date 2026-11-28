@@ -109,6 +109,33 @@ impl HostLink {
             .map_err(|error| format!("credentials modify reply is not JSON: {error}"))
     }
 
+    /// Emits one host event through the copied vtable.
+    ///
+    /// # Errors
+    ///
+    /// A refused emit returns the host status text.
+    fn emit(&self, event: &str, payload: &Value) -> Result<(), String> {
+        let body = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
+        // SAFETY: the copied vtable is live until teardown; both buffers are
+        // read-only for the call.
+        let status = unsafe {
+            (self.exports.emit)(
+                self.exports.host_handle,
+                event.as_ptr(),
+                event.len(),
+                body.as_ptr(),
+                body.len(),
+            )
+        };
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(format!(
+                "fr-web-connection emit {event} failed with host status {status}"
+            ))
+        }
+    }
+
     /// Grants one provided service to a committed target activation.
     fn grant(&self, target: &str, granted: &str) -> Result<(), String> {
         // SAFETY: the copied vtable is live until `teardown`; both names are
@@ -412,7 +439,20 @@ fn release_socket(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String>
     })
 }
 
-fn limits(state: &ShellState, _payload: &[u8]) -> Result<Vec<u8>, String> {
+fn limits(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    /// The optional advertised root the caller wants authenticated (the URL
+    /// line passes `publicUrl ?? listener origin`, so an unset `public-url`
+    /// still yields a token URL).
+    #[derive(serde::Deserialize, Default)]
+    struct LimitsRequest {
+        #[serde(default)]
+        base: Option<String>,
+    }
+    let request: LimitsRequest = if payload.is_empty() {
+        LimitsRequest::default()
+    } else {
+        serde_json::from_slice(payload).map_err(|error| format!("limits decode: {error}"))?
+    };
     with_connection(state, |connection| {
         let scheme = match connection.scheme() {
             Scheme::Http => "http:",
@@ -422,11 +462,16 @@ fn limits(state: &ShellState, _payload: &[u8]) -> Result<Vec<u8>, String> {
             "maxRequestBodyBytes": connection.max_request_body_bytes(),
             "scheme": scheme,
         });
-        if let Some(surface) = state
-            .surface
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        // The caller-supplied base wins; the attach surface is the fallback (a
+        // direct `limits` read with no base still answers the configured root).
+        let surface = request.base.clone().or_else(|| {
+            state
+                .surface
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        });
+        if let Some(surface) = surface
             && let Ok(url) = connection.authenticated_url(&surface)
         {
             reply["authenticatedUrl"] = json!(url);
@@ -502,6 +547,40 @@ fn attach(state: &ShellState, payload: &[u8]) -> Result<(), String> {
         .surface
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = payload.surface;
+    // Announce the ready URL: this row owns the launch secret, the scheme, and
+    // the advertised surface, so it computes the authenticated URL here and
+    // hands it to the entry (the fr-web carrier listens and prints it). The
+    // carrier never requires this row (its descriptor declares zero static
+    // inject), which is what keeps the two activation frames from closing a
+    // reentrancy cycle (measured: `44 -> 21 -> 44`).
+    let advertised = state
+        .surface
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    // Read the authenticated URL under the lock, then RELEASE it before the
+    // emit: the emit dispatches on the kernel bus and may block, and holding a
+    // connection guard across it would serialize every concurrent request.
+    let authenticated = {
+        let connection = state.lock_connection();
+        let root = advertised.unwrap_or_default();
+        match connection.as_ref() {
+            Some(connection) if !root.is_empty() => connection
+                .authenticated_url(&root)
+                .ok()
+                .map(|url| (url, root)),
+            _ => None,
+        }
+    };
+    if let Some((url, root)) = authenticated {
+        state
+            .link
+            .emit(
+                fr_wire::services::WEB_RUNTIME_READY_EVENT,
+                &json!({ "authenticatedUrl": url, "advertisedRoot": root }),
+            )
+            .map_err(|error| format!("attach: runtime-ready emit failed: {error}"))?;
+    }
     Ok(())
 }
 

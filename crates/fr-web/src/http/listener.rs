@@ -1137,9 +1137,15 @@ fn render_index(
     // The fallback owner may render its own rows (the static seat's remote
     // access baseline in the dsh composition): they land after the
     // contributors. A refused fallback rows call is not fatal to the index.
-    if let Ok(rows) = call_rows(shared.caller.as_ref(), fallback) {
-        rendered = render_index_injections(&rendered, &rows);
-    }
+    //
+    // ONE row call, one render: the call is the endpoint require (a real
+    // cross-plugin hop), so asking twice per request would double that cost.
+    // The fallback's rows also carry the boot-readiness tail, which must
+    // render on EVERY index (rows or not) — the client entry awaits the
+    // promise. An empty or refused row set still gets the tail through the
+    // same single call.
+    let fallback_rows = call_rows(shared.caller.as_ref(), fallback).unwrap_or_default();
+    rendered = render_index_injections(&rendered, &fallback_rows);
     Ok(insert_base_href(&rendered))
 }
 

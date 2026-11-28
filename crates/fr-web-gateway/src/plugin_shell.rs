@@ -1909,6 +1909,23 @@ fn register_api_seat(state: &ShellState) -> Result<(), String> {
         fr_wire::services::web_server::METHOD_REGISTER_ROUTE,
         &bytes,
     )?;
+    // The mux WebSocket carrier (appendix v3 §4.5/§11): the browser opens
+    // `ws(s)://<origin>/api/remote.mux`, and the listener resolves an upgrade
+    // only through its UPGRADE table — a prefix route does not serve a 101.
+    // Without this seat the handshake answers 404 and the whole live transport
+    // (streams, events, session follow) is unreachable from the browser.
+    let upgrade = json!({
+        "path": crate::rpc::MUX_UPGRADE_PATH,
+        "handler": { "service": PROVIDED_SERVICES[0], "method": METHOD_MUX_FRAME },
+    });
+    let upgrade_bytes = serde_json::to_vec(&upgrade)
+        .map_err(|error| format!("register-upgrade encode: {error}"))?;
+    crate::wire_faces::require(
+        &host,
+        fr_wire::services::web_server::SERVICE_NAME,
+        fr_wire::services::web_server::METHOD_REGISTER_UPGRADE,
+        &upgrade_bytes,
+    )?;
     Ok(())
 }
 
