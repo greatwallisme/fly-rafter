@@ -598,9 +598,10 @@ mod tests {
             host_handle: std::ptr::null_mut(),
             require: frob_require,
             emit: frob_emit,
-            realm_spawn: frob_realm_spawn,
-            realm_retire: frob_realm_retire,
-            realm_require: frob_realm_require,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
+            realm_audit: fr_wire::vtable::realm_stubs::audit,
             ..fr_wire::vtable::inert_host_exports()
         };
         ShellState {
@@ -654,35 +655,6 @@ mod tests {
     ) -> i32 {
         dougong_abi::STATUS_FAILED
     }
-    const unsafe extern "C" fn frob_realm_spawn(
-        _host: *mut std::ffi::c_void,
-        _realm: u64,
-        _path: *const u8,
-        _path_len: usize,
-        _out: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        dougong_abi::STATUS_FAILED
-    }
-    const unsafe extern "C" fn frob_realm_retire(_host: *mut std::ffi::c_void, _child: u64) -> i32 {
-        dougong_abi::STATUS_FAILED
-    }
-    const unsafe extern "C" fn frob_realm_require(
-        _host: *mut std::ffi::c_void,
-        _realm: u64,
-        _service: *const u8,
-        _service_len: usize,
-        _method: u32,
-        _payload: *const u8,
-        _payload_len: usize,
-        _out: *mut u8,
-        _cap: usize,
-        _out_len: *mut usize,
-    ) -> i32 {
-        dougong_abi::STATUS_FAILED
-    }
-
     #[test]
     fn descriptor_pins_the_single_mount_face_and_listeners() {
         let parsed: Value = serde_json::from_slice(descriptor_bytes()).expect("descriptor");

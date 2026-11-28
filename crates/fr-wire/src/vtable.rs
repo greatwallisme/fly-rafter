@@ -13,10 +13,11 @@
 //! touching its buffers, so a test that unexpectedly reaches an unpinned
 //! entry fails deterministically instead of exercising a null function
 //! pointer. The [`realm_stubs`] module is the deliberate exception: realm
-//! entries carry no observable result a test asserts on, so those three
-//! quiet entries accept and one shared definition replaces the former
-//! per-crate `#[cfg(test)]` copies. That module name is the wire ABI term
-//! for a fixed vtable entry, not unfinished work.
+//! entries carry no observable result a test asserts on, so those four
+//! quiet entries (spawn / retire / require / the ABI v9 audit projection)
+//! accept and one shared definition replaces the former per-crate
+//! `#[cfg(test)]` copies. That module name is the wire ABI term for a
+//! fixed vtable entry, not unfinished work.
 
 use std::os::raw::c_void;
 
@@ -75,6 +76,18 @@ const extern "C" fn unused_realm_spawn(
     _realm: u64,
     _path: *const u8,
     _path_len: usize,
+    _config: *const u8,
+    _config_len: usize,
+    _out_buf: *mut u8,
+    _cap: usize,
+    _out_len: *mut usize,
+) -> i32 {
+    STATUS_FAILED
+}
+
+const extern "C" fn unused_realm_audit(
+    _host: *mut c_void,
+    _realm: u64,
     _out_buf: *mut u8,
     _cap: usize,
     _out_len: *mut usize,
@@ -146,6 +159,7 @@ pub fn inert_host_exports() -> HostExports {
         realm_spawn: unused_realm_spawn,
         realm_retire: unused_realm_retire,
         realm_require: unused_realm_require,
+        realm_audit: unused_realm_audit,
         self_activation: unused_self_activation,
         caller_activation: unused_caller_activation,
         watch: unused_watch,
@@ -168,12 +182,14 @@ pub fn inert_host_exports() -> HostExports {
 pub mod realm_stubs {
     use std::os::raw::c_void;
 
-    /// `realm_spawn`: the fixed D33 quiet arm.
+    /// `realm_spawn`: the fixed D33 quiet arm (v9 config bytes accepted).
     pub const extern "C" fn spawn(
         _host: *mut c_void,
         _realm: u64,
         _path: *const u8,
         _path_len: usize,
+        _config: *const u8,
+        _config_len: usize,
         _out_buf: *mut u8,
         _cap: usize,
         _out_len: *mut usize,
@@ -195,6 +211,17 @@ pub mod realm_stubs {
         _method: u32,
         _in_data: *const u8,
         _in_len: usize,
+        _out_buf: *mut u8,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// `realm_audit`: accepts quietly (the v9 service projection).
+    pub const extern "C" fn audit(
+        _host: *mut c_void,
+        _realm: u64,
         _out_buf: *mut u8,
         _cap: usize,
         _out_len: *mut usize,

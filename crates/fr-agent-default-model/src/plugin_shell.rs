@@ -239,7 +239,7 @@ mod tests {
         let value = state.serve(METHOD_DESCRIBE).expect("describe");
         assert_eq!(value["name"], PLUGIN_NAME);
         assert_eq!(value["service"], SERVICE_NAME);
-        assert_eq!(value["abiVersion"], 8);
+        assert_eq!(value["abiVersion"], dougong_abi::ABI_VERSION);
     }
 
     #[test]

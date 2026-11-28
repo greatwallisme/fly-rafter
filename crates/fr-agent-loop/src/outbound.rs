@@ -304,7 +304,8 @@ impl Outbound {
     }
 
     /// Activates one child plugin artifact inside a realm owned by this
-    /// activation (ABI v6, D33; the 18e `fiber_realm` ruling's spawn face).
+    /// activation (ABI v6/v9, D33/D36; the 18e `fiber_realm` ruling's
+    /// spawn face).
     ///
     /// `realm == 0` allocates a fresh realm label; a non-zero realm must be
     /// one an earlier spawn returned. The call blocks the calling thread
@@ -312,6 +313,11 @@ impl Outbound {
     /// (`{"realm":L,"child":C,"state":"active"|"pending"}`). The out-buffer
     /// honors [`dougong_abi::REALM_SPAWN_REPLY_MIN`] up front so the host
     /// never answers `STATUS_CAPACITY`.
+    ///
+    /// `config` is the child activation's configuration bytes (the D34
+    /// verbatim JSON serialization, D36): the child's `setup` receives
+    /// exactly these bytes, and `None` is answered as the JSON literal
+    /// `null` (the same text an unconfigured activation gets).
     ///
     /// The call must originate on a plugin-owned thread (a foreign entry
     /// frame fails with `STATUS_REENTRANCY`); the parent lifecycle arms run
@@ -324,24 +330,35 @@ impl Outbound {
     ///
     /// Returns the host status and any JSON detail document on any
     /// non-OK terminal status (`realm_spawn_load_failed` for an unloadable
-    /// artifact, the child's own startup error otherwise).
-    pub fn realm_spawn(&self, realm: u64, path: &str) -> Result<Vec<u8>, RequireError> {
+    /// artifact, `realm_spawn_config_invalid` for malformed config bytes,
+    /// the child's own startup error otherwise).
+    pub fn realm_spawn(
+        &self,
+        realm: u64,
+        path: &str,
+        config: Option<&[u8]>,
+    ) -> Result<Vec<u8>, RequireError> {
         let mut buf = vec![
             0_u8;
             fr_wire::outbound::AGENT_LOOP_INITIAL_REPLY_CAPACITY
                 .max(dougong_abi::REALM_SPAWN_REPLY_MIN)
         ];
         let mut len = 0_usize;
+        let (config_ptr, config_len) =
+            config.map_or((std::ptr::null(), 0), |bytes| (bytes.as_ptr(), bytes.len()));
         // SAFETY: the copied vtable is live until this activation's
         // `teardown` returns; every caller is joined before `teardown`
         // (shell thread discipline). Buffers are caller-owned per the
-        // export-table contract.
+        // export-table contract; the config slice outlives the synchronous
+        // call (the ABI's valid-for-this-call rule).
         let status = unsafe {
             (self.host.realm_spawn)(
                 self.host.host_handle,
                 realm,
                 path.as_ptr(),
                 path.len(),
+                config_ptr,
+                config_len,
                 buf.as_mut_ptr(),
                 buf.len(),
                 &raw mut len,
@@ -355,6 +372,62 @@ impl Outbound {
                 status,
                 detail: buf,
             })
+        }
+    }
+
+    /// Projects the service names this activation's live realm children
+    /// provide (ABI v9, D36): `{"realm":L,"services":["a","b",…]}` sorted
+    /// and deduplicated.
+    ///
+    /// Read-only and side-effect free; unlike [`Self::realm_spawn`] it may
+    /// be called from any thread because it never parks on another
+    /// activation's instance lock. The mount point runs the dsh
+    /// `leakedServices` judgment on top of this projection.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host status and any JSON detail document on any
+    /// non-OK terminal status (`unknown_realm` for a realm this activation
+    /// did not open).
+    pub fn realm_audit(&self, realm: u64) -> Result<Vec<u8>, RequireError> {
+        let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
+        loop {
+            let mut buf = vec![0_u8; cap];
+            let mut len = 0_usize;
+            // SAFETY: the copied vtable is live until this activation's
+            // `teardown` returns; this face is documented callable from any
+            // plugin thread. Buffers are caller-owned.
+            let status = unsafe {
+                (self.host.realm_audit)(
+                    self.host.host_handle,
+                    realm,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut len,
+                )
+            };
+            if status == STATUS_CAPACITY {
+                if cap >= fr_wire::outbound::MAX_REPLY_CAPACITY {
+                    return Err(RequireError {
+                        status,
+                        detail: format!(
+                            "reply still exceeds {} bytes",
+                            fr_wire::outbound::MAX_REPLY_CAPACITY
+                        )
+                        .into_bytes(),
+                    });
+                }
+                cap = cap.saturating_mul(2);
+                continue;
+            }
+            buf.truncate(len);
+            if status == STATUS_OK {
+                return Ok(buf);
+            }
+            return Err(RequireError {
+                status,
+                detail: buf,
+            });
         }
     }
 

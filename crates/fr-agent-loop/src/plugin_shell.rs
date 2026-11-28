@@ -1454,7 +1454,7 @@ fn spawn_session_realm(
 ) -> Result<Vec<u8>, String> {
     let spawned = SpawnedRealm::decode(
         &outbound
-            .realm_spawn(0, path)
+            .realm_spawn(0, path, None)
             .map_err(|error| format!("session realm spawn failed: {error}"))?,
     )?;
     if let Err(error) = outbound.realm_require(
@@ -3643,6 +3643,8 @@ mod tests {
         realm: u64,
         path: *const u8,
         path_len: usize,
+        _config: *const u8,
+        _config_len: usize,
         out_buf: *mut u8,
         cap: usize,
         out_len: *mut usize,
@@ -4154,6 +4156,8 @@ mod tests {
         realm: u64,
         _path: *const u8,
         _path_len: usize,
+        _config: *const u8,
+        _config_len: usize,
         out_buf: *mut u8,
         cap: usize,
         out_len: *mut usize,
