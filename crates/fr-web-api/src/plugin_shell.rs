@@ -64,6 +64,10 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // (METHOD_CREATE / METHOD_RESUME); the undeclared gate refuses an
     // un-injected require the same way.
     "agent",
+    // The default model selection every Agent creation reads (the dsh
+    // `agentDefaultModel.currentSelection`); without it the created driver
+    // carries no route and fails its first turn.
+    "agent-default-model",
     // The session.projections read walks the projection registry's
     // checkpoint and view faces (the client-view delivery; W3-c) and the
     // stored-arm cache view (the projection-cache stored snapshot).
@@ -72,6 +76,9 @@ pub const INJECTED_SERVICES: &[&str] = &[
     // The session namespace's title read (the display title the list rows
     // and projections pages compose).
     "session-title",
+    // The live-first observation read (`follow`/`page` snapshots): the cold
+    // read lags the live bus and would hand the follow cursor a stale seq.
+    "session-query",
     // The interaction/aux namespace require faces (W2-e: the six adapters
     // forward commands/goals/user-questions/permission-presets/skills plus
     // the working-directory read for the fileReferences cwd chain).
@@ -1130,7 +1137,42 @@ fn attach(state: &mut ShellState) -> Result<(), String> {
     // rpc-dispatch path may need it.
     register_descriptors(state)?;
     register_on_carrier(state)?;
+    register_event_source(state)?;
     state.attached = true;
+    Ok(())
+}
+
+/// Registers the forwarded-event source with the gateway (the dsh
+/// `api-remotes` `registerRemoteEvents` leg).
+///
+/// Without it the `$events` open answers `gateway/service-unavailable`: the
+/// hub has no Host facts, so the browser's whole live transport (timeline
+/// follow, projection control stream, interaction events) never opens. In dsh
+/// a dedicated `api-remotes` plugin registers the source; fr's gateway already
+/// owns the forwarding bridge (`broadcast_listened_event`), so the API row —
+/// the one that registers the endpoint descriptors — completes the same seat
+/// by publishing the Host facts.
+///
+/// # Errors
+///
+/// A missing vtable, or a refused registration (a duplicate source).
+fn register_event_source(state: &ShellState) -> Result<(), String> {
+    let link = link_of(state)?;
+    // The dsh `homedir()` fact (used only to abbreviate displayed paths). An
+    // absent HOME keeps the empty home: the field is display-only, never an
+    // access decision.
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|home| !home.is_empty())
+        .unwrap_or_default();
+    let bytes = serde_json::to_vec(&json!({ "home": home }))
+        .map_err(|error| format!("events source encode: {error}"))?;
+    link.require(
+        fr_wire::services::typert_gateway::SERVICE_NAME,
+        fr_wire::services::typert_gateway::METHOD_REGISTER_EVENTS,
+        &bytes,
+    )
+    .map_err(|error| format!("registering the event source on the gateway failed: {error}"))?;
     Ok(())
 }
 
@@ -1540,6 +1582,15 @@ mod tests {
             log.iter()
                 .any(|(kind, who)| kind == "grant" && who == "webServer<-webApi"),
             "{log:?}"
+        );
+        // The event source is registered on the gateway owner as part of the
+        // same attach (the dsh `api-remotes` `registerRemoteEvents` leg):
+        // without it the `$events` open answers `gateway/service-unavailable`
+        // and the browser's whole live transport never opens.
+        assert!(
+            log.iter()
+                .any(|(kind, who)| kind == "require" && who == "typertGateway"),
+            "the event source registration reaches the gateway: {log:?}"
         );
     }
 

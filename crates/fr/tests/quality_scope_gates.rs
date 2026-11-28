@@ -62,6 +62,9 @@ const PRD_44_EXCLUDED_SEAMS: &[&str] = &[];
 /// the dsh roster, bidirectionally pinned against the const values).
 const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "agent",
+    // The default model selection seam (the dsh `agentDefaultModel` twin):
+    // every Agent entry point reads it at creation time.
+    "agent-default-model",
     "approval",
     "attachments",
     "commands",

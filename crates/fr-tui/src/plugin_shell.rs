@@ -79,7 +79,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"tui-startup\",\"tui-interaction\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
-     \"session-title\",\"llm\",\"skills\"],\
+     \"session-title\",\"llm\",\"skills\",\"agent-default-model\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
@@ -1086,11 +1086,15 @@ fn run_ui(
         return;
     };
     let diagnostics = crate::diagnostics::redirect_diagnostics_to_log();
-    let selection = facts.get("model").cloned().unwrap_or_else(|| json!({}));
+    // The default model selection (the dsh `agentDefaultModel.currentSelection`
+    // read): the TUI injects the face, so the create/resume arms carry the
+    // route the composition pinned. A refused read leaves the route absent and
+    // the driver reports its own `has no provider/model` diagnostic.
+    let selection = read_default_model(&link);
     let provider = selection.get("provider").and_then(Value::as_str);
     let model_name = selection.get("model").and_then(Value::as_str);
     let effort = selection
-        .get("reasoning-effort")
+        .get("reasoningEffort")
         .and_then(Value::as_str)
         .map(str::to_owned);
     let cwd = std::env::current_dir()
@@ -1214,6 +1218,29 @@ fn run_ui(
         }
     };
     link.emit("tui/exit", &json!({ "code": code }).to_string());
+}
+
+/// Reads the default model selection through the `agent-default-model`
+/// service (the dsh `agentDefaultModel.currentSelection` read).
+///
+/// A refused read answers the empty object so the create/resume arms carry no
+/// route and the driver surfaces its own `has no provider/model` diagnostic;
+/// the refusal text goes to stderr once so the cause is not silent.
+fn read_default_model(link: &HostLink) -> Value {
+    use fr_wire::services::agent_default_model;
+    match link.require(
+        agent_default_model::SERVICE_NAME,
+        agent_default_model::METHOD_CURRENT_SELECTION,
+        b"{}",
+    ) {
+        Ok(reply) => serde_json::from_slice(&reply).unwrap_or_else(|_error| json!({})),
+        Err(error) => {
+            let _ = writeln_stderr(&format!(
+                "fr: tui: the agent-default-model read failed ({error}); creating the session without a route"
+            ));
+            json!({})
+        }
+    }
 }
 
 /// Creates the fresh session through the agent service.
@@ -2687,9 +2714,9 @@ mod tests {
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
         LOCAL_COMMANDS, ShellState, UiCore, adopt_session, coalesce_bus, collect_project_paths,
-        command_completion_items, cycle_preset, decode_event, export_session,
-        file_completion_items, local_command_row, parse_args, resolve_show_reasoning,
-        serve_interaction, setup, submit_prompt, teardown,
+        command_completion_items, create_session, cycle_preset, decode_event, export_session,
+        file_completion_items, local_command_row, parse_args, read_default_model,
+        resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
@@ -3514,6 +3541,53 @@ mod tests {
         assert_eq!(resume.2["provider"], "deepseek-official");
         assert_eq!(resume.2["model"], "deepseek-flash");
         assert_eq!(resume.2["reasoningEffort"], "high");
+    }
+
+    /// The TUI reads the default model selection through the
+    /// `agent-default-model` service (the dsh `agentDefaultModel`), so a
+    /// fresh session's create carries the row's route rather than no route at
+    /// all (the W6-f defect).
+    #[test]
+    fn create_session_carries_the_default_model_selection() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_default_model::SERVICE_NAME,
+            fr_wire::services::agent_default_model::METHOD_CURRENT_SELECTION,
+            json!({"provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "high"}),
+        );
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_CREATE,
+            json!({"sessionId": "s-new"}),
+        );
+        let selection = read_default_model(&host);
+        let provider = selection.get("provider").and_then(Value::as_str);
+        let model_name = selection.get("model").and_then(Value::as_str);
+        let effort = selection
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        create_session(
+            &host,
+            "s-new",
+            "/work",
+            provider,
+            model_name,
+            effort.as_deref(),
+        )
+        .expect("created");
+        let create = link
+            .calls()
+            .into_iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_CREATE
+            })
+            .expect("the create call");
+        assert_eq!(create.2["provider"], "deepseek-official");
+        assert_eq!(create.2["model"], "deepseek-flash");
+        assert_eq!(create.2["reasoningEffort"], "high");
     }
 
     /// Absent route facts stay absent in the resume payload: the driver

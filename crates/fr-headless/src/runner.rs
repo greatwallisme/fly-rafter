@@ -42,6 +42,7 @@ use fr_wire::event::{
     SessionEvent, SessionEventData, SessionHeader, TurnEndReason, TurnEndReasonKind,
 };
 use fr_wire::services::agent;
+use fr_wire::services::agent_default_model;
 use fr_wire::services::session_persistence as persistence;
 use fr_wire::services::session_query;
 use fr_wire::services::subagents;
@@ -239,34 +240,63 @@ fn encode(value: &serde_json::Value, what: &str) -> Result<Vec<u8>, String> {
     serde_json::to_vec(value).map_err(|error| format!("{what} payload encode failed: {error}"))
 }
 
-/// The model selection facts the runner reads from the relayed snapshot
-/// (the host's Q1A bake; the dsh `agentDefaultModel.currentSelection`).
+/// The default model selection the runner reads before creating an Agent
+/// (the dsh `agentDefaultModel.currentSelection`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelSelection {
     /// The provider route key.
     pub provider: Option<String>,
     /// The model id.
     pub model: Option<String>,
-    /// The thinking effort row (`reasoning-effort` on the facts face).
+    /// The adapter-owned reasoning effort.
     pub reasoning_effort: Option<String>,
 }
 
 impl ModelSelection {
-    /// Reads the selection out of the facts document's `model` section.
-    #[must_use]
-    pub fn from_facts(facts: &serde_json::Value) -> Self {
-        let model = facts.get("model");
+    /// Reads the selection through the `agent-default-model` service (the
+    /// dsh `ctx.agentDefaultModel.currentSelection()` read; the runner
+    /// injects that face, exactly as dsh's runner injects
+    /// `[agentDefaultModel, agents, sessions]`).
+    ///
+    /// A refused read answers the empty selection: the create/resume arms
+    /// then carry no route and the driver fails the turn with its own
+    /// `has no provider/model` diagnostic, which is the same closed state a
+    /// missing provider produces upstream. The refusal text is reported once
+    /// so the cause is not silent.
+    ///
+    /// # Errors
+    ///
+    /// The selection reply decode failure (a live service answered garbage);
+    /// a refused require answers the empty selection with a stderr note.
+    pub fn read(deps: &RunnerDeps) -> Result<Self, String> {
+        let reply = match require(
+            deps,
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            b"{}",
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "fr: headless: the agent-default-model read failed ({error}); creating Agents without a route"
+                );
+                return Ok(Self::default());
+            }
+        };
+        let document: serde_json::Value = serde_json::from_slice(&reply)
+            .map_err(|error| format!("agent-default-model reply decode: {error}"))?;
         let text = |key: &str| {
-            model
-                .and_then(|section| section.get(key))
+            document
+                .get(key)
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         };
-        Self {
+        Ok(Self {
             provider: text("provider"),
             model: text("model"),
-            reasoning_effort: text("reasoning-effort"),
-        }
+            reasoning_effort: text("reasoningEffort"),
+        })
     }
 }
 
@@ -1300,7 +1330,6 @@ fn flush_and_collect<O: JsonSink, E: JsonSink>(
 /// faces); tests drive the same shape with capture faces.
 pub fn run<O: JsonSink + Clone, E: JsonSink>(
     argv: &[String],
-    facts: &serde_json::Value,
     deps: &RunnerDeps,
     tty: bool,
     io: &mut Faces<O, E>,
@@ -1336,8 +1365,10 @@ pub fn run<O: JsonSink + Clone, E: JsonSink>(
             request_exit(deps, 1);
         }
         StartupOutcome::Values(values) => {
-            let selection = ModelSelection::from_facts(facts);
-            let result = run_values(deps, &values, &selection, read_stdin, io);
+            let result = match ModelSelection::read(deps) {
+                Ok(selection) => run_values(deps, &values, &selection, read_stdin, io),
+                Err(message) => Err(message),
+            };
             match result {
                 // The composition tore down under the runner: the dsh
                 // quiet return (no output faces, no exit request — the
@@ -1362,7 +1393,7 @@ pub fn run<O: JsonSink + Clone, E: JsonSink>(
 }
 
 /// The stdio entry the runner thread calls.
-pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) {
+pub fn run_stdio(argv: &[String], deps: &RunnerDeps) {
     let read_stdin = || -> Result<String, String> {
         let mut text = String::new();
         std::io::stdin()
@@ -1382,7 +1413,6 @@ pub fn run_stdio(argv: &[String], facts: &serde_json::Value, deps: &RunnerDeps) 
     // hung on the stdin read.
     run(
         argv,
-        facts,
         deps,
         std::io::stdin().is_terminal(),
         &mut io,
@@ -1502,7 +1532,9 @@ mod tests {
     use crate::startup::{StartupOutcome, StartupValues};
     use fr_agent_loop::outbound::Outbound;
     use fr_wire::event::{SessionEvent, SessionHeader, TurnEndReasonKind};
-    use fr_wire::services::{agent, session_persistence as persistence, session_query, subagents};
+    use fr_wire::services::{
+        agent, agent_default_model, session_persistence as persistence, session_query, subagents,
+    };
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
@@ -1868,6 +1900,22 @@ mod tests {
         Ok(serde_json::to_vec(&serde_json::json!({ "queued": true })).expect("reply"))
     }
 
+    /// Installs the default-model read script (the `agent-default-model`
+    /// face the create/resume arms read before touching the agent).
+    fn script_default_model(host: &ScriptedHost) {
+        host.on(
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            |_payload| {
+                Ok(serde_json::to_vec(&serde_json::json!({
+                    "provider": "deepseek-official",
+                    "model": "deepseek-flash",
+                }))
+                .expect("reply"))
+            },
+        );
+    }
+
     /// Installs the happy-path lifecycle script: CREATE echoes the id,
     /// FOLLOWUP runs the turn (status flips + the four durable events),
     /// FLUSH participates, READ serves the live log length.
@@ -1970,11 +2018,9 @@ mod tests {
         let (deps, bus) = rig(&host);
         let events = Arc::new(Mutex::new(Vec::new()));
         script_happy_turn(&host, &bus, &events, None, true);
-        let facts = serde_json::json!({
-            "model": { "provider": "deepseek-official", "model": "deepseek-flash" },
-        });
+        script_default_model(&host);
         let values = values_of(&["run the tests".to_owned()]);
-        let selection = ModelSelection::from_facts(&facts);
+        let selection = ModelSelection::read(&deps).expect("the default model reads");
         let mut io = capture_faces();
         let code = run_values(&deps, &values, &selection, || Ok(String::new()), &mut io)
             .expect("the run completes");
@@ -2151,14 +2197,9 @@ mod tests {
         let mut io = capture_faces();
         // Through the run() face so the fail output and the exit request
         // pin together (the dsh `fail` twin).
-        run(
-            &["run the tests".to_owned()],
-            &serde_json::json!({}),
-            &deps,
-            true,
-            &mut io,
-            || Ok(String::new()),
-        );
+        run(&["run the tests".to_owned()], &deps, true, &mut io, || {
+            Ok(String::new())
+        });
         assert_eq!(captured(&io.out), "", "no answer text prints");
         assert_eq!(captured(&io.err), "fr: the model exploded\n");
         let exits: Vec<u32> = host
@@ -2742,10 +2783,9 @@ mod tests {
     fn run_face_reports_help_usage_and_failures() {
         let host = Arc::new(ScriptedHost::new());
         let (deps, _bus) = rig(&host);
-        let facts = serde_json::json!({});
         // Help.
         let mut io = capture_faces();
-        run(&["--help".to_owned()], &facts, &deps, true, &mut io, || {
+        run(&["--help".to_owned()], &deps, true, &mut io, || {
             Ok(String::new())
         });
         assert!(captured(&io.out).starts_with("Usage:"));
@@ -2761,12 +2801,12 @@ mod tests {
         assert_eq!(exits.last(), Some(&0));
         // Usage error.
         let mut io = capture_faces();
-        run(&[], &facts, &deps, true, &mut io, || Ok(String::new()));
+        run(&[], &deps, true, &mut io, || Ok(String::new()));
         assert!(captured(&io.err).starts_with("error: "));
         // The blank task at the CLI layer surfaces the usage face (the
         // runner-level wording guards the overlay path, the blank test).
         let mut io = capture_faces();
-        run(&["   ".to_owned()], &facts, &deps, true, &mut io, || {
+        run(&["   ".to_owned()], &deps, true, &mut io, || {
             Ok(String::new())
         });
         assert_eq!(
@@ -2780,14 +2820,9 @@ mod tests {
         let host = Arc::new(ScriptedHost::new());
         let (deps, _bus) = rig(&host);
         let mut io = capture_faces();
-        run(
-            &["--json".to_owned()],
-            &serde_json::json!({}),
-            &deps,
-            true,
-            &mut io,
-            || Ok(String::new()),
-        );
+        run(&["--json".to_owned()], &deps, true, &mut io, || {
+            Ok(String::new())
+        });
         let stream = captured(&io.out);
         let line: serde_json::Value = serde_json::from_str(stream.trim()).expect("json line");
         assert_eq!(line["type"], "error");
@@ -2950,7 +2985,6 @@ mod tests {
         // Through the run() face: the fail face owns the error event line.
         run(
             &["--json".to_owned(), "run the tests".to_owned()],
-            &serde_json::json!({}),
             &deps,
             true,
             &mut io,

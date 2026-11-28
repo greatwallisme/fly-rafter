@@ -30,6 +30,7 @@ members = [
     "crates/fr-llm-deepseek",
     "crates/fr-llm-retry",
     "crates/fr-working-directory",
+    "crates/fr-agent-default-model",
     "crates/fr-llm-openai",
     "crates/fr-llm-anthropic",
     "crates/fr-mcp",
@@ -157,6 +158,7 @@ fr-mcp-core = { path = "crates/fr-mcp-core" }
 fr-mcp-mount = { path = "crates/fr-mcp-mount" }
 fr-llm-retry = { path = "crates/fr-llm-retry" }
 fr-working-directory = { path = "crates/fr-working-directory" }
+fr-agent-default-model = { path = "crates/fr-agent-default-model" }
 fr-session = { path = "crates/fr-session" }
 fr-timeout = { path = "crates/fr-timeout" }
 fr-net = { path = "crates/fr-net" }

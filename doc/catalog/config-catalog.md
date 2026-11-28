@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`, `lsp-stdio`, `tool-lsp`) are not composed by the shipped bundles; a deployment patch enables them (PRD 19.2 条 55).
 
-Plugins: 41.
+Plugins: 42.
 
 ## `fr-acp`
 
@@ -19,6 +19,18 @@ Plugins: 41.
 | `provider` | string 或 null 或 表达式（!!js） | 否 | — | — | Deployment provider route for ACP-created agents; absent declares no route. |
 | `model` | string 或 null 或 表达式（!!js） | 否 | — | — | Deployment model for ACP-created agents; absent declares no route. |
 | `session-list-page-size` | integer 或 null 或 表达式（!!js） | 否 | 100 | — | Maximum summaries returned by one session/list page. |
+
+## `fr-agent-default-model`
+
+- 配置行 id：`agent-default-model`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
+- dump 状态：`schema`
+
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `provider` | string 或 null 或 表达式（!!js） | 否 | deepseek-official | — | Registered provider route Agents start on when the Session has no selection. |
+| `model` | string 或 null 或 表达式（!!js） | 否 | deepseek-flash | — | Provider-owned model id Agents start on when the Session has no selection. |
+| `reasoning-effort` | string 或 null 或 表达式（!!js） | 否 | — | — | Default thinking effort; absent means the adapter's own default applies. |
 
 ## `fr-agent-loop`
 

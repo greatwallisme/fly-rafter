@@ -1215,6 +1215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-agent-default-model"
+version = "0.1.0"
+dependencies = [
+ "dougong-abi",
+ "fr-schema",
+ "fr-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fr-agent-loop"
 version = "0.1.0"
 dependencies = [

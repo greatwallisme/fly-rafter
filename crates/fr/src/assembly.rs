@@ -116,10 +116,6 @@ pub struct CompileStage {
     pub failures: Vec<fr_config::CompileFailure>,
     /// The number of slots that resolved into the document.
     pub slot_count: usize,
-    /// The model selection rail facts baked beside the app argv (the Q1A
-    /// ruling): the composed llm row's config joined with the fr-schema
-    /// declared defaults.
-    pub model_facts: serde_json::Value,
     /// The entry kind the profile selected (Q1A).
     pub entry: EntryKind,
     /// Composition warnings surfaced on the boot path: an unmatched or
@@ -290,14 +286,11 @@ pub fn compile_stage(
         });
     }
     inject_launch_environment(&mut rows, environment);
-    // The model selection rail (the Q1A ruling): the composed llm row's
-    // config joined with the fr-schema declared defaults — the facts the
-    // runner reads beside the app argv (decision 47's host-value face).
-    let model_facts = model_facts(&rows);
-    // Entry facts: bake the app argv snapshot plus the model selection
-    // into the entry row config (headless spec decision line; the service
-    // relay is the reading rail — dougong dylib activations receive no
-    // slot config).
+    // Entry facts: bake the app argv snapshot into the entry row config
+    // (headless spec decision line; the service relay is the reading rail —
+    // dougong dylib activations receive no slot config). The model selection
+    // is NOT baked here: it lives on the `agent-default-model` row and every
+    // entry reads it through that service (the dsh `agentDefaultModel`).
     let entry_row = rows
         .iter()
         .find(|row| row.id == entry_row_id(entry) && !row.disabled)
@@ -344,14 +337,12 @@ pub fn compile_stage(
     }
     warn_pending(&compiled.failures);
     // Entry facts bake after compilation (see [`bake_entry_facts`]).
-    let config =
-        loader_config(&compiled.doc, entry, invocation, &model_facts, &declared).map_err(fatal)?;
+    let config = loader_config(&compiled.doc, entry, invocation, &declared).map_err(fatal)?;
     let slot_count = config.plugins.len();
     Ok(CompileStage {
         config,
         failures: compiled.failures,
         slot_count,
-        model_facts,
         entry,
         compose_warnings: composed.warnings,
     })
@@ -392,27 +383,21 @@ fn loader_config(
     compiled_doc: &str,
     entry: EntryKind,
     invocation: &BootInvocation,
-    model_facts: &serde_json::Value,
     declared: &serde_json::Value,
 ) -> Result<Config, String> {
-    let facts = entry_facts(invocation, model_facts, declared);
+    let facts = entry_facts(invocation, declared);
     let doc = bake_entry_facts(compiled_doc, entry_row_id(entry), &facts)
         .map_err(|error| format!("fr: cannot bake the entry facts: {error}"))?;
     Config::parse(&doc).map_err(|error| format!("fr: loader document rejected: {error}"))
 }
 
 /// The host-owned facts document the entry slot's config becomes: the argv
-/// snapshot, the model selection, and the DECLARED row config preserved
-/// under `entryConfig` (the key every entry shell reads its declared
-/// settings from; entries.md "撤回-2").
-fn entry_facts(
-    invocation: &BootInvocation,
-    model_facts: &serde_json::Value,
-    declared: &serde_json::Value,
-) -> serde_json::Value {
+/// snapshot and the DECLARED row config preserved under `entryConfig` (the
+/// key every entry shell reads its declared settings from; entries.md
+/// "撤回-2").
+fn entry_facts(invocation: &BootInvocation, declared: &serde_json::Value) -> serde_json::Value {
     json!({
         "app": { "argv": invocation.app_argv() },
-        "model": model_facts,
         "entryConfig": declared,
     })
 }
@@ -448,39 +433,6 @@ fn bake_entry_facts(
     slot["config"] = facts.clone();
     serde_json::to_string(&document)
         .map_err(|error| format!("loader document encode failed: {error}"))
-}
-
-/// The model selection rail facts (the Q1A ruling): the composed llm row's
-/// `provider`/`model`/`reasoning-effort` values joined with the fr-schema
-/// declared defaults; a missing row falls back to the declared defaults
-/// (the composition cannot run turns without it anyway). The key spellings
-/// are kebab-case (the row config face); the reply document is the
-/// host-value face the runner reads.
-fn model_facts(rows: &[FlatRow]) -> serde_json::Value {
-    let primary = rows.iter().find(|row| row.id == "llm-primary");
-    let rail_row = primary.map(|row| &row.config);
-    let rail_name = primary.map_or("fr-llm-deepseek", |row| row.name.as_str());
-    let declared = |key: &str| fr_schema::string_default(rail_name, key);
-    let row_value = |key: &str| {
-        rail_row
-            .and_then(|config| config.get(key))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    let provider = row_value("provider").or_else(|| declared("provider"));
-    let model = row_value("model").or_else(|| declared("model"));
-    let reasoning_effort = row_value("reasoning-effort");
-    let mut facts = serde_json::Map::new();
-    if let Some(provider) = provider {
-        facts.insert("provider".to_owned(), json!(provider));
-    }
-    if let Some(model) = model {
-        facts.insert("model".to_owned(), json!(model));
-    }
-    if let Some(effort) = reasoning_effort {
-        facts.insert("reasoning-effort".to_owned(), json!(effort));
-    }
-    serde_json::Value::Object(facts)
 }
 
 /// The artifact search dirs: `FR_PLUGIN_PATH` entries first, then the
@@ -694,7 +646,7 @@ pub async fn boot(
     join_tree(&reconciler, entry, deadline).await?;
     rearm_parked(&reconciler, entry, deadline).await?;
     let exit = exit_watcher::spawn_watcher(&kernel_ctx, deadline).await?;
-    relay_facts(&kernel_ctx, invocation, &stage.model_facts, entry).await?;
+    relay_facts(&kernel_ctx, invocation, entry).await?;
     let pump = pump::spawn(tokio::runtime::Handle::current(), kernel_ctx.clone());
     Ok(LiveTree {
         ctx: kernel_ctx,
@@ -848,7 +800,6 @@ async fn rearm_parked(
 async fn relay_facts(
     ctx: &Context,
     invocation: &BootInvocation,
-    model_facts: &serde_json::Value,
     entry: EntryKind,
 ) -> Result<(), BootFatal> {
     let fatal = |summary: String| BootFatal {
@@ -857,7 +808,6 @@ async fn relay_facts(
     };
     let facts = json!({
         "app": { "argv": invocation.app_argv() },
-        "model": model_facts,
     });
     let bytes = serde_json::to_vec(&facts)
         .map_err(|error| fatal(format!("fr: cannot serialize the entry facts: {error}")))?;
@@ -995,8 +945,7 @@ pub async fn shutdown_tree(live: &mut LiveTree, code: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{bake_entry_facts, model_facts};
-    use fr_config::FlatRow;
+    use super::bake_entry_facts;
     use serde_json::json;
 
     /// The `deps/` shadow skip: a dev/test executable under cargo's cache
@@ -1066,49 +1015,6 @@ mod tests {
         );
     }
 
-    fn row(id: &str, name: &str, config: serde_json::Value) -> FlatRow {
-        FlatRow {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            config,
-            disabled: false,
-        }
-    }
-
-    /// The model facts follow the row id `llm-primary`, not the plugin
-    /// name: a patched primary provider changes the entry facts while the
-    /// dormant rows do not.
-    #[test]
-    fn model_facts_read_the_primary_llm_row() {
-        let rows = vec![
-            row(
-                "llm-primary",
-                "fr-llm-openai",
-                json!({"provider": "openai", "model": "mock-model"}),
-            ),
-            row(
-                "llm-anthropic",
-                "fr-llm-anthropic",
-                json!({"providers": {}}),
-            ),
-        ];
-        let facts = model_facts(&rows);
-        assert_eq!(facts["provider"], "openai");
-        assert_eq!(facts["model"], "mock-model");
-
-        let rows = vec![
-            row(
-                "llm-primary",
-                "fr-llm-deepseek",
-                json!({"model": "deepseek-flash"}),
-            ),
-            row("llm-openai", "fr-llm-openai", json!({"providers": {}})),
-        ];
-        let facts = model_facts(&rows);
-        assert_eq!(facts["provider"], "deepseek-official");
-        assert_eq!(facts["model"], "deepseek-flash");
-    }
-
     /// The baked facts document replaces the entry slot's config wholesale
     /// and preserves the DECLARED row config under `entryConfig` — the shape
     /// the TUI shell reads its `show-reasoning` gate from (entries.md
@@ -1125,7 +1031,6 @@ mod tests {
         // `entryConfig` leg there fails this test too.
         let facts = super::entry_facts(
             &super::BootInvocation::new("tui", None, Vec::new()),
-            &json!({ "provider": "p", "model": "m" }),
             &declared,
         );
         let baked = bake_entry_facts(&doc, "fr-tui", &facts).expect("the entry slot bakes");

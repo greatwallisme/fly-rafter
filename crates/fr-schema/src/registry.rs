@@ -711,6 +711,7 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-llm-anthropic", llm_provider_row("fr-llm-anthropic")),
         ("fr-llm-retry", llm_retry_row()),
         ("fr-working-directory", working_directory_row()),
+        ("fr-agent-default-model", agent_default_model_row()),
         ("fr-subagent", subagent_row()),
         ("fr-subagent-acp", subagent_acp_row()),
         ("fr-ptc", ptc_row()),
@@ -988,6 +989,34 @@ fn working_directory_row() -> Schema {
         "default-directory",
         "Absolute execution-world fallback directory; omitted values use the launch directory.",
     )])
+}
+
+/// The `fr-agent-default-model` declaration (dsh
+/// `packages/core/agent-default-model` Config 1:1): the default
+/// `provider` / `model` / `reasoning-effort` every Agent entry point reads
+/// at creation time. The dsh base bundle pins `deepseek-official` /
+/// `deepseek-flash` explicitly; fr declares the same pair as the rail
+/// defaults so a row composed without a config still resolves.
+fn agent_default_model_row() -> Schema {
+    object(vec![
+        string_property(
+            "provider",
+            &[],
+            "deepseek-official",
+            "Registered provider route Agents start on when the Session has no selection.",
+        ),
+        string_property(
+            "model",
+            &[],
+            "deepseek-flash",
+            "Provider-owned model id Agents start on when the Session has no selection.",
+        ),
+        optional_enum_property(
+            "reasoning-effort",
+            &["off", "low", "high", "max"],
+            "Default thinking effort; absent means the adapter's own default applies.",
+        ),
+    ])
 }
 
 /// The `fr-subagent` declaration (dsh `subagent` Config 1:1): the

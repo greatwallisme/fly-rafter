@@ -1290,6 +1290,15 @@ fn dispatch_lifecycle(
 }
 
 /// The entry name [`route_session_method`] parses under for one method.
+///
+/// Every session-scoped method the local arms serve must appear here: the
+/// routing check runs before the local dispatch, so a missing arm sends the
+/// call to the PARENT activation's local session map, which holds no driver
+/// for a realm child and answers `agent "<id>" is not registered`. The
+/// omission of `SET_OPTIONS` was exactly that defect (a web `selectModel`
+/// answered "not registered" while the session was live), so the table lists
+/// the full session-scoped face the local `SessionRequest`/`SetOptionsRequest`
+/// decoding accepts.
 const fn session_method_entry(method: u32) -> Option<&'static str> {
     Some(match method {
         METHOD_SEND => "send",
@@ -1298,6 +1307,7 @@ const fn session_method_entry(method: u32) -> Option<&'static str> {
         METHOD_FOLLOWUP => "followup",
         METHOD_CANCEL => "cancel",
         METHOD_STATUS => "status",
+        METHOD_SET_OPTIONS => "set-options",
         METHOD_MAINTENANCE_BEGIN => "maintenance-begin",
         METHOD_MAINTENANCE_POLL => "maintenance-poll",
         METHOD_MAINTENANCE_END => "maintenance-end",
@@ -3805,6 +3815,23 @@ mod tests {
         assert_eq!(last.1, "agent");
         assert_eq!(last.2, METHOD_SEND);
         assert_eq!(last.3, send.to_string().into_bytes());
+
+        // The selection face routes the same way: a missing arm here used to
+        // send the call to the parent's local session map, which holds no
+        // driver for a realm child and answered `not registered` for a live
+        // session (the web `selectModel` defect this table's omission caused).
+        let options = serde_json::json!({
+            "sessionId": "s1",
+            "provider": "deepseek-official",
+            "model": "deepseek-flash",
+        });
+        dispatch_routed(METHOD_SET_OPTIONS, options.to_string().as_bytes(), &state)
+            .expect("routed set-options");
+        let requires = fake.requires();
+        let last = requires.last().expect("the routed set-options");
+        assert_eq!(last.0, 41, "the call addresses the session realm");
+        assert_eq!(last.2, METHOD_SET_OPTIONS);
+        assert_eq!(last.3, options.to_string().into_bytes());
 
         let error = dispatch_routed(
             METHOD_SEND,

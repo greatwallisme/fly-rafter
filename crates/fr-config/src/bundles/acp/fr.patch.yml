@@ -3,8 +3,9 @@
 # and the `acp-entry` row. No fr-commands: the ACP contract carries no slash
 # commands (PRD 18.3). One flat insert group (same shape as the dsh base
 # patch).
-# llm-primary carries no provider key: the fr-llm-deepseek adapter IS the
-# provider (PRD 6.4 provider deepseek-official realized by the plugin choice).
+# llm-primary carries no provider/model key: the fr-llm-deepseek adapter IS the
+# provider (PRD 6.4 provider deepseek-official realized by the plugin choice),
+# and the model selection lives on the agent-default-model row below.
 # Session titles load dormant on this entry (the dsh sdk-app/acp-app
 # override rows): the fallback service row stays assembled with its full
 # config, the provider row is disabled.
@@ -14,7 +15,14 @@
 - insert:
     - id: llm-primary
       name: fr-llm-deepseek
+    # The default model selection every Agent entry point reads at creation
+    # time (the dsh base `agent-default-model` row 1:1). The pair lives on this
+    # row instead of the llm row: dsh declares no `provider`/`model` on its
+    # llm-deepseek row, and no entry reads the llm row for a selection.
+    - id: agent-default-model
+      name: fr-agent-default-model
       config:
+        provider: deepseek-official
         model: deepseek-flash
     # Openai/anthropic faces load dormant: providers empty means no route
     # is registered until a patch declares one (no built-in catalog).

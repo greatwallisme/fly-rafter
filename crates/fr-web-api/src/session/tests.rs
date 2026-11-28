@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use fr_wire::services::{
-    agent, agent_presets, attachments, llm, session_persistence, session_projections, session_title,
+    agent, agent_default_model, agent_presets, attachments, llm, session_persistence,
+    session_projections, session_query, session_title,
 };
 use fr_wire::web_rpc::RpcResult;
 
@@ -258,18 +259,16 @@ fn search_answers_the_provider_absent_internal_text() {
 #[test]
 fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(json!({
-            "log": {
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&json!({ "log": {
                 "header": {"id": "s1"},
                 "events": [
                     {"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}},
                     {"type": "user/message", "seq": 1, "time": 2, "data": {}, "surfaceOp": "append"},
                     {"type": "assistant/message", "seq": 2, "time": 3, "data": {}, "surfaceOp": "append"}
                 ]
-            }
-        })),
+            } }))),
     );
     let page = value(run(
         &services,
@@ -297,8 +296,8 @@ fn page_rejects_a_cursor_past_the_log_and_paginates_the_prefix() {
 #[test]
 fn page_answers_not_found_for_an_absent_session() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
         Ok(json!({})),
     );
     assert_eq!(
@@ -753,7 +752,7 @@ fn fork_reports_an_agent_create_failure() {
 }
 
 #[test]
-fn fork_omits_the_route_when_no_model_is_routable() {
+fn fork_omits_the_route_when_the_default_model_is_absent() {
     let services = fork_script();
     value(run(&services, "fork", &json!({ "sessionId": "s1" })));
     let (_, _, create) = services
@@ -765,24 +764,21 @@ fn fork_omits_the_route_when_no_model_is_routable() {
         .expect("create");
     assert!(
         create.get("provider").is_none(),
-        "no route without a catalog"
+        "no route without the default-model service"
     );
-    assert!(create.get("model").is_none(), "no route without a catalog");
+    assert!(
+        create.get("model").is_none(),
+        "no route without the default-model service"
+    );
 }
 
 #[test]
-fn fork_carries_the_first_routable_route() {
-    let services = fork_script()
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_PROVIDERS,
-            Ok(json!({ "providers": [{ "id": "p1" }] })),
-        )
-        .with(
-            llm::SERVICE_NAME,
-            llm::METHOD_LIST_MODELS,
-            Ok(json!({ "models": [{ "id": "m1" }] })),
-        );
+fn fork_carries_the_default_model_selection() {
+    let services = fork_script().with(
+        agent_default_model::SERVICE_NAME,
+        agent_default_model::METHOD_CURRENT_SELECTION,
+        Ok(json!({ "provider": "p1", "model": "m1", "reasoningEffort": "high" })),
+    );
     value(run(&services, "fork", &json!({ "sessionId": "s1" })));
     let (_, _, create) = services
         .calls()
@@ -793,6 +789,45 @@ fn fork_carries_the_first_routable_route() {
         .expect("create");
     assert_eq!(create["provider"], "p1");
     assert_eq!(create["model"], "m1");
+    assert_eq!(create["reasoningEffort"], "high");
+}
+
+#[test]
+fn create_carries_the_default_model_selection() {
+    // The W6-f defect: a web-created session carried no route, so its first
+    // turn died on the driver's `has no provider/model` diagnostic. The
+    // create arm now spreads the composition's default selection, exactly as
+    // the dsh `agents.createSession` spreads `agentOptions`.
+    let services = Scripted::default()
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_LIST,
+            Ok(json!({ "items": [] })),
+        )
+        .with(
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            Ok(json!({ "provider": "deepseek-official", "model": "deepseek-flash" })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-new" })),
+        );
+    value(run(
+        &services,
+        "create",
+        &json!({ "sessionId": "session-new", "cwd": "/tmp" }),
+    ));
+    let (_, _, create) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create");
+    assert_eq!(create["provider"], "deepseek-official");
+    assert_eq!(create["model"], "deepseek-flash");
 }
 
 #[test]
@@ -1176,6 +1211,19 @@ fn three_event_log() -> Value {
     })
 }
 
+/// Reshapes one legacy `{log: {header, events}}` fixture into the observation
+/// shape `session-query#observe` answers (`{source, header, inheritedEventCount,
+/// events}`), so the follow/page stubs exercise the live-first read.
+fn observation_of(stored: &Value) -> Value {
+    let log = stored.get("log").cloned().unwrap_or(Value::Null);
+    json!({
+        "source": "live",
+        "header": log.get("header").cloned().unwrap_or(Value::Null),
+        "inheritedEventCount": log.get("inheritedEventCount").cloned().unwrap_or_else(|| json!(0)),
+        "events": log.get("events").cloned().unwrap_or_else(|| json!([])),
+    })
+}
+
 /// Runs one stream endpoint and unwraps the opening frames plus subscription.
 fn run_stream(services: &Scripted, method: &str, args: &Value) -> super::StreamOpen {
     let endpoint = format!("session/{method}");
@@ -1219,9 +1267,9 @@ fn stream_code(services: &Scripted, method: &str, args: &Value) -> String {
 #[test]
 fn follow_answers_a_snapshot_matching_the_page_shape() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(three_event_log()),
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&three_event_log())),
     );
     let open = run_stream(
         &services,
@@ -1249,10 +1297,50 @@ fn follow_answers_a_snapshot_matching_the_page_shape() {
 }
 
 #[test]
+fn an_absent_session_maps_the_observation_not_found_to_session_not_found() {
+    // The observation face answers a not-found ERROR (not an empty document);
+    // `read_log` must translate that one code back to `Ok(None)` so the page
+    // and follow arms keep answering `session/not-found` rather than
+    // `gateway/internal`.
+    let services = Scripted::default().with(
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Err("SESSION_QUERY_SESSION_NOT_FOUND: session \"ghost\" not found".to_owned()),
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({ "address": {"kind": "session", "sessionId": "ghost"}, "throughSeq": 0 })
+        )),
+        "session/not-found"
+    );
+}
+
+#[test]
+fn a_transport_failure_still_reports_internal() {
+    // Any other observation failure is a real fault and must not be laundered
+    // into not-found.
+    let services = Scripted::default().with(
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Err("transport down".to_owned()),
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "page",
+            &json!({ "address": {"kind": "session", "sessionId": "s1"}, "throughSeq": 0 })
+        )),
+        "gateway/internal"
+    );
+}
+
+#[test]
 fn follow_rejects_a_missing_session() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
         Ok(json!({})),
     );
     let endpoint = "session/follow";
@@ -1273,14 +1361,12 @@ fn follow_rejects_a_missing_session() {
 #[test]
 fn follow_rejects_a_foreign_subagent_parent() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(json!({
-            "log": {
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&json!({ "log": {
                 "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/", "origin": "subagent", "parentSession": "parent-a"},
                 "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-            }
-        })),
+            } }))),
     );
     let endpoint = "session/follow";
     let args = json!({
@@ -1306,16 +1392,14 @@ fn a_fork_inherited_descriptor_is_not_the_childs_own() {
     // `unsupported` until the child writes its own.
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({
-                "log": {
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(&json!({ "log": {
                     "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
                                "origin": "subagent", "parentSession": "parent-a"},
                     "inheritedEventCount": 10,
                     "events": [{"type": "turn/start", "seq": 10, "time": 1, "data": {"turn": 1}}]
-                }
-            })),
+                } }))),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1346,15 +1430,13 @@ fn a_identity_read_failure_is_not_reported_as_a_corrupt_child() {
     // log forever.
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({
-                "log": {
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(&json!({ "log": {
                     "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
                                "origin": "subagent", "parentSession": "parent-a"},
                     "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-                }
-            })),
+                } }))),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1414,15 +1496,13 @@ fn a_plain_address_never_names_a_subagent_child() {
     // `session/agent-busy` with the routing reason — the child's timeline is
     // read through its durable parent address.
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(json!({
-            "log": {
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&json!({ "log": {
                 "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
                            "origin": "subagent", "parentSession": "parent-a"},
                 "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-            }
-        })),
+            } }))),
     );
     let args = json!({ "address": {"kind": "session", "sessionId": "child"} });
     let error = super::dispatch_stream(
@@ -1447,15 +1527,13 @@ fn a_subagent_address_rejects_a_mode_the_descriptor_does_not_carry() {
     // descriptor identity unless the caller states `unknown`.
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({
-                "log": {
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(&json!({ "log": {
                     "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
                                "origin": "subagent", "parentSession": "parent-a"},
                     "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-                }
-            })),
+                } }))),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1497,15 +1575,13 @@ fn a_subagent_address_rejects_a_mode_the_descriptor_does_not_carry() {
 fn a_subagent_address_without_a_descriptor_answers_the_catalog_diagnostic() {
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({
-                "log": {
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(&json!({ "log": {
                     "header": {"id": "child", "version": 4, "createdAt": 0, "cwd": "/",
                                "origin": "subagent", "parentSession": "parent-a"},
                     "events": [{"type": "turn/start", "seq": 0, "time": 1, "data": {"turn": 1}}]
-                }
-            })),
+                } }))),
         )
         .with(
             session_projections::SERVICE_NAME,
@@ -1535,9 +1611,9 @@ fn follow_omits_the_assistant_stream_baseline_unless_requested() {
     // it only reports the opt-in on the subscription so the gateway knows to
     // forward assistant frames.
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(three_event_log()),
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&three_event_log())),
     );
     let default = run_stream(
         &services,
@@ -1563,9 +1639,9 @@ fn follow_omits_the_assistant_stream_baseline_unless_requested() {
 #[test]
 fn follow_rejects_an_invalid_history_window() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(three_event_log()),
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&three_event_log())),
     );
     assert_eq!(
         stream_code(
@@ -1590,13 +1666,12 @@ fn follow_rejects_an_invalid_history_window() {
         ),
         "gateway/bad-request"
     );
-    // The window is validated before the log is read: no cold read was issued.
+    // The window is validated before the log is read: no observation was issued.
     let reads = services
         .calls()
         .iter()
         .filter(|(service, method, _)| {
-            service == session_persistence::SERVICE_NAME
-                && *method == session_persistence::METHOD_PERSISTED_COLD_READ
+            service == session_query::SERVICE_NAME && *method == session_query::METHOD_OBSERVE
         })
         .count();
     assert_eq!(reads, 0, "a rejected window never reads the log");
@@ -1782,9 +1857,11 @@ fn log_with(events: &[Value]) -> Value {
 fn attachment_reads_an_image_the_log_references() {
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(
+                &json!({ "log": log_with(&[image_event("att-1")]) }),
+            )),
         )
         .with(
             attachments::SERVICE_NAME,
@@ -1818,9 +1895,9 @@ fn attachment_finds_an_image_nested_in_a_tool_result() {
     });
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({"log": log_with(&[tool_result])})),
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(&json!({ "log": log_with(&[tool_result]) }))),
         )
         .with(
             attachments::SERVICE_NAME,
@@ -1838,9 +1915,11 @@ fn attachment_finds_an_image_nested_in_a_tool_result() {
 #[test]
 fn attachment_rejects_an_unreferenced_id() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
-        Ok(json!({"log": log_with(&[image_event("att-1")])})),
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(
+            &json!({ "log": log_with(&[image_event("att-1")]) }),
+        )),
     );
     let error = failure_of(run(
         &services,
@@ -1854,8 +1933,8 @@ fn attachment_rejects_an_unreferenced_id() {
 #[test]
 fn attachment_reports_a_missing_session() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
         Ok(json!({})),
     );
     let error = failure_of(run(
@@ -1870,8 +1949,8 @@ fn attachment_reports_a_missing_session() {
 #[test]
 fn attachment_maps_a_log_read_failure_to_internal() {
     let services = Scripted::default().with(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
         Err("transport down".to_owned()),
     );
     let error = failure_of(run(
@@ -1894,9 +1973,9 @@ fn attachment_maps_a_log_read_failure_to_internal() {
 fn attachment_maps_an_attachment_error_to_invalid() {
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(&json!({ "log": log_with(&[image_event("att-1")]) }))),
         )
         .with(
             attachments::SERVICE_NAME,
@@ -1917,9 +1996,11 @@ fn attachment_maps_an_attachment_error_to_invalid() {
 fn attachment_maps_an_unknown_read_failure_to_internal_without_paths() {
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(
+                &json!({ "log": log_with(&[image_event("att-1")]) }),
+            )),
         )
         .with(
             attachments::SERVICE_NAME,
@@ -1943,9 +2024,11 @@ fn attachment_maps_an_unknown_read_failure_to_internal_without_paths() {
 fn attachment_has_no_write_side_effects() {
     let services = Scripted::default()
         .with(
-            session_persistence::SERVICE_NAME,
-            session_persistence::METHOD_PERSISTED_COLD_READ,
-            Ok(json!({"log": log_with(&[image_event("att-1")])})),
+            session_query::SERVICE_NAME,
+            session_query::METHOD_OBSERVE,
+            Ok(observation_of(
+                &json!({ "log": log_with(&[image_event("att-1")]) }),
+            )),
         )
         .with(
             attachments::SERVICE_NAME,
@@ -1964,19 +2047,50 @@ fn attachment_has_no_write_side_effects() {
         .collect();
     assert!(
         services_seen.iter().all(|service| {
-            *service == session_persistence::SERVICE_NAME || *service == attachments::SERVICE_NAME
+            *service == session_query::SERVICE_NAME || *service == attachments::SERVICE_NAME
         }),
         "only the read faces are touched: {services_seen:?}"
     );
-    // The persistence call is a read (cold-read), never an append/commit.
-    let persistence_methods: Vec<u32> = calls
+    // The observation face is a live-first read, never a persistence append.
+    let query_methods: Vec<u32> = calls
         .iter()
-        .filter(|(service, _, _)| service == session_persistence::SERVICE_NAME)
+        .filter(|(service, _, _)| service == session_query::SERVICE_NAME)
         .map(|(_, method, _)| *method)
         .collect();
-    assert_eq!(
-        persistence_methods,
-        vec![session_persistence::METHOD_PERSISTED_COLD_READ]
+    assert_eq!(query_methods, vec![session_query::METHOD_OBSERVE]);
+}
+
+/// The follow snapshot must come from the live-first observation face, not the
+/// persistence cold read: the cold read serves lagging disk batches and
+/// synthesizes open-turn closers, so a snapshot taken from it hands the gateway
+/// a cursor the next live event then skips past (the
+/// `session event stream skipped seq N` failure the browser lane hit).
+#[test]
+fn follow_reads_the_live_first_observation_not_the_cold_read() {
+    let services = Scripted::default().with(
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
+        Ok(observation_of(&three_event_log())),
+    );
+    let open = run_stream(
+        &services,
+        "follow",
+        &json!({ "address": {"kind": "session", "sessionId": "s1"} }),
+    );
+    assert_eq!(open.frames[0]["cursor"], 2);
+    let calls = services.calls();
+    assert!(
+        calls.iter().any(
+            |(service, method, _)| *service == session_query::SERVICE_NAME
+                && *method == session_query::METHOD_OBSERVE
+        ),
+        "the follow snapshot rides the observation face: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(service, _, _)| *service == session_persistence::SERVICE_NAME),
+        "the cold read is never consulted: {calls:?}"
     );
 }
 

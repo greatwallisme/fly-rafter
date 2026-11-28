@@ -428,6 +428,10 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
         ids,
         [
             "llm-primary",
+            // The default model selection row (the dsh base
+            // `agent-default-model` twin): every Agent entry point reads it
+            // at creation time.
+            "agent-default-model",
             "llm-openai",
             "llm-anthropic",
             "approval-policy",

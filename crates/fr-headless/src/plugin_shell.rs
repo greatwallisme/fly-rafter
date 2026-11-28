@@ -55,7 +55,8 @@ const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-headless\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"headless-startup\"],\"inject\":[\"agent\",\
-     \"session-persistence\",\"session-query\",\"subagents\"],\"listen\":{\
+     \"session-persistence\",\"session-query\",\"subagents\",\
+     \"agent-default-model\"],\"listen\":{\
      \"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4}}"
 )
@@ -131,7 +132,7 @@ impl ShellState {
         // copied vtable) is released (the v3 thread discipline).
         let spawned = std::thread::Builder::new()
             .name("fr-headless:runner".to_owned())
-            .spawn(move || crate::runner::run_stdio(&argv, &facts, &deps));
+            .spawn(move || crate::runner::run_stdio(&argv, &deps));
         match spawned {
             Ok(handle) => *runner = Some(handle),
             // A thread-spawn failure is an exhaustion-level condition; the
@@ -520,10 +521,18 @@ mod tests {
         // adds the subagents join probe (the dsh `subagents?.` face is a
         // declared inject here — the headless composition always carries
         // the plugin, and the declared edge orders this activation after
-        // the subagent service commits).
+        // the subagent service commits). The agent-default-model edge is the
+        // dsh runner's `agentDefaultModel` inject twin: the create/resume arms
+        // read the default selection through it.
         assert_eq!(
             parsed["inject"],
-            serde_json::json!(["agent", "session-persistence", "session-query", "subagents",])
+            serde_json::json!([
+                "agent",
+                "session-persistence",
+                "session-query",
+                "subagents",
+                "agent-default-model",
+            ])
         );
         // The four listened events with their local ids (the on_event
         // fan-in table).

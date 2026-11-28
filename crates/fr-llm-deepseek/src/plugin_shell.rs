@@ -440,6 +440,7 @@ fn production_dependencies(
     )?);
     let api_key_env = row.api_key_env.clone();
     let auth_link = AccessLink { host };
+    let catalog_connection = std::sync::Arc::clone(&connection);
     let mut dependencies = crate::types::Dependencies::new(
         std::sync::Arc::new(move || (*connection).clone()),
         std::sync::Arc::new(move |_connection: &crate::types::ConnectionOptions| {
@@ -462,6 +463,18 @@ fn production_dependencies(
     );
     dependencies.image_access = Some(wire_image_access(host));
     dependencies.file_read_path = Some(wire_file_read_path(host));
+    // The advisory catalog (the dsh `llm-deepseek-api-key` `discoverModels`):
+    // the route's declared models projected through `catalogModelInfo`, which
+    // the runtime's `llm#listModels` then answers. Without this the runtime
+    // advertises no DeepSeek entry, so `session/modelCatalog` and the browser
+    // `/model` menu stay empty even though the route serves turns.
+    dependencies.discover_models = Some(std::sync::Arc::new(move |provider: &str| {
+        catalog_connection
+            .models
+            .iter()
+            .map(|model| crate::model_info::catalog_model_info(provider, model))
+            .collect()
+    }));
     Ok(dependencies)
 }
 
@@ -1085,6 +1098,30 @@ mod tests {
         );
         // SAFETY: same single-threaded test context as the set above.
         unsafe { std::env::remove_var("MY_ROUTE_KEY") };
+    }
+
+    /// The advisory catalog must answer the route's declared models (the dsh
+    /// `llm-deepseek-api-key` `discoverModels`): without this wiring the
+    /// runtime advertises no `DeepSeek` entry, so `session/modelCatalog` and the
+    /// browser `/model` menu stay empty even though the route serves turns.
+    #[test]
+    fn the_production_catalog_answers_the_declared_models() {
+        let dependencies =
+            super::production_dependencies(super::tests::dead_host(), &RowConfig::default())
+                .expect("dependencies");
+        let discover = dependencies
+            .discover_models
+            .as_ref()
+            .expect("the production catalog is wired");
+        let models = discover(super::PROVIDER_KEY);
+        assert_eq!(models.len(), crate::models::default_models().len());
+        assert_eq!(models[0].provider, super::PROVIDER_KEY);
+        assert_eq!(models[0].id, "deepseek-flash");
+        assert_eq!(models[0].name, "DeepSeek-V4.1-Flash");
+        assert!(
+            models.iter().any(|model| model.id == "deepseek-v4-pro"),
+            "the second default catalog entry rides too: {models:?}"
+        );
     }
 
     #[test]

@@ -360,14 +360,10 @@ fn entry_facts_injected_through_document_rows() {
         let facts: Value = serde_json::from_slice(&reply).expect("json facts");
         assert_eq!(
             facts,
-            serde_json::json!({
-                "app": { "argv": app },
-                "model": {
-                    "provider": "deepseek-official",
-                    "model": "deepseek-flash",
-                },
-            }),
-            "the relayed snapshot reads back verbatim (argv + the model selection rail)"
+            serde_json::json!({ "app": { "argv": app } }),
+            "the relayed snapshot reads back verbatim (the argv snapshot only: the \
+             model selection is no longer baked into the entry facts — it lives \
+             on the agent-default-model row every entry reads through that service)"
         );
         // The whenIdle contract before disposal (the 退出守望 lane): the
         // argv snapshot doubles as the runner's task, and an in-flight

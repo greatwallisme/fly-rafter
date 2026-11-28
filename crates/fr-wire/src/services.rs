@@ -715,6 +715,33 @@ pub mod lsp_stdio {
     pub const METHOD_QUERY: u32 = 1;
 }
 
+/// The `'agent-default-model'` service face (owner crate
+/// `fr-agent-default-model`).
+///
+/// The default model selection every Agent entry point reads when it creates
+/// or resumes an Agent without a session-specific selection (the dsh
+/// `agentDefaultModel`, `packages/core/agent-default-model/src/index.ts`).
+/// The value is supplied by the row's configuration (`provider` / `model` /
+/// `reasoning-effort`), which the dsh base bundle also pins
+/// (`packages/bundle/base/cordis.patch.yml`).
+pub mod agent_default_model {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "agent-default-model";
+    /// Face metadata echo (`{name, service, abiVersion}`).
+    pub const METHOD_DESCRIBE: u32 = 0;
+    /// `{}` → `{provider, model, reasoningEffort?}` — the current default
+    /// selection (the dsh `currentSelection`). The effort key is absent when
+    /// the row declares none (the dsh conditional spread).
+    ///
+    /// Read-only on purpose: the service carries no dependency edge, so it
+    /// activates in every entry bundle. The dsh `saveSelection` (a profile
+    /// write through `configEditor`) has no editor here; fr records that
+    /// write path as structurally absent (PRD 19.2; the same absence the
+    /// headless spec already declares) instead of inventing a settings
+    /// dependency that four of the five bundles do not compose.
+    pub const METHOD_CURRENT_SELECTION: u32 = 1;
+}
+
 /// The `'working-directory'` service face (owner crate
 /// `fr-working-directory`).
 ///

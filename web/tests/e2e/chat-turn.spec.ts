@@ -13,13 +13,13 @@ import { expect, test } from '@playwright/test'
 import { bootWebHost } from './fixtures/host'
 import { startMockProvider } from './fixtures/provider'
 
-// The full turn does NOT run under `fr --profile web` yet: `session/prompt`
-// answers `accepted: true` but the agent driver never starts the turn (the
-// mock provider sees zero requests while `fr headless` with the same provider
-// sees two). Root cause is open and belongs to the agent-loop × web assembly;
-// see `doc/w6f-web-turn-not-driven.md`. The case stays `fixme` so the lane
-// neither goes green on a dead path nor sits red forever; unskip it in W6-f.
-test.fixme('item 1: a full turn streams in the browser (blocked: W6-f)', async ({ page }) => {
+// The full turn ran nowhere under `fr --profile web` before W6-f: the web
+// `session.create` carried no route, so the driver died on its own
+// `has no provider/model` diagnostic (the report is
+// `doc/w6f-web-turn-not-driven.md`). The create arm now spreads the
+// composition's default model selection, exactly as the dsh
+// `agents.createSession` spreads `agentOptions`.
+test('item 1: a full turn streams in the browser', async ({ page }) => {
   const provider = await startMockProvider()
   const host = await bootWebHost({
     env: {

@@ -21,8 +21,8 @@ use std::io::Write;
 use serde_json::{Value, json};
 
 use fr_wire::services::{
-    agent, agent_presets as agent_presets_wire, attachments, llm, session_persistence,
-    session_projections, session_title, workspace,
+    agent, agent_default_model, agent_presets as agent_presets_wire, attachments, llm,
+    session_persistence, session_projections, session_query, session_title, workspace,
 };
 use fr_wire::web_rpc::{RpcError, RpcResult};
 
@@ -687,6 +687,12 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
     if let Some(preset) = &resolved_preset {
         request["meta"]["agentPreset"] = json!(preset);
     }
+    // The route the created driver starts on (the dsh `agents.createSession`'s
+    // `agentOptions: this.agentOptions()`, `session-controller/src/agent.ts`).
+    // Without it the driver fails its first turn with its own
+    // `has no provider/model` diagnostic, which is exactly the W6-f defect.
+    let selection = default_selection(services);
+    apply_default_route(&mut request, selection.as_ref());
     match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &request) {
         Ok(reply) => {
             let created = reply
@@ -865,13 +871,12 @@ fn fork(services: &dyn Services, args: &Value) -> RpcResult {
         create_request["cwd"] = json!(cwd);
     }
     create_request["meta"] = meta;
-    // The route fields ride the same "first routable model" selection the
-    // default-model initializer uses; an absent catalog leaves them off (the
-    // driver then takes its own default) rather than refusing the fork.
-    if let Some((provider, model)) = first_routable_model(services) {
-        create_request["provider"] = json!(provider);
-        create_request["model"] = json!(model);
-    }
+    // The route fields ride the composition's default model selection (the
+    // dsh `agentDefaultModel.currentSelection` that `create` spreads too); an
+    // absent service leaves them off and the driver reports its own
+    // `has no provider/model` diagnostic rather than refusing the fork.
+    let selection = default_selection(services);
+    apply_default_route(&mut create_request, selection.as_ref());
     let created = match services.call(agent::SERVICE_NAME, agent::METHOD_CREATE, &create_request) {
         Ok(reply) => reply
             .get("sessionId")
@@ -933,30 +938,43 @@ fn attach_forked_child(
     Ok(())
 }
 
-/// The first routable `(provider, model)` from the model catalog (the dsh
-/// `agentDefaultModel.currentSelection`; the same shape
-/// `initializeDefaultModel` answers).
-fn first_routable_model(services: &dyn Services) -> Option<(String, String)> {
-    let catalog = model_catalog(services);
-    let RpcResult::Ok(success) = catalog else {
-        return None;
+/// The default model selection every Agent creation starts from (the dsh
+/// `agentDefaultModel.currentSelection`).
+///
+/// Returns the `{provider, model, reasoningEffort?}` document the service
+/// answers, or `None` when the service is absent or refuses: the caller then
+/// omits the route fields so the composition's own default applies, which is
+/// the same closed state the driver's `has no provider/model` diagnostic
+/// reports when nothing supplies a route.
+fn default_selection(services: &dyn Services) -> Option<Value> {
+    let reply = services
+        .call(
+            agent_default_model::SERVICE_NAME,
+            agent_default_model::METHOD_CURRENT_SELECTION,
+            &json!({}),
+        )
+        .ok()?;
+    let provider = reply.get("provider").and_then(Value::as_str)?;
+    let model = reply.get("model").and_then(Value::as_str)?;
+    let mut selection = json!({ "provider": provider, "model": model });
+    if let Some(effort) = reply.get("reasoningEffort").and_then(Value::as_str) {
+        selection["reasoningEffort"] = json!(effort);
+    }
+    Some(selection)
+}
+
+/// Applies one default selection's route fields onto an Agent create/resume
+/// request (the dsh `agentOptions` spread: every field the selection carries
+/// rides under its wire key).
+fn apply_default_route(request: &mut Value, selection: Option<&Value>) {
+    let Some(selection) = selection else {
+        return;
     };
-    success
-        .value
-        .as_ref()?
-        .get("groups")?
-        .as_array()?
-        .iter()
-        .find_map(|group| {
-            let provider = group.get("id")?.as_str()?;
-            let model = group
-                .get("models")?
-                .as_array()?
-                .first()?
-                .get("id")?
-                .as_str()?;
-            Some((provider.to_owned(), model.to_owned()))
-        })
+    for key in ["provider", "model", "reasoningEffort"] {
+        if let Some(value) = selection.get(key) {
+            request[key] = value.clone();
+        }
+    }
 }
 
 /// Resolves the Workspace that should receive a fork of `session_id` (the dsh
@@ -1531,15 +1549,54 @@ fn open_workspace_path(args: &Value) -> RpcResult {
 
 // ---- shared helpers --------------------------------------------------
 
-/// Reads one session's stored log through the cold-read face
-/// (`{id}` → `{log: {header, inheritedEventCount, events}}` or `{}`).
+/// Reads one session's whole log (the dsh `inspect`/`inspectApiSession`
+/// read: `ctx.sessionQuery.observeSession`).
+///
+/// The observation face is live-first (`session-query`'s `observe`):
+/// `{source: "live"|"prepared", header, inheritedEventCount, events}`. Going
+/// through it — rather than the persistence cold read — is what keeps the
+/// follow snapshot's cursor equal to the live bus sequence: the cold read
+/// serves disk batches that lag the live log and synthesize open-turn closers,
+/// so a snapshot taken from it hands the gateway a cursor the next live event
+/// then skips past (`session event stream skipped seq N`).
+///
+/// The reply is reshaped into the `{header, inheritedEventCount, events}`
+/// document every reader in this module already consumes.
 fn read_log(services: &dyn Services, session_id: &str) -> Result<Option<Value>, String> {
-    let reply = services.call(
-        session_persistence::SERVICE_NAME,
-        session_persistence::METHOD_PERSISTED_COLD_READ,
+    let reply = match services.call(
+        session_query::SERVICE_NAME,
+        session_query::METHOD_OBSERVE,
         &json!({ "id": session_id }),
-    )?;
-    Ok(reply.get("log").filter(|value| !value.is_null()).cloned())
+    ) {
+        Ok(reply) => reply,
+        // An absent session is the query face's not-found refusal, not a
+        // transport fault: the callers below map `Ok(None)` to
+        // `session/not-found` (the dsh not-found arm), so swallowing this
+        // one code keeps that behavior while every real fault still surfaces
+        // as `gateway/internal`.
+        Err(error) if error.contains("SESSION_QUERY_SESSION_NOT_FOUND") => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if reply.get("header").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let mut log = serde_json::Map::new();
+    log.insert(
+        "header".to_owned(),
+        reply.get("header").cloned().unwrap_or(Value::Null),
+    );
+    log.insert(
+        "inheritedEventCount".to_owned(),
+        reply
+            .get("inheritedEventCount")
+            .cloned()
+            .unwrap_or_else(|| json!(0)),
+    );
+    log.insert(
+        "events".to_owned(),
+        reply.get("events").cloned().unwrap_or_else(|| json!([])),
+    );
+    Ok(Some(Value::Object(log)))
 }
 
 /// One stored session header's `origin` word (`None` when the read fails or

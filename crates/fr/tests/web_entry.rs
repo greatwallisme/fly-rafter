@@ -185,9 +185,9 @@ fn web_e2e_gate_carries_its_preconditions() {
 
 /// The browser lane covers the acceptance surface: a boot smoke, the settings
 /// page, attachments, the four roster seats, one HTTPS session, and the
-/// reverse-proxy deployment. The turn-dependent case is `test.fixme` and
-/// points at its defect report (W6-f), so the lane neither fakes a pass nor
-/// sits red.
+/// reverse-proxy deployment. The full-turn case is a real assertion now that
+/// the W6-f defect is fixed (the create arm carries the default model
+/// selection), so it must NOT be deferred back to a `fixme`.
 #[test]
 fn web_e2e_specs_cover_the_acceptance_surface() {
     let config = read("web/playwright.config.ts");
@@ -206,12 +206,12 @@ fn web_e2e_specs_cover_the_acceptance_surface() {
     }
     let chat = read("web/tests/e2e/chat-turn.spec.ts");
     assert!(
-        chat.contains("test.fixme"),
-        "the turn case is deferred, not asserted green"
+        !chat.contains("test.fixme"),
+        "the full-turn case runs for real after the W6-f fix, not deferred"
     );
     assert!(
-        chat.contains("doc/w6f-web-turn-not-driven.md"),
-        "the deferred case names its defect report"
+        chat.contains("mocked answer"),
+        "the full-turn case asserts the streamed answer reaches the timeline"
     );
     let roster = read("web/tests/e2e/roster.spec.ts");
     for needle in [

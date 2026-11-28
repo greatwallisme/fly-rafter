@@ -164,13 +164,13 @@ fn write_home_patch(home: &TempHome, patch: &str) {
 
 fn openai_patch(port: u16) -> String {
     format!(
-        "- id: llm-primary\n  config:\n    provider: openai\n    model: mock-model\n- id: llm-openai\n  config:\n    providers:\n      openai:\n        api: openai-completions\n        base-url: http://127.0.0.1:{port}/v1\n        api-key-env: OPENAI_API_KEY\n        models:\n          - id: mock-model\n"
+        "- id: agent-default-model\n  config:\n    provider: openai\n    model: mock-model\n- id: llm-openai\n  config:\n    providers:\n      openai:\n        api: openai-completions\n        base-url: http://127.0.0.1:{port}/v1\n        api-key-env: OPENAI_API_KEY\n        models:\n          - id: mock-model\n"
     )
 }
 
 fn anthropic_patch(port: u16) -> String {
     format!(
-        "- id: llm-primary\n  config:\n    provider: anthropic\n    model: mock-model\n- id: llm-anthropic\n  config:\n    providers:\n      anthropic:\n        api: anthropic-messages\n        base-url: http://127.0.0.1:{port}\n        api-key-env: ANTHROPIC_API_KEY\n        models:\n          - id: mock-model\n"
+        "- id: agent-default-model\n  config:\n    provider: anthropic\n    model: mock-model\n- id: llm-anthropic\n  config:\n    providers:\n      anthropic:\n        api: anthropic-messages\n        base-url: http://127.0.0.1:{port}\n        api-key-env: ANTHROPIC_API_KEY\n        models:\n          - id: mock-model\n"
     )
 }
 
