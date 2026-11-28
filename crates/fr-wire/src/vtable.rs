@@ -13,9 +13,10 @@
 //! touching its buffers, so a test that unexpectedly reaches an unpinned
 //! entry fails deterministically instead of exercising a null function
 //! pointer. The [`realm_stubs`] module is the deliberate exception: realm
-//! entries carry no observable result a test asserts on, so those four
-//! quiet entries (spawn / retire / require / the ABI v9 audit projection)
-//! accept and one shared definition replaces the former per-crate
+//! entries carry no observable result a test asserts on, so those five
+//! quiet entries (spawn / retire / require / the ABI v9 audit projection /
+//! the ABI v10 call-right delegation) accept and one shared definition
+//! replaces the former per-crate
 //! `#[cfg(test)]` copies. That module name is the wire ABI term for a
 //! fixed vtable entry, not unfinished work.
 
@@ -114,6 +115,15 @@ const extern "C" fn unused_realm_require(
     STATUS_FAILED
 }
 
+const extern "C" fn unused_realm_delegate(
+    _host: *mut c_void,
+    _realm: u64,
+    _target: *const u8,
+    _target_len: usize,
+) -> i32 {
+    STATUS_FAILED
+}
+
 const extern "C" fn unused_self_activation(
     _host: *mut c_void,
     _out_buf: *mut u8,
@@ -160,6 +170,7 @@ pub fn inert_host_exports() -> HostExports {
         realm_retire: unused_realm_retire,
         realm_require: unused_realm_require,
         realm_audit: unused_realm_audit,
+        realm_delegate: unused_realm_delegate,
         self_activation: unused_self_activation,
         caller_activation: unused_caller_activation,
         watch: unused_watch,
@@ -170,13 +181,13 @@ pub fn inert_host_exports() -> HostExports {
 /// The ABI v6 realm-entry quiet entries for tests that never drive a realm
 /// activation (D33).
 ///
-/// All three accept quietly. One definition replaces the per-crate
+/// All accept quietly. One definition replaces the per-crate
 /// `#[cfg(test)]` copies; a test that unexpectedly needs a realm call still
 /// surfaces through its own assertion, because these answer `STATUS_OK`
 /// rather than failing at a null entry. Safe `extern "C"` functions coerce
 /// to the `unsafe` table entries.
 ///
-/// The `realm_stubs` name is the wire ABI term for these three quiet
+/// The `realm_stubs` name is the wire ABI term for these quiet
 /// realm-entry vtable entries (D33), not unfinished work: tests that never
 /// drive a realm activation install them wholesale.
 pub mod realm_stubs {
@@ -225,6 +236,16 @@ pub mod realm_stubs {
         _out_buf: *mut u8,
         _cap: usize,
         _out_len: *mut usize,
+    ) -> i32 {
+        dougong_abi::STATUS_OK
+    }
+
+    /// `realm_delegate`: accepts quietly (the v10 call-right delegation).
+    pub const extern "C" fn delegate(
+        _host: *mut c_void,
+        _realm: u64,
+        _target: *const u8,
+        _target_len: usize,
     ) -> i32 {
         dougong_abi::STATUS_OK
     }
