@@ -30,7 +30,7 @@ use crate::complete::{
     CompletionItem, MAX_FILE_CANDIDATES, fuzzy_score, is_excluded_directory, rank_files,
     score_candidate, visible_for_global_query,
 };
-use crate::details::{LocalEffect, settle_command_line};
+use crate::details::{LocalEffect, settle_command_line_with_presets};
 use crate::env::{self, ColorMode, Mode, TermContext, TerminalGuard};
 use crate::keys::{ApprovalChoice, KeyAction, handle_key, handle_paste};
 use crate::model::{
@@ -79,7 +79,7 @@ const DESCRIPTOR: &[u8] = concat!(
     "\",\"provide\":[\"tui-startup\",\"tui-interaction\"],\"inject\":[\"agent\",\
      \"session-persistence\",\"session-query\",\"session-projections\",\"subagents\",\
      \"approval\",\"user-questions\",\"permission-presets\",\"commands\",\"attachments\",\
-     \"session-title\",\"llm\",\"skills\",\"agent-default-model\"],\
+     \"session-title\",\"llm\",\"skills\",\"agent-default-model\",\"agentPresets\"],\
      \"listen\":{\"agent/status\":1,\"agent/error\":2,\"agent/assistant-stream\":3,\
      \"session/event\":4,\"session/created\":5,\"commands/change\":6,\
      \"command/executed\":7,\
@@ -1100,28 +1100,46 @@ fn run_ui(
     let cwd = std::env::current_dir()
         .map(|path| path.display().to_string())
         .unwrap_or_default();
-    let session_id = if let Some(id) = &args.session_id {
-        match adopt_session(&link, id, &cwd, provider, model_name, effort.as_deref()) {
-            Ok(()) => id.clone(),
-            Err(message) => {
-                let _ = writeln_stderr(&format!("fr: {message}"));
-                link.emit("tui/exit", &json!({ "code": 1 }).to_string());
-                return;
+    let (session_id, boot_agent_preset): (String, Option<String>) =
+        if let Some(id) = &args.session_id {
+            match adopt_session(&link, id, &cwd, provider, model_name, effort.as_deref()) {
+                Ok(preset) => (id.clone(), preset),
+                Err(message) => {
+                    let _ = writeln_stderr(&format!("fr: {message}"));
+                    link.emit("tui/exit", &json!({ "code": 1 }).to_string());
+                    return;
+                }
             }
-        }
-    } else {
-        {
+        } else {
             let id = format!("session-{}", uuid::Uuid::new_v4());
-            if let Err(message) =
-                create_session(&link, &id, &cwd, provider, model_name, effort.as_deref())
-            {
+            // The default Agent preset (the dsh `composeAgent(undefined)`
+            // arm): every fresh session runs the registry default unless
+            // the deployment composes none. A resolve refusal is a stderr
+            // diagnostic; the session still starts plain native.
+            let agent_preset = resolve_default_agent_preset(&link);
+            if agent_preset.is_none() {
+                let _ = writeln_stderr(
+                    "fr: tui: no agent preset resolved; creating the session plain native",
+                );
+            }
+            if let Err(message) = create_session_with_preset(
+                &link,
+                &id,
+                &cwd,
+                provider,
+                model_name,
+                effort.as_deref(),
+                agent_preset.as_deref(),
+            ) {
                 let _ = writeln_stderr(&format!("fr: {message}"));
                 link.emit("tui/exit", &json!({ "code": 1 }).to_string());
                 return;
             }
-            id
-        }
-    };
+            // The next frame's footer names the preset; the projection
+            // catches up on the first session event, but the boot frame
+            // must not wait for one.
+            (id, agent_preset)
+        };
     // Multi-thread: the sanctioned host shape (kernel fibers must not run
     // on a current-thread runtime's only thread — the runtime_starvation
     // contract refuses those drives outright).
@@ -1190,6 +1208,7 @@ fn run_ui(
         provider.map(str::to_owned),
         effort,
         show_reasoning,
+        boot_agent_preset,
         bus,
         &mut ask_rx,
         &mut key_rx,
@@ -1197,6 +1216,7 @@ fn run_ui(
         Arc::clone(stop),
         palette,
         color,
+        host_preset_lister(link),
     ));
     stop.store(true, Ordering::SeqCst);
     let _ = poller.join();
@@ -1243,16 +1263,26 @@ fn read_default_model(link: &HostLink) -> Value {
     }
 }
 
-/// Creates the fresh session through the agent service.
-fn create_session(
+/// Creates the fresh session with an optional Agent preset (the dsh
+/// `createAgent` meta arm: `meta.cwd` plus `meta.agentPreset`).
+///
+/// The preset rides `meta`, so the session header records it and the
+/// driver mount restores the preset's faces on attach. A session naming
+/// none keeps the plain-native composition the flagless path always had.
+fn create_session_with_preset(
     link: &HostLink,
     session_id: &str,
     cwd: &str,
     provider: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
+    agent_preset: Option<&str>,
 ) -> Result<(), String> {
-    let mut payload = json!({ "sessionId": session_id, "cwd": cwd });
+    let mut meta = json!({ "cwd": cwd });
+    if let Some(preset) = agent_preset {
+        meta["agentPreset"] = json!(preset);
+    }
+    let mut payload = json!({ "sessionId": session_id, "cwd": cwd, "meta": meta });
     if let Some(provider) = provider {
         payload["provider"] = json!(provider);
     }
@@ -1276,6 +1306,120 @@ fn create_session(
     }
 }
 
+/// The preset roster as the `/preset` notice renders it: `(id, display
+/// label)` rows in registry order (the dsh `remoteExportList` shape; the
+/// label falls back to the id). A refusal rides the error text verbatim.
+fn preset_roster(link: &HostLink) -> Result<Vec<(String, String)>, String> {
+    use fr_wire::services::agent_presets;
+    let reply = link.require(
+        agent_presets::SERVICE_NAME,
+        agent_presets::METHOD_ROSTER,
+        b"{}",
+    )?;
+    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
+    let rows = value
+        .get("presets")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?.to_owned();
+            let label = row
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&id)
+                .to_owned();
+            Some((id, label))
+        })
+        .collect())
+}
+
+/// The host-backed [`crate::details::PresetLister`] the loop hands the
+/// settle face, so a bare `/preset` lists the real roster.
+fn host_preset_lister(link: HostLink) -> crate::details::PresetLister {
+    std::sync::Arc::new(move || preset_roster(&link))
+}
+
+/// Selects one Agent preset through the registry write chain (the dsh
+/// `agentPresets.select`; the blank-session guard and the durable record
+/// live in the registry, not here). The committed id is the reply.
+///
+/// # Errors
+///
+/// The registry refusal text verbatim (a locked/session-started session,
+/// an unknown id, or a transport failure).
+fn select_agent_preset(link: &HostLink, session: &str, preset: &str) -> Result<String, String> {
+    use fr_wire::services::agent_presets;
+    let payload = json!({ "agentId": session, "agentPreset": preset });
+    let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let reply = link.require(
+        agent_presets::SERVICE_NAME,
+        agent_presets::METHOD_SELECT,
+        &bytes,
+    )?;
+    let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
+    value
+        .get("agentPreset")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "the preset select reply carried no agentPreset".to_owned())
+}
+
+/// Resolves the Agent preset a fresh session should run (the dsh
+/// `composeAgent(undefined)` default arm: `presets.resolve(undefined)` =
+/// the registry's `selected-default ?? default`).
+///
+/// The roster is optional: a build composing no registry refuses the
+/// resolve, which is the dsh `presets === undefined` arm and leaves the
+/// session plain native. A refusal is a stderr diagnostic, never a
+/// create blocker — a TUI that could not start a session because a preset
+/// face hiccuped would be worse than one that starts plain native and
+/// says so.
+fn resolve_default_agent_preset(link: &HostLink) -> Option<String> {
+    match resolve_agent_preset(link, None) {
+        Ok(preset) => Some(preset),
+        Err(error) => {
+            let _ = writeln_stderr(&format!(
+                "fr: tui: the preset resolve failed ({error}); creating the session plain native"
+            ));
+            None
+        }
+    }
+}
+
+/// Resolves one preset (the dsh `resolve(id?)`): a named id, or the
+/// registry default when `id` is `None`. An empty body is the resolve-
+/// the-default payload the wire face accepts.
+///
+/// # Errors
+///
+/// The transport refusal text (a registry not composed, or a write
+/// failure); the domain `agent-preset/not-found` rides the same text so
+/// the caller can print it verbatim.
+fn resolve_agent_preset(link: &HostLink, id: Option<&str>) -> Result<String, String> {
+    use fr_wire::services::agent_presets;
+    let request = id.map_or_else(|| json!({}), |id| json!({ "agentPreset": id }));
+    let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    let reply = link.require(
+        agent_presets::SERVICE_NAME,
+        agent_presets::METHOD_RESOLVE,
+        &bytes,
+    )?;
+    serde_json::from_slice::<Value>(&reply)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("agentPreset")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| "the preset resolve reply carried no agentPreset".to_owned())
+}
+
 /// Adopts one persisted session with the TUI preflight.
 ///
 /// The resume payload carries the configured route (provider/model/
@@ -1291,7 +1435,7 @@ fn adopt_session(
     provider: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let live = json!({ "sessionId": session_id });
     let live_bytes = serde_json::to_vec(&live).map_err(|error| error.to_string())?;
     let reply = link.require(
@@ -1360,7 +1504,12 @@ fn adopt_session(
         fr_wire::services::agent::METHOD_RESUME,
         &resume_bytes,
     )?;
-    Ok(())
+    // The header-carried preset (a create-carried session has no
+    // `agent-preset/selected` record): the footer must name it from the
+    // first frame, through the same header-init the projection fold
+    // reads. An older selection record the backfill replays overrides it
+    // live (last-wins).
+    Ok(header.agent_preset)
 }
 
 /// One key or paste delivered by the polling thread.
@@ -1750,8 +1899,9 @@ fn command_completion_items(
 /// one-line descriptions the menu shows.
 ///
 /// `/details` toggles view state; `/clear` starts a fresh session; `/exit`
-/// ends the process. They are listed here because the commands service knows
-/// none of them (the local-interception policy, PRD 19.2 item 52).
+/// ends the process; `/preset` lists or sets the Agent preset. They are
+/// listed here because the commands service knows none of them (the
+/// local-interception policy, PRD 19.2 item 52).
 const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("clear", "Start a new conversation"),
     (
@@ -1760,6 +1910,7 @@ const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ),
     ("exit", "Exit Fly Rafter"),
     ("export", "Write this session's log to a file"),
+    ("preset", "List or select the Agent preset for this session"),
 ];
 
 /// The user-invocable skills ranked for one `/` query, plus the diagnostic
@@ -2012,6 +2163,7 @@ async fn ui_loop(
     provider: Option<String>,
     effort: Option<String>,
     show_reasoning: bool,
+    boot_agent_preset: Option<String>,
     bus: &BoundedQueue<BusEvent>,
     ask_rx: &mut UnboundedReceiver<Ask>,
     key_rx: &mut UnboundedReceiver<UiEvent>,
@@ -2019,11 +2171,16 @@ async fn ui_loop(
     stop: Arc<AtomicBool>,
     palette: Palette,
     color: ColorMode,
+    presets: crate::details::PresetLister,
 ) -> Result<u32, String> {
     // `/clear` needs the route after the first view is built, so the initial
     // view takes clones and the loop keeps the originals.
     let mut core = UiCore::new(&session_id, &cwd, model_name.clone(), provider.clone());
     core.model.show_reasoning = show_reasoning;
+    // The fresh-session preset resolved before the loop: the boot footer
+    // names it rather than waiting for the first session event. An adopted
+    // session re-reads its own projection through the backfill below.
+    core.model.agent_preset = boot_agent_preset;
     // The adopted-session boot backfill runs before the task submission and
     // the first live consumption, so the timeline carries the persisted
     // transcript when the first frame renders (PRD 18.2 会话恢复显示).
@@ -2096,8 +2253,10 @@ async fn ui_loop(
                                 // (PRD 19.2 item 52). `/clear` and `/exit` ask
                                 // the loop itself to act, so their effect rides
                                 // out of the settle call.
-                                let (_, effect) =
-                                    settle_command_line(&mut core.model, &line, |input| {
+                                let (_, effect) = settle_command_line_with_presets(
+                                    &mut core.model,
+                                    &line,
+                                    |input| {
                                         let tx = cmd_tx.clone();
                                         let session = session_id.clone();
                                         let input = input.to_owned();
@@ -2105,7 +2264,9 @@ async fn ui_loop(
                                             let reply = execute_command(&link, &session, &input);
                                             let _ = tx.send(CommandReply { line: input, reply });
                                         });
-                                    });
+                                    },
+                                    Some(&presets),
+                                );
                                 match effect {
                                     Some(LocalEffect::Exit(code)) => {
                                         exit_code = code;
@@ -2136,7 +2297,27 @@ async fn ui_loop(
                                             }
                                         }
                                     }
-                                    None => {}
+                                    Some(LocalEffect::Preset(preset)) if !preset.is_empty() => {
+                                        // A bare `/preset` (empty id) is
+                                        // answered by the local pass with its
+                                        // roster notice, so it never reaches
+                                        // this guard; only a named id selects.
+                                        match select_agent_preset(&link, &session_id, &preset) {
+                                            Ok(committed) => {
+                                                core.model.agent_preset =
+                                                    Some(committed.clone());
+                                                core.model.notice(
+                                                    format!("Agent preset: {committed}"),
+                                                    Level::Info,
+                                                );
+                                            }
+                                            Err(message) => {
+                                                core.model.notice(message, Level::Error);
+                                            }
+                                        }
+                                        dirty = true;
+                                    }
+                                    Some(LocalEffect::Preset(_)) | None => {}
                                 }
                             }
                             KeyAction::Interrupt => {
@@ -2516,10 +2697,28 @@ fn clear_session(
     session_id: &mut String,
 ) -> Result<(), String> {
     let fresh = format!("session-{}", uuid::Uuid::new_v4());
-    create_session(link, &fresh, cwd, provider, model_name, effort)?;
+    // The default Agent preset, exactly as the initial create resolves it:
+    // `/clear` starts the same kind of session the boot session is, so it
+    // must not silently drop to plain native. A resolve refusal leaves it
+    // plain native with the same stderr diagnostic.
+    let agent_preset = resolve_default_agent_preset(link);
+    if agent_preset.is_none() {
+        let _ =
+            writeln_stderr("fr: tui: no agent preset resolved; creating the session plain native");
+    }
+    create_session_with_preset(
+        link,
+        &fresh,
+        cwd,
+        provider,
+        model_name,
+        effort,
+        agent_preset.as_deref(),
+    )?;
     let show_reasoning = model.show_reasoning;
     *model = Model::new(&fresh, cwd);
     model.show_reasoning = show_reasoning;
+    model.agent_preset = agent_preset;
     *session_id = fresh;
     Ok(())
 }
@@ -2714,10 +2913,11 @@ mod tests {
     use super::{
         Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
-        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, coalesce_bus, collect_project_paths,
-        command_completion_items, create_session, cycle_preset, decode_event, export_session,
-        file_completion_items, local_command_row, parse_args, read_default_model,
-        resolve_show_reasoning, serve_interaction, setup, submit_prompt, teardown,
+        LOCAL_COMMANDS, ShellState, UiCore, adopt_session, clear_session, coalesce_bus,
+        collect_project_paths, command_completion_items, create_session_with_preset, cycle_preset,
+        decode_event, export_session, file_completion_items, local_command_row, parse_args,
+        preset_roster, read_default_model, resolve_default_agent_preset, resolve_show_reasoning,
+        select_agent_preset, serve_interaction, setup, submit_prompt, teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
@@ -2746,6 +2946,15 @@ mod tests {
         assert_eq!(parsed["listen"]["command/executed"], serde_json::json!(7));
         assert_eq!(parsed["listen"]["subagent/start"], serde_json::json!(9));
         assert_eq!(parsed["listen"]["subagent/end"], serde_json::json!(10));
+        // The preset registry is a descriptor static inject: the create
+        // arm's resolve and the `/preset` face both require it (the
+        // assembler parks this activation until the registry commits).
+        assert!(
+            parsed["inject"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row == "agentPresets")),
+            "the TUI injects agentPresets"
+        );
     }
 
     #[test]
@@ -3471,7 +3680,10 @@ mod tests {
         // ships in every entry bundle and the driver mount re-applies the
         // recorded preset's faces on attach, so the former "the TUI runner
         // does not compose" refusal guarded a fact that no longer holds.
-        adopt_session(&host, "s1", "/work", None, None, None).expect("preset adopts");
+        // The header's preset rides back out so the footer names it from
+        // the first frame (Phase 9h).
+        let preset = adopt_session(&host, "s1", "/work", None, None, None).expect("preset adopts");
+        assert_eq!(preset.as_deref(), Some("custom"));
         assert!(link.calls().iter().any(|(service, method, _)| {
             service == fr_wire::services::agent::SERVICE_NAME
                 && *method == fr_wire::services::agent::METHOD_RESUME
@@ -3576,13 +3788,14 @@ mod tests {
             .get("reasoningEffort")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        create_session(
+        create_session_with_preset(
             &host,
             "s-new",
             "/work",
             provider,
             model_name,
             effort.as_deref(),
+            None,
         )
         .expect("created");
         let create = link
@@ -3596,6 +3809,174 @@ mod tests {
         assert_eq!(create.2["provider"], "deepseek-official");
         assert_eq!(create.2["model"], "deepseek-flash");
         assert_eq!(create.2["reasoningEffort"], "high");
+    }
+
+    /// A fresh session carries the resolved default Agent preset in
+    /// `meta.agentPreset` (the dsh `createAgent` meta arm), and the
+    /// resolve call reads the registry's default with no id.
+    #[test]
+    fn create_session_carries_the_resolved_default_preset() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_RESOLVE,
+            json!({ "agentPreset": "standard" }),
+        );
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_CREATE,
+            json!({ "sessionId": "s-new" }),
+        );
+        let preset = resolve_default_agent_preset(&host).expect("resolved");
+        assert_eq!(preset, "standard");
+        create_session_with_preset(&host, "s-new", "/work", None, None, None, Some(&preset))
+            .expect("created");
+        let calls = link.calls();
+        let resolve = calls
+            .iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent_presets::SERVICE_NAME
+                    && *method == fr_wire::services::agent_presets::METHOD_RESOLVE
+            })
+            .expect("the resolve call");
+        assert_eq!(resolve.2, json!({}), "the default arm names no id");
+        let create = calls
+            .iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_CREATE
+            })
+            .expect("the create call");
+        assert_eq!(create.2["meta"]["agentPreset"], "standard");
+        assert_eq!(create.2["meta"]["cwd"], "/work");
+    }
+
+    /// A refused resolve leaves the session plain native: the create
+    /// payload names no preset at all.
+    #[test]
+    fn create_session_without_a_preset_omits_the_meta_key() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.failures.lock().expect("failures").push((
+            fr_wire::services::agent_presets::SERVICE_NAME.to_owned(),
+            fr_wire::services::agent_presets::METHOD_RESOLVE,
+        ));
+        link.script(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_CREATE,
+            json!({ "sessionId": "s-new" }),
+        );
+        assert!(resolve_default_agent_preset(&host).is_none());
+        create_session_with_preset(&host, "s-new", "/work", None, None, None, None)
+            .expect("created");
+        let create = link
+            .calls()
+            .into_iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_CREATE
+            })
+            .expect("the create call");
+        assert!(
+            create.2["meta"].get("agentPreset").is_none(),
+            "a plain session carries no preset key"
+        );
+    }
+
+    /// A `/preset <id>` selection rides the registry write chain and
+    /// answers the committed id; a refusal rides the error text verbatim
+    /// so the loop's notice names the real cause.
+    #[test]
+    fn select_agent_preset_forwards_the_request_and_returns_the_committed_id() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_SELECT,
+            json!({ "agentPreset": "minimal" }),
+        );
+        let committed = select_agent_preset(&host, "s1", "minimal").expect("the selection commits");
+        assert_eq!(committed, "minimal");
+        let select = link
+            .calls()
+            .into_iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent_presets::SERVICE_NAME
+                    && *method == fr_wire::services::agent_presets::METHOD_SELECT
+            })
+            .expect("the select call");
+        assert_eq!(select.2["agentId"], "s1");
+        assert_eq!(select.2["agentPreset"], "minimal");
+        // A refused selection surfaces the registry text verbatim.
+        link.failures.lock().expect("failures").push((
+            fr_wire::services::agent_presets::SERVICE_NAME.to_owned(),
+            fr_wire::services::agent_presets::METHOD_SELECT,
+        ));
+        select_agent_preset(&host, "s1", "ptc").expect_err("the refusal surfaces");
+    }
+
+    /// `/clear` starts the same kind of session the boot create does: it
+    /// re-resolves the default preset and carries it, rather than
+    /// silently dropping to plain native.
+    #[test]
+    fn clear_session_carries_the_resolved_default_preset() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_RESOLVE,
+            json!({ "agentPreset": "standard" }),
+        );
+        // The create reply also rides the default echo (the freshly
+        // minted id), so only the resolve is scripted.
+        let mut model = Model::new("old", "/work");
+        let mut session_id = "old".to_owned();
+        clear_session(
+            &host,
+            &mut model,
+            "/work",
+            None,
+            None,
+            None,
+            &mut session_id,
+        )
+        .expect("cleared");
+        assert_ne!(session_id, "old", "a fresh session id");
+        assert_eq!(model.agent_preset.as_deref(), Some("standard"));
+        let create = link
+            .calls()
+            .into_iter()
+            .find(|(service, method, _)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_CREATE
+            })
+            .expect("the create call");
+        assert_eq!(create.2["meta"]["agentPreset"], "standard");
+    }
+
+    /// The roster read renders `(id, label)` rows in registry order, and a
+    /// missing name falls back to the id.
+    #[test]
+    fn preset_roster_renders_id_and_label_rows() {
+        let link = FakeLink::default();
+        let host = HostLink::new(host_exports(&link));
+        link.script(
+            fr_wire::services::agent_presets::SERVICE_NAME,
+            fr_wire::services::agent_presets::METHOD_ROSTER,
+            json!({ "presets": [
+                { "id": "standard", "name": "Standard", "isDefault": true },
+                { "id": "ptc", "isDefault": false },
+            ]}),
+        );
+        let rows = preset_roster(&host).expect("the roster reads");
+        assert_eq!(
+            rows,
+            vec![
+                ("standard".to_owned(), "Standard".to_owned()),
+                ("ptc".to_owned(), "ptc".to_owned()),
+            ]
+        );
     }
 
     /// Absent route facts stay absent in the resume payload: the driver

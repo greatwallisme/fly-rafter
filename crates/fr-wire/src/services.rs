@@ -2712,6 +2712,16 @@ pub mod agent_presets {
     /// `fiberPhase` is projected (fr mounts no preset generation; the
     /// inventory adapter stamps the null).
     pub const METHOD_COMPOSITIONS: u32 = 5;
+    /// Resolves one identity without starting an Agent (`{agentPreset?}`
+    /// → `{agentPreset, broken?}`; the dsh `resolve`).
+    ///
+    /// An absent `agentPreset` resolves the registry's default
+    /// (`selected-default ?? default`, the dsh `defaultId` getter). It is
+    /// the single place an entry point learns the default identity, so
+    /// the TUI create arm and the web `create` arm cannot resolve
+    /// different ids. An unknown id refuses `agent-preset/not-found`
+    /// verbatim (the registry's own not-found document).
+    pub const METHOD_RESOLVE: u32 = 6;
 }
 
 /// The `'messageFeedback'` service face (owner crate `fr-feedback`,

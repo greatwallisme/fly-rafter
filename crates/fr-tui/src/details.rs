@@ -9,11 +9,15 @@
 
 use crate::model::{Level, Model};
 
+use fr_wire::services::agent_presets;
+
+use std::sync::Arc;
+
 /// The dsh usage line, verbatim (`index.ts:1182`).
 const USAGE: &str = "Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]";
 
 /// What the local pass decided about one `/`-command line.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum DetailsOutcome {
     /// The reasoning gate was switched (or the bare state notice fired);
     /// the input line is consumed.
@@ -31,7 +35,7 @@ pub enum DetailsOutcome {
 }
 
 /// The loop-owned action one local command requests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalEffect {
     /// Start a fresh session and reset the view (`/clear`).
     Clear,
@@ -40,6 +44,10 @@ pub enum LocalEffect {
     Export,
     /// Exit the process with this code (`/exit`).
     Exit(u32),
+    /// Select an Agent preset for the current one (`/preset <id>`). The
+    /// resolution (roster read, registry write) belongs to the loop, so
+    /// the pure module carries only the requested id.
+    Preset(String),
 }
 
 /// The input path's disposition for one command line (the PRD 19.2 item
@@ -80,7 +88,22 @@ pub fn settle_command_line<F>(
 where
     F: FnOnce(&str),
 {
-    let outcome = run_local(model, line);
+    settle_command_line_with_presets(model, line, forward, None)
+}
+
+/// [`settle_command_line`] with the Agent-preset roster lister injected
+/// (the loop passes the host-backed one so a bare `/preset` lists the
+/// real roster; the pure tests pass a scripted one or `None`).
+pub fn settle_command_line_with_presets<F>(
+    model: &mut Model,
+    line: &str,
+    forward: F,
+    presets: Option<&PresetLister>,
+) -> (CommandDisposition, Option<LocalEffect>)
+where
+    F: FnOnce(&str),
+{
+    let outcome = run_local_with_presets(model, line, presets);
     let disposition = match &outcome {
         DetailsOutcome::Applied | DetailsOutcome::Effect(_) => CommandDisposition::Consumed,
         DetailsOutcome::Failed(_) => CommandDisposition::Rejected,
@@ -103,13 +126,60 @@ where
     (disposition, effect)
 }
 
+/// The roster lister a bare `/preset` calls.
+///
+/// The loop injects the host-backed one; the pure tests pass a scripted
+/// one or none. Keeping the settle signature link-free keeps the parsing
+/// unit tests hermetic.
+pub type PresetLister = Arc<dyn Fn() -> Result<Vec<(String, String)>, String> + Send + Sync>;
+
+/// The notice a bare `/preset` renders: the roster with the current row
+/// marked, or the reason it could not be read. Never swallowed — an
+/// absent face and a refused read both say so.
+fn preset_roster_notice(model: &Model, presets: Option<&PresetLister>) -> String {
+    let mut lines = vec!["Agent presets (the current session runs one):".to_owned()];
+    match presets {
+        Some(list) => match list() {
+            Ok(rows) => {
+                for (id, name) in rows {
+                    let marker = if model.agent_preset.as_deref() == Some(id.as_str()) {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    lines.push(format!("  {id} — {name}{marker}"));
+                }
+                lines.push("Select one with /preset <id>.".to_owned());
+            }
+            Err(error) => lines.push(format!("the preset roster is unavailable: {error}")),
+        },
+        None => lines.push(format!(
+            "the preset roster is unavailable: this build composes no {}.{} face",
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_ROSTER
+        )),
+    }
+    lines.join("\n")
+}
+
 /// Applies one local command line to the model.
 ///
-/// `/details` is applied in place. `/clear` and `/exit` are pure UI commands
-/// whose work belongs to the loop (a fresh session, a process exit), so they
-/// return [`DetailsOutcome::Effect`] and the loop carries it out. Anything
-/// else is [`DetailsOutcome::NotLocal`] and reaches the commands service.
+/// `/details` is applied in place; `/clear`, `/exit` and `/preset` are
+/// loop-owned effects. Anything else is [`DetailsOutcome::NotLocal`] and
+/// reaches the commands service.
 pub fn run_local(model: &mut Model, line: &str) -> DetailsOutcome {
+    run_local_with_presets(model, line, None)
+}
+
+/// The link-free rung behind [`run_local`].
+///
+/// `/preset` with no id lists the roster through the injected
+/// [`PresetLister`]; every other arm is identical to [`run_local`].
+pub fn run_local_with_presets(
+    model: &mut Model,
+    line: &str,
+    presets: Option<&PresetLister>,
+) -> DetailsOutcome {
     let mut tokens = line.split_whitespace();
     let Some(word) = tokens.next() else {
         return DetailsOutcome::NotLocal;
@@ -131,6 +201,23 @@ pub fn run_local(model: &mut Model, line: &str) -> DetailsOutcome {
             };
         }
         "/details" => {}
+        "/preset" => {
+            // The Agent-preset selector: `/preset` alone lists the roster
+            // (a notice), `/preset <id>` selects. Like `/clear`, the work
+            // is the loop's, so an id becomes an effect; more than one id
+            // is a usage error.
+            let id = tokens.next().map(str::to_owned);
+            if tokens.next().is_some() {
+                let text = "/preset takes at most one preset id.".to_owned();
+                model.notice(text.clone(), Level::Error);
+                return DetailsOutcome::Failed(text);
+            }
+            let Some(id) = id else {
+                model.notice(preset_roster_notice(model, presets), Level::Info);
+                return DetailsOutcome::Applied;
+            };
+            return DetailsOutcome::Effect(LocalEffect::Preset(id));
+        }
         _ => return DetailsOutcome::NotLocal,
     }
     let unknown = |model: &mut Model, token: &str| {
@@ -330,5 +417,81 @@ mod tests {
                 DetailsOutcome::NotLocal
             ));
         }
+    }
+
+    /// `/preset <id>` becomes a loop effect carrying the id; the local
+    /// pass never performs the registry write itself (the pure module has
+    /// no host link).
+    #[test]
+    fn preset_with_an_id_requests_the_loop_select() {
+        let mut model = model();
+        let outcome = run_local(&mut model, "/preset minimal");
+        assert_eq!(
+            outcome,
+            DetailsOutcome::Effect(LocalEffect::Preset("minimal".to_owned()))
+        );
+        // Two ids are a usage error and stay in the editor.
+        let DetailsOutcome::Failed(text) = run_local(&mut model, "/preset a b") else {
+            panic!("two ids must fail locally");
+        };
+        assert_eq!(text, "/preset takes at most one preset id.");
+    }
+
+    /// A bare `/preset` lists the roster the injected lister answers,
+    /// marking the session's current preset; the list is a notice, not a
+    /// forward to the commands service.
+    #[test]
+    fn bare_preset_lists_the_roster_and_marks_the_current() {
+        let mut model = model();
+        model.agent_preset = Some("ptc".to_owned());
+        let lister: PresetLister = std::sync::Arc::new(|| {
+            Ok(vec![
+                ("standard".to_owned(), "Standard".to_owned()),
+                ("ptc".to_owned(), "PTC".to_owned()),
+            ])
+        });
+        let outcome = run_local_with_presets(&mut model, "/preset", Some(&lister));
+        assert!(matches!(outcome, DetailsOutcome::Applied));
+        let notice = last_notice(&model);
+        assert!(notice.contains("standard — Standard"), "{notice}");
+        assert!(
+            notice.contains("ptc — PTC *"),
+            "the current row is marked: {notice}"
+        );
+        assert!(notice.contains("/preset <id>"), "{notice}");
+    }
+
+    /// A bare `/preset` with a refused lister reports the failure in the
+    /// notice rather than swallowing it, and one with no lister says the
+    /// face is absent.
+    #[test]
+    fn bare_preset_reports_a_refused_or_absent_lister() {
+        let mut model = model();
+        let refused: PresetLister =
+            std::sync::Arc::new(|| Err("agentPresets not composed".to_owned()));
+        assert!(matches!(
+            run_local_with_presets(&mut model, "/preset", Some(&refused)),
+            DetailsOutcome::Applied
+        ));
+        assert!(last_notice(&model).contains("agentPresets not composed"));
+        assert!(matches!(
+            run_local_with_presets(&mut model, "/preset", None),
+            DetailsOutcome::Applied
+        ));
+        assert!(last_notice(&model).contains("roster is unavailable"));
+    }
+
+    /// `/preset` is a local command: it never reaches the commands
+    /// service, and a bare call consumes the line.
+    #[test]
+    fn preset_stays_local_and_never_forwards() {
+        let mut model = model();
+        let mut forwarded = 0;
+        let (disposition, effect) = settle_command_line(&mut model, "/preset ptc", |_| {
+            forwarded += 1;
+        });
+        assert_eq!(disposition, CommandDisposition::Consumed);
+        assert_eq!(effect, Some(LocalEffect::Preset("ptc".to_owned())));
+        assert_eq!(forwarded, 0);
     }
 }

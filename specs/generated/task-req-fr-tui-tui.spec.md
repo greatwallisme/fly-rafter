@@ -13,7 +13,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - Generated draft from KLL requirement artifact; human review must confirm boundaries and test selectors before implementation.
 - 技术栈 MUST：ratatui 0.29（unstable-rendered-line-info）+ crossterm 0.28 + pulldown-cmark 0.10 + unicode-width 0.2；fr-tui 为纯投影层：`Model::apply(event)` fold 进状态，`draw()` 只读渲染。
 - 事件循环 MUST：spawn_blocking 轮询线程 → tokio mpsc → 主循环 `tokio::select!`（按键 rx / 事件 rx / 审批信号 / 问题信号 / 补全 debounce 120ms / 100ms 重绘 ticker / shutdown watch）；通信全走 channel。
-- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（clamp MAX_INPUT_ROWS）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。
+- 布局 MUST 为 band-stack 单列无侧栏：header(1)/分隔线/内容时间线（弹性）/docked 卡区/activity 行/输入上分隔线/输入编辑框/输入下分隔线/排队提示行（有队列才占位）/help 行/footer 统计行；输入框随 wrap 实测行数增长（clamp MAX_INPUT_ROWS）；手动滚动暂停 auto-follow，滚回底部自动恢复；极矮终端（<8 行）按序降级（排队行/help/activity/输入框）；渲染异常降级为 notice 不 panic；docked 卡不遮时间线，仅审批/问题 modal 为 overlay；footer 贪心打包占多行；max_scroll 每帧实测。 footer 的项目段只渲染当前项目的文件夹名（叶子目录名，`/` 根保留自身标签），完整 cwd 不进 footer——`@` mention 解析仍用 model.cwd 全路径（2026-11-29 用户请求）。
 - 键位表 MUST 全项生效（PRD 18.2 表）：Enter 发送；Ctrl+Enter/Alt+Enter/Ctrl+J/行尾反斜杠+Enter 插入换行；readline 编辑语义；上下方向翻 prompt 历史（带 draft 保护）；Ctrl+C running 中断、idle 双击退出（3 秒窗口）；Esc 中断或关 modal；PageUp/PageDown 翻页 ±5 行 / 鼠标滚轮滚动；Shift+Tab 循环 permission mode；Ctrl+O/T/R 展开工具卡/任务面板/子代理视图；空输入时 ? 帮助 overlay；bracketed paste 整段粘贴；kitty keyboard protocol 探测 CSI u。
 - 审批卡 MUST：浮动 modal（tool:/kind: 元信息 + 命令全文手动 wrap、尾部必须可见、超长省略标注）；三选项 Yes(y)/Yes-and-dont-ask-this-session(a)/No(n)；y/a/n 单键直判，Up/Down+Enter 导航；选中行 `>` 标记反色；modal 独占键盘，Esc/Ctrl+C 永远可退出。
 - ask_user_question 渲染 MUST：全屏对话框；数字 1-9 直选、Space 多选切换、Enter 激活、Tab/Shift+Tab 翻问题页、Esc 拒绝、常驻 Other 自由输入行；单问题单选选中即提交，多问题结束进 review 页。
@@ -35,6 +35,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 思考显隐门控（同裁）：会话态 `show_reasoning` 渲染期过滤（切换即时影响已落定块与流式行，无需重建块）；初值 = TUI 行 config 键 `show-reasoning`（缺省回退 `true`，dsh `resolveTuiConfig ?? true` 对位），fr-schema `fr-tui` rail 声明该键（boolean 默认 true；dump-config-schema 面可见）。
 - /details 本地命令（同裁 Q3a+Q-B=a）：fr-tui 输入路径本地拦截，不经 commands 服务往返；解析逐字对齐 dsh runDetails——`reasoning [on|off]`（裸 `reasoning` = 取反）、notice 逐字 `Reasoning blocks shown.`/`Reasoning blocks hidden.`；未知参数与可见性 token（collapsed/expanded/hidden）同按 `Unknown /details argument "X". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]` 逐字报错（19.2 条 52）；无参降级为当前状态 notice（19.2 条 52）；命中清输入行+入 prompt 历史（对齐 commands 命中路径），错误 notice 保留草稿；补全列表合并静态 details 条目（name/description 逐字 dsh；hint 面由帮助 hint 行承载，fr 补全无 hint 列）。
 - 帮助面板 hint 行（同裁 Q-C=b，19.2 条 52）：帮助面板增 `/details reasoning` 提示行（fr 自有文案）。
+- Agent preset 选择面（2026-11-29 preset-mode 切片 Phase 9h，PRD 19.2 条 52）：`/preset` 本地命令（列名册 + `/preset <id>` 切换）、footer 的 `agent <id>` 段、新建会话经 `meta.agentPreset` 透传。名册与解析走 `agentPresets` 服务（descriptor 静态 inject；`METHOD_RESOLVE`=6 解析默认 `selected-default ?? default`，名 id 解析或逐字 `agent-preset/not-found` 拒绝）；select 走 `METHOD_SELECT`（blank 守卫与 durable 记录在注册表侧）。新建会话前解析默认 preset 并写入 `meta.agentPreset`（dsh `createAgent` meta 臂）；解析拒绝只出 stderr 诊断，会话仍以 plain native 起（不因 preset 面故障阻塞建会话）。投影 `agentPreset` 由 fr-subagent 的 fold 维护，改 fold 为 header-init（`init: header => header.agentPreset ?? null`）以便建会话携带的 preset 在无 `agent-preset/selected` 记录时仍可解析，驱动挂载据此恢复预设面。
 - 会话恢复 boot 回填（2026-11-13 用户裁 Q1=a/Q2=a/Q3=c，PRD 18.2 会话恢复段）：`--session-id` 采纳后、TASK 提交与 live 消费前，经 `session-persistence` SESSION_READ（method 9，`{id, from:0}`）读全量日志并重放折入 Model；append-origin 全保留（被 compaction 遮蔽的消息仍可见）；替换面事件（surfaceOp=Replace）不渲染块——`Model::apply_event` 单一折叠门，live 与重放同语义（checkpoint 摘要卡退役，marker 仍由 `compaction/summary` 渲染）；重放专用边界纪律=孤儿 `tool/call`/`tool/result` 按 append-origin assistant 消息 tool-call 块 id 配对过滤（dsh `transcriptToolCallIds` 同构）；瞬时类维持忽略（settled-only）。
 - 回填失败 fail-closed（同裁 Q2=a）：SESSION_READ require 失败（传输错误或 16MiB 容量帽超限）→ ui_loop 以 Err 返回，stderr 错误行 + `tui/exit {code:1}`，不进入事件循环；新会话（无 `--session-id`）不执行回填读；空日志（0 事件）合法，渲染空时间线。
 - route 预检（同裁 Q3=c）：回填事件上 findLast `request/header` 取 `{provider, model}`，缺则回退最后 `assistant/message` source；路由存在且 llm `METHOD_LIST_PROVIDERS`(10) 注册表不含该 provider → 启动失败，文案逐字 `session is complete, but route is currently unavailable (provider/model)`（dsh resume.ts 同文）；无路由记录跳过检查。
@@ -577,7 +578,73 @@ Scenario: 键入期间菜单保持且 band 布局不跳
 Scenario: 帮助面板含本地命令提示行
   Test: help_panel_carries_the_local_command_hints
   当 渲染帮助面板时
-  那么 帮助行同时点名 /details、/clear、/export、/exit 四条本地命令（fr 自有文案；菜单广告到的命令必须在帮助行可见，否则操作者无法从面板发现它们）
+  那么 帮助行同时点名 /details、/clear、/export、/exit、/preset 本地命令（fr 自有文案；菜单广告到的命令必须在帮助行可见，否则操作者无法从面板发现它们）
+
+Scenario: /preset <id> 请求会话级 preset 选择
+  Test: preset_with_an_id_requests_the_loop_select
+  假设 输入 /preset minimal
+  当 输入路径本地结算时
+  那么 返回 loop-owned 的 Preset(minimal) 效果（本地模块不执行注册表写），命令绝不进入 commands 服务；/preset a b 以 Usage 错误保留草稿
+
+Scenario: 裸 /preset 列名册并标注当前 preset
+  Test: bare_preset_lists_the_roster_and_marks_the_current
+  假设 名册服务答出 standard/ptc，当前会话投影为 ptc
+  当 输入裸 /preset
+  那么 notice 逐行列出 id — name，当前行带 * 标注，并以 /preset <id> 收尾
+
+Scenario: 裸 /preset 的名册拒绝或缺失如实上报
+  Test: bare_preset_reports_a_refused_or_absent_lister
+  假设 名册 lister 拒绝，或构建未组合 agentPresets 面
+  当 输入裸 /preset
+  那么 notice 含拒绝文本或「roster is unavailable」，绝不静默吞掉
+
+Scenario: /preset 始终本地，绝不转发 commands
+  Test: preset_stays_local_and_never_forwards
+  假设 输入 /preset ptc
+  当 settle 分派时
+  那么 分派为 Consumed 且 effect 为 Preset(ptc)，commands 服务桥不被调用
+
+Scenario: 新建 TUI 会话携带解析到的默认 preset
+  Test: create_session_carries_the_resolved_default_preset
+  假设 agentPresets 的 resolve 答出 standard（缺省令牌名无 id）
+  当 新建会话创建时
+  那么 create 载荷的 meta.agentPreset 为 standard、meta.cwd 为工作目录；resolve 以空对象载荷读取默认
+
+Scenario: 解析失败的新会话保持 plain native
+  Test: create_session_without_a_preset_omits_the_meta_key
+  假设 agentPresets 的 resolve 拒绝
+  当 新建会话创建时
+  那么 create 载荷的 meta 不含 agentPreset 键，会话以 plain native 起
+
+Scenario: /clear 新会话同样携带默认 preset
+  Test: clear_session_carries_the_resolved_default_preset
+  假设 agentPresets 的 resolve 答出 standard
+  当 /clear 以 plain-normal 参数建新会话时
+  那么 create 载荷的 meta.agentPreset 为 standard，model 的 agent_preset 被设为 standard，会话 id 刷新
+
+Scenario: /preset 选择走注册表写链并回已提交 id
+  Test: select_agent_preset_forwards_the_request_and_returns_the_committed_id
+  假设 agentPresets select 答 {agentPreset: minimal}
+  当 /preset minimal 由 loop 执行时
+  那么 SELECT 载荷为 {agentId, agentPreset}，返回已提交 id；拒绝时错误文本逐字上浮
+
+Scenario: 名册读面渲染 id/name 行
+  Test: preset_roster_renders_id_and_label_rows
+  假设 roster 答 standard(name) 与 ptc(无 name)
+  当 loop 读名册时
+  那么 行为 [(standard, Standard), (ptc, ptc)]，缺 name 回退 id
+
+Scenario: agentPreset 选择折叠进 footer 且与权限 preset 独立
+  Test: agent_preset_selection_folds_and_moves_the_footer_segment
+  假设 agent-preset/selected 事件依次携带 standard、ptc
+  当 折叠进 Model 时
+  那么 agent_preset 末次胜为 ptc，permission preset 不受影响
+
+Scenario: footer 只显示项目文件夹名
+  Test: footer_shows_only_the_project_folder_name
+  假设 会话 cwd 为 /home/me/projects/fly-rafter/（或根 /）
+  当 渲染 footer 时
+  那么 项目段只显示 fly-rafter（根显示 /），完整路径不出现
 
 Scenario: fr-tui rail 声明 show-reasoning
   Test: tui_rail_declares_show_reasoning_default_true

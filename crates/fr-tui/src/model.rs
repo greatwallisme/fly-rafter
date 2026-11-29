@@ -414,6 +414,10 @@ pub struct Model {
     pub title: Option<String>,
     /// The active permission preset.
     pub preset: String,
+    /// The Agent preset this session runs (the `agentPreset` projection;
+    /// `None` for a session composed plain native). Rendered in the
+    /// footer and marked by `/preset` alone.
+    pub agent_preset: Option<String>,
     /// The timeline blocks.
     pub blocks: Vec<Block>,
     /// The rendered-timeline cache (see [`TimelineCache`]).
@@ -523,6 +527,7 @@ impl Model {
             provider: None,
             title: None,
             preset: "workspace-write".to_owned(),
+            agent_preset: None,
             blocks: Vec::new(),
             timeline_cache: TimelineCache::default(),
             blocks_rev: 0,
@@ -800,6 +805,15 @@ impl Model {
             "permission/preset" => {
                 if let Some(preset) = data.get("preset").and_then(Value::as_str) {
                     preset.clone_into(&mut self.preset);
+                }
+            }
+            "agent-preset/selected" => {
+                // The durable preset selection (the fr-agent-preset
+                // write chain / the web create arm's appended record).
+                // Last-wins; a session composed plain native carries no
+                // such record, so the footer stays silent for it.
+                if let Some(preset) = data.get("agentPreset").and_then(Value::as_str) {
+                    self.agent_preset = Some(preset.to_owned());
                 }
             }
             "compaction/summary" => {
@@ -1954,5 +1968,37 @@ mod tests {
             vec![Block::Assistant("Running the check now.".to_owned())],
             "tool calls belong to the tool cards, not the prose"
         );
+    }
+
+    /// The agent-preset selection folds last-wins into the footer fact;
+    /// a permission preset and an agent preset are independent facts.
+    #[test]
+    fn agent_preset_selection_folds_and_moves_the_footer_segment() {
+        let mut model = Model::new("s", "/w");
+        assert!(model.agent_preset.is_none());
+        model.apply_event(&event(
+            1,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "agent-preset/selected".to_owned(),
+                data: serde_json::json!({ "agentPreset": "standard" })
+                    .as_object()
+                    .expect("payload")
+                    .clone(),
+            }),
+        ));
+        assert_eq!(model.agent_preset.as_deref(), Some("standard"));
+        // Last wins, and the permission preset is untouched.
+        model.apply_event(&event(
+            2,
+            SessionEventData::Unknown(fr_wire::event::UnknownEventData {
+                type_name: "agent-preset/selected".to_owned(),
+                data: serde_json::json!({ "agentPreset": "ptc" })
+                    .as_object()
+                    .expect("payload")
+                    .clone(),
+            }),
+        ));
+        assert_eq!(model.agent_preset.as_deref(), Some("ptc"));
+        assert_eq!(model.preset, "workspace-write");
     }
 }

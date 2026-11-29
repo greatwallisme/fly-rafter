@@ -280,7 +280,7 @@ fn short_terminal_degrades_in_order_without_panicking() {
 
 #[test]
 fn footer_packs_segments_greedily_into_rows() {
-    let mut model = Model::new("s1", "/very/long/working/directory/path");
+    let mut model = Model::new("s1", "/very/long/working/directory/project");
     model.model = Some("deepseek-flash".to_owned());
     model.provider = Some("deepseek-official".to_owned());
     model.usage_in = 1234;
@@ -290,16 +290,39 @@ fn footer_packs_segments_greedily_into_rows() {
     model.ctx_used = 42_000;
     model.ctx_window = 100_000;
     let frame = screen(&mut model, 28, 30, ColorMode::None, 0);
-    assert!(frame.contains("/very/long"));
+    // The project segment is the leaf folder name, not the whole path
+    // (the user's 2026-11-29 request).
+    assert!(frame.contains("project"));
+    assert!(!frame.contains("/very/long"), "only the leaf renders");
     assert!(frame.contains("ctx 42%"));
     let cwd_row = frame
         .lines()
-        .find(|line| line.contains("/very/long"))
-        .expect("cwd row");
+        .find(|line| line.contains("project "))
+        .or_else(|| frame.lines().find(|line| line.starts_with("project")))
+        .expect("the project row");
     assert!(
         !cwd_row.contains("ctx 42%"),
         "the footer wrapped to another row"
     );
+}
+
+#[test]
+fn footer_shows_only_the_project_folder_name() {
+    let mut model = Model::new("s1", "/home/me/projects/fly-rafter/");
+    model.model = Some("deepseek-flash".to_owned());
+    model.provider = Some("deepseek-official".to_owned());
+    let frame = screen(&mut model, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains("fly-rafter"));
+    assert!(
+        !frame.contains("/home/me/projects"),
+        "the full path must not render"
+    );
+    // A bare "/" cwd keeps its own label rather than collapsing to empty.
+    let mut root = Model::new("s2", "/");
+    root.model = Some("deepseek-flash".to_owned());
+    root.provider = Some("deepseek-official".to_owned());
+    let frame = screen(&mut root, 80, 30, ColorMode::None, 0);
+    assert!(frame.contains('/'), "the root cwd still has a label");
 }
 
 #[test]
@@ -1819,7 +1842,7 @@ fn help_panel_carries_the_local_command_hints() {
     // The one help row that names the local slash commands: it must keep
     // mentioning every command the menu advertises, or an operator reading
     // the help panel cannot discover them.
-    for command in ["/details", "/clear", "/export", "/exit"] {
+    for command in ["/details", "/clear", "/export", "/exit", "/preset"] {
         assert!(
             rendered.contains(command),
             "help row must name {command}: {rendered}"

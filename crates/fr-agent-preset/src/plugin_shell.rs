@@ -62,6 +62,10 @@ pub const METHOD_MOUNT: u32 = 4;
 /// `agentPresets` join source).
 pub const METHOD_COMPOSITIONS: u32 = 5;
 
+/// Method selector: the identity resolve (the dsh `resolve`; the
+/// default `selected-default ?? default` when the payload names none).
+pub const METHOD_RESOLVE: u32 = 6;
+
 /// The durable event type the selection appends (declared by
 /// `fr-subagent`; the type vocabulary is shared, the writer changes).
 pub const PRESET_SELECTED_EVENT: &str = "agent-preset/selected";
@@ -350,6 +354,41 @@ impl ShellState {
     }
 }
 
+/// The resolve face (the dsh `resolve(id?)`): the requested id, or the
+/// registry default when the payload names none, with the broken
+/// diagnostic beside the id. The registry guard is scoped to this helper
+/// so it lifts before the reply encode (no guard held across the send).
+fn serve_resolve(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
+    // An empty payload is a legitimate resolve-the-default call (an entry
+    // point asking which identity a session should run); absent and empty
+    // are one arm, the `resolve(id?)` shape.
+    let request: Value = if payload.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(payload).map_err(|error| format!("resolve payload: {error}"))?
+    };
+    let wanted = request
+        .get("agentPreset")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let (id, broken) = {
+        let registry = state.registry();
+        match registry.resolve(wanted) {
+            Ok(definition) => (definition.id.clone(), definition.broken.clone()),
+            Err(failure) => {
+                return Err(serde_json::to_string(&failure)
+                    .unwrap_or_else(|_| "agent-preset/not-found".to_owned()));
+            }
+        }
+    };
+    let mut reply = serde_json::Map::new();
+    reply.insert("agentPreset".to_owned(), json!(id));
+    if let Some(broken) = broken {
+        reply.insert("broken".to_owned(), json!(broken));
+    }
+    serde_json::to_vec(&Value::Object(reply)).map_err(|error| format!("resolve encode: {error}"))
+}
+
 /// Dispatches one inbound method call.
 ///
 /// # Errors
@@ -376,6 +415,7 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             serde_json::to_vec(&compositions)
                 .map_err(|error| format!("compositions encode: {error}"))
         }
+        METHOD_RESOLVE => serve_resolve(state, payload),
         METHOD_READ_DOCUMENT => {
             let request: Value = serde_json::from_slice(payload)
                 .map_err(|error| format!("read-document payload: {error}"))?;
@@ -609,9 +649,9 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{
-        AGENT_PRESET_KEY, METHOD_COMPOSITIONS, METHOD_MOUNT, METHOD_READ_DOCUMENT, METHOD_ROSTER,
-        METHOD_SELECT, PLUGIN_NAME, PROVIDED_SERVICES, ShellState, TURN_BOUNDARY_KEY,
-        descriptor_json, dispatch,
+        AGENT_PRESET_KEY, METHOD_COMPOSITIONS, METHOD_MOUNT, METHOD_READ_DOCUMENT, METHOD_RESOLVE,
+        METHOD_ROSTER, METHOD_SELECT, PLUGIN_NAME, PROVIDED_SERVICES, ShellState,
+        TURN_BOUNDARY_KEY, descriptor_json, dispatch,
     };
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -937,6 +977,55 @@ mod tests {
         assert_eq!(parsed["error"]["code"], "agent-preset/not-found");
         assert_eq!(parsed["error"]["message"], "Unknown agent preset: no-such");
         assert_eq!(parsed["error"]["details"]["available"], json!(["standard"]));
+    }
+
+    /// The resolve face answers the requested id, and an absent payload
+    /// resolves the registry default (the dsh `resolve(id?)`): the create
+    /// arms read the same identity the roster stamps as `isDefault`.
+    #[test]
+    fn resolve_answers_the_requested_id_and_falls_back_to_the_default() {
+        let state = state_with(
+            vec![definition("ptc", 2.0), definition("standard", 1.0)],
+            "standard",
+        );
+        let named =
+            dispatch(&state, METHOD_RESOLVE, br#"{"agentPreset":"ptc"}"#).expect("named resolve");
+        let parsed: Value = serde_json::from_slice(&named).expect("json");
+        assert_eq!(parsed["agentPreset"], "ptc");
+        assert!(parsed.get("broken").is_none());
+        // An empty payload and an empty body are the same default arm.
+        for payload in [&b""[..], br"{}", br#"{"agentPreset":""}"#] {
+            let reply = dispatch(&state, METHOD_RESOLVE, payload).expect("default resolve");
+            let parsed: Value = serde_json::from_slice(&reply).expect("json");
+            assert_eq!(parsed["agentPreset"], "standard", "payload {payload:?}");
+        }
+    }
+
+    /// A resolve naming an unknown id refuses the registry's not-found
+    /// document verbatim (the same refusal `readDocument` rides).
+    #[test]
+    fn resolve_refuses_an_unknown_id_verbatim() {
+        let state = state_with(vec![definition("standard", 1.0)], "standard");
+        let error =
+            dispatch(&state, METHOD_RESOLVE, br#"{"agentPreset":"no-such"}"#).expect_err("unknown");
+        let parsed: Value = serde_json::from_str(&error).expect("error json");
+        assert_eq!(parsed["error"]["code"], "agent-preset/not-found");
+        assert_eq!(parsed["error"]["message"], "Unknown agent preset: no-such");
+        assert_eq!(parsed["error"]["details"]["available"], json!(["standard"]));
+    }
+
+    /// A broken declaration still resolves, carrying the diagnostic (the
+    /// dsh `resolve` returns `{id, broken}` — the caller decides whether
+    /// a broken identity is startable).
+    #[test]
+    fn resolve_reports_a_broken_declaration_beside_its_id() {
+        let mut broken = definition("cordis", 4.0);
+        broken.broken = Some("Duplicate agent preset: cordis".to_owned());
+        let state = state_with(vec![broken], "cordis");
+        let reply = dispatch(&state, METHOD_RESOLVE, b"").expect("resolve");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["agentPreset"], "cordis");
+        assert_eq!(parsed["broken"], "Duplicate agent preset: cordis");
     }
 
     #[test]

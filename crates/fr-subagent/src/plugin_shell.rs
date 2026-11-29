@@ -328,10 +328,7 @@ impl ShellState {
             wire::METHOD_FOLD_IDENTITY => {
                 Ok(fold_projection(request, crate::projection::fold_identity))
             }
-            wire::METHOD_FOLD_AGENT_PRESET => Ok(fold_projection(
-                request,
-                crate::projection::fold_agent_preset,
-            )),
+            wire::METHOD_FOLD_AGENT_PRESET => Ok(fold_agent_preset_projection(request)),
             wire::METHOD_CONTEXT_DEPTH_TEXT => Ok(self.depth_context_text(request)),
             wire::METHOD_CONTEXT_DELEGATION_TEXT => Ok(self.delegation_context_text(request)),
             wire::METHOD_SECTION_STRUCTURED_TEXT => Ok(self.structured_section_text(request)),
@@ -953,6 +950,47 @@ fn fold_projection(request: &Value, fold: fn(Option<Value>, &Value) -> Value) ->
                 continue;
             }
             state = Some(fold(state, event));
+        }
+    }
+    json!({ "state": state.unwrap_or(Value::Null) })
+}
+
+/// The `agentPreset` fold with its header init (the dsh
+/// `init: header => header.agentPreset ?? null`).
+///
+/// A create- or fork-carried preset lives on the session header, not in
+/// a synthetic `agent-preset/selected` record, so a bare fold over the
+/// event list alone answers `null` for exactly those sessions and the
+/// driver mount (which reads this projection) would skip their preset.
+/// The header seeds the state when no seed/cell exists; the fold's
+/// last-wins semantics then let a later selection record advance it
+/// (the dsh `apply` arm), and a seed from an existing cell still wins
+/// over the header so incremental passes never rewind.
+fn fold_agent_preset_projection(request: &Value) -> Value {
+    let from_seq = request.get("fromSeq").and_then(Value::as_i64);
+    let mut state: Option<Value> = request
+        .get("seed")
+        .or_else(|| request.get("state"))
+        .filter(|value| !value.is_null())
+        .cloned()
+        .or_else(|| {
+            request
+                .get("header")
+                .and_then(|header| header.get("agentPreset"))
+                .filter(|value| !value.is_null())
+                .cloned()
+        });
+    if let Some(events) = request.get("events").and_then(Value::as_array) {
+        for event in events {
+            if from_seq.is_some_and(|from| {
+                event
+                    .get("seq")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|seq| seq <= from)
+            }) {
+                continue;
+            }
+            state = Some(crate::projection::fold_agent_preset(state, event));
         }
     }
     json!({ "state": state.unwrap_or(Value::Null) })
@@ -1711,7 +1749,7 @@ mod tests {
 /// rows (dsh `view: subagentCatalogEntries`).
 #[cfg(test)]
 mod view_tests {
-    use super::{view_catalog, view_identity, view_timing};
+    use super::{fold_agent_preset_projection, view_catalog, view_identity, view_timing};
     use serde_json::json;
 
     #[test]
@@ -1786,6 +1824,50 @@ mod view_tests {
         // The identity's null sentinel is a real wire value, so it still
         // answers (a missing descriptor is `null`, not an absent row).
         assert_eq!(view_identity(&json!({})), json!({ "value": null }));
+    }
+
+    /// The `agentPreset` fold seeds from the session header (the dsh
+    /// `init: header => header.agentPreset ?? null`): a create-carried
+    /// preset has no `agent-preset/selected` record, so the fold must
+    /// answer it from the header alone or the driver mount skips the
+    /// session. A later selection record still advances it, and an
+    /// existing seed/cell still wins over the header.
+    #[test]
+    fn the_agent_preset_fold_inits_from_the_header_and_lets_records_advance_it() {
+        // No record, header carries the preset: the fold answers it.
+        let header_only = fold_agent_preset_projection(&json!({
+            "header": { "agentPreset": "minimal" },
+            "events": [],
+        }));
+        assert_eq!(header_only["state"], json!("minimal"));
+        // No header, no record: the null sentinel.
+        let none = fold_agent_preset_projection(&json!({ "header": {}, "events": [] }));
+        assert_eq!(none["state"], json!(null));
+        // A later selection record advances the header seed (last wins).
+        let advanced = fold_agent_preset_projection(&json!({
+            "header": { "agentPreset": "standard" },
+            "events": [
+                { "type": "agent-preset/selected", "seq": 4, "data": { "agentPreset": "ptc" } },
+            ],
+        }));
+        assert_eq!(advanced["state"], json!("ptc"));
+        // An existing seed (a pushed cell) wins over the header, so an
+        // incremental pass never rewinds to the creation value.
+        let seeded = fold_agent_preset_projection(&json!({
+            "header": { "agentPreset": "standard" },
+            "seed": "cordis",
+            "events": [],
+        }));
+        assert_eq!(seeded["state"], json!("cordis"));
+        // `fromSeq` skips records already folded (the incremental arm).
+        let from_seq = fold_agent_preset_projection(&json!({
+            "header": { "agentPreset": "standard" },
+            "fromSeq": 4,
+            "events": [
+                { "type": "agent-preset/selected", "seq": 4, "data": { "agentPreset": "ptc" } },
+            ],
+        }));
+        assert_eq!(from_seq["state"], json!("standard"));
     }
 
     #[test]

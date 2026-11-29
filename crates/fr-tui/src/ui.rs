@@ -24,14 +24,16 @@ use crate::theme::{Palette, tool_color};
 /// The maximum input editor rows.
 pub const MAX_INPUT_ROWS: u16 = 5;
 
-/// The six help rows (the PRD key table digest; the trailing command hint
-/// is the adjudicated reasoning-toggle pointer, PRD 19.2 item 52).
-pub const HELP_ROWS: [&str; 6] = [
+/// The seven help rows (the PRD key table digest; the trailing command hints
+/// are the adjudicated reasoning-toggle and Agent-preset pointers, PRD 19.2
+/// item 52).
+pub const HELP_ROWS: [&str; 7] = [
     "↑/↓  history · PageUp/PageDown  page · wheel  scroll",
     "Ctrl+Enter / Alt+Enter / \\+Enter  newline · Ctrl+A/E/U  line edit",
     "Ctrl+C  interrupt · double to exit · Esc  interrupt / close",
     "Shift+Tab  permission mode · Ctrl+O/T/R  card/task/subagent",
     "/details · /clear new chat · /export log · /exit quit",
+    "/preset list · /preset <id> switch agent preset",
     "?  close this help",
 ];
 
@@ -791,6 +793,23 @@ pub fn format_elapsed(ms: u64) -> String {
 }
 
 /// The greedy footer rows.
+///
+/// The project segment shows only the project's folder name (the user's
+/// request, 2026-11-29): the full working directory is noise in the
+/// footer, and an operator reads the leaf as the project identity. The
+/// model keeps the full path — the `@` mention resolver needs it.
+fn project_label(cwd: &str) -> String {
+    let trimmed = cwd.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return cwd.to_owned();
+    }
+    let leaf = trimmed
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(trimmed);
+    leaf.to_owned()
+}
+
 fn footer_lines(
     model: &Model,
     width: u16,
@@ -798,12 +817,15 @@ fn footer_lines(
     mode: ColorMode,
     now_ms: i64,
 ) -> Vec<Line<'static>> {
-    let mut segments = vec![model.cwd.clone()];
+    let mut segments = vec![project_label(&model.cwd)];
     if let Some(model_name) = &model.model {
         let provider = model.provider.as_deref().unwrap_or("");
         segments.push(format!("{model_name}·{provider}"));
     }
     segments.push(format!("mode {}", model.preset));
+    if let Some(agent_preset) = &model.agent_preset {
+        segments.push(format!("agent {agent_preset}"));
+    }
     segments.push(format!("↑{} ↓{}", model.usage_in, model.usage_out));
     if let Some(rate) = model.tok_per_sec(now_ms) {
         segments.push(format_rate_segment(rate));

@@ -11,7 +11,7 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor、四个方法号（`describe`/`roster`/`read-document`/`select`）与选择写链的 seam（投影读 + 事件追加 + bus emit）。
+- `src/plugin_shell.rs` — dylib 壳：descriptor、六个方法号（`describe`/`roster`/`read-document`/`select`/`mount`/`compositions`/`resolve`）与选择写链的 seam（投影读 + 事件追加 + bus emit）。
 - `src/registry.rs` — 注册表本体：从装配文档枚举 preset 声明行 + `config.default` 解析默认 id + `plugins` 子清单结构审计（`entryListProblem` 对位，失败行以 `broken` 如实上报）。
 
 ## 数据流与状态机
@@ -19,6 +19,7 @@ agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）
 - 激活期读装配文档：`FR_HOME` 存在则经 `fr-config` 的 boot-same-source 求值装载 preset 行；缺席时为 `Registry::empty()`（roster 为空、无默认 id）。
 - `select` 守卫序与 dsh 逐字：串行 / 空会话判据（`turnBoundary` 的 `openTurnStartSeq` 或 `lastTurn > 0` → `agent-preset/locked`）/ 幂等（同值重选不重写）/ durable `agent-preset/selected` 追加 → bus emit。错误词表 `agent-preset/not-found` / `invalid` / `locked` / `conflict`。
 - `read-document` 把 `plugins` 子清单按 Loader 方言渲染为 YAML 返回，**只读**：该子清单不在运行期挂载（PRD 19.2 条 52(e)，复核结论见 `src/registry.rs` 模块文档）。
+- `resolve`（`METHOD_RESOLVE`=6，dsh `resolve(id?)`）：空/缺省载荷解析默认 id（`selected-default ?? default`），具名 id 解析或逐字 `agent-preset/not-found` 拒绝；回 `{agentPreset, broken?}`。各入口建会话用它取默认 identity（TUI 写 `meta.agentPreset`），与 web `create` 读 roster 的默认逐一致，不会两条臂解析出不同 id。
 
 ## 失败路径与不变量
 
