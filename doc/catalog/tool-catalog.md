@@ -414,7 +414,7 @@ Run a read-only query declared by an Inspect Provider. platform, provider, and m
 | `platform` | string | 是 | — | host, client | Runtime platform that owns the Provider. |
 | `provider` | string | 是 | — | — | Exact Provider ID returned by cordis_inspect_list. |
 | `method` | string | 是 | — | — | Exact method name declared by the Provider manifest. |
-| `input` | json | 否 | — | — | Optional query input; it must satisfy the method input schema. |
+| `input` | any | 否 | — | — | Optional query input; it must satisfy the method input schema. |
 
 输出 schema：有。
 

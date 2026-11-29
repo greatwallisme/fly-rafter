@@ -1060,3 +1060,162 @@ fn headless_list_agents_crosses_the_real_tools_pipeline() {
         "the render endpoint's dsh empty state reaches the model"
     );
 }
+
+/// A capturing Messages mock: answers `body`, and records the request body
+/// of every non-title request into the shared handle so a test can assert
+/// what reached the provider.
+struct CapturingMessages {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    port: u16,
+    captured: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl CapturingMessages {
+    fn spawn(body: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the mock binds");
+        let port = listener.local_addr().expect("the mock addr").port();
+        listener
+            .set_nonblocking(true)
+            .expect("the mock goes nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_thread = Arc::clone(&captured);
+        let handle = std::thread::spawn(move || {
+            let mut served = false;
+            while !stop_thread.load(Ordering::Acquire) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let request = common::read_http_request(&mut stream);
+                    if common::is_title_request(&request) {
+                        common::answer_title_rejection(&mut stream);
+                        continue;
+                    }
+                    captured_thread.lock().expect("capture lock").push(request);
+                    common::answer_scripted(&mut stream, body);
+                    served = true;
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if served {
+                    return;
+                }
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+            port,
+            captured,
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+impl Drop for CapturingMessages {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Asserts every `type` keyword in one JSON subtree is a valid JSON Schema
+/// type. The `json` author spelling (an invalid wire type) is the exact
+/// 2026-11-29 `cordis_inspect_query` defect that made the provider reject the
+/// whole tools array.
+fn assert_no_bogus_schema_types(node: &serde_json::Value, path: &str) {
+    match node {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(word)) = map.get("type") {
+                assert!(
+                    matches!(
+                        word.as_str(),
+                        "object" | "array" | "string" | "number" | "integer" | "boolean" | "null"
+                    ),
+                    "invalid JSON Schema type \"{word}\" at {path} (the provider rejects the \
+                     whole tools array for one bad schema)"
+                );
+            }
+            for (key, child) in map {
+                assert_no_bogus_schema_types(child, &format!("{path}.{key}"));
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                assert_no_bogus_schema_types(child, &format!("{path}[{index}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The real-wire guard for the 2026-11-29 `cordis_inspect_query` defect: a
+/// plain-native session's first turn must ship a tool list the provider
+/// accepts — every tool's `input_schema` (every `type` keyword) is valid
+/// JSON Schema. Before the fix, `cordis_inspect_query.input` carried
+/// `"type": "json"` and the provider failed the entire turn with
+/// "Invalid schema for function '`cordis_inspect_query`'".
+#[test]
+fn the_provider_request_carries_only_valid_tool_schemas() {
+    require_artifacts();
+    let _gate = common::e2e_gate(&E2E_GATE);
+    let mock = CapturingMessages::spawn(SSE_BODY);
+    let home = TempHome::new("valid-tool-schemas");
+    let output = boot_command(&home, &mock.base_url())
+        .arg("say hi")
+        .output()
+        .expect("the fr binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the run exits zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bodies = mock.captured.lock().expect("capture lock").clone();
+    assert!(
+        !bodies.is_empty(),
+        "the provider received at least one request"
+    );
+    let mut checked = false;
+    for request in &bodies {
+        let Some((_, body)) = request.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) else {
+            continue;
+        };
+        let Some(tools) = parsed.get("tools").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        checked = true;
+        for tool in tools {
+            let name = tool
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("<unnamed>");
+            if let Some(schema) = tool.get("input_schema") {
+                assert_no_bogus_schema_types(schema, &format!("tools[{name}].input_schema"));
+            }
+        }
+        // The inspect pair is present in the plain-native tool set, so this
+        // request also exercises the fixed schema end to end.
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool.get("name").and_then(serde_json::Value::as_str))
+            .collect();
+        assert!(
+            names.contains(&"cordis_inspect_query"),
+            "the plain-native tool set carries cordis_inspect_query: {names:?}"
+        );
+    }
+    assert!(
+        checked,
+        "at least one captured request carried a tools array: {} bodies",
+        bodies.len()
+    );
+}

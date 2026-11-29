@@ -39,6 +39,8 @@ use crate::types::{
 pub enum RegisterError {
     /// The output schema fell outside the enforced subset.
     OutputSchema(String),
+    /// The model-facing parameter schema fell outside the enforced subset.
+    InputSchema(String),
     /// The timeout budget failed the positive-finite check.
     TimeoutMs(String),
     /// The reserved PTC transport name.
@@ -51,6 +53,7 @@ impl std::fmt::Display for RegisterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::OutputSchema(text)
+            | Self::InputSchema(text)
             | Self::TimeoutMs(text)
             | Self::Reserved(text)
             | Self::Duplicate(text) => f.write_str(text),
@@ -600,6 +603,20 @@ impl ToolRegistry {
         let output: &ToolOutput = definition.output();
         crate::json_schema::assert_supported_json_schema(&output.schema)
             .map_err(|error| RegisterError::OutputSchema(error.to_string()))?;
+        // The model-facing parameter table travels verbatim to the provider,
+        // which rejects the WHOLE tools array when any one schema is
+        // malformed (the 2026-11-29 cordis_inspect_query `type: json`
+        // incident: one bad parameter table failed every session's first
+        // turn). The check is deliberately the narrow MODEL-COMPATIBILITY
+        // one (every `type` word must be a real JSON Schema type), not the
+        // strict subset: MCP tools (`mcp__<server>__<raw>` and the resource
+        // hub) carry external full JSON Schema (`$ref`, `anyOf`, `minimum`,
+        // `format`) and author-style property maps the fr value-schema
+        // subset legitimately rejects. fr-authored tables are compiled from
+        // the DSL (so the build already enforces the subset); this gate only
+        // has to stop the one fault class the provider punishes.
+        assert_model_compatible_param_types(definition.parameters())
+            .map_err(RegisterError::InputSchema)?;
         if let Some(timeout_ms) = definition.timeout_ms()
             && (!timeout_ms.is_finite() || timeout_ms <= 0.0)
         {
@@ -1703,6 +1720,50 @@ fn collapse_route(name: &str) -> String {
 /// A `TypeError`-classed pipeline error.
 fn type_error(message: &str) -> ToolError {
     ToolError::new("TYPE_ERROR", "TypeError", message)
+}
+
+/// The model-compatibility gate for an EXTERNAL (MCP) tool's parameter
+/// schema: every `type` keyword must be a real JSON Schema type.
+///
+/// MCP servers ship full JSON Schema (`$ref`, `anyOf`, `minimum`, `format`,
+/// …) that the fr value-schema compiler legitimately rejects, so those tools
+/// cannot take the narrower `assert_supported_json_schema` gate. They still
+/// must not ship an invalid `type` word — the one schema fault the model
+/// provider turns into a whole-array rejection (the 2026-11-29
+/// `cordis_inspect_query` `type: json` incident). This walks the tree and
+/// refuses any `type` that is not a JSON Schema type.
+///
+/// # Errors
+///
+/// Returns the first offending path.
+fn assert_model_compatible_param_types(schema: &Value) -> Result<(), String> {
+    const TYPES: [&str; 7] = [
+        "object", "array", "string", "number", "integer", "boolean", "null",
+    ];
+    let mut stack = vec![(schema, "$".to_owned())];
+    while let Some((node, path)) = stack.pop() {
+        match node {
+            Value::Object(map) => {
+                if let Some(Value::String(word)) = map.get("type")
+                    && !TYPES.contains(&word.as_str())
+                {
+                    return Err(format!(
+                        "{path}.type must be one of object/array/string/number/integer/boolean/null, got \"{word}\""
+                    ));
+                }
+                for (key, child) in map {
+                    stack.push((child, format!("{path}.{key}")));
+                }
+            }
+            Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    stack.push((child, format!("{path}[{index}]")));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Runs the pre-execute chain (default allow).

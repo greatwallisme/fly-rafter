@@ -491,6 +491,12 @@ Scenario: tmux 实机验证 `/` skill 面
   当 运行 scripts/tui-skill-smoke.sh
   那么 capture-pane 断言 `/` 列出该 skill、前缀模糊过滤命中、选中行与手敲 `/name` 各起一个 turn，且模型请求体携带 `<skill_content>` 注入；本地命令仍只走本地结算
 
+Scenario: tmux 实机验证 Agent preset 全链
+  Test: tmux_smoke_covers_the_agent_preset_chain
+  假设 mock SSE 模型与 tmux 环境，五入口 bundle 携带 fr-agent-preset 注册表行
+  当 运行 scripts/tui-preset-smoke.sh
+  那么 capture-pane 断言新会话 footer 携带 `agent standard`、裸 `/preset` 列出四份名册并标当前、`/preset minimal` 后 footer 切到 `agent minimal`、`/preset standard` 复原；全程 stdout 零字节且干净退出（boot 解析默认 preset → 驱动挂载 → footer 折入 → select 写链 → 重渲染的全链）
+
 Scenario: 落定思考渲染为 Reasoning 块
   Test: settled_reasoning_renders_as_a_reasoning_block
   假设 一条含 reasoning 块与 text 块的 assistant/message 落定

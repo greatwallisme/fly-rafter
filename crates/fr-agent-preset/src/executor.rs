@@ -408,23 +408,56 @@ pub fn read_agent_preset_public(
     read_agent_preset(link, agent)
 }
 
-/// Reads one session's `agentPreset` projection (the selection record's
-/// state face).
+/// Reads one session's `agentPreset`: the projection's selected state, or —
+/// when the projection has no cell for a freshly-created live session that
+/// has not materialized to disk yet — the session header's `agentPreset`
+/// (the projection's own documented `header-init` semantics: `init: header
+/// => header.agentPreset ?? null`). A web create is live-and-unmaterialized
+/// at driver-mount time, so the projection's cold read misses it; without
+/// the header fallback the mount would skip the preset and the session would
+/// run plain native while its header and the create reply both claim the
+/// preset (the 2026-11-29 9i same-process e2e surfaced this).
 fn read_agent_preset(link: &crate::plugin_shell::HostLink, agent: &str) -> Option<String> {
     let payload = json!({ "id": agent, "key": crate::plugin_shell::AGENT_PRESET_KEY });
     let bytes = serde_json::to_vec(&payload).ok()?;
+    if let Ok(reply) = link.require(
+        fr_wire::services::session_projections::SERVICE_NAME,
+        fr_wire::services::session_projections::METHOD_STATE_OF,
+        &bytes,
+    ) && let Ok(parsed) = serde_json::from_slice::<Value>(&reply)
+        && let Some(state) = parsed
+            .get("state")
+            .and_then(Value::as_str)
+            .filter(|state| !state.is_empty())
+    {
+        return Some(state.to_owned());
+    }
+    read_agent_preset_from_header(link, agent)
+}
+
+/// The header fallback for [`read_agent_preset`]: the live session read's
+/// `header.agentPreset` (the create-carried preset the projection's fold
+/// seeds from). The live read (method 9) serves both materialized and
+/// created-but-unmaterialized sessions, so it covers the mount-time window.
+fn read_agent_preset_from_header(
+    link: &crate::plugin_shell::HostLink,
+    agent: &str,
+) -> Option<String> {
+    let payload = json!({ "id": agent, "from": 0, "to": 0 });
+    let bytes = serde_json::to_vec(&payload).ok()?;
     let reply = link
         .require(
-            fr_wire::services::session_projections::SERVICE_NAME,
-            fr_wire::services::session_projections::METHOD_STATE_OF,
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_READ,
             &bytes,
         )
         .ok()?;
     let parsed: Value = serde_json::from_slice(&reply).ok()?;
     parsed
-        .get("state")
+        .get("header")
+        .and_then(|header| header.get("agentPreset"))
         .and_then(Value::as_str)
-        .filter(|state| !state.is_empty())
+        .filter(|preset| !preset.is_empty())
         .map(str::to_owned)
 }
 

@@ -587,35 +587,45 @@ pub fn cordis_inspect_list_parameters() -> Value {
     })
 }
 
-/// The `cordis_inspect_query` parameter table (the catalog-frozen
-/// base: the four rows).
+/// The `cordis_inspect_query` parameter table (the dsh catalog base,
+/// authored in the value-schema DSL and compiled to the raw JSON Schema
+/// subset the registration/provider gates accept).
+///
+/// dsh authors this table as `input: { type: 'json' }` with per-property
+/// `required: true`; its define-time walk lowers both. Writing that
+/// author shape as raw JSON Schema (the pre-fix table did) shipped a
+/// literal `"type": "json"` to the model provider, which rejects the
+/// whole `tools` array ("\"json\" is not valid under any of the schemas
+/// listed in the 'anyOf' keyword") and fails every session's first
+/// turn. The compiler lowers `json` to the annotation-only form and
+/// folds the per-property requireds into the root `required` array; the
+/// result matches the documented catalog block
+/// [`catalog_gen::CORDIS_INSPECT_QUERY_PARAMETERS_JSON`] exactly.
 #[must_use]
 pub fn cordis_inspect_query_parameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "platform": {
-                "type": "string",
-                "required": true,
-                "enum": ["host", "client"],
-                "description": catalog_gen::CORDIS_INSPECT_QUERY_PLATFORM_TEXT,
-            },
-            "provider": {
-                "type": "string",
-                "required": true,
-                "description": catalog_gen::CORDIS_INSPECT_QUERY_PROVIDER_TEXT,
-            },
-            "method": {
-                "type": "string",
-                "required": true,
-                "description": catalog_gen::CORDIS_INSPECT_QUERY_METHOD_TEXT,
-            },
-            "input": {
-                "type": "json",
-                "description": catalog_gen::CORDIS_INSPECT_QUERY_INPUT_TEXT,
-            },
+    fr_tools::schema::parameter_schema_spec_to_json_schema(&json!({
+        "platform": {
+            "type": "string",
+            "required": true,
+            "enum": ["host", "client"],
+            "description": catalog_gen::CORDIS_INSPECT_QUERY_PLATFORM_TEXT,
         },
-    })
+        "provider": {
+            "type": "string",
+            "required": true,
+            "description": catalog_gen::CORDIS_INSPECT_QUERY_PROVIDER_TEXT,
+        },
+        "method": {
+            "type": "string",
+            "required": true,
+            "description": catalog_gen::CORDIS_INSPECT_QUERY_METHOD_TEXT,
+        },
+        "input": {
+            "type": "json",
+            "description": catalog_gen::CORDIS_INSPECT_QUERY_INPUT_TEXT,
+        },
+    }))
+    .unwrap_or_else(|_| json!({ "type": "object", "properties": {} }))
 }
 
 /// The inspect output contract (the dsh `{ type: 'json' }` shape both
@@ -2494,7 +2504,10 @@ mod tests {
 
     /// The inspect pair pins their catalog rows (Q97-A: the query's
     /// four rows and the list's empty object, verbatim texts
-    /// included).
+    /// included). The query table is compiled from the author DSL: the
+    /// per-property required flags fold into the root `required` array
+    /// and the `input` `json` row lowers to the annotation-only form
+    /// (no bogus `"type": "json"`, which the provider rejects).
     #[test]
     fn cordis_inspect_tools_pin_the_catalog_tables() {
         let list = super::cordis_inspect_list_parameters();
@@ -2515,14 +2528,40 @@ mod tests {
             keys["platform"]["enum"],
             serde_json::json!(["host", "client"])
         );
-        assert_eq!(keys["platform"]["required"], serde_json::json!(true));
-        assert_eq!(keys["provider"]["required"], serde_json::json!(true));
-        assert_eq!(keys["method"]["required"], serde_json::json!(true));
+        // The per-property requireds fold into the root required array
+        // (the compiled parameter table never carries a nested
+        // `required: true`).
+        assert_eq!(
+            query["required"],
+            serde_json::json!(["platform", "provider", "method"])
+        );
+        for key in ["platform", "provider", "method", "input"] {
+            assert_eq!(
+                keys[key].get("required"),
+                None,
+                "{key} must not carry a nested required flag"
+            );
+        }
         assert_eq!(
             keys["platform"]["description"],
             serde_json::json!(catalog_gen::CORDIS_INSPECT_QUERY_PLATFORM_TEXT)
         );
-        assert_eq!(keys["input"]["type"], serde_json::json!("json"));
+        // The `input` row is any JSON value: the compiled form carries no
+        // `type` keyword (annotation-only), never the author `"json"`
+        // spelling the provider rejects.
+        assert_eq!(
+            keys["input"].get("type"),
+            None,
+            "the input row must compile to the annotation-only form"
+        );
+        assert_eq!(
+            keys["input"]["description"],
+            serde_json::json!(catalog_gen::CORDIS_INSPECT_QUERY_INPUT_TEXT)
+        );
+        // The whole table passes the raw-schema gate the registration and
+        // provider faces enforce.
+        fr_tools::json_schema::assert_supported_json_schema(&query)
+            .expect("the query parameter table is a valid schema");
     }
 
     /// The output contract's three union arms carry the exact key sets.

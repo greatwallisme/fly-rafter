@@ -1882,3 +1882,147 @@ fn web_turn_session_log_matches_the_frozen_dsh_structure() {
     drive_web_turn_log(home.path(), &provider);
     assert_web_log_matches_golden(home.path());
 }
+
+// ---------------------------------------------------------------------------
+// Phase 9i: the preset selection's observable consequence reaches the wire
+// schema face in one process. Two sessions created in the SAME boot under
+// different presets present different tool sets, a ptc session collapses to
+// the single `run_code` transport, and a minimal session keeps only
+// `read_image` — the end-to-end proof of the restriction/presentation faces
+// the 9a-9e slices built.
+
+/// The reserved PTC transport name (fr-tools' `RUN_CODE_NAME`, a wire-level
+/// constant; fr-tools is a plugin crate, so the e2e binary cannot link it).
+const RUN_CODE_TOOL: &str = "run_code";
+
+/// Reads one session's model-facing known-name set through the `tools` wire
+/// schema face (`METHOD_WIRE_SCHEMAS`, scoped by `{agent}`).
+async fn session_schema_names(tools: &Invoker, session: &str) -> Vec<String> {
+    let payload = serde_json::json!({ "agent": session })
+        .to_string()
+        .into_bytes();
+    let reply = tools
+        .call(fr_wire::services::tools::METHOD_WIRE_SCHEMAS, payload)
+        .await
+        .expect("the tools wire-schema face answers");
+    let document: serde_json::Value =
+        serde_json::from_slice(&reply).expect("the schema reply decodes");
+    let mut names: Vec<String> = document["knownNames"]
+        .as_array()
+        .expect("knownNames is an array")
+        .iter()
+        .map(|name| name.as_str().expect("a known name").to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Polls one session's schema names until `settled` accepts them (the driver
+/// mount runs on a detached thread after the create returns — the 9d root-fix
+/// shape, whose idempotent faces converge within milliseconds).
+async fn wait_for_schema_names(
+    tools: &Invoker,
+    session: &str,
+    deadline: std::time::Instant,
+    mut settled: impl FnMut(&[String]) -> bool,
+) -> Vec<String> {
+    loop {
+        let names = session_schema_names(tools, session).await;
+        if settled(&names) {
+            return names;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the preset face settles for session {session} within the window: {names:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[test]
+fn web_assembly_presents_different_tool_sets_per_preset_in_one_process() {
+    let _gate = home_gate();
+    require_artifacts();
+    let home = TempHome::new("preset-tool-sets");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut live = boot(
+            &ephemeral_port_invocation(home.path()),
+            home.path(),
+            &fr_config::EnvSnapshot::neutral(),
+        )
+        .await
+        .expect("the web composition boots over real dylibs");
+        let gateway = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::typert_gateway::SERVICE_NAME)
+            .expect("the gateway resolves");
+        let tools = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::tools::SERVICE_NAME)
+            .expect("the tools service resolves");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        // Three sessions in ONE boot, each naming a different preset.
+        let mut ids = std::collections::BTreeMap::new();
+        for preset in ["standard", "minimal", "ptc"] {
+            let created = probe_until_named(
+                &gateway,
+                &format!("probe-9i-create-{preset}"),
+                "session/create",
+                &serde_json::json!({
+                    "cwd": home.path().display().to_string(),
+                    "agentPreset": preset,
+                }),
+            )
+            .await;
+            assert_eq!(created["result"]["ok"], true, "{preset}: {created}");
+            assert_eq!(
+                created["result"]["value"]["agentPreset"], preset,
+                "the create reply names the composed preset: {created}"
+            );
+            let session = created["result"]["value"]["sessionId"]
+                .as_str()
+                .expect("the created session id")
+                .to_owned();
+            ids.insert(preset, session);
+        }
+        // The standard preset keeps the row-driven tool face and masks the
+        // preset-external globals (web_search rides no standard row).
+        let standard = wait_for_schema_names(&tools, &ids["standard"], deadline, |names| {
+            names.iter().any(|name| name == "bash")
+                && !names.iter().any(|name| name == "web_search")
+        })
+        .await;
+        assert!(
+            standard.iter().any(|name| name == "read"),
+            "standard keeps the fs read face: {standard:?}"
+        );
+        // The minimal preset keeps only the image reader (the tool-fs row
+        // gates read/write/edit off).
+        let minimal = wait_for_schema_names(&tools, &ids["minimal"], deadline, |names| {
+            names.len() == 1 && names[0] == "read_image"
+        })
+        .await;
+        // The ptc preset collapses to the reserved transport only.
+        let ptc = wait_for_schema_names(&tools, &ids["ptc"], deadline, |names| {
+            names.len() == 1 && names[0] == RUN_CODE_TOOL
+        })
+        .await;
+        // The decisive same-process claim: two live sessions under different
+        // presets present different tool sets at the same time.
+        assert_ne!(
+            standard, minimal,
+            "standard and minimal must present different tool sets"
+        );
+        assert!(
+            standard.len() > minimal.len() && minimal.len() >= ptc.len(),
+            "the tool-set sizes shrink from standard to minimal/ptc: \
+             standard={standard:?} minimal={minimal:?} ptc={ptc:?}"
+        );
+        let code = shutdown_tree(&mut live, 0).await;
+        assert_eq!(code, 0, "SIGTERM maps to exit 0");
+    });
+}

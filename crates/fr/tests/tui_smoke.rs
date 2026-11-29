@@ -123,3 +123,16 @@ fn tmux_smoke_covers_the_slash_skill_face() {
     require_tool("python3");
     run_script("scripts/tui-skill-smoke.sh", 240).expect("the TUI skill acceptance run");
 }
+
+/// The TUI Agent-preset real chain (Phase 9i): the fresh session boots under
+/// the resolved default preset (footer `agent standard`), a bare `/preset`
+/// lists the roster and marks the current preset, `/preset minimal` switches
+/// the footer, and `/preset standard` restores it — the full boot → resolve →
+/// mount → footer → select → re-render chain over the real binary.
+#[test]
+fn tmux_smoke_covers_the_agent_preset_chain() {
+    require_artifacts();
+    require_tool("tmux");
+    require_tool("python3");
+    run_script("scripts/tui-preset-smoke.sh", 180).expect("the TUI preset acceptance run");
+}

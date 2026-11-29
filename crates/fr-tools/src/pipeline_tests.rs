@@ -129,6 +129,100 @@ fn context_message(text: &str) -> Message {
     serde_json::from_value(message).expect("user message parses")
 }
 
+/// A raw definition whose model-facing parameter table carries the invalid
+/// `json` type (the 2026-11-29 `cordis_inspect_query` incident shape): the
+/// registration gate must refuse it instead of shipping it to the provider.
+struct BadParams {
+    parameters: Value,
+    output: ToolOutput,
+}
+
+impl ToolDefinition for BadParams {
+    fn name(&self) -> &'static str {
+        "bad_params"
+    }
+    fn description(&self) -> &'static str {
+        "a tool with a malformed parameter table"
+    }
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+    fn output(&self) -> &ToolOutput {
+        &self.output
+    }
+    fn execute(
+        &self,
+        _args: &Value,
+        _exec: &ToolExecution,
+        _signal: Arc<ToolSignal>,
+        _run: &mut crate::definition::ToolRunContext<'_>,
+    ) -> Result<Value, crate::types::ToolError> {
+        Ok(json!("never"))
+    }
+}
+
+/// An MCP-named definition (`mcp__<server>__<raw>`) carrying an external
+/// server's full JSON Schema parameter table (the registration-gate branch
+/// key).
+struct McpRich {
+    inner: BadParams,
+}
+
+impl ToolDefinition for McpRich {
+    fn name(&self) -> &'static str {
+        "mcp__srv__rich"
+    }
+    fn description(&self) -> &'static str {
+        "an MCP tool with a full JSON Schema parameter table"
+    }
+    fn parameters(&self) -> &Value {
+        self.inner.parameters()
+    }
+    fn output(&self) -> &ToolOutput {
+        self.inner.output()
+    }
+    fn execute(
+        &self,
+        args: &Value,
+        exec: &ToolExecution,
+        signal: Arc<ToolSignal>,
+        run: &mut crate::definition::ToolRunContext<'_>,
+    ) -> Result<Value, crate::types::ToolError> {
+        self.inner.execute(args, exec, signal, run)
+    }
+}
+
+/// An MCP-named definition carrying a bogus `type` word (the model-provider
+/// reject class the external branch still guards).
+struct McpBadType {
+    parameters: Value,
+    output: ToolOutput,
+}
+
+impl ToolDefinition for McpBadType {
+    fn name(&self) -> &'static str {
+        "mcp__srv__bad"
+    }
+    fn description(&self) -> &'static str {
+        "an MCP tool with a bogus parameter type"
+    }
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+    fn output(&self) -> &ToolOutput {
+        &self.output
+    }
+    fn execute(
+        &self,
+        _args: &Value,
+        _exec: &ToolExecution,
+        _signal: Arc<ToolSignal>,
+        _run: &mut crate::definition::ToolRunContext<'_>,
+    ) -> Result<Value, crate::types::ToolError> {
+        Ok(json!("never"))
+    }
+}
+
 #[test]
 fn register_failures_are_verbatim() {
     let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
@@ -154,6 +248,70 @@ fn register_failures_are_verbatim() {
     assert_eq!(
         timeout_tool.build().unwrap_err().to_string(),
         "defineTool(slow): timeoutMs must be a positive finite number"
+    );
+    // The model-facing parameter table is gated the same way as the output
+    // schema. A raw definition carrying a bad parameter table is refused at
+    // registration, never shipped to the provider.
+    let bad_params = BadParams {
+        parameters: json!({
+            "type": "object",
+            "properties": { "input": { "type": "json" } },
+        }),
+        output: ToolOutput {
+            schema: json!({"type": "string"}),
+            render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
+                text_content(value.as_str().unwrap_or_default())
+            }),
+            presentation_meta: None,
+        },
+    };
+    let refusal = registry.register(Arc::new(bad_params)).unwrap_err();
+    assert!(
+        refusal.to_string().contains(".type must be one of"),
+        "the malformed parameter table is refused at registration: {refusal}"
+    );
+    // An MCP tool (`mcp__<server>__<raw>`) carries an EXTERNAL server's full
+    // JSON Schema; the fr value-schema subset would wrongly reject keys like
+    // `$ref`/`anyOf`/`format`/`minimum`, so those register under the
+    // model-compatibility gate only.
+    let mcp_rich = BadParams {
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "target": { "$ref": "#/$defs/Target" },
+                "choice": { "anyOf": [{ "type": "string" }, { "type": "number" }] },
+                "limit": { "type": "integer", "minimum": 1, "format": "int32" },
+            },
+            "$defs": { "Target": { "type": "string" } },
+        }),
+        output: ToolOutput {
+            schema: json!({"type": "string"}),
+            render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
+                text_content(value.as_str().unwrap_or_default())
+            }),
+            presentation_meta: None,
+        },
+    };
+    // Rename to the MCP face so the registration takes the external branch.
+    let mcp_rich = McpRich { inner: mcp_rich };
+    registry
+        .register(Arc::new(mcp_rich))
+        .expect("a full JSON Schema MCP parameter table registers");
+    // An MCP tool with a bogus `type` word is still refused.
+    let mcp_bad = McpBadType {
+        parameters: json!({ "input": { "type": "json" } }),
+        output: ToolOutput {
+            schema: json!({"type": "string"}),
+            render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
+                text_content(value.as_str().unwrap_or_default())
+            }),
+            presentation_meta: None,
+        },
+    };
+    let refusal = registry.register(Arc::new(mcp_bad)).unwrap_err();
+    assert!(
+        refusal.to_string().contains(".type must be one of"),
+        "an MCP parameter table with a bogus type is refused too: {refusal}"
     );
     let registered = registry.register(echo_tool("echo")).expect("registers");
     assert_eq!(

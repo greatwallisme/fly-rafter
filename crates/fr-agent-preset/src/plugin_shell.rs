@@ -678,6 +678,7 @@ mod tests {
     /// append and the emit land in logs (the write-chain doubles).
     struct ScriptedHost {
         states: Mutex<std::collections::BTreeMap<String, Value>>,
+        headers: Mutex<std::collections::BTreeMap<String, Value>>,
         appends: Mutex<Vec<(String, String, Value)>>,
         emits: Mutex<Vec<(String, Value)>>,
     }
@@ -777,6 +778,7 @@ mod tests {
         fn fresh() -> Self {
             Self {
                 states: Mutex::new(std::collections::BTreeMap::new()),
+                headers: Mutex::new(std::collections::BTreeMap::new()),
                 appends: Mutex::new(Vec::new()),
                 emits: Mutex::new(Vec::new()),
             }
@@ -834,6 +836,19 @@ mod tests {
                     .unwrap_or_default()
                     .to_owned();
                 let data = payload.get("data").cloned().unwrap_or(Value::Null);
+                if event_type.is_empty() {
+                    // A session read (method-less table: the header fallback
+                    // the driver mount's projection read falls back to). The
+                    // reply carries the live session header.
+                    let header = host
+                        .headers
+                        .lock()
+                        .expect("headers")
+                        .get(&session)
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    return json!({ "header": header });
+                }
                 host.appends
                     .lock()
                     .expect("appends")
@@ -1207,5 +1222,40 @@ mod tests {
         // the mounted answer plus the projection read resolving. The
         // executor's own tests pin the plan compilation; the wire
         // round-trips pin the faces (fr-tools restrict/presentAs).
+    }
+
+    /// A freshly-created live session has no projection cell yet (its log
+    /// is not materialized), so the mount's projection read misses; the
+    /// header fallback recovers the create-carried preset. Without it the
+    /// session would mount nothing and run plain native while its header
+    /// claims the preset — the exact 2026-11-29 9i defect.
+    #[test]
+    fn mount_falls_back_to_the_session_header_preset() {
+        use crate::plugin_shell::METHOD_MOUNT;
+        let _serial = take_serial();
+        let (host, exports) = ScriptedHost::leak();
+        // No projection state (the unmaterialized live session); the header
+        // carries the create-time preset.
+        host.headers
+            .lock()
+            .expect("headers")
+            .insert("session-x".to_owned(), json!({ "agentPreset": "minimal" }));
+        let state = state_with(
+            vec![definition("minimal", 1.0), definition("standard", 2.0)],
+            "standard",
+        );
+        state.registry().definition_plugins_for_test(
+            0,
+            json!([
+                {"id": "tool-fs", "name": "fr-tools", "config": {
+                    "read": false, "readImage": true, "write": false, "edit": false}},
+            ]),
+        );
+        let mut state = state;
+        state.host = Some(exports);
+        let reply = dispatch(&state, METHOD_MOUNT, br#"{"sessionId":"session-x"}"#).expect("mount");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["mounted"], true);
+        assert_eq!(parsed["agentPreset"], "minimal");
     }
 }
