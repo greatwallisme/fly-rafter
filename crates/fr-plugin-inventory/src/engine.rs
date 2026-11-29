@@ -356,7 +356,9 @@ pub fn management_error(code: &str, diagnostic: Option<String>) -> Value {
 ///
 /// The read-only assembly snapshot; the `managementAvailable` flag
 /// rides the manager service's presence, which the caller supplies
-/// (the web assembly mounts it).
+/// (the web assembly mounts it). The `agentPresets` groups are the
+/// adapter's join (the registry compositions read; this engine answers
+/// the empty list placeholder the adapter overwrites).
 ///
 /// # Errors
 ///

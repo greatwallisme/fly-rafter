@@ -35,6 +35,7 @@ import type { JobListFrame, JobFollowFrame, JobStreams } from './api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from './api/terminal.ts'
 import { projectionStores } from './state/projections.ts'
 import { useAppState, useProjection } from './state/hooks.ts'
+import { agentPresetRoster } from './api/agent-presets.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
 import { Composer } from './components/Composer.tsx'
 import { exitPlanModeFace } from './components/PlanChip.tsx'
@@ -215,6 +216,26 @@ export function App(): JSX.Element {
   const selectedId = state.sessions.selectedId
   const connected = state.connection === 'connected'
 
+  // The preset roster for the staged new-session seat (9g): one read on
+  // connect; a refusal leaves the seat absent (capability honesty — the
+  // plain new-session button keeps composing the backend default). It sits
+  // after the ladder's own effect on purpose: the assembly contract pins
+  // the first mount effect as the mux-carrier start.
+  const [presetOptions, setPresetOptions] = useState<readonly { readonly id: string, readonly name?: string }[] | undefined>(undefined)
+  useEffect(() => {
+    if (!created) return
+    let cancelled = false
+    void agentPresetRoster(scheduleRpc)
+      .then((roster) => {
+        if (cancelled) return
+        setPresetOptions(roster.presets.map((preset) => ({ id: preset.id, name: preset.name })))
+      })
+      .catch(() => {
+        if (!cancelled) setPresetOptions(undefined)
+      })
+    return () => { cancelled = true }
+  }, [created, scheduleRpc])
+
   // The timeline consumption loop: one follow stream per selected session,
   // snapshot first, live frames appended, terminal recorded (never
   // reconnected). A carrier-class failure before the first frame (the ladder
@@ -316,11 +337,13 @@ export function App(): JSX.Element {
     appStore.selectSession(sessionId)
   }, [])
 
-  const newSession = useCallback(async () => {
+  const newSession = useCallback(async (agentPreset?: string) => {
     const client = clientRef.current
     if (client === undefined) return
     try {
-      const createdSession = await client.sessions.create({})
+      const createdSession = await client.sessions.create(
+        agentPreset === undefined ? {} : { agentPreset },
+      )
       const sessionId = typeof createdSession.sessionId === 'string'
         ? createdSession.sessionId
         : undefined
@@ -868,6 +891,13 @@ export function App(): JSX.Element {
   // `{lastUsed, next}` view) into the `/model` directory so the popup parks on
   // the value the host actually uses (dsh `ModelDirectory.syncInputs`).
   const modelSelection = useProjection(selectedId, 'modelSelection')
+  // The session's running preset id (the 9g header chip read; the dsh
+  // `AgentPresetLabel` projectionValues.agentPreset arm). Unconditional:
+  // same render-shape judgment as the plan projection above.
+  const sessionPresetValue = useProjection(selectedId, 'agentPreset')
+  const sessionPreset = typeof sessionPresetValue === 'string' && sessionPresetValue !== ''
+    ? sessionPresetValue
+    : undefined
   // The plan projection feeds the composer's plan chip. It must be called
   // unconditionally at the component top: a hook inside the composer's JSX
   // would only run while the chat panel is mounted, so switching to settings
@@ -904,7 +934,8 @@ export function App(): JSX.Element {
         selectedId={selectedId}
         error={state.sessions.error}
         onSelect={(sessionId) => { void selectSession(sessionId); setPanel('chat') }}
-        onNewSession={() => { void newSession() }}
+        onNewSession={(agentPreset) => { void newSession(agentPreset) }}
+        presetOptions={presetOptions}
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
@@ -917,6 +948,7 @@ export function App(): JSX.Element {
             title={headerTitle}
             parentTitle={headerParentTitle}
             subagent={selectedRow?.origin === 'subagent'}
+            agentPreset={sessionPreset}
             lineage={selectedId === undefined || selectedRow?.origin !== 'subagent'
               ? undefined
               : (

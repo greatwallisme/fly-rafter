@@ -25,6 +25,10 @@ export interface SessionHeaderProps {
   readonly parentTitle?: string
   /** Whether the addressed session is a subagent child (the badge arm). */
   readonly subagent?: boolean
+  /** The session's running preset id (the `agentPreset` projection); a
+   * session composing none renders no chip (the dsh `AgentPresetLabel`
+   * absent arm). */
+  readonly agentPreset?: string
   /** The lineage switcher (a child's breadcrumb dropdown; W5-e-2). Absent
    * keeps the plain crumb — a root session renders no switcher at all. */
   readonly lineage?: ReactNode
@@ -56,6 +60,17 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
               )}
             {props.subagent === true
               ? <span className="subagentBadge" title={badgeTitle}>子代理</span>
+              : null}
+            {props.agentPreset !== undefined
+              ? (
+                  <span
+                    className="subagentBadge"
+                    data-agent-preset={props.agentPreset}
+                    title={`本会话运行 preset：${props.agentPreset}`}
+                  >
+                    {props.agentPreset}
+                  </span>
+                )
               : null}
           </nav>
           <div className="headerActions" />

@@ -120,6 +120,7 @@ export function isOwnerPage(): boolean {
 export const SECTION_ORDER = {
   web: 10,
   models: 20,
+  agentPreset: 25,
   approval: 30,
   sandbox: 35,
   compaction: 40,

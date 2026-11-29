@@ -107,11 +107,38 @@ impl PresetDefinition {
 }
 
 /// The registry row's `default` value read out of the composed rows.
+///
+/// The search is last-match, not first: the settings carrier re-emits
+/// the user's row as a second insert-group row for the same id (the 条
+/// 30 carrier appends; `compose` keeps both insert rows), and the
+/// composed-list winner is the LAST row per id — the same
+/// `winner_rows` judgment the plugin-inventory read runs (`the last
+/// row per id winning the values`). A first-match `.find` here would
+/// pin the read to the bundle row forever and the settings write would
+/// never apply (the 9g review's decisive probe: two registry rows
+/// compose, the second carries the user keys).
 #[must_use]
 fn registry_default(rows: &[fr_config::FlatRow]) -> Option<String> {
     rows.iter()
+        .rev()
         .find(|row| row.id == REGISTRY_ROW_ID)
         .and_then(|row| row.config.get("default"))
+        .and_then(Value::as_str)
+        .filter(|default| !default.is_empty())
+        .map(str::to_owned)
+}
+
+/// The registry row's `selected-default` value (the user default the
+/// settings section writes; the dsh `selectedDefault` volatile field's
+/// fr carrier). `None` when the row names none. Same last-match search
+/// as [`registry_default`] — the winner row is the composed list's
+/// last.
+#[must_use]
+fn registry_selected_default(rows: &[fr_config::FlatRow]) -> Option<String> {
+    rows.iter()
+        .rev()
+        .find(|row| row.id == REGISTRY_ROW_ID)
+        .and_then(|row| row.config.get("selected-default"))
         .and_then(Value::as_str)
         .filter(|default| !default.is_empty())
         .map(str::to_owned)
@@ -151,6 +178,61 @@ fn entry_list_problem(plugins: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// Flattens one declared plugins list into inventory rows (the dsh
+/// `flattenRows` :138-166): group rows recurse with `disabled`
+/// inheritance, leaf rows emit `{entryId, moduleName, enabled}`.
+///
+/// fr composes `!!js` conditions to literal facts at boot, so the
+/// enablement is always a literal boolean — the dsh `'conditional'`
+/// arm has no fr carrier (条 52(e)). The `condition` field stays off:
+/// the evaluated fact replaces the expression.
+#[must_use]
+fn composition_rows(plugins: &Value) -> Value {
+    fn flatten(rows: &[Value], outer_disabled: bool, found: &mut Vec<Value>) {
+        for row in rows {
+            let Some(entry) = row.as_object() else {
+                // The structural audit already refused non-mappings
+                // (the `broken` group carries no rows); a defensive
+                // skip keeps the projection total.
+                continue;
+            };
+            let own_disabled = entry.get("disabled").and_then(Value::as_bool) == Some(true);
+            let disabled = outer_disabled || own_disabled;
+            if entry.get("group").and_then(Value::as_bool) == Some(true) {
+                if let Some(children) = entry.get("config").and_then(Value::as_array) {
+                    flatten(children, disabled, found);
+                }
+                continue;
+            }
+            let mut item = serde_json::Map::new();
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty());
+            item.insert(
+                "entryId".to_owned(),
+                id.map_or_else(|| Value::Null, |id| json!(id)),
+            );
+            item.insert(
+                "moduleName".to_owned(),
+                json!(
+                    entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                ),
+            );
+            item.insert("enabled".to_owned(), json!(!disabled));
+            found.push(Value::Object(item));
+        }
+    }
+    let mut found = Vec::new();
+    if let Some(rows) = plugins.as_array() {
+        flatten(rows, false, &mut found);
+    }
+    Value::Array(found)
 }
 
 /// Reads every preset declaration from the assembly document under one
@@ -242,8 +324,12 @@ pub fn load_definitions(
     Ok(definitions)
 }
 
-/// The default id for one home's assembly (the registry row's
-/// `config.default`; [`DEFAULT_PRESET_ID`] when the row is absent).
+/// The default id for one home's assembly.
+///
+/// The registry row's `config.selected-default` when set, else
+/// `config.default`; [`DEFAULT_PRESET_ID`] when the row is absent. The
+/// dsh `defaultId` getter (`selectedDefault ?? default`) verbatim: the
+/// settings section's write overrides the deployment default.
 ///
 /// # Errors
 ///
@@ -259,7 +345,9 @@ pub fn load_default_id(
         .unwrap_or_default();
     layers.push(user);
     let outcome = compose(&layers);
-    Ok(registry_default(&outcome.rows).unwrap_or_else(|| DEFAULT_PRESET_ID.to_owned()))
+    Ok(registry_selected_default(&outcome.rows)
+        .or_else(|| registry_default(&outcome.rows))
+        .unwrap_or_else(|| DEFAULT_PRESET_ID.to_owned()))
 }
 
 /// The composed layers beneath the settings document (the fr-settings
@@ -421,6 +509,49 @@ impl Registry {
         json!({ "presets": presets })
     }
 
+    /// The declared-composition inventory (the dsh
+    /// `compositionInventory` :387-397): one group per declared preset
+    /// carrying the flattened plugin rows, in definition order.
+    ///
+    /// fr projects the declared shape only: no preset generation ever
+    /// mounts (条 52(e)), so the dsh mounted-arm rows and the
+    /// `'conditional'` enablement of an unmounted `!!js` condition have
+    /// no fr carrier — the boot composed the conditions to literal
+    /// facts before the registry read them.
+    #[must_use]
+    pub fn compositions(&self) -> Value {
+        let groups: Vec<Value> = self
+            .definitions
+            .iter()
+            .map(|definition| {
+                let mut group = serde_json::Map::new();
+                group.insert("id".to_owned(), json!(definition.id));
+                if let Some(name) = &definition.name {
+                    group.insert("name".to_owned(), json!(name));
+                }
+                group.insert(
+                    "isDefault".to_owned(),
+                    json!(definition.id == self.default_id),
+                );
+                if let Some(broken) = &definition.broken {
+                    group.insert("broken".to_owned(), json!(broken));
+                }
+                group.insert(
+                    "rows".to_owned(),
+                    match &definition.broken {
+                        // A broken composition answers the empty list
+                        // (the dsh `broken` semantics); the diagnostic
+                        // carries the why.
+                        Some(_) => json!([]),
+                        None => composition_rows(&definition.plugins),
+                    },
+                );
+                Value::Object(group)
+            })
+            .collect();
+        json!({ "agentPresets": groups })
+    }
+
     /// Resolves one identity without starting an Agent (the dsh
     /// `resolve`): the requested id or the default.
     ///
@@ -548,7 +679,10 @@ fn conflict_lock(
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_PRESET_ID, PresetDefinition, Registry, entry_list_problem};
+    use super::{
+        DEFAULT_PRESET_ID, PRESET_PLUGIN_NAME, PresetDefinition, REGISTRY_ROW_ID, Registry,
+        entry_list_problem, registry_default, registry_selected_default,
+    };
     use serde_json::{Value, json};
     #[expect(unused_imports, reason = "the load face signature anchor")]
     use std::path::PathBuf;
@@ -583,6 +717,54 @@ mod tests {
     }
 
     #[test]
+    fn the_default_read_prefers_the_selected_default_over_the_deployment_default() {
+        // The dsh `defaultId` getter (`selectedDefault ?? default`).
+        let row = |config: Value| fr_config::FlatRow {
+            id: REGISTRY_ROW_ID.to_owned(),
+            name: PRESET_PLUGIN_NAME.to_owned(),
+            config,
+            disabled: false,
+        };
+        let both = vec![row(json!({
+            "default": "standard",
+            "selected-default": "ptc"
+        }))];
+        assert_eq!(registry_selected_default(&both).as_deref(), Some("ptc"));
+        assert_eq!(registry_default(&both).as_deref(), Some("standard"));
+        // Only the deployment default: the selected arm answers None.
+        let deployment_only = vec![row(json!({ "default": "standard" }))];
+        assert_eq!(registry_selected_default(&deployment_only), None);
+        assert_eq!(
+            registry_default(&deployment_only).as_deref(),
+            Some("standard")
+        );
+        // An empty selected value composes to absent (the .filter gate).
+        let blank = vec![row(
+            json!({ "default": "standard", "selected-default": "" }),
+        )];
+        assert_eq!(registry_selected_default(&blank), None);
+        // The settings carrier appends the user row as a SECOND
+        // insert-group row for the same id (the 条 30 carrier; `compose`
+        // keeps both) — the winner is the composed list's LAST row, and
+        // a first-match read would pin the bundle values forever (the
+        // 9g review's decisive probe).
+        let bundle_then_user = vec![
+            row(json!({ "default": "standard" })),
+            row(json!({ "default": "standard", "selected-default": "ptc" })),
+        ];
+        assert_eq!(
+            registry_selected_default(&bundle_then_user).as_deref(),
+            Some("ptc"),
+            "the user layer's selection wins"
+        );
+        assert_eq!(
+            registry_default(&bundle_then_user).as_deref(),
+            Some("standard"),
+            "the carried-back deployment default survives"
+        );
+    }
+
+    #[test]
     fn the_roster_marks_only_the_default_and_orders_rows() {
         let mut registry = Registry::empty();
         registry.definitions = vec![definition("ptc", 2.0), definition("standard", 1.0)];
@@ -595,6 +777,64 @@ mod tests {
         assert_eq!(rows[0]["isDefault"], false);
         assert_eq!(rows[1]["id"], "standard");
         assert_eq!(rows[1]["isDefault"], true);
+    }
+
+    #[test]
+    fn compositions_project_groups_with_flattened_rows() {
+        let mut registry = Registry::empty();
+        let mut standard = definition("standard", 1.0);
+        standard.plugins = json!([
+            {"id": "time-context", "name": "fr-time-context"},
+            {"id": "tool-bash", "name": "fr-shell", "disabled": true},
+            {"id": "planning", "name": "cordis:group", "group": true,
+             "config": [{"id": "plan-mode", "name": "fr-ptc"}]},
+            {"id": "delegation", "name": "cordis:group", "group": true, "disabled": true,
+             "config": [{"id": "tool-subagent", "name": "fr-subagent"}]},
+        ]);
+        registry.definitions = vec![standard];
+        registry.default_id = "standard".to_owned();
+        let value = registry.compositions();
+        let groups = value["agentPresets"].as_array().expect("groups");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["id"], "standard");
+        assert_eq!(groups[0]["isDefault"], true);
+        let rows = groups[0]["rows"].as_array().expect("rows");
+        // Groups flatten away; children inherit the ancestor `disabled`.
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["entryId"], "time-context");
+        assert_eq!(rows[0]["moduleName"], "fr-time-context");
+        assert_eq!(rows[0]["enabled"], true);
+        assert_eq!(rows[1]["entryId"], "tool-bash");
+        assert_eq!(rows[1]["enabled"], false);
+        assert_eq!(rows[2]["entryId"], "plan-mode");
+        assert_eq!(rows[2]["enabled"], true);
+        assert_eq!(rows[3]["entryId"], "tool-subagent");
+        assert_eq!(rows[3]["enabled"], false, "ancestor group disable inherits");
+    }
+
+    #[test]
+    fn compositions_refuse_rows_for_a_broken_definition() {
+        let mut registry = Registry::empty();
+        let mut broken = definition("damaged", 1.0);
+        broken.plugins = json!([{"id": "x", "name": "fr-shell"}]);
+        broken.broken = Some("Duplicate agent preset plugin id: x".to_owned());
+        registry.definitions = vec![broken];
+        registry.default_id = "damaged".to_owned();
+        let value = registry.compositions();
+        let groups = value["agentPresets"].as_array().expect("groups");
+        assert_eq!(groups[0]["broken"], "Duplicate agent preset plugin id: x");
+        assert_eq!(groups[0]["rows"], json!([]));
+    }
+
+    #[test]
+    fn compositions_stamp_the_default_only_on_one_group() {
+        let mut registry = Registry::empty();
+        registry.definitions = vec![definition("ptc", 2.0), definition("standard", 1.0)];
+        registry.default_id = "ptc".to_owned();
+        let value = registry.compositions();
+        let groups = value["agentPresets"].as_array().expect("groups");
+        assert_eq!(groups[0]["isDefault"], true);
+        assert_eq!(groups[1]["isDefault"], false);
     }
 
     #[test]

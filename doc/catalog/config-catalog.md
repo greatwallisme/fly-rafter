@@ -48,9 +48,17 @@ Plugins: 43.
 
 - 配置行 id：`agent-preset-registry`, `preset-standard`, `preset-ptc`, `preset-minimal`, `preset-cordis`
 - 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
-- dump 状态：`absent`
+- dump 状态：`schema`
 
-该行没有 fr-schema 声明（插件按自有契约读取 config）。
+| 键 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `default` | string | 是 | — | — | Preset id a session naming none runs (the deployment default). |
+| `selected-default` | string 或 null | 否 | — | — | Preset id the settings section persisted as the user default; overrides `default` at the next boot. |
+| `id` | string | 是 | — | — | The preset's stable identifier. |
+| `name` | string 或 null | 否 | — | — | Display name; absent falls back to the id. |
+| `description` | string 或 null | 否 | — | — | One sentence on what the preset is for. |
+| `order` | number 或 null | 否 | — | — | Roster sort key; absent sorts last. |
+| `plugins` | array 或 null | 否 | — | — | The declared child plugin list (read-only metadata, never mounted; PRD 19.2 52(e)). |
 
 ## `fr-approval`
 

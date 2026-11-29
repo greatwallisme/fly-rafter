@@ -56,6 +56,7 @@ pub const AUX_NAMESPACES: &[(&str, &str)] = &[
     ("llm", "listConfigurableProviders"),
     ("llm", "remoteDiscoverModels"),
     ("agentPresets", "remoteExportList"),
+    ("agentPresets", "compositionInventory"),
     ("agentPresets", "readDocument"),
     ("agentPresets", "select"),
     // The W4-a roster rows (appendix v3 §11.3 rows 429-444): the
@@ -149,7 +150,7 @@ fn config_batch_params(namespace: &str, method: &str) -> Option<Vec<Param>> {
         ("credentials", "set") => Some(vec![text("ref", true), text("value", true)]),
         ("credentials", "unset") => Some(vec![text("ref", true)]),
         ("llm", "listProviders" | "listConfigurableProviders")
-        | ("agentPresets", "remoteExportList") => Some(Vec::new()),
+        | ("agentPresets", "remoteExportList" | "compositionInventory") => Some(Vec::new()),
         ("llm", "remoteDiscoverModels") => {
             Some(vec![text("settingsNs", true), any("request", true)])
         }

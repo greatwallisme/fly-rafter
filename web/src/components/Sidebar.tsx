@@ -24,7 +24,13 @@ export interface SidebarProps {
   readonly selectedId: string | undefined
   readonly error: string | undefined
   readonly onSelect: (sessionId: string) => void
-  readonly onNewSession: () => void
+  /** The new-session trigger; the argument is the preset to compose (the
+   * staged hero choice — the backend resolves the roster default when
+   * absent). */
+  readonly onNewSession: (agentPreset?: string) => void
+  /** The preset roster for the staged new-session seat (9g; absent keeps
+   * the plain new-session button without a preset menu). */
+  readonly presetOptions?: readonly { readonly id: string, readonly name?: string }[]
   readonly onSearch: ((query: string) => void) | undefined
   /** The right-side face toggle (W4-c terminal page row; W5-e-0c settings
    * page row; absent keeps the chat-only nav). */
@@ -83,6 +89,24 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           </span></span>
           <span className="newSessionShortcut" aria-hidden="true"><kbd className="keyCap">⌘</kbd><kbd className="keyCap">N</kbd></span>
         </button>
+
+        {props.presetOptions !== undefined && props.presetOptions.length > 0
+          ? (
+              <div className="panelList" role="group" aria-label="新会话 preset（点击即以该 preset 创建）">
+                {props.presetOptions.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="panelRow"
+                    data-agent-preset={preset.id}
+                    onClick={() => { props.onNewSession(preset.id) }}
+                  >
+                    <span className="panelLabel">{preset.name ?? preset.id}</span>
+                  </button>
+                ))}
+              </div>
+            )
+          : null}
 
         <nav className="panelList" aria-label="全局面板">
           <button

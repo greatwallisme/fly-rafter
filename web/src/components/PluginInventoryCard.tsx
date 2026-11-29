@@ -18,6 +18,7 @@ import {
   inventoryCounts,
   inventoryMatches,
   pluginInventoryList,
+  type PluginAgentPresetGroup,
   type PluginInventoryEntry,
   type PluginInventorySnapshot,
 } from '../api/plugins.ts'
@@ -86,6 +87,34 @@ function InventoryEntryCard({ entry }: { readonly entry: PluginInventoryEntry })
   )
 }
 
+/** One agent-preset group card (the dsh `AgentPresetPluginGroup` fr
+ * shape): identity + default/broken badges beside the row list. */
+function PresetGroupCard({ preset }: { readonly preset: PluginAgentPresetGroup }): JSX.Element {
+  const enabledRows = preset.rows.filter((row) => row.enabled).length
+  return (
+    <div className="invCard" data-agent-preset-id={preset.id} style={{ width: '100%' }}>
+      <div className="invCardContent">
+        <div className="invCardMainRow">
+          <span className="invCardTitle" title={preset.id}>{preset.name ?? preset.id}</span>
+          <span className="invPhaseDot">
+            {preset.broken !== undefined ? '损坏' : preset.isDefault === true ? '默认' : '可选'}
+          </span>
+        </div>
+        <div className="invCardDescription">
+          {preset.broken !== undefined
+            ? preset.broken
+            : `${String(preset.rows.length)} 行 · ${String(enabledRows)} 启用`}
+        </div>
+        <div className="invCardMeta">
+          <code className="invCardIdentity">
+            {preset.rows.map((row) => row.moduleName).join(' · ')}
+          </code>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** The plugin inventory card (the settings page's plugin section). */
 export function PluginInventoryCard({ rpc }: PluginInventoryCardProps): JSX.Element {
   const [state, setState] = useState<ViewState>({ status: 'loading' })
@@ -110,6 +139,7 @@ export function PluginInventoryCard({ rpc }: PluginInventoryCardProps): JSX.Elem
   const retry = useCallback(() => { setRequest((value) => value + 1) }, [])
 
   const entries = state.status === 'ready' ? state.snapshot.entries : []
+  const presets = state.status === 'ready' ? state.snapshot.agentPresets : []
   const counts = useMemo(() => inventoryCounts(entries), [entries])
   const filtered = useMemo(
     () => entries.filter((entry) => inventoryMatches(entry, query)),
@@ -168,6 +198,20 @@ export function PluginInventoryCard({ rpc }: PluginInventoryCardProps): JSX.Elem
                             ))}
                           </div>
                         )}
+                  {presets.length > 0
+                    ? (
+                        <div style={{ marginTop: '16px' }}>
+                          <div className="titleRow" style={{ marginBottom: '8px' }}>
+                            <span className="cardTitle">Agent preset 组合</span>
+                          </div>
+                          <div className="invCards">
+                            {presets.map((preset) => (
+                              <PresetGroupCard key={preset.id} preset={preset} />
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    : null}
                 </div>
               )}
       </div>

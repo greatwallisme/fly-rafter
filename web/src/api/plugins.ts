@@ -1,12 +1,14 @@
 /** The plugin inventory api surface (W5-e-3; appendix v3 §8.5 row 12).
  *
  * `pluginInventory.list` is the one read this face consumes: the assembled
- * patch-view rows of the running profile (`fr-plugin-inventory::engine`).
- * The reply shape is the dsh `PluginInventorySnapshot` minus the fields fr
- * cannot observe — `fiberPhase` is always `null` (no cordis fibers), the
- * display metadata is always absent, and `agentPresets` is the empty list
- * (PRD 19.2 item 29). The adapter never fabricates a value for a row the
- * backend did not send.
+ * patch-view rows of the running profile (`fr-plugin-inventory::engine`)
+ * joined with the preset registry's declared compositions (the 9g slice;
+ * PRD 19.2 item 52). The reply shape is the dsh `PluginInventorySnapshot`
+ * minus the fields fr cannot observe — `fiberPhase` is always `null` (no
+ * cordis fibers), the display metadata is always absent, and the preset
+ * rows are the boot-composed literal (no `condition`, no live fiber
+ * states). The adapter never fabricates a value for a row the backend did
+ * not send.
  *
  * The `pluginManager` band is not consumed here: install/remove answer the
  * structured refusal with no npm carrier (PRD 19.2 items 26/31), so this
@@ -28,12 +30,31 @@ export interface PluginInventoryEntry {
   readonly fiberPhase: null
 }
 
-/** One agent-preset group (the dsh `agentPresets` row). fr serves the empty
- * list: preset declaration is an assembly-row concern the inventory does not
- * project (PRD 19.2 item 52). */
+/** One agent-preset composition row (the dsh `AgentPresetPluginRow` fr
+ * observable shape: the boot-composed literal — no `condition`, no
+ * `fiberPhase`). */
+export interface AgentPresetPluginRow {
+  /** Composition row id, or null when the row declares none. */
+  readonly entryId: string | null
+  /** Module specifier the row names. */
+  readonly moduleName: string
+  /** Effective enablement, including disabled ancestor groups. */
+  readonly enabled: boolean
+}
+
+/** One agent-preset group (the dsh `AgentPresetPluginGroup`; the
+ * `pluginInventory.list` join projects the registry's declared
+ * compositions — PRD 19.2 item 52). */
 export interface PluginAgentPresetGroup {
   readonly id: string
+  /** Display name the preset published; a reader falls back to the id. */
+  readonly name?: string
+  /** Whether a session naming no preset composes this one. */
   readonly isDefault?: boolean
+  /** Why this preset's rows cannot be read; absent when rows answer. */
+  readonly broken?: string
+  /** Plugin rows in composition order; empty when the preset is broken. */
+  readonly rows: readonly AgentPresetPluginRow[]
 }
 
 /** The complete inventory snapshot (the dsh `PluginInventorySnapshot`). */

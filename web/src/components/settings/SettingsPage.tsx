@@ -37,6 +37,7 @@ import {
 import { SettingsForm } from './SettingsForm.tsx'
 import { ModelsSection, apiKeyRefOf, joinProviderDirectory, type ProviderRow } from './sections/ModelsSection.tsx'
 import { AppearanceSection } from './sections/AppearanceSection.tsx'
+import { AgentPresetSection } from './sections/AgentPresetSection.tsx'
 import { PluginInventoryCard } from '../PluginInventoryCard.tsx'
 import { isOwnerPage, SECTION_ORDER, SettingsRoot, type SettingsSectionRow } from './SettingsRoot.tsx'
 
@@ -73,6 +74,7 @@ export const SETTINGS_INVALIDATION_EVENTS: readonly string[] = [
 const SECTION_SPECS = [
   { id: 'web', ns: 'web-entry', label: 'Web 服务', order: SECTION_ORDER.web },
   { id: 'models', ns: undefined, label: '模型', order: SECTION_ORDER.models },
+  { id: 'agent-preset', ns: undefined, label: 'Agent preset', order: SECTION_ORDER.agentPreset },
   { id: 'approval', ns: 'approval-policy', label: '审批', order: SECTION_ORDER.approval },
   { id: 'sandbox', ns: 'sandbox', label: '沙箱', order: SECTION_ORDER.sandbox },
   { id: 'compaction', ns: 'compaction', label: '压缩', order: SECTION_ORDER.compaction },
@@ -147,6 +149,17 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element | null {
       }
       if (spec.id === 'appearance') {
         rows.push({ id: spec.id, order: spec.order, label: spec.label, render: () => <AppearanceSection /> })
+        continue
+      }
+      if (spec.id === 'agent-preset') {
+        rows.push({
+          id: spec.id,
+          order: spec.order,
+          label: spec.label,
+          render: () => (rpc === undefined
+            ? <p className="settingsUnavailable" role="status">没有可用的连接</p>
+            : <AgentPresetSection rpc={rpc} />),
+        })
         continue
       }
       rows.push({

@@ -458,6 +458,11 @@ fn create_rejects_workspace_and_cwd_together_and_forwards_a_create() {
             agent::SERVICE_NAME,
             agent::METHOD_CREATE,
             Ok(json!({ "sessionId": "session-fixed" })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            Ok(json!({})),
         );
     let created = value(run(
         &services,
@@ -2108,6 +2113,11 @@ fn create_resolves_the_preset_and_stamps_the_meta() {
             agent::SERVICE_NAME,
             agent::METHOD_CREATE,
             Ok(json!({ "sessionId": "session-new" })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            Ok(json!({})),
         );
     let created = value(run(
         &services,
@@ -2195,5 +2205,227 @@ fn reusing_a_started_session_with_a_named_preset_conflicts() {
             .any(|(service, method, _)| service == agent::SERVICE_NAME
                 && *method == agent::METHOD_CREATE),
         "no create past the conflict"
+    );
+}
+
+#[test]
+fn create_without_a_preset_resolves_the_roster_default() {
+    // The dsh composeAgent(undefined) arm: the roster's isDefault stamp
+    // resolves, and the created session runs the deployment default.
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_ROSTER,
+            Ok(json!({"presets": [
+                {"id": "ptc", "isDefault": false},
+                {"id": "standard", "isDefault": true}
+            ]})),
+        )
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_READ_DOCUMENT,
+            Ok(json!({"agentPreset": "standard", "content": "plugins: []"})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-new" })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            Ok(json!({})),
+        );
+    let created = value(run(&services, "create", &json!({ "cwd": "/work" })));
+    assert_eq!(created["agentPreset"], "standard");
+    let resolve_calls: Vec<_> = services
+        .calls()
+        .into_iter()
+        .filter(|(service, method, _)| {
+            service == agent_presets::SERVICE_NAME && *method == agent_presets::METHOD_READ_DOCUMENT
+        })
+        .collect();
+    assert_eq!(resolve_calls.len(), 1);
+    assert_eq!(resolve_calls[0].2, json!({"agentPreset": "standard"}));
+    let (_, _, payload) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .expect("create forwarded");
+    assert_eq!(payload["meta"]["agentPreset"], "standard");
+    // The durable selection record rides the create (the dsh
+    // `agent.ts:537` append): the agentPreset projection advances from
+    // it, so the driver mount and the header chip both resolve the
+    // session's preset.
+    let (service, method, append) = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == session_persistence::SERVICE_NAME
+                && *method == session_persistence::METHOD_SESSION_APPEND
+        })
+        .expect("selection record appended");
+    assert_eq!(service, session_persistence::SERVICE_NAME);
+    assert_eq!(method, session_persistence::METHOD_SESSION_APPEND);
+    assert_eq!(append["id"], "session-new");
+    assert_eq!(append["type"], "agent-preset/selected");
+    assert_eq!(append["data"]["agentPreset"], "standard");
+}
+
+#[test]
+fn create_with_an_empty_roster_stays_plain_native() {
+    // The dsh `presets === undefined` arm: zero declared groups answer
+    // no default, so the session composes no preset head.
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_ROSTER,
+            Ok(json!({"presets": []})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-new" })),
+        );
+    let created = value(run(&services, "create", &json!({ "cwd": "/work" })));
+    assert!(
+        created.get("agentPreset").is_none(),
+        "no preset head without a default: {created}"
+    );
+    assert!(
+        !services.calls().iter().any(
+            |(service, method, _)| service == agent_presets::SERVICE_NAME
+                && *method == agent_presets::METHOD_READ_DOCUMENT
+        ),
+        "no resolve without a default"
+    );
+    assert!(
+        !services.calls().iter().any(|(service, method, _)| service
+            == session_persistence::SERVICE_NAME
+            && *method == session_persistence::METHOD_SESSION_APPEND),
+        "no selection record without a preset"
+    );
+}
+
+#[test]
+fn a_roster_with_no_default_stamp_refuses_the_presetless_create() {
+    // A selected-default (or registry default id) that left the
+    // declarations: the roster is non-empty but stamps no default. The
+    // dsh `resolve(undefined)` throws not-found here — a silent
+    // plain-native downgrade would strip the composition from every
+    // new session with no operator signal.
+    let services = Scripted::default().with(
+        agent_presets::SERVICE_NAME,
+        agent_presets::METHOD_ROSTER,
+        Ok(json!({"presets": [{"id": "standard", "isDefault": false}]})),
+    );
+    let failure = failure_of(run(&services, "create", &json!({ "cwd": "/work" })));
+    assert_eq!(failure.error.code, "agent-preset/not-found");
+    assert_eq!(
+        failure.error.message,
+        "the deployment composes no default agent preset"
+    );
+    assert_eq!(failure.error.details, json!({ "available": ["standard"] }));
+    assert!(
+        !services
+            .calls()
+            .iter()
+            .any(|(service, method, _)| service == agent::SERVICE_NAME
+                && *method == agent::METHOD_CREATE),
+        "no create past the refused default"
+    );
+}
+
+#[test]
+fn create_with_an_unreadable_roster_degrades_to_plain_native() {
+    // The transport-failure judgment: the registry being unreachable
+    // never fabricates a preset — the session composes plain native.
+    // The degradation prints a stderr line (the repair-surface
+    // judgment: an operator debugging why every session lost its
+    // default composition has a line to find).
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_ROSTER,
+            Err("registry transport failure".to_owned()),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-new" })),
+        );
+    let created = value(run(&services, "create", &json!({ "cwd": "/work" })));
+    assert!(created.get("agentPreset").is_none());
+    assert!(
+        services
+            .calls()
+            .iter()
+            .any(|(service, method, _)| service == agent::SERVICE_NAME
+                && *method == agent::METHOD_CREATE),
+        "the create still ran"
+    );
+}
+
+#[test]
+fn a_broken_default_preset_refuses_the_presetless_create() {
+    // The named arm's refusal verbatim: a default the assembly no
+    // longer activates (a selected-default left the roster) refuses
+    // like an explicitly named unknown id (the dsh resolve throw).
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_ROSTER,
+            Ok(json!({"presets": [{"id": "standard", "isDefault": true}]})),
+        )
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_READ_DOCUMENT,
+            Err("{\"error\":{\"code\":\"agent-preset/not-found\",\"message\":\"Unknown agent preset: standard\",\"details\":{\"agentPreset\":\"standard\",\"available\":[]}}}".to_owned()),
+        );
+    let failure = failure_of(run(&services, "create", &json!({ "cwd": "/work" })));
+    assert_eq!(failure.error.code, "agent-preset/not-found");
+    assert!(
+        !services
+            .calls()
+            .iter()
+            .any(|(service, method, _)| service == agent::SERVICE_NAME
+                && *method == agent::METHOD_CREATE),
+        "no create past the refused default"
+    );
+}
+
+#[test]
+fn a_failing_selection_append_refuses_the_create_reply() {
+    // The metadata-lie gate: a create whose selection record cannot be
+    // committed must not answer success — the header and reply would
+    // claim a preset the projection can never resolve.
+    let services = Scripted::default()
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_ROSTER,
+            Ok(json!({"presets": [{"id": "standard", "isDefault": true}]})),
+        )
+        .with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_READ_DOCUMENT,
+            Ok(json!({"agentPreset": "standard", "content": "plugins: []"})),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-new" })),
+        )
+        .with(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_SESSION_APPEND,
+            Err("append failed".to_owned()),
+        );
+    let failure = failure_of(run(&services, "create", &json!({ "cwd": "/work" })));
+    assert_eq!(failure.error.code, "gateway/internal");
+    assert!(
+        failure.error.message.contains("session preset selection"),
+        "{failure:?}"
     );
 }

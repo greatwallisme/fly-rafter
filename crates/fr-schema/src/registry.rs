@@ -743,7 +743,49 @@ fn build_table() -> Vec<(&'static str, Schema)> {
         ("fr-web-gateway", web_gateway_row()),
         ("fr-feedback", feedback_row()),
         ("fr-changes", changes_row()),
+        ("fr-agent-preset", agent_preset_row()),
     ]
+}
+
+/// The `fr-agent-preset` declaration (the preset registry row; the dsh
+/// `agent-preset-registry` Config twin in kebab-case).
+///
+/// One plugin name carries two row shapes the assembly composes
+/// side-by-side: the registry row (`agent-preset-registry`, the dsh
+/// `Config` — `default` required, `selectedDefault` volatile) and the
+/// declaration rows (`preset-standard` et al., the dsh
+/// `PresetDefinition` — `id`/`order`/`plugins` with the optional
+/// `name`/`description`). The dsh validates the two shapes at different
+/// faces (the Loader Config schema vs `presets.register`'s own audit);
+/// fr's compile face validates per plugin name, so the declaration is
+/// the union of both and either-arm acceptance carries the same fact.
+fn agent_preset_row() -> Schema {
+    Schema::Union {
+        alternatives: vec![
+            object(vec![
+                required_string_property(
+                    "default",
+                    "Preset id a session naming none runs (the deployment default).",
+                ),
+                optional_string_property(
+                    "selected-default",
+                    "Preset id the settings section persisted as the user default; overrides `default` at the next boot.",
+                ),
+            ]),
+            object(vec![
+                required_string_property("id", "The preset's stable identifier."),
+                optional_string_property("name", "Display name; absent falls back to the id."),
+                optional_string_property("description", "One sentence on what the preset is for."),
+                optional_any_number_property("order", "Roster sort key; absent sorts last."),
+                optional_any_array_property(
+                    "plugins",
+                    "The declared child plugin list (read-only metadata, never mounted; PRD 19.2 52(e)).",
+                ),
+            ]),
+        ],
+        default: None,
+        description: None,
+    }
 }
 
 /// The `fr-feedback` declaration (appendix v3 §8.5; the dsh
@@ -2454,6 +2496,38 @@ fn optional_string_property(name: &str, description: &str) -> Property {
         required: false,
         schema: Schema::String {
             candidates: Vec::new(),
+            default: None,
+            description: Some(description.to_owned()),
+        },
+    }
+}
+
+/// One optional unbounded number property without a default (the dsh
+/// `z.number()` optional rows — the preset `order` sort key, which dsh
+/// reads unbounded and defaults to `Infinity`).
+fn optional_any_number_property(name: &str, description: &str) -> Property {
+    Property {
+        name: name.to_owned(),
+        required: false,
+        schema: Schema::Number {
+            min: None,
+            max: None,
+            default: None,
+            description: Some(description.to_owned()),
+        },
+    }
+}
+
+/// One optional free-form array property (the dsh
+/// `z.array(z.record(...))` rows whose element shape the consuming
+/// plugin audits itself — the preset `plugins` list, whose structural
+/// audit lives in fr-agent-preset's `entryListProblem`).
+fn optional_any_array_property(name: &str, description: &str) -> Property {
+    Property {
+        name: name.to_owned(),
+        required: false,
+        schema: Schema::Array {
+            items: Box::new(Schema::Any { description: None }),
             default: None,
             description: Some(description.to_owned()),
         },
@@ -5003,6 +5077,12 @@ mod lsp_stdio_rail_tests {
     use super::*;
     use crate::schema::validate;
 
+    /// Whether one value validates clean against the schema (the main
+    /// test module's `violations_empty` twin).
+    fn violations_empty(schema: &Schema, value: &serde_json::Value) -> bool {
+        validate(schema, value).is_empty()
+    }
+
     /// The `fr-lsp-stdio` rail pins the servers table: required keys,
     /// defaults, timer bound, and unknown-key rejection (the config spec's
     /// `lsp_stdio_rail_pins_the_servers`).
@@ -5095,6 +5175,83 @@ mod lsp_stdio_rail_tests {
         assert!(
             validate(schema, &empty).is_empty(),
             "the rail accepts the empty table"
+        );
+    }
+
+    #[test]
+    fn agent_preset_declares_the_default_and_the_selected_default() {
+        let schema = lookup("fr-agent-preset").expect("the registry declaration");
+        // One plugin name carries two row shapes: the registry row and
+        // the declaration rows (the union's either arm).
+        let Schema::Union { alternatives, .. } = schema else {
+            panic!("the agent-preset declaration is the two-shape union");
+        };
+        assert_eq!(alternatives.len(), 2);
+        let [registry_arm, declaration_arm] = alternatives.as_slice() else {
+            panic!("the union carries exactly the two arms");
+        };
+        let Schema::Object {
+            properties,
+            additional_properties,
+            ..
+        } = registry_arm
+        else {
+            panic!("the registry arm is an object");
+        };
+        assert!(!additional_properties);
+        let names: Vec<_> = properties
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(names, ["default", "selected-default"]);
+        // `default` is required; the selected default rides the settings
+        // write and stays optional.
+        let deployment = serde_json::json!({"default": "standard"});
+        assert!(
+            violations_empty(schema, &deployment),
+            "the deployment default alone passes: {}",
+            validate(schema, &deployment).len()
+        );
+        let with_selected = serde_json::json!({"default": "standard", "selected-default": "ptc"});
+        assert!(violations_empty(schema, &with_selected));
+        let missing_default = serde_json::json!({"selected-default": "ptc"});
+        assert!(
+            !violations_empty(schema, &missing_default),
+            "the deployment default is required"
+        );
+        let unknown_key = serde_json::json!({"default": "standard", "bogus": 1});
+        assert!(!violations_empty(schema, &unknown_key));
+        // The declaration arm: the preset rows' {id, order, plugins} shape.
+        let declared = serde_json::json!({
+            "id": "standard", "order": 1,
+            "plugins": [{"id": "time-context", "name": "fr-time-context"}],
+        });
+        assert!(
+            violations_empty(schema, &declared),
+            "a declaration row passes the union: {:?}",
+            validate(schema, &declared)
+        );
+        let Schema::Object {
+            properties: declared_props,
+            additional_properties: declared_closed,
+            ..
+        } = declaration_arm
+        else {
+            panic!("the declaration arm is an object");
+        };
+        assert!(!declared_closed);
+        let declared_names: Vec<_> = declared_props
+            .iter()
+            .map(|property| property.name.as_str())
+            .collect();
+        assert_eq!(
+            declared_names,
+            ["id", "name", "description", "order", "plugins"]
+        );
+        let missing_id = serde_json::json!({"order": 1});
+        assert!(
+            !violations_empty(schema, &missing_id),
+            "the declaration id is required"
         );
     }
 }

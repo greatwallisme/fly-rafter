@@ -260,6 +260,13 @@ pub fn agent_presets_dispatch(
                 &json!({}),
             )
             .map_or_else(internal, RpcResult::value),
+        "compositionInventory" => services
+            .call(
+                presets_wire::SERVICE_NAME,
+                presets_wire::METHOD_COMPOSITIONS,
+                &json!({}),
+            )
+            .map_or_else(internal, RpcResult::value),
         "readDocument" => {
             let Some(agent_preset) = args.get("agentPreset").and_then(Value::as_str) else {
                 return Some(RpcResult::failure(RpcError::new(
@@ -687,6 +694,40 @@ mod tests {
         assert_eq!(
             calls[2].1,
             json!({"agentId": "session-x", "agentPreset": "ptc"})
+        );
+    }
+
+    #[test]
+    fn the_composition_inventory_face_forwards_verbatim() {
+        let services = Scripted::default().with(
+            agent_presets::SERVICE_NAME,
+            agent_presets::METHOD_COMPOSITIONS,
+            Ok(json!({"agentPresets": [
+                {"id": "standard", "isDefault": true,
+                 "rows": [{"entryId": "time-context", "moduleName": "fr-time-context", "enabled": true}]}
+            ]})),
+        );
+        let value =
+            run(&services, "agentPresets/compositionInventory", &json!({})).expect("compositions");
+        assert_eq!(value["agentPresets"][0]["id"], "standard");
+        assert_eq!(
+            value["agentPresets"][0]["rows"][0]["entryId"],
+            "time-context"
+        );
+        let calls = services.calls_of(agent_presets::SERVICE_NAME);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, agent_presets::METHOD_COMPOSITIONS);
+    }
+
+    #[test]
+    fn an_unexported_composition_method_refuses() {
+        let services = Scripted::default();
+        let error =
+            run(&services, "agentPresets/noSuchMethod", &json!({})).expect_err("unavailable");
+        assert_eq!(error["code"], "gateway/invocation-unavailable");
+        assert_eq!(
+            error["message"],
+            "this build exports no such agentPresets method"
         );
     }
 

@@ -57,6 +57,11 @@ pub const METHOD_SELECT: u32 = 3;
 /// `presets.mount`; the executor's per-session consequences face).
 pub const METHOD_MOUNT: u32 = 4;
 
+/// Method selector: the declared-composition inventory (the dsh
+/// `compositionInventory`; the plugin-inventory snapshot's
+/// `agentPresets` join source).
+pub const METHOD_COMPOSITIONS: u32 = 5;
+
 /// The durable event type the selection appends (declared by
 /// `fr-subagent`; the type vocabulary is shared, the writer changes).
 pub const PRESET_SELECTED_EVENT: &str = "agent-preset/selected";
@@ -365,6 +370,12 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             let roster = state.registry().roster();
             serde_json::to_vec(&roster).map_err(|error| format!("roster encode: {error}"))
         }
+        METHOD_COMPOSITIONS => {
+            let _ = payload;
+            let compositions = state.registry().compositions();
+            serde_json::to_vec(&compositions)
+                .map_err(|error| format!("compositions encode: {error}"))
+        }
         METHOD_READ_DOCUMENT => {
             let request: Value = serde_json::from_slice(payload)
                 .map_err(|error| format!("read-document payload: {error}"))?;
@@ -598,8 +609,9 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{
-        AGENT_PRESET_KEY, METHOD_MOUNT, METHOD_READ_DOCUMENT, METHOD_ROSTER, METHOD_SELECT,
-        PLUGIN_NAME, PROVIDED_SERVICES, ShellState, TURN_BOUNDARY_KEY, descriptor_json, dispatch,
+        AGENT_PRESET_KEY, METHOD_COMPOSITIONS, METHOD_MOUNT, METHOD_READ_DOCUMENT, METHOD_ROSTER,
+        METHOD_SELECT, PLUGIN_NAME, PROVIDED_SERVICES, ShellState, TURN_BOUNDARY_KEY,
+        descriptor_json, dispatch,
     };
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -872,6 +884,27 @@ mod tests {
         assert_eq!(rows[0]["isDefault"], false);
         assert_eq!(rows[1]["id"], "standard");
         assert_eq!(rows[1]["isDefault"], true);
+    }
+
+    #[test]
+    fn the_compositions_face_projects_one_group_per_definition() {
+        let state = state_with(
+            vec![definition("ptc", 2.0), definition("standard", 1.0)],
+            "standard",
+        );
+        let reply = dispatch(&state, METHOD_COMPOSITIONS, b"").expect("compositions");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        let groups = parsed["agentPresets"].as_array().expect("groups");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["id"], "ptc");
+        assert_eq!(groups[0]["isDefault"], false);
+        assert_eq!(groups[1]["id"], "standard");
+        assert_eq!(groups[1]["isDefault"], true);
+        // The helper definition's single tool row flattens to one row.
+        assert_eq!(
+            groups[1]["rows"],
+            json!([{ "entryId": "tool-a", "moduleName": "fr-tools", "enabled": true }])
+        );
     }
 
     #[test]

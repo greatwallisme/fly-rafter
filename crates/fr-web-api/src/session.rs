@@ -647,6 +647,16 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
             Err(text) => return preset_refusal(&text),
             Ok(_) => resolved_preset = Some(requested.to_owned()),
         }
+    } else {
+        // The default arm (the dsh `composeAgent(undefined)` resolve:
+        // `presets.resolve(undefined)` = the registry's defaultId, so a
+        // session naming none still mounts a composition). See
+        // [`resolve_default_preset`] for the arm's three outcomes.
+        match resolve_default_preset(services) {
+            Ok(Some(default_id)) => resolved_preset = Some(default_id),
+            Ok(None) => {}
+            Err(refusal) => return *refusal,
+        }
     }
     // The reuse candidate's preset chain: a named session whose
     // turnBoundary shows a started turn refuses a named preset as
@@ -700,6 +710,34 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
                 .and_then(Value::as_str)
                 .unwrap_or(&session_id)
                 .to_owned();
+            // The durable selection record (the dsh `agent.ts:537`
+            // `agent.session.append('agent-preset/selected', …)` inside
+            // `reuseSetup`, and the driver-side registry the projection
+            // fold advances on): without it the `agentPreset` projection
+            // stays null, the driver mount resolves nothing, and the
+            // session runs plain native while its header line and this
+            // reply both claim the preset (the 9g review's decisive
+            // finding). The record is a declared plugin-owned type (the
+            // `agent-preset/selected` durable append the select face
+            // also writes); a session-persistence failure refuses the
+            // create reply rather than answering a metadata lie.
+            if let Some(preset) = &resolved_preset
+                && services
+                    .call(
+                        session_persistence::SERVICE_NAME,
+                        session_persistence::METHOD_SESSION_APPEND,
+                        &json!({
+                            "id": created,
+                            "type": "agent-preset/selected",
+                            "data": { "agentPreset": preset },
+                        }),
+                    )
+                    .is_err()
+            {
+                return internal(
+                    "failed to record the session preset selection: the session append failed",
+                );
+            }
             let mut value = serde_json::Map::new();
             value.insert("sessionId".to_owned(), json!(created));
             if let Some(preset) = &resolved_preset {
@@ -708,6 +746,72 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
             RpcResult::value(Value::Object(value))
         }
         Err(error) => internal(format!("failed to create session: {error}")),
+    }
+}
+
+/// The dsh `composeAgent(undefined)` default resolve; three outcomes:
+///
+/// - `Ok(Some(id))`: a roster default the declaration still carries
+///   (the `readDocument` resolve face already validated it).
+/// - `Ok(None)`: no default to compose — the empty roster (the dsh
+///   `presets === undefined` arm) or an unreadable registry (the
+///   transport-failure judgment: degrade to plain native with a stderr
+///   line, never fabricate).
+/// - `Err(refusal)`: the non-empty roster stamps no default (a
+///   `selected-default` left the assembly), or the declared default
+///   refuses `readDocument`. The dsh `resolve(undefined)` throws
+///   not-found here; a silent plain-native downgrade would strip the
+///   composition from every new session with no operator signal.
+fn resolve_default_preset(services: &dyn Services) -> Result<Option<String>, Box<RpcResult>> {
+    let reply = match services.call(
+        agent_presets_wire::SERVICE_NAME,
+        agent_presets_wire::METHOD_ROSTER,
+        &json!({}),
+    ) {
+        Ok(reply) => reply,
+        Err(error) => {
+            eprintln!(
+                "fr-web-api: session create: the preset roster read failed; composing plain native: {error}"
+            );
+            return Ok(None);
+        }
+    };
+    let rows = reply
+        .get("presets")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let default_id = rows
+        .iter()
+        .find(|row| row.get("isDefault").and_then(Value::as_bool) == Some(true))
+        .and_then(|row| row.get("id"))
+        .and_then(Value::as_str);
+    match default_id {
+        // The empty roster is the dsh `presets === undefined` arm (no
+        // registry rows composed): plain native.
+        None if rows.is_empty() => Ok(None),
+        // A non-empty roster with no default stamp: the dsh resolve
+        // throw (`agent-preset/not-found` with the declared ids as
+        // `available`).
+        None => {
+            let available: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row.get("id").and_then(Value::as_str))
+                .collect();
+            Err(Box::new(RpcResult::failure(RpcError::new(
+                "agent-preset/not-found",
+                "the deployment composes no default agent preset",
+                json!({ "available": available }),
+            ))))
+        }
+        Some(default_id) => match services.call(
+            agent_presets_wire::SERVICE_NAME,
+            agent_presets_wire::METHOD_READ_DOCUMENT,
+            &json!({ "agentPreset": default_id }),
+        ) {
+            Err(text) => Err(Box::new(preset_refusal(&text))),
+            Ok(_) => Ok(Some(default_id.to_owned())),
+        },
     }
 }
 

@@ -144,8 +144,11 @@ export function clientTimeZone(): string {
 export interface SessionApi {
   /** `session.list`: visible rows, backend-ordered. */
   list(signal?: AbortSignal): Promise<SessionListValue>
-  /** `session.create`: open a session; the reply carries the identity. */
-  create(args: { cwd?: string, sessionId?: string }, signal?: AbortSignal): Promise<Record<string, unknown>>
+  /** `session.create`: open a session; the reply carries the identity.
+   * `agentPreset` names the preset the session composes (the backend
+   * resolves the roster default when absent — the dsh composeAgent
+   * defaultId arm). */
+  create(args: { cwd?: string, sessionId?: string, agentPreset?: string }, signal?: AbortSignal): Promise<Record<string, unknown>>
   /** `session.page`: one message-aligned backwards history page. */
   page(args: {
     address: SessionAddress

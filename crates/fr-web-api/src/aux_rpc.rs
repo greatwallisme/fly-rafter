@@ -1629,6 +1629,7 @@ mod tests {
             ("llm".to_owned(), "listConfigurableProviders".to_owned()),
             ("llm".to_owned(), "remoteDiscoverModels".to_owned()),
             ("agentPresets".to_owned(), "remoteExportList".to_owned()),
+            ("agentPresets".to_owned(), "compositionInventory".to_owned()),
             ("agentPresets".to_owned(), "readDocument".to_owned()),
             ("agentPresets".to_owned(), "select".to_owned()),
         ]);

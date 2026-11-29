@@ -2698,6 +2698,20 @@ pub mod agent_presets {
     /// Absent projections and unknown ids mount nothing — every legacy
     /// session boots unchanged.
     pub const METHOD_MOUNT: u32 = 4;
+    /// The declared-composition inventory (`{}` →
+    /// `{agentPresets: [{id, name?, isDefault, broken?, rows: [...]}]}`;
+    /// the dsh `compositionInventory` the plugin-inventory snapshot
+    /// joins).
+    ///
+    /// One group per declared preset; rows are the flattened declared
+    /// plugin list (groups recurse with `disabled` inheritance). fr's
+    /// rows are always the boot-composed literal — the `!!js`
+    /// conditions are evaluated facts by the time the registry reads
+    /// them, so the dsh `'conditional'` enablement has no fr carrier
+    /// and every row answers a literal boolean (条 52(e)). No
+    /// `fiberPhase` is projected (fr mounts no preset generation; the
+    /// inventory adapter stamps the null).
+    pub const METHOD_COMPOSITIONS: u32 = 5;
 }
 
 /// The `'messageFeedback'` service face (owner crate `fr-feedback`,
