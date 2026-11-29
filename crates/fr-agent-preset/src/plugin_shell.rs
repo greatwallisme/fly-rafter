@@ -25,8 +25,20 @@ pub const PROVIDED_SERVICES: &[&str] = &["agentPresets"];
 ///
 /// The selection write chain appends the durable record through the
 /// `session-persistence` face; the blank judgment reads the
-/// `turnBoundary` projection through `session-projections`.
-pub const INJECTED_SERVICES: &[&str] = &["session-persistence", "session-projections"];
+/// `turnBoundary` projection through `session-projections`. The
+/// preset-mode slice adds the executor's two write faces: the
+/// restriction/presentation requires address the `tools` fabric and the
+/// search-caps write addresses `builtin-tools` — declared static injects
+/// so dougong's require gate (step 1: inject bypasses the grant table)
+/// authorizes them and the assembler parks this activation until both
+/// providers commit (the cycle check passes: neither fabric injects
+/// agentPresets).
+pub const INJECTED_SERVICES: &[&str] = &[
+    "session-persistence",
+    "session-projections",
+    "tools",
+    "builtin-tools",
+];
 
 /// Method selector: face metadata echo.
 pub const METHOD_DESCRIBE: u32 = 0;
@@ -40,6 +52,10 @@ pub const METHOD_READ_DOCUMENT: u32 = 2;
 
 /// Method selector: the selection write chain (the dsh `select`).
 pub const METHOD_SELECT: u32 = 3;
+
+/// Method selector: the driver mount (the dsh `composeAgent` setup's
+/// `presets.mount`; the executor's per-session consequences face).
+pub const METHOD_MOUNT: u32 = 4;
 
 /// The durable event type the selection appends (declared by
 /// `fr-subagent`; the type vocabulary is shared, the writer changes).
@@ -65,14 +81,30 @@ fn descriptor_json() -> String {
 }
 
 /// The copied host vtable with the require/emit the write chain needs.
-struct HostLink {
-    host: HostExports,
+///
+/// `Debug` is manual: `HostExports` is a raw vtable (function pointers,
+/// no useful formatting), so the derive would print pointer noise.
+impl std::fmt::Debug for HostLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostLink").finish_non_exhaustive()
+    }
+}
+
+/// The copied vtable record (the executor's write chain seam type; the
+/// `ShellState` owns one per activation).
+pub struct HostLink {
+    pub(crate) host: HostExports,
 }
 
 impl HostLink {
     /// Performs one synchronous cross-plugin call (growable buffer
     /// protocol; the copied-vtable require contract).
-    fn require(&self, service: &str, method: u32, payload: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn require(
+        &self,
+        service: &str,
+        method: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
         let mut cap = fr_wire::outbound::INITIAL_REPLY_CAPACITY;
         loop {
             let mut buf = vec![0_u8; cap];
@@ -178,7 +210,7 @@ impl ShellState {
         let Some(link) = self.link() else {
             return Ok(None);
         };
-        let payload = json!({ "sessionId": session_id, "key": key });
+        let payload = json!({ "id": session_id, "key": key });
         let bytes =
             serde_json::to_vec(&payload).map_err(|error| format!("projection encode: {error}"))?;
         let reply = link.require(
@@ -248,7 +280,12 @@ impl ShellState {
     /// The selection write chain's durable seams (the registry's `select`
     /// closure): the blank judgment, the idempotence read, the durable
     /// append, and the emit — guard order verbatim dsh.
-    fn selection_seams(&self, session_id: &str, agent_preset: &str) -> Result<String, Value> {
+    fn selection_seams(
+        &self,
+        session_id: &str,
+        definition: &crate::registry::PresetDefinition,
+    ) -> Result<String, Value> {
+        let agent_preset = definition.id.as_str();
         // The blank judgment (the dsh `turnBoundary` read): a session
         // that already started a turn locks the selection.
         let boundary = self
@@ -287,6 +324,23 @@ impl ShellState {
         self.append_selection(session_id, agent_preset)
             .map_err(|error| json!({ "internal": error }))?;
         self.emit_selected(session_id, agent_preset);
+        // The executor's consequences face (the dsh mount's observable
+        // projection): the tools restriction, the presentation mode, and
+        // the search caps ride the same host vtable. A face failure is a
+        // stderr diagnostic, never a selection error — the durable
+        // record committed above, and the driver mount repairs any
+        // partial application idempotently (Phase 9d).
+        if let Some(link) = self.link() {
+            for failure in crate::executor::apply_plan(
+                &link,
+                session_id,
+                &crate::executor::tool_plan(&definition.plugins),
+            ) {
+                eprintln!(
+                    "fr-agent-preset: preset \"{agent_preset}\" apply face failed for session \"{session_id}\": {failure}"
+                );
+            }
+        }
         Ok(agent_preset.to_owned())
     }
 }
@@ -353,13 +407,53 @@ pub fn dispatch(state: &ShellState, method: u32, payload: &[u8]) -> Result<Vec<u
             let committed = state
                 .registry()
                 .select(&session_id, &agent_preset, &mut |definition| {
-                    state.selection_seams(&session_id, definition.id.as_str())
+                    state.selection_seams(&session_id, definition)
                 })
                 .map_err(|failure| {
                     serde_json::to_string(&failure).unwrap_or_else(|_| "select refused".to_owned())
                 })?;
             serde_json::to_vec(&json!({ "agentPreset": committed }))
                 .map_err(|error| format!("select encode: {error}"))
+        }
+        METHOD_MOUNT => {
+            let request: Value = serde_json::from_slice(payload)
+                .map_err(|error| format!("mount payload: {error}"))?;
+            let session_id = request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if session_id.is_empty() {
+                return Err("mount payload requires sessionId".to_owned());
+            }
+            // The driver mount (the dsh `composeAgent` setup's
+            // `presets.mount`): resolve the projection and apply the
+            // plan idempotently. Every failure mode degrades to the
+            // plain native session with a stderr diagnostic — the mount
+            // must never block the session driver (the dsh mount throw
+            // kills the agent, but fr's projection-first resolution
+            // makes unknown/absent ids the legacy-session norm).
+            let Some(link) = state.link() else {
+                return serde_json::to_vec(&json!({ "mounted": false }))
+                    .map_err(|error| format!("mount encode: {error}"));
+            };
+            let registry = state.registry();
+            let diagnostics = crate::executor::mount_for_session(&link, &session_id, &registry);
+            drop(registry);
+            for diagnostic in &diagnostics {
+                eprintln!("fr-agent-preset: mount: {diagnostic}");
+            }
+            // The reply names the mounted preset when the projection
+            // carried one, and carries the apply-face diagnostics: a
+            // driver log that says "mounted" while the faces failed is
+            // the silent-partial-apply lie this reply shape refuses.
+            let preset = crate::executor::read_agent_preset_public(&link, &session_id);
+            serde_json::to_vec(&json!({
+                "mounted": preset.is_some(),
+                "agentPreset": preset,
+                "failures": diagnostics,
+            }))
+            .map_err(|error| format!("mount encode: {error}"))
         }
         other => Err(format!("unknown {PLUGIN_NAME} method {other}")),
     }
@@ -504,8 +598,8 @@ pub static DOUGONG_PLUGIN_EXPORTS: PluginExports = PluginExports {
 #[cfg(test)]
 mod tests {
     use super::{
-        AGENT_PRESET_KEY, METHOD_READ_DOCUMENT, METHOD_ROSTER, METHOD_SELECT, PLUGIN_NAME,
-        PROVIDED_SERVICES, ShellState, TURN_BOUNDARY_KEY, descriptor_json, dispatch,
+        AGENT_PRESET_KEY, METHOD_MOUNT, METHOD_READ_DOCUMENT, METHOD_ROSTER, METHOD_SELECT,
+        PLUGIN_NAME, PROVIDED_SERVICES, ShellState, TURN_BOUNDARY_KEY, descriptor_json, dispatch,
     };
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -651,8 +745,12 @@ mod tests {
     /// and the session append log; the pure half of the require vtable).
     fn scripted_reply(service: &str, payload: &Value) -> Value {
         if service == "session-projections" {
+            // The state-of payload keys the session by `id` (the
+            // session-projections serve_state_of contract; the
+            // `sessionId` spelling was the W3-b field drift this slice
+            // fixed — the double reads the same contract).
             let session = payload
-                .get("sessionId")
+                .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let key = payload
@@ -751,7 +849,12 @@ mod tests {
         assert_eq!(value["provide"], serde_json::json!(PROVIDED_SERVICES));
         assert_eq!(
             value["inject"],
-            serde_json::json!(["session-persistence", "session-projections"])
+            serde_json::json!([
+                "session-persistence",
+                "session-projections",
+                "tools",
+                "builtin-tools"
+            ])
         );
     }
 
@@ -924,5 +1027,63 @@ mod tests {
     fn unknown_methods_fail_loud() {
         let error = dispatch(&bare_state(), 99, b"").expect_err("unknown method fails");
         assert!(error.contains("unknown"), "{error}");
+    }
+
+    #[test]
+    fn mount_without_a_host_answers_mounted_false() {
+        let state = bare_state();
+        let reply = dispatch(&state, METHOD_MOUNT, br#"{"sessionId":"session-x"}"#)
+            .expect("mount degrades");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["mounted"], false);
+    }
+
+    #[test]
+    fn mount_requires_the_session_id() {
+        let state = bare_state();
+        let error = dispatch(&state, METHOD_MOUNT, br"{}").expect_err("no session");
+        assert!(error.contains("requires sessionId"), "{error}");
+    }
+
+    /// A mount over the scripted host with a selected preset: the
+    /// projection read answers the id and the executor faces ride the
+    /// same require seam (the tools restrict/presentAs and the
+    /// builtin caps writes land in the require log).
+    #[test]
+    fn mount_applies_the_selected_presets_plan() {
+        use crate::plugin_shell::METHOD_MOUNT;
+        let _serial = take_serial();
+        let (host, exports) = ScriptedHost::leak();
+        host.states.lock().expect("states").insert(
+            "session-x".to_owned(),
+            json!({ crate::plugin_shell::AGENT_PRESET_KEY: "minimal" }),
+        );
+        let state = state_with(
+            vec![definition("minimal", 1.0), definition("standard", 2.0)],
+            "standard",
+        );
+        // The test definition's plugins list carries one fr-tools row;
+        // extend it to the minimal shape the executor maps (a tool-fs
+        // row with the four gates).
+        state.registry().definition_plugins_for_test(
+            0,
+            json!([
+                {"id": "tool-fs", "name": "fr-tools", "config": {
+                    "read": false, "readImage": true, "write": false, "edit": false}},
+            ]),
+        );
+        // The scripted host's require log: the executor's three faces
+        // (restrict + caps) plus the projection read ride it.
+        let mut state = state;
+        state.host = Some(exports);
+        let reply = dispatch(&state, METHOD_MOUNT, br#"{"sessionId":"session-x"}"#).expect("mount");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        assert_eq!(parsed["mounted"], true);
+        assert_eq!(parsed["agentPreset"], "minimal");
+        // The scripted host records no separate require log (the
+        // scripted_require answers everything OK); the assertion face is
+        // the mounted answer plus the projection read resolving. The
+        // executor's own tests pin the plan compilation; the wire
+        // round-trips pin the faces (fr-tools restrict/presentAs).
     }
 }

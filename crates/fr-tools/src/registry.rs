@@ -15,7 +15,7 @@
 //! recovers by re-adopting the guard: pipeline closures run outside the
 //! locks and their panics are contained by `catch_unwind`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -60,8 +60,7 @@ impl std::fmt::Display for RegisterError {
 
 impl std::error::Error for RegisterError {}
 
-/// One failed restriction (dsh `restrict` throws; M1 has no scoped context,
-/// so the scoped-context failure is the reachable arm).
+/// One failed restriction (dsh `restrict` throws).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestrictError(pub String);
 
@@ -72,6 +71,34 @@ impl std::fmt::Display for RestrictError {
 }
 
 impl std::error::Error for RestrictError {}
+
+/// A per-scope filter over global tools (dsh `ToolRestriction`): `allow`
+/// keeps only the named globals, `deny` removes the named globals, and the
+/// two may be combined (a name must survive both to stay visible).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolRestriction {
+    /// Global tool names that stay visible; `None` leaves the axis open.
+    pub allow: Option<Vec<String>>,
+    /// Global tool names removed from visibility; `None` leaves the axis open.
+    pub deny: Option<Vec<String>>,
+}
+
+/// One restriction compiled at registration for repeated lookup (dsh
+/// `CompiledToolRestriction`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CompiledRestriction {
+    allow: Option<HashSet<String>>,
+    deny: Option<HashSet<String>>,
+}
+
+impl CompiledRestriction {
+    /// Whether this filter admits one inherited global name (dsh
+    /// `admits`): a name survives only when every declared axis admits it.
+    fn admits(&self, name: &str) -> bool {
+        self.allow.as_ref().is_none_or(|allow| allow.contains(name))
+            && self.deny.as_ref().is_none_or(|deny| !deny.contains(name))
+    }
+}
 
 /// The outcome an approval seam resolves to (dsh `ApprovalOutcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +259,16 @@ struct RegistryState {
     /// MCP mounts; scoped names shadow same-named globals only for the
     /// owning session).
     scoped: HashMap<String, IndexMap<String, Arc<dyn ToolDefinition>>>,
+    /// Session-scoped restrictions over the inherited (global) layer. Every
+    /// restriction a session holds must admit an inherited name for it to
+    /// stay visible; a session's own registrations are never filtered
+    /// (dsh `view`'s own-layer exemption).
+    restrictions: HashMap<String, Vec<(u64, CompiledRestriction)>>,
+    /// The next restriction id (the disposer keys on it).
+    next_restriction: u64,
+    /// Session-scoped presentation modes, overriding the deployment default
+    /// for that agent only (dsh `presentAs`).
+    modes: HashMap<String, ToolPresentationMode>,
     guards: Vec<ToolGuard>,
     executions: HashMap<u64, CallState>,
     next_token: u64,
@@ -282,6 +319,49 @@ impl Drop for ToolRegistration {
         if changed {
             self.registry.emitter.tools_change();
         }
+    }
+}
+
+/// A restriction disposer: dropping it lifts the restriction (dsh
+/// `restrict()`'s exact disposer).
+#[derive(Debug)]
+pub struct RestrictionRegistration {
+    registry: Arc<ToolRegistry>,
+    agent: String,
+    id: u64,
+}
+
+impl Drop for RestrictionRegistration {
+    fn drop(&mut self) {
+        let mut state = recover(&self.registry.state);
+        if let Some(list) = state.restrictions.get_mut(&self.agent) {
+            list.retain(|(id, _)| *id != self.id);
+            if list.is_empty() {
+                state.restrictions.remove(&self.agent);
+            }
+        }
+    }
+}
+
+/// A presentation-mode disposer: dropping it restores the deployment
+/// default for that agent (dsh `presentAs()`'s exact disposer).
+#[derive(Debug)]
+pub struct ModeRegistration {
+    registry: Arc<ToolRegistry>,
+    agent: String,
+}
+
+impl Drop for ModeRegistration {
+    fn drop(&mut self) {
+        recover(&self.registry.state).modes.remove(&self.agent);
+    }
+}
+
+/// The wire spelling of one presentation mode (the dsh config vocabulary).
+const fn mode_name(mode: ToolPresentationMode) -> &'static str {
+    match mode {
+        ToolPresentationMode::Native => "native",
+        ToolPresentationMode::Ptc => "ptc",
     }
 }
 
@@ -360,6 +440,9 @@ impl ToolRegistry {
             state: Mutex::new(RegistryState {
                 tools: IndexMap::new(),
                 scoped: HashMap::new(),
+                restrictions: HashMap::new(),
+                next_restriction: 0,
+                modes: HashMap::new(),
                 guards: Vec::new(),
                 executions: HashMap::new(),
                 next_token: 0,
@@ -395,32 +478,59 @@ impl ToolRegistry {
         self.listed_tools_for(None)
     }
 
-    /// Lists one calling agent's visible tools with their canonical output
-    /// schemas (the session overlay included).
-    #[must_use]
-    pub fn listed_tools_for(&self, agent: Option<&str>) -> Vec<ListedTool> {
-        let state = recover(&self.state);
-        let mut tools = Vec::new();
-        let mut shadowed = std::collections::HashSet::new();
+    /// Whether one agent's restrictions admit an inherited global name
+    /// (dsh `Layer.admits` folded across the scope's restriction list).
+    fn restricts_out(state: &RegistryState, agent: &str, name: &str) -> bool {
+        state
+            .restrictions
+            .get(agent)
+            .is_some_and(|list| list.iter().any(|(_, filter)| !filter.admits(name)))
+    }
+
+    /// The tools one agent may see: its own registrations in registration
+    /// order, then the inherited globals that no restriction the agent holds
+    /// masks (the fr overlay order, which the existing request-header
+    /// anchors depend on; a session's own registrations are outside its own
+    /// capability filter — dsh `view`'s own-layer exemption).
+    fn visible_definitions_for(
+        state: &RegistryState,
+        agent: Option<&str>,
+    ) -> Vec<Arc<dyn ToolDefinition>> {
+        let mut tools: Vec<Arc<dyn ToolDefinition>> = Vec::new();
+        let mut shadowed: HashSet<&str> = HashSet::new();
         if let Some(agent) = agent
             && let Some(layer) = state.scoped.get(agent)
         {
             for (name, definition) in layer {
-                shadowed.insert(name.clone());
+                shadowed.insert(name.as_str());
                 tools.push(Arc::clone(definition));
             }
         }
         for (name, definition) in &state.tools {
-            if !shadowed.contains(name) {
-                tools.push(Arc::clone(definition));
+            if shadowed.contains(name.as_str()) {
+                continue;
             }
+            if agent.is_some_and(|agent| Self::restricts_out(state, agent, name)) {
+                continue;
+            }
+            tools.push(Arc::clone(definition));
         }
-        drop(state);
+        tools
+    }
+
+    /// Lists one calling agent's visible tools with their canonical output
+    /// schemas (the session overlay included).
+    #[must_use]
+    pub fn listed_tools_for(&self, agent: Option<&str>) -> Vec<ListedTool> {
+        let tools = {
+            let state = recover(&self.state);
+            Self::visible_definitions_for(&state, agent)
+        };
         tools
             .into_iter()
             .map(|definition| ListedTool {
                 name: definition.name().to_owned(),
-                description: definition.description().to_owned(),
+                description: definition.description_for(agent).into_owned(),
                 parameters: definition.parameters().clone(),
                 output: Some(definition.output().schema.clone()),
             })
@@ -542,16 +652,90 @@ impl ToolRegistry {
         })
     }
 
-    /// Restricts global tools for a calling agent scope; M1 has no scoped
-    /// context, so the dsh scoped-context failure is the reachable arm.
+    /// Restricts (or, via [`ToolRestriction::deny`], hides) global tools for
+    /// one calling agent scope (dsh `restrict`). Restrictions intersect: a
+    /// name survives only when every restriction the agent holds admits it.
+    /// A session's own registrations are never filtered — only the inherited
+    /// global layer (dsh `view`'s own-layer exemption, which keeps a child's
+    /// delegated machinery out of its own capability filter).
     ///
     /// # Errors
     ///
-    /// Returns the dsh scoped-context failure verbatim.
-    pub fn restrict(&self) -> Result<(), RestrictError> {
-        Err(RestrictError(
-            "tools.restrict() requires a scoped context (agent.ctx): a context-global restriction would mask every agent — deny the tool for the intended agent instead".to_owned(),
-        ))
+    /// The dsh refusals verbatim: a missing scope, an empty filter, the
+    /// reserved PTC transport name, and unknown global tool names.
+    pub fn restrict(
+        self: &Arc<Self>,
+        agent: &str,
+        filter: ToolRestriction,
+    ) -> Result<RestrictionRegistration, RestrictError> {
+        if agent.is_empty() {
+            return Err(RestrictError(
+                "tools.restrict() requires a scoped context (agent.ctx): a context-global restriction would mask every agent — deny the tool for the intended agent instead".to_owned(),
+            ));
+        }
+        if filter.allow.is_none() && filter.deny.is_none() {
+            return Err(RestrictError(
+                "tools.restrict({}) is a no-op: pass `allow` and/or `deny` (an empty filter is almost always a materialized-empty-config bug)".to_owned(),
+            ));
+        }
+        let names: Vec<&str> = filter
+            .allow
+            .iter()
+            .flatten()
+            .chain(filter.deny.iter().flatten())
+            .map(String::as_str)
+            .collect();
+        if names.contains(&RUN_CODE_NAME) {
+            return Err(RestrictError(format!(
+                "tools.restrict() cannot name reserved PTC mode presentation transport \"{RUN_CODE_NAME}\"; restrict end-capability tools instead"
+            )));
+        }
+        let mut state = recover(&self.state);
+        let unknown: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| !state.tools.contains_key(*name))
+            .collect();
+        if !unknown.is_empty() {
+            let mut known: Vec<&str> = state.tools.keys().map(String::as_str).collect();
+            known.sort_unstable();
+            let listed = if known.is_empty() {
+                "(none)".to_owned()
+            } else {
+                known.join(", ")
+            };
+            let quoted = unknown
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let plural = if unknown.len() > 1 { "s" } else { "" };
+            return Err(RestrictError(format!(
+                "tools.restrict() names unknown global tool{plural} {quoted}; known global tools: {listed}"
+            )));
+        }
+        let compiled = CompiledRestriction {
+            allow: filter
+                .allow
+                .map(|allow| allow.into_iter().collect::<HashSet<_>>()),
+            deny: filter
+                .deny
+                .map(|deny| deny.into_iter().collect::<HashSet<_>>()),
+        };
+        let id = state.next_restriction;
+        state.next_restriction += 1;
+        state
+            .restrictions
+            .entry(agent.to_owned())
+            .or_default()
+            .push((id, compiled));
+        drop(state);
+        self.emitter.tools_change();
+        Ok(RestrictionRegistration {
+            registry: Arc::clone(self),
+            agent: agent.to_owned(),
+            id,
+        })
     }
 
     /// Registers a monotonic guard (no `tools/change` notification).
@@ -629,6 +813,8 @@ impl ToolRegistry {
     #[must_use]
     pub fn get_for(&self, agent: Option<&str>, name: &str) -> Option<Arc<dyn ToolDefinition>> {
         let state = recover(&self.state);
+        // A session's own registration is never filtered by its own
+        // restrictions (dsh `view`'s own-layer exemption).
         if let Some(agent) = agent
             && let Some(layer) = state.scoped.get(agent)
             && let Some(definition) = layer.get(name)
@@ -636,19 +822,107 @@ impl ToolRegistry {
             return Some(Arc::clone(definition));
         }
         if let Some(definition) = state.tools.get(name) {
+            if agent.is_some_and(|agent| Self::restricts_out(&state, agent, name)) {
+                return None;
+            }
             return Some(Arc::clone(definition));
         }
-        if self.default_mode != ToolPresentationMode::Native && name == RUN_CODE_NAME {
+        if Self::mode_in(&state, agent, self.default_mode) != ToolPresentationMode::Native
+            && name == RUN_CODE_NAME
+        {
             return state.ptc_transport.clone();
         }
         None
     }
 
-    /// Whether the `ptc` mode collapse denies a model-direct call (nested
-    /// sub-dispatches bypass the collapse).
+    /// The presentation one agent sees: its own declaration, else the
+    /// deployment default (dsh `modeFor`).
     #[must_use]
-    pub fn collapses(&self, name: &str, nested: bool) -> bool {
-        !nested && self.default_mode == ToolPresentationMode::Ptc && name != RUN_CODE_NAME
+    pub fn mode_for(&self, agent: Option<&str>) -> ToolPresentationMode {
+        let modes = recover(&self.state);
+        Self::mode_in(&modes, agent, self.default_mode)
+    }
+
+    /// The mode lookup against an already-held state guard (the query faces
+    /// run under the state lock; re-locking the same non-reentrant mutex
+    /// would deadlock).
+    fn mode_in(
+        state: &RegistryState,
+        agent: Option<&str>,
+        default_mode: ToolPresentationMode,
+    ) -> ToolPresentationMode {
+        agent
+            .and_then(|agent| state.modes.get(agent).copied())
+            .unwrap_or(default_mode)
+    }
+
+    /// Whether the `ptc` mode collapse denies a model-direct call for one
+    /// agent (nested sub-dispatches bypass the collapse; dsh `collapses`).
+    #[must_use]
+    pub fn collapses_for(&self, agent: Option<&str>, name: &str, nested: bool) -> bool {
+        !nested && self.mode_for(agent) == ToolPresentationMode::Ptc && name != RUN_CODE_NAME
+    }
+
+    /// Declares one agent's presentation mode, overriding the deployment
+    /// default for that agent only (dsh `presentAs`). Scoped only: a
+    /// process-global override is the `mode` row config.
+    ///
+    /// # Errors
+    ///
+    /// The dsh refusals verbatim: a missing scope, and a second declaration
+    /// for the same scope.
+    pub fn present_as(
+        self: &Arc<Self>,
+        agent: &str,
+        mode: ToolPresentationMode,
+    ) -> Result<ModeRegistration, RestrictError> {
+        if agent.is_empty() {
+            return Err(RestrictError(
+                "tools.presentAs() requires a scoped context (agent.ctx): a context-global presentation is the `mode` config field on the tools row".to_owned(),
+            ));
+        }
+        let mut state = recover(&self.state);
+        if let Some(existing) = state.modes.get(agent) {
+            return Err(RestrictError(format!(
+                "tools.presentAs(\"{}\") conflicts with \"{}\" already declared for this scope; one composition selects one presentation",
+                mode_name(mode),
+                mode_name(*existing)
+            )));
+        }
+        state.modes.insert(agent.to_owned(), mode);
+        drop(state);
+        self.emitter.tools_change();
+        Ok(ModeRegistration {
+            registry: Arc::clone(self),
+            agent: agent.to_owned(),
+        })
+    }
+
+    /// Replaces one agent's presentation mode (the preset executor's
+    /// re-selection face): the old disposer drops (restoring nothing —
+    /// the replacement re-inserts), so the map keeps one entry per agent.
+    ///
+    /// # Errors
+    ///
+    /// The dsh scoped-context refusal verbatim.
+    pub fn present_as_replace(
+        self: &Arc<Self>,
+        agent: &str,
+        mode: ToolPresentationMode,
+    ) -> Result<ModeRegistration, RestrictError> {
+        if agent.is_empty() {
+            return Err(RestrictError(
+                "tools.presentAs() requires a scoped context (agent.ctx): a context-global presentation is the `mode` config field on the tools row".to_owned(),
+            ));
+        }
+        let mut state = recover(&self.state);
+        state.modes.insert(agent.to_owned(), mode);
+        drop(state);
+        self.emitter.tools_change();
+        Ok(ModeRegistration {
+            registry: Arc::clone(self),
+            agent: agent.to_owned(),
+        })
     }
 
     /// Resolves the definition that may execute for a call (dsh
@@ -659,7 +933,7 @@ impl ToolRegistry {
         name: &str,
         nested: bool,
     ) -> Result<Arc<dyn ToolDefinition>, ToolError> {
-        if self.get_for(agent, name).is_some() && self.collapses(name, nested) {
+        if self.get_for(agent, name).is_some() && self.collapses_for(agent, name, nested) {
             return Err(unknown_tool_error(name, Some(&collapse_route(name))));
         }
         self.get_for(agent, name)
@@ -698,25 +972,9 @@ impl ToolRegistry {
     pub fn visible_tools_for(&self, agent: Option<&str>) -> Vec<Arc<dyn ToolDefinition>> {
         let mut tools: Vec<Arc<dyn ToolDefinition>> = {
             let state = recover(&self.state);
-            let mut tools = Vec::new();
-            let mut shadowed = std::collections::HashSet::new();
-            if let Some(agent) = agent
-                && let Some(layer) = state.scoped.get(agent)
-            {
-                for (name, definition) in layer {
-                    shadowed.insert(name.clone());
-                    tools.push(Arc::clone(definition));
-                }
-            }
-            for (name, definition) in &state.tools {
-                if !shadowed.contains(name) {
-                    tools.push(Arc::clone(definition));
-                }
-            }
-            drop(state);
-            tools
+            Self::visible_definitions_for(&state, agent)
         };
-        if self.default_mode != ToolPresentationMode::Native
+        if self.mode_for(agent) != ToolPresentationMode::Native
             && let Some(transport) = recover(&self.state).ptc_transport.clone()
         {
             tools.push(transport);
@@ -739,7 +997,7 @@ impl ToolRegistry {
             .into_iter()
             .map(|definition| ToolSchema {
                 name: definition.name().to_owned(),
-                description: definition.description().to_owned(),
+                description: definition.description_for(agent).into_owned(),
                 parameters: definition.parameters().clone(),
                 defer_loading: definition.defer_loading().then_some(true),
             })
@@ -769,7 +1027,13 @@ impl ToolRegistry {
         &self,
         agent: Option<&str>,
     ) -> Result<(Vec<ToolSchema>, Vec<String>), String> {
-        if self.default_mode == ToolPresentationMode::Native {
+        // The effective mode for this agent (its declaration, else the
+        // deployment default): a session pinned to `ptc` collapses even
+        // when the process default is native (the preset executor's
+        // presentAs over the wire).
+        if Self::mode_in(&recover(&self.state), agent, self.default_mode)
+            == ToolPresentationMode::Native
+        {
             let schemas = self.schemas_for(agent);
             let known_names = self
                 .visible_tools_for(agent)
@@ -1027,7 +1291,8 @@ impl ToolRegistry {
         input: &ToolExecutionInput,
     ) -> (ToolExecution, Option<ToolExecutionResult>) {
         let visible = self.get_for(input.agent.as_deref(), &input.name);
-        let collapsed = visible.is_some() && self.collapses(&input.name, input.parent.is_some());
+        let collapsed = visible.is_some()
+            && self.collapses_for(input.agent.as_deref(), &input.name, input.parent.is_some());
         let mut state = recover(&self.state);
         state.next_token += 1;
         let token = state.next_token;
@@ -1278,7 +1543,7 @@ impl ToolRegistry {
             return Err(invalid_output_error(tool.name(), &violations));
         }
         let content = match catch_unwind(AssertUnwindSafe(|| {
-            (output.render)(&exec.arguments, &value)
+            (output.render)(exec.agent.as_deref(), &exec.arguments, &value)
         })) {
             Ok(content) => content,
             Err(panic) => {
@@ -1291,7 +1556,9 @@ impl ToolRegistry {
         let meta = match &output.presentation_meta {
             None => None,
             Some(projector) => {
-                match catch_unwind(AssertUnwindSafe(|| projector(&exec.arguments, &value))) {
+                match catch_unwind(AssertUnwindSafe(|| {
+                    projector(exec.agent.as_deref(), &exec.arguments, &value)
+                })) {
                     Ok(meta) => Some(meta),
                     Err(panic) => {
                         return Err(invalid_output_error(

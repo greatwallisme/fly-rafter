@@ -1023,6 +1023,9 @@ pub struct BuiltinState {
     /// The spill listeners' CPS pairing stash (the enter leg parks the
     /// call and result; the exit leg consumes them).
     pending: std::sync::Mutex<std::collections::HashMap<(u32, u64), (Value, Value)>>,
+    /// The per-session search-cap overlay (a preset may vary the over-cap
+    /// glob page per session).
+    search_caps: crate::search_core::SearchCapOverlays,
     /// The four pushed projection cells (the 3A push ruling; the
     /// session-mirror listener folds and pushes through this map).
     projections: std::sync::Mutex<ProjectionState>,
@@ -1472,6 +1475,7 @@ type RegistrationRow = (
     u32,
     u32,
     Option<f64>,
+    Option<u32>,
 );
 
 /// Registers the tools (the fr-tools register face; the endpoints point
@@ -1502,6 +1506,7 @@ fn register_tools(
             crate::service::METHOD_BASH_PRESENT_RESULT,
             crate::service::METHOD_PRESENTATION_META,
             None,
+            None,
         ),
         (
             "pwsh",
@@ -1514,6 +1519,7 @@ fn register_tools(
             crate::service::METHOD_PWSH_PRESENT_CALL,
             crate::service::METHOD_PWSH_PRESENT_RESULT,
             crate::service::METHOD_PRESENTATION_META,
+            None,
             None,
         ),
         (
@@ -1528,6 +1534,7 @@ fn register_tools(
             crate::service::METHOD_READ_PRESENT_RESULT,
             crate::service::METHOD_READ_PRESENTATION_META,
             None,
+            None,
         ),
         (
             "write",
@@ -1541,6 +1548,7 @@ fn register_tools(
             crate::service::METHOD_WRITE_PRESENT_RESULT,
             crate::service::METHOD_WRITE_PRESENTATION_META,
             None,
+            None,
         ),
         (
             "edit",
@@ -1553,6 +1561,7 @@ fn register_tools(
             crate::service::METHOD_EDIT_PRESENT_CALL,
             crate::service::METHOD_EDIT_PRESENT_RESULT,
             crate::service::METHOD_EDIT_PRESENTATION_META,
+            None,
             None,
         ),
         (
@@ -1569,6 +1578,7 @@ fn register_tools(
             crate::service::METHOD_GLOB_PRESENT_RESULT,
             crate::service::METHOD_GLOB_PRESENTATION_META,
             Some(crate::search_core::baked_caps().timeout_ms),
+            Some(crate::service::METHOD_GLOB_DESCRIBE),
         ),
         (
             "grep",
@@ -1582,6 +1592,7 @@ fn register_tools(
             crate::service::METHOD_GREP_PRESENT_RESULT,
             crate::service::METHOD_GREP_PRESENTATION_META,
             Some(crate::search_core::baked_caps().timeout_ms),
+            None,
         ),
     ];
     for (
@@ -1596,6 +1607,7 @@ fn register_tools(
         present_result,
         presentation_meta,
         timeout_ms,
+        describe,
     ) in tools
     {
         let mut registration = json!({
@@ -1617,6 +1629,12 @@ fn register_tools(
             "presentCall": { "service": crate::service::SERVICE_NAME, "method": present_call },
             "presentResult": { "service": crate::service::SERVICE_NAME, "method": present_result },
         });
+        if let Some(describe) = describe {
+            registration["describe"] = serde_json::json!({
+                "service": crate::service::SERVICE_NAME,
+                "method": describe,
+            });
+        }
         if concurrency_safe {
             registration["isConcurrencySafe"] = serde_json::Value::Bool(true);
         }
@@ -3125,6 +3143,7 @@ impl BuiltinState {
             gate: crate::observation::ObservedStateGate::new(),
             link,
             pending: std::sync::Mutex::new(std::collections::HashMap::new()),
+            search_caps: crate::search_core::SearchCapOverlays::default(),
             projections: std::sync::Mutex::new(ProjectionState::default()),
             tasks: Some(tasks),
             worker: Some(worker),
@@ -4055,12 +4074,13 @@ unsafe extern "C" fn call(
             seams: state.tools().seams(),
         };
         crate::fs_read_image::serve(&deps, method, payload)
-    } else if (crate::service::METHOD_GLOB_EXECUTE..=crate::service::METHOD_GREP_SPILL)
+    } else if (crate::service::METHOD_GLOB_EXECUTE..=crate::service::METHOD_SEARCH_CAPS)
         .contains(&method)
     {
         let deps = crate::search_tools::SearchToolDeps {
             seams: state.tools().seams(),
             pending: &state.pending,
+            caps: &state.search_caps,
         };
         crate::search_tools::serve(&deps, method, payload)
     } else if (crate::service::METHOD_STR_REPLACE_EDITOR_EXECUTE
@@ -5212,6 +5232,11 @@ mod tests {
         let expected: Vec<String> = [
             "ask_user_question",
             "bash",
+            // The cordis inspect pair registers since the preset-mode
+            // slice flipped the Q16f-B gate (the cordis preset row is
+            // honored by the executor's allow table).
+            "cordis_inspect_list",
+            "cordis_inspect_query",
             "create_goal",
             "edit",
             "exit_plan_mode",
@@ -6188,16 +6213,18 @@ mod tests {
         assert_eq!(calls[0].1, fr_wire::services::working_directory::METHOD_SET);
         assert_eq!(calls[0].2, serde_json::json!({ "agent": "s1", "path": "" }));
     }
-    /// The inspect pair keeps its registration rows reachable with
-    /// the baked gate off (the Q16f-B ruling): the rows exist for the
-    /// composed web-app/desktop faces while the dsh base bundle mounts
-    /// neither tool. The list row rides the generic read call card and
-    /// the query row echoes its three-name identity.
+    /// The inspect pair pins its registration rows with the gate on
+    /// (the 2026-11-29 preset-mode slice: the cordis preset row is now
+    /// honored by the executor's allow table, so the pair registers and
+    /// the preset restriction masks it per session; the honest
+    /// empty-registry semantics stay PRD 19.2 条 27). The list row rides
+    /// the generic read call card and the query row echoes its
+    /// three-name identity.
     #[test]
-    fn cordis_inspect_registrations_pin_the_rows_with_the_gate_off() {
-        // The compile-time gate: the const pin rides the baked-off
-        // ruling (the dsh base bundle mounts neither tool).
-        const _: () = assert!(!crate::inspect_tools::BAKED_CORDIS_INSPECT);
+    fn cordis_inspect_registrations_pin_the_rows() {
+        // The compile-time gate: the const pin rides the preset-mode
+        // flip (the pair now registers unconditionally).
+        const _: () = assert!(crate::inspect_tools::BAKED_CORDIS_INSPECT);
         let list = super::cordis_inspect_list_registration();
         assert_eq!(list["name"], serde_json::json!("cordis_inspect_list"));
         assert_eq!(

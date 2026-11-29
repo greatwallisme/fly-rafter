@@ -403,6 +403,13 @@ impl Registry {
         self.default_id = default_id;
     }
 
+    /// The test face for one definition's plugins mutation (the mount
+    /// arm's executor-plan double).
+    #[cfg(test)]
+    pub fn definition_plugins_for_test(&mut self, index: usize, plugins: Value) {
+        self.definitions[index].plugins = plugins;
+    }
+
     /// The selection roster (the dsh `remoteExportList`).
     #[must_use]
     pub fn roster(&self) -> Value {

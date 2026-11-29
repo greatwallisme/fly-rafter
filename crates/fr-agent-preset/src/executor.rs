@@ -1,0 +1,684 @@
+// Rust guideline compliant 2026-11-29
+//! The preset executor (Phase 9d of the preset-mode slice): a preset
+//! selection's observable consequences for the calling session.
+//!
+//! dsh mounts the preset subtree per agent and the subtree's rows decide
+//! which tools, prompt sections, and presentation the agent sees. fr's
+//! preset rows stay read-only metadata (PRD 19.2 条 52(e)); the executor
+//! carries the dsh observable face on fr's per-session tools fabric
+//! instead: the row-driven allow table compiles to one `restrict`
+//! (dsh `restrict`), the ptc presentation row compiles to one
+//! `presentAs` (dsh `presentAs`), and the search row's
+//! `sampleOverCapGlobResults` config compiles to one session search-caps
+//! write. The mapping is strictly row-driven: a tool enters the allow
+//! set only through its preset row (the dsh mount's row face), so the
+//! allow sets below are the four dsh lists projected onto the fr tool
+//! names — not the process-wide registration set.
+
+use serde_json::{Value, json};
+
+use crate::registry::{PresetDefinition, Registry};
+
+/// The presentation mode a preset declares (the dsh
+/// `agent-tool-presentation` row's `mode: ptc`; the fr carrier is the
+/// synthetic `fr-agent-preset/presentation` plugin name).
+pub const PRESENTATION_PLUGIN_NAME: &str = "fr-agent-preset/presentation";
+
+/// The cordis inspect row's synthetic plugin name (the dsh `tool-cordis`
+/// row; the fr carrier is `fr-tools-builtin/cordis`).
+pub const CORDIS_PLUGIN_NAME: &str = "fr-tools-builtin/cordis";
+
+/// The tools row name the shell/file/search/job/schedule/goal/ask/todo
+/// preset rows map to (the fr merged-plugin judgment: one
+/// `fr-tools-builtin` carries the seven dsh packages).
+const BUILTIN_PLUGIN_NAME: &str = "fr-tools-builtin";
+
+/// The delegation row's plugin name (the dsh `tool-subagent*` rows).
+const SUBAGENT_PLUGIN_NAME: &str = "fr-subagent";
+
+/// One dsh preset row's tool contribution, keyed by the dsh row id (the
+/// fr preset lists keep the dsh ids verbatim). The `PRESET_TOOLS` table
+/// is the single row→tool mapping the allow compilation reads; a new
+/// preset row's tools enter here first, and the consistency test pins
+/// every mapped name against the real registration set.
+///
+/// The shapes:
+/// - plain rows map to their fr tool names;
+/// - `disabled` rows contribute nothing (the dsh disabled row);
+/// - `group` rows recurse into their nested `config` list.
+type RowTools = &'static [&'static str];
+
+/// The dsh row id → fr tool names table (the merged-plugin projection of
+/// `packages/bundle/web-app/presets/*.patch.yml`; the fr catalog's 38
+/// model-facing names at the 2026-11-29 snapshot).
+const PRESET_TOOLS: &[(&str, RowTools)] = &[
+    // dsh `tool-bash` / `tool-pwsh` (the fr-shell merged twins).
+    ("tool-bash", &["bash"]),
+    ("tool-pwsh", &["pwsh"]),
+    // dsh `tool-fs` (read/write/edit/read_image over one fr-tools
+    // registration; the read-family row config decides which faces a
+    // preset exposes — see [`row_config_faces`]).
+    ("tool-fs", &["read", "write", "edit", "read_image"]),
+    // dsh `tool-fs-search` (glob/grep; the row config's
+    // `sampleOverCapGlobResults` rides the caps face, not the names).
+    ("tool-fs-search", &["glob", "grep"]),
+    // dsh `tool-jobs` (the three controls; the background-job registry
+    // stays host-plane per the dsh base comment).
+    ("tool-jobs", &["job_output", "job_list", "job_kill"]),
+    // dsh `tool-schedule` (the four reminder controls).
+    (
+        "tool-schedule",
+        &[
+            "schedule_create",
+            "schedule_list",
+            "schedule_delete",
+            "schedule_update",
+        ],
+    ),
+    // dsh `command-goal` (the human command; fr carries its model-facing
+    // face inside the same builtin row — no separate tool).
+    ("command-goal", &[]),
+    // dsh `tool-goal` (the three controls).
+    ("tool-goal", &["get_goal", "create_goal", "update_goal"]),
+    // dsh `plan-mode` (the prompt section plus the exit tool; fr's
+    // fr-ptc row carries the section, the exit tool is the builtin's).
+    ("plan-mode", &["exit_plan_mode"]),
+    // dsh `tool-subagent-control` (send_message/interrupt_agent plus the
+    // discovery tool; the fr merged registration).
+    (
+        "tool-subagent-control",
+        &["send_message", "interrupt_agent", "list_agents"],
+    ),
+    // dsh `tool-subagent` with `provider: spawn` (the delegation tool;
+    // the row config names it).
+    ("tool-subagent", &["subagent"]),
+    // dsh `tool-subagent` with `provider: fork` (the fork tool; the row
+    // config names it).
+    ("tool-subagent-fork", &["subagent_fork"]),
+    // dsh `tool-ask-user`.
+    ("tool-ask-user", &["ask_user_question"]),
+    // dsh `tool-todo`.
+    ("tool-todo", &["todo_write"]),
+    // dsh `tool-cordis` (the inspect pair; the gate flipped on with this
+    // slice — the pair registers globally and only cordis sessions see
+    // it through this row).
+    (
+        "tool-cordis",
+        &["cordis_inspect_list", "cordis_inspect_query"],
+    ),
+    // dsh `tool-presentation` (the presentation row: no tools, the mode
+    // face — handled by [`row_presentation_mode`]).
+    ("tool-presentation", &[]),
+    // dsh `pty` (the minimal persistent-shell group's terminal backend;
+    // no model-facing tools — the pty line stays host-side).
+    ("pty", &[]),
+    // dsh `terminal-bash` (the minimal group's terminal tools; fr's
+    // terminal family stays baked-off, so the row contributes nothing
+    // today and the mapping records the judgment).
+    ("terminal-bash", &[]),
+    // dsh `persistent-bash` / `persistent-pwsh` (the persistent twins;
+    // fr's baked-off terminal family keeps both rows at zero names).
+    ("persistent-bash", &[]),
+    ("persistent-pwsh", &[]),
+    // dsh `compaction-basic` / `command-compact` / `tool-result-pruner`
+    // (the compaction group: no model-facing tools).
+    ("compaction-basic", &[]),
+    ("command-compact", &[]),
+    ("tool-result-pruner", &[]),
+    // dsh `workflow-ptc` / `tool-workflow` (the workflow rows; fr has no
+    // workflow engine, the rows are disabled or absent in every list).
+    ("workflow-ptc", &[]),
+    ("tool-workflow", &[]),
+];
+
+/// The fr tool names one preset row's `config` gates off (the dsh
+/// `tool-fs` row's `read`/`readImage`/`write`/`edit` booleans; the
+/// minimal list is the only one that sets them today).
+fn row_config_disabled_tools(row: &Value) -> Vec<&'static str> {
+    let mut disabled = Vec::new();
+    let config = row.get("config");
+    let flag = |key: &str| {
+        config
+            .and_then(|config| config.get(key))
+            .and_then(Value::as_bool)
+    };
+    // A `false` gate removes the face; an absent key keeps it (the dsh
+    // tool-fs defaults all four to present).
+    if flag("read") == Some(false) {
+        disabled.push("read");
+    }
+    if flag("readImage") == Some(false) {
+        disabled.push("read_image");
+    }
+    if flag("write") == Some(false) {
+        disabled.push("write");
+    }
+    if flag("edit") == Some(false) {
+        disabled.push("edit");
+    }
+    disabled
+}
+
+/// The `sampleOverCapGlobResults` fact one row's config carries (the dsh
+/// `tool-fs-search` row; the executor's caps face).
+#[must_use]
+fn row_sample_over_cap(row: &Value) -> Option<bool> {
+    row.get("config")?
+        .get("sampleOverCapGlobResults")
+        .and_then(Value::as_bool)
+}
+
+/// One preset's per-session behavior plan: the allow list over the
+/// inherited global layer, the presentation mode override, and the
+/// search caps overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolPlan {
+    /// The global tool names the session keeps (the intersection face;
+    /// every other inherited global is masked).
+    pub allow: Vec<String>,
+    /// The presentation mode the preset declares (`None` keeps the
+    /// deployment default).
+    pub mode: Option<&'static str>,
+    /// The `sampleOverCapGlobResults` fact the search row carries
+    /// (`None` keeps the baked caps).
+    pub sample_over_cap: Option<bool>,
+}
+
+/// Compiles one preset's plugins list into the session plan.
+///
+/// Walk the rows (groups recurse), skip `disabled` rows, union the
+/// mapped tool names minus the row-config gates, take the last
+/// presentation row, and take the search row's caps fact.
+#[must_use]
+pub fn tool_plan(plugins: &Value) -> ToolPlan {
+    let mut plan = ToolPlan {
+        allow: Vec::new(),
+        mode: None,
+        sample_over_cap: None,
+    };
+    walk_rows(plugins, &mut plan);
+    plan.allow.sort();
+    plan.allow.dedup();
+    plan
+}
+
+/// Recurses one plugins list into the plan (the dsh `group` rows carry
+/// their children under `config`).
+fn walk_rows(plugins: &Value, plan: &mut ToolPlan) {
+    let Some(rows) = plugins.as_array() else {
+        return;
+    };
+    for row in rows {
+        let Some(entry) = row.as_object() else {
+            continue;
+        };
+        if entry.get("disabled").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        // Group rows recurse into their nested list (the dsh
+        // `cordis:group` shape).
+        if entry.get("group").and_then(Value::as_bool) == Some(true) {
+            if let Some(config) = entry.get("config") {
+                walk_rows(config, plan);
+            }
+            continue;
+        }
+        // The presentation row (the synthetic name; the dsh
+        // `agent-tool-presentation` row).
+        if name == PRESENTATION_PLUGIN_NAME || id == "tool-presentation" {
+            if let Some(mode) = row.get("config").and_then(|config| config.get("mode")) {
+                plan.mode = match mode.as_str() {
+                    Some("ptc") => Some("ptc"),
+                    Some("native") => Some("native"),
+                    _ => plan.mode,
+                };
+            }
+            continue;
+        }
+        // The search row's caps fact rides the fr-tools-builtin rows
+        // (either the plain name or the id).
+        if name == BUILTIN_PLUGIN_NAME && id == "tool-fs-search" {
+            plan.sample_over_cap = row_sample_over_cap(row);
+        }
+        // The delegation rows' tool follows the row config (`toolName`):
+        // the row id carries the fork mapping (tool-subagent-fork →
+        // subagent_fork via the table), and a customized `toolName`
+        // config names the delegation tool — an unmapped custom name
+        // would make the whole restriction refuse, so read it.
+        if name == SUBAGENT_PLUGIN_NAME
+            && id != "tool-subagent-fork"
+            && let Some(tool_name) = row
+                .get("config")
+                .and_then(|config| config.get("toolName"))
+                .and_then(Value::as_str)
+        {
+            plan.allow.push(tool_name.to_owned());
+            continue;
+        }
+        // The mapped tool names: the table lookup keys on the dsh row id
+        // first (the fr lists keep the dsh ids), falling back to the
+        // synthetic plugin names the restored rows carry. A row with no
+        // mapping contributes nothing (the compaction/session rows).
+        let mapped: RowTools = PRESET_TOOLS
+            .iter()
+            .find(|(row_id, _)| *row_id == id.as_str())
+            .map(|(_, tools)| *tools)
+            .or_else(|| match name.as_str() {
+                CORDIS_PLUGIN_NAME => Some(&["cordis_inspect_list", "cordis_inspect_query"][..]),
+                _ => None,
+            })
+            .unwrap_or(&[]);
+        let disabled: Vec<&str> = row_config_disabled_tools(row);
+        for tool in mapped {
+            if !disabled.contains(tool) {
+                plan.allow.push((*tool).to_owned());
+            }
+        }
+    }
+}
+
+/// Applies one preset's plan over the wire faces (the executor's write
+/// chain).
+///
+/// The faces: the restriction, the presentation mode, and the search
+/// caps. Each face is a fire-and-forget require whose failure is a
+/// stderr-visible diagnostic, never a selection blocker — the durable
+/// selection record already committed, so a tools-fabric hiccup must not
+/// orphan it (the dsh mount's audit-throw face lands here as the
+/// session's preset being partially applied, which the next mount
+/// repairs idempotently).
+///
+/// The payload shapes are the fr-tools/builtin service faces; `link` is
+/// the executor's copied host vtable.
+#[must_use]
+pub fn apply_plan(
+    link: &crate::plugin_shell::HostLink,
+    agent: &str,
+    plan: &ToolPlan,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    // The restriction: one allow list over the inherited globals.
+    let restrict = json!({
+        "agent": agent,
+        "allow": plan.allow,
+    });
+    if let Err(error) = require_tools(link, fr_wire::services::tools::METHOD_RESTRICT, &restrict) {
+        failures.push(format!("restrict: {error}"));
+    }
+    // The presentation mode (only when the preset declares one).
+    // `replace` is the re-selection face: re-selecting a different preset
+    // is a new composition, so the old mode lifts instead of refusing
+    // (a preset without a mode row leaves a prior declaration standing —
+    // the wire arm's replace clears it only on a new declaration, so the
+    // executor also clears a stale mode when the plan declares none).
+    if let Some(mode) = plan.mode {
+        let present = json!({ "agent": agent, "mode": mode, "replace": true });
+        if let Err(error) =
+            require_tools(link, fr_wire::services::tools::METHOD_PRESENT_AS, &present)
+        {
+            failures.push(format!("presentAs: {error}"));
+        }
+    }
+    // The search caps (only when the preset row carries the fact).
+    if let Some(sample) = plan.sample_over_cap {
+        let caps = json!({
+            "agent": agent,
+            "sampleOverCapGlobResults": sample,
+        });
+        if let Err(error) = link.require(
+            fr_wire::services::builtin::SERVICE_NAME,
+            fr_wire::services::builtin::METHOD_SEARCH_CAPS,
+            serde_json::to_vec(&caps).unwrap_or_default().as_slice(),
+        ) {
+            failures.push(format!("searchCaps: {error}"));
+        }
+    }
+    failures
+}
+
+/// One tools-fabric require over the copied vtable (the JSON encode +
+/// fire-and-forget shape; the reply is informational).
+fn require_tools(
+    link: &crate::plugin_shell::HostLink,
+    method: u32,
+    payload: &Value,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
+    link.require(fr_wire::services::tools::SERVICE_NAME, method, &bytes)
+        .map(|_| ())
+}
+
+/// The driver-mount face (the dsh `composeAgent` setup's
+/// `presets.mount`).
+///
+/// Resolves the session's selected preset from the `agentPreset`
+/// projection and applies its plan idempotently. Called at every
+/// session-driver creation, so a resumed session re-mounts after a
+/// process restart (the dsh per-instantiation mount face). Absent
+/// projections and unknown ids degrade to the plain native session —
+/// every legacy session (no preset recorded) must boot unchanged.
+///
+/// Returns the diagnostics (empty on success; each entry is a
+/// stderr-visible line the operator reads).
+pub fn mount_for_session(
+    link: &crate::plugin_shell::HostLink,
+    agent: &str,
+    registry: &Registry,
+) -> Vec<String> {
+    // The projection read rides the executor's own seams.
+    let Some(selected) = read_agent_preset(link, agent) else {
+        return Vec::new();
+    };
+    let Ok(definition) = registry.resolve(Some(selected.as_str())) else {
+        return vec![format!(
+            "agent-preset: session \"{agent}\" names unknown preset \"{selected}\"; mounting skipped"
+        )];
+    };
+    // The broken guard rides the select face; the mount enforces the
+    // same judgment. A broken definition (failed entry audit, duplicate
+    // id) compiles to a degenerate plan — an empty allow list would
+    // strip every global tool from the session, so refuse the mount the
+    // way select refuses the selection.
+    if let Some(broken) = &definition.broken {
+        return vec![format!(
+            "agent-preset: session \"{agent}\" names broken preset \"{selected}\" ({broken}); mounting skipped"
+        )];
+    }
+    let plan = tool_plan(&definition.plugins);
+    apply_plan(link, agent, &plan)
+}
+
+/// The mount reply's projection read (the public wrapper; the reply
+/// names the preset so the driver logs what a session runs under).
+#[must_use]
+pub fn read_agent_preset_public(
+    link: &crate::plugin_shell::HostLink,
+    agent: &str,
+) -> Option<String> {
+    read_agent_preset(link, agent)
+}
+
+/// Reads one session's `agentPreset` projection (the selection record's
+/// state face).
+fn read_agent_preset(link: &crate::plugin_shell::HostLink, agent: &str) -> Option<String> {
+    let payload = json!({ "id": agent, "key": crate::plugin_shell::AGENT_PRESET_KEY });
+    let bytes = serde_json::to_vec(&payload).ok()?;
+    let reply = link
+        .require(
+            fr_wire::services::session_projections::SERVICE_NAME,
+            fr_wire::services::session_projections::METHOD_STATE_OF,
+            &bytes,
+        )
+        .ok()?;
+    let parsed: Value = serde_json::from_slice(&reply).ok()?;
+    parsed
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|state| !state.is_empty())
+        .map(str::to_owned)
+}
+
+/// The four preset ids the executor's consistency tests walk (the dsh
+/// web-app roster).
+pub const PRESET_IDS: [&str; 4] = ["standard", "ptc", "minimal", "cordis"];
+
+/// The consistency pin's raw material: one definition's plan (tests read
+/// through the registry's `set_for_test` shell).
+#[must_use]
+pub fn plan_of(definition: &PresetDefinition) -> ToolPlan {
+    tool_plan(&definition.plugins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PRESENTATION_PLUGIN_NAME, PRESET_IDS, ToolPlan, tool_plan};
+    use serde_json::{Value, json};
+
+    /// The four dsh preset lists as the fr presets.yml composes them
+    /// (the registry's readDocument payloads; the test reads the same
+    /// rows the production registry serves).
+    fn plugins_of(preset: &str) -> Value {
+        let yaml = include_str!("../../fr-config/src/bundles/web/presets.yml");
+        let rows: Vec<Value> = serde_yaml_ng::from_str(yaml).expect("presets parse");
+        for layer in &rows {
+            let Some(entries) = layer.get("insert").and_then(Value::as_array) else {
+                continue;
+            };
+            for entry in entries {
+                let id = entry.get("config").and_then(|config| config.get("id"));
+                if id.and_then(Value::as_str) == Some(preset) {
+                    return entry["config"]["plugins"].clone();
+                }
+            }
+        }
+        panic!("preset {preset} not found in the bundle");
+    }
+
+    #[test]
+    fn standard_allow_is_the_row_driven_26() {
+        let plan = tool_plan(&plugins_of("standard"));
+        let expected: Vec<String> = [
+            "bash",
+            "pwsh",
+            "read",
+            "write",
+            "edit",
+            "read_image",
+            "glob",
+            "grep",
+            "job_output",
+            "job_list",
+            "job_kill",
+            "schedule_create",
+            "schedule_list",
+            "schedule_delete",
+            "schedule_update",
+            "get_goal",
+            "create_goal",
+            "update_goal",
+            "exit_plan_mode",
+            "subagent",
+            "subagent_fork",
+            "send_message",
+            "interrupt_agent",
+            "list_agents",
+            "ask_user_question",
+            "todo_write",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        // The plan sorts and dedups (the compiled-set face; the row
+        // order is the dsh list's, the allow list is a set).
+        let mut expected_sorted = expected;
+        expected_sorted.sort();
+        assert_eq!(plan.allow, expected_sorted, "the standard allow set drifts");
+        assert_eq!(plan.mode, None);
+        assert_eq!(plan.sample_over_cap, Some(false));
+    }
+
+    #[test]
+    fn ptc_declares_the_ptc_mode_and_the_same_allow() {
+        let plan = tool_plan(&plugins_of("ptc"));
+        assert_eq!(plan.mode, Some("ptc"), "the ptc preset's whole payload");
+        assert_eq!(plan.sample_over_cap, Some(false));
+        // Same row face as standard minus nothing (the dsh lists agree
+        // on the tool rows).
+        let standard = tool_plan(&plugins_of("standard"));
+        assert_eq!(plan.allow, standard.allow);
+    }
+
+    #[test]
+    fn minimal_allow_is_read_image_only() {
+        let plan = tool_plan(&plugins_of("minimal"));
+        assert_eq!(plan.allow, vec!["read_image".to_owned()]);
+        assert_eq!(plan.mode, None);
+        assert_eq!(plan.sample_over_cap, None, "minimal lists no search row");
+    }
+
+    #[test]
+    fn cordis_adds_the_inspect_pair() {
+        let plan = tool_plan(&plugins_of("cordis"));
+        let standard = tool_plan(&plugins_of("standard"));
+        assert!(
+            plan.allow
+                .iter()
+                .all(|name| standard.allow.contains(name) || name.starts_with("cordis_inspect"))
+        );
+        assert_eq!(
+            plan.allow
+                .iter()
+                .filter(|name| name.starts_with("cordis_inspect"))
+                .count(),
+            2,
+            "both inspect tools ride the tool-cordis row"
+        );
+        assert_eq!(plan.mode, None);
+        assert_eq!(plan.sample_over_cap, Some(false), "the §1.4 caps fix");
+    }
+
+    /// The frozen fr registration set: the 33 builtin names
+    /// `register_tools_enumerates_the_baked_section_17_names` pins
+    /// (31 baked + the inspect pair) PLUS the five fr-subagent names
+    /// (`subagent`, `subagent_fork`, `send_message`, `interrupt_agent`,
+    /// `list_agents`) that register from fr-subagent — the builtin
+    /// enumeration deliberately never covers that family. The cross-check
+    /// is two-sided: the builtin test pins the builtin half against its
+    /// registrations; this pin holds the union against the executor's
+    /// mappings (a rename on either producer turns the union stale and
+    /// this test red via the plan compilation reading the bundle).
+    const FROZEN_REGISTRATION_SET: [&str; 38] = [
+        "ask_user_question",
+        "bash",
+        "cordis_inspect_list",
+        "cordis_inspect_query",
+        "create_goal",
+        "edit",
+        "exit_plan_mode",
+        "get_goal",
+        "glob",
+        "grep",
+        "job_kill",
+        "job_list",
+        "job_output",
+        "present",
+        "pwsh",
+        "read",
+        "read_image",
+        "web_fetch",
+        "web_search",
+        "working_directory",
+        "write",
+        "schedule_create",
+        "schedule_delete",
+        "schedule_list",
+        "schedule_update",
+        "session_event_read",
+        "session_event_search",
+        "session_event_trace",
+        "session_search",
+        "session_trace",
+        "skill",
+        "subagent",
+        "subagent_fork",
+        "send_message",
+        "interrupt_agent",
+        "list_agents",
+        "todo_write",
+        "update_goal",
+    ];
+
+    #[test]
+    fn every_mapped_name_is_a_real_registration() {
+        // The consistency pin (the design doc's Phase C 钉测): every
+        // allow name a preset compiles to must be a real registration
+        // (a new tool registered but unmapped silently starves every
+        // preset session; a mapped name that never registers would make
+        // the restriction refuse at mount).
+        for id in PRESET_IDS {
+            let plan = tool_plan(&plugins_of(id));
+            assert!(!plan.allow.is_empty(), "{id} compiles to an empty allow");
+            for name in &plan.allow {
+                assert!(
+                    FROZEN_REGISTRATION_SET.contains(&name.as_str()),
+                    "{id} allows {name}, which the fr-tools-builtin registration set does not carry"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_row_contributes_nothing() {
+        let plugins = json!([
+            {"id": "tool-fs", "name": "fr-tools", "disabled": true},
+            {"id": "tool-bash", "name": "fr-shell"},
+        ]);
+        let plan = tool_plan(&plugins);
+        assert_eq!(plan.allow, vec!["bash".to_owned()]);
+    }
+
+    #[test]
+    fn a_group_rows_children_recurse() {
+        let plugins = json!([
+            {
+                "id": "compaction",
+                "name": "cordis:group",
+                "group": true,
+                "isolate": {"compaction": true},
+                "config": [
+                    {"id": "compaction-basic", "name": "fr-compaction"},
+                ],
+            },
+            {"id": "tool-todo", "name": "fr-tools-builtin"},
+        ]);
+        let plan = tool_plan(&plugins);
+        assert_eq!(plan.allow, vec!["todo_write".to_owned()]);
+    }
+
+    #[test]
+    fn the_fs_row_config_gates_the_four_faces() {
+        let plugins = json!([
+            {
+                "id": "tool-fs",
+                "name": "fr-tools",
+                "config": {"read": false, "readImage": true, "write": false, "edit": false},
+            },
+        ]);
+        let plan = tool_plan(&plugins);
+        assert_eq!(plan.allow, vec!["read_image".to_owned()]);
+    }
+
+    #[test]
+    fn the_presentation_row_is_the_mode_face_not_a_tool() {
+        let plugins = json!([
+            {"id": "tool-presentation", "name": PRESENTATION_PLUGIN_NAME, "config": {"mode": "ptc"}},
+            {"id": "tool-todo", "name": "fr-tools-builtin"},
+        ]);
+        let plan = tool_plan(&plugins);
+        assert_eq!(plan.mode, Some("ptc"));
+        assert_eq!(plan.allow, vec!["todo_write".to_owned()]);
+    }
+
+    #[test]
+    fn a_broken_list_compiles_to_an_empty_plan() {
+        let plan = tool_plan(&Value::Null);
+        assert_eq!(
+            plan,
+            ToolPlan {
+                allow: Vec::new(),
+                mode: None,
+                sample_over_cap: None
+            }
+        );
+    }
+}

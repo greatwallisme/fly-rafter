@@ -1888,6 +1888,7 @@ dependencies = [
  "fr-schema",
  "fr-session",
  "fr-session-projection-cache",
+ "fr-tools",
  "fr-wire",
  "html-to-markdown-rs",
  "image",

@@ -12,12 +12,13 @@ use serde_json::{Value, json};
 use crate::definition::{DefineTool, ToolDefinition, ToolOutput};
 use crate::presentation::ToolCallView;
 use crate::registry::{
-    ApprovalOutcome, ApprovalSeam, ToolExecuteOutcome, ToolRegistry, ToolsEmitter,
+    ApprovalOutcome, ApprovalSeam, ToolExecuteOutcome, ToolRegistration, ToolRegistry,
+    ToolRestriction, ToolsEmitter,
 };
 use crate::signal::ToolSignal;
 use crate::types::{
-    PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionInput, ToolExecutionMode,
-    ToolExecutionResult, ToolPresentationMode, ToolResult, text_content,
+    PostToolDecision, PreToolDecision, RUN_CODE_NAME, ToolExecution, ToolExecutionInput,
+    ToolExecutionMode, ToolExecutionResult, ToolPresentationMode, ToolResult, text_content,
 };
 
 /// Records registry notifications.
@@ -75,7 +76,7 @@ fn echo_tool(name: &str) -> Arc<dyn ToolDefinition> {
         description: "echo the value".to_owned(),
         parameters: json!({"value": {"type": "string", "required": true}}),
         output_schema: json!({"type": "string"}),
-        render: Arc::new(|_args: &Value, value: &Value| {
+        render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
             text_content(value.as_str().unwrap_or_default())
         }),
         presentation_meta: None,
@@ -173,7 +174,7 @@ fn echo_tool_fields(name: &str) -> DefineTool {
         description: "echo the value".to_owned(),
         parameters: json!({"value": {"type": "string", "required": true}}),
         output_schema: json!({"type": "string"}),
-        render: Arc::new(|_args: &Value, value: &Value| {
+        render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
             text_content(value.as_str().unwrap_or_default())
         }),
         presentation_meta: None,
@@ -189,12 +190,285 @@ fn echo_tool_fields(name: &str) -> DefineTool {
 }
 
 #[test]
-fn restrict_is_scoped_only() {
+fn restrict_requires_a_scope() {
     let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    registry.register(echo_tool("echo")).expect("register");
     assert_eq!(
-        registry.restrict().unwrap_err().to_string(),
+        registry
+            .restrict(
+                "",
+                ToolRestriction {
+                    allow: None,
+                    deny: None
+                }
+            )
+            .unwrap_err()
+            .to_string(),
         "tools.restrict() requires a scoped context (agent.ctx): a context-global restriction would mask every agent — deny the tool for the intended agent instead"
     );
+}
+
+/// Registers `echo`, `alpha`, and `beta` globally. The registrations ride
+/// back with the registry because a `ToolRegistration` unregisters its tool
+/// when dropped.
+fn three_tool_registry() -> (Arc<ToolRegistry>, Vec<ToolRegistration>) {
+    let registry = ToolRegistry::new(ToolPresentationMode::Native, Arc::new(Recorder::default()));
+    let kept = ["echo", "alpha", "beta"]
+        .into_iter()
+        .map(|name| registry.register(echo_tool(name)).expect("register"))
+        .collect();
+    (registry, kept)
+}
+
+/// The visible tool names for one agent, in registration order.
+fn visible_names(registry: &ToolRegistry, agent: Option<&str>) -> Vec<String> {
+    registry
+        .visible_tools_for(agent)
+        .iter()
+        .map(|definition| definition.name().to_owned())
+        .collect()
+}
+
+#[test]
+fn restrict_rejects_an_empty_filter() {
+    let (registry, _kept) = three_tool_registry();
+    assert_eq!(
+        registry
+            .restrict(
+                "s1",
+                ToolRestriction {
+                    allow: None,
+                    deny: None
+                }
+            )
+            .unwrap_err()
+            .to_string(),
+        "tools.restrict({}) is a no-op: pass `allow` and/or `deny` (an empty filter is almost always a materialized-empty-config bug)"
+    );
+}
+
+#[test]
+fn restrict_rejects_the_reserved_transport_name() {
+    let (registry, _kept) = three_tool_registry();
+    assert_eq!(
+        registry
+            .restrict(
+                "s1",
+                ToolRestriction {
+                    allow: None,
+                    deny: Some(vec![RUN_CODE_NAME.to_owned()]),
+                },
+            )
+            .unwrap_err()
+            .to_string(),
+        "tools.restrict() cannot name reserved PTC mode presentation transport \"run_code\"; restrict end-capability tools instead"
+    );
+}
+
+#[test]
+fn restrict_rejects_unknown_global_names() {
+    let (registry, _kept) = three_tool_registry();
+    assert_eq!(
+        registry
+            .restrict(
+                "s1",
+                ToolRestriction {
+                    allow: Some(vec![
+                        "echo".to_owned(),
+                        "nope".to_owned(),
+                        "zilch".to_owned()
+                    ]),
+                    deny: None,
+                },
+            )
+            .unwrap_err()
+            .to_string(),
+        "tools.restrict() names unknown global tools \"nope\", \"zilch\"; known global tools: alpha, beta, echo"
+    );
+}
+
+#[test]
+fn no_restriction_keeps_every_tool_visible() {
+    let (registry, _kept) = three_tool_registry();
+    assert_eq!(
+        visible_names(&registry, Some("s1")),
+        vec!["echo", "alpha", "beta"]
+    );
+}
+
+#[test]
+fn an_allow_list_keeps_only_the_named_tools() {
+    let (registry, _kept) = three_tool_registry();
+    let _guard = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(vec!["echo".to_owned(), "beta".to_owned()]),
+                deny: None,
+            },
+        )
+        .expect("restrict");
+    assert_eq!(visible_names(&registry, Some("s1")), vec!["echo", "beta"]);
+    // Another session keeps the full surface.
+    assert_eq!(
+        visible_names(&registry, Some("s2")),
+        vec!["echo", "alpha", "beta"]
+    );
+    // The execution path agrees with the visibility path.
+    assert!(registry.get_for(Some("s1"), "alpha").is_none());
+    assert!(registry.get_for(Some("s1"), "beta").is_some());
+    let listed: Vec<String> = registry
+        .listed_tools_for(Some("s1"))
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(listed, vec!["echo", "beta"]);
+}
+
+#[test]
+fn an_empty_allow_list_hides_every_global() {
+    let (registry, _kept) = three_tool_registry();
+    let _guard = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(Vec::new()),
+                deny: None,
+            },
+        )
+        .expect("restrict");
+    assert_eq!(visible_names(&registry, Some("s1")), Vec::<String>::new());
+    assert!(registry.get_for(Some("s1"), "echo").is_none());
+}
+
+#[test]
+fn a_deny_list_removes_only_the_named_tools() {
+    let (registry, _kept) = three_tool_registry();
+    let _guard = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: None,
+                deny: Some(vec!["alpha".to_owned()]),
+            },
+        )
+        .expect("restrict");
+    assert_eq!(visible_names(&registry, Some("s1")), vec!["echo", "beta"]);
+}
+
+#[test]
+fn restrictions_intersect() {
+    let (registry, _kept) = three_tool_registry();
+    let _first = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(vec!["echo".to_owned(), "alpha".to_owned()]),
+                deny: None,
+            },
+        )
+        .expect("restrict");
+    let _second = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(vec!["echo".to_owned(), "beta".to_owned()]),
+                deny: None,
+            },
+        )
+        .expect("restrict");
+    assert_eq!(visible_names(&registry, Some("s1")), vec!["echo"]);
+}
+
+#[test]
+fn a_scoped_registration_survives_its_own_filter() {
+    let (registry, _kept) = three_tool_registry();
+    let _own = registry
+        .register_scoped("s1", echo_tool("scoped_tool"))
+        .expect("register scoped");
+    let _guard = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(vec!["echo".to_owned()]),
+                deny: None,
+            },
+        )
+        .expect("restrict");
+    // The session's own registration is outside its capability filter and
+    // keeps the overlay-first order (own registration, then globals).
+    assert_eq!(
+        visible_names(&registry, Some("s1")),
+        vec!["scoped_tool", "echo"]
+    );
+    assert!(registry.get_for(Some("s1"), "scoped_tool").is_some());
+}
+
+#[test]
+fn dropping_the_restriction_restores_the_surface() {
+    let (registry, _kept) = three_tool_registry();
+    let guard = registry
+        .restrict(
+            "s1",
+            ToolRestriction {
+                allow: Some(vec!["echo".to_owned()]),
+                deny: None,
+            },
+        )
+        .expect("restrict");
+    assert_eq!(visible_names(&registry, Some("s1")), vec!["echo"]);
+    drop(guard);
+    assert_eq!(
+        visible_names(&registry, Some("s1")),
+        vec!["echo", "alpha", "beta"]
+    );
+}
+
+#[test]
+fn present_as_requires_a_scope() {
+    let (registry, _kept) = three_tool_registry();
+    assert_eq!(
+        registry
+            .present_as("", ToolPresentationMode::Ptc)
+            .unwrap_err()
+            .to_string(),
+        "tools.presentAs() requires a scoped context (agent.ctx): a context-global presentation is the `mode` config field on the tools row"
+    );
+}
+
+#[test]
+fn present_as_pins_one_mode_per_scope() {
+    let (registry, _kept) = three_tool_registry();
+    let guard = registry
+        .present_as("s1", ToolPresentationMode::Ptc)
+        .expect("present");
+    assert_eq!(registry.mode_for(Some("s1")), ToolPresentationMode::Ptc);
+    assert_eq!(registry.mode_for(Some("s2")), ToolPresentationMode::Native);
+    assert_eq!(
+        registry
+            .present_as("s1", ToolPresentationMode::Native)
+            .unwrap_err()
+            .to_string(),
+        "tools.presentAs(\"native\") conflicts with \"ptc\" already declared for this scope; one composition selects one presentation"
+    );
+    drop(guard);
+    assert_eq!(registry.mode_for(Some("s1")), ToolPresentationMode::Native);
+}
+
+#[test]
+fn two_sessions_in_one_registry_present_differently() {
+    let (registry, _kept) = three_tool_registry();
+    registry.set_ptc_transport(Some(echo_transport()));
+    let _ptc = registry
+        .present_as("s1", ToolPresentationMode::Ptc)
+        .expect("present");
+    // A ptc session collapses model-direct calls; a nested dispatch passes.
+    assert!(registry.collapses_for(Some("s1"), "echo", false));
+    assert!(!registry.collapses_for(Some("s1"), "echo", true));
+    assert!(!registry.collapses_for(Some("s2"), "echo", false));
+    // A native session in the same registry sees no transport.
+    assert!(registry.get_for(Some("s2"), RUN_CODE_NAME).is_none());
+    assert!(registry.get_for(Some("s1"), RUN_CODE_NAME).is_some());
 }
 
 #[test]
@@ -770,7 +1044,7 @@ fn wire_schemas_follow_mode() {
 
 /// A transport-shaped definition carrying the reserved name (the Phase 17
 /// runtime installs the real one).
-fn echo_transport() -> Arc<dyn ToolDefinition> {
+pub fn echo_transport() -> Arc<dyn ToolDefinition> {
     struct Transport {
         parameters: Value,
         output: ToolOutput,
@@ -802,7 +1076,7 @@ fn echo_transport() -> Arc<dyn ToolDefinition> {
         parameters: json!({"program": {"type": "string", "required": true}}),
         output: ToolOutput {
             schema: json!({"type": "string"}),
-            render: Arc::new(|_args: &Value, value: &Value| {
+            render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
                 text_content(value.as_str().unwrap_or_default())
             }),
             presentation_meta: None,

@@ -103,6 +103,45 @@ pub const fn baked_caps() -> SearchCaps {
     }
 }
 
+/// The per-session search-cap overlay (dsh `caps`, keyed by session).
+///
+/// dsh resolves `caps` once per plugin activation; here the overlay is
+/// keyed by session so one process can serve sessions under different
+/// presets — the `sample-over-cap-glob-results` axis is the one a preset
+/// row varies today. A session with no entry runs the baked caps.
+#[derive(Debug, Default)]
+pub struct SearchCapOverlays {
+    by_session: std::sync::Mutex<std::collections::HashMap<String, bool>>,
+}
+
+impl SearchCapOverlays {
+    /// Records one session's `sample-over-cap-glob-results` choice.
+    pub fn set_sample_over_cap(&self, session: &str, sample_over_cap: bool) {
+        let mut map = self
+            .by_session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(session.to_owned(), sample_over_cap);
+    }
+
+    /// The caps one session runs under: the baked caps with the session's
+    /// `sample-over-cap-glob-results` overlay applied.
+    #[must_use]
+    pub fn caps_for(&self, agent: Option<&str>) -> SearchCaps {
+        let mut caps = baked_caps();
+        if let Some(agent) = agent {
+            let map = self
+                .by_session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(sample) = map.get(agent) {
+                caps.sample_over_cap_glob_results = *sample;
+            }
+        }
+        caps
+    }
+}
+
 /// The execution identity one search body runs through (the fr-side
 /// shape of the dsh `ToolExecution` fields the bodies consume).
 #[derive(Debug, Clone)]
@@ -599,6 +638,53 @@ impl SearchExec {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The description a session sees matches the over-cap page its caps
+    /// select, so the model never reads wording that disagrees with the
+    /// render (the fr analog of dsh composing a glob instance per preset).
+    #[test]
+    fn glob_describe_tracks_the_session_caps() {
+        let overlays = SearchCapOverlays::default();
+        overlays.set_sample_over_cap("sampled", true);
+        let sampled = crate::schema::glob_description(
+            overlays
+                .caps_for(Some("sampled"))
+                .sample_over_cap_glob_results,
+        );
+        let head = crate::schema::glob_description(
+            overlays.caps_for(Some("head")).sample_over_cap_glob_results,
+        );
+        assert!(sampled.contains("is sampled across top-level entries"));
+        assert!(head.contains("keeps the first paths"));
+        assert_ne!(sampled, head);
+    }
+
+    /// Two sessions under different presets resolve different over-cap glob
+    /// pages from one process-wide overlay table (the preset axis a
+    /// `sample-over-cap-glob-results` row varies).
+    #[test]
+    fn cap_overlays_are_per_session() {
+        let overlays = SearchCapOverlays::default();
+        overlays.set_sample_over_cap("ptc-session", true);
+        assert!(
+            overlays
+                .caps_for(Some("ptc-session"))
+                .sample_over_cap_glob_results
+        );
+        // An unrecorded session runs the baked caps (false).
+        assert!(
+            !overlays
+                .caps_for(Some("standard-session"))
+                .sample_over_cap_glob_results
+        );
+        // The agent-less (global) view also runs the baked caps.
+        assert!(!overlays.caps_for(None).sample_over_cap_glob_results);
+        // The overlay touches only its own axis.
+        let baked = baked_caps();
+        let overlaid = overlays.caps_for(Some("ptc-session"));
+        assert_eq!(overlaid.glob_max_results, baked.glob_max_results);
+        assert_eq!(overlaid.grep_max_matches, baked.grep_max_matches);
+    }
 
     /// The tool name rides the frame.
     #[test]

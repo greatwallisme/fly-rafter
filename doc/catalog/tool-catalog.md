@@ -6,7 +6,7 @@
 >
 > Dormant plugin rows (`lsp`) are not listed; a deployment patch enables them (PRD 19.2 条 55).
 
-Tools: 36.
+Tools: 38.
 
 ## `bash`
 
@@ -396,6 +396,27 @@ Load the full instructions for a skill. Call it before acting on a task that nam
 | `name` | string | 是 | — | — | The exact skill name from the available skills list. |
 
 输出 schema 顶层键：name, provider, resourceBase, content。
+
+## `cordis_inspect_list`
+
+List every Cordis Inspect Provider currently known to the Host, including local Host Providers and the latest manifests synchronized from the Client. Each entry includes its platform, purpose, read-only methods, and input/output schemas. Call this Tool before writing or configuring a plugin, then select the provider and method for cordis_inspect_query from its result. Do not guess names or treat an Inspect method as a business Service that Plugin code can call.
+
+该工具没有输入参数。
+
+输出 schema：有。
+
+## `cordis_inspect_query`
+
+Run a read-only query declared by an Inspect Provider. platform, provider, and method must come from cordis_inspect_list, and input must satisfy that method's schema. Use this Tool before writing plugin code to read exact Service methods, Event modes, plugin Config schemas, Tool schemas, theme tokens, or live Slot trees and props. Host queries run locally. A Client query waits for the first valid page response within the configured timeout; otherwise it reports a Client failure or asks you to reconnect and retry. This Tool cannot invoke business Service methods or modify the runtime.
+
+| 参数 | 类型 | 必填 | 默认 | 枚举 | 说明 |
+|---|---|---|---|---|---|
+| `platform` | string | 是 | — | host, client | Runtime platform that owns the Provider. |
+| `provider` | string | 是 | — | — | Exact Provider ID returned by cordis_inspect_list. |
+| `method` | string | 是 | — | — | Exact method name declared by the Provider manifest. |
+| `input` | json | 否 | — | — | Optional query input; it must satisfy the method input schema. |
+
+输出 schema：有。
 
 ## `subagent`
 

@@ -14,10 +14,16 @@ use serde_json::{Value, json};
 
 use crate::tools::BodyError;
 
-/// The baked gate: the dsh base bundle mounts neither `tool-cordis`
-/// tool (web-app/desktop compositions only — the Q16f-B baked-off
-/// ruling).
-pub const BAKED_CORDIS_INSPECT: bool = false;
+/// The baked gate for the inspect pair (the dsh web-app composition's
+/// `tool-cordis` rows; the Q16f-B base-bundle-off ruling).
+///
+/// The 2026-11-29 preset-mode slice flips the gate on: the cordis
+/// preset's row is now honored by the preset executor's allow table, so
+/// the pair registers globally and the preset restriction masks it for
+/// non-cordis sessions (the dsh per-session face via the fr restriction
+/// mechanism). The honest empty-registry semantics stay unchanged
+/// (PRD 19.2 条 27).
+pub const BAKED_CORDIS_INSPECT: bool = true;
 
 /// The inspect registry (dsh `cordisInspect`): the provider table
 /// keyed by manifest id. The fr composition registers no providers in

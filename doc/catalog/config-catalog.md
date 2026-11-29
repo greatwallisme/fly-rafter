@@ -47,7 +47,7 @@ Plugins: 43.
 ## `fr-agent-preset`
 
 - 配置行 id：`agent-preset-registry`
-- 出现于 profile：`web`
+- 出现于 profile：`headless`, `tui`, `acp`, `sdk`, `web`
 - dump 状态：`absent`
 
 该行没有 fr-schema 声明（插件按自有契约读取 config）。

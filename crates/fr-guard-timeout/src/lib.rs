@@ -140,7 +140,7 @@ mod tests {
             description: "slow".to_owned(),
             parameters: json!({"value": {"type": "string"}}),
             output_schema: json!({"type": "string"}),
-            render: Arc::new(|_args: &Value, value: &Value| {
+            render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
                 text_content(value.as_str().unwrap_or_default())
             }),
             presentation_meta: None,

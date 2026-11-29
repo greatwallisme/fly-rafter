@@ -33,6 +33,7 @@ use crate::service::METHOD_GREP_PRESENT_RESULT;
 use crate::service::METHOD_GREP_PRESENTATION_META;
 use crate::service::METHOD_GREP_RENDER;
 use crate::service::METHOD_GREP_SPILL;
+use crate::service::{METHOD_GLOB_DESCRIBE, METHOD_SEARCH_CAPS};
 use crate::tools::BodyError;
 use crate::tools::Seams;
 
@@ -47,6 +48,9 @@ pub struct SearchToolDeps<'a> {
     pub seams: &'a dyn Seams,
     /// The CPS pairing stash (the enter/exit token legs).
     pub pending: &'a Mutex<ParkMap>,
+    /// The per-session search-cap overlay (a preset may vary the
+    /// over-cap glob page per session).
+    pub caps: &'a crate::search_core::SearchCapOverlays,
 }
 
 impl std::fmt::Debug for SearchToolDeps<'_> {
@@ -711,7 +715,7 @@ fn glob_execute(
     arguments: &Value,
     exec: &SearchExec,
 ) -> Result<Value, BodyError> {
-    let caps = search_core::baked_caps();
+    let caps = deps.caps.caps_for(exec.agent.as_deref());
     let (pattern, path) = parse_glob_args(arguments).map_err(BodyError::plain)?;
     let run = run(
         deps,
@@ -742,7 +746,7 @@ fn grep_execute(
     arguments: &Value,
     exec: &SearchExec,
 ) -> Result<Value, BodyError> {
-    let caps = search_core::baked_caps();
+    let caps = deps.caps.caps_for(exec.agent.as_deref());
     let (pattern, path, include) = parse_grep_args(arguments).map_err(BodyError::plain)?;
     let run = run(
         deps,
@@ -790,9 +794,12 @@ fn run(
 /// # Errors
 ///
 /// The canonical-value shape refusals (the missing root or paths).
-pub fn render_glob(arguments: &Value, value: &Value) -> Result<Vec<Value>, String> {
+pub fn render_glob(
+    arguments: &Value,
+    value: &Value,
+    caps: &SearchCaps,
+) -> Result<Vec<Value>, String> {
     let _ = arguments;
-    let caps = search_core::baked_caps();
     let root = value
         .get("root")
         .and_then(Value::as_str)
@@ -810,7 +817,7 @@ pub fn render_glob(arguments: &Value, value: &Value) -> Result<Vec<Value>, Strin
         .collect::<Result<Vec<_>, String>>()?;
     Ok(vec![json!({
         "type": "text",
-        "text": render_glob_paths(&paths, &caps, root, None),
+        "text": render_glob_paths(&paths, caps, root, None),
     })])
 }
 
@@ -819,12 +826,15 @@ pub fn render_glob(arguments: &Value, value: &Value) -> Result<Vec<Value>, Strin
 /// # Errors
 ///
 /// The canonical-value shape refusals (the missing match fields).
-pub fn render_grep(arguments: &Value, value: &Value) -> Result<Vec<Value>, String> {
+pub fn render_grep(
+    arguments: &Value,
+    value: &Value,
+    caps: &SearchCaps,
+) -> Result<Vec<Value>, String> {
     let _ = arguments;
-    let caps = search_core::baked_caps();
     let matches = parse_value_matches(value)?;
     let retained = search_core::head_items(matches.iter().cloned(), caps.grep_max_matches);
-    let previewed = retained_preview(&retained, &caps);
+    let previewed = retained_preview(&retained, caps);
     Ok(vec![json!({
         "type": "text",
         "text": format_retained_grep((&previewed, retained.1, retained.2), None),
@@ -879,8 +889,11 @@ fn parse_value_matches(value: &Value) -> Result<Vec<GrepMatch>, String> {
 /// # Errors
 ///
 /// The canonical-value shape refusals (the missing root or paths).
-pub fn presentation_meta_glob(_arguments: &Value, value: &Value) -> Result<Value, String> {
-    let caps = search_core::baked_caps();
+pub fn presentation_meta_glob(
+    _arguments: &Value,
+    value: &Value,
+    caps: &SearchCaps,
+) -> Result<Value, String> {
     let root = value
         .get("root")
         .and_then(Value::as_str)
@@ -896,7 +909,7 @@ pub fn presentation_meta_glob(_arguments: &Value, value: &Value) -> Result<Value
                 .ok_or_else(|| "glob meta requires path strings".to_owned())
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let (items, truncated) = glob_card_page(&paths, &caps, root);
+    let (items, truncated) = glob_card_page(&paths, caps, root);
     Ok(search_views::glob_search_meta(
         (&items, truncated, paths.len()),
         caps.search_meta_max_bytes,
@@ -908,11 +921,14 @@ pub fn presentation_meta_glob(_arguments: &Value, value: &Value) -> Result<Value
 /// # Errors
 ///
 /// The canonical-value shape refusals (the missing match fields).
-pub fn presentation_meta_grep(_arguments: &Value, value: &Value) -> Result<Value, String> {
-    let caps = search_core::baked_caps();
+pub fn presentation_meta_grep(
+    _arguments: &Value,
+    value: &Value,
+    caps: &SearchCaps,
+) -> Result<Value, String> {
     let matches = parse_value_matches(value)?;
     let retained = search_core::head_items(matches.iter().cloned(), caps.grep_max_matches);
-    let previewed = retained_preview(&retained, &caps);
+    let previewed = retained_preview(&retained, caps);
     Ok(search_views::grep_search_meta(
         (&previewed, retained.1, retained.2),
         caps.search_meta_max_bytes,
@@ -944,6 +960,9 @@ pub fn serve(deps: &SearchToolDeps<'_>, method: u32, payload: &[u8]) -> Result<V
         serde_json::from_slice(payload)
             .map_err(|error| format!("builtin-tools payload must be JSON: {error}"))?
     };
+    let caps = deps
+        .caps
+        .caps_for(request.get("agent").and_then(Value::as_str));
     let reply = match method {
         METHOD_GLOB_EXECUTE => {
             return serve_execute(deps, ToolKind::Glob, &request);
@@ -951,13 +970,21 @@ pub fn serve(deps: &SearchToolDeps<'_>, method: u32, payload: &[u8]) -> Result<V
         METHOD_GREP_EXECUTE => {
             return serve_execute(deps, ToolKind::Grep, &request);
         }
-        METHOD_GLOB_RENDER => json!(render_glob(&request["args"], &request["value"])?),
-        METHOD_GREP_RENDER => json!(render_grep(&request["args"], &request["value"])?),
+        METHOD_GLOB_RENDER => json!(render_glob(&request["args"], &request["value"], &caps)?),
+        METHOD_GREP_RENDER => json!(render_grep(&request["args"], &request["value"], &caps)?),
         METHOD_GLOB_PRESENTATION_META => {
-            json!(presentation_meta_glob(&request["args"], &request["value"])?)
+            json!(presentation_meta_glob(
+                &request["args"],
+                &request["value"],
+                &caps
+            )?)
         }
         METHOD_GREP_PRESENTATION_META => {
-            json!(presentation_meta_grep(&request["args"], &request["value"])?)
+            json!(presentation_meta_grep(
+                &request["args"],
+                &request["value"],
+                &caps
+            )?)
         }
         METHOD_GLOB_PRESENT_CALL => present_call_glob(&request["args"]),
         METHOD_GREP_PRESENT_CALL => present_call_grep(&request["args"]),
@@ -966,6 +993,32 @@ pub fn serve(deps: &SearchToolDeps<'_>, method: u32, payload: &[u8]) -> Result<V
         }
         METHOD_GREP_PRESENT_RESULT => {
             present_result_grep(&request["args"], &request["result"]).unwrap_or(Value::Null)
+        }
+        METHOD_GLOB_DESCRIBE => {
+            // The wording a session sees matches the page its caps select.
+            let caps = deps
+                .caps
+                .caps_for(request.get("agent").and_then(Value::as_str));
+            json!({ "description": crate::schema::glob_description(caps.sample_over_cap_glob_results) })
+        }
+        METHOD_SEARCH_CAPS => {
+            // The per-session caps write (the preset executor's
+            // `sampleOverCapGlobResults` face): the payload names the
+            // session and the one dsh row config fact it runs under.
+            let agent = request
+                .get("agent")
+                .and_then(Value::as_str)
+                .filter(|agent| !agent.is_empty())
+                .ok_or_else(|| "search-caps payload requires agent".to_string())?;
+            let sample = request
+                .get("sampleOverCapGlobResults")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    "search-caps payload requires sampleOverCapGlobResults".to_string()
+                })?;
+            deps.caps.set_sample_over_cap(agent, sample);
+            let caps = deps.caps.caps_for(Some(agent));
+            json!({ "agent": agent, "sampleOverCapGlobResults": caps.sample_over_cap_glob_results })
         }
         METHOD_GLOB_SPILL => return serve_spill(deps, ToolKind::Glob, &request),
         METHOD_GREP_SPILL => return serve_spill(deps, ToolKind::Grep, &request),
@@ -1062,9 +1115,12 @@ fn serve_spill(
     };
     let decision = request.get("decision").cloned().unwrap_or(Value::Null);
     let value = accepted_direct_call_value(kind, &call, &result, &decision);
+    let caps = deps
+        .caps
+        .caps_for(call.get("agent").and_then(Value::as_str));
     let content = match kind {
-        ToolKind::Glob => glob_spill_content(deps.seams, &call, value.as_ref()),
-        ToolKind::Grep => grep_spill_content(deps.seams, &call, value.as_ref()),
+        ToolKind::Glob => glob_spill_content(deps.seams, &call, value.as_ref(), &caps),
+        ToolKind::Grep => grep_spill_content(deps.seams, &call, value.as_ref(), &caps),
     };
     let Some(content) = content else {
         // The unchanged decision rides through verbatim.
@@ -1131,9 +1187,9 @@ fn glob_spill_content(
     seams: &dyn Seams,
     call: &Value,
     value: Option<&Value>,
+    caps: &SearchCaps,
 ) -> Option<Vec<Value>> {
     let value = value?;
-    let caps = search_core::baked_caps();
     let root = value.get("root").and_then(Value::as_str)?;
     let paths: Vec<String> = value
         .get("paths")
@@ -1147,7 +1203,7 @@ fn glob_spill_content(
     let exec = spill_exec(call);
     let spill_ref =
         search_core::try_save_formatted_result(seams, &exec, "glob-results.txt", &paths.join("\n"));
-    let text = render_glob_paths(&paths, &caps, root, spill_ref.as_ref());
+    let text = render_glob_paths(&paths, caps, root, spill_ref.as_ref());
     Some(vec![json!({ "type": "text", "text": text })])
 }
 
@@ -1159,9 +1215,9 @@ fn grep_spill_content(
     seams: &dyn Seams,
     call: &Value,
     value: Option<&Value>,
+    caps: &SearchCaps,
 ) -> Option<Vec<Value>> {
     let value = value?;
-    let caps = search_core::baked_caps();
     let matches: Vec<GrepMatch> = value
         .get("matches")
         .and_then(Value::as_array)?
@@ -1207,7 +1263,7 @@ fn grep_spill_content(
         ),
     );
     let retained = search_core::head_items(matches.iter().cloned(), caps.grep_max_matches);
-    let previewed = retained_preview(&retained, &caps);
+    let previewed = retained_preview(&retained, caps);
     let text = format_retained_grep((&previewed, retained.1, retained.2), spill_ref.as_ref());
     Some(vec![json!({ "type": "text", "text": text })])
 }
@@ -1648,9 +1704,11 @@ mod tests {
         let seams = SpawnSeams::new("glob-ok");
         std::fs::write(std::path::Path::new(&seams.workdir).join("a.txt"), "x\n").expect("seed");
         std::fs::write(std::path::Path::new(&seams.workdir).join("b.txt"), "y\n").expect("seed");
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &Mutex::new(HashMap::new()),
+            caps: &caps,
         };
         let bytes = serde_json::to_vec(&json!({
             "call": {
@@ -1743,9 +1801,11 @@ mod tests {
             "alpha\nbeta\n",
         )
         .expect("seed");
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &Mutex::new(HashMap::new()),
+            caps: &caps,
         };
         let bytes = serde_json::to_vec(&json!({
             "call": {
@@ -1829,9 +1889,11 @@ mod tests {
     #[test]
     fn zero_results_render_the_plain_texts() {
         let seams = SpawnSeams::new("search-empty");
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &Mutex::new(HashMap::new()),
+            caps: &caps,
         };
         let bytes = serde_json::to_vec(&json!({
             "call": {
@@ -1895,9 +1957,11 @@ mod tests {
     #[test]
     fn argument_refusals_pin_the_texts() {
         let seams = SpawnSeams::new("search-refusals");
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &Mutex::new(HashMap::new()),
+            caps: &caps,
         };
         let run = |method: u32, arguments: Value| {
             let bytes = serde_json::to_vec(&json!({
@@ -1980,9 +2044,11 @@ mod tests {
     fn missing_rg_fails_with_the_launch_text() {
         let mut seams = SpawnSeams::new("search-norg");
         seams.resolve_fail = true;
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &Mutex::new(HashMap::new()),
+            caps: &caps,
         };
         let bytes = serde_json::to_vec(&json!({
             "call": {
@@ -2041,9 +2107,11 @@ mod tests {
                 "retrievalHint": "Read the file to see the complete list.",
             })));
         let pending: Mutex<HashMap<(u32, u64), (Value, Value)>> = Mutex::new(HashMap::new());
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &pending,
+            caps: &caps,
         };
         // Over 100 paths: the enter leg parks, the exit leg replaces.
         let paths: Vec<String> = (0..120).map(|index| format!("f{index:03}.txt")).collect();
@@ -2195,9 +2263,11 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push_back(Err("disk full".to_owned()));
+        let caps = crate::search_core::SearchCapOverlays::default();
         let deps = SearchToolDeps {
             seams: &seams,
             pending: &pending,
+            caps: &caps,
         };
         let paths: Vec<String> = (0..120).map(|index| format!("f{index:03}.txt")).collect();
         let call = json!({

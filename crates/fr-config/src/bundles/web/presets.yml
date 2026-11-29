@@ -11,7 +11,23 @@
 # Dropped dsh rows across all four files (the fr counterpart is absent):
 # persona, agent-instructions, skill-filesystem, tool-web, tool-present,
 # agent-tool-presentation (mode: ptc), tool-plugin-manager,
-# tool-plugin-market, tool-cordis, workflow-ptc, tool-workflow.
+# tool-plugin-market, tool-workflow. `workflow-ptc` keeps the dsh
+# declaration (ptc/cordis carry it disabled) while fr runs no workflow
+# engine — a declaration-only row. dsh's `tool-subagent-list-agents`
+# row has no fr counterpart row either; its `list_agents` tool rides the
+# executor's tool-subagent-control mapping.
+#
+# The 2026-11-29 preset-mode slice restores three dsh rows whose fr
+# carriers exist (the design doc's §1.4 fidelity findings): ptc carries
+# `tool-presentation` (mode: ptc — the row IS the ptc preset's whole
+# semantic payload) under the synthetic plugin name
+# `fr-agent-preset/presentation`, cordis carries `tool-cordis`
+# under `fr-tools-builtin/cordis` (the inspect pair; the baked gate
+# flipped on the same slice), and standard's delegation group carries the
+# `tool-subagent-control` / `tool-subagent-fork` rows the dsh standard
+# list always had. Synthetic names are executor mapping keys, not loader
+# rows — the registry renders them verbatim in readDocument and the
+# executor maps them to per-session behavior.
 #
 # `time-context` keeps the dsh declaration: standard/ptc/cordis list it and
 # `minimal` does not. fr composes the plugin from the web bundle's own row
@@ -83,11 +99,18 @@
             isolate:
               workflowEngine: true
             config:
+              - id: tool-subagent-control
+                name: fr-subagent
               - id: tool-subagent
                 name: fr-subagent
                 config:
                   provider: spawn
                   toolName: subagent
+              - id: tool-subagent-fork
+                name: fr-subagent
+                config:
+                  provider: fork
+                  toolName: subagent_fork
           - id: tool-ask-user
             name: fr-tools-builtin
           - id: tool-todo
@@ -169,6 +192,10 @@
             name: fr-tools-builtin
             config:
               allowParallelInProgress: true
+          - id: tool-presentation
+            name: fr-agent-preset/presentation
+            config:
+              mode: ptc
 
 # ---- minimal (order 3) ----
 - insert:
@@ -238,6 +265,8 @@
             name: fr-tools
           - id: tool-fs-search
             name: fr-tools-builtin
+            config:
+              sampleOverCapGlobResults: false
           - id: tool-jobs
             name: fr-tools-builtin
           - id: tool-schedule
@@ -284,6 +313,8 @@
               - id: workflow-ptc
                 name: fr-ptc
                 disabled: true
+          - id: tool-cordis
+            name: fr-tools-builtin/cordis
           - id: tool-ask-user
             name: fr-tools-builtin
           - id: tool-todo

@@ -714,7 +714,7 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
 /// Reads one projection state through the relay (the blank judgment's
 /// data source; `None` when the relay is absent or the state is null).
 fn projection_state_of(services: &dyn Services, session_id: &str, key: &str) -> Option<Value> {
-    let payload = json!({ "sessionId": session_id, "key": key });
+    let payload = json!({ "id": session_id, "key": key });
     let reply = services
         .call(
             session_projections::SERVICE_NAME,

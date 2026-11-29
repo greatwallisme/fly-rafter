@@ -429,9 +429,11 @@ pub(crate) fn echo_tool(name: &str) -> Arc<dyn fr_tools::definition::ToolDefinit
         description: "echo".to_owned(),
         parameters: json!({"path": {"type": "string"}}),
         output_schema: json!({"type": "string"}),
-        render: Arc::new(|_args: &serde_json::Value, value: &serde_json::Value| {
-            crate::reminder_text_block(value.as_str().unwrap_or_default())
-        }),
+        render: Arc::new(
+            |_agent: Option<&str>, _args: &serde_json::Value, value: &serde_json::Value| {
+                crate::reminder_text_block(value.as_str().unwrap_or_default())
+            },
+        ),
         presentation_meta: None,
         execute: Arc::new(|args: &serde_json::Value, _run| {
             Ok(args.get("path").cloned().unwrap_or_else(|| json!("x")))

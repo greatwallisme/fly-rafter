@@ -15,6 +15,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # The activation-side config re-validation (PRD 6.3 dual-side check).
 fr-schema.workspace = true
+# The author-schema compiler the inspect output row compiles through
+# (the registration gate's own vocabulary; the compile face is the same
+# crate the gate lives in, so no new semantic dependency forms).
+fr-tools.workspace = true
 dougong-abi.workspace = true
 encoding_rs = "0.8"
 percent-encoding = "2.3"

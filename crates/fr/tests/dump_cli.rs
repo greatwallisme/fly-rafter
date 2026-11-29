@@ -443,6 +443,7 @@ fn default_assembly_matches_the_frozen_m1_manifest() {
             "session-title",
             "session-title-llm",
             "agent-loop",
+            "agent-preset-registry",
             "system-prompt",
             "tools",
             "tools-builtin",

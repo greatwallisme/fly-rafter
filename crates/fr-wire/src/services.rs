@@ -449,6 +449,21 @@ pub mod system_prompt {
     pub const METHOD_RELEASE_BY_OWNER: u32 = 10;
 }
 
+/// The `'builtin-tools'` service face (owner crate `fr-tools-builtin`).
+///
+/// The per-artifact method space's shared constants — the wire face
+/// other plugins address.
+pub mod builtin {
+    /// The provided service name consumers inject.
+    pub const SERVICE_NAME: &str = "builtin-tools";
+    /// The per-session search-caps write (the preset executor's
+    /// `sampleOverCapGlobResults` face).
+    ///
+    /// Mirrors `fr-tools-builtin::service::METHOD_SEARCH_CAPS` — the
+    /// same artifact method space, the wire contract is the number.
+    pub const METHOD_SEARCH_CAPS: u32 = 77;
+}
+
 /// The `'tools'` service face (owner crate `fr-tools`).
 pub mod tools {
     /// The provided service name consumers inject.
@@ -495,6 +510,12 @@ pub mod tools {
     /// Release every wire tool registration owned by one activation
     /// (`{owner}`; the ABI v8 `watch` delivery target).
     pub const METHOD_RELEASE_BY_OWNER: u32 = 21;
+    /// Restricts (allow/deny) the inherited global layer for one calling
+    /// agent (dsh `restrict`; the preset executor's visibility face).
+    pub const METHOD_RESTRICT: u32 = 22;
+    /// Declares one calling agent's presentation mode (dsh `presentAs`;
+    /// the preset executor's ptc face).
+    pub const METHOD_PRESENT_AS: u32 = 23;
 }
 
 /// The `'lsp'` service face (owner crate `fr-lsp`; dsh `ctx.lsp`).
@@ -2668,6 +2689,15 @@ pub mod agent_presets {
     /// The selection write chain (`{agentId, agentPreset}` →
     /// `{agentPreset}`; the dsh `select`).
     pub const METHOD_SELECT: u32 = 3;
+    /// The driver mount (`{sessionId}` → `{mounted, preset?}`; the dsh
+    /// `composeAgent` setup's `presets.mount`).
+    ///
+    /// Resolves the session's selected preset from the `agentPreset`
+    /// projection and applies its per-session behavior plan idempotently
+    /// (the preset executor's restrict/presentAs/search-caps faces).
+    /// Absent projections and unknown ids mount nothing — every legacy
+    /// session boots unchanged.
+    pub const METHOD_MOUNT: u32 = 4;
 }
 
 /// The `'messageFeedback'` service face (owner crate `fr-feedback`,

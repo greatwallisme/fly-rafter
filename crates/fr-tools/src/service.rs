@@ -31,12 +31,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::registry::{
-    ApprovalOutcome, ApprovalSeam, ListenerRegistration, ToolRegistry, ToolsEmitter,
+    ApprovalOutcome, ApprovalSeam, ListenerRegistration, ModeRegistration, RestrictionRegistration,
+    ToolRegistry, ToolsEmitter,
 };
 use crate::signal::ToolSignal;
 use crate::types::{
     PostToolDecision, PreToolDecision, ToolExecution, ToolExecutionInput, ToolExecutionResult,
-    ToolExecutionToken, text_content,
+    ToolExecutionToken, ToolPresentationMode, text_content,
 };
 
 /// The service name this face provides.
@@ -264,6 +265,41 @@ struct WireRegistration {
     /// Kept alive for its `Drop` (the deregistration disposer).
     _registration: crate::registry::ToolRegistration,
     owner: Option<u64>,
+}
+
+/// One server-held restriction with its request fingerprint (the
+/// idempotent re-selection face of [`ToolsService::serve_restrict`]).
+struct BoundRestriction {
+    /// The canonical request shape this entry was compiled from.
+    fingerprint: String,
+    /// Kept alive for its `Drop` (the restriction lifter).
+    _registration: RestrictionRegistration,
+}
+
+/// One server-held presentation mode (the idempotent re-declaration face
+/// of [`ToolsService::serve_present_as`]).
+struct BoundMode {
+    /// The declared mode.
+    mode: ToolPresentationMode,
+    /// Kept alive for its `Drop` (the mode reset).
+    _registration: ModeRegistration,
+}
+
+/// The canonical fingerprint of one restriction request: the sorted
+/// allow/deny name lists, so the same preset re-selecting after a global
+/// set change stays idempotent while any differing filter refuses.
+#[must_use]
+fn restrict_fingerprint(filter: &crate::registry::ToolRestriction) -> String {
+    let axis = |names: &Option<Vec<String>>| {
+        let mut sorted = names.clone().unwrap_or_default();
+        sorted.sort();
+        sorted.join(",")
+    };
+    format!(
+        "allow=[{}];deny=[{}]",
+        axis(&filter.allow),
+        axis(&filter.deny)
+    )
 }
 
 /// The registry notification bridge: mirrors `tools/change` and
@@ -600,6 +636,39 @@ pub struct SetPtcTransportRequest {
     /// The transport registration; absent clears the slot.
     #[serde(default)]
     pub registration: Option<WireToolRegistration>,
+}
+
+/// The restrict request (the preset executor's visibility face): one
+/// calling agent's allow/deny filter over the inherited global layer.
+#[derive(Debug, Deserialize)]
+pub struct RestrictRequest {
+    /// The calling agent the restriction binds to.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Global tool names that stay visible; absent leaves the axis open.
+    #[serde(default)]
+    pub allow: Option<Vec<String>>,
+    /// Global tool names removed from visibility; absent leaves the axis
+    /// open.
+    #[serde(default)]
+    pub deny: Option<Vec<String>>,
+}
+
+/// The present-as request: one calling agent's presentation mode.
+#[derive(Debug, Deserialize)]
+pub struct PresentAsRequest {
+    /// The calling agent the mode binds to.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// The dsh presentation vocabulary (`native` / `ptc`).
+    pub mode: String,
+    /// Replaces an existing declaration instead of refusing (the preset
+    /// executor's re-selection face: one composition selects one
+    /// presentation, and re-selecting a different preset IS a new
+    /// composition; the dsh programmatic `presentAs` keeps its
+    /// second-declaration refusal for non-preset callers).
+    #[serde(default)]
+    pub replace: bool,
 }
 
 /// The defer-contexts request: deferred user contexts and the turn
@@ -1353,6 +1422,13 @@ pub struct ToolsService {
     /// dsh register disposer; `METHOD_UNREGISTER` takes one by key, and
     /// `METHOD_RELEASE_BY_OWNER` drops every record of one activation).
     wire_registrations: std::collections::HashMap<String, WireRegistration>,
+    /// The per-agent restriction records the service holds (the preset
+    /// executor's visibility face over the wire; one entry per bound
+    /// agent, replaced only by the same agent's identical re-selection).
+    restrictions: std::collections::HashMap<String, BoundRestriction>,
+    /// The per-agent presentation-mode records the service holds (the
+    /// preset executor's ptc face over the wire; same replacement rule).
+    modes: std::collections::HashMap<String, BoundMode>,
 }
 
 impl std::fmt::Debug for ToolsService {
@@ -1380,6 +1456,8 @@ impl ToolsService {
             workers: Vec::new(),
             interner: Arc::new(Mutex::new(std::collections::HashMap::new())),
             wire_registrations: std::collections::HashMap::new(),
+            restrictions: std::collections::HashMap::new(),
+            modes: std::collections::HashMap::new(),
         }
     }
 
@@ -1646,6 +1724,8 @@ impl ToolsService {
             fr_wire::services::tools::METHOD_REGISTER => self.serve_register(payload),
             fr_wire::services::tools::METHOD_UNREGISTER => self.serve_unregister(payload),
             fr_wire::services::tools::METHOD_RELEASE_BY_OWNER => self.serve_release(payload),
+            fr_wire::services::tools::METHOD_RESTRICT => self.serve_restrict(payload),
+            fr_wire::services::tools::METHOD_PRESENT_AS => self.serve_present_as(payload),
             METHOD_SET_PTC_TRANSPORT
             | METHOD_LIST_ALL
             | METHOD_DEFER_CONTEXTS
@@ -1731,6 +1811,105 @@ impl ToolsService {
             .ok_or_else(|| ServiceError("tools unregister payload requires id".to_owned()))?;
         let dropped = self.wire_registrations.remove(id);
         encode(&serde_json::json!({ "removed": dropped.is_some() }))
+    }
+
+    /// Restricts one agent's inherited global layer (the preset
+    /// executor's visibility face). The disposer lives server-side, so
+    /// the wire caller never holds a Drop: a repeat of the identical
+    /// filter is the dsh idempotent re-selection (the compiled entry is
+    /// replaced, never stacked), and a differing filter for a bound
+    /// agent refuses instead of silently intersecting.
+    ///
+    /// # Errors
+    ///
+    /// The missing agent, the registry's restriction refusals verbatim
+    /// (empty filter, the reserved name, unknown globals), and the
+    /// conflicting re-selection.
+    fn serve_restrict(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: RestrictRequest = decode(payload, "restrict")?;
+        let agent = request
+            .agent
+            .filter(|agent| !agent.is_empty())
+            .ok_or_else(|| ServiceError("tools restrict payload requires agent".to_owned()))?;
+        let filter = crate::registry::ToolRestriction {
+            allow: request.allow,
+            deny: request.deny,
+        };
+        let fingerprint = restrict_fingerprint(&filter);
+        if let Some(bound) = self.restrictions.get(&agent)
+            && bound.fingerprint == fingerprint
+        {
+            // The identical re-selection: keep the compiled entry, skip
+            // the re-validation (a changed global set must not flip an
+            // already-mounted session's allow names to unknown).
+            return encode(&serde_json::json!({ "agent": agent, "idempotent": true }));
+        }
+        let registration = self
+            .registry
+            .restrict(&agent, filter)
+            .map_err(|error| ServiceError(error.to_string()))?;
+        self.restrictions.insert(
+            agent.clone(),
+            BoundRestriction {
+                fingerprint,
+                _registration: registration,
+            },
+        );
+        encode(&serde_json::json!({ "agent": agent, "idempotent": false }))
+    }
+
+    /// Declares one agent's presentation mode (the preset executor's
+    /// ptc face). The disposer lives server-side; the identical
+    /// re-declaration is idempotent, a differing one refuses (the dsh
+    /// one-composition-one-presentation rule over the wire).
+    ///
+    /// # Errors
+    ///
+    /// The missing agent, an unknown mode word, and the conflicting
+    /// re-declaration.
+    fn serve_present_as(&mut self, payload: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let request: PresentAsRequest = decode(payload, "present-as")?;
+        let agent = request
+            .agent
+            .filter(|agent| !agent.is_empty())
+            .ok_or_else(|| ServiceError("tools present-as payload requires agent".to_owned()))?;
+        let mode = match request.mode.as_str() {
+            "native" => ToolPresentationMode::Native,
+            "ptc" => ToolPresentationMode::Ptc,
+            other => {
+                return Err(ServiceError(format!(
+                    "tools present-as mode \"{other}\" is not a presentation mode (native | ptc)"
+                )));
+            }
+        };
+        if let Some(bound) = self.modes.get(&agent)
+            && bound.mode == mode
+        {
+            return encode(&serde_json::json!({ "agent": agent, "idempotent": true }));
+        }
+        if self.modes.contains_key(&agent) && !request.replace {
+            return Err(ServiceError(format!(
+                "tools.presentAs(\"{}\") conflicts with the mode already declared for this scope; one composition selects one presentation",
+                request.mode
+            )));
+        }
+        let registration = if request.replace {
+            self.registry
+                .present_as_replace(&agent, mode)
+                .map_err(|error| ServiceError(error.to_string()))?
+        } else {
+            self.registry
+                .present_as(&agent, mode)
+                .map_err(|error| ServiceError(error.to_string()))?
+        };
+        self.modes.insert(
+            agent.clone(),
+            BoundMode {
+                _registration: registration,
+                mode,
+            },
+        );
+        encode(&serde_json::json!({ "agent": agent, "idempotent": false }))
     }
 
     /// Stage 1: mint the execution, track it under its token, and answer
@@ -1955,6 +2134,13 @@ pub struct WireToolOutput {
     pub presentation_meta: Option<WireEndpoint>,
 }
 
+/// One per-session description reply (the `describe` endpoint's body).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireDescription {
+    /// The description the calling session sees.
+    pub description: String,
+}
+
 /// The register request (the dsh tool definition wire form).
 #[derive(Debug, Deserialize)]
 pub struct WireToolRegistration {
@@ -1967,6 +2153,10 @@ pub struct WireToolRegistration {
     pub agent: Option<String>,
     /// Model-facing description.
     pub description: String,
+    /// The per-session description endpoint, when the wording depends on
+    /// per-session config (the glob page under one preset's search caps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub describe: Option<WireEndpoint>,
     /// Raw JSON Schema parameters object.
     pub parameters: Value,
     /// The canonical output contract.
@@ -2064,13 +2254,20 @@ impl WireToolDefinition {
         // definition keeps its own copy below.
         let render_name = name.clone();
         let render_endpoint = spec.output.render.clone();
-        let render: crate::definition::RenderProjector = Arc::new(move |args, value| {
+        let render: crate::definition::RenderProjector = Arc::new(move |agent, args, value| {
             // The public tool name rides the frame's `name` key: the
             // connection-side render twin closes over the raw name in dsh,
             // and a wire frame cannot close over anything — the name is
             // the carrier (the args are the model's call arguments and
-            // never carry it).
-            let frame = serde_json::json!({ "args": args, "value": value, "name": render_name });
+            // never carry it). The calling agent rides `agent` so a
+            // per-session projection (the glob page under one preset's
+            // search caps) sees which session it renders for.
+            let frame = serde_json::json!({
+                "args": args,
+                "value": value,
+                "name": render_name,
+                "agent": agent,
+            });
             match call_endpoint::<Vec<fr_wire::ContentBlock>>(
                 &render_seam,
                 &render_endpoint,
@@ -2090,8 +2287,8 @@ impl WireToolDefinition {
         });
         let presentation_meta = spec.output.presentation_meta.clone().map(|endpoint| {
             let projector: crate::definition::PresentationProjector =
-                Arc::new(move |args, value| {
-                    let frame = serde_json::json!({ "args": args, "value": value });
+                Arc::new(move |agent, args, value| {
+                    let frame = serde_json::json!({ "args": args, "value": value, "agent": agent });
                     call_endpoint::<Value>(&seam, &endpoint, &frame).unwrap_or(Value::Null)
                 });
             projector
@@ -2171,6 +2368,24 @@ impl crate::definition::ToolDefinition for WireToolDefinition {
 
     fn description(&self) -> &str {
         &self.spec.description
+    }
+
+    fn description_for(&self, agent: Option<&str>) -> std::borrow::Cow<'_, str> {
+        // A definition whose wording depends on per-session config asks its
+        // owner for the description that session sees (the glob page under
+        // one preset's search caps). Absent an endpoint the static
+        // description stands.
+        let Some(endpoint) = &self.spec.describe else {
+            return std::borrow::Cow::Borrowed(&self.spec.description);
+        };
+        let frame = serde_json::json!({ "agent": agent });
+        match call_endpoint::<crate::service::WireDescription>(&self.seam, endpoint, &frame) {
+            Ok(reply) => std::borrow::Cow::Owned(reply.description),
+            Err(error) => {
+                eprintln!("tool description reply for {} failed: {error}", self.name);
+                std::borrow::Cow::Borrowed(&self.spec.description)
+            }
+        }
     }
 
     fn parameters(&self) -> &Value {

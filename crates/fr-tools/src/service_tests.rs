@@ -246,7 +246,7 @@ fn echo_tool(name: &str) -> Arc<dyn ToolDefinition> {
         description: "echo".to_owned(),
         parameters: json!({"value": {"type": "string"}}),
         output_schema: json!({"type": "string"}),
-        render: Arc::new(|_args: &Value, value: &Value| {
+        render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
             text_content(value.as_str().unwrap_or_default())
         }),
         presentation_meta: None,
@@ -269,7 +269,7 @@ fn sleeping_tool(name: &str, timeout_ms: Option<f64>, sleep_ms: u64) -> Arc<dyn 
         description: "slow".to_owned(),
         parameters: json!({"value": {"type": "string"}}),
         output_schema: json!({"type": "string"}),
-        render: Arc::new(|_args: &Value, value: &Value| {
+        render: Arc::new(|_agent: Option<&str>, _args: &Value, value: &Value| {
             text_content(value.as_str().unwrap_or_default())
         }),
         presentation_meta: None,
@@ -1685,4 +1685,167 @@ fn abort_state_probe_reports_the_execution() {
     let (aborted, code) = service.registry().abort_state(exec.token);
     assert!(aborted);
     assert_eq!(code.as_deref(), Some("TOOL_TIMEOUT"));
+}
+
+/// Restricts one session's globals over the wire and the filter lands in
+/// the registry: a second session keeps the unrestricted face.
+#[test]
+fn restrict_wire_round_trip_filters_one_agent() {
+    let (_vtable, mut service) =
+        service_with_host(Box::new(|_method: u32, _payload: &[u8]| Ok(Vec::new())));
+    register(&service, echo_tool("echo"));
+    let second = echo_tool("second");
+    register(&service, second);
+    let reply = service
+        .serve(
+            wire::METHOD_RESTRICT,
+            br#"{"agent": "s1", "allow": ["echo"]}"#,
+        )
+        .expect("restrict");
+    let parsed: Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(parsed["agent"], "s1");
+    assert_eq!(parsed["idempotent"], false);
+    let names = |agent: &str| {
+        service
+            .registry()
+            .visible_tools_for(Some(agent))
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("s1"), vec!["echo"]);
+    assert_eq!(names("s2"), vec!["echo", "second"]);
+}
+
+/// The verbatim dsh refusals ride the wire unchanged, and a missing
+/// agent refuses with the fr payload text.
+#[test]
+fn restrict_wire_refusals_ride_verbatim() {
+    let (_vtable, mut service) =
+        service_with_host(Box::new(|_method: u32, _payload: &[u8]| Ok(Vec::new())));
+    register(&service, echo_tool("echo"));
+    let empty = service
+        .serve(wire::METHOD_RESTRICT, br#"{"agent": "s1"}"#)
+        .expect_err("empty filter");
+    assert!(empty.0.contains("tools.restrict({}) is a no-op"), "{empty}");
+    let reserved = service
+        .serve(
+            wire::METHOD_RESTRICT,
+            br#"{"agent": "s1", "deny": ["run_code"]}"#,
+        )
+        .expect_err("reserved name");
+    assert!(
+        reserved
+            .0
+            .contains("reserved PTC mode presentation transport"),
+        "{reserved}"
+    );
+    let unknown = service
+        .serve(
+            wire::METHOD_RESTRICT,
+            br#"{"agent": "s1", "deny": ["nope"]}"#,
+        )
+        .expect_err("unknown global");
+    assert!(
+        unknown.0.contains("names unknown global tool \"nope\""),
+        "{unknown}"
+    );
+    let agentless = service
+        .serve(wire::METHOD_RESTRICT, br#"{"deny": ["echo"]}"#)
+        .expect_err("no agent");
+    assert!(agentless.0.contains("requires agent"), "{agentless}");
+}
+
+/// The identical re-selection is idempotent even after the global set
+/// changed (the mounted session must not flip its allow names to
+/// unknown); a differing filter for a bound agent refuses.
+#[test]
+fn restrict_wire_reselect_is_idempotent_but_differs_refuse() {
+    let (_vtable, mut service) =
+        service_with_host(Box::new(|_method: u32, _payload: &[u8]| Ok(Vec::new())));
+    register(&service, echo_tool("echo"));
+    let first = service
+        .serve(
+            wire::METHOD_RESTRICT,
+            br#"{"agent": "s1", "deny": ["echo"]}"#,
+        )
+        .expect("first");
+    let parsed: Value = serde_json::from_slice(&first).expect("json");
+    assert_eq!(parsed["idempotent"], false);
+    let repeat = service
+        .serve(
+            wire::METHOD_RESTRICT,
+            br#"{"agent": "s1", "deny": ["echo"]}"#,
+        )
+        .expect("repeat");
+    let parsed: Value = serde_json::from_slice(&repeat).expect("json");
+    assert_eq!(parsed["idempotent"], true);
+    let differing = service
+        .serve(
+            wire::METHOD_RESTRICT,
+            br#"{"agent": "s1", "allow": ["bash", "nope"]}"#,
+        )
+        .expect_err("differing");
+    assert!(
+        differing
+            .0
+            .contains("names unknown global tools \"bash\", \"nope\""),
+        "a differing filter recompiles against the current globals and must refuse on its unknown names, not silently intersect: {differing}"
+    );
+}
+
+/// Present-as pins one session's mode over the wire: the wire-schema
+/// projection collapses for that session even under a native process
+/// default (the 9b residue: the native fast path now reads the
+/// per-session mode), and the identical re-declaration is idempotent.
+#[test]
+fn present_as_wire_round_trip_collapses_one_session() {
+    let (_vtable, mut service) =
+        service_with_host(Box::new(|_method: u32, _payload: &[u8]| Ok(Vec::new())));
+    register(&service, echo_tool("echo"));
+    service
+        .registry()
+        .set_ptc_transport(Some(crate::pipeline_tests::echo_transport()));
+    let reply = service
+        .serve(
+            wire::METHOD_PRESENT_AS,
+            br#"{"agent": "s1", "mode": "ptc"}"#,
+        )
+        .expect("present");
+    let parsed: Value = serde_json::from_slice(&reply).expect("json");
+    assert_eq!(parsed["idempotent"], false);
+    let repeat = service
+        .serve(
+            wire::METHOD_PRESENT_AS,
+            br#"{"agent": "s1", "mode": "ptc"}"#,
+        )
+        .expect("repeat");
+    let parsed: Value = serde_json::from_slice(&repeat).expect("json");
+    assert_eq!(parsed["idempotent"], true);
+    let conflicting = service
+        .serve(
+            wire::METHOD_PRESENT_AS,
+            br#"{"agent": "s1", "mode": "native"}"#,
+        )
+        .expect_err("conflict");
+    assert!(conflicting.0.contains("conflicts with"), "{conflicting}");
+    let unknown = service
+        .serve(
+            wire::METHOD_PRESENT_AS,
+            br#"{"agent": "s2", "mode": "fancy"}"#,
+        )
+        .expect_err("unknown mode");
+    assert!(unknown.0.contains("not a presentation mode"), "{unknown}");
+    let schemas = |agent: Option<&str>| {
+        service
+            .registry()
+            .wire_schemas_for(agent)
+            .expect("wire schemas")
+            .1
+    };
+    // The pinned session collapses to the reserved transport; the other
+    // session and the process default stay native.
+    assert_eq!(schemas(Some("s1")), vec!["run_code"]);
+    assert!(schemas(Some("s2")).contains(&"echo".to_owned()));
+    assert!(schemas(None).contains(&"echo".to_owned()));
 }

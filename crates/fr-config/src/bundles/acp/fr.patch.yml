@@ -94,6 +94,16 @@
         timeout-ms: 60000
     - id: agent-loop
       name: fr-agent-loop
+    # The preset registry row (the 2026-11-29 preset-mode slice): the
+    # driver mount injects agentPresets on every entry, so all five
+    # bundles carry the registry (the dsh web-app row's face; the four
+    # declarations stay web-only — the dsh presets/*.patch.yml lists are
+    # web-app assets — while the executor's plan compilation reads the
+    # web bundle's extras on every entry through the boot layer stack).
+    - id: agent-preset-registry
+      name: fr-agent-preset
+      config:
+        default: standard
     - id: system-prompt
       name: fr-system-prompt
     - id: tools

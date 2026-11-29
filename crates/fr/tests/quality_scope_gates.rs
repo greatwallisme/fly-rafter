@@ -100,6 +100,10 @@ const FR_WIRE_SERVICE_NAMES: &[&str] = &[
     "time-context",
     "token-meter",
     "tools",
+    // The builtin-tools face (the per-artifact method space's shared
+    // constants; the 2026-11-29 preset-mode slice's search-caps write
+    // face — the wire contract the executor addresses).
+    "builtin-tools",
     "user-questions",
     "working-directory",
     // M5 Web rows (appendix v3 §9.1; PRD 4.4 amended 2026-11-23).

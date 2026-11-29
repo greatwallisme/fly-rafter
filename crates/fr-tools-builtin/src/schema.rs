@@ -620,9 +620,17 @@ pub fn cordis_inspect_query_parameters() -> Value {
 
 /// The inspect output contract (the dsh `{ type: 'json' }` shape both
 /// tools share).
+///
+/// The row compiles through the author-facing schema compiler: the raw
+/// `json` spelling is an author annotation that fr's registration gate
+/// (`assert_supported_json_schema`) refuses verbatim, so the row
+/// carries the compiled annotation-only form (the dsh define-time walk
+/// bypasses its own `json` node; the fr gate is the same walk's
+/// registration face).
 #[must_use]
 pub fn inspect_output_schema() -> Value {
-    json!({ "type": "json" })
+    fr_tools::schema::value_schema_spec_to_json_schema(&json!({ "type": "json" }))
+        .unwrap_or(json!({}))
 }
 
 /// The `load_workspace_dependencies` parameter table (the

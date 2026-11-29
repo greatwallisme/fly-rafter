@@ -75,10 +75,15 @@ fn type_name_of<T>(_: &T) -> &'static str {
     std::any::type_name::<T>()
 }
 
+/// The calling agent a projection runs under (the dsh `exec.agent` the
+/// projections read per-session config from).
+pub type ProjectionScope<'a> = Option<&'a str>;
 /// Pure render projection of a validated value.
-pub type RenderProjector = Arc<dyn Fn(&Value, &Value) -> Vec<ContentBlock> + Send + Sync>;
+pub type RenderProjector =
+    Arc<dyn Fn(ProjectionScope<'_>, &Value, &Value) -> Vec<ContentBlock> + Send + Sync>;
 /// Pure replayable presentation projection.
-pub type PresentationProjector = Arc<dyn Fn(&Value, &Value) -> Value + Send + Sync>;
+pub type PresentationProjector =
+    Arc<dyn Fn(ProjectionScope<'_>, &Value, &Value) -> Value + Send + Sync>;
 /// Pure concurrency classifier.
 pub type ConcurrencyClassifier = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 /// Execution-prepared content projection.
@@ -148,6 +153,15 @@ pub trait ToolDefinition: Send + Sync {
     fn name(&self) -> &str;
     /// Human-readable description sent to the model.
     fn description(&self) -> &str;
+
+    /// The description one calling agent sees. The default is the static
+    /// [`Self::description`]; a definition whose wording depends on
+    /// per-session config (the glob page under one preset's search caps)
+    /// overrides this so its schema projects per session — the fr analog of
+    /// dsh composing a separate tool instance per preset.
+    fn description_for(&self, _agent: Option<&str>) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.description())
+    }
     /// Raw JSON Schema parameters object (asserted subset at registration).
     fn parameters(&self) -> &Value;
     /// The canonical output declaration.

@@ -409,9 +409,11 @@ mod tests {
             description: "echo".to_owned(),
             parameters: serde_json::json!({"value": {"type": "string"}}),
             output_schema: serde_json::json!({"type": "string"}),
-            render: Arc::new(|_args: &serde_json::Value, value: &serde_json::Value| {
-                text_content(value.as_str().unwrap_or_default())
-            }),
+            render: Arc::new(
+                |_agent: Option<&str>, _args: &serde_json::Value, value: &serde_json::Value| {
+                    text_content(value.as_str().unwrap_or_default())
+                },
+            ),
             presentation_meta: None,
             execute: Arc::new(|args, _run| Ok(serde_json::json!(args["value"].clone()))),
             defer_loading: false,

@@ -77,14 +77,14 @@ pub const EV_TOOLS_SETTLED: u32 = 2;
 pub const EVENT_TOOLS_SETTLED: &str = "tools/settled";
 
 /// The descriptor the loader consumes: provides the `agent` service,
-/// injects the six consumed services, listens for the provider stream
+/// injects the seven consumed services, listens for the provider stream
 /// and tool settle notifications. The version is sourced from crate
 /// metadata so it cannot drift from the artifact.
 const DESCRIPTOR: &[u8] = concat!(
     "{\"name\":\"fr-agent-loop\",\"version\":\"",
     env!("CARGO_PKG_VERSION"),
     "\",\"provide\":[\"agent\"],\"inject\":[\"llm\",\"tools\",\"system-prompt\",",
-    "\"session-persistence\",\"session-projections\",\"skills\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
+    "\"session-persistence\",\"session-projections\",\"skills\",\"agentPresets\"],\"listen\":{\"llm/chunk-ready\":1,\"tools/settled\":2}}"
 )
 .as_bytes();
 
@@ -1109,7 +1109,7 @@ pub fn dispatch(method: u32, payload: &[u8], sessions: &SessionMap) -> Result<Ve
                 "service": SERVICE_NAME,
                 "injects": [
                     "llm", "tools", "system-prompt", "session-persistence",
-                    "session-projections", "skills"
+                    "session-projections", "skills", "agentPresets"
                 ],
                 "abiVersion": ABI_VERSION,
             }))
@@ -1838,6 +1838,85 @@ fn attach_session_driver(
         .lock()
         .expect("driver registry lock poisoned")
         .insert(session_id.to_owned(), handle);
+    // The driver mount (the dsh `composeAgent` setup's `presets.mount`;
+    // the 2026-11-29 preset-mode slice): every session-driver creation
+    // re-applies the session's selected preset (resume included — the
+    // projection survives the process restart, so the mount restores the
+    // restriction face the new process's tools registry never saw).
+    //
+    // The mount runs detached on its own thread AFTER the driver is
+    // registered: the require chain (agentPresets → session-projections
+    // reads → tools writes) is synchronous cross-plugin, and doing it on
+    // the attach path wedged the TUI's first frame (the attach caller
+    // holds the session-realm lifecycle while the child activation's
+    // vtable serializes against the preset's own activation). Detached,
+    // a mount failure degrades to the plain native session with a stderr
+    // diagnostic, never a driver-creation error; the executor's faces
+    // are idempotent writes, so a mount racing the first turn at worst
+    // delays the preset face by milliseconds.
+    {
+        let outbound = state.sessions.outbound;
+        let session = session_id.to_owned();
+        let shutdown = Arc::clone(&state.mount_shutdown);
+        let spawned = std::thread::Builder::new()
+            .name(format!("preset-mount-{session_id}"))
+            .spawn(move || {
+                // The shutdown latch: a mount arriving after teardown
+                // begins skips instead of firing a require into a freeing
+                // vtable (join cannot interrupt a stuck require, so the
+                // latch is the post-shutdown arm).
+                if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                match outbound.require(
+                    fr_wire::services::agent_presets::SERVICE_NAME,
+                    fr_wire::services::agent_presets::METHOD_MOUNT,
+                    serde_json::to_vec(&serde_json::json!({ "sessionId": session }))
+                        .unwrap_or_default()
+                        .as_slice(),
+                ) {
+                    Ok(reply) => {
+                        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&reply) {
+                            if let Some(preset) = parsed
+                                .get("agentPreset")
+                                .and_then(serde_json::Value::as_str)
+                            {
+                                eprintln!(
+                                    "fr-agent-preset: session \"{session}\" mounted preset \"{preset}\""
+                                );
+                            }
+                            // The apply-face failures ride the reply: a
+                            // mount that says mounted while faces refused
+                            // is a partial apply — every refused face is a
+                            // visible line here, never a silent success.
+                            if let Some(failures) = parsed
+                                .get("failures")
+                                .and_then(serde_json::Value::as_array)
+                            {
+                                for failure in failures {
+                                    eprintln!(
+                                        "fr-agent-preset: session \"{session}\" face failure: {failure}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let detail = String::from_utf8_lossy(&error.detail);
+                        eprintln!("fr-agent-preset: session \"{session}\" mount skipped: {detail}");
+                    }
+                }
+            });
+        // The teardown discipline: the handle joins at shutdown (the
+        // thread holds an Outbound vtable copy). A failed spawn is the
+        // resource-exhaustion arm: the session still boots, the mount
+        // face degrades and the next attach re-applies.
+        if let Ok(handle) = spawned
+            && let Ok(mut handles) = state.mount_handles.lock()
+        {
+            handles.push(handle);
+        }
+    }
     Ok(serde_json::to_vec(&serde_json::json!({
         "sessionId": session_id,
     }))
@@ -2023,6 +2102,15 @@ pub struct ShellState {
     /// and joins it before the state (and with it the vtable) is
     /// released (the v3 UB discipline).
     startup_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The preset-mount threads' handles (the teardown discipline: every
+    /// plugin-owned thread joins before `teardown` returns — the mount
+    /// thread holds an Outbound vtable copy, so a require firing after
+    /// teardown is the documented UB window this registry closes).
+    mount_handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The shutdown latch the mount threads watch (join needs the thread
+    /// to finish; a stuck require cannot be interrupted, so the latch
+    /// only marks a post-shutdown mount as skipped).
+    mount_shutdown: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The registry pair behind [`ShellState::shared`].
@@ -2052,6 +2140,8 @@ impl ShellState {
                 startup: crate::configured_agents::StartupGate::default(),
             }),
             startup_thread: Mutex::new(None),
+            mount_handles: Mutex::new(Vec::new()),
+            mount_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }
@@ -2486,6 +2576,18 @@ unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
         let _joined = handle.join();
     }
     shutdown_and_join(&state.sessions, &state.drivers);
+    // The preset-mount threads join here (the vtable UB discipline): the
+    // latch flips first so a mount still racing the attach window skips
+    // instead of requiring into the freeing activation, then the handles
+    // join bounded by their own require completion.
+    state
+        .mount_shutdown
+        .store(true, std::sync::atomic::Ordering::Release);
+    if let Ok(mut handles) = state.mount_handles.lock() {
+        for handle in handles.drain(..) {
+            let _joined = handle.join();
+        }
+    }
 }
 
 mod export;
@@ -2812,7 +2914,11 @@ mod tests {
                 "system-prompt",
                 "session-persistence",
                 "session-projections",
-                "skills"
+                "skills",
+                // The driver mount's edge (the 2026-11-29 preset-mode
+                // slice; the projection-first resolution degrades to the
+                // plain native session when the registry row is absent).
+                "agentPresets"
             ])
         );
         assert_eq!(

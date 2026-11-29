@@ -111,6 +111,13 @@ pub const METHOD_GREP_PRESENTATION_META: u32 = 74;
 /// Method selector: the grep capped-result spill listener (the
 /// post-execute CPS arm).
 pub const METHOD_GREP_SPILL: u32 = 75;
+/// Method selector: the glob per-session description (the over-cap page a
+/// session's search caps select).
+pub const METHOD_GLOB_DESCRIBE: u32 = 76;
+/// Method selector: the per-session search-caps write (the preset
+/// executor's `sampleOverCapGlobResults` face; the dsh preset row's
+/// one config fact that varies the observable search behavior).
+pub const METHOD_SEARCH_CAPS: u32 = 77;
 /// Method selector: the `str_replace_editor` tool body.
 pub const METHOD_STR_REPLACE_EDITOR_EXECUTE: u32 = 80;
 /// Method selector: the `str_replace_editor` render projection.
@@ -1937,7 +1944,7 @@ pub fn render_value(_args: &Value, value: &Value) -> Vec<Value> {
 /// projection folds plus the jobless fold; excluded surfaces never
 /// appear here).
 /// The pre-16d band rows (the assembly's standing face).
-const DESCRIBE_BASE_METHODS: [&str; 91] = [
+const DESCRIBE_BASE_METHODS: [&str; 93] = [
     "describe",
     "bash.execute",
     "bash.render",
@@ -1973,6 +1980,8 @@ const DESCRIBE_BASE_METHODS: [&str; 91] = [
     "glob.presentResult",
     "glob.presentationMeta",
     "glob.spill",
+    "glob.describe",
+    "search.caps.set",
     "grep.execute",
     "grep.render",
     "grep.presentCall",
@@ -2147,57 +2156,57 @@ const DESCRIBE_PLUGIN_MANAGER_METHODS: [&str; 3] = [
 /// describe row).
 const DESCRIBE_SKILL_METHODS: [&str; 3] = ["skill.execute", "skill.render", "skill.presentCall"];
 
-const fn describe_methods() -> [&'static str; 164] {
+const fn describe_methods() -> [&'static str; 166] {
     let mut index = 0;
-    let mut methods: [&'static str; 164] = [""; 164];
-    while index < 91 {
+    let mut methods: [&'static str; 166] = [""; 166];
+    while index < 93 {
         methods[index] = DESCRIBE_BASE_METHODS[index];
         index += 1;
     }
     let mut session_index = 0;
     while session_index < 16 {
-        methods[91 + session_index] = DESCRIBE_SESSION_METHODS[session_index];
+        methods[93 + session_index] = DESCRIBE_SESSION_METHODS[session_index];
         session_index += 1;
     }
     let mut terminal_index = 0;
     while terminal_index < 27 {
-        methods[107 + terminal_index] = DESCRIBE_TERMINAL_METHODS[terminal_index];
+        methods[109 + terminal_index] = DESCRIBE_TERMINAL_METHODS[terminal_index];
         terminal_index += 1;
     }
     let mut web_index = 0;
     while web_index < 10 {
-        methods[134 + web_index] = DESCRIBE_WEB_METHODS[web_index];
+        methods[136 + web_index] = DESCRIBE_WEB_METHODS[web_index];
         web_index += 1;
     }
     let mut working_directory_index = 0;
     while working_directory_index < 2 {
-        methods[144 + working_directory_index] =
+        methods[146 + working_directory_index] =
             DESCRIBE_WORKING_DIRECTORY_METHODS[working_directory_index];
         working_directory_index += 1;
     }
     let mut inspect_index = 0;
     while inspect_index < 6 {
-        methods[146 + inspect_index] = DESCRIBE_INSPECT_METHODS[inspect_index];
+        methods[148 + inspect_index] = DESCRIBE_INSPECT_METHODS[inspect_index];
         inspect_index += 1;
     }
     let mut lsp_index = 0;
     while lsp_index < 3 {
-        methods[152 + lsp_index] = DESCRIBE_LSP_METHODS[lsp_index];
+        methods[154 + lsp_index] = DESCRIBE_LSP_METHODS[lsp_index];
         lsp_index += 1;
     }
     let mut wsd_index = 0;
     while wsd_index < 3 {
-        methods[155 + wsd_index] = DESCRIBE_WSD_METHODS[wsd_index];
+        methods[157 + wsd_index] = DESCRIBE_WSD_METHODS[wsd_index];
         wsd_index += 1;
     }
     let mut plugin_manager_index = 0;
     while plugin_manager_index < 3 {
-        methods[158 + plugin_manager_index] = DESCRIBE_PLUGIN_MANAGER_METHODS[plugin_manager_index];
+        methods[160 + plugin_manager_index] = DESCRIBE_PLUGIN_MANAGER_METHODS[plugin_manager_index];
         plugin_manager_index += 1;
     }
     let mut skill_index = 0;
     while skill_index < 3 {
-        methods[161 + skill_index] = DESCRIBE_SKILL_METHODS[skill_index];
+        methods[163 + skill_index] = DESCRIBE_SKILL_METHODS[skill_index];
         skill_index += 1;
     }
     methods
@@ -2224,7 +2233,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_web_pair() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 164);
+        assert_eq!(methods.len(), 166);
         for name in [
             "web_search.execute",
             "web_search.presentResult",
@@ -2243,7 +2252,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_working_directory_band() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 164);
+        assert_eq!(methods.len(), 166);
         for name in [
             "workingDirectory.execute",
             "workingDirectory.render",
@@ -2260,7 +2269,7 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_terminal_family() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 164);
+        assert_eq!(methods.len(), 166);
         for name in [
             "terminal_send.execute",
             "terminal_send.presentResult",
@@ -2285,9 +2294,9 @@ mod tests {
     #[test]
     fn describe_surface_carries_the_skill_band() {
         let methods = super::describe_methods();
-        assert_eq!(methods.len(), 164);
+        assert_eq!(methods.len(), 166);
         assert_eq!(
-            &methods[161..],
+            &methods[163..],
             &["skill.execute", "skill.render", "skill.presentCall",]
         );
         for absent in [
