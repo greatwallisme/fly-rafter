@@ -1,29 +1,33 @@
 # fr-agent-preset（crates/fr-agent-preset/）
 
-agent preset 注册表（附录 v3 §8.4/§9.1）。
+agent preset 注册表（附录 v3 §8.4/§9.1；条目归属 PRD 19.2 条 52）。
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：agentPresets。
-- inject：storage-domain。
-- listen：无（W0 骨架）。
+- inject：`session-persistence`, `session-projections`（选择写链的两个静态边：durable 追加与 `turnBoundary` 空会话判据读取）。
+- listen：无。
 
 ## 关键文件
 
-- `src/plugin_shell.rs` — dylib 壳：descriptor。
+- `src/plugin_shell.rs` — dylib 壳：descriptor、四个方法号（`describe`/`roster`/`read-document`/`select`）与选择写链的 seam（投影读 + 事件追加 + bus emit）。
+- `src/registry.rs` — 注册表本体：从装配文档枚举 preset 声明行 + `config.default` 解析默认 id + `plugins` 子清单结构审计（`entryListProblem` 对位，失败行以 `broken` 如实上报）。
 
 ## 数据流与状态机
 
-- W0 只交付装配面：descriptor 声明 + describe 应答；无跨插件监听。
+- 激活期读装配文档：`FR_HOME` 存在则经 `fr-config` 的 boot-same-source 求值装载 preset 行；缺席时为 `Registry::empty()`（roster 为空、无默认 id）。
+- `select` 守卫序与 dsh 逐字：串行 / 空会话判据（`turnBoundary` 的 `openTurnStartSeq` 或 `lastTurn > 0` → `agent-preset/locked`）/ 幂等（同值重选不重写）/ durable `agent-preset/selected` 追加 → bus emit。错误词表 `agent-preset/not-found` / `invalid` / `locked` / `conflict`。
+- `read-document` 把 `plugins` 子清单按 Loader 方言渲染为 YAML 返回，**只读**：该子清单不在运行期挂载（PRD 19.2 条 52(e)，复核结论见 `src/registry.rs` 模块文档）。
 
 ## 失败路径与不变量
 
 - 未知方法 fail-loud（STATUS_FAILED + JSON error 体）。
-- 服务名常量 owner 侧以测试钉住（W0 阶段值即附录 v3 §9.1 行表）。
-- descriptor 静态 inject 与附录行表逐字一致；W0 装配探点钉无环。
+- 装配文档解析失败使激活拒绝（`ShellState::new` 返回 `Err`）：注册表是比 settings 更小的面，坏文档必须让操作者看见，不降级。
+- 无 host vtable 的测试臂可读 roster/文档，但写链（追加/emit）不可达。
+- 服务名常量 owner 侧以测试钉住（值即附录 v3 §9.1 行表）；descriptor 静态 inject 与服务表逐字一致，装配探点钉无环。
 
 ## 测试与合约
 
 - 合约：REQ-FR-WEB（`specs/generated/task-req-fr-web-web-m5.spec.md` 条款归属；切片场景随 W1–W5 绑定）。
-- 落地面：W3 落 remoteExportList/readDocument/select + agent-preset/selected；无注册表时该 namespace 为死源、不进 M5 验收。
+- 落地面：W3-b 已落 remoteExportList/readDocument/select + `agent-preset/selected`；无注册表时该 namespace 为死源、不进 M5 验收。

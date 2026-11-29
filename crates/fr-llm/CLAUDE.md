@@ -4,7 +4,7 @@ LLM seam：`llm` 服务工件 + 行为库（流结算、错误分类、重试策
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）+ rlib 行为库。
+- 形态：cdylib 插件（ABI v10）+ rlib 行为库。
 - provide：`llm`。
 - inject：无（meter 面 `file_request_text` 的解析链能力由 fr-tools-builtin 的 D31 grant 对 `attachments`+`fs` 授予；静态 inject 会闭合成环 fr-llm→attachments/fs→fr-tools-builtin→llm→fr-llm，双激活 Pending）。
 - listen：`llm/provider-chunk-ready`。

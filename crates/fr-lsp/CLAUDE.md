@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`lsp`。
 - inject：无。
 - listen：无。

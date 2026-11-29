@@ -4,7 +4,7 @@ PTC 执行插件：`run_code` 传输（私有 Node 子进程、内嵌子运行�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`ptc`。
 - inject：`tools`, `system-prompt`, `approval`, `sandbox`, `sandbox-policy`, `working-directory`, `session-persistence`, `agent`。
 - listen：`session/event`。

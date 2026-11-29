@@ -4,7 +4,7 @@ Web 工作域：工作区注册表（CRUD/排序/归档/pin + follow 重连快�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`workspace`（13 方法 0-12）、`workspaceFiles`（3000+ band：describe/read/readBytes/stat/list）。
 - inject：`fs`（path canon + 文件面）、`session-query`（附录行表面）、`session-persistence`（persisted-list 头读）、`storage-domain`（workspace 域 v2：global state + workspaces 表）。
 - listen：`domain/changed`（1；advisory——增量帧由 registry 自身写入路径入队）。

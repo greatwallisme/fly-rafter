@@ -4,7 +4,7 @@ OpenAI 兼容 provider：`openai-completions` 与 `openai-responses` 两种 wire
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）+ rlib 行为库。
+- 形态：cdylib 插件（ABI v10）+ rlib 行为库。
 - provide：`llm-openai`。
 - inject：`llm`, `attachments`, `fs`。
 - listen：无。

@@ -4,7 +4,7 @@ Anthropic provider：`anthropic-messages` wire 协议，路由手工声明。
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）+ rlib 行为库。
+- 形态：cdylib 插件（ABI v10）+ rlib 行为库。
 - provide：`llm-anthropic`。
 - inject：`llm`, `attachments`, `fs`。
 - listen：无。

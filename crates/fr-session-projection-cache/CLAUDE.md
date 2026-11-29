@@ -4,7 +4,7 @@ durable 投影 checkpoint 缓存：每会话在 `session_projcache` storage doma
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`session-projection-cache`。
 - inject：`storage-domain`, `session-projections`, `session-persistence`。
 - listen：`session/created`, `session/disposed`, `session/event`。

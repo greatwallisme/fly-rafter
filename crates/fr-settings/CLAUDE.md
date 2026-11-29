@@ -4,7 +4,7 @@ settings 服务：装配行的设置面（W3-a 已交付，附录 v3 §8.4/§9.1
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：settings。
 - inject：无（fr-config 宿主库直链；附录行表的 "storage" 落地 = 链接 fr-config 而非服务注入）。
 - listen：无。

@@ -4,7 +4,7 @@ MCP 资源中枢插件：作用域 provider 注册表、三个共享资源工具
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`mcp-resources`。
 - inject：`tools`, `system-prompt`。
 - listen：无。

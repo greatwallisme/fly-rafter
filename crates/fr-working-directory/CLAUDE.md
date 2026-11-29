@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`working-directory`。
 - inject：`session-persistence`, `session-projections`, `system-prompt`。
 - listen：`session/disposed`（摘除该会话的 slot：串行闸 + fold 水位）。

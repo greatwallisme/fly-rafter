@@ -4,7 +4,7 @@ Web 连接：trust / auth / peer / bridge（附录 v3 §4/§9.1 B 案第 2 行�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：connection。
 - inject：credentials（唯一静态边）。
 - listen：无（W0 骨架）。

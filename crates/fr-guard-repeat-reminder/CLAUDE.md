@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`guard-repeat-reminder`。
 - inject：`tools`。
 - listen：`agent/user-admitted`。

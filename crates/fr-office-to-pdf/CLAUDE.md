@@ -4,7 +4,7 @@ Office→PDF 转换（附录 v3 §8.5/§9.1）。
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：officeToPdf。
 - inject：fs、subprocess。
 - listen：无（W0 骨架）。

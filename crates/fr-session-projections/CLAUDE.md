@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`session-projections`（selectors 1000-1009，wire 常量沿用拆分前；1009 为 `RELEASE_BY_OWNER`）。
 - 每个单元可声明两个 owner 端点：`fold`（全量日志 → host fold 状态）与 `view`（fold 状态 → 客户端 wire 值）。缺 `view` 即 host-only 单元（`VIEW` 跳过、不发布变更帧）。
 - inject：`session-persistence`（仅 cold-read 腿）。

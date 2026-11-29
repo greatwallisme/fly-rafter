@@ -4,7 +4,7 @@ ACP 服务器入口（M3）：ACP v1 over stdio（ndjson JSON-RPC），一条连
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`acp-startup`。
 - inject：`agent`, `session-persistence`, `subagents`, `approval`, `attachments`, `llm`, `token-meter`, `mcp`。
 - listen：`agent/status`, `agent/error`, `session/event`。

@@ -4,7 +4,7 @@ shell 执行 seam、受管范围 subprocess 服务与后台 job 注册表（dsh 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`shell`, `subprocess`, `jobs`, `terminals`（一个导出表，四分带：subprocess 低带、jobs 1000+、shell 2000+、terminals 3000+）。
 - inject：`session-persistence`, `sandbox`, `sandbox-policy`, `tools`。
 - listen：无。

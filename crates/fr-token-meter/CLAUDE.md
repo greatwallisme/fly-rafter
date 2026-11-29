@@ -4,7 +4,7 @@ replay 感知的 token 计量插件：请求压力与 surface 压力单一计量
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`token-meter`。
 - inject：`session-persistence`, `session-projections`, `llm`。
 - listen：无。

@@ -4,7 +4,7 @@ Web 网关：`/api/remote.mux` 协议面 + `$events` + schema gate + access 决�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：typertGateway。
 - inject：webServer、connection、remoteAccess。
 - listen：无（注册面取代事件监听）。

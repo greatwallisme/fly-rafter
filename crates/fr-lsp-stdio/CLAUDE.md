@@ -4,7 +4,7 @@ stdio LSP provider：按工作区进程池与瞬态文档查询。
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`lsp-stdio`。
 - inject：`fs`, `lsp`, `subprocess`, `tools`。
 - listen：无。

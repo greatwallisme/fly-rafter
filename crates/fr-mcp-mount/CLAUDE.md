@@ -4,7 +4,7 @@ MCP 运行时挂载管理器：单实例插件提供 `mcp` 面，ACP 入口在 `
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`mcp`。
 - inject：`tools`, `system-prompt`, `mcp-resources`, `attachments`, `llm`。
 - listen：`mcp-resources/request`, `mcp-tools/route`。

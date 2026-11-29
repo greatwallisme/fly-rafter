@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`session-title`。
 - inject：`session-persistence`, `session-projections`。
 - listen：`session/created`, `session/disposed`, `session/event`。

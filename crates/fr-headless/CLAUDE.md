@@ -4,7 +4,7 @@ headless 入口插件：启动解析、一次性 runner、`--json` 事件投影�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`headless-startup`（方法：1 describe / 2 adopt-facts / 3 facts）。
 - inject：`agent`, `session-persistence`, `session-query`, `subagents`。
 - listen：`agent/status`, `agent/error`, `agent/assistant-stream`, `session/event`。`agent/assistant-stream` 批载荷携带 `sessionId`，runner 只把本次运行会话的批喂给推理输出。

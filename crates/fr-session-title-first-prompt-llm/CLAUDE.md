@@ -4,7 +4,7 @@ session-title 的首条人类消息模型 provider：五行系统提示词、单
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`fr-session-title-provider`。
 - inject：`session-title`, `llm`, `session-persistence`。
 - listen：无。

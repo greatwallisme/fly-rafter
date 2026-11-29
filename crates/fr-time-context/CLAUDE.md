@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`time-context`（仅 describe + fold）。
 - inject：`session-persistence`（冷种读）、`session-projections`（投影注册）。
 - listen：仅 `agent/pre-step`(1)（dsh 也只注册这一个 listener；投影由 registry 管理，插件读取时折叠已提交日志）。

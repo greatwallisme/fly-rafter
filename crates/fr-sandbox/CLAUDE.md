@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`sandbox-policy`, `sandbox`（双服务同工件；sandbox-policy 0-4，sandbox 1000-1001）。
 - inject：`system-prompt`, `session-persistence`, `session-projections`。
 - listen：无。

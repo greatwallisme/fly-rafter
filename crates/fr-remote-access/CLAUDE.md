@@ -4,7 +4,7 @@ Web 非 owner 的方法级访问控制机制（附录 v3 §7/§9.1）。
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：remoteAccess。
 - inject：无。
 - listen：无。

@@ -4,7 +4,7 @@ Web RPC 适配器聚合：session/commands/goals/userQuestions/skills/fileRefere
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：webApi（marker）。
 - inject（descriptor 静态边，附录 §9.1 行 4 逐字）：connection、typertGateway、fs、attachments、session-persistence；`webServer` 经 attach 的惰性 grant（不新增静态边）。
 - listen：`web/api/attach`（`fr-web` 在全部行 committed 后 emit；收到后先 grant `webApi`→`webServer`/`typertGateway` 再注册 exact 路由）。

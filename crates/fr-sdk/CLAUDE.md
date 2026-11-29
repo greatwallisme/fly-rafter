@@ -4,7 +4,7 @@ SDK 服务器入口（M4）：ndjson JSON-RPC 2.0 over stdio，会话生命周�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`sdk-startup`。
 - inject：`agent`, `working-directory`, `attachments`, `llm`, `subagents`。
 - listen：`agent/status`, `agent/error`, `session/event`, `subagent/start`, `subagent/end`。

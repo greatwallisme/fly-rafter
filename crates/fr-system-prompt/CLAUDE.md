@@ -4,7 +4,7 @@ system-prompt 服务工件：有序 section/context 组装、严格插值、工�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`system-prompt`。
 - inject：无。
 - listen：无。

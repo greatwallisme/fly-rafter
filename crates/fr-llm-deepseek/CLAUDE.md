@@ -4,7 +4,7 @@ DeepSeek provider：Anthropic Messages wire 协议适配（序列化、SSE 翻�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）+ rlib 行为库。
+- 形态：cdylib 插件（ABI v10）+ rlib 行为库。
 - provide：`llm-deepseek`（自有 generation 面）。
 - inject：`llm`, `attachments`, `fs`。
 - listen：无。

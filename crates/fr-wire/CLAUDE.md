@@ -16,7 +16,7 @@
 - `src/stream.rs` / `src/call_config.rs` — 模型流 chunk 与调用配置/工具 schema。
 - `src/acp.rs` — ACP v1 JSON-RPC 帧形状；`src/ids.rs` — 透明字符串新类型。
 - `src/outbound.rs` — 动态通道可增长 out buffer 的常量。
-- `src/vtable.rs` — 测试用 `HostExports` 手工装配脚手架：`inert_host_exports()`（全部 `STATUS_FAILED`）与 `realm_stubs`（三个 realm 入口接受成功，供不驱动 realm 的测试共享，替代各 crate 的 `#[cfg(test)]` 副本）。
+- `src/vtable.rs` — 测试用 `HostExports` 手工装配脚手架：`inert_host_exports()`（全部 `STATUS_FAILED`）与 `realm_stubs`（五个 realm 入口接受成功：`spawn`/`retire`/`require` 三个 D33 静默臂 + 两个投射/委托臂 `audit`(v9) / `delegate`(v10)，供不驱动 realm 的测试共享，替代各 crate 的 `#[cfg(test)]` 副本）。
 
 ## 数据流与状态机
 

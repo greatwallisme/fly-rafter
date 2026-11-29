@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）；纯日志插件，无 outbound vtable（null host 仍可激活）。
+- 形态：cdylib 插件（ABI v10）；纯日志插件，无 outbound vtable（null host 仍可激活）。
 - provide：`session-persistence`（selectors 0-1010）。
 - inject：无。
 - listen：无。

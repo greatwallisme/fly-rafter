@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`tools`（dispatch 面 + Q101′A 监听器注册面）。
 - inject：`system-prompt`。
 - listen：无。

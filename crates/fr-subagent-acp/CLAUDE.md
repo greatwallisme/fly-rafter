@@ -4,7 +4,7 @@ ACP 委托桥：进程外 subagent provider，spawn 外部 ACP agent over stdio�
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`subagent-acp`。
 - inject：`subagents`, `subprocess`。
 - listen：无。

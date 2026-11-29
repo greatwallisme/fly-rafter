@@ -4,7 +4,7 @@
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`compaction`, `spill-store`。
 - inject：`llm`, `token-meter`, `session-persistence`, `agent`, `tools`。
 - listen：`agent/pre-step`, `agent/request-error`, `agent/status`, `session/event`。

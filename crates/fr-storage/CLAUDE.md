@@ -4,7 +4,7 @@ storage-domain seam：声明式 domain 描述、每 domain 一条 FIFO 写链、
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：`storage-domain`。
 - inject：无。
 - listen：无。

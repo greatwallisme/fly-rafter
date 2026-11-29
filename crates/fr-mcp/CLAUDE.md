@@ -4,7 +4,7 @@ MCP 客户端插件：每个 loader 槽连接一个配置的 MCP server（stdio 
 
 ## 形态与契约
 
-- 形态：cdylib 插件（ABI v8）。
+- 形态：cdylib 插件（ABI v10）。
 - provide：无（多实例路由判例：同工件连接槽不能在同一 realm 各自提供 per-instance 服务）。
 - inject：`tools`, `system-prompt`, `mcp-resources`, `attachments`, `llm`。
 - listen：`mcp-resources/request`, `mcp-tools/route`。
