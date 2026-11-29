@@ -35,7 +35,7 @@ TUI 是主交互入口（M2）。为 ratatui 纯投影层：订阅会话事件 f
 - 思考显隐门控（同裁）：会话态 `show_reasoning` 渲染期过滤（切换即时影响已落定块与流式行，无需重建块）；初值 = TUI 行 config 键 `show-reasoning`（缺省回退 `true`，dsh `resolveTuiConfig ?? true` 对位），fr-schema `fr-tui` rail 声明该键（boolean 默认 true；dump-config-schema 面可见）。
 - /details 本地命令（同裁 Q3a+Q-B=a）：fr-tui 输入路径本地拦截，不经 commands 服务往返；解析逐字对齐 dsh runDetails——`reasoning [on|off]`（裸 `reasoning` = 取反）、notice 逐字 `Reasoning blocks shown.`/`Reasoning blocks hidden.`；未知参数与可见性 token（collapsed/expanded/hidden）同按 `Unknown /details argument "X". Usage: /details [collapsed|expanded|hidden] [reasoning [on|off]]` 逐字报错（19.2 条 52）；无参降级为当前状态 notice（19.2 条 52）；命中清输入行+入 prompt 历史（对齐 commands 命中路径），错误 notice 保留草稿；补全列表合并静态 details 条目（name/description 逐字 dsh；hint 面由帮助 hint 行承载，fr 补全无 hint 列）。
 - 帮助面板 hint 行（同裁 Q-C=b，19.2 条 52）：帮助面板增 `/details reasoning` 提示行（fr 自有文案）。
-- Agent preset 选择面（2026-11-29 preset-mode 切片 Phase 9h，PRD 19.2 条 52）：`/preset` 本地命令（列名册 + `/preset <id>` 切换）、footer 的 `agent <id>` 段、新建会话经 `meta.agentPreset` 透传。名册与解析走 `agentPresets` 服务（descriptor 静态 inject；`METHOD_RESOLVE`=6 解析默认 `selected-default ?? default`，名 id 解析或逐字 `agent-preset/not-found` 拒绝）；select 走 `METHOD_SELECT`（blank 守卫与 durable 记录在注册表侧）。新建会话前解析默认 preset 并写入 `meta.agentPreset`（dsh `createAgent` meta 臂）；解析拒绝只出 stderr 诊断，会话仍以 plain native 起（不因 preset 面故障阻塞建会话）。投影 `agentPreset` 由 fr-subagent 的 fold 维护，改 fold 为 header-init（`init: header => header.agentPreset ?? null`）以便建会话携带的 preset 在无 `agent-preset/selected` 记录时仍可解析，驱动挂载据此恢复预设面。
+- Agent preset 选择面（2026-11-29 preset-mode 切片 Phase 9h，PRD 19.2 条 52）：`/preset` 本地命令（列名册 + `/preset <id>` 切换）、footer 的 `agent <id>` 段、新建会话经 `meta.agentPreset` 透传。名册与解析走 `agentPresets` 服务（descriptor 静态 inject；`METHOD_RESOLVE`=6 解析默认 `selected-default ?? default`，名 id 解析或逐字 `agent-preset/not-found` 拒绝）；select 走 `METHOD_SELECT`（blank 守卫与 durable 记录在注册表侧）。新建会话前解析默认 preset 并写入 `meta.agentPreset`（dsh `createAgent` meta 臂）；解析拒绝只出 stderr 诊断，会话仍以 plain native 起（不因 preset 面故障阻塞建会话）。投影 `agentPreset` 由 fr-subagent 的 fold 维护，改 fold 为 header-init（`init: header => header.agentPreset ?? null`）以便建会话携带的 preset 在无 `agent-preset/selected` 记录时仍可解析，驱动挂载据此恢复预设面。裸 `/preset` 名册 notice 是**多行**文本（每个 preset 一行）——notice 块 MUST 按 `text.lines()` 逐物理行渲染（每行一个 styled Line），不得整段塞进单 Line 被终端把换行折成空格（2026-11-29 名册塌行缺陷：四份 preset 挤成一行且 `cordis`+`Select` 粘连）。 注册表 home MUST 经 `fr_config::resolve_home` 链解析（`FR_HOME` > OS home 的 `.fly-rafter`），与宿主及各插件同一来源——普通 `fr tui`（未设 `FR_HOME`、会话落 `~/.fly-rafter`）必须加载到四份 preset 声明；只读裸 `FR_HOME`、缺席即空注册表会使 footer 无 `agent` 段、`/preset` 名册空、会话 plain native（2026-11-30 用户报障：`available: []` / `Unknown agent preset: standard`）。
 - 会话恢复 boot 回填（2026-11-13 用户裁 Q1=a/Q2=a/Q3=c，PRD 18.2 会话恢复段）：`--session-id` 采纳后、TASK 提交与 live 消费前，经 `session-persistence` SESSION_READ（method 9，`{id, from:0}`）读全量日志并重放折入 Model；append-origin 全保留（被 compaction 遮蔽的消息仍可见）；替换面事件（surfaceOp=Replace）不渲染块——`Model::apply_event` 单一折叠门，live 与重放同语义（checkpoint 摘要卡退役，marker 仍由 `compaction/summary` 渲染）；重放专用边界纪律=孤儿 `tool/call`/`tool/result` 按 append-origin assistant 消息 tool-call 块 id 配对过滤（dsh `transcriptToolCallIds` 同构）；瞬时类维持忽略（settled-only）。
 - 回填失败 fail-closed（同裁 Q2=a）：SESSION_READ require 失败（传输错误或 16MiB 容量帽超限）→ ui_loop 以 Err 返回，stderr 错误行 + `tui/exit {code:1}`，不进入事件循环；新会话（无 `--session-id`）不执行回填读；空日志（0 事件）合法，渲染空时间线。
 - route 预检（同裁 Q3=c）：回填事件上 findLast `request/header` 取 `{provider, model}`，缺则回退最后 `assistant/message` source；路由存在且 llm `METHOD_LIST_PROVIDERS`(10) 注册表不含该 provider → 启动失败，文案逐字 `session is complete, but route is currently unavailable (provider/model)`（dsh resume.ts 同文）；无路由记录跳过检查。
@@ -99,6 +99,12 @@ Scenario: footer 贪心打包
   假设 统计项较多
   当 渲染 footer 时
   那么 统计项贪心打包占多行
+
+Scenario: 多行 notice 逐行渲染
+  Test: a_multi_line_notice_renders_one_line_per_row
+  假设 一条 notice 文本含换行（如裸 `/preset` 的 preset 名册，每个 preset 一行）
+  当 该 notice 块经时间线渲染
+  那么 按 `text.lines()` 每个物理行渲染为一个 Line，换行不被终端折成空格；单行 notice 仍渲染一行，空 notice 渲染零行（名册塌行缺陷的钉测）
 
 Scenario: Ctrl+C 中断运行中会话
   Test: ctrl_c_interrupts_while_running_and_double_tap_exits_idle
@@ -597,6 +603,12 @@ Scenario: 裸 /preset 列名册并标注当前 preset
   假设 名册服务答出 standard/ptc，当前会话投影为 ptc
   当 输入裸 /preset
   那么 notice 逐行列出 id — name，当前行带 * 标注，并以 /preset <id> 收尾
+
+Scenario: 未设 FR_HOME 的激活仍解析到四份 preset 声明
+  Test: shell_state_new_resolves_the_registry_without_fr_home
+  假设 进程未设 FR_HOME（普通 fr tui，会话落 OS home 的 ~/.fly-rafter）
+  当 fr-agent-preset 激活（ShellState::new）
+  那么 注册表经 fr_config::resolve_home 链加载到 standard/ptc/minimal/cordis 四份声明，resolve 默认答 standard（而非空注册表 available:[]）；另 unset/blank FR_HOME 一律折到 OS home 的 ~/.fly-rafter（the_home_resolution_folds_unset_fr_home_to_the_os_home）
 
 Scenario: 裸 /preset 的名册拒绝或缺失如实上报
   Test: bare_preset_reports_a_refused_or_absent_lister

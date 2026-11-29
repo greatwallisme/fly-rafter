@@ -174,10 +174,18 @@ pub struct ShellState {
 }
 
 impl ShellState {
-    /// Builds the state over one copied host and the `FR_HOME` the host
-    /// environment names (the registry's load face; the fr-settings
-    /// environment facts judgment). A null host keeps the empty test
-    /// registry.
+    /// Builds the state over one copied host and the resolved fr home (the
+    /// registry's load face; the fr-settings environment facts judgment,
+    /// matched to the host's own `fr_config::resolve_home` chain: `FR_HOME`
+    /// then `~/.fly-rafter`).
+    ///
+    /// The home MUST resolve the same way the host and the other plugins do.
+    /// Reading raw `FR_HOME` only (the pre-fix shape) made an ordinary
+    /// `fr tui` — run without `FR_HOME`, so sessions still land under
+    /// `~/.fly-rafter` via the OS-home fallback — load an EMPTY registry:
+    /// `available: []`, "Unknown agent preset: standard", every session
+    /// plain native, footer mode blank, `/preset` roster empty (the
+    /// 2026-11-30 user-reported defect).
     ///
     /// # Errors
     ///
@@ -186,13 +194,17 @@ impl ShellState {
     /// replaced with `hasDocument:false`; the registry is a smaller face
     /// and refuses loudly so the operator sees the broken document).
     pub fn new(host: Option<HostExports>) -> Result<Self, String> {
-        let registry = match std::env::var("FR_HOME") {
-            Ok(home) if !home.is_empty() => {
+        // The same chain the host uses (`fr_config::resolve_home`): a
+        // non-blank `FR_HOME`, else `~/.fly-rafter`. A genuinely
+        // unresolvable OS home folds to `Registry::empty()` (no document
+        // to read) rather than aborting activation.
+        let registry = match fr_config::resolve_home(None) {
+            Ok(home) => {
                 let profile = std::env::var("FR_PROFILE").ok();
                 let eval = fr_config::EvalContext::process(true);
-                Registry::load(&std::path::PathBuf::from(home), profile.as_deref(), &eval)?
+                Registry::load(&home, profile.as_deref(), &eval)?
             }
-            _ => Registry::empty(),
+            Err(_) => Registry::empty(),
         };
         Ok(Self {
             host,
@@ -939,6 +951,78 @@ mod tests {
         assert_eq!(rows[0]["isDefault"], false);
         assert_eq!(rows[1]["id"], "standard");
         assert_eq!(rows[1]["isDefault"], true);
+    }
+
+    /// The 2026-11-30 user-reported blank-mode defect: the registry MUST
+    /// load the same home the host resolves, so an ordinary `fr tui` (no
+    /// `FR_HOME`, sessions under `~/.fly-rafter`) still finds the four
+    /// declared presets. The pre-fix `ShellState::new` read raw `FR_HOME`
+    /// only and fell to `Registry::empty()` when it was unset, so every
+    /// session ran plain native (`available: []`, "Unknown agent preset").
+    ///
+    /// This drives `ShellState::new` itself (NOT `Registry::load`, which
+    /// always loads the builtin layers regardless of the env branch) with
+    /// `FR_HOME` removed, proving the activation resolves through the OS
+    /// home the same way the host does.
+    #[test]
+    fn shell_state_new_resolves_the_registry_without_fr_home() {
+        let _serial = take_serial();
+        let saved_home = std::env::var("FR_HOME").ok();
+        let saved_profile = std::env::var("FR_PROFILE").ok();
+        // SAFETY: the serial lock makes this the only env-mutating test
+        // running; values are restored before the lock drops.
+        unsafe {
+            std::env::remove_var("FR_HOME");
+            std::env::remove_var("FR_PROFILE");
+        }
+        let state = ShellState::new(None).expect("activation resolves a registry");
+        if let Some(home) = saved_home {
+            // SAFETY: the serial lock makes this the only env-mutating test
+            // running; restoring the prior value keeps the environment for
+            // the rest of the suite.
+            unsafe { std::env::set_var("FR_HOME", home) };
+        }
+        if let Some(profile) = saved_profile {
+            // SAFETY: same serial-lock guarantee as the restore above.
+            unsafe { std::env::set_var("FR_PROFILE", profile) };
+        }
+        let reply = dispatch(&state, METHOD_ROSTER, b"").expect("roster");
+        let parsed: Value = serde_json::from_slice(&reply).expect("json");
+        let ids: Vec<String> = parsed["presets"]
+            .as_array()
+            .expect("presets array")
+            .iter()
+            .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        for wanted in ["standard", "ptc", "minimal", "cordis"] {
+            assert!(
+                ids.iter().any(|id| id == wanted),
+                "an FR_HOME-less activation still carries the {wanted} preset: {ids:?}"
+            );
+        }
+    }
+
+    /// The home-resolution regression: an unset/blank `FR_HOME` MUST fold to
+    /// the OS-home `~/.fly-rafter` (the host's own `fr_config::resolve_home`
+    /// chain), not to "no registry". A set, non-blank `FR_HOME` is used as
+    /// written.
+    #[test]
+    fn the_home_resolution_folds_unset_fr_home_to_the_os_home() {
+        let os_home = std::env::home_dir().expect("the OS home resolves in tests");
+        let expected = os_home.join(fr_config::FR_HOME_DIR_NAME);
+        // The fix resolves through `fr_config::resolve_home`, which folds a
+        // blank/unset FR_HOME to the OS home; the unit under test is that
+        // exact function so the chain cannot drift from the host.
+        assert_eq!(
+            fr_config::resolve_home_from(None, None).expect("resolves"),
+            fr_config::resolve_home_from(None, Some("   ")).expect("resolves"),
+            "a blank FR_HOME equals unset"
+        );
+        assert_eq!(
+            fr_config::resolve_home_from(None, None).expect("resolves"),
+            expected,
+            "unset FR_HOME resolves to the OS-home .fly-rafter, the same home the host loads"
+        );
     }
 
     #[test]

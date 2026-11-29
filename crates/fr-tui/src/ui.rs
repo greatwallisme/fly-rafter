@@ -482,10 +482,14 @@ fn block_lines(
                 Level::Warn => palette.warn,
                 Level::Error => palette.error,
             };
-            vec![Line::from(Span::styled(
-                notice.text.clone(),
-                fg(color, mode),
-            ))]
+            // Notices may be multi-line (the `/preset` roster lists one row
+            // per preset); render each physical line so the separators are
+            // not collapsed into a single run by the terminal.
+            notice
+                .text
+                .lines()
+                .map(|line| Line::from(Span::styled(line.to_owned(), fg(color, mode))))
+                .collect()
         }
         TimelineBlock::Tool(card) => tool_lines(model, card, now_ms, palette, mode),
         TimelineBlock::Context(card) => context_lines(card, palette, mode),
@@ -1180,4 +1184,57 @@ fn draw_question(
         )));
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+#[cfg(test)]
+mod notice_render_tests {
+    use super::*;
+    use crate::model::Notice;
+
+    /// A multi-line notice (the `/preset` roster) renders one styled line
+    /// per physical line, so the separators are not collapsed into a single
+    /// run by the terminal (the 2026-11-29 garbled-roster defect).
+    #[test]
+    fn a_multi_line_notice_renders_one_line_per_row() {
+        let model = Model::new("session-x", "/work");
+        let palette = Palette::default();
+        let block = TimelineBlock::Notice(Notice {
+            text: "Agent presets (the current session runs one):\n  standard — standard *\n  minimal — minimal\nSelect one with /preset <id>.".to_owned(),
+            level: Level::Info,
+        });
+        let lines = block_lines(&block, &model, 80, &palette, ColorMode::Sixteen, 0);
+        assert_eq!(lines.len(), 4, "one rendered line per physical notice line");
+        let text: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(text[0], "Agent presets (the current session runs one):");
+        assert_eq!(text[1], "  standard — standard *");
+        assert_eq!(text[2], "  minimal — minimal");
+        assert_eq!(text[3], "Select one with /preset <id>.");
+    }
+
+    /// A single-line notice still renders as exactly one line; the empty
+    /// case renders nothing (`.lines()` on "" is empty, never a blank row).
+    #[test]
+    fn a_single_line_notice_renders_one_line_and_empty_renders_none() {
+        let model = Model::new("session-x", "/work");
+        let palette = Palette::default();
+        let one = TimelineBlock::Notice(Notice {
+            text: "Agent preset: minimal".to_owned(),
+            level: Level::Info,
+        });
+        assert_eq!(
+            block_lines(&one, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
+            1
+        );
+        let empty = TimelineBlock::Notice(Notice {
+            text: String::new(),
+            level: Level::Info,
+        });
+        assert_eq!(
+            block_lines(&empty, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
+            0
+        );
+    }
 }
