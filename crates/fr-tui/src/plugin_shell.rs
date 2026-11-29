@@ -1323,11 +1323,12 @@ fn adopt_session(
     };
     let header: fr_wire::event::SessionHeader =
         serde_json::from_value(header.clone()).map_err(|error| error.to_string())?;
-    if let Some(preset) = &header.agent_preset {
-        return Err(format!(
-            "session \"{session_id}\" runs under agent preset \"{preset}\", which the TUI runner does not compose"
-        ));
-    }
+    // A preset-carrying session is adoptable: the registry row ships in
+    // every entry bundle and the driver mount re-applies the recorded
+    // preset's restriction/presentation/caps faces on attach (Phase 9f;
+    // the fr-agent-preset registry composes on the TUI entry too). The
+    // former refusal here guarded the web-only registry era (W3-b); dsh's
+    // own terminal adopts preset sessions the same way.
     if header.origin.is_some() || header.parent_session.is_some() {
         return Err(format!(
             "session \"{session_id}\" is a subagent or forked session and cannot be driven directly"
@@ -3466,8 +3467,15 @@ mod tests {
             observe.1,
             json!({"header": header(json!({"agentPreset": "custom"}))}),
         );
-        let error = adopt_session(&host, "s1", "/work", None, None, None).expect_err("preset");
-        assert!(error.contains("agent preset"), "{error}");
+        // A preset-carrying header adopts (Phase 9f): the registry row
+        // ships in every entry bundle and the driver mount re-applies the
+        // recorded preset's faces on attach, so the former "the TUI runner
+        // does not compose" refusal guarded a fact that no longer holds.
+        adopt_session(&host, "s1", "/work", None, None, None).expect("preset adopts");
+        assert!(link.calls().iter().any(|(service, method, _)| {
+            service == fr_wire::services::agent::SERVICE_NAME
+                && *method == fr_wire::services::agent::METHOD_RESUME
+        }));
 
         link.script(
             observe.0,

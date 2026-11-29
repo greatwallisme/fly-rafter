@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::patch::parse_js_dialect;
 use crate::stack::{
-    EntryKind, LoadedProfile, PATCH_FILENAME, anchor_base, builtin_bundle_yaml, join_lexical,
-    json_quote,
+    EntryKind, LoadedProfile, PATCH_FILENAME, anchor_base, builtin_bundle_extras,
+    builtin_bundle_yaml, join_lexical, json_quote,
 };
 use regex::Regex;
 use serde_yaml_ng::Value;
@@ -72,6 +72,28 @@ pub fn collect_dump_layers(
                 false,
             )?,
         });
+        // The entry's extra bundle layers (the dsh `dsh.bundle.patch` file
+        // list; the presets layer, W3-b 条 52) mount directly after the
+        // entry bundle in the boot stack (`load_stack`), so the dump mounts
+        // them in the same slot — otherwise the dump could not equal the
+        // boot mount and the preset declarations would vanish from every
+        // dump face (measured 2026-11-29: `dump-config --profile web`
+        // composed no `preset-*` row while the real boot ran all four).
+        for extra in builtin_bundle_extras(entry.bundle_name()) {
+            // Boot hard-errors a name without a YAML body (`load_stack`'s
+            // "absent from this build"); the dump must refuse the same way,
+            // or a future drift between the two tables would silently drop
+            // the layer's rows from the dump face while boot keeps them.
+            let yaml = builtin_bundle_yaml(extra).ok_or_else(|| {
+                crate::error::Error::Profile(format!(
+                    "built-in bundle {extra} is absent from this build"
+                ))
+            })?;
+            layers.push(DumpLayer {
+                label: (*extra).to_owned(),
+                patches: parse_raw_patch_list(yaml, Path::new(extra), "patches", bin, false)?,
+            });
+        }
     }
     for name in &loaded.bundle_names {
         // `bundle_names` records only manifest names that resolved to
@@ -1409,6 +1431,61 @@ mod tests {
             layers[3].label,
             expected_overlay.display().to_string(),
             "overlay labeled by the resolved absolute path"
+        );
+    }
+
+    #[test]
+    fn the_web_dump_carries_the_presets_extra_layer_in_boot_order() {
+        // The dump's own mount-equality invariant: the entry's extra bundle
+        // layers (the presets layer, W3-b 条 52) mount directly after the
+        // entry bundle in the boot stack (`load_stack`), so the dump's
+        // layer list carries them in the same slot. Measured 2026-11-29:
+        // `dump-config --profile web` composed no `preset-*` row while the
+        // real boot ran all four declarations.
+        let dir = TempDir::new("web-extras");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap_or_else(|e| panic!("mkdir failed: {e}"));
+        let profile_dir = home.join("profiles").join("web");
+        crate::stack::init_profile(&profile_dir, &[]).unwrap_or_else(|e| panic!("{e}"));
+        let ctx = crate::cond::EvalContext::neutral();
+        let loaded = crate::stack::load_profile("fr", &home, "web", true, &ctx)
+            .unwrap_or_else(|e| panic!("profile failed: {e}"));
+        let layers = collect_dump_layers(&home, EntryKind::Web, &loaded, false, &[], BIN)
+            .unwrap_or_else(|e| panic!("collect failed: {e}"));
+        let labels: Vec<&str> = layers.iter().map(|layer| layer.label.as_str()).collect();
+        // default_only=false reads no user files here (the fresh profile
+        // writes none beyond the empty patch), so the extras layer sits at
+        // label index 1 — the same slot `load_stack` composes it.
+        assert_eq!(labels[0], "web", "the entry bundle first");
+        assert_eq!(labels[1], "web-presets", "the presets layer next");
+        let mut declaration_ids: Vec<String> = Vec::new();
+        for document in &layers[1].patches {
+            let Some(mapping) = document.as_mapping() else {
+                continue;
+            };
+            let Some(Value::Sequence(inserted)) = mapping.get(Value::String("insert".into()))
+            else {
+                continue;
+            };
+            for row in inserted {
+                if let Some(id) = row
+                    .as_mapping()
+                    .and_then(|entry| entry.get(Value::String("id".into())))
+                    .and_then(Value::as_str)
+                {
+                    declaration_ids.push(id.to_owned());
+                }
+            }
+        }
+        assert_eq!(
+            declaration_ids,
+            [
+                "preset-standard",
+                "preset-ptc",
+                "preset-minimal",
+                "preset-cordis"
+            ],
+            "the four dsh declarations ride the dump's presets layer"
         );
     }
 
