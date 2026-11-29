@@ -55,6 +55,9 @@ if [[ ! -s "$WORK/port" ]]; then
     exit 1
 fi
 PORT=$(cat "$WORK/port")
+# HOME hosts a fresh .fly-rafter; FR_HOME is deliberately unset so the
+# run exercises the OS-home fallback (the real user path — the 2026-11-30
+# blank-mode defect lived exactly in this branch).
 mkdir -p "$WORK/ws" "$WORK/home"
 
 snapshot() { tmux capture-pane -p -t "$SESSION" 2>/dev/null || true; }
@@ -84,7 +87,7 @@ expect_visible() {
 tmux new-session -d -s "$SESSION" -x 120 -y 36 "bash --noprofile --norc"
 tmux send-keys -t "$SESSION" "cd $WORK/ws" C-m
 tmux send-keys -t "$SESSION" \
-    "export FR_HOME=$WORK/home DEEPSEEK_API_KEY=smoke DEEPSEEK_BASE_URL=http://127.0.0.1:$PORT TERM=xterm-256color" C-m
+    "unset FR_HOME FR_PROFILE; export HOME=$WORK/home DEEPSEEK_API_KEY=smoke DEEPSEEK_BASE_URL=http://127.0.0.1:$PORT TERM=xterm-256color" C-m
 # stderr stays the tty (the TUI detects and renders to it); only stdout is
 # redirected (the data-only contract).
 tmux send-keys -t "$SESSION" \

@@ -501,7 +501,13 @@ Scenario: tmux 实机验证 Agent preset 全链
   Test: tmux_smoke_covers_the_agent_preset_chain
   假设 mock SSE 模型与 tmux 环境，五入口 bundle 携带 fr-agent-preset 注册表行
   当 运行 scripts/tui-preset-smoke.sh
-  那么 capture-pane 断言新会话 footer 携带 `agent standard`、裸 `/preset` 列出四份名册并标当前、`/preset minimal` 后 footer 切到 `agent minimal`、`/preset standard` 复原；全程 stdout 零字节且干净退出（boot 解析默认 preset → 驱动挂载 → footer 折入 → select 写链 → 重渲染的全链）
+  那么 capture-pane 断言新会话 footer 携带 `agent standard`、裸 `/preset` 列出四份名册并标当前、`/preset minimal` 后 footer 切到 `agent minimal`、`/preset standard` 复原；全程 stdout 零字节且干净退出（boot 解析默认 preset → 驱动挂载 → footer 折入 → select 写链 → 重渲染的全链）；脚本不设 FR_HOME（走 OS-home 回退的真实用户路径）
+
+Scenario: tmux 逐个 preset 验证真实 turn 的工具集
+  Test: tmux_smoke_covers_each_preset_tool_set
+  假设 provider 忠实端点（拒绝非法 tool schema、记录每次请求的模型可见工具名集）与 tmux 环境，未设 FR_HOME
+  当 运行 scripts/tui-preset-tools-smoke.sh，对 standard 直接跑 turn、其余经 /clear 起空白会话后 /preset <id> 再跑 turn
+  那么端点收到的每次工具集精确匹配预设真源：standard 含 bash/read/write/glob/subagent/todo_write 且不含 web_search/web_fetch/cordis 内省对/run_code；minimal 恰 {read_image}；ptc 恰 {run_code}；cordis 含 bash/read 且含 cordis_inspect_list/cordis_inspect_query、不含 web_search/run_code（四份预设各自的真实工具面，非仅 footer 切换）
 
 Scenario: 落定思考渲染为 Reasoning 块
   Test: settled_reasoning_renders_as_a_reasoning_block

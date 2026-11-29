@@ -1940,7 +1940,7 @@ async fn wait_for_schema_names(
 }
 
 #[test]
-fn web_assembly_presents_different_tool_sets_per_preset_in_one_process() {
+fn web_assembly_presents_each_preset_tool_set_in_one_process() {
     let _gate = home_gate();
     require_artifacts();
     let home = TempHome::new("preset-tool-sets");
@@ -1965,12 +1965,12 @@ fn web_assembly_presents_different_tool_sets_per_preset_in_one_process() {
             .require::<Invoker>(fr_wire::services::tools::SERVICE_NAME)
             .expect("the tools service resolves");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        // Three sessions in ONE boot, each naming a different preset.
+        // All four presets in ONE boot, each naming a different preset.
         let mut ids = std::collections::BTreeMap::new();
-        for preset in ["standard", "minimal", "ptc"] {
+        for preset in ["standard", "ptc", "minimal", "cordis"] {
             let created = probe_until_named(
                 &gateway,
-                &format!("probe-9i-create-{preset}"),
+                &format!("probe-preset-create-{preset}"),
                 "session/create",
                 &serde_json::json!({
                     "cwd": home.path().display().to_string(),
@@ -1989,40 +1989,89 @@ fn web_assembly_presents_different_tool_sets_per_preset_in_one_process() {
                 .to_owned();
             ids.insert(preset, session);
         }
-        // The standard preset keeps the row-driven tool face and masks the
-        // preset-external globals (web_search rides no standard row).
+
+        // standard: the row-driven delegation/fs/search face is present and
+        // the preset-external globals (web_search, the cordis inspect pair,
+        // the PTC transport) are masked.
         let standard = wait_for_schema_names(&tools, &ids["standard"], deadline, |names| {
-            names.iter().any(|name| name == "bash")
+            ["bash", "read", "write", "glob", "subagent", "todo_write"]
+                .iter()
+                .all(|name| names.iter().any(|n| n == name))
                 && !names.iter().any(|name| name == "web_search")
         })
         .await;
-        assert!(
-            standard.iter().any(|name| name == "read"),
-            "standard keeps the fs read face: {standard:?}"
-        );
-        // The minimal preset keeps only the image reader (the tool-fs row
-        // gates read/write/edit off).
+        assert_standard_face(&standard);
+
+        // minimal: only the image reader (the tool-fs row gates the rest off).
         let minimal = wait_for_schema_names(&tools, &ids["minimal"], deadline, |names| {
             names.len() == 1 && names[0] == "read_image"
         })
         .await;
-        // The ptc preset collapses to the reserved transport only.
+
+        // ptc: the presentation row collapses the face to the transport.
         let ptc = wait_for_schema_names(&tools, &ids["ptc"], deadline, |names| {
             names.len() == 1 && names[0] == RUN_CODE_TOOL
         })
         .await;
-        // The decisive same-process claim: two live sessions under different
-        // presets present different tool sets at the same time.
+
+        // cordis: standard's face plus the inspect pair (and still no
+        // web_search / transport).
+        let cordis = wait_for_schema_names(&tools, &ids["cordis"], deadline, |names| {
+            names.iter().any(|name| name == "cordis_inspect_list")
+                && names.iter().any(|name| name == "cordis_inspect_query")
+                && names.iter().any(|name| name == "bash")
+                && !names.iter().any(|name| name == "web_search")
+        })
+        .await;
+        assert_cordis_extends_standard(&standard, &cordis);
+
+        // The decisive same-process claims.
         assert_ne!(
             standard, minimal,
-            "standard and minimal must present different tool sets"
+            "standard and minimal present different tool sets"
         );
         assert!(
             standard.len() > minimal.len() && minimal.len() >= ptc.len(),
-            "the tool-set sizes shrink from standard to minimal/ptc: \
+            "sizes shrink standard > minimal >= ptc: \
              standard={standard:?} minimal={minimal:?} ptc={ptc:?}"
         );
+
         let code = shutdown_tree(&mut live, 0).await;
         assert_eq!(code, 0, "SIGTERM maps to exit 0");
     });
+}
+
+/// Asserts the standard face carries the delegation/fs/interaction tools and
+/// masks the preset-external globals.
+fn assert_standard_face(standard: &[String]) {
+    for present in ["read_image", "subagent_fork", "ask_user_question"] {
+        assert!(
+            standard.iter().any(|name| name == present),
+            "standard carries {present}: {standard:?}"
+        );
+    }
+    for masked in [
+        "web_search",
+        "web_fetch",
+        "cordis_inspect_list",
+        "cordis_inspect_query",
+        RUN_CODE_TOOL,
+    ] {
+        assert!(
+            !standard.iter().any(|name| name == masked),
+            "standard masks {masked}: {standard:?}"
+        );
+    }
+}
+
+/// Asserts cordis is exactly standard plus the two inspect tools.
+fn assert_cordis_extends_standard(standard: &[String], cordis: &[String]) {
+    let mut expected: Vec<String> = standard.to_vec();
+    expected.push("cordis_inspect_list".to_owned());
+    expected.push("cordis_inspect_query".to_owned());
+    expected.sort();
+    assert_eq!(
+        cordis, expected,
+        "cordis is exactly standard plus the inspect pair"
+    );
 }

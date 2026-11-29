@@ -246,13 +246,13 @@ M5 Web 入口 W3-b 批（附录 v3 §8.4/§11.3 rows 412-420/§11.8/§12 W3）�
   当 session.create{sessionId:<blank>,agentPreset:"ptc"}
   那么 require agentPresets#select；应答 agentPreset="ptc"
 
-场景: 同进程两会话不同 preset 呈现不同工具集
+场景: 同进程四 preset 各自呈现预设工具集
   测试:
     Package: fr
-    Filter: web_assembly_presents_different_tool_sets_per_preset_in_one_process
-  假设 一次真实 web 装配 boot，经 gateway create 分别建 standard/minimal/ptc 三会话
+    Filter: web_assembly_presents_each_preset_tool_set_in_one_process
+  假设 一次真实 web 装配 boot，经 gateway create 分别建 standard/ptc/minimal/cordis 四会话
   当 每会话经 tools 的 METHOD_WIRE_SCHEMAS(agent) 读模型可见工具名集
-  那么 standard 含 bash 不含 web_search（restriction 遮蔽 preset 外全局）、minimal 恰 read_image、ptc 恰 run_code（transport 坍缩）；三集同时并存且尺寸 standard>minimal≥ptc。驱动挂载经会话头 agentPreset 回溯恢复（fresh 会话无投影 cell 的 header-init 面）
+  那么 standard 含 bash/read/write/glob/subagent/todo_write，遮 web_search/web_fetch/cordis 内省对/run_code；minimal 恰 read_image；ptc 恰 run_code（presentation transport 坍缩）；cordis 恰等于 standard + cordis_inspect_list/cordis_inspect_query 两项（逐元素等值），故尺寸 standard>minimal≥ptc 且 cordis=standard+2。四集同 boot 并存，驱动挂载经会话头 agentPreset 回溯恢复（fresh 会话无投影 cell 的 header-init 面）
 
 ### Rule: adapter-and-whitelist — 三适配器与事件接线
 

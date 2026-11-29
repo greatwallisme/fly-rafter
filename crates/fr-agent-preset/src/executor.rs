@@ -112,10 +112,17 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     // dsh `pty` (the minimal persistent-shell group's terminal backend;
     // no model-facing tools — the pty line stays host-side).
     ("pty", &[]),
+    // dsh `time-context` (the time/context prompt section; carries no
+    // model tool). Listed explicitly so the leaf-row coverage test holds
+    // every preset row to a table entry — an unmapped new dsh row would
+    // otherwise be silently dropped by `walk_rows`.
+    ("time-context", &[]),
     // dsh `terminal-bash` (the minimal group's terminal tools; fr's
     // terminal family stays baked-off, so the row contributes nothing
     // today and the mapping records the judgment).
     ("terminal-bash", &[]),
+    // dsh `terminal-pwsh` (the Windows twin; same baked-off judgment).
+    ("terminal-pwsh", &[]),
     // dsh `persistent-bash` / `persistent-pwsh` (the persistent twins;
     // fr's baked-off terminal family keeps both rows at zero names).
     ("persistent-bash", &[]),
@@ -474,7 +481,7 @@ pub fn plan_of(definition: &PresetDefinition) -> ToolPlan {
 
 #[cfg(test)]
 mod tests {
-    use super::{PRESENTATION_PLUGIN_NAME, PRESET_IDS, ToolPlan, tool_plan};
+    use super::{PRESENTATION_PLUGIN_NAME, PRESET_IDS, PRESET_TOOLS, ToolPlan, tool_plan};
     use serde_json::{Value, json};
 
     /// The four dsh preset lists as the fr presets.yml composes them
@@ -646,6 +653,66 @@ mod tests {
                     FROZEN_REGISTRATION_SET.contains(&name.as_str()),
                     "{id} allows {name}, which the fr-tools-builtin registration set does not carry"
                 );
+            }
+        }
+    }
+
+    /// The reverse of `every_mapped_name_is_a_real_registration`: every
+    /// leaf row the four preset lists carry MUST have a `PRESET_TOOLS`
+    /// entry (a no-tool entry maps to `&[]`). `walk_rows` silently drops
+    /// an unmapped row (`unwrap_or(&[])`), so a new dsh tool row added to
+    /// `presets.yml` without a matching table entry would starve every
+    /// preset session with no test turn red. This walks the real bundle
+    /// and fails on any leaf id absent from the table (the 2026-11-30
+    /// static-consistency closure).
+    #[test]
+    fn every_preset_leaf_row_has_a_table_entry() {
+        let yaml = include_str!("../../fr-config/src/bundles/web/presets.yml");
+        let layers: Vec<Value> = serde_yaml_ng::from_str(yaml).expect("presets parse");
+        let mut leaf_ids: Vec<String> = Vec::new();
+        for layer in &layers {
+            let Some(entries) = layer.get("insert").and_then(Value::as_array) else {
+                continue;
+            };
+            for entry in entries {
+                if let Some(plugins) = entry.get("config").and_then(|config| config.get("plugins"))
+                {
+                    collect_leaf_ids(plugins, &mut leaf_ids);
+                }
+            }
+        }
+        assert!(!leaf_ids.is_empty(), "the bundle carries preset rows");
+        let table: Vec<&str> = PRESET_TOOLS.iter().map(|(id, _)| *id).collect();
+        let mut missing: Vec<&String> = leaf_ids
+            .iter()
+            .filter(|id| !table.contains(&id.as_str()))
+            // The synthetic presentation / cordis rows are matched by
+            // plugin name in `walk_rows`, not by table id.
+            .filter(|id| id.as_str() != "tool-presentation")
+            .collect();
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "these preset leaf rows have no PRESET_TOOLS entry and are silently dropped: {missing:?}"
+        );
+    }
+
+    /// Recurses a plugins list collecting every non-group leaf row id
+    /// (group rows carry their children under `config`).
+    fn collect_leaf_ids(plugins: &Value, out: &mut Vec<String>) {
+        let Some(rows) = plugins.as_array() else {
+            return;
+        };
+        for row in rows {
+            if row.get("group").and_then(Value::as_bool) == Some(true) {
+                if let Some(config) = row.get("config") {
+                    collect_leaf_ids(config, out);
+                }
+                continue;
+            }
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                out.push(id.to_owned());
             }
         }
     }
