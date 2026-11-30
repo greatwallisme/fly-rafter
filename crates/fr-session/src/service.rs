@@ -128,6 +128,14 @@ pub const METHOD_SURFACE_GENERATION: u32 =
 /// arm).
 pub const METHOD_DERIVE_MESSAGES: u32 =
     fr_wire::services::session_persistence::METHOD_DERIVE_MESSAGES;
+/// `{id}` → `{"context": RequestContextData | null}` — the last
+/// `request/context` event, folded incrementally (fr-own wire arm).
+pub const METHOD_REQUEST_CONTEXT: u32 =
+    fr_wire::services::session_persistence::METHOD_REQUEST_CONTEXT;
+/// `{id}` → `{"events": [SessionEvent]}` — the surviving `system/message`
+/// surface nodes in surface order (fr-own wire arm; the system-prompt fold
+/// consumes exactly these).
+pub const METHOD_SYSTEM_NODES: u32 = fr_wire::services::session_persistence::METHOD_SYSTEM_NODES;
 /// Method selector: list the stored sessions (`{}` →
 /// `{"sessions": [{"header": ...}]}`; the corpus's persisted face).
 ///
@@ -651,10 +659,17 @@ fn persistence_text(error: &PersistError) -> ListenerError {
     error.to_string()
 }
 
+/// Encodes one reply value into wire bytes (the fallback for arms whose
+/// payload is small or already a `Value`; the hot read arms serialize their
+/// borrowed typed data directly and never build a tree).
+fn reply_bytes(value: &serde_json::Value, context: &str) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(value).map_err(|error| format!("{context} reply encode failed: {error}"))
+}
+
 fn service_create(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = optional_id(request, "id")?;
     let meta = decode_meta(request)?;
     let seed = decode_seed(request)?;
@@ -685,13 +700,16 @@ fn service_create(
         return Err(error);
     }
     lock(&service.detaches).insert(session_id.clone(), detach);
-    Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
+    reply_bytes(
+        &serde_json::json!({ "sessionId": session_id.as_str() }),
+        "session create",
+    )
 }
 
 fn service_append(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let (type_name, data_value, surface_op, source_event_seqs) = decode_append(request)?;
     let time = (service.clock)();
@@ -742,30 +760,30 @@ fn service_append(
         .store
         .get(&id)
         .and_then(|session| session.events().last())
-        .ok_or_else(|| format!("session \"{id}\" is not live in this store"))
-        .and_then(|event| {
-            serde_json::to_value(event)
-                .map_err(|error| format!("session event encode failed: {error}"))
-        })?;
-    Ok(serde_json::json!({ "event": committed }))
+        .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
+    // One-pass: the reply envelope wraps the borrowed event, serialized once.
+    reply_bytes(&serde_json::json!({ "event": committed }), "session append")
 }
 
 fn service_flush(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let participated = service
         .store
         .flush(&id)
         .map_err(|error| error.to_string())?;
-    Ok(serde_json::json!({ "participated": participated }))
+    reply_bytes(
+        &serde_json::json!({ "participated": participated }),
+        "session flush",
+    )
 }
 
 fn service_fork(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let source = require_id(request, "source")?;
     let child_id = optional_id(request, "childId")?;
     let boundary = match request.get("boundary") {
@@ -802,7 +820,10 @@ fn service_fork(
         return Err(error);
     }
     lock(&service.detaches).insert(session_id.clone(), detach);
-    Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
+    reply_bytes(
+        &serde_json::json!({ "sessionId": session_id.as_str() }),
+        "session fork",
+    )
 }
 
 /// Builds one balanced fork seed over an exact source prefix (the dsh
@@ -823,7 +844,7 @@ fn service_fork(
 fn service_fork_seed(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let source = require_id(request, "source")?;
     let requested = optional_u64(request, "boundary")?;
     let (header, events) = read_fork_source(service, &source)?;
@@ -869,7 +890,7 @@ fn service_fork_seed(
         reply["origin"] = serde_json::to_value(origin)
             .map_err(|error| format!("fork seed origin encode failed: {error}"))?;
     }
-    Ok(reply)
+    reply_bytes(&reply, "fork seed")
 }
 
 /// The preset a source session is currently running under: its creation header
@@ -919,7 +940,7 @@ fn read_fork_source(
     let Some(loaded) = loaded else {
         return Err(format!("session \"{source}\" not found"));
     };
-    Ok((loaded.meta, loaded.events))
+    Ok((loaded.meta.clone(), loaded.events.clone()))
 }
 
 /// The last completed-turn prefix boundary (the dsh
@@ -954,7 +975,7 @@ fn latest_completed_prefix_boundary(events: &[SessionEvent]) -> Option<u64> {
 fn service_resume(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let handle = service
         .backend
@@ -1043,16 +1064,19 @@ fn service_resume(
         lock(&service.handles).insert(id, handle);
     }
     let (session_id, cwd) = outcome?;
-    Ok(serde_json::json!({
-        "sessionId": session_id.as_str(),
-        "cwd": cwd,
-    }))
+    reply_bytes(
+        &serde_json::json!({
+            "sessionId": session_id.as_str(),
+            "cwd": cwd,
+        }),
+        "session resume",
+    )
 }
 
 fn service_restore(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = optional_id(request, "id")?;
     let meta = decode_meta(request)?;
     let seed = decode_seed(request)?;
@@ -1064,22 +1088,25 @@ fn service_restore(
         .create_with_mode(id, &meta, seed, inherited, SeedMode::Restore, |_, _| Ok(()))
         .map_err(|error| error.to_string())?;
     lock(&service.detaches).insert(session_id.clone(), detach);
-    Ok(serde_json::json!({ "sessionId": session_id.as_str() }))
+    reply_bytes(
+        &serde_json::json!({ "sessionId": session_id.as_str() }),
+        "session restore",
+    )
 }
 
 fn service_dispose(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let disposed = service.dispose(&id)?;
-    Ok(serde_json::json!({ "disposed": disposed }))
+    reply_bytes(
+        &serde_json::json!({ "disposed": disposed }),
+        "session dispose",
+    )
 }
 
-fn service_drain(
-    service: &SessionService,
-    request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+fn service_drain(service: &SessionService, request: &serde_json::Value) -> Result<Vec<u8>, String> {
     let floors: HashMap<String, u64> = match request.get("cursors") {
         None | Some(serde_json::Value::Null) => HashMap::new(),
         Some(value) => {
@@ -1110,13 +1137,13 @@ fn service_drain(
             })
         })
         .collect();
-    Ok(serde_json::json!({ "records": records, "cursors": next }))
+    reply_bytes(
+        &serde_json::json!({ "records": records, "cursors": next }),
+        "session drain",
+    )
 }
 
-fn service_read(
-    service: &SessionService,
-    request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+fn service_read(service: &SessionService, request: &serde_json::Value) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let session = service
         .store
@@ -1134,27 +1161,29 @@ fn service_read(
     }
     let from_index = usize::try_from(from).unwrap_or(usize::MAX);
     let to_index = usize::try_from(to).unwrap_or(usize::MAX);
-    let slice: Vec<serde_json::Value> = events[from_index..to_index]
-        .iter()
-        .map(|event| {
-            serde_json::to_value(event)
-                .map_err(|error| format!("session event encode failed: {error}"))
-        })
-        .collect::<Result<_, _>>()?;
-    let surface: Vec<serde_json::Value> = session
-        .surface_nodes()
-        .iter()
-        .map(|seq| {
-            serde_json::to_value(seq).map_err(|error| format!("surface seq encode failed: {error}"))
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(serde_json::json!({
-        "events": slice,
-        "total": total_u64,
-        "header": session.header(),
-        "inheritedEventCount": session.inherited_event_count(),
-        "surface": surface,
-    }))
+    // Serialize the borrowed typed slice in one pass: no intermediate
+    // `Value` tree, no second traversal (bug.md R3). The reply shape is
+    // byte-equivalent to the previous `json!` envelope.
+    let reply = SessionReadReply {
+        events: &events[from_index..to_index],
+        total: total_u64,
+        header: session.header(),
+        inherited_event_count: session.inherited_event_count(),
+        surface: session.surface_nodes(),
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("session read reply encode failed: {error}"))
+}
+
+/// The wire reply of one live log slice (the dsh `Session.seq`/`eventAt`
+/// read face; borrowed so the service serializes once with no tree).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionReadReply<'a> {
+    events: &'a [SessionEvent],
+    total: u64,
+    header: &'a SessionHeader,
+    inherited_event_count: u64,
+    surface: &'a [fr_wire::ids::SessionSeq],
 }
 
 /// Serves one live session's latest request-header snapshot (the dsh
@@ -1162,17 +1191,14 @@ fn service_read(
 fn service_request_header(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let session = service
         .store
         .get_mut(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
     let header = session.request_header();
-    serde_json::to_value(serde_json::json!({
-        "header": header,
-    }))
-    .map_err(|error| format!("request-header reply encode failed: {error}"))
+    reply_bytes(&serde_json::json!({ "header": header }), "request-header")
 }
 
 /// Serves one live session's folded tool declaration history (the dsh
@@ -1182,7 +1208,7 @@ fn service_request_header(
 fn service_tool_history(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let session = service
         .store
@@ -1193,8 +1219,7 @@ fn service_tool_history(
         projection.apply(event);
     }
     let history = projection.snapshot();
-    serde_json::to_value(serde_json::json!({ "history": history }))
-        .map_err(|error| format!("tool-history reply encode failed: {error}"))
+    reply_bytes(&serde_json::json!({ "history": history }), "tool-history")
 }
 
 /// Serves one live session's surface content generation (the dsh
@@ -1202,16 +1227,16 @@ fn service_tool_history(
 fn service_surface_generation(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let session = service
         .store
         .get(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
-    serde_json::to_value(serde_json::json!({
-        "generation": session.content_generation(),
-    }))
-    .map_err(|error| format!("surface-generation reply encode failed: {error}"))
+    reply_bytes(
+        &serde_json::json!({ "generation": session.content_generation() }),
+        "surface-generation",
+    )
 }
 
 /// Serves one live session's derived message projection (the dsh
@@ -1220,22 +1245,59 @@ fn service_surface_generation(
 fn service_derive_messages(
     service: &mut SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let session = service
         .store
         .get_mut(&id)
         .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
-    let messages: Vec<serde_json::Value> = session
-        .derive_messages()
-        .iter()
-        .map(|message| {
-            serde_json::to_value(message)
-                .map_err(|error| format!("derived message encode failed: {error}"))
-        })
-        .collect::<Result<_, _>>()?;
-    serde_json::to_value(serde_json::json!({ "messages": messages }))
-        .map_err(|error| format!("derive-messages reply encode failed: {error}"))
+    // The derived projection borrows from the session; serialize the message
+    // list in one pass (the `messages` array wraps borrowed typed values).
+    let messages = session.derive_messages();
+    let reply = serde_json::json!({ "messages": messages });
+    reply_bytes(&reply, "derive-messages")
+}
+
+/// Serves one live session's last `request/context` event, folded
+/// incrementally on the session (fr-own arm; the driver compares it per
+/// request assembly — bug.md R1).
+fn service_request_context(
+    service: &mut SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let id = require_id(request, "id")?;
+    let session = service
+        .store
+        .get_mut(&id)
+        .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
+    let context = session.request_context();
+    reply_bytes(
+        &serde_json::json!({ "context": context }),
+        "request-context",
+    )
+}
+
+/// Serves one live session's surviving `system/message` surface nodes in
+/// surface order (fr-own arm; the system-prompt projection folds these —
+/// bug.md R1). Only the system nodes cross the wire, never the
+/// user/assistant/tool-result transcript, so the per-step read stays small
+/// regardless of conversation size.
+fn service_system_nodes(
+    service: &SessionService,
+    request: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let id = require_id(request, "id")?;
+    let session = service
+        .store
+        .get(&id)
+        .ok_or_else(|| format!("session \"{id}\" is not live in this store"))?;
+    let events: Vec<&SessionEvent> = session
+        .surface_events()
+        .into_iter()
+        .map(|(_seq, event)| event)
+        .filter(|event| matches!(event.data, SessionEventData::SystemMessage(_)))
+        .collect();
+    reply_bytes(&serde_json::json!({ "events": events }), "system-nodes")
 }
 
 /// Serves the stored-session listing (the session-query corpus's
@@ -1245,7 +1307,7 @@ fn service_derive_messages(
 /// # Errors
 ///
 /// Returns the listing failure text the host surfaces as `STATUS_FAILED`.
-fn service_persisted_list(service: &SessionService) -> Result<serde_json::Value, String> {
+fn service_persisted_list(service: &SessionService) -> Result<Vec<u8>, String> {
     let snapshots = service
         .backend
         .list()
@@ -1253,13 +1315,12 @@ fn service_persisted_list(service: &SessionService) -> Result<serde_json::Value,
     let rows: Vec<serde_json::Value> = snapshots
         .iter()
         .map(|snapshot| {
-            serde_json::to_value(serde_json::json!({
+            serde_json::json!({
                 "header": snapshot.header,
-            }))
-            .map_err(|error| format!("persisted header encode failed: {error}"))
+            })
         })
-        .collect::<Result<_, _>>()?;
-    Ok(serde_json::json!({ "sessions": rows }))
+        .collect();
+    reply_bytes(&serde_json::json!({ "sessions": rows }), "persisted-list")
 }
 
 /// Serves one stored session's balanced cold read (the dsh
@@ -1275,34 +1336,55 @@ fn service_persisted_list(service: &SessionService) -> Result<serde_json::Value,
 fn service_persisted_cold_read(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let loaded = service
         .backend
         .cold_read(&id)
         .map_err(persisted_cold_read_text)?;
     let Some(loaded) = loaded else {
-        return Ok(serde_json::json!({}));
+        return reply_bytes(&serde_json::json!({}), "cold-read absence");
     };
-    let mut events = loaded.events;
-    let closers =
-        crate::repair::open_turn_closers(&events, crate::repair::OpenTurnCloseCause::Interrupted)
-            .map_err(|error| format!("cold read closer synthesis failed: {error}"))?;
-    events.extend(closers);
-    let rows = events
-        .iter()
-        .map(|event| {
-            serde_json::to_value(event)
-                .map_err(|error| format!("cold read event encode failed: {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(serde_json::json!({
-        "log": {
-            "header": loaded.meta,
-            "inheritedEventCount": loaded.inherited_event_count,
-            "events": rows,
+    // Synthesize the interrupted-turn closers first; the common settled log
+    // has none, so serialize the borrowed events directly and clone only when
+    // there is something to append (bug.md R2: no per-call full-log copy).
+    let closers = crate::repair::open_turn_closers(
+        &loaded.events,
+        crate::repair::OpenTurnCloseCause::Interrupted,
+    )
+    .map_err(|error| format!("cold read closer synthesis failed: {error}"))?;
+    let mut balanced;
+    let events: &[SessionEvent] = if closers.is_empty() {
+        &loaded.events
+    } else {
+        balanced = loaded.events.clone();
+        balanced.extend(closers);
+        &balanced
+    };
+    // Serialize the balanced log in one pass (borrowed typed events).
+    let reply = ColdReadReply {
+        log: ColdReadLog {
+            header: &loaded.meta,
+            inherited_event_count: loaded.inherited_event_count,
+            events,
         },
-    }))
+    };
+    serde_json::to_vec(&reply).map_err(|error| format!("cold read reply encode failed: {error}"))
+}
+
+/// The wire reply of one balanced cold log (dsh `readColdSessionLog`).
+#[derive(serde::Serialize)]
+struct ColdReadReply<'a> {
+    log: ColdReadLog<'a>,
+}
+
+/// The `log` object of a cold-read reply.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ColdReadLog<'a> {
+    header: &'a SessionHeader,
+    inherited_event_count: u64,
+    events: &'a [SessionEvent],
 }
 
 /// Serves one stored session's latest `request/header` snapshot (the M3
@@ -1312,24 +1394,26 @@ fn service_persisted_cold_read(
 fn service_persisted_request_header(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let loaded = service
         .backend
         .cold_read(&id)
         .map_err(persisted_cold_read_text)?;
     let Some(loaded) = loaded else {
-        return Ok(serde_json::json!({}));
+        return reply_bytes(&serde_json::json!({}), "persisted request-header absence");
     };
     let header = loaded.events.iter().rev().find_map(|event| {
         if let SessionEventData::RequestHeader(data) = &event.data {
-            Some(data.header.clone())
+            Some(&data.header)
         } else {
             None
         }
     });
-    serde_json::to_value(serde_json::json!({ "header": header }))
-        .map_err(|error| format!("persisted request-header reply encode failed: {error}"))
+    reply_bytes(
+        &serde_json::json!({ "header": header }),
+        "persisted request-header",
+    )
 }
 
 /// Renders one cold-read failure the wire face carries (the
@@ -1355,30 +1439,39 @@ fn persisted_cold_read_text(error: PersistError) -> String {
 fn service_persisted_export_text(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let loaded = service
         .backend
         .cold_read(&id)
         .map_err(persisted_cold_read_text)?;
     let Some(loaded) = loaded else {
-        return Ok(serde_json::json!({}));
+        return reply_bytes(&serde_json::json!({}), "persisted export absence");
     };
-    let mut events = loaded.events;
     // The exported log carries the same interrupted-turn closers the cold
     // read synthesizes, so the text is a balanced log rather than one with
-    // an open turn at the tail.
-    let closers =
-        crate::repair::open_turn_closers(&events, crate::repair::OpenTurnCloseCause::Interrupted)
-            .map_err(|error| format!("export closer synthesis failed: {error}"))?;
-    events.extend(closers);
+    // an open turn at the tail. The settled common case has none, so borrow
+    // the shared events rather than cloning the full log (bug.md R2).
+    let closers = crate::repair::open_turn_closers(
+        &loaded.events,
+        crate::repair::OpenTurnCloseCause::Interrupted,
+    )
+    .map_err(|error| format!("export closer synthesis failed: {error}"))?;
+    let mut balanced;
+    let events: &[SessionEvent] = if closers.is_empty() {
+        &loaded.events
+    } else {
+        balanced = loaded.events.clone();
+        balanced.extend(closers);
+        &balanced
+    };
     let text = crate::persist::export::serialize_session_log(
         &loaded.meta,
         loaded.inherited_event_count,
-        &events,
+        events,
     )
     .map_err(|error| format!("export serialization failed: {error}"))?;
-    Ok(serde_json::json!({ "text": text }))
+    reply_bytes(&serde_json::json!({ "text": text }), "persisted export")
 }
 
 /// Serves one cold append to a STORED session (the messageFeedback
@@ -1401,7 +1494,7 @@ fn service_persisted_export_text(
 fn service_persisted_cold_append(
     service: &SessionService,
     request: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<Vec<u8>, String> {
     let id = require_id(request, "id")?;
     let type_name = require_str(request, "type")?;
     let data_value = request
@@ -1458,7 +1551,7 @@ fn service_persisted_cold_append(
     if let Some(error) = close_failure {
         return Err(persisted_cold_read_text(error));
     }
-    Ok(serde_json::json!({ "seq": seq }))
+    reply_bytes(&serde_json::json!({ "seq": seq }), "cold append")
 }
 
 impl SessionService {
@@ -1523,30 +1616,34 @@ pub fn dispatch(
 ) -> Result<Vec<u8>, String> {
     let request: serde_json::Value = serde_json::from_slice(payload)
         .map_err(|error| format!("session service payload must be JSON: {error}"))?;
-    let reply = match method {
-        METHOD_SESSION_CREATE => service_create(service, &request)?,
-        METHOD_SESSION_APPEND => service_append(service, &request)?,
-        METHOD_SESSION_FLUSH => service_flush(service, &request)?,
-        METHOD_SESSION_FORK => service_fork(service, &request)?,
-        METHOD_SESSION_FORK_SEED => service_fork_seed(service, &request)?,
-        METHOD_SESSION_RESUME => service_resume(service, &request)?,
-        METHOD_SESSION_RESTORE => service_restore(service, &request)?,
-        METHOD_SESSION_DISPOSE => service_dispose(service, &request)?,
-        METHOD_SESSION_DRAIN => service_drain(service, &request)?,
-        METHOD_SESSION_READ => service_read(service, &request)?,
-        METHOD_REQUEST_HEADER => service_request_header(service, &request)?,
-        METHOD_TOOL_HISTORY => service_tool_history(service, &request)?,
-        METHOD_SURFACE_GENERATION => service_surface_generation(service, &request)?,
-        METHOD_DERIVE_MESSAGES => service_derive_messages(service, &request)?,
-        METHOD_PERSISTED_LIST => service_persisted_list(service)?,
-        METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request)?,
-        METHOD_PERSISTED_COLD_APPEND => service_persisted_cold_append(service, &request)?,
-        METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request)?,
-        METHOD_PERSISTED_EXPORT_TEXT => service_persisted_export_text(service, &request)?,
-        _ => return Err(format!("unknown session-persistence method {method}")),
-    };
-    serde_json::to_vec(&reply)
-        .map_err(|error| format!("session service reply encode failed: {error}"))
+    // Every arm returns already-encoded wire bytes: the hot reads serialize
+    // borrowed typed data in one pass instead of building a `Value` tree the
+    // dispatcher would walk again (bug.md R3 — the double traversal was a
+    // measured per-step cost on long sessions).
+    match method {
+        METHOD_SESSION_CREATE => service_create(service, &request),
+        METHOD_SESSION_APPEND => service_append(service, &request),
+        METHOD_SESSION_FLUSH => service_flush(service, &request),
+        METHOD_SESSION_FORK => service_fork(service, &request),
+        METHOD_SESSION_FORK_SEED => service_fork_seed(service, &request),
+        METHOD_SESSION_RESUME => service_resume(service, &request),
+        METHOD_SESSION_RESTORE => service_restore(service, &request),
+        METHOD_SESSION_DISPOSE => service_dispose(service, &request),
+        METHOD_SESSION_DRAIN => service_drain(service, &request),
+        METHOD_SESSION_READ => service_read(service, &request),
+        METHOD_REQUEST_HEADER => service_request_header(service, &request),
+        METHOD_TOOL_HISTORY => service_tool_history(service, &request),
+        METHOD_SURFACE_GENERATION => service_surface_generation(service, &request),
+        METHOD_DERIVE_MESSAGES => service_derive_messages(service, &request),
+        METHOD_REQUEST_CONTEXT => service_request_context(service, &request),
+        METHOD_SYSTEM_NODES => service_system_nodes(service, &request),
+        METHOD_PERSISTED_LIST => service_persisted_list(service),
+        METHOD_PERSISTED_COLD_READ => service_persisted_cold_read(service, &request),
+        METHOD_PERSISTED_COLD_APPEND => service_persisted_cold_append(service, &request),
+        METHOD_PERSISTED_REQUEST_HEADER => service_persisted_request_header(service, &request),
+        METHOD_PERSISTED_EXPORT_TEXT => service_persisted_export_text(service, &request),
+        _ => Err(format!("unknown session-persistence method {method}")),
+    }
 }
 
 #[cfg(test)]
@@ -1764,6 +1861,84 @@ mod tests {
         )
         .expect_err("absent session");
         assert_eq!(absent, "session \"nope\" is not live in this store");
+    }
+
+    /// The request-context arm returns the folded last `request/context`
+    /// (null before any such event), and the system-nodes arm returns only
+    /// the surviving `system/message` surface nodes — never the
+    /// user/assistant/tool-result transcript or log-only rows.
+    #[test]
+    fn request_context_and_system_nodes_arms_serve_the_folded_views() {
+        let root = temp_root("req-context");
+        let mut service = make_service_at(root.path());
+        call(
+            &mut service,
+            METHOD_SESSION_CREATE,
+            &serde_json::json!({ "id": "s1", "meta": { "cwd": "/repo" } }),
+        )
+        .expect("create");
+        let id = "s1".to_owned();
+
+        let before = call(
+            &mut service,
+            METHOD_REQUEST_CONTEXT,
+            &serde_json::json!({ "id": id }),
+        )
+        .expect("before any context");
+        assert_eq!(before["context"], serde_json::Value::Null);
+
+        // A surface system node, a surface user message, and a log-only
+        // context event. Only the system node belongs on the system-nodes
+        // wire; the user message (transcript) and the context row must not.
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": id, "type": "system/message", "data": { "turn": 1, "step": 1, "message": { "role": "system", "id": "sys-1", "content": [{ "type": "text", "text": "be brief" }], "source": { "kind": "system-prompt" } } }, "surfaceOp": "append" }),
+        )
+        .expect("system message");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": id, "type": "user/message", "data": user_message("hi"), "surfaceOp": "append" }),
+        )
+        .expect("user message");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": id, "type": "request/context", "data": { "provider": "p", "model": "m", "contextWindow": 1000 } }),
+        )
+        .expect("context");
+        call(
+            &mut service,
+            METHOD_SESSION_APPEND,
+            &serde_json::json!({ "id": id, "type": "request/context", "data": { "provider": "p", "model": "m2", "contextWindow": 2000 } }),
+        )
+        .expect("context 2");
+
+        let after = call(
+            &mut service,
+            METHOD_REQUEST_CONTEXT,
+            &serde_json::json!({ "id": id }),
+        )
+        .expect("last context wins");
+        assert_eq!(after["context"]["model"], "m2");
+        assert_eq!(after["context"]["contextWindow"], 2000);
+
+        // The system-nodes arm carries only the system message: the user
+        // transcript row and the two log-only context rows never cross it.
+        let nodes = call(
+            &mut service,
+            METHOD_SYSTEM_NODES,
+            &serde_json::json!({ "id": id }),
+        )
+        .expect("system nodes");
+        let types: Vec<&str> = nodes["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .map(|event| event["type"].as_str().expect("type"))
+            .collect();
+        assert_eq!(types, vec!["system/message"]);
     }
 
     /// The request-header face folds the log's latest header snapshot
@@ -2907,6 +3082,8 @@ mod tests {
             super::METHOD_PERSISTED_COLD_APPEND,
             wire::METHOD_PERSISTED_COLD_APPEND
         );
+        assert_eq!(super::METHOD_REQUEST_CONTEXT, wire::METHOD_REQUEST_CONTEXT);
+        assert_eq!(super::METHOD_SYSTEM_NODES, wire::METHOD_SYSTEM_NODES);
     }
 
     /// Stores one session whose log ends on an open turn (the

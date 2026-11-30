@@ -53,11 +53,11 @@ fn fg(palette_color: ratatui::style::Color, mode: ColorMode) -> Style {
 )]
 pub fn draw(frame: &mut Frame, model: &mut Model, palette: &Palette, mode: ColorMode, now_ms: i64) {
     let area = frame.area();
-    // Full-frame clear each draw: the timeline shrinks rows freely (cards
-    // collapse, dialogs close) and ratatui's diff repaint keeps stale cell
-    // tails for any row that got shorter; clearing first makes every frame
-    // total.
-    frame.render_widget(ratatui::widgets::Clear, area);
+    // No full-frame Clear: ratatui resets the incoming buffer each draw and
+    // diffs it against the previous frame, so a band that shrinks already
+    // repaints its vacated cells blank. Clearing the whole area first wrote
+    // blanks over an already-blank buffer every frame (bug.md R8a) — pure
+    // waste, and it defeated the diff for no correctness gain.
     // The extreme-short ladder (PRD 18.2): below 8 rows the optional
     // bands yield in order — queued preview, help, activity, input.
     let tight = area.height < 8;
@@ -344,6 +344,101 @@ pub fn caret_position(input: &str, caret: usize, width: u16) -> (u16, u16) {
     (row, column)
 }
 
+/// Refreshes the settled-block render cache for one frame: a width/color/
+/// reasoning-gate change forces a full rebuild, while a pure structure change
+/// reuses every unchanged block's rendered lines (bug.md R6). Blocks are
+/// strictly append-only between resyncs (every mutation is a push or a full
+/// clear), so a reused entry's leading separator and emptiness stay correct
+/// for its position; the reasoning gate (which can empty a block) rides the
+/// global rebuild.
+fn refresh_timeline_cache(
+    model: &mut Model,
+    area: Rect,
+    palette: &Palette,
+    mode: ColorMode,
+    now_ms: i64,
+    live_clock_bucket: i64,
+) {
+    // Take the cache out of the model so `block_lines` can borrow the model
+    // immutably while the cache is rebuilt.
+    let mut cache = std::mem::take(&mut model.timeline_cache);
+    let global_changed = !cache.valid
+        || cache.width != area.width
+        || cache.mode != mode
+        || cache.show_reasoning != model.show_reasoning;
+    // The fast path: an unchanged block set with no live-clock bucket advance
+    // reuses the cache verbatim instead of re-walking every block (the
+    // streaming/scroll/tick hot path; bug.md R6 + R8b). Only a live tool card
+    // (whose blink/duration is clock-dependent) forces a re-walk on a bucket
+    // change even when `blocks_rev` is stable.
+    let structure_unchanged = cache.valid
+        && !global_changed
+        && cache.blocks_rev == model.blocks_rev
+        && cache.blocks_len == model.blocks.len();
+    let live_advanced = cache.has_live && cache.live_bucket != live_clock_bucket;
+    if structure_unchanged && !live_advanced {
+        model.timeline_cache = cache;
+        return;
+    }
+    if global_changed {
+        cache.width = area.width;
+        cache.mode = mode;
+        cache.show_reasoning = model.show_reasoning;
+        cache.valid = true;
+    }
+    let mut entries: Vec<crate::model::TimelineCacheEntry> = Vec::with_capacity(model.blocks.len());
+    let mut previous = std::mem::take(&mut cache.blocks).into_iter().peekable();
+    let mut first = true;
+    let mut has_live = false;
+    for block in &model.blocks {
+        let block_live = matches!(block, TimelineBlock::Tool(card) if card.finished_ms.is_none());
+        has_live |= block_live;
+        let reused = if global_changed {
+            None
+        } else {
+            let reuse = previous.peek().is_some_and(|entry| {
+                entry.source == *block && (!block_live || entry.clock_bucket == live_clock_bucket)
+            });
+            reuse.then(|| previous.next().expect("peeked entry is present"))
+        };
+        let entry = if let Some(entry) = reused {
+            entry
+        } else {
+            let mut lines = block_lines(block, model, area.width, palette, mode, now_ms);
+            if lines.is_empty() {
+                // An empty block (a hidden reasoning node) yields no row; it
+                // never consumes the first-slot separator.
+                continue;
+            }
+            if !first {
+                lines.insert(0, Line::default());
+            }
+            let height = wrapped_height(&lines, area.width);
+            crate::model::TimelineCacheEntry {
+                source: block.clone(),
+                clock_bucket: if block_live { live_clock_bucket } else { 0 },
+                lines,
+                height,
+            }
+        };
+        if entry.lines.is_empty() {
+            continue;
+        }
+        first = false;
+        entries.push(entry);
+    }
+    drop(previous);
+    cache.total_height = entries
+        .iter()
+        .fold(0u16, |acc, entry| acc.saturating_add(entry.height));
+    cache.blocks = entries;
+    cache.blocks_rev = model.blocks_rev;
+    cache.blocks_len = model.blocks.len();
+    cache.has_live = has_live;
+    cache.live_bucket = live_clock_bucket;
+    model.timeline_cache = cache;
+}
+
 /// Builds the timeline lines for one frame.
 /// Renders the timeline band: the cached settled blocks plus the live
 /// stream tail. Only blocks intersecting the viewport are cloned into a
@@ -358,55 +453,39 @@ fn render_timeline(
     now_ms: i64,
 ) {
     // A running tool card renders a live duration and the 500ms blink
-    // phase: the cache refresh quantizes to that phase so the clock
-    // cannot rebuild every frame.
-    let live_clock = model
-        .blocks
-        .iter()
-        .any(|block| matches!(block, TimelineBlock::Tool(card) if card.finished_ms.is_none()));
-    let key = crate::model::TimelineKey {
-        blocks_rev: model.blocks_rev,
-        blocks_len: model.blocks.len(),
+    // phase: its entry is keyed to that phase so the clock cannot rebuild
+    // every frame, while settled blocks never touch the clock.
+    let live_clock_bucket = now_ms.div_euclid(500);
+    refresh_timeline_cache(model, area, palette, mode, now_ms, live_clock_bucket);
+    let separator = !model.timeline_cache.blocks.is_empty();
+    let stream_key = crate::model::StreamKey {
+        text_len: model.stream.as_ref().map_or(0, |stream| stream.text.len()),
+        reasoning_len: model
+            .stream
+            .as_ref()
+            .map_or(0, |stream| stream.reasoning.len()),
+        attempt_id: model
+            .stream
+            .as_ref()
+            .map_or_else(String::new, |stream| stream.attempt_id.clone()),
         width: area.width,
         mode,
         show_reasoning: model.show_reasoning,
-        clock_bucket: if live_clock {
-            now_ms.div_euclid(500)
-        } else {
-            0
-        },
+        separator,
     };
-    if model.timeline_cache.key.as_ref() != Some(&key) {
-        let mut entries = Vec::new();
-        let mut total: u16 = 0;
-        let mut first = true;
-        for block in &model.blocks {
-            let mut lines = block_lines(block, model, area.width, palette, mode, now_ms);
-            if lines.is_empty() {
-                continue;
-            }
-            if !first {
-                lines.insert(0, Line::default());
-            }
-            first = false;
-            let height = wrapped_height(&lines, area.width);
-            total = total.saturating_add(height);
-            entries.push(crate::model::TimelineCacheEntry { lines, height });
-        }
-        model.timeline_cache = crate::model::TimelineCache {
-            key: Some(key),
-            blocks: entries,
-            total_height: total,
+    // Reuse the cached tail when the stream did not advance (the running-clock
+    // tick and scrolls do not touch it); otherwise rebuild once (bug.md R7).
+    if model.stream_cache.key.as_ref() != Some(&stream_key) {
+        let lines = stream_lines(model, area.width, palette, mode, separator);
+        let height = wrapped_height(&lines, area.width);
+        model.stream_cache = crate::model::StreamCache {
+            key: Some(stream_key),
+            lines,
+            height,
         };
     }
-    let stream = stream_lines(
-        model,
-        area.width,
-        palette,
-        mode,
-        !model.timeline_cache.blocks.is_empty(),
-    );
-    let stream_height = wrapped_height(&stream, area.width);
+    let stream = &model.stream_cache.lines;
+    let stream_height = model.stream_cache.height;
     let total = model
         .timeline_cache
         .total_height
@@ -1235,6 +1314,82 @@ mod notice_render_tests {
         assert_eq!(
             block_lines(&empty, &model, 80, &palette, ColorMode::Sixteen, 0).len(),
             0
+        );
+    }
+
+    fn draw_once(model: &mut Model, width: u16, height: u16, now_ms: i64) {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, model, &Palette::default(), ColorMode::None, now_ms))
+            .expect("draw");
+    }
+
+    /// An unchanged stream must reuse its cached tail lines across frames (the
+    /// running-clock tick and scrolls must not re-parse the tail markdown —
+    /// bug.md R7). Mutation: re-rendering every frame would allocate a fresh
+    /// lines vector, breaking the pointer identity assertion.
+    #[test]
+    fn the_stream_tail_cache_is_reused_across_unchanged_frames() {
+        let mut model = Model::new("session-x", "/work");
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-1".to_owned(),
+            text: "streaming answer that keeps growing".to_owned(),
+            reasoning: "some reasoning".to_owned(),
+        });
+        draw_once(&mut model, 80, 24, 1_000);
+        let first = model.stream_cache.lines.as_ptr();
+        assert!(model.stream_cache.key.is_some(), "the tail is cached");
+        // A second frame with the same stream and a different clock must reuse
+        // the exact same lines allocation.
+        draw_once(&mut model, 80, 24, 1_500);
+        let second = model.stream_cache.lines.as_ptr();
+        assert_eq!(first, second, "an unchanged stream reuses its cached lines");
+        // Growing the stream invalidates and rebuilds the tail.
+        if let Some(stream) = model.stream.as_mut() {
+            stream.text.push_str(" more");
+        }
+        draw_once(&mut model, 80, 24, 2_000);
+        assert_ne!(
+            first,
+            model.stream_cache.lines.as_ptr(),
+            "a grown stream rebuilds the tail"
+        );
+    }
+
+    /// Appending a block must reuse the unchanged blocks' rendered lines
+    /// instead of re-rendering the whole transcript (bug.md R6). Mutation:
+    /// a full rebuild every structure change would allocate fresh line
+    /// vectors for the untouched blocks, breaking the pointer identity.
+    #[test]
+    fn appending_a_block_reuses_the_unchanged_blocks_lines() {
+        let mut model = Model::new("session-x", "/work");
+        model
+            .blocks
+            .push(crate::model::Block::User("first".to_owned()));
+        model.blocks.push(crate::model::Block::Assistant(
+            "an assistant answer".to_owned(),
+        ));
+        draw_once(&mut model, 80, 24, 0);
+        assert_eq!(model.timeline_cache.blocks.len(), 2);
+        let first_ptr = model.timeline_cache.blocks[0].lines.as_ptr();
+        let second_ptr = model.timeline_cache.blocks[1].lines.as_ptr();
+        // Append a third block; the first two must keep their cached lines.
+        model.blocks.push(crate::model::Block::Notice(Notice {
+            text: "a notice".to_owned(),
+            level: Level::Info,
+        }));
+        draw_once(&mut model, 80, 24, 0);
+        assert_eq!(model.timeline_cache.blocks.len(), 3);
+        assert_eq!(
+            model.timeline_cache.blocks[0].lines.as_ptr(),
+            first_ptr,
+            "the first block's lines are reused"
+        );
+        assert_eq!(
+            model.timeline_cache.blocks[1].lines.as_ptr(),
+            second_ptr,
+            "the second block's lines are reused"
         );
     }
 }

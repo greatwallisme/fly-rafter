@@ -1781,8 +1781,8 @@ impl UiCore {
 
     /// Advances the ticker: running clocks, the exit window, and the
     /// completion debounce.
-    fn tick(&mut self, now_ms: i64) {
-        self.model.tick(now_ms);
+    fn tick(&mut self, now_ms: i64) -> bool {
+        let blocks_changed = self.model.tick(now_ms);
         if self.model.exit_armed
             && self
                 .last_exit_arm
@@ -1791,6 +1791,7 @@ impl UiCore {
             self.model.exit_armed = false;
             self.last_exit_arm = None;
         }
+        blocks_changed
     }
 
     /// Settles every parked ask before leaving so no tool call hangs.
@@ -2196,6 +2197,9 @@ async fn ui_loop(
     // idle TUI parks on the select instead of repainting at the ticker
     // rate (the shadow contract-176 discipline).
     let mut dirty = true;
+    // The last 500ms clock bucket a running turn painted, so the ticker
+    // redraws only when the visible clock actually advances (bug.md R8b).
+    let mut last_clock_bucket: Option<i64> = None;
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
@@ -2350,7 +2354,7 @@ async fn ui_loop(
             }
             _ = ticker.tick() => {
                 let now = now_ms();
-                core.tick(now);
+                let blocks_changed = core.tick(now);
                 core.model.refresh_completion(now);
                 if let Some(query) = core.model.poll_completion(now) {
                     let (items, diagnostic) = completion_items(&link, &session_id, &cwd, &query);
@@ -2370,11 +2374,25 @@ async fn ui_loop(
                         core.model.set_completion(items);
                     }
                 }
-                // Running turns advance visible clocks; an open completion
-                // menu stays repaintable. Otherwise the tick only quantizes
-                // and leaves the frame untouched.
-                if core.model.running || core.model.completion.is_some() {
+                // A tick that mutates settled blocks (the Queued->Running
+                // tool-card flip) must repaint immediately; it is a discrete
+                // lifecycle change, not a periodic clock advance, so it must
+                // not wait for the 500ms bucket (bug.md R8b).
+                if blocks_changed {
                     dirty = true;
+                }
+                // Running turns advance visible clocks (the 500ms tool-duration
+                // bucket and the tok/s readout); an open completion menu stays
+                // repaintable. The clock redraw is quantized to the 500ms phase
+                // so a running-but-static turn paints at 2fps instead of the
+                // 10fps ticker rate (bug.md R8b); stream growth arrives on the
+                // bus lane and is not gated here.
+                if core.model.running || core.model.completion.is_some() {
+                    let bucket = now_ms().div_euclid(500);
+                    if core.model.completion.is_some() || last_clock_bucket != Some(bucket) {
+                        last_clock_bucket = Some(bucket);
+                        dirty = true;
+                    }
                 }
             }
             () = tokio::time::sleep_until(next_frame), if dirty => {}

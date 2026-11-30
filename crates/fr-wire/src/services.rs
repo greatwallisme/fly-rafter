@@ -184,6 +184,19 @@ pub mod session_persistence {
     /// projection (the dsh `session.deriveMessages()` in-process read;
     /// fr-own wire arm).
     pub const METHOD_DERIVE_MESSAGES: u32 = 15;
+    /// `{id}` → `{"context": RequestContextData | null}` — the last
+    /// `request/context` event, folded incrementally on the session.
+    ///
+    /// fr-own wire arm; the driver compares it per request assembly, and a
+    /// full-log pull per step was a measured cost (bug.md R1).
+    pub const METHOD_REQUEST_CONTEXT: u32 = 16;
+    /// `{id}` → `{"events": [SessionEvent]}` — the surviving `system/message`
+    /// surface nodes in surface order (fr-own wire arm).
+    ///
+    /// The system-prompt projection folds exactly these, and a full-log pull
+    /// per step was a measured cost — bug.md R1. Only system nodes cross,
+    /// never the user/assistant/tool-result transcript.
+    pub const METHOD_SYSTEM_NODES: u32 = 17;
     /// `{}` → `{"sessions": [{"header": ...}]}` — the stored-session
     /// listing (the session-query corpus's persisted face).
     ///

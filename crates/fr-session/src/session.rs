@@ -65,6 +65,11 @@ pub struct Session {
     header_fold: Option<EpochHeader>,
     header_fold_seq: usize,
     inherited_event_count: u64,
+    /// The last `request/context` event's data, folded incrementally as the
+    /// log grows (the driver reads it once per request assembly; a full-log
+    /// scan per step was a measured cost — bug.md R1).
+    request_context: Option<fr_wire::event::RequestContextData>,
+    request_context_seq: usize,
 }
 
 impl Session {
@@ -79,6 +84,8 @@ impl Session {
             header_fold: None,
             header_fold_seq: 0,
             inherited_event_count: 0,
+            request_context: None,
+            request_context_seq: 0,
         }
     }
 
@@ -447,6 +454,40 @@ impl Session {
             self.header_fold_seq = self.log.len();
         }
         self.header_fold.clone()
+    }
+
+    /// The last `request/context` data, or `None` before any such event.
+    /// Incremental: each `request/context` folds once as the log grows (the
+    /// driver compares it per request assembly; a full-log scan per step was
+    /// a measured cost — bug.md R1).
+    pub fn request_context(&mut self) -> Option<&fr_wire::event::RequestContextData> {
+        if self.request_context_seq < self.log.len() {
+            for event in &self.log[self.request_context_seq..] {
+                if let SessionEventData::RequestContext(data) = &event.data {
+                    self.request_context = Some(data.clone());
+                }
+            }
+            self.request_context_seq = self.log.len();
+        }
+        self.request_context.as_ref()
+    }
+
+    /// Every surviving surface node in surface order, as `(seq, event)`
+    /// pairs. Borrowed from the current surface fold, so the caller pays no
+    /// log copy; the caller filters by event kind (the system-nodes arm keeps
+    /// only `SystemMessage`).
+    #[must_use]
+    pub fn surface_events(&self) -> Vec<(SessionSeq, &SessionEvent)> {
+        self.surface
+            .nodes
+            .iter()
+            .filter_map(|seq| {
+                let event = self
+                    .log
+                    .get(usize::try_from(seq.get()).unwrap_or(usize::MAX))?;
+                Some((*seq, event))
+            })
+            .collect()
     }
 }
 

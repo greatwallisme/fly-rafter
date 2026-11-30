@@ -349,49 +349,107 @@ pub struct DelegationRow {
     pub started_ms: i64,
 }
 
-/// The rendered-timeline cache: one entry per non-empty block (its
-/// styled lines including the inter-block separator, and its wrapped
-/// height at the cached width). A rebuild happens only when the block
-/// revision, width, color mode, reasoning gate, or a live-second clock
-/// changes; during a token stream only the tail is rebuilt, so the
-/// settled transcript costs no markdown work per frame.
-#[derive(Debug, Clone, Default)]
+/// The rendered-timeline cache: one entry per non-empty block, each paired
+/// with the source block it was rendered from so a structure change reuses
+/// every unchanged block's lines instead of re-rendering the whole
+/// transcript (bug.md R6). The global render inputs (width, color mode, the
+/// reasoning gate) are stored beside the entries; a change to any of them
+/// forces a full rebuild.
+#[derive(Debug, Clone)]
 pub(crate) struct TimelineCache {
-    /// The validity key of the cached entries.
-    pub(crate) key: Option<TimelineKey>,
+    /// The width the entries were wrapped at.
+    pub(crate) width: u16,
+    /// The color mode the spans were styled for.
+    pub(crate) mode: crate::env::ColorMode,
+    /// The reasoning-display gate.
+    pub(crate) show_reasoning: bool,
+    /// Whether the cache holds a valid render at all (the initial state).
+    pub(crate) valid: bool,
+    /// The `blocks_rev` the entries were rendered from; a match (together
+    /// with the block count) means the block set is unchanged, so the
+    /// per-block reuse comparison can be skipped entirely (the streaming hot
+    /// path).
+    pub(crate) blocks_rev: u64,
+    /// The block count the entries were rendered from. A direct `Vec::push`
+    /// outside the model's own mutation paths leaves `blocks_rev` stale, so
+    /// the count is checked too (a prior fix added this for exactly that).
+    pub(crate) blocks_len: usize,
+    /// Whether any cached block is a live tool card (whose blink/duration
+    /// depends on the 500ms clock bucket).
+    pub(crate) has_live: bool,
+    /// The 500ms clock bucket the live entries were rendered under.
+    pub(crate) live_bucket: i64,
     /// The cached block entries, in model order.
     pub(crate) blocks: Vec<TimelineCacheEntry>,
     /// The wrapped height of every cached entry.
     pub(crate) total_height: u16,
 }
 
-/// The cache validity key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TimelineKey {
-    /// The block revision the entries were rendered from.
-    pub(crate) blocks_rev: u64,
-    /// The block count (a direct vector push outside the model's own
-    /// mutation paths still invalidates the cache).
-    pub(crate) blocks_len: usize,
-    /// The content width the heights were wrapped at.
-    pub(crate) width: u16,
-    /// The color mode the spans were styled for.
-    pub(crate) mode: crate::env::ColorMode,
-    /// The reasoning-display gate.
-    pub(crate) show_reasoning: bool,
-    /// The live-clock bucket at the 500ms blink phase (zero when no
-    /// block renders a running duration, so settled transcripts never
-    /// rebuild on the clock).
-    pub(crate) clock_bucket: i64,
-}
-
-/// One cached block: styled lines and their wrapped height.
+/// One cached block: the source block it renders (for per-block reuse), the
+/// live-clock bucket it was rendered under (only live tool cards care), and
+/// the styled lines plus their wrapped height.
 #[derive(Debug, Clone)]
 pub(crate) struct TimelineCacheEntry {
+    /// The block value this entry was rendered from.
+    pub(crate) source: crate::model::Block,
+    /// The 500ms clock bucket the entry rendered under (live tool cards only).
+    pub(crate) clock_bucket: i64,
     /// The block's styled lines.
     pub(crate) lines: Vec<ratatui::text::Line<'static>>,
     /// The block's wrapped height at the cached width.
     pub(crate) height: u16,
+}
+
+impl Default for TimelineCache {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            mode: crate::env::ColorMode::None,
+            show_reasoning: false,
+            valid: false,
+            blocks_rev: u64::MAX,
+            blocks_len: usize::MAX,
+            has_live: false,
+            live_bucket: 0,
+            blocks: Vec::new(),
+            total_height: 0,
+        }
+    }
+}
+
+/// The rendered live-stream tail cache: the styled lines and wrapped height
+/// of the streaming markdown, keyed on every input that changes them. A frame
+/// that does not advance the stream (the running-clock tick, a scroll) reuses
+/// the cached lines instead of re-parsing the whole tail markdown and
+/// re-measuring its `line_count` (bug.md R7).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StreamCache {
+    /// The key the cached lines were rendered under (`None` = invalid).
+    pub(crate) key: Option<StreamKey>,
+    /// The cached styled lines.
+    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
+    /// The cached wrapped height.
+    pub(crate) height: u16,
+}
+
+/// The stream-tail cache validity key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StreamKey {
+    /// The stream text length (grows monotonically within one attempt).
+    pub(crate) text_len: usize,
+    /// The reasoning text length.
+    pub(crate) reasoning_len: usize,
+    /// The stream's attempt id (a new attempt starts a new tail).
+    pub(crate) attempt_id: String,
+    /// The content width.
+    pub(crate) width: u16,
+    /// The color mode.
+    pub(crate) mode: crate::env::ColorMode,
+    /// The reasoning-display gate.
+    pub(crate) show_reasoning: bool,
+    /// Whether settled blocks precede the tail (decides the leading
+    /// separator).
+    pub(crate) separator: bool,
 }
 
 /// The TUI model.
@@ -422,6 +480,8 @@ pub struct Model {
     pub blocks: Vec<Block>,
     /// The rendered-timeline cache (see [`TimelineCache`]).
     pub(crate) timeline_cache: TimelineCache,
+    /// The rendered live-stream tail cache (see [`StreamCache`]).
+    pub(crate) stream_cache: StreamCache,
     /// Monotonic revision of `blocks`; every mutation path bumps it so
     /// the renderer rebuilds exactly the frames that changed.
     pub(crate) blocks_rev: u64,
@@ -530,6 +590,7 @@ impl Model {
             agent_preset: None,
             blocks: Vec::new(),
             timeline_cache: TimelineCache::default(),
+            stream_cache: StreamCache::default(),
             blocks_rev: 0,
             stream: None,
             running: false,
@@ -603,6 +664,7 @@ impl Model {
     fn reset_log_derived(&mut self) {
         self.blocks.clear();
         self.timeline_cache = TimelineCache::default();
+        self.stream_cache = StreamCache::default();
         self.blocks_rev = 0;
         self.stream = None;
         self.running = false;
@@ -1187,9 +1249,9 @@ impl Model {
 
     /// Advances the running clocks: an unresolved card on a running agent
     /// flips from queued to running on the first tick that observes it.
-    pub fn tick(&mut self, now_ms: i64) {
+    pub fn tick(&mut self, now_ms: i64) -> bool {
         if !self.running {
-            return;
+            return false;
         }
         let mut changed = false;
         for block in &mut self.blocks {
@@ -1204,6 +1266,7 @@ impl Model {
         if changed {
             self.mark_blocks_dirty();
         }
+        changed
     }
 
     /// Accumulates one call's usage into the session totals, the running

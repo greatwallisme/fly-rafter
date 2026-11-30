@@ -1,14 +1,13 @@
 //! The production [`SessionReads`] face over the `session-persistence`
 //! service (the wire reads the driver's restore folds consume).
 //!
-//! The fold ownership stays with the session service: `restore` and
-//! `system_prompt_nodes` re-read the log slice (reply events plus the
-//! fr-additive ordered surface list) and fold through the same runtime
-//! helpers the live path uses, `request_header`/`tool_history`/
-//! `surface_generation`/`derive_messages` ride their dedicated service
-//! arms, and `request_context` scans the freshly read log — every read
-//! observes the current durable surface, so no loop-local fold can miss
-//! another writer's mutation (driver.rs:103 contract).
+//! The fold ownership stays with the session service: `restore` re-reads
+//! the log slice (reply events plus the fr-additive ordered surface list),
+//! `request_header`/`tool_history`/`surface_generation`/`derive_messages`
+//! ride their dedicated service arms, and `request_context`/
+//! `system_prompt_nodes` ride the dedicated folded arms
+//! (`METHOD_REQUEST_CONTEXT`/`METHOD_SYSTEM_NODES`) so a per-step assembly
+//! never pulls the whole log (the driver.rs:103 contract; bug.md R1).
 
 use fr_wire::call_config::ToolHistory;
 use fr_wire::event::RequestContextData;
@@ -131,11 +130,18 @@ impl SessionReads for SessionReadsClient {
     }
 
     fn request_context(&mut self) -> Result<Option<RequestContextData>, SessionClientError> {
-        let (events, _) = self.read_log()?;
-        Ok(events.iter().rev().find_map(|event| match &event.data {
-            fr_wire::event::SessionEventData::RequestContext(context) => Some(context.clone()),
-            _ => None,
-        }))
+        // The dedicated arm returns the folded last context, never the whole
+        // log (bug.md R1: a full-log pull per request assembly).
+        let reply = self.read(
+            wire::METHOD_REQUEST_CONTEXT,
+            &serde_json::json!({ "id": self.session_id }),
+        )?;
+        match reply.get("context") {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(value) => serde_json::from_value(value.clone())
+                .map(Some)
+                .map_err(|error| SessionClientError::Reply(error.to_string())),
+        }
     }
 
     fn derive_messages(&mut self) -> Result<Vec<Message>, SessionClientError> {
@@ -180,14 +186,20 @@ impl SessionReads for SessionReadsClient {
     fn system_prompt_nodes(
         &mut self,
     ) -> Result<Vec<crate::runtime_context::SystemPromptNode>, SessionClientError> {
-        let (events, surface) = self.read_log()?;
-        let by_seq: std::collections::HashMap<u64, &SessionEvent> = events
-            .iter()
-            .map(|event| (event.seq.get(), event))
-            .collect();
-        let surface_pairs = surface
-            .iter()
-            .filter_map(|seq| by_seq.get(&seq.get()).map(|event| (*seq, *event)));
-        Ok(system_prompt_nodes(surface_pairs))
+        // The dedicated arm returns only the surviving system/message nodes,
+        // not the whole log or the transcript (bug.md R1). They arrive in
+        // surface order, so the fold reads them directly.
+        let reply = self.read(
+            wire::METHOD_SYSTEM_NODES,
+            &serde_json::json!({ "id": self.session_id }),
+        )?;
+        let events_value = reply
+            .get("events")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let events: Vec<SessionEvent> = serde_json::from_value(events_value)
+            .map_err(|error| SessionClientError::Reply(format!("system nodes decode: {error}")))?;
+        let pairs = events.iter().map(|event| (event.seq, event));
+        Ok(system_prompt_nodes(pairs))
     }
 }

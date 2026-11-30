@@ -824,8 +824,11 @@ fn assert_ordinary_message(value: &Value) -> Result<(), V4CheckError> {
 /// message slot.
 pub fn assert_v4_developer_data(row: &Value) -> Result<(), V4CheckError> {
     let kind = row.get("type").and_then(Value::as_str).unwrap_or_default();
-    let data = row.get("data").cloned().unwrap_or(Value::Null);
-    if !is_object(&data) {
+    // Borrow the data subtree rather than deep-cloning it: this runs once
+    // per stored row on the cold-read path, and the clone dominated the
+    // per-row cost (bug.md R5).
+    let data = row.get("data").unwrap_or(&Value::Null);
+    if !is_object(data) {
         if kind == "developer/message" {
             return Err(format_error(
                 "format v4 developer/message data must be an object",
@@ -834,10 +837,10 @@ pub fn assert_v4_developer_data(row: &Value) -> Result<(), V4CheckError> {
         return Ok(());
     }
     if kind == "developer/message" {
-        assert_developer_message_row(&data)?;
+        assert_developer_message_row(data)?;
     } else {
         match kind {
-            "user/message" => assert_ordinary_message(&data)?,
+            "user/message" => assert_ordinary_message(data)?,
             "system/message" | "assistant/message" | "tool/result" => {
                 if let Some(message) = data.get("message") {
                     assert_ordinary_message(message)?;

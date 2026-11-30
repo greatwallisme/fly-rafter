@@ -6,7 +6,7 @@
 //! process immediately, reaches disk on its first append or flush, and
 //! never existed if the process crashes before that.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -91,6 +91,53 @@ pub struct JsonlBackend {
     known: super::super::service::SharedVocabulary,
     root_encoding: Mutex<Option<Result<(), String>>>,
     warn_hook: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    /// Decoded cold-read outcomes, keyed by session id and pinned to the
+    /// artifact's `FileIdentity`: a second read of an unchanged file reuses
+    /// the decode+validate result instead of re-parsing the whole log
+    /// (bug.md R2 — one resume issued 15 cold reads of the same log). Bounded
+    /// to [`Self::COLD_CACHE_CAP`] entries with FIFO eviction so a long-lived
+    /// host that cold-reads many sessions cannot retain every decoded log.
+    cold_cache: Mutex<ColdCache>,
+}
+
+/// The bounded cold-read cache: an id→entry map plus insertion order for
+/// FIFO eviction (a multi-MB decoded log per entry must not grow without
+/// bound when `session-query` projects arbitrary stored ids).
+#[derive(Default)]
+struct ColdCache {
+    entries: HashMap<SessionId, CachedColdRead>,
+    order: VecDeque<SessionId>,
+}
+
+impl ColdCache {
+    /// Inserts one entry, evicting the oldest when over the cap. A re-insert
+    /// of an existing id (a changed file identity) refreshes its recency.
+    fn insert(&mut self, cap: usize, id: SessionId, entry: CachedColdRead) {
+        self.order.retain(|existing| existing != &id);
+        self.order.push_back(id.clone());
+        self.entries.insert(id, entry);
+        while self.entries.len() > cap {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// Drops one entry and its ordering slot.
+    fn remove(&mut self, id: &SessionId) {
+        self.entries.remove(id);
+        self.order.retain(|existing| existing != id);
+    }
+}
+
+/// One cached cold-read outcome plus the file identity it was decoded
+/// from; a changed identity (append, rewrite, generation swap) invalidates
+/// the entry on the next read.
+struct CachedColdRead {
+    path: PathBuf,
+    identity: FileIdentity,
+    outcome: Arc<super::read::ReadOutcome>,
 }
 
 impl fmt::Debug for JsonlBackend {
@@ -308,11 +355,17 @@ impl JsonlBackendBuilder {
             root_encoding: Mutex::new(None),
 
             warn_hook: self.warn_hook,
+            cold_cache: Mutex::new(ColdCache::default()),
         }))
     }
 }
 
 impl JsonlBackend {
+    /// The cold-read cache cap: a small multiple of the sessions one resume
+    /// or a concurrent projection batch touches. Bounded so a long-lived host
+    /// that cold-reads arbitrary stored ids cannot pin every decoded log.
+    const COLD_CACHE_CAP: usize = 16;
+
     /// Creates a new stored session and takes its write ownership (dsh
     /// `create`): visible to this process immediately, the physical
     /// artifact appears on the first append or flush.
@@ -557,6 +610,10 @@ impl JsonlBackend {
     /// events plus deterministic in-memory interrupted-turn closers
     /// (the dsh `readColdSessionLog` shape; nothing is written back).
     ///
+    /// The decode+validate result is cached against the artifact's
+    /// [`FileIdentity`]; a second read of an unchanged file returns the
+    /// shared [`Arc`] without re-parsing (bug.md R2).
+    ///
     /// # Errors
     ///
     /// The persistence-layer refusal family.
@@ -567,13 +624,43 @@ impl JsonlBackend {
     pub fn cold_read(
         &self,
         id: &SessionId,
-    ) -> Result<Option<super::read::ReadOutcome>, PersistError> {
-        cold_read_stored_log(
-            &self.root,
-            self.compression,
-            self.known.lock().expect("vocabulary lock").clone(),
-            id,
-        )
+    ) -> Result<Option<Arc<super::read::ReadOutcome>>, PersistError> {
+        // Resolve the generation and stat the artifact, then serve the cached
+        // decode if the file identity is unchanged. The decode+validate is the
+        // expensive part (bug.md §4.4: ~109ms for a 2.2MB log, dominated by
+        // per-row validation); the identity is the natural invalidation token.
+        let Some(selected) = find_stored_generation(&self.root, self.compression, id)? else {
+            // Absence is authoritative: drop any stale cached entry.
+            super::tracker::lock(&self.cold_cache).remove(id);
+            return Ok(None);
+        };
+        Self::generation_version_gate(id, &selected)?;
+        let identity = super::io::file_identity(&selected.source_path)?;
+        {
+            let cache = super::tracker::lock(&self.cold_cache);
+            if let Some(cached) = cache.entries.get(id)
+                && cached.identity == identity
+                && cached.path == selected.source_path
+            {
+                return Ok(Some(Arc::clone(&cached.outcome)));
+            }
+        }
+        let known = self.known.lock().expect("vocabulary lock").clone();
+        let outcome = cold_read_stored_log(&self.root, &selected, self.compression, known, id)?;
+        let Some(outcome) = outcome else {
+            return Ok(None);
+        };
+        let outcome = Arc::new(outcome);
+        super::tracker::lock(&self.cold_cache).insert(
+            Self::COLD_CACHE_CAP,
+            id.clone(),
+            CachedColdRead {
+                path: selected.source_path,
+                identity,
+                outcome: Arc::clone(&outcome),
+            },
+        );
+        Ok(Some(outcome))
     }
 
     /// Declares plugin-owned durable event types into the read-path
@@ -1342,32 +1429,22 @@ fn not_found(id: &SessionId) -> PersistError {
     PersistError::NotFound(format!("session \"{}\" not found", id.as_str()))
 }
 
-/// Cold-reads one stored session's decoded log — header, inherited count,
-/// and events — without opening a handle or taking any lease: the backing
-/// read of the persistence face's `PERSISTED_COLD_READ` wire method (the
-/// dsh `readColdSessionLog` form; the fr-session-projections relay
-/// consumes it through the wire face since decision 51, so this path
-/// never crosses a plugin boundary directly).
-///
-/// The vocabulary snapshot is taken per call, so events of types declared
-/// after this backend-free path was set up still decode. `Ok(None)` marks
-/// a session with no stored log (an absent root is a fresh deployment,
-/// not a failure).
+/// Decodes one already-resolved generation (the cold-read cache's miss
+/// path): the generation gate has passed, so this is the stable read +
+/// decode + validate tail. The caller owns generation resolution and the
+/// identity-keyed cache so a repeat read of an unchanged artifact never
+/// re-enters this decode (bug.md R2).
 ///
 /// # Errors
 ///
-/// Returns the persistence-layer refusal (encoding, generation gate,
-/// decode, identity) verbatim.
-pub(crate) fn cold_read_stored_log(
+/// Returns the persistence-layer refusal (decode, identity) verbatim.
+fn cold_read_stored_log(
     root: &Path,
+    selected: &ResolvedGeneration,
     compression: JsonlCompression,
     known: EventVocabulary,
     id: &SessionId,
 ) -> Result<Option<super::read::ReadOutcome>, PersistError> {
-    let Some(selected) = find_stored_generation(root, compression, id)? else {
-        return Ok(None);
-    };
-    JsonlBackend::generation_version_gate(id, &selected)?;
     let (raw, _identity) = read_stable_bytes(&selected.source_path)?;
     super::read::decode_stored_log(root, &selected.source_path, &raw, id, compression, known)
         .map(Some)
@@ -1540,6 +1617,34 @@ mod tests {
         assert!(snapshot.size_bytes.expect("materialized") > 0);
         let listed = backend.list().expect("list");
         assert!(listed.iter().any(|snap| snap.header.id == *handle.id()));
+    }
+
+    #[test]
+    fn cold_read_reuses_the_decode_for_an_unchanged_artifact() {
+        let (root, backend) = backend("cold-cache");
+        let _keep = &root;
+        let handle = backend.create(&header("s-cold-cache"), 0).expect("create");
+        handle.append(&turn(0, 1)).expect("append");
+        handle.flush().expect("flush");
+        let id = handle.id().clone();
+        let first = backend.cold_read(&id).expect("cold read").expect("stored");
+        let second = backend.cold_read(&id).expect("cold read").expect("stored");
+        // The same unchanged file must serve the identical decoded Arc: a
+        // fresh decode would allocate a distinct allocation (bug.md R2).
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "an unchanged artifact must reuse the cached decode"
+        );
+        // An append changes the file identity, so the next read must decode a
+        // fresh outcome (the cache cannot serve a stale log).
+        handle.append(&turn(2, 2)).expect("append");
+        handle.flush().expect("flush");
+        let third = backend.cold_read(&id).expect("cold read").expect("stored");
+        assert!(
+            !Arc::ptr_eq(&second, &third),
+            "a changed artifact must invalidate the cached decode"
+        );
+        assert_eq!(third.events.len(), 4, "the fresh decode sees the append");
     }
 
     #[test]
