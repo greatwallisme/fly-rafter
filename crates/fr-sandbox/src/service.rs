@@ -432,8 +432,8 @@ mod tests {
             .to_owned();
         assert_eq!(
             text,
-            "Current DSH file policy: workspace-write. Any available operation enforced by the \
-DSH file sandbox may modify files under the session workspace: \"/ws\". Some platform \
+            "Current FR file policy: workspace-write. Any available operation enforced by the \
+FR file sandbox may modify files under the session workspace: \"/ws\". Some platform \
 temporary areas may also be writable."
         );
     }

@@ -163,8 +163,8 @@ impl PolicyHome {
 #[must_use]
 pub fn render_policy_context(policy: &SandboxExecutionPolicy) -> String {
     match policy.mode {
-        SandboxMode::ReadOnly => "Current DSH file policy: read-only. Any available operation \
-enforced by the DSH file sandbox cannot modify files in the standing mode. Do not refuse a \
+        SandboxMode::ReadOnly => "Current FR file policy: read-only. Any available operation \
+enforced by the FR file sandbox cannot modify files in the standing mode. Do not refuse a \
 required modification from this policy alone: try an available tool normally and follow any \
 denial and escalation guidance it returns."
             .to_owned(),
@@ -172,12 +172,12 @@ denial and escalation guidance it returns."
             let root = serde_json::to_string(&policy.workspace_root)
                 .unwrap_or_else(|_| policy.workspace_root.clone());
             format!(
-                "Current DSH file policy: workspace-write. Any available operation enforced by \
-the DSH file sandbox may modify files under the session workspace: {root}. Some platform \
+                "Current FR file policy: workspace-write. Any available operation enforced by \
+the FR file sandbox may modify files under the session workspace: {root}. Some platform \
 temporary areas may also be writable."
             )
         }
-        SandboxMode::DangerFullAccess => "Current DSH file policy: danger-full-access. The DSH \
+        SandboxMode::DangerFullAccess => "Current FR file policy: danger-full-access. The FR \
 file sandbox does not restrict file modifications by available operations."
             .to_owned(),
     }
@@ -372,7 +372,7 @@ mod tests {
         };
         assert_eq!(
             render_policy_context(&policy),
-            "Current DSH file policy: read-only. Any available operation enforced by the DSH \
+            "Current FR file policy: read-only. Any available operation enforced by the FR \
 file sandbox cannot modify files in the standing mode. Do not refuse a required modification \
 from this policy alone: try an available tool normally and follow any denial and escalation \
 guidance it returns."
@@ -384,8 +384,8 @@ guidance it returns."
         };
         assert_eq!(
             render_policy_context(&policy),
-            "Current DSH file policy: workspace-write. Any available operation enforced by the \
-DSH file sandbox may modify files under the session workspace: \"/ws \\\"quoted\\\"\". Some \
+            "Current FR file policy: workspace-write. Any available operation enforced by the \
+FR file sandbox may modify files under the session workspace: \"/ws \\\"quoted\\\"\". Some \
 platform temporary areas may also be writable."
         );
         let policy = SandboxExecutionPolicy {
@@ -395,7 +395,7 @@ platform temporary areas may also be writable."
         };
         assert_eq!(
             render_policy_context(&policy),
-            "Current DSH file policy: danger-full-access. The DSH file sandbox does not restrict \
+            "Current FR file policy: danger-full-access. The FR file sandbox does not restrict \
 file modifications by available operations."
         );
     }

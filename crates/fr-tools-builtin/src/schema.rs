@@ -708,7 +708,7 @@ pub fn plugin_manager_parameters() -> Value {
             },
             "runtimeVersion": {
                 "type": "string",
-                "description": "For set_version_exemption: exact DSH version from list_version_exemptions. Target must be the manifest package-name@version, not an alias or version range.",
+                "description": "For set_version_exemption: exact FR version from list_version_exemptions. Target must be the manifest package-name@version, not an alias or version range.",
             },
             "acceptRisk": {
                 "type": "boolean",
