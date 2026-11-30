@@ -117,6 +117,90 @@ impl DistConfig {
         let index = dist.join("index.html");
         Self { root: dist, index }
     }
+
+    /// Whether this dist carries a readable `index.html` (the page is
+    /// servable). A directory without an index serves assets at best and
+    /// yields 404 at the root, so the listener warns rather than staying
+    /// silent.
+    #[must_use]
+    pub fn has_index(&self) -> bool {
+        self.index.is_file()
+    }
+}
+
+/// Where the operator named the frontend dist, carried for the warning text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistOrigin {
+    /// The `--dist` command-line flag.
+    Flag,
+    /// The `FR_WEB_DIST` environment variable.
+    Env,
+    /// The discovered default (`web/dist` beside the launch directory).
+    Default,
+}
+
+impl DistOrigin {
+    /// The human spelling for the warning line.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flag => "--dist",
+            Self::Env => "FR_WEB_DIST",
+            Self::Default => "the default web/dist",
+        }
+    }
+}
+
+/// Resolves the frontend dist the listener should serve.
+///
+/// Precedence order: the `--dist` flag, then `FR_WEB_DIST`, then the
+/// [`DEFAULT_DIST`] directory when it exists. The flag and the env var are
+/// honored verbatim even when the directory is absent (the warning then names
+/// the chosen origin); the default only applies when it actually carries an
+/// index, so a repo checkout serves the page with no configuration and a
+/// non-checkout launch stays quiet.
+#[must_use]
+pub fn resolve_dist(flag: Option<&str>, env: Option<String>) -> Option<(DistConfig, DistOrigin)> {
+    if let Some(path) = flag {
+        return Some((
+            DistConfig::from_directory(PathBuf::from(path)),
+            DistOrigin::Flag,
+        ));
+    }
+    if let Some(path) = env {
+        return Some((
+            DistConfig::from_directory(PathBuf::from(path)),
+            DistOrigin::Env,
+        ));
+    }
+    let candidate = PathBuf::from(DEFAULT_DIST);
+    let config = DistConfig::from_directory(candidate);
+    config.has_index().then_some((config, DistOrigin::Default))
+}
+
+/// The discovered default dist, relative to the launch working directory (a
+/// repo checkout runs `fr` from its root, where `web/dist` is the built page).
+pub const DEFAULT_DIST: &str = "web/dist";
+
+/// The warning the listener prints when the resolved dist cannot serve the root page.
+///
+/// `None` means the page will serve; `Some` names the origin and the fix so
+/// the operator is never left with a silent 404 at `/`.
+#[must_use]
+pub fn dist_warning(config: Option<&(DistConfig, DistOrigin)>) -> Option<String> {
+    match config {
+        None => Some(format!(
+            "fr web: static UI disabled (no --dist flag, no FR_WEB_DIST, no {DEFAULT_DIST} with an index.html); \
+GET / will return 404. Build the frontend (./scripts/check-web.sh) and pass --dist {DEFAULT_DIST} or set FR_WEB_DIST={DEFAULT_DIST}."
+        )),
+        Some((dist, origin)) if !dist.has_index() => Some(format!(
+            "fr web: the dist from {} ({}) has no index.html; GET / will return 404. \
+Pass --dist pointing at a built directory (e.g. --dist {DEFAULT_DIST}).",
+            origin.label(),
+            dist.root.display()
+        )),
+        Some(_) => None,
+    }
 }
 
 /// Whether one target resolves to the dist root itself or stays strictly
@@ -242,8 +326,8 @@ fn classify_read_error(error: &std::io::Error) -> Result<StaticResponse, StaticF
 #[cfg(test)]
 mod tests {
     use super::{
-        DistConfig, content_type_for, insert_base_href, is_within_root, resolve_target,
-        serve_static,
+        DEFAULT_DIST, DistConfig, DistOrigin, content_type_for, dist_warning, insert_base_href,
+        is_within_root, resolve_dist, resolve_target, serve_static,
     };
     use std::path::{Path, PathBuf};
 
@@ -360,5 +444,62 @@ mod tests {
             insert_base_href("<main>x</main>"),
             "<base href=\"./\"><main>x</main>"
         );
+    }
+
+    #[test]
+    fn resolve_dist_prefers_flag_then_env_then_default_index() {
+        // The flag wins over the env var, both honored verbatim.
+        let (flag, origin) =
+            resolve_dist(Some("/by/flag"), Some("/by/env".to_owned())).expect("the flag resolves");
+        assert_eq!(flag.root, PathBuf::from("/by/flag"));
+        assert_eq!(origin, DistOrigin::Flag);
+        let (env, origin) =
+            resolve_dist(None, Some("/by/env".to_owned())).expect("the env var resolves");
+        assert_eq!(env.root, PathBuf::from("/by/env"));
+        assert_eq!(origin, DistOrigin::Env);
+    }
+
+    #[test]
+    fn the_default_dist_is_discovered_only_when_it_carries_an_index() {
+        // The default `web/dist` lives relative to the launch directory, which
+        // the test process cannot control; assert the discovery predicate by
+        // checking the resolution against the actual path, then against a
+        // guaranteed-empty relative spelling.
+        let discovered = resolve_dist(None, None);
+        let expected_dir = PathBuf::from(DEFAULT_DIST);
+        match discovered {
+            Some((config, origin)) => {
+                assert_eq!(origin, DistOrigin::Default);
+                assert_eq!(config.root, expected_dir);
+                assert!(config.has_index(), "the default only applies with an index");
+            }
+            None => assert!(
+                !expected_dir.join("index.html").is_file(),
+                "None means the default carries no index"
+            ),
+        }
+    }
+
+    #[test]
+    fn dist_warning_names_the_missing_origin_and_the_fix() {
+        // No dist at all: the loudest warning, naming both the flag and the
+        // env var so the operator has the whole fix in one line.
+        let none = dist_warning(None).expect("a no-dist launch warns");
+        assert!(none.contains("static UI disabled"), "{none}");
+        assert!(none.contains("--dist"), "{none}");
+        assert!(none.contains("FR_WEB_DIST"), "{none}");
+
+        // A dist with no index (flag or env): names the origin and the path.
+        let empty = TempDist::new();
+        let (config, _) =
+            resolve_dist(Some("/no/such/dist"), None).expect("flag resolves verbatim");
+        let warning = dist_warning(Some(&(config, DistOrigin::Flag))).expect("no index warns");
+        assert!(warning.contains("--dist"), "{warning}");
+        assert!(warning.contains("has no index.html"), "{warning}");
+
+        // A dist that does carry an index stays quiet.
+        empty.write("index.html", "<html></html>");
+        let good = DistConfig::from_directory(empty.0.clone());
+        assert!(dist_warning(Some(&(good, DistOrigin::Default))).is_none());
     }
 }

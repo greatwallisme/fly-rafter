@@ -36,6 +36,7 @@ dsh 的“协议即会话日志”原则要求：模型可见即已记录，每�
 - headerEquals 归属与 18f 归属核对 MUST（2026-11-06 18f Q1A 兑现）：dsh `headerEquals`（core/session/src/request-header.ts:43-52，dsh-session 导出）在 fr 的归位=fr-session（与 canonical_header 同模块）；fr-token-meter 本地副本删除、改用 fr-session 实现（其唯一内部消费点 meter 锚跟踪不变）；fr-agent-loop 的 request/header change 判定与 toolsChanged 两处比较切换为 headerEquals 语义（tool schema JSON.stringify 键序敏感）。session 批 15 枚（approval 9+杂 6）+header_reason+两级补偿码的归属核对结论：approval/asked+decided 触发面=fr-approval（字段与 dsh types.ts 逐字）、approval/policy 触发面=fr-approval set_policy 与 fr-permission-presets DirectApproval、三事件表面归属与回环=fr-session 层（ignorable unknown 记录）、in-history/first-node/空渲染三路由投影面=fr-agent-loop runtime_context 纯核、工具增删 developer 门控面=fr-agent-loop driver、tool schema 顺序敏感面=headerEquals（fr-session）。Allowed += crates/fr-approval/**、crates/fr-permission-presets/**、crates/fr-agent-loop/**、crates/fr-token-meter/**（各仅测试与上述归属核对所指实现面）。
 - 投影缓存 MUST（2026-11-09 用户裁「新开功能切片」，dsh session-projection-cache 1:1）：fr-session 投影注册表按 (sessionId, key) 持有单元状态与 observedSeq；fr-session-projection-cache 插件在 storage-domain 的 `session_projcache` 域（v7、表 `sessions`、per-record 布局）持久化每会话 checkpoint `{identity, rows: {key: {ver, seq, val}}}`；三个 mandatory 写点 = `session/created`、`turn/end`、`session/disposed`，其余事件按 `write-every-events`/`write-interval-ms`（默认 bundle 200/5000，kebab 键）节流；写失败 fail-soft（警告后自愈，不损事件路径）；读路径按身份（formatVersion/createdAt/cwd/isSeeded/inheritedEventCount）与 ver 匹配接受记录，不匹配即丢并回落全量冷读；coldSnapshot 从 checkpoint 水位补尾事件并回写；hydratePrepared 播种并在 malformed 时回退全量；cachedSnapshot/cachedPredecessorTitle 提供零 I/O listing 视图；缓存永不作为权威，不得产生错误值。
 - 会话标题生成面 MUST（2026-11-10 用户裁「session-title,session-title-llm 要实现」+批 2 定稿，dsh packages/session/{session-title,session-title-llm,session-title-first-prompt-llm} 1:1）：三 crate 布局=fr-session-title（服务插件，provide `session-title` 缝：get/rename/refresh/register 四法 seam 级全量、单槽 provider 注册、title/titleInput 两投影注册、session/event 监听与并发账 revision/pending/active、teardown drain）+ fr-session-title-llm（纯库：辅助标题 LLM 执行策略——route 解析（显式对→logged route→报错）、字节上限在 log/dispatch 之前抛、先 append `session/title-llm-request` 后流式、purpose=session-title、deadline 组合、迟到成功拒绝、finish 分类）+ fr-session-title-first-prompt-llm（provider 插件：automatic=first-prompt，五行系统提示逐字（脚本抽取）、target-words/target-cjk-characters 与五共享键全必填、EMPHASIS_WRAPPER 解析、只收 finish=stop、reasoning effort 取 efforts[0] 地板）；事件两 kind `session/title`+`session/title-llm-request` 经词表 declare 激活（v4 校验器已预留，fr-session 零改动）；config 三键 fallback-max-words/fallback-max-bytes/max-title-bytes 全必填+跨字段 fallback-max-bytes≤max-title-bytes 激活期再校验；装配=base/headless/tui 双行启用（session-title 5/40/80 + session-title-llm 挂 first-prompt provider 5/10/4096/4096/60000 含 dsh 注释行），sdk/acp 双行 disabled:true（dsh sdk-app/acp-app 同型）；触发=path 1 单路（合格用户消息→pending 调度+异步保底 fallback；provider 启动=request/header 晚于消息且 route 匹配；fork 不触发；user 钉住）；dsh onMainRequest（llm/stream 全局前置观测）不移植（其唯一实载面=all-prompts 中途修订，fr all-prompts 延后同 dsh 实验态口径）；服务四法不新增入口 rename wire 面（fr 无 session-controller/gateway，web M5 延后）；golden 对拍升级含标题行（22e fixture 重生成）。
+- storage-domain 重开 global 回植 MUST（2026-11-30 用户实测 web 启动报障根修，dsh storage-domain facility 1:1）：`Domain::open` 从 facility 拿到的已加载 global 必须回植内存态（dsh `index.ts` 的 `globalValue = snapshot.global === null ? spec.global.initial : parse(...)`）；单文件布局每次写整份重写，缺失 global 会把该槽清空——workspace 域 bootstrap 的 `initialized` 写因此清掉 `workspaceIds` 顺序表、第二次启动即 `absent from registry order` fail-closed。修复=`Domain::open` 增 `global` 入参并先注入 `MemoryState`，`PreparedDomain::commit` 传 `self.global`；回归钉测 `a_reopened_domain_seeds_the_stored_global_before_its_first_write`（域层）与 `a_reopened_domain_republishes_the_stored_global_after_a_record_write`（wire 层）。
 
 ## Boundaries
 
@@ -1050,6 +1051,22 @@ Scenario: 无 global 槽的域也能产出全量快照
   假设 一个 hasGlobal=false 的域（两个真实生产域 schedule 与 session_projcache 都是这一档）
   当 经 load_all 选择子读取全量快照时
   那么 global 成员存在且为 null、tables 照常携带记录；加载快照不得因缺席 global 槽整条失败（dsh loadAll 恒回 {tables, global}，只有 global 取/设两个选择子拒绝）
+
+Scenario: 重开的域在首次写入前回植已存 global
+  Test:
+    Package: fr-storage
+    Filter: a_reopened_domain_seeds_the_stored_global_before_its_first_write
+  假设 一个 hasGlobal=true 的域在首次打开时写入了 global（initialized 与 registry 顺序）
+  当 该域关闭后以同一存储根重新打开
+  那么 重开的域在内存中即以已存 global 起步；此后任一记录写入（单文件布局整份重写）MUST 重新发布已存 global 而非清空该槽——顺序表在重开后的首写中必须保留（dsh facility 把 stored global 交给域构造，本场景即其 fr 等价）
+
+Scenario: 重开的域记录写入后 global 槽经 wire 存活
+  Test:
+    Package: fr-storage
+    Filter: a_reopened_domain_republishes_the_stored_global_after_a_record_write
+  假设 经 wire 打开并提交一个 hasGlobal=true 的域，设置含 workspaceIds 的 global，随后关闭
+  当 以同一 name 重新打开、提交，读取 global 后向其 workspaces 表写入一条记录
+  那么 重开时的 prepare 快照携带已存 global，global_get 在写入前后都返回同一 workspaceIds——工作区第二次启动丢失 registry 顺序的缺陷即本场景的失败面
 
 ## Questions
 

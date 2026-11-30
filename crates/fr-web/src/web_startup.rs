@@ -73,6 +73,10 @@ pub struct WebStartupValues {
     pub port: Option<u16>,
     /// `--public-url`, absent when not specified.
     pub public_url: Option<PublicUrl>,
+    /// `--dist`, the built frontend directory to serve (absent when the
+    /// invocation did not name one; the listener then falls back to
+    /// `FR_WEB_DIST`, then to a discovered `web/dist`).
+    pub dist: Option<String>,
     /// Explicit `--trusted-host` authorities, in argument order.
     pub trusted_hosts: Vec<String>,
     /// Server certificate chain and unencrypted private key supplied together.
@@ -98,6 +102,7 @@ Options:
   --host <host>                  bind address: one concrete IPv4 or IPv6 literal of a local interface; wildcard addresses are rejected
   --no-open                      do not open the Web UI in the default browser
   --port <port>                  listen port; pass 0 to let the OS pick a free one
+  --dist <dir>                   serve the built frontend from <dir> (the directory holding index.html); overrides FR_WEB_DIST
   --public-url <url>             advertise this HTTP(S) root in the printed, opened, runtime-context, and FR_WEB_URL forms; grants no trust
   --trusted-host <authority...>  extra authority the /api browser-trust fence accepts (host or host:port; repeatable)
   --tls-cert <file>              PEM server certificate chain; requires --tls-key
@@ -108,6 +113,7 @@ Examples:
   fr --profile web                          serve on the composed host and port
   fr --profile web --no-open                serve without opening a browser
   fr --profile web --port 8080              serve on another port
+  fr --profile web --dist web/dist          serve the built frontend from web/dist
   fr --profile web --host 10.0.0.7          bind one local interface address
   fr --profile web --public-url https://app.example/ui/ --trusted-host app.example
                                              advertise a prefix-stripping HTTPS proxy entry and admit its authority
@@ -127,6 +133,7 @@ pub fn parse(argv: &[String]) -> Result<StartupOutcome, String> {
     let mut host: Option<String> = None;
     let mut port: Option<u16> = None;
     let mut public_url: Option<PublicUrl> = None;
+    let mut dist: Option<String> = None;
     let mut trusted_hosts: Vec<String> = Vec::new();
     let mut tls_cert: Option<String> = None;
     let mut tls_key: Option<String> = None;
@@ -170,6 +177,14 @@ bind one concrete IPv4 or IPv6 address instead"
                 public_url = Some(parse_public_url(&value, "--public-url")?);
                 index += 1;
             }
+            "--dist" => {
+                let value = take_value(inline, argv, &mut index, "--dist <dir>")?;
+                if value.is_empty() {
+                    return Err("--dist must name a directory, got an empty value".to_owned());
+                }
+                dist = Some(value);
+                index += 1;
+            }
             "--trusted-host" => {
                 // dsh `--trusted-host <authority...>`: a variadic option that
                 // consumes every following non-flag token. The repeated form
@@ -208,6 +223,7 @@ bind one concrete IPv4 or IPv6 address instead"
         host,
         port,
         public_url,
+        dist,
         trusted_hosts,
         tls,
     }))
@@ -334,6 +350,9 @@ pub fn apply_overlay(row: &Value, values: &WebStartupValues) -> Value {
     }
     if let Some(public_url) = &values.public_url {
         section.insert("public-url".to_owned(), json!(public_url.normalized()));
+    }
+    if let Some(dist) = &values.dist {
+        section.insert("dist".to_owned(), json!(dist));
     }
     section.insert("open-browser".to_owned(), json!(values.open_browser));
     document
@@ -552,5 +571,32 @@ mod tests {
     fn an_unknown_option_is_refused() {
         let error = parse(&argv(&["--bogus"])).expect_err("refuses");
         assert!(error.contains("unknown option"), "{error}");
+    }
+
+    #[test]
+    fn the_dist_flag_parses_and_overlays_onto_the_row() {
+        let parsed = values(&["--dist", "web/dist"]);
+        assert_eq!(parsed.dist.as_deref(), Some("web/dist"));
+        let overlay = apply_overlay(&json!({ "host": "127.0.0.1", "port": 3080 }), &parsed);
+        assert_eq!(overlay["dist"], json!("web/dist"));
+        // Inline `=value` form parses the same.
+        assert_eq!(
+            values(&["--dist=build/ui"]).dist.as_deref(),
+            Some("build/ui")
+        );
+        // An absent dist leaves the declared value untouched.
+        let untouched = apply_overlay(
+            &json!({ "host": "127.0.0.1", "port": 3080, "dist": "/pre/built" }),
+            &values(&["--port", "0"]),
+        );
+        assert_eq!(untouched["dist"], json!("/pre/built"));
+    }
+
+    #[test]
+    fn an_empty_dist_value_is_refused() {
+        let error = parse(&argv(&["--dist", ""])).expect_err("refuses");
+        assert!(error.contains("--dist must name a directory"), "{error}");
+        let inline = parse(&argv(&["--dist="])).expect_err("refuses");
+        assert!(inline.contains("--dist must name a directory"), "{inline}");
     }
 }

@@ -15,6 +15,7 @@ tags: [web, entry, runtime, static, m5]
 - **三种跨行通信一律「提供方 emit + 消费方 listen」，禁止入口在自己帧里 require**（PRD 19.2 条 78）：URL 行由 connection 行在 attach 完成后经 `web/runtime/ready {authenticatedUrl, advertisedRoot}` 交出，`fr-web` 的 descriptor 声明 `listen` 该事件。实测反例：在 entry 自身 `adopt` call 帧内 `require connection#limits` 会与 connection 的 attach 帧闭成 `reentrancy_cycle`（`44 -> 21 -> 44`），并使 `web_assembly_registers_session_descriptors` 立刻红（git stash 基线对比确认）。因此 `fr-web` 保持**零静态 inject**（W0 不变量原样保住）。
 - **attach 的 surface 必须有 origin 兜底**：`attach_payload` 原用 `setup_config` 原始 `public-url`（未设即 null），连接行无根可认证 → URL 行恒裸 origin。改为「overlaid document + `public_url ?? listener.origin()`」（dsh `publicUrl ?? getOrigin()`）。
 - **`FR_WEB_DIST` 语义是目录**：`web/dist`，index 是 `<dist>/index.html`。原 `DistConfig::from_index(FR_WEB_DIST)` 把目录当 index 文件用，`serve_static` 恒 404；新增 `from_directory`。
+- **dist 解析三档 + 不可服务即告警（2026-11-30 用户实测 web 启动 `/` 404 根修，条 78 的补充面）**：显式 `--dist <dir>` 旗标（`web_startup` 解析、`apply_overlay` 落到行 `dist` 键）、否则 `FR_WEB_DIST` 环境变量、二者皆无时仅当启动目录下 `web/dist` 含 `index.html` 才采用默认目录。`resolve_dist` 给出 (DistConfig, 来源)；`dist_warning` 在「无 dist」或「dist 缺 index」时打印一行点名来源与修复的 stderr 警告——`fr --profile web` 从仓库根裸启动即可服务 `/`（默认发现 web/dist），非检出目录则响亮告警而非静默 404。此前 dist 只走 `FR_WEB_DIST` 环境变量且不可服务时完全静默，用户 `./target/release/fr --profile web` 得 404 而无任何提示。
 - **boot-ready tail 无条件**：`render_index` 原来只在有 contributors/taps/fallback rows 时调 `render_index_injections`，无注入行时 tail 完全缺失。改为「无任何注入源时仍渲染一次空 rows」，因为客户端 entry 要 await 该 promise。
 - **暴露警告只按 listener 协议判**：明文 HTTP 且非 loopback 才警告；HTTPS 监听不警告，广告根不豁免（dsh `apply()` 的 `ctx.webServer.protocol === 'http:' && !isLoopbackHost(...)`）。
 - **SSH 抑制只压浏览器交接**：`SSH_CONNECTION`/`SSH_TTY` 非空即抑制 open-browser；URL 行与警告照常（dsh `launchedThroughSsh`）。
@@ -225,6 +226,22 @@ tags: [web, entry, runtime, static, m5]
   假设 dist 存在 index.html（该钉测同时覆盖有注入行的渲染序）
   当 请求根路径
   那么 响应含 `__FR_BOOT_READY__` 与 `<base href="./">`
+
+场景: dist 解析按旗标>环境变量>默认 web/dist 顺序
+  测试:
+    Package: fr-web
+    Filter: resolve_dist_prefers_flag_then_env_then_default_index
+  假设 同时给出 `--dist` 旗标与 `FR_WEB_DIST` 环境变量，或只给其一，或两者皆无
+  当 解析应服务的 dist
+  那么 `--dist` 胜过 `FR_WEB_DIST`，二者皆无时仅当启动目录下 `web/dist` 含 index.html 才采用该默认目录（裸检出零配置即可服务、非检出目录保持安静）；旗标与环境变量即使目录缺席也逐字采用
+
+场景: dist 不可服务时打印点名来源与修复的警告
+  测试:
+    Package: fr-web
+    Filter: dist_warning_names_the_missing_origin_and_the_fix
+  假设 无任何 dist（无旗标、无环境变量、无默认 index），或解析出的 dist 目录缺 index.html
+  当 解析应服务的 dist 后取警告
+  那么 无 dist 时警告含「static UI disabled」「--dist」「FR_WEB_DIST」三处修复指引；dist 缺 index 时警告点名来源（`--dist`/`FR_WEB_DIST`）与其路径并指向已构建目录；dist 携带 index 时不告警（`/` 正常服务，绝不静默 404）
 
 ### Rule: assembly — 装配方向
 

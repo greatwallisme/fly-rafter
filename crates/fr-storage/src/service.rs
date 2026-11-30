@@ -514,6 +514,70 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// The second-boot workspace bug at the wire boundary: an open domain
+    /// that carried a global must serve that stored global back on a
+    /// reopen, and a later record write must republish it rather than
+    /// dropping the slot (the bootstrap's `initialized` write cleared the
+    /// durable order because the reopened domain started with no global).
+    #[test]
+    fn a_reopened_domain_republishes_the_stored_global_after_a_record_write() {
+        let (service, root) = service("global-reseed");
+        let open = json!({
+            "name": "workspace", "version": 2, "tables": ["workspaces"], "hasGlobal": true,
+        });
+        serve_json(&service, METHOD_OPEN, &open).unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_COMMIT, &json!({"name": "workspace"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(
+            &service,
+            METHOD_SET_GLOBAL,
+            &json!({
+                "domain": "workspace",
+                "value": {"initialized": true, "workspaceIds": ["w1"]},
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        serve_json(&service, METHOD_CLOSE, &json!({"domain": "workspace"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        // Reopen the same domain: the stored global comes back on open.
+        let snapshot = serve_json(&service, METHOD_OPEN, &open).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            snapshot["global"]["workspaceIds"],
+            json!(["w1"]),
+            "the prepared snapshot carries the stored global: {snapshot}"
+        );
+        serve_json(&service, METHOD_COMMIT, &json!({"name": "workspace"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let read_back = serve_json(&service, METHOD_GLOBAL_GET, &json!({"domain": "workspace"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            read_back["value"]["workspaceIds"],
+            json!(["w1"]),
+            "the reopened domain seeds the stored global into memory: {read_back}"
+        );
+        // A record write republishes the whole document; the global slot
+        // must survive it (the exact single-layout clobber).
+        serve_json(
+            &service,
+            METHOD_PUT_RECORD,
+            &json!({
+                "domain": "workspace", "table": "workspaces", "key": "w1",
+                "value": {"path": "/tmp/x"},
+            }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let after = serve_json(&service, METHOD_GLOBAL_GET, &json!({"domain": "workspace"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            after["value"]["workspaceIds"],
+            json!(["w1"]),
+            "the stored order survives a record write: {after}"
+        );
+        serve_json(&service, METHOD_CLOSE, &json!({"domain": "workspace"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
     #[test]
     fn per_record_open_writes_one_document_per_session() {
         let (service, root) = service("per-record");

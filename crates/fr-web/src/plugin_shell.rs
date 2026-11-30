@@ -702,11 +702,20 @@ fn bind_listener(state: &ShellState, document: &Value) -> Result<Vec<u8>, String
         Some(paths) => Some(crate::tls::load_server_config(paths)?),
         None => None,
     };
-    // `FR_WEB_DIST` names the dist DIRECTORY (`web/dist`); the index is
-    // `<dist>/index.html` (dsh `distIndex` = `<dist>/index.html`).
-    let dist = std::env::var_os("FR_WEB_DIST").map(|path| {
-        crate::static_files::DistConfig::from_directory(std::path::PathBuf::from(path))
-    });
+    // The frontend dist, in precedence order: the `--dist` flag (overlaid onto
+    // the row as `dist`), then `FR_WEB_DIST`, then a discovered `web/dist`. The
+    // flag and env are honored verbatim; a resolved dist with no `index.html`
+    // (or none at all) prints one warning so the operator never sees a silent
+    // 404 at `/`.
+    let dist_flag = crate::config::row_section(document)
+        .and_then(|section| section.get("dist"))
+        .and_then(Value::as_str);
+    let resolved = crate::static_files::resolve_dist(dist_flag, std::env::var("FR_WEB_DIST").ok());
+    if let Some(warning) = crate::static_files::dist_warning(resolved.as_ref()) {
+        let mut err = std::io::stderr().lock();
+        let _ = writeln!(err, "{warning}");
+    }
+    let dist = resolved.map(|(config, _origin)| config);
     let host = state.host.ok_or("fr-web listen: no host vtable copied")?;
     let caller = std::sync::Arc::new(VtableCaller { host });
     let tables = std::sync::Arc::new(RouteTables::new());

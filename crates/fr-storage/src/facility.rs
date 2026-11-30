@@ -365,6 +365,7 @@ impl PreparedDomain {
             ));
         };
         let records = std::mem::take(&mut self.records);
+        let global = self.global.clone();
         let emit = Arc::clone(&self.emit);
         let name = self.spec.name.clone();
         let on_close_facility = Arc::clone(&self.facility);
@@ -379,7 +380,7 @@ impl PreparedDomain {
                 reserved.remove(&name);
             }
         });
-        let domain = match Domain::open(&self.spec, unit, records, emit, Some(on_close)) {
+        let domain = match Domain::open(&self.spec, unit, records, global, emit, Some(on_close)) {
             Ok(domain) => domain,
             Err(error) => {
                 // The domain never took ownership of the unit: the unit

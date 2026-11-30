@@ -333,8 +333,12 @@ impl Domain {
     /// Opens the domain: constructs the runtime over one opened unit,
     /// loads the validated snapshot into memory, and starts the
     /// write-chain worker. `records` carries the snapshot's per-table
-    /// records, already validated by the caller (the owner-package
-    /// schemas run at the consumer's open protocol).
+    /// records and `global` the snapshot's global singleton, both
+    /// already validated by the caller (the owner-package schemas run at
+    /// the consumer's open protocol). The global is seeded into memory so
+    /// the first `global_set` republishes the stored value rather than
+    /// dropping the slot (a single-layout unit rewrites the whole
+    /// document on every write).
     ///
     /// # Errors
     ///
@@ -344,10 +348,14 @@ impl Domain {
         spec: &DomainSpec,
         unit: JsonUnit,
         records: HashMap<String, HashMap<String, Value>>,
+        global: Option<Value>,
         emit: EmitFace,
         on_close: Option<OnClose>,
     ) -> Result<Self, FrStorageError> {
-        let mut memory = MemoryState::default();
+        let mut memory = MemoryState {
+            global,
+            ..MemoryState::default()
+        };
         for table in &spec.tables {
             memory.tables.insert(table.clone(), HashMap::new());
         }
@@ -778,6 +786,7 @@ mod tests {
             &spec("schedule"),
             JsonUnit::Single(unit),
             HashMap::new(),
+            None,
             emit,
             None,
         )
@@ -898,6 +907,7 @@ mod tests {
             },
             JsonUnit::Single(unit),
             HashMap::new(),
+            None,
             Arc::new(|_| {}),
             None,
         )
@@ -925,6 +935,90 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         let (_, global) = reopened.load_all().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(global, Some(json!({"v": 3})));
+        std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The recreate arm: a domain reopened over a stored snapshot seeds
+    /// the loaded global into memory, so a write of any kind republishes
+    /// the stored global instead of dropping it. This is the second-boot
+    /// workspace bug: the bootstrap's `initialized` write cleared the
+    /// durable order because the reopened domain started with no global.
+    #[test]
+    fn a_reopened_domain_seeds_the_stored_global_before_its_first_write() {
+        let root =
+            std::env::temp_dir().join(format!("fr-storage-domain-reseed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+        let spec = DomainSpec {
+            name: "workspace".to_owned(),
+            version: 2,
+            tables: vec!["workspaces".to_owned()],
+            has_global: true,
+            layout: Layout::Single,
+            compatible_versions: Vec::new(),
+        };
+        let descriptor = || UnitDescriptor {
+            name: "workspace".to_owned(),
+            version: 2,
+            tables: vec!["workspaces".to_owned()],
+            has_global: true,
+            layout: Layout::Single,
+            compatible_versions: Vec::new(),
+        };
+        // Seed the medium and close it.
+        let unit = SingleJsonUnit::open(descriptor(), &root).unwrap_or_else(|e| panic!("{e}"));
+        let domain = Domain::open(
+            &spec,
+            JsonUnit::Single(unit),
+            HashMap::new(),
+            None,
+            Arc::new(|_| {}),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        domain
+            .global_set(json!({"initialized": true, "workspaceIds": ["w1"]}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        domain.close();
+        // Reopen: the stored global must be the in-memory value before any
+        // write lands. A row write then republishes the whole document; the
+        // global must survive it.
+        let unit = SingleJsonUnit::open(descriptor(), &root).unwrap_or_else(|e| panic!("{e}"));
+        let (tables, global) = unit.load_all().unwrap_or_else(|e| panic!("{e}"));
+        let records = tables
+            .get("workspaces")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<HashMap<String, Value>>()
+            })
+            .unwrap_or_default();
+        let domain = Domain::open(
+            &spec,
+            JsonUnit::Single(unit),
+            HashMap::from([("workspaces".to_owned(), records)]),
+            global,
+            Arc::new(|_| {}),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        domain
+            .table("workspaces")
+            .unwrap_or_else(|e| panic!("{e}"))
+            .put("w1", json!({"path": "/tmp/x"}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        domain.close();
+        let reopened = SingleJsonUnit::open(descriptor(), &root).unwrap_or_else(|e| panic!("{e}"));
+        let (tables, global) = reopened.load_all().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            global,
+            Some(json!({"initialized": true, "workspaceIds": ["w1"]})),
+            "the stored order must survive a row write on the reopened domain"
+        );
+        assert!(
+            tables["workspaces"].get("w1").is_some(),
+            "the row write landed"
+        );
         std::fs::remove_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 }

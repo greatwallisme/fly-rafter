@@ -265,7 +265,7 @@ fn web_assembly_boots_real_dylibs() {
         .expect("test runtime");
     runtime.block_on(async {
         let mut live = boot(
-            &invocation(),
+            &ephemeral_port_invocation(home.path()),
             home.path(),
             &fr_config::EnvSnapshot::neutral(),
         )
