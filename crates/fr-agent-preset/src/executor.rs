@@ -99,6 +99,13 @@ const PRESET_TOOLS: &[(&str, RowTools)] = &[
     ("tool-ask-user", &["ask_user_question"]),
     // dsh `tool-todo`.
     ("tool-todo", &["todo_write"]),
+    // dsh `tool-web` (the search + fetch pair). The dsh defaults register
+    // both; the dsh presets set `fetch: true` (search defaults true), so
+    // standard/ptc/cordis carry both tools. fr's web tools register
+    // whenever the web composition arms mount (the baked gate); this row
+    // is the preset's allow entry. `search:false`/`fetch:false` gates ride
+    // [`row_config_disabled_tools`].
+    ("tool-web", &["web_search", "web_fetch"]),
     // dsh `tool-cordis` (the inspect pair; the gate flipped on with this
     // slice — the pair registers globally and only cordis sessions see
     // it through this row).
@@ -162,6 +169,14 @@ fn row_config_disabled_tools(row: &Value) -> Vec<&'static str> {
     }
     if flag("edit") == Some(false) {
         disabled.push("edit");
+    }
+    // dsh `tool-web`: `search:false` drops web_search, `fetch:false` drops
+    // web_fetch (both default register).
+    if flag("search") == Some(false) {
+        disabled.push("web_search");
+    }
+    if flag("fetch") == Some(false) {
+        disabled.push("web_fetch");
     }
     disabled
 }
@@ -505,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_allow_is_the_row_driven_26() {
+    fn standard_allow_is_the_row_driven_28() {
         let plan = tool_plan(&plugins_of("standard"));
         let expected: Vec<String> = [
             "bash",
@@ -534,6 +549,8 @@ mod tests {
             "list_agents",
             "ask_user_question",
             "todo_write",
+            "web_search",
+            "web_fetch",
         ]
         .iter()
         .map(ToString::to_string)

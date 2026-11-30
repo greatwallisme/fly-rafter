@@ -6,11 +6,12 @@
 # model-facing tool set per request) and asserts EACH preset actually ships
 # its declared tool set on a real turn — not just that the footer switches.
 #
-#   standard -> the row-driven face (bash/read/write/glob/subagent/...), no
-#               web_search, no cordis inspect, no run_code
+#   standard -> the row-driven face (bash/read/write/glob/subagent/web_search/
+#               web_fetch/...), no cordis inspect, no run_code
 #   minimal  -> exactly {read_image}
 #   ptc      -> exactly {run_code}
 #   cordis   -> standard plus {cordis_inspect_list, cordis_inspect_query}
+#               (it mounts tool-web too, so web_search/web_fetch ride it)
 #
 # Crucially it runs WITHOUT FR_HOME (the real user path: sessions under the
 # OS home ~/.fly-rafter), the lesson from the 2026-11-30 blank-mode defect —
@@ -140,8 +141,8 @@ tmux send-keys -t "$SESSION" \
 wait_for "idle"
 wait_for "agent standard"
 send_turn "standard turn"
-EXCLUDE="web_search web_fetch cordis_inspect_list cordis_inspect_query run_code" \
-    assert_tool_set standard bash read write glob subagent todo_write read_image
+EXCLUDE="cordis_inspect_list cordis_inspect_query run_code" \
+    assert_tool_set standard bash read write glob subagent todo_write read_image web_search web_fetch
 
 # 2. minimal (fresh session, then select, then a real turn).
 fresh_session_with_preset minimal
@@ -170,8 +171,8 @@ PY
 # 4. cordis (fresh session, then select).
 fresh_session_with_preset cordis
 send_turn "cordis turn"
-EXCLUDE="web_search web_fetch run_code" \
-    assert_tool_set cordis bash read cordis_inspect_list cordis_inspect_query
+EXCLUDE="run_code" \
+    assert_tool_set cordis bash read web_search cordis_inspect_list cordis_inspect_query
 
 # 5. Clean exit.
 wait_for "idle"

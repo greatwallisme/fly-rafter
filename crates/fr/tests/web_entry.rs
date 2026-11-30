@@ -2014,6 +2014,50 @@ async fn wait_for_prompt_text(
     }
 }
 
+/// Polls the four presets' wire-schema faces and returns
+/// (standard, minimal, ptc, cordis) name sets, each settled to its expected
+/// shape: standard carries the fs/web/delegation face, minimal is only
+/// `read_image`, ptc collapses to the transport, cordis is standard plus the
+/// inspect pair (it mounts `tool-web` too, so `web_search` rides it).
+async fn collect_four_preset_faces(
+    tools: &Invoker,
+    ids: &std::collections::BTreeMap<String, String>,
+    deadline: std::time::Instant,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let standard = wait_for_schema_names(tools, &ids["standard"], deadline, |names| {
+        [
+            "bash",
+            "read",
+            "write",
+            "glob",
+            "subagent",
+            "todo_write",
+            "web_search",
+            "web_fetch",
+        ]
+        .iter()
+        .all(|name| names.iter().any(|n| n == name))
+    })
+    .await;
+    let minimal = wait_for_schema_names(tools, &ids["minimal"], deadline, |names| {
+        names.len() == 1 && names[0] == "read_image"
+    })
+    .await;
+    let ptc = wait_for_schema_names(tools, &ids["ptc"], deadline, |names| {
+        names.len() == 1 && names[0] == RUN_CODE_TOOL
+    })
+    .await;
+    let cordis = wait_for_schema_names(tools, &ids["cordis"], deadline, |names| {
+        names.iter().any(|name| name == "cordis_inspect_list")
+            && names.iter().any(|name| name == "cordis_inspect_query")
+            && names.iter().any(|name| name == "bash")
+            && names.iter().any(|name| name == "web_search")
+            && !names.iter().any(|name| name == RUN_CODE_TOOL)
+    })
+    .await;
+    (standard, minimal, ptc, cordis)
+}
+
 #[test]
 fn web_assembly_presents_each_preset_tool_set_in_one_process() {
     let _gate = home_gate();
@@ -2052,39 +2096,13 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
         )
         .await;
 
-        // standard: the row-driven delegation/fs/search face is present and
-        // the preset-external globals (web_search, the cordis inspect pair,
-        // the PTC transport) are masked.
-        let standard = wait_for_schema_names(&tools, &ids["standard"], deadline, |names| {
-            ["bash", "read", "write", "glob", "subagent", "todo_write"]
-                .iter()
-                .all(|name| names.iter().any(|n| n == name))
-                && !names.iter().any(|name| name == "web_search")
-        })
-        .await;
+        // standard: the row-driven delegation/fs/search/web face is present
+        // (the dsh standard mounts tool-web, so web_search/web_fetch ride
+        // it), and only the preset-external globals (the cordis inspect
+        // pair, the PTC transport) are masked.
+        let (standard, minimal, ptc, cordis) =
+            collect_four_preset_faces(&tools, &ids, deadline).await;
         assert_standard_face(&standard);
-
-        // minimal: only the image reader (the tool-fs row gates the rest off).
-        let minimal = wait_for_schema_names(&tools, &ids["minimal"], deadline, |names| {
-            names.len() == 1 && names[0] == "read_image"
-        })
-        .await;
-
-        // ptc: the presentation row collapses the face to the transport.
-        let ptc = wait_for_schema_names(&tools, &ids["ptc"], deadline, |names| {
-            names.len() == 1 && names[0] == RUN_CODE_TOOL
-        })
-        .await;
-
-        // cordis: standard's face plus the inspect pair (and still no
-        // web_search / transport).
-        let cordis = wait_for_schema_names(&tools, &ids["cordis"], deadline, |names| {
-            names.iter().any(|name| name == "cordis_inspect_list")
-                && names.iter().any(|name| name == "cordis_inspect_query")
-                && names.iter().any(|name| name == "bash")
-                && !names.iter().any(|name| name == "web_search")
-        })
-        .await;
         assert_cordis_extends_standard(&standard, &cordis);
 
         // The prompt's tool-guidance sections track the preset's tool set:
@@ -2114,10 +2132,11 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
             standard_prompt.contains("Use the read tool"),
             "the standard prompt keeps the read guidance"
         );
-        // standard masks web_search/web_fetch tools, so their guidance is gone.
+        // standard mounts tool-web (the 1:1 restoration), so it keeps the
+        // web guidance — opposite of the pre-fix masked-web state.
         assert!(
-            !standard_prompt.contains("web_search results"),
-            "the standard prompt must not leak the masked web_search guidance"
+            standard_prompt.contains("web_search"),
+            "the standard prompt keeps the web_search guidance (tool-web mounted)"
         );
 
         // The decisive same-process claims.
@@ -2139,19 +2158,19 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
 /// Asserts the standard face carries the delegation/fs/interaction tools and
 /// masks the preset-external globals.
 fn assert_standard_face(standard: &[String]) {
-    for present in ["read_image", "subagent_fork", "ask_user_question"] {
+    for present in [
+        "read_image",
+        "subagent_fork",
+        "ask_user_question",
+        "web_search",
+        "web_fetch",
+    ] {
         assert!(
             standard.iter().any(|name| name == present),
             "standard carries {present}: {standard:?}"
         );
     }
-    for masked in [
-        "web_search",
-        "web_fetch",
-        "cordis_inspect_list",
-        "cordis_inspect_query",
-        RUN_CODE_TOOL,
-    ] {
+    for masked in ["cordis_inspect_list", "cordis_inspect_query", RUN_CODE_TOOL] {
         assert!(
             !standard.iter().any(|name| name == masked),
             "standard masks {masked}: {standard:?}"
