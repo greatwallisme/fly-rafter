@@ -591,6 +591,38 @@
   font: var(--dsw-font-markdown-code);
 }
 
+/* reasoning 块体（F3：思考正文经 MarkdownText compact 变体渲染） */
+.reasoningBody {
+  min-width: 0;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* assistant 图片画廊（F4：连续 image 块合组平铺） */
+.assistantGallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.assistantImage {
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: var(--dsw-radius-lg);
+  object-fit: contain;
+}
+
+/* 中断轮的终止标记（F6：stopped，固定小号密排文本） */
+.assistantStopped {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
 /* ---------- TurnProcessNodeView ---------- */
 
 .turnProcess {

@@ -427,7 +427,6 @@ fn component_sources_carry_the_sample_geometry_anchors() {
         "userBubble",
         "userMeta",
         "flowItemResponse",
-        "assistantBody",
         "shimmer",
         "toolRoot",
     ] {
@@ -490,6 +489,20 @@ fn component_sources_carry_the_sample_geometry_anchors() {
         presentation.contains("dotRunning") && presentation.contains("dotCompleted"),
         "the status dots map to the sample dotClass vocabulary"
     );
+}
+
+/// The assistant message body (`assistantRoot`/`assistantBody`) renders through
+/// the `AssistantMarkdown` block renderer (Phase 1: `ChatFlow` delegates the
+/// body to it), so those class anchors live in that owner, not in `ChatFlow`.
+#[test]
+fn the_assistant_body_anchors_live_in_the_markdown_renderer() {
+    let assistant = read_web("src/components/AssistantMarkdown.tsx");
+    for class in ["assistantRoot", "assistantBody"] {
+        assert!(
+            assistant.contains(class),
+            "the assistant body must carry the sample class {class}"
+        );
+    }
 }
 
 /// The approval decision words are the dsh `ApprovalDecision` pair verbatim

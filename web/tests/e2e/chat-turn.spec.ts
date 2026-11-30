@@ -11,7 +11,7 @@
 
 import { expect, test } from '@playwright/test'
 import { bootWebHost } from './fixtures/host'
-import { startMockProvider } from './fixtures/provider'
+import { startMockProvider, turnSseOf } from './fixtures/provider'
 
 // The full turn ran nowhere under `fr --profile web` before W6-f: the web
 // `session.create` carried no route, so the driver died on its own
@@ -51,6 +51,52 @@ test('item 1: a full turn streams in the browser', async ({ page }) => {
     await expect(page.locator('#convScroll .reasoningRoot')).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('#convScroll .reasoningTitle')).toContainText('思考')
     await expect(page.locator('#convScroll .reasoningSummary')).toContainText('pondering')
+    expect(provider.turnCount()).toBeGreaterThan(0)
+  } finally {
+    await host.stop()
+    await provider.stop()
+  }
+})
+
+test('item 3a: the assistant answer renders as Markdown, not plain text', async ({ page }) => {
+  // The scripted answer carries a heading, bold, a list, and a fenced code
+  // block. The browser must render real elements — an <h1>, a <strong>, a
+  // <ul> with <li>, and a <pre> carrying the code — which a plain-text body
+  // (the pre-Phase-1 state) could never produce. This is the F1/F2 bite the
+  // Rust contract probes cannot see.
+  const answer = [
+    '# Rendered Heading',
+    '',
+    'This has **strong words** and a list:',
+    '',
+    '- first item',
+    '- second item',
+    '',
+    '```rust',
+    'fn main() { println!("hi"); }',
+    '```',
+  ].join('\n')
+  const provider = await startMockProvider({ sse: turnSseOf(answer) })
+  const host = await bootWebHost({
+    env: { DEEPSEEK_API_KEY: 'e2e-key', DEEPSEEK_BASE_URL: provider.baseUrl },
+  })
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#brandNewSession').click()
+    await page.locator('#composerInput').fill('render some markdown')
+    await page.locator('#sendBtn').click()
+
+    const scroll = page.locator('#convScroll')
+    // A real heading element with the heading text, not a literal `# ...`.
+    await expect(scroll.locator('h1')).toHaveText('Rendered Heading', { timeout: 90_000 })
+    // Bold became a <strong>, the list a <ul> with two items.
+    await expect(scroll.locator('strong')).toContainText('strong words')
+    await expect(scroll.locator('ul li')).toHaveCount(2)
+    // The fenced block became a <pre>/<code> carrying the verbatim source,
+    // and the fence markers never reach the text.
+    await expect(scroll.locator('pre')).toContainText('fn main()')
+    await expect(scroll).not.toContainText('```rust')
     expect(provider.turnCount()).toBeGreaterThan(0)
   } finally {
     await host.stop()

@@ -12,6 +12,9 @@ import { Fragment, useState, type JSX } from 'react'
 import type { SessionEventLike, AssistantStreamFrame } from '../api/stream.ts'
 import type { TimelineState } from '../state/app-store.ts'
 import { IconThinkOutlineRegular } from './icons.tsx'
+import { AssistantMarkdown, assistantContentOf, blocksOf, type ImageAttachment } from './AssistantMarkdown.tsx'
+import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
+import { MARKDOWN_LABELS } from './markdown-labels.ts'
 
 /** The chat flow column's presentation inputs. */
 export interface ChatFlowProps {
@@ -27,6 +30,9 @@ export interface ChatFlowProps {
    * `turn/end` event's seq — the fork boundary the branch action sends (dsh
    * `forkAt(seq)`). Absent renders no turn tail. */
   readonly turnTail?: (turn: number, endSeq: number) => JSX.Element | null
+  /** Resolve one image attachment reference to a displayable URL for the
+   * assistant image gallery (the dsh `loadImage`). Absent renders no picture. */
+  readonly loadImage?: ((attachment: ImageAttachment) => string | undefined) | undefined
 }
 
 /** The payload document of one wire event (the `data` member). */
@@ -165,7 +171,9 @@ function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
         </button>
       </div>
       <div className="disclosureBody" hidden={!open}>
-        <div className="thinkBody">{text}</div>
+        <div className="thinkBody">
+          <MarkdownText text={text} labels={MARKDOWN_LABELS} variant="compact" />
+        </div>
       </div>
     </div>
   )
@@ -175,6 +183,7 @@ function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
 function TimelineRow(props: {
   readonly event: SessionEventLike
   readonly actions?: MessageActions
+  readonly loadImage?: ((attachment: ImageAttachment) => string | undefined) | undefined
 }): JSX.Element {
   const { event } = props
   const type = event.type
@@ -189,9 +198,15 @@ function TimelineRow(props: {
     )
   }
   if (type === 'assistant/message') {
+    const content = assistantContentOf(payloadOf(event))
+    // Reasoning is owned by the ReasoningRow disclosure above (the dsh
+    // ReasoningRow; the turn-process fold is a Phase 2 concern), so the
+    // AssistantMarkdown body receives every other block — text, image, and the
+    // JsonBlock fallback — and never double-renders the reasoning.
+    const blocks = blocksOf(content).filter((block) => block.kind !== 'reasoning')
+    const messageId = messageIdOf(event)
     const text = messageTextOf(event)
     const reasoning = reasoningTextOfEvent(event)
-    const messageId = messageIdOf(event)
     const actions = props.actions
     const showActions = actions !== undefined
       && (actions.onCopy !== undefined
@@ -201,7 +216,7 @@ function TimelineRow(props: {
         {reasoning === undefined || reasoning.trim() === ''
           ? null
           : <ReasoningRow text={reasoning} />}
-        <div className="assistantRoot"><div className="assistantBody">{text}</div></div>
+        <AssistantMarkdown blocks={blocks} streaming={false} loadImage={props.loadImage} />
         {showActions
           ? (
               <div className="turnTail">
@@ -313,7 +328,7 @@ export function ChatFlow(props: ChatFlowProps): JSX.Element {
             const closed = turnTail === undefined ? undefined : closedTurnOf(event)
             return (
               <Fragment key={`${String(event.seq)}`}>
-                <TimelineRow event={event} actions={props.actions} />
+                <TimelineRow event={event} actions={props.actions} loadImage={props.loadImage} />
                 {closed === undefined || turnTail === undefined
                   ? null
                   : turnTail(closed, event.seq)}

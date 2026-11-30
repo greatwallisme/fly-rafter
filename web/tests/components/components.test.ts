@@ -364,6 +364,9 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(markup).toContain('先确认形状。')
     // The answer body is still the text block, not the reasoning.
     expect(markup).toContain('答案正文')
+    // The reasoning is rendered exactly once — by the ReasoningRow disclosure,
+    // never a second time inside the AssistantMarkdown body.
+    expect((markup.match(/reasoningRoot/g) ?? []).length).toBe(1)
   })
 
   // A message whose only block is reasoning (a pure-thinking assistant turn) must

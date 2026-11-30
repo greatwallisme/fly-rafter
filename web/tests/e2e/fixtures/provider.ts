@@ -46,6 +46,40 @@ export const TURN_SSE = [
 /** The title-rejection body: the title face errors, its record stays logged. */
 export const TITLE_REJECTION = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
+/**
+ * A one-text-block turn whose answer is `answer` (so a test can stream Markdown
+ * and assert the rendered elements). The reasoning block is omitted so the
+ * assertion targets the answer body alone.
+ * @param answer - the answer text streamed as the sole text block.
+ * @returns the SSE body the deepseek adapter replays.
+ */
+export function turnSseOf(answer: string): string {
+  const escaped = JSON.stringify(answer)
+  return [
+    ': ping',
+    '',
+    'event: message_start',
+    'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}',
+    '',
+    'event: content_block_start',
+    'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+    '',
+    'event: content_block_delta',
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":${escaped}}}`,
+    '',
+    'event: content_block_stop',
+    'data: {"type":"content_block_stop","index":0}',
+    '',
+    'event: message_delta',
+    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}',
+    '',
+    'event: message_stop',
+    'data: {"type":"message_stop"}',
+    '',
+    '',
+  ].join('\n')
+}
+
 /** One running scripted provider. */
 export interface MockProvider {
   /** The base URL the host's adapter must point at. */
@@ -53,6 +87,12 @@ export interface MockProvider {
   /** How many real turn requests the provider served. */
   turnCount(): number
   stop(): Promise<void>
+}
+
+/** Extra knobs for the scripted provider. */
+export interface MockProviderOptions {
+  /** The turn SSE body to serve; defaults to the built-in script. */
+  readonly sse?: string
 }
 
 /** Whether one captured request head is the auxiliary title request. */
@@ -68,7 +108,8 @@ function isTitleRequest(head: string): boolean {
  *
  * @returns the live provider handle.
  */
-export function startMockProvider(): Promise<MockProvider> {
+export function startMockProvider(options: MockProviderOptions = {}): Promise<MockProvider> {
+  const sse = options.sse ?? TURN_SSE
   let turns = 0
   const server: Server = createServer((request, response: ServerResponse) => {
     let buffered = ''
@@ -87,7 +128,7 @@ export function startMockProvider(): Promise<MockProvider> {
         'content-type': 'text/event-stream',
         connection: 'close',
       })
-      response.end(TURN_SSE)
+      response.end(sse)
     })
   })
   return new Promise((resolve, reject) => {

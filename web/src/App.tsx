@@ -37,6 +37,7 @@ import { projectionStores } from './state/projections.ts'
 import { useAppState, useProjection } from './state/hooks.ts'
 import { agentPresetRoster } from './api/agent-presets.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
+import { useImageResolver } from './components/image-resolver.ts'
 import { Composer } from './components/Composer.tsx'
 import { exitPlanModeFace } from './components/PlanChip.tsx'
 import { GoalBar } from './components/GoalBar.tsx'
@@ -215,6 +216,7 @@ export function App(): JSX.Element {
 
   const selectedId = state.sessions.selectedId
   const connected = state.connection === 'connected'
+  const imageResolver = useImageResolver(scheduleRpc, selectedId)
 
   // The preset roster for the staged new-session seat (9g): one read on
   // connect; a refusal leaves the seat absent (capability honesty — the
@@ -1014,6 +1016,7 @@ export function App(): JSX.Element {
                           timeline={selectedTimeline}
                           turnTail={turnTail}
                           actions={messageActions}
+                          loadImage={imageResolver.loadImage}
                         />
                   <div className="toBottomSlot" id="toBottomSlot" hidden>
                     <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
