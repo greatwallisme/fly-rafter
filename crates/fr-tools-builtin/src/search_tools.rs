@@ -2408,4 +2408,95 @@ mod tests {
             no_content.message
         );
     }
+
+    /// The over-cap glob page is the behavioral payload of the
+    /// `sample-over-cap-glob-results` caps axis: with the fact false the
+    /// page is the modification-time head, with it true the page samples
+    /// across top-level entries. This is the render branch
+    /// `render_glob_paths` (the model-facing glob result) actually takes,
+    /// which the preset's search row selects — the observable
+    /// consequence behind `METHOD_SEARCH_CAPS`.
+    #[test]
+    fn the_glob_page_branches_on_the_over_cap_caps() {
+        // Three top-level dirs, several files each, listed head-first
+        // (a.txt sorts before the nested entries under the head cap).
+        let mut paths: Vec<String> = Vec::new();
+        paths.push("a.txt".to_owned());
+        for dir in ["b", "c", "d"] {
+            for i in 0..40 {
+                paths.push(format!("{dir}/{i:02}.txt"));
+            }
+        }
+        let mut caps = crate::search_core::baked_caps();
+        caps.glob_max_results = 4;
+        let root = ".";
+
+        caps.sample_over_cap_glob_results = false;
+        let head = render_glob_paths(&paths, &caps, root, None);
+        caps.sample_over_cap_glob_results = true;
+        let sampled = render_glob_paths(&paths, &caps, root, None);
+        assert_ne!(
+            head, sampled,
+            "the over-cap page differs between head and sampled caps"
+        );
+        // The head page is the first paths (a.txt, then b/ entries — the
+        // head cannot reach c or d); the sampled page spans the top-level
+        // entries (b, c, d all appear).
+        assert!(
+            head.contains("a.txt"),
+            "the head starts at the first path: {head}"
+        );
+        for dir in ["c", "d"] {
+            assert!(
+                !head.contains(&format!("{dir}/")),
+                "the head cap cannot reach {dir}: {head}"
+            );
+        }
+        for dir in ["b", "c", "d"] {
+            assert!(
+                sampled.contains(&format!("{dir}/")),
+                "the sampled page reaches {dir}: {sampled}"
+            );
+        }
+    }
+
+    /// The full wire path a preset's search row drives:
+    /// `METHOD_SEARCH_CAPS` records a session's caps, and
+    /// `METHOD_GLOB_DESCRIBE` returns the wording matching that session's
+    /// caps — per session, from one process-wide overlay table. Two
+    /// sessions under different presets read different descriptions.
+    #[test]
+    fn the_search_caps_wire_path_drives_the_glob_description() {
+        let seams = SpawnSeams::new("caps-wire");
+        let caps = crate::search_core::SearchCapOverlays::default();
+        let deps = SearchToolDeps {
+            seams: &seams,
+            pending: &Mutex::new(HashMap::new()),
+            caps: &caps,
+        };
+        // Preset A writes sample=true to its session.
+        let set = serde_json::to_vec(&json!({
+            "agent": "session-sampled",
+            "sampleOverCapGlobResults": true,
+        }))
+        .expect("encode");
+        let reply: Value =
+            serde_json::from_slice(&serve(&deps, METHOD_SEARCH_CAPS, &set).expect("set caps"))
+                .expect("decode");
+        assert_eq!(reply["sampleOverCapGlobResults"], true);
+        // A reads the sampled wording; an unrecorded session reads head.
+        let describe = |agent: &str| -> String {
+            let payload = serde_json::to_vec(&json!({ "agent": agent })).expect("encode");
+            let reply: Value = serde_json::from_slice(
+                &serve(&deps, METHOD_GLOB_DESCRIBE, &payload).expect("describe"),
+            )
+            .expect("decode");
+            reply["description"].as_str().expect("text").to_owned()
+        };
+        let sampled = describe("session-sampled");
+        let head = describe("session-head");
+        assert!(sampled.contains("is sampled across top-level entries"));
+        assert!(head.contains("keeps the first paths"));
+        assert_ne!(sampled, head);
+    }
 }

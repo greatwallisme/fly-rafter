@@ -517,7 +517,7 @@ fn goal_section_composes_over_the_extracted_template() {
     let sections = crate::plugin_shell::prompt_sections();
     let goal_sections: Vec<_> = sections
         .iter()
-        .filter(|(name, _, _)| name == "tool:goal")
+        .filter(|(name, _, _, _)| name == "tool:goal")
         .collect();
     assert_eq!(goal_sections.len(), 1);
     assert_eq!(goal_sections[0].1, 2400.0);
@@ -658,7 +658,7 @@ fn jobs_section_pins_the_extracted_text() {
     let sections = crate::plugin_shell::prompt_sections();
     let jobs = sections
         .iter()
-        .find(|(name, _, _)| name == "tool:jobs")
+        .find(|(name, _, _, _)| name == "tool:jobs")
         .expect("the jobs section registers");
     assert_eq!(jobs.1, 1600.0);
     assert_eq!(jobs.2, crate::catalog_gen::JOBS_SECTION_TEXT);

@@ -1690,7 +1690,17 @@ impl ToolsService {
                     .registry
                     .wire_schemas_for(agent.as_deref())
                     .map_err(ServiceError)?;
-                encode(&serde_json::json!({ "schemas": schemas, "knownNames": known_names }))
+                // The restriction-allowed names BEFORE the presentation-mode
+                // collapse; the prompt gates tool-guidance sections on this
+                // set so `ptc` keeps the guidance of every tool its preset
+                // allows even though its model-facing schemas collapse to the
+                // transport (dsh mounts the tool plugins regardless of mode).
+                let available_names = self.registry.available_tool_names(agent.as_deref());
+                encode(&serde_json::json!({
+                    "schemas": schemas,
+                    "knownNames": known_names,
+                    "availableNames": available_names,
+                }))
             }
             METHOD_CANCEL => {
                 let request: CancelRequest = decode(payload, "cancel")?;

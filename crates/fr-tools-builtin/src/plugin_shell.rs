@@ -1181,7 +1181,7 @@ fn build_web_runtime() -> Option<crate::web_seam::WebRuntime> {
 /// read tail); the goal text composes over the extracted threshold
 /// template. The `str_replace_editor` registers no section (the dsh
 /// source injects no systemPrompt; the Q16b-4A ruling).
-pub(crate) fn prompt_sections() -> Vec<(String, f64, String)> {
+pub(crate) fn prompt_sections() -> Vec<(String, f64, String, Option<&'static str>)> {
     let web = match (
         crate::web_tools::BAKED_WEB_SEARCH_ENABLED,
         crate::web_tools::BAKED_WEB_FETCH_ENABLED,
@@ -1222,7 +1222,9 @@ pub(crate) struct SectionGates {
 /// The parameterized section table (the gates drive the `tool:pty`
 /// row: the dsh section call lives inside the tool-terminal apply, so
 /// the unmounted compositions register nothing).
-pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, String)> {
+pub(crate) fn prompt_sections_with(
+    gates: SectionGates,
+) -> Vec<(String, f64, String, Option<&'static str>)> {
     let SectionGates { terminals, web } = gates;
     let web_search = web != WebSection::None;
     let web_fetch = web == WebSection::Both;
@@ -1231,51 +1233,61 @@ pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, Str
             "tool:bash".to_owned(),
             1000.0,
             crate::catalog_gen::BASH_SECTION_TEXT.to_owned(),
+            Some("bash"),
         ),
         (
             "tool:pwsh".to_owned(),
             1010.0,
             crate::catalog_gen::PWSH_SECTION_TEXT.to_owned(),
+            Some("pwsh"),
         ),
         (
             "tool:read".to_owned(),
             1100.0,
             crate::catalog_gen::READ_SECTION_TEXT.to_owned(),
+            Some("read"),
         ),
         (
             "tool:write".to_owned(),
             1200.0,
             crate::fs_tools::write_section_text(true),
+            Some("write"),
         ),
         (
             "tool:edit".to_owned(),
             1300.0,
             crate::catalog_gen::EDIT_SECTION_TEXT.to_owned(),
+            Some("edit"),
         ),
         (
             "tool:glob".to_owned(),
             1400.0,
             crate::catalog_gen::GLOB_SECTION_TEXT.to_owned(),
+            Some("glob"),
         ),
         (
             "tool:grep".to_owned(),
             1500.0,
             crate::search_tools::grep_section_text(true),
+            Some("grep"),
         ),
         (
             "tool:goal".to_owned(),
             2400.0,
             crate::schema::goal_section_text(crate::goal_tools::BAKED_BLOCKED_AFTER),
+            Some("create_goal"),
         ),
         (
             "tool:jobs".to_owned(),
             1600.0,
             crate::catalog_gen::JOBS_SECTION_TEXT.to_owned(),
+            Some("job_output"),
         ),
         (
             "tool:session-query".to_owned(),
             crate::session_query_tools::SECTION_ORDER,
             crate::catalog_gen::SESSION_QUERY_SECTION_TEXT.to_owned(),
+            Some("session_search"),
         ),
     ];
     if web_search {
@@ -1283,6 +1295,7 @@ pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, Str
             "tool:web_search".to_owned(),
             2000.0,
             crate::web_tools::web_search_section_text(web_fetch),
+            Some("web_search"),
         ));
     }
     if web_fetch {
@@ -1290,6 +1303,7 @@ pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, Str
             "tool:web_fetch".to_owned(),
             2100.0,
             crate::catalog_gen::WEB_FETCH_SECTION_TEXT.to_owned(),
+            Some("web_fetch"),
         ));
     }
     if terminals {
@@ -1297,6 +1311,10 @@ pub(crate) fn prompt_sections_with(gates: SectionGates) -> Vec<(String, f64, Str
             "tool:pty".to_owned(),
             1700.0,
             crate::catalog_gen::PTY_SECTION_TEXT.to_owned(),
+            // The terminal family is composition-gated above (the `terminals`
+            // flag); it is never a preset model-facing tool today, so there is
+            // no `requires_tool` name to gate on.
+            None,
         ));
     }
     sections
@@ -1328,18 +1346,23 @@ fn register_plan_policy_section(link: &HostLink) -> Option<()> {
 
 /// Registers the two prompt sections (dsh `ctx.systemPrompt.section`).
 fn register_sections(link: &HostLink) -> Option<()> {
-    for (name, order, text) in prompt_sections() {
+    for (name, order, text, requires_tool) in prompt_sections() {
+        let mut body = serde_json::json!({
+            "name": name,
+            "order": order,
+            "text": text,
+        });
+        // The tool-guidance gate: the section renders only for sessions
+        // whose preset allows the tool (dsh mounts the tool plugin, hence
+        // its section, per preset).
+        if let Some(tool) = requires_tool {
+            body["requiresTool"] = serde_json::Value::String(tool.to_owned());
+        }
         step(
             link,
             fr_wire::services::system_prompt::SERVICE_NAME,
             fr_wire::services::system_prompt::METHOD_REGISTER_SECTION,
-            serde_json::to_vec(&json!({
-                "name": name,
-                "order": order,
-                "text": text,
-            }))
-            .ok()?
-            .as_slice(),
+            serde_json::to_vec(&body).ok()?.as_slice(),
         )?;
     }
     Some(())
@@ -6501,7 +6524,7 @@ mod tests {
         let sections = super::prompt_sections();
         assert_eq!(sections.len(), 12);
         assert!(
-            sections.iter().all(|(name, _, _)| !name.contains("todo")
+            sections.iter().all(|(name, _, _, _)| !name.contains("todo")
                 && !name.contains("image")
                 && !name.contains("schedule")
                 && !name.contains("ask-user")
@@ -6511,7 +6534,7 @@ mod tests {
         );
         let jobs = sections
             .iter()
-            .find(|(name, _, _)| name == "tool:jobs")
+            .find(|(name, _, _, _)| name == "tool:jobs")
             .expect("the jobs section registers");
         assert_eq!(jobs.1, 1600.0);
         assert!(
@@ -6533,7 +6556,7 @@ mod tests {
         );
         let goal = sections
             .iter()
-            .find(|(name, _, _)| name == "tool:goal")
+            .find(|(name, _, _, _)| name == "tool:goal")
             .expect("the goal section registers");
         assert_eq!(goal.1, 2400.0);
         assert!(
@@ -6562,7 +6585,7 @@ mod tests {
         );
         let session_query = sections
             .iter()
-            .find(|(name, _, _)| name == "tool:session-query")
+            .find(|(name, _, _, _)| name == "tool:session-query")
             .expect("the session-query section registers");
         assert_eq!(session_query.1, 2300.0);
         assert!(
@@ -6645,7 +6668,7 @@ mod tests {
             "{}",
             sections[6].2
         );
-        for (name, order, _) in sections {
+        for (name, order, _, _) in sections {
             assert!(name.starts_with("tool:"));
             assert!((1000.0..=3000.0).contains(&order));
         }
@@ -6663,13 +6686,13 @@ mod tests {
         });
         let search = both
             .iter()
-            .find(|(name, _, _)| name == "tool:web_search")
+            .find(|(name, _, _, _)| name == "tool:web_search")
             .expect("the search section registers");
         assert_eq!(search.1, 2000.0);
         assert_eq!(search.2, crate::catalog_gen::WEB_SEARCH_SECTION_TEXTS[0]);
         let fetch = both
             .iter()
-            .find(|(name, _, _)| name == "tool:web_fetch")
+            .find(|(name, _, _, _)| name == "tool:web_fetch")
             .expect("the fetch section registers");
         assert_eq!(fetch.1, 2100.0);
         assert_eq!(fetch.2, crate::catalog_gen::WEB_FETCH_SECTION_TEXT);
@@ -6679,13 +6702,13 @@ mod tests {
         });
         let fallback = search_only
             .iter()
-            .find(|(name, _, _)| name == "tool:web_search")
+            .find(|(name, _, _, _)| name == "tool:web_search")
             .expect("the search section registers without fetch");
         assert_eq!(fallback.2, crate::catalog_gen::WEB_SEARCH_SECTION_TEXTS[1]);
         assert!(
             search_only
                 .iter()
-                .all(|(name, _, _)| name != "tool:web_fetch"),
+                .all(|(name, _, _, _)| name != "tool:web_fetch"),
             "the fetch section stays absent while disabled"
         );
     }
@@ -6699,7 +6722,7 @@ mod tests {
         assert!(
             super::prompt_sections()
                 .iter()
-                .all(|(name, _, _)| name != "tool:pty"),
+                .all(|(name, _, _, _)| name != "tool:pty"),
             "the baked default carries no pty section"
         );
         let enabled = super::prompt_sections_with(super::SectionGates {
@@ -6709,7 +6732,7 @@ mod tests {
         assert_eq!(enabled.len(), 13);
         let pty = enabled
             .iter()
-            .find(|(name, _, _)| name == "tool:pty")
+            .find(|(name, _, _, _)| name == "tool:pty")
             .expect("the pty section registers when the family is enabled");
         assert_eq!(pty.1, 1700.0);
         assert!(

@@ -1939,6 +1939,81 @@ async fn wait_for_schema_names(
     }
 }
 
+/// Creates one session per preset in the running web boot and returns the
+/// preset→sessionId map, asserting each create reply names its preset.
+async fn create_four_preset_sessions(
+    gateway: &Invoker,
+    cwd: &std::path::Path,
+    presets: &[&str],
+) -> std::collections::BTreeMap<String, String> {
+    let mut ids = std::collections::BTreeMap::new();
+    for preset in presets {
+        let created = probe_until_named(
+            gateway,
+            &format!("probe-preset-create-{preset}"),
+            "session/create",
+            &serde_json::json!({
+                "cwd": cwd.display().to_string(),
+                "agentPreset": preset,
+            }),
+        )
+        .await;
+        assert_eq!(created["result"]["ok"], true, "{preset}: {created}");
+        assert_eq!(
+            created["result"]["value"]["agentPreset"], *preset,
+            "the create reply names the composed preset: {created}"
+        );
+        let session = created["result"]["value"]["sessionId"]
+            .as_str()
+            .expect("the created session id")
+            .to_owned();
+        ids.insert((*preset).to_owned(), session);
+    }
+    ids
+}
+
+/// Assembles one session's system prompt and returns the concatenated section
+/// text (the model-facing prose the preset must keep consistent with its tool
+/// set — the 2026-11-30 defect shipped bash/read guidance to a minimal
+/// session that had none of those tools).
+async fn session_prompt_text(prompt: &Invoker, session: &str) -> String {
+    let payload = serde_json::json!({ "sessionId": session })
+        .to_string()
+        .into_bytes();
+    let reply = prompt
+        .call(fr_wire::services::system_prompt::METHOD_ASSEMBLE, payload)
+        .await
+        .expect("the system-prompt assemble face answers");
+    let document: serde_json::Value = serde_json::from_slice(&reply).expect("the assembly decodes");
+    document["sections"]
+        .as_array()
+        .expect("sections is an array")
+        .iter()
+        .filter_map(|section| section.get("text").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Polls one session's assembled prompt until `settled` accepts it.
+async fn wait_for_prompt_text(
+    prompt: &Invoker,
+    session: &str,
+    deadline: std::time::Instant,
+    mut settled: impl FnMut(&str) -> bool,
+) -> String {
+    loop {
+        let text = session_prompt_text(prompt, session).await;
+        if settled(&text) {
+            return text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the prompt settles for session {session} within the window"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 #[test]
 fn web_assembly_presents_each_preset_tool_set_in_one_process() {
     let _gate = home_gate();
@@ -1964,31 +2039,18 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
             .ctx
             .require::<Invoker>(fr_wire::services::tools::SERVICE_NAME)
             .expect("the tools service resolves");
+        let prompt = live
+            .ctx
+            .require::<Invoker>(fr_wire::services::system_prompt::SERVICE_NAME)
+            .expect("the system-prompt service resolves");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         // All four presets in ONE boot, each naming a different preset.
-        let mut ids = std::collections::BTreeMap::new();
-        for preset in ["standard", "ptc", "minimal", "cordis"] {
-            let created = probe_until_named(
-                &gateway,
-                &format!("probe-preset-create-{preset}"),
-                "session/create",
-                &serde_json::json!({
-                    "cwd": home.path().display().to_string(),
-                    "agentPreset": preset,
-                }),
-            )
-            .await;
-            assert_eq!(created["result"]["ok"], true, "{preset}: {created}");
-            assert_eq!(
-                created["result"]["value"]["agentPreset"], preset,
-                "the create reply names the composed preset: {created}"
-            );
-            let session = created["result"]["value"]["sessionId"]
-                .as_str()
-                .expect("the created session id")
-                .to_owned();
-            ids.insert(preset, session);
-        }
+        let ids = create_four_preset_sessions(
+            &gateway,
+            home.path(),
+            &["standard", "ptc", "minimal", "cordis"],
+        )
+        .await;
 
         // standard: the row-driven delegation/fs/search face is present and
         // the preset-external globals (web_search, the cordis inspect pair,
@@ -2024,6 +2086,39 @@ fn web_assembly_presents_each_preset_tool_set_in_one_process() {
         })
         .await;
         assert_cordis_extends_standard(&standard, &cordis);
+
+        // The prompt's tool-guidance sections track the preset's tool set:
+        // the minimal session must carry NO bash/read/glob/web guidance,
+        // while standard keeps the bash guidance. (The 2026-11-30 defect:
+        // minimal shipped guide text for tools it did not have.)
+        let minimal_prompt = wait_for_prompt_text(&prompt, &ids["minimal"], deadline, |text| {
+            text.contains("You are an AI agent powered by Fly Rafter")
+        })
+        .await;
+        for leaked in [
+            "Use the read tool",
+            "Use the glob tool",
+            "Check the [exit code",
+            "web_search results",
+        ] {
+            assert!(
+                !minimal_prompt.contains(leaked),
+                "the minimal prompt must not leak {leaked:?}"
+            );
+        }
+        let standard_prompt = wait_for_prompt_text(&prompt, &ids["standard"], deadline, |text| {
+            text.contains("Check the [exit code")
+        })
+        .await;
+        assert!(
+            standard_prompt.contains("Use the read tool"),
+            "the standard prompt keeps the read guidance"
+        );
+        // standard masks web_search/web_fetch tools, so their guidance is gone.
+        assert!(
+            !standard_prompt.contains("web_search results"),
+            "the standard prompt must not leak the masked web_search guidance"
+        );
 
         // The decisive same-process claims.
         assert_ne!(

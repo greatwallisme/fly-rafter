@@ -650,6 +650,10 @@ fn register_contexts(outbound: &Outbound, tool_name: &str) -> Result<(), String>
         "text": {
             "textProvider": { "service": wire::SERVICE_NAME, "method": wire::METHOD_SECTION_DELEGATION_TEXT },
         },
+        // Gate the guidance on the delegation tool's presence: a preset
+        // that excludes `subagent`/`subagent_fork` (minimal) gets no
+        // delegation guidance (dsh mounts the tool plugin per preset).
+        "requiresTool": tool_name,
     }))
     .map_err(|error| format!("section encode failed: {error}"))?;
     outbound

@@ -108,6 +108,14 @@ pub struct PromptSectionSpec {
     /// one effective complete section fails assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
+    /// The single tool this section's guidance is about (a tool-guidance
+    /// section). Assembly includes the section ONLY when this tool is in
+    /// the session's restriction-allowed tool set, so a preset that
+    /// excludes a tool excludes its guidance too (the dsh shape, where the
+    /// section lives inside the tool plugin and only renders when the
+    /// preset mounts it). Absent means the section always applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_tool: Option<String>,
 }
 
 /// One context registration (dsh `PromptContext`).
@@ -145,6 +153,13 @@ pub struct ToolProviderResult {
     /// to this result's schema names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_names: Option<Vec<String>>,
+    /// The restriction-allowed tool names BEFORE the presentation-mode
+    /// collapse (the preset's allow set). Tool-guidance sections gate on
+    /// this set, so a `ptc` session keeps the guidance of every tool its
+    /// preset allows even though `schemas` collapses to the transport.
+    /// Absent means "no gating" (the legacy/global providers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_names: Option<Vec<String>>,
 }
 
 /// The per-assembly caller facts (dsh `AssembleContext` reduced to its
@@ -421,6 +436,7 @@ impl SystemPromptRegistry {
                     text: SectionText::Literal(HARNESS_IDENTITY_TEXT.to_string()),
                     interpolate: None,
                     complete: None,
+                    requires_tool: None,
                 },
             );
         }
@@ -445,6 +461,7 @@ impl SystemPromptRegistry {
                     text: SectionText::Literal(text),
                     interpolate: None,
                     complete: None,
+                    requires_tool: None,
                 },
             );
         }
@@ -623,6 +640,54 @@ impl SystemPromptRegistry {
             .collect()
     }
 
+    /// Collects the tool providers' schemas, the pre-restriction name
+    /// universe, and (when any provider supplies it) the restriction-allowed
+    /// tool set the tool-guidance sections gate on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first provider failure.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the three collected values feed assemble's ordering and section gating directly; a struct would only re-wrap them"
+    )]
+    fn collect_tools(
+        &self,
+        context: &WireAssembleContext,
+        resolver: &mut dyn ProviderResolver,
+    ) -> Result<
+        (
+            Vec<fr_wire::call_config::ToolSchema>,
+            HashSet<String>,
+            Option<HashSet<String>>,
+        ),
+        PromptError,
+    > {
+        let mut collected = Vec::new();
+        let mut known_names = HashSet::new();
+        let mut available_names: Option<HashSet<String>> = None;
+        for registration in self.tool_providers.values() {
+            let result = resolver
+                .tools(&registration.provider, context)
+                .map_err(PromptError::new)?;
+            let known = result.known_names.clone().unwrap_or_else(|| {
+                result
+                    .schemas
+                    .iter()
+                    .map(|schema| schema.name.clone())
+                    .collect()
+            });
+            collected.extend(result.schemas);
+            known_names.extend(known);
+            if let Some(available) = result.available_names {
+                available_names
+                    .get_or_insert_with(HashSet::new)
+                    .extend(available);
+            }
+        }
+        Ok((collected, known_names, available_names))
+    }
+
     /// Assembles providers into one model input, applies canonical
     /// ordering, runs the waterfall, then enforces any complete section
     /// and current suppression (dsh `assemble`).
@@ -636,6 +701,9 @@ impl SystemPromptRegistry {
         resolver: &mut dyn ProviderResolver,
     ) -> Result<PromptAssembly, PromptError> {
         let suppressed = self.runtime_context_suppressed();
+        // Collect the tool providers FIRST so section gating and tool
+        // ordering both read one pass.
+        let (collected, known_names, available_names) = self.collect_tools(context, resolver)?;
         // Variables resolve in registration order.
         let mut variables: Variables = IndexMap::new();
         for (name, source) in &self.variables {
@@ -648,6 +716,19 @@ impl SystemPromptRegistry {
             variables.insert(name.clone(), value);
         }
         let mut section_definitions = self.visible_sections(context);
+        // Gate tool-guidance sections on the session's allowed tool set: a
+        // section whose tool the preset excludes is omitted, matching dsh
+        // (where the section lives in the tool plugin and is absent when the
+        // preset does not mount it). A `None` available set (legacy
+        // providers) leaves sections ungated.
+        if let Some(available) = &available_names {
+            section_definitions.retain(|section| {
+                section
+                    .requires_tool
+                    .as_ref()
+                    .is_none_or(|tool| available.contains(tool))
+            });
+        }
         section_definitions.sort_unstable_by(|a, b| compare_prompt_sections(a, b));
         let complete_names: Vec<&str> = section_definitions
             .iter()
@@ -684,25 +765,6 @@ impl SystemPromptRegistry {
             .filter(|spec| !suppressed || spec.required == Some(true))
             .map(|spec| resolve_context(spec, context, resolver))
             .collect::<Result<_, _>>()?;
-        // Collect visible schemas and the pre-restriction name universe.
-        let mut collected = Vec::new();
-        let mut known_names = HashSet::new();
-        for registration in self.tool_providers.values() {
-            let result = resolver
-                .tools(&registration.provider, context)
-                .map_err(PromptError::new)?;
-            let known = result.known_names.clone().unwrap_or_else(|| {
-                result
-                    .schemas
-                    .iter()
-                    .map(|schema| schema.name.clone())
-                    .collect()
-            });
-            collected.extend(result.schemas);
-            for name in known {
-                known_names.insert(name);
-            }
-        }
         let tools = order_tools(&collected, self.tool_order.as_deref(), &known_names)?;
         let assembly = PromptAssembly {
             sections,
@@ -881,6 +943,7 @@ mod tests {
             text: SectionText::Literal(text.to_string()),
             interpolate: None,
             complete: None,
+            requires_tool: None,
         }
     }
 
@@ -1035,6 +1098,78 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "mcp:b")
         );
+    }
+
+    /// A tool-guidance section (`requires_tool`) renders only when its tool
+    /// is in the session's restriction-allowed set (`available_names` from
+    /// the tools provider). A preset that excludes a tool excludes its
+    /// guidance too (the 2026-11-30 defect: minimal shipped bash/read/write
+    /// guidance with none of those tools).
+    #[test]
+    fn tool_guidance_sections_follow_the_available_tool_set() {
+        fn section_names(
+            registry: &SystemPromptRegistry,
+            resolver: &mut FakeResolver,
+        ) -> Vec<String> {
+            registry
+                .assemble(&WireAssembleContext::default(), resolver)
+                .expect("assemble")
+                .sections
+                .into_iter()
+                .map(|section| section.name)
+                .collect()
+        }
+        fn tool_result(available: &[&str]) -> ToolProviderResult {
+            ToolProviderResult {
+                schemas: available
+                    .iter()
+                    .map(|name| fr_wire::call_config::ToolSchema {
+                        defer_loading: None,
+                        name: (*name).to_string(),
+                        description: String::new(),
+                        parameters: serde_json::Map::new(),
+                    })
+                    .collect(),
+                known_names: None,
+                available_names: Some(available.iter().map(|s| (*s).to_string()).collect()),
+            }
+        }
+        let mut registry =
+            SystemPromptRegistry::new(&RegistryConfig::default()).expect("default config");
+        let mut bash = literal_section("tool:bash", 1000, "bash guidance");
+        bash.requires_tool = Some("bash".to_string());
+        registry.register_section(bash).expect("bash section");
+        let mut read = literal_section("tool:read", 1100, "read guidance");
+        read.requires_tool = Some("read".to_string());
+        registry.register_section(read).expect("read section");
+        registry
+            .register_section(literal_section("harness", 100, "always"))
+            .expect("ungated section");
+        registry.register_tools(ToolProviderRegistration {
+            provider: endpoint("tools", 10),
+        });
+
+        // Allows only ["bash"]: bash guidance stays, read guidance drops.
+        let mut resolver = FakeResolver {
+            texts: HashMap::new(),
+            variables: HashMap::new(),
+            tools: HashMap::from([(endpoint("tools", 10), tool_result(&["bash"]))]),
+        };
+        let names = section_names(&registry, &mut resolver);
+        assert!(names.contains(&"tool:bash".to_string()), "{names:?}");
+        assert!(!names.contains(&"tool:read".to_string()), "{names:?}");
+        assert!(names.contains(&"harness".to_string()), "{names:?}");
+
+        // Allows nothing: both guidance sections drop, the ungated one stays.
+        let mut none = FakeResolver {
+            texts: HashMap::new(),
+            variables: HashMap::new(),
+            tools: HashMap::from([(endpoint("tools", 10), tool_result(&[]))]),
+        };
+        let names = section_names(&registry, &mut none);
+        assert!(!names.contains(&"tool:bash".to_string()), "{names:?}");
+        assert!(!names.contains(&"tool:read".to_string()), "{names:?}");
+        assert!(names.contains(&"harness".to_string()), "{names:?}");
     }
 
     #[test]
@@ -1258,6 +1393,7 @@ mod tests {
                 },
                 interpolate: None,
                 complete: None,
+                requires_tool: None,
             })
             .expect("register");
         registry
@@ -1284,6 +1420,7 @@ mod tests {
                         parameters: serde_json::Map::new(),
                     }],
                     known_names: Some(vec!["bash".to_string(), "hidden".to_string()]),
+                    available_names: None,
                 },
             )]),
         };
@@ -1337,6 +1474,7 @@ mod tests {
                 ToolProviderResult {
                     schemas: vec![schema("a"), schema("z")],
                     known_names: None,
+                    available_names: None,
                 },
             )]),
         };
@@ -1579,6 +1717,7 @@ mod tests {
                     // the rest marker must recompose them.
                     schemas: vec![schema("a"), schema("z")],
                     known_names: Some(vec!["a".to_string(), "z".to_string()]),
+                    available_names: None,
                 },
             )]),
         };
@@ -1625,6 +1764,7 @@ mod tests {
                 ToolProviderResult {
                     schemas: vec![schema("x"), schema("m"), schema("b")],
                     known_names: Some(vec!["x".to_string(), "m".to_string(), "b".to_string()]),
+                    available_names: None,
                 },
             )]),
         };

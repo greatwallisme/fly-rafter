@@ -521,6 +521,25 @@ impl ToolRegistry {
         tools
     }
 
+    /// The model-facing schema names allowed for one agent, BEFORE the
+    /// presentation-mode collapse (the restriction-allowed tool set).
+    ///
+    /// The prompt's tool-guidance sections are gated on this set: a
+    /// session keeps the guidance for every tool its preset allows, even
+    /// when the presentation mode (`ptc`) collapses the model-facing
+    /// `tools` array to the transport. This mirrors dsh, where a mounted
+    /// tool plugin registers its guidance section regardless of the
+    /// presentation mode (the `ptc` preset still mounts `tool-bash`, so it
+    /// keeps the bash section).
+    #[must_use]
+    pub fn available_tool_names(&self, agent: Option<&str>) -> Vec<String> {
+        let state = recover(&self.state);
+        Self::visible_definitions_for(&state, agent)
+            .iter()
+            .map(|definition| definition.name().to_owned())
+            .collect()
+    }
+
     /// Lists one calling agent's visible tools with their canonical output
     /// schemas (the session overlay included).
     #[must_use]

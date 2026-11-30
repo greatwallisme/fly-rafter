@@ -252,7 +252,7 @@ M5 Web 入口 W3-b 批（附录 v3 §8.4/§11.3 rows 412-420/§11.8/§12 W3）�
     Filter: web_assembly_presents_each_preset_tool_set_in_one_process
   假设 一次真实 web 装配 boot，经 gateway create 分别建 standard/ptc/minimal/cordis 四会话
   当 每会话经 tools 的 METHOD_WIRE_SCHEMAS(agent) 读模型可见工具名集
-  那么 standard 含 bash/read/write/glob/subagent/todo_write，遮 web_search/web_fetch/cordis 内省对/run_code；minimal 恰 read_image；ptc 恰 run_code（presentation transport 坍缩）；cordis 恰等于 standard + cordis_inspect_list/cordis_inspect_query 两项（逐元素等值），故尺寸 standard>minimal≥ptc 且 cordis=standard+2。四集同 boot 并存，驱动挂载经会话头 agentPreset 回溯恢复（fresh 会话无投影 cell 的 header-init 面）
+  那么 standard 含 bash/read/write/glob/subagent/todo_write，遮 web_search/web_fetch/cordis 内省对/run_code；minimal 恰 read_image；ptc 恰 run_code（presentation transport 坍缩）；cordis 恰等于 standard + cordis_inspect_list/cordis_inspect_query 两项（逐元素等值），故尺寸 standard>minimal≥ptc 且 cordis=standard+2。四集同 boot 并存，驱动挂载经会话头 agentPreset 回溯恢复（fresh 会话无投影 cell 的 header-init 面）。**另断言系统提示词工具指引随 preset 过滤**：经 system-prompt#assemble 取两会话的 section 文本，minimal 提示词不含 `Use the read tool`/`Use the glob tool`/`Check the [exit code`/`web_search results`（它没有这些工具），standard 含 read/bash 指引但不含被遮蔽的 web_search 指引
 
 ### Rule: adapter-and-whitelist — 三适配器与事件接线
 

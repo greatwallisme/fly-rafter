@@ -344,6 +344,7 @@ mod tests {
                 text: SectionText::Literal("hello {{name}}".to_owned()),
                 interpolate: None,
                 complete: None,
+                requires_tool: None,
             };
             fr_system_prompt::service::serve(
                 &mut *service,
