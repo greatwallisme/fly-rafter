@@ -1,7 +1,6 @@
 /** The composer's draft attachment rail and drop overlay (W6-a).
  *
- * The rail renders the sample page's `attRail` family value for value
- * (`doc/appendix-web-sample/index.html`, `composer.css`): a 64px thumbnail
+ * The rail renders the `attRail` family (`composer.css`): a 64px thumbnail
  * with its remove affordance for each accepted image, and a 240px file card
  * carrying the upload's state (spinner while uploading, name plus size when
  * ready, the retry line when failed).

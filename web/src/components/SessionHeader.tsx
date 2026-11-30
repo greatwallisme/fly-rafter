@@ -1,5 +1,5 @@
-/** The conversation header (W5-e-0b; sample `convHeader` DOM transcribed
- * value-for-value from `doc/appendix-web-sample/index.html` + `conversation.css`).
+/** The conversation header (W5-e-0b; the `convHeader` DOM, geometry from
+ * `conversation.css`).
  *
  * The header carries the lineage crumbs (the session display title), the
  * subagent badge when the addressed session is a child, the header utilities

@@ -1,7 +1,7 @@
-/* Fly Rafter Web — schedule catalog face (W4-b; the sample's
+/* Fly Rafter Web — schedule catalog face (W4-b; the dsh schedule-ui
  * `schedTrigger`/`schedMenu`/`schedRow`/`schedBody`/`schedTitle`/
- * `schedMetadata`/`schedNextRunRelative`/`schedDeleteButton` geometry
- * transcribed value-for-value from `doc/appendix-web-sample/roster.css`). */
+ * `schedMetadata`/`schedNextRunRelative`/`schedDeleteButton` geometry;
+ * the earlier provenance). */
 
 .schedRoot {
   position: relative;

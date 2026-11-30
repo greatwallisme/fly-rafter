@@ -5,11 +5,11 @@
 //! The `TestVerifier` of `agent-spec` executes `cargo test` only (2026-11-24
 //! user decision: the frontend contract binds `Rust` faces; the TS logic runs
 //! behind `scripts/check-web.sh`). These probes pin the repository-level facts
-//! the frontend slice promises: the verbatim stylesheets, the `dsh` version
-//! baseline, the vite shape, the independent gate, and the gitignore hygiene.
-//! The vitest face of the same contract lives in
-//! `web/tests/sample-source.test.ts` and pins the SAME fact set (2026-11-24
-//! code-review verdict: the two faces assert one contract).
+//! the frontend slice promises: the stylesheet import set + order, the `dsh`
+//! version baseline, the vite shape, the independent gate, and the gitignore
+//! hygiene. (The former byte-for-byte "sample page" copy face was removed
+//! 2026-11-30: the hand-authored sample page was not the dsh reference and was
+//! deleted; the real reference is `doc/dsh-web-reference/`.)
 
 use std::path::Path;
 
@@ -86,15 +86,6 @@ const PINNED_DEPS: [(&str, &str); 9] = [
 /// four-gate a node dependency (the 2026-11-24 user decision forbids all of
 /// them, not just one spelling).
 const NODE_COMMANDS: [&str; 4] = ["npm", "npx", "node ", "pnpm"];
-
-#[test]
-fn every_copied_stylesheet_is_a_byte_for_byte_sample_copy() {
-    for name in SAMPLE_SHEETS {
-        let sample = read(&format!("doc/appendix-web-sample/{name}"));
-        let copy = read(&format!("web/src/styles/{name}"));
-        assert_eq!(copy, sample, "{name} must be a byte-for-byte sample copy");
-    }
-}
 
 #[test]
 fn the_entry_imports_every_token_sheet_and_mounts_the_root() {

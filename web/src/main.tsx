@@ -1,12 +1,11 @@
 /** Browser entry for the Fly Rafter web client.
  *
- * Stylesheet order is the sample page's (`doc/appendix-web-sample/index.html`
- * links `tokens`, `theme`, then the ten component sheets in the order below);
- * six cross-sheet selector collisions resolve by that order, so a sheet must
- * never be re-ordered. The `dsh-*` token sheets the sample declares but only
- * the packaged app links ride between `theme` and the component sheets, and
- * the slice-transcribed sheets (`plan-goal`/`schedule`/`terminal-jobs`/
- * `subagent`) come last so their roster-derived rules win deterministically.
+ * Stylesheet order is fixed (`tokens`, `theme`, then the component sheets in
+ * the order below); six cross-sheet selector collisions resolve by that
+ * order, so a sheet must never be re-ordered. The `dsh-*` token sheets ride
+ * between `theme` and the component sheets, and the slice sheets
+ * (`plan-goal`/`schedule`/`terminal-jobs`/`subagent`) come last so their
+ * rules win deterministically.
  */
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'

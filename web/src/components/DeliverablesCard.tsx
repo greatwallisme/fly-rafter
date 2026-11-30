@@ -1,6 +1,5 @@
-/** The deliverables cards (W5-e-3; the sample's `presentedCard` +
- * `changedFilesCard` transcribed value-for-value from
- * `doc/appendix-web-sample/app.js` and `roster.css`).
+/** The deliverables cards (W5-e-3; the `presentedCard` +
+ * `changedFilesCard` geometry).
  *
  * Both cards ride one closing turn's data: the presented rows come from the
  * durable `deliverables/presented` events, and the changed-files summary is

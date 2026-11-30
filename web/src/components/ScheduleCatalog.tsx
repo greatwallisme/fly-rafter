@@ -1,7 +1,7 @@
-/** The header schedule-catalog face (W4-b; the sample's
+/** The header schedule-catalog face (W4-b; the dsh schedule-ui
  * `schedTrigger`/`schedMenu`/`schedRow`/`schedBody`/`schedTitle`/
- * `schedMetadata`/`schedNextRunRelative`/`schedDeleteButton` geometry
- * transcribed from `doc/appendix-web-sample`).
+ * `schedMetadata`/`schedNextRunRelative`/`schedDeleteButton` geometry;
+ * the earlier provenance).
  *
  * The catalog consumes `schedule/catalog` + `$events schedule/changed`
  * superseding re-reads (the dsh `createCatalogSource` invalidate arm)

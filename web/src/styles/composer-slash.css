@@ -1,12 +1,10 @@
-/** The slash and reference menu surfaces (W6-b): the sample sheets carry the
- * menu family (`composer.css:17-135`), this sheet adds only the rules the
- * sample has no element for — the breadcrumb strip, skeleton rows, and the
+/** The slash and reference menu surfaces (W6-b): the menu family follows the
+ * dsh composer menu (`composer.css:17-135`); this sheet adds only the rules
+ * dsh has no element for — the breadcrumb strip, skeleton rows, and the
  * failure-row / retry affordances of the popupSelect shell.
  *
  * Every value below resolves through an existing token so the surfaces stay in
- * the sample's elevation and typography families. The seventeen transcribed
- * sample sheets are untouched (the byte-for-byte pin in
- * `tests/sample-source.test.ts`).
+ * the dsh elevation and typography families.
  */
 
 /* ---- slash menu additions ---- */

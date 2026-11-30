@@ -1,6 +1,4 @@
-/** The plugin inventory settings card (W5-e-3; the sample's fourth
- * `pmCardRow` transcribed value-for-value from
- * `doc/appendix-web-sample/index.html` and `roster.css` —
+/** The plugin inventory settings card (W5-e-3; the `pmCardRow` class family
  * `invSection`/`invSectionHead`/`invStatus`/`invCatalog`/`invSearch`/
  * `invCards`/`invCard`/`invCardContent`/`invCardMainRow`/`invCardTitle`/
  * `invPhaseDot`/`invCardDescription`/`invCardMeta`/`invCardIdentity`).

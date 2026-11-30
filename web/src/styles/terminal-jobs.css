@@ -1,11 +1,10 @@
-/* Fly Rafter Web — terminal + jobs faces (W4-c; the sample's
+/* Fly Rafter Web — terminal + jobs faces (W4-c; the dsh terminal/jobs
  * `dkStrip`/`dkTab`/`dkTabClose`/`dkStripChrome`/`dkAddTab`/`termRoot`/
  * `termScreen`/`termCursor`/`termStatus`/`termError` and
  * `jobTrigger`/`jobCount`/`jobMenu`/`jobMenuBody`/`jobSectionHeader`/
  * `jobRowLine`/`jobRow`/`jobMain`/`jobPrimary`/`jobLabel`/
  * `jobSecondary`/`jobKind`/`jobStatus`/`jobDuration`/`jobChevronBox`/
- * `jobStop` geometry transcribed value-for-value from
- * `doc/appendix-web-sample/roster.css`). */
+ * `jobStop` geometry; the earlier provenance). */
 
 /* ================= 终端面（terminal body / title / cleanup / guide） ================= */
 

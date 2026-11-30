@@ -1,12 +1,12 @@
-/** The settings page shell (W6-d; the sample's `viewArea#viewSettings` +
- * `pmPage` shape, with the section nav rendered as the page's tab row).
+/** The settings page shell (W6-d; a `viewArea#viewSettings` + `pmPage`
+ * shape, with the section nav rendered as the page's tab row).
  *
- * Component truth for this slice is `doc/appendix-web-sample/index.html:218-300`
- * (a centered, scrolling `pmPage` with a `pageHead` and one card column per
- * section) — NOT a modal overlay. dsh's `SettingsRoot` is a portalled dialog
- * because dsh opens settings from a sidebar-foot trigger; fr's sidebar emits a
- * center-view change (`data-panel="settings"`), so the page renders in the
- * conversation column exactly as the sample draws it. The section list is this
+ * This build renders settings as a centered, scrolling `pmPage` with a
+ * `pageHead` and one card column per section — NOT a modal overlay. dsh's
+ * `SettingsRoot` is a portalled dialog opened from a sidebar-foot trigger;
+ * fr's sidebar emits a center-view change (`data-panel="settings"`), so the
+ * page renders in the conversation column. (This whole-page shape diverges
+ * from dsh and is a next-slice alignment item.) The section list is this
  * module's registry projection: one entry per fr assembly row the page edits
  * (2026-11-27 user decision: build sections from fr row ids, not dsh entry ids).
  */

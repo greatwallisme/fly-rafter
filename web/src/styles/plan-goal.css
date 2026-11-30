@@ -1,9 +1,8 @@
 /* Fly Rafter Web — plan chip + goal bar (W3-c)。
  *
- * 类与几何逐值来自样本页 doc/appendix-web-sample/:planChip 族
- * (composer.css 229-298,dsh PlanModeControl.module.css 对位)与
- * goalDock 族(conversation.css 919-1041,dsh GoalBar.module.css 对位)。
- * 本文件只做装配:两个族的逐字拷贝,不改任何数值。
+ * planChip 族与 goalDock 族的对齐目标均为 dsh 组件
+ * (PlanModeControl.module.css / GoalBar.module.css)。
+ * 本文件只做装配,不改任何数值。
  */
 
 /* ---------- Plan chip(PlanModeControl:business 蓝实心变体) ---------- */

@@ -1,7 +1,7 @@
 /** The message-feedback controls and dialog (W5-e-3; the dsh
- * `MessageFeedbackActions` + `FeedbackDialog`, rendered with the sample's
+ * `MessageFeedbackActions` + `FeedbackDialog`, rendered with the
  * `fbAction`/`fbModal`/`fbDialog`/`fbCategories`/`fbChip`/`fbDetail`/`fbSubmit`
- * geometry from `doc/appendix-web-sample/roster.css`).
+ * geometry).
  *
  * Two ratings sit in a message's action row between copy and branch. Clicking
  * a recorded rating retracts it; clicking an unrecorded one opens the dialog,
