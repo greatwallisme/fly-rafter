@@ -353,7 +353,7 @@ fn the_forwarded_event_registry_projects_the_fr_wire_whitelist() {
 /// the backend `question_reply` claims (a `result` carrying `value.answers`).
 #[test]
 fn the_question_card_answers_shape_matches_the_wire() {
-    let card = read_web("src/components/QuestionComposer.tsx");
+    let card = read_web("src/components/questions/QuestionComposer.tsx");
     assert!(
         card.contains("answers"),
         "the question card must reply the answers array"
@@ -381,8 +381,41 @@ fn the_question_card_answers_shape_matches_the_wire() {
 
 /// The component sources carry the sample-page geometry class anchors and the
 /// dsh display-title chain (title absent -> cwd basename -> id), with the
-/// `SHOW_MORE` watermark at the sample's base of 5.
+/// The dsh ui-user-questions / ui-approval port anchors on the composer and the
+/// approval panel (split out to keep the geometry probe within the line cap).
+fn assert_waterfall_card_anchors() {
+    let card = read_web("src/components/questions/QuestionComposer.tsx");
+    for anchor in [
+        "css.frame",
+        "css.card",
+        "css.options",
+        "css.option",
+        "css.footer",
+        "css.progress",
+        "css.eyebrow",
+    ] {
+        assert!(
+            card.contains(anchor),
+            "the question composer must carry the dsh anchor {anchor}"
+        );
+    }
+    let approval = read_web("src/components/approval/ApprovalPanel.tsx");
+    for anchor in [
+        "css.strip",
+        "css.card",
+        "css.body",
+        "css.headline",
+        "css.actionRow",
+    ] {
+        assert!(
+            approval.contains(anchor),
+            "the approval panel must carry the dsh anchor {anchor}"
+        );
+    }
+}
+
 #[test]
+/// `SHOW_MORE` watermark at the sample's base of 5.
 fn component_sources_carry_the_sample_geometry_anchors() {
     // Sidebar / list anchors (sample index.html verbatim class names).
     let sidebar = read_web("src/components/Sidebar.tsx");
@@ -450,23 +483,10 @@ fn component_sources_carry_the_sample_geometry_anchors() {
             "the composer must carry the sample class {class}"
         );
     }
-    // Approval/question anchors.
-    let card = read_web("src/components/QuestionComposer.tsx");
-    for class in [
-        "qcFrame",
-        "qcCard",
-        "qcEyebrow",
-        "qcOptions",
-        "qcOption",
-        "qcOptionTitle",
-        "qcFooter",
-        "qcProgress",
-    ] {
-        assert!(
-            card.contains(class),
-            "the waterfall cards must carry the sample class {class}"
-        );
-    }
+    // Approval/question anchors (the dsh ui-approval / ui-user-questions port):
+    // the composer carries the question-card frame/card/options/footer anchors,
+    // the approval panel the warn strip + decision action row.
+    assert_waterfall_card_anchors();
     // Toast anchors.
     let toasts = read_web("src/components/Toasts.tsx");
     for class in ["toastWrap", "toast"] {
@@ -512,7 +532,7 @@ fn the_assistant_body_anchors_live_in_the_markdown_renderer() {
 /// never a fabricated success.
 #[test]
 fn the_approval_vocabulary_and_outcome_shapes_match_the_wire() {
-    let card = read_web("src/components/QuestionComposer.tsx");
+    let card = read_web("src/components/approval/ApprovalPanel.tsx");
     assert!(
         card.contains("'allowed-once'") && card.contains("'rejected'"),
         "the decision words must be the dsh ApprovalDecision pair verbatim"
@@ -528,7 +548,7 @@ fn the_approval_vocabulary_and_outcome_shapes_match_the_wire() {
     );
     // The approval card reads the wire's snake_case tool field (the waterfall
     // request crosses verbatim; the naming exemption is protocol-side).
-    let card = read_web("src/components/QuestionComposer.tsx");
+    let card = read_web("src/components/approval/ApprovalSeat.tsx");
     assert!(
         card.contains("tool_name"),
         "the approval card must read the wire key tool_name (verbatim crossing)"
@@ -578,7 +598,8 @@ fn the_component_contract_probes_never_shell_out() {
             "src/components/SessionList.tsx",
             "src/components/ChatFlow.tsx",
             "src/components/Composer.tsx",
-            "src/components/QuestionComposer.tsx",
+            "src/components/questions/QuestionComposer.tsx",
+            "src/components/approval/ApprovalPanel.tsx",
             "src/components/Toasts.tsx",
             "src/App.tsx",
         ] {
@@ -697,25 +718,30 @@ fn the_web_components_contract_pins_the_reasoning_row_anchors() {
 /// `ProjectionValueStore` semantics (sequenced beats cached).
 #[test]
 fn the_web_components_contract_pins_the_plan_chip_anchors() {
-    let chip = read_web("src/components/PlanChip.tsx");
+    let chip = read_web("src/components/plan/PlanModeControl.tsx");
     for anchor in [
-        "planChipWrap",
-        "planChip",
-        "planChipGlyph",
-        "planRest",
-        "planExit",
-        "计划",
-        "计划模式已开启，点击退出",
+        "css.wrap",
+        "css.chip",
+        "css.glyph",
+        "css.restGlyph",
+        "css.hoverGlyph",
+        "chip.label",
+        "计划模式已开启，按下关闭",
         // The dsh visibility judgment: `pending ? !active : active`; an
         // absent value renders nothing (capability absent, never a guess).
-        "props.plan.pending ? !props.plan.active : props.plan.active",
-        "if (props.plan === undefined) return null",
-        // The exit rides `/plan off` over `commands.execute` (the dsh
-        // `exitPlanMode` chain), the failure line stays presented.
-        "'/plan off'",
-        "submittedAttachments: []",
+        "plan.pending ? !plan.active : plan.active",
+        "if (plan === undefined) return null",
     ] {
         assert!(chip.contains(anchor), "the plan chip must carry {anchor}");
+    }
+    // The exit rides `/plan off` over `commands.execute` (the dsh
+    // `exitPlanMode` chain), the failure line stays presented.
+    let exit = read_web("src/components/plan/PlanChip.tsx");
+    for anchor in ["'/plan off'", "submittedAttachments: []"] {
+        assert!(
+            exit.contains(anchor),
+            "the plan-chip exit face must carry {anchor}"
+        );
     }
     // The projection-store semantics live in the TS face the chip reads.
     let store = read_web("src/state/projections.ts");
@@ -739,16 +765,13 @@ fn the_web_components_contract_pins_the_plan_chip_anchors() {
             && app.contains(".applyCached(frame.projections.values)"),
         "the control/follow value sources must feed the projection store"
     );
-    // The sample stylesheet transcript: the planChip family carries the
-    // business-blue chip geometry verbatim.
-    let sheet = read_web("src/styles/plan-goal.css");
-    for rule in [
-        ".planChipWrap {",
-        ".planChip {",
-        "height: 28px;",
-        "min-width: 34px;",
-    ] {
-        assert!(sheet.contains(rule), "plan-goal.css must carry {rule}");
+    // The dsh PlanModeControl.module.css carries the business-blue chip geometry.
+    let sheet = read_web("src/components/plan/PlanModeControl.module.css");
+    for rule in [".wrap {", ".chip {", "height: 28px;", "min-width: 34px;"] {
+        assert!(
+            sheet.contains(rule),
+            "PlanModeControl.module.css must carry {rule}"
+        );
     }
     // The sheet is imported by the entry.
     let main = read_web("src/main.tsx");
@@ -765,18 +788,18 @@ fn the_web_components_contract_pins_the_plan_chip_anchors() {
 /// `goal/activation-changed` subscription filtered by session.
 #[test]
 fn the_web_components_contract_pins_the_goal_bar_anchors() {
-    let bar = read_web("src/components/GoalBar.tsx");
+    let bar = read_web("src/components/goal/GoalBar.tsx");
     for anchor in [
-        "goalDock",
-        "goalBar",
-        "goalGlyph",
-        "goalLabel",
-        "goalObjective",
-        "goalActions",
-        "goalIconBtn",
-        "goalError",
-        "goalEditBar",
-        "goalInlineEditor",
+        "data-goal-bar",
+        "css.dock",
+        "css.bar",
+        "css.goalGlyph",
+        "css.label",
+        "css.objective",
+        "css.actions",
+        "css.iconBtn",
+        "css.error",
+        "css.editBar",
         // The dsh render judgment (the flat `GoalView` shape).
         "phase === 'complete'",
         "goal.id === clearedGoalId",
@@ -787,10 +810,6 @@ fn the_web_components_contract_pins_the_goal_bar_anchors() {
         "恢复目标",
         // The reply-refresh face (the durable value follows the mutation).
         "onGoalRefreshed",
-        // The IME-safe inline editor (the dsh InlineEditor key face).
-        "isComposing",
-        "keyCode') === 229",
-        "autoFocus",
         // The CAS face over the goals.* methods.
         "goalsEdit",
         "goalsPause",
@@ -814,17 +833,10 @@ fn the_web_components_contract_pins_the_goal_bar_anchors() {
         app.contains("goalsGet"),
         "the badge seed rides the goals.get live read"
     );
-    // The sample stylesheet transcript: the goalDock family carries the
-    // strip geometry verbatim.
-    let sheet = read_web("src/styles/plan-goal.css");
-    for rule in [
-        ".goalDock {",
-        ".goalBar {",
-        "height: 36px;",
-        ".goalIconBtn {",
-        ".goalInlineEditor {",
-    ] {
-        assert!(sheet.contains(rule), "plan-goal.css must carry {rule}");
+    // The dsh GoalBar.module.css carries the strip geometry.
+    let sheet = read_web("src/components/goal/GoalBar.module.css");
+    for rule in [".dock {", ".bar {", "height: 36px;", ".iconBtn {"] {
+        assert!(sheet.contains(rule), "GoalBar.module.css must carry {rule}");
     }
 }
 

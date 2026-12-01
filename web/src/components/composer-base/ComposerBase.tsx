@@ -14,6 +14,12 @@
 
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react'
 import { useProjection } from '../../state/hooks.ts'
+import {
+  sessionStatsOf, tokenUsageOf, type TokenUsageValue, type WindowStats,
+} from '../stats/StatsPills.tsx'
+import {
+  contextBreakdownOf, contextPressureOf, type ContextBreakdownValue, type ContextMeterProps,
+} from '../stats/ContextMeter.tsx'
 import { callApi } from '../../api/rpc.ts'
 import {
   permissionCatalog,
@@ -76,7 +82,14 @@ export interface ComposerBaseState {
   readonly modelLabelText: string | undefined
   readonly permissionOptions: readonly { readonly value: string, readonly name: string }[]
   readonly modelOptions: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
-  readonly status: readonly { readonly label: string, readonly value: string }[]
+  /** The `sessionStats` projection value (the stats pills' durable totals). */
+  readonly sessionStats: WindowStats | undefined
+  /** The `tokenUsage` projection view crop (the usage pill). */
+  readonly tokenUsage: TokenUsageValue | undefined
+  /** The `contextPressure` projection value (the context meter ring). */
+  readonly contextPressure: ContextMeterProps['pressure']
+  /** The `contextBreakdown` projection value (the context meter breakdown). */
+  readonly contextBreakdown: ContextBreakdownValue | undefined
 }
 
 /** Build the composer base state from the live projections/catalogues. */
@@ -91,6 +104,9 @@ export function useComposerBase(params: {
     ? (modelView as { next: ModelSelection | null }).next
     : null
   const usageValue = useProjection(params.sessionId, 'tokenUsage')
+  const statsValue = useProjection(params.sessionId, 'sessionStats')
+  const pressureValue = useProjection(params.sessionId, 'contextPressure')
+  const breakdownValue = useProjection(params.sessionId, 'contextBreakdown')
 
   const permCatalog = usePermissionCatalog(params.rpc, params.sessionId !== undefined)
   const modelCatalog = useModelCatalog(params.rpc, params.sessionId)
@@ -107,40 +123,16 @@ export function useComposerBase(params: {
     return rows
   }, [modelCatalog])
 
-  const status = useMemo(() => tokenStatus(usageValue), [usageValue])
-
   return {
     permissionLabelText: permissionLabel(permCatalog, permissions),
     modelLabelText: modelLabel(modelCatalog, selection),
     permissionOptions,
     modelOptions,
-    status,
+    sessionStats: sessionStatsOf(statsValue),
+    tokenUsage: tokenUsageOf(usageValue),
+    contextPressure: contextPressureOf(pressureValue),
+    contextBreakdown: contextBreakdownOf(breakdownValue),
   }
-}
-
-/** Format the `tokenUsage` projection into status entries. Only counts the
- * projection actually carries are shown; an absent projection yields an empty
- * strip rather than fabricated zeros. */
-function tokenStatus(value: unknown): readonly { readonly label: string, readonly value: string }[] {
-  if (typeof value !== 'object' || value === null) return []
-  const record = value as Record<string, unknown>
-  const num = (key: string): number | undefined => {
-    const raw = record[key]
-    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
-  }
-  const entries: { label: string, value: string }[] = []
-  // The `tokenUsage` view (fr-token-meter) publishes `uncachedInputTokens` /
-  // `outputTokens` / `cacheReadTokens` / `cacheWriteTokens` — not `inputTokens`.
-  const input = num('uncachedInputTokens')
-  const output = num('outputTokens')
-  const cacheRead = num('cacheReadTokens')
-  if (input !== undefined || output !== undefined) {
-    entries.push({ label: 'Token', value: String((input ?? 0) + (output ?? 0)) })
-  }
-  if (cacheRead !== undefined) {
-    entries.push({ label: 'Cache', value: String(cacheRead) })
-  }
-  return entries
 }
 
 /** The permission chip + its menu. */
@@ -221,23 +213,6 @@ export function ModelChip(props: {
           )
         : null}
     </span>
-  )
-}
-
-/** The status strip beneath the composer (dsh stats row). */
-export function ComposerStatus(props: {
-  readonly entries: readonly { readonly label: string, readonly value: string }[]
-}): JSX.Element | null {
-  if (props.entries.length === 0) return null
-  return (
-    <div className="cbStatus" role="status" aria-label="会话状态">
-      {props.entries.map((entry) => (
-        <span className="cbStatusItem" key={entry.label}>
-          <span className="cbStatusLabel">{entry.label}</span>
-          <span className="cbStatusValue">{entry.value}</span>
-        </span>
-      ))}
-    </div>
   )
 }
 

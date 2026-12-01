@@ -26,6 +26,7 @@ import type { RpcCaller } from '../../transport/rpc.ts'
 import { GuideBody } from './guide-body.tsx'
 import { FilesBody } from './files-body.tsx'
 import { DocumentBody } from './document-body.tsx'
+import { PlanPreview, type PlanPreviewDocument } from '../plan/PlanPreview.tsx'
 import { BrowserBody } from './browser-body.tsx'
 import { dockZh, pageTitles } from './dock-labels.ts'
 
@@ -35,6 +36,8 @@ export const FILES_KIND = 'files'
 export const TERMINAL_KIND = 'terminal'
 export const DOCUMENT_KIND = 'document'
 export const BROWSER_KIND = 'browser'
+/** The plan preview kind: contentId `plan:<callId>` opens a submitted plan. */
+export const PLAN_KIND = 'plan'
 
 /** The kit's label contract from the product dictionary. */
 const DOCK_LABELS: DockLabels = {
@@ -80,11 +83,20 @@ export interface RightDockProps {
   readonly applicationOrigin?: string
   /** Collapses the column back to its closed state. */
   readonly onClose: () => void
+  /** The current session's submitted plans, keyed by callId (the right dock's
+   * `plan:*` document source). */
+  readonly plans?: readonly PlanPreviewDocument[]
+  /** A review-only plan document whose tab is `plan:review`. */
+  readonly temporaryPlan?: PlanPreviewDocument | undefined
+  /** A tab a caller asks the dock to claim on mount (the plan card opener). */
+  readonly openTab?: { readonly kind: string; readonly contentId: string; readonly title: string } | undefined
+  /** Notified once the requested tab has been claimed. */
+  readonly onOpenTabConsumed?: () => void
 }
 
 /** The right-dock chrome + the docked surface. */
 export function RightDock(props: RightDockProps): JSX.Element {
-  const { rpc, streams, sessionId, cwd, applicationOrigin, onClose } = props
+  const { rpc, streams, sessionId, cwd, applicationOrigin, onClose, plans, temporaryPlan, openTab, onOpenTabConsumed } = props
 
   // One surface per session: a session switch gets a fresh layout (dsh's
   // per-session store).
@@ -114,6 +126,18 @@ export function RightDock(props: RightDockProps): JSX.Element {
   const canAddTab = (paneId: PaneId): boolean =>
     !getPane(state, paneId).tabs.some((tabId) => getTab(state, tabId).kind === GUIDE_KIND)
 
+  const planDocuments = plans ?? []
+  const planOf = (contentId: string): PlanPreviewDocument | undefined => {
+    if (contentId === 'plan:review') return temporaryPlan
+    const callId = contentId.replace(/^plan:/, '')
+    return planDocuments.find((plan) => plan.callId === callId)
+  }
+  // The opener: claim a caller-requested tab once on mount, then report it.
+  useEffect(() => {
+    if (openTab === undefined) return
+    dock.openContent({ kind: openTab.kind, contentId: openTab.contentId, title: openTab.title })
+    onOpenTabConsumed?.()
+  }, [dock, openTab, onOpenTabConsumed])
   const renderTab = (tab: TabRecord): ReactNode => {
     switch (tab.kind) {
       case GUIDE_KIND:
@@ -143,6 +167,8 @@ export function RightDock(props: RightDockProps): JSX.Element {
         return sessionId === undefined
           ? <div className="rdStatusNote">请先选择会话。</div>
           : <DocumentBody rpc={rpc} sessionId={sessionId} path={tab.contentId.replace(/^file:/, '')} />
+      case PLAN_KIND:
+        return <PlanPreview document={planOf(tab.contentId)} />
       case BROWSER_KIND:
         return <BrowserBody applicationOrigin={applicationOrigin} />
       default:

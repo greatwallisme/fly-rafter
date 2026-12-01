@@ -22,7 +22,7 @@ function ev(seq: number, type: string, data: Record<string, unknown> = {}, time 
 function render(events: readonly SessionEventLike[], extra: Record<string, unknown> = {}): string {
   return renderToStaticMarkup(createElement(ChatFlow, {
     sessionId: 's1',
-    timeline: { events, hasMore: false, assistant: [] as AssistantStreamFrame[], terminal: undefined },
+    timeline: { events, cursor: 0, hasMore: false, assistant: [] as AssistantStreamFrame[], terminal: undefined },
     ...extra,
   }))
 }

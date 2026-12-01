@@ -32,14 +32,23 @@ import { ScheduleCatalog } from './components/ScheduleCatalog.tsx'
 import { JobMenu } from './components/JobMenu.tsx'
 import { PluginsMainPanel } from './components/plugins/PluginsMainPanel.tsx'
 import { AutomationPanel } from './components/automation/AutomationPanel.tsx'
-import { RightDock } from './components/rightdock/RightDock.tsx'
+import { PLAN_KIND, RightDock } from './components/rightdock/RightDock.tsx'
+import { PlanCards, submittedPlansOf, type SubmittedPlan } from './components/plan/PlanCards.tsx'
 import {
-  ComposerStatus,
   useComposerBase,
   useComposerBaseActions,
 } from './components/composer-base/ComposerBase.tsx'
 import { HeroShell } from './components/HeroShell.tsx'
 import { selectSessionModel } from './api/model-directory.ts'
+import { SessionStatsPills } from './components/stats/StatsPills.tsx'
+import { ContextMeter } from './components/stats/ContextMeter.tsx'
+import { deriveStats, type FoldRow } from './components/stats/stat-format.ts'
+import { deriveTimeline } from './components/timeline.ts'
+import { TrajectoryPane } from './components/trajectory/TrajectoryPane.tsx'
+import { WelcomeNotice, welcomeAcknowledged } from './components/firstrun/WelcomeNotice.tsx'
+import { GetStartedDialog } from './components/firstrun/GetStartedDialog.tsx'
+import type { TimelineState } from './state/app-store.ts'
+import type { SessionEventLike } from './api/stream.ts'
 import type { JobListFrame, JobFollowFrame, JobStreams } from './api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from './api/terminal.ts'
 import { projectionStores } from './state/projections.ts'
@@ -48,9 +57,10 @@ import { agentPresetRoster } from './api/agent-presets.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
 import { useImageResolver } from './components/image-resolver.ts'
 import { Composer } from './components/Composer.tsx'
-import { exitPlanModeFace } from './components/PlanChip.tsx'
-import { GoalBar } from './components/GoalBar.tsx'
-import { ApprovalCard, QuestionCard } from './components/QuestionComposer.tsx'
+import { exitPlanModeFace } from './components/plan/PlanChip.tsx'
+import { GoalBar, goalActionsFor } from './components/goal/GoalBar.tsx'
+import { ApprovalSeat } from './components/approval/ApprovalSeat.tsx'
+import { QuestionSeat } from './components/questions/QuestionSeat.tsx'
 import { Sidebar, type SidebarPanel } from './components/Sidebar.tsx'
 import { SessionHeader, type ConversationView } from './components/SessionHeader.tsx'
 import {
@@ -120,14 +130,13 @@ function GoalBarSlot(props: {
   onGoalRefreshed: (goal: GoalViewValue | null) => void
 }): JSX.Element | null {
   const interactions = useMemo(() => createInteractionApi(createWebConnectionRpc()), [])
-  if (props.sessionId === undefined) return null
+  const { sessionId, goal, onGoalRefreshed } = props
+  if (sessionId === undefined || goal === null || goal === undefined) return null
   return (
     <GoalBar
-      goal={props.goal}
+      goal={goal}
       activation={props.activation}
-      interactions={interactions}
-      sessionId={props.sessionId}
-      onGoalRefreshed={props.onGoalRefreshed}
+      {...goalActionsFor(interactions, sessionId, goal, onGoalRefreshed)}
     />
   )
 }
@@ -140,17 +149,6 @@ function GoalBarSlot(props: {
  * events (a wrong model of a turn-aware ledger), this renders the empty state
  * dsh shows before any turn is recorded, so the tab is honest: the feature is
  * not yet backed, not silently blank. */
-function TrajectoryPaneEmpty(): JSX.Element {
-  return (
-    <div className="trajectoryEmpty" id="viewTrajectory" role="status">
-      <svg width="28" height="28" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
-        <path d="M2.5 3.5h4.5M2.5 8h7M2.5 12.5h5" strokeLinecap="round" />
-        <circle cx="12.5" cy="3.5" r="1.2" />
-      </svg>
-      <p>轨迹视图尚未接入本版本。</p>
-    </div>
-  )
-}
 
 /** The composed application. */
 export function App(): JSX.Element {
@@ -197,9 +195,20 @@ export function App(): JSX.Element {
   // The right dock's open flag (the dsh right column hosting the terminal,
   // LEDGER I). It renders only while a conversation is open.
   const [dockOpen, setDockOpen] = useState(false)
+  // A tab a caller asks the right dock to claim (the plan card / review opener);
+  // the dock consumes it on mount.
+  const [pendingDockTab, setPendingDockTab] = useState<{ kind: string; contentId: string; title: string } | undefined>(undefined)
+  // A review-only plan document (a plan-review request without a logged call);
+  // the dock's `plan:review` tab renders it.
+  const [temporaryPlan, setTemporaryPlan] = useState<{ title: string; markdown: string } | undefined>(undefined)
   // The settings panel's own shell state (open flag, active section) and the
   // invalidation face its describe mirror subscribes to (W6-d).
   const settingsShell = useSettingsShell('web')
+  // First-run surfaces (L1/L2): the versioned Preview Notice shows once until
+  // acknowledged; the Get started dialog shows once when no model provider is
+  // configured (fr keeps everything local, so it offers Add API Key → settings).
+  const [welcomeOpen, setWelcomeOpen] = useState(() => !welcomeAcknowledged())
+  const [getStartedDismissed, setGetStartedDismissed] = useState(false)
   const settingsInvalidations = useMemo<SettingsInvalidations | undefined>(() => {
     if (clientRef.current === undefined) return undefined
     return {
@@ -308,6 +317,7 @@ export function App(): JSX.Element {
             appStore.setTimeline(sessionId, {
               ...current,
               events: frame.records.map((record) => record.event),
+              cursor: frame.cursor,
               hasMore: frame.hasMore,
             })
             projectionStores.store(sessionId).applyCached(frame.projections.values)
@@ -761,27 +771,29 @@ export function App(): JSX.Element {
   // rejection settles fail-closed (`unavailable`) — never a fabricated
   // success (the delivery task's failure fails the whole generation, and the
   // backend ask fail-closes to 'unavailable' with it).
-  const answerApproval = useCallback((eventId: string, decision: 'allowed-once' | 'rejected') => {
+  const answerApproval = useCallback(async (eventId: string, decision: 'allowed-once' | 'rejected'): Promise<void> => {
     const card = appStore.getSnapshot().approvals.find((row) => row.eventId === eventId)
-    if (card?.reply === undefined) return
-    appStore.settleApproval(eventId, decision)
+    if (card?.reply === undefined) throw new Error('approval has no delivery to answer')
     try {
       card.reply({ kind: 'result', value: { answer: decision } })
-    } catch {
+      appStore.settleApproval(eventId, decision)
+    } catch (error) {
       appStore.settleApproval(eventId, 'unavailable')
       appStore.toast('approval: the answer could not be delivered')
+      throw error
     }
   }, [])
 
-  const answerQuestion = useCallback((eventId: string, answers: readonly { id: string, selected: string[] }[]) => {
+  const answerQuestion = useCallback(async (eventId: string, answers: readonly { id: string, selected: string[], custom?: string }[]): Promise<void> => {
     const card = appStore.getSnapshot().questions.find((row) => row.eventId === eventId)
-    if (card?.reply === undefined) return
-    appStore.settleQuestion(eventId, 'answered')
+    if (card?.reply === undefined) throw new Error('question has no delivery to answer')
     try {
       card.reply({ kind: 'result', value: { answers } })
-    } catch {
+      appStore.settleQuestion(eventId, 'answered')
+    } catch (error) {
       appStore.settleQuestion(eventId, 'unavailable')
       appStore.toast('question: the answer could not be delivered')
+      throw error
     }
   }, [])
 
@@ -807,6 +819,7 @@ export function App(): JSX.Element {
 
   const selectedTimeline = state.timelines[selectedId ?? ''] ?? {
     events: [],
+    cursor: 0,
     hasMore: false,
     assistant: [],
     terminal: undefined,
@@ -844,13 +857,60 @@ export function App(): JSX.Element {
     () => new Map(turnDeliverablesOf(selectedTimeline.events).map((row) => [row.turn, row])),
     [selectedTimeline.events],
   )
+  // The turn-footer plan seat (K4): submitted `exit_plan_mode` plans grouped by
+  // turn, each rendered as a card that opens its plan in the right dock.
+  const submittedPlans = useMemo(() => submittedPlansOf(selectedTimeline.events), [selectedTimeline.events])
+  // The stats-pill fallback: the window-scoped fold (the dsh `deriveStats`)
+  // used only while the `sessionStats` projection is unserved.
+  const statsFallback = useMemo(() => deriveStats(timelineFoldRows(selectedTimeline)), [selectedTimeline])
+  // The trajectory's older-page loader: one `session/page` walk back using the
+  // snapshot cursor, prepending the records the live log does not already hold.
+  const loadOlderTrajectory = useCallback(async (): Promise<boolean> => {
+    if (selectedId === undefined || !selectedTimeline.hasMore) return false
+    const row = state.sessions.rows.find((candidate) => candidate.sessionId === selectedId)
+    const address = row === undefined ? { kind: 'session' as const, sessionId: selectedId } : sessionAddressOf(row)
+    const firstSeq = selectedTimeline.events[0]?.seq
+    try {
+      const page = await callApi<{ records: readonly { event: SessionEventLike }[]; hasMore: boolean }>(
+        createWebConnectionRpc(),
+        'session/page',
+        { address, throughSeq: selectedTimeline.cursor, ...(firstSeq === undefined ? {} : { beforeSeq: firstSeq }) },
+      )
+      if (selectedId === undefined) return false
+      const events = page.records.map((record) => record.event)
+      appStore.prependEarlier(selectedId, events, page.hasMore)
+      return events.length > 0
+    } catch (error) {
+      const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
+      appStore.toast(`更早的历史加载失败：${reason}`)
+      return false
+    }
+  }, [selectedId, selectedTimeline.hasMore, selectedTimeline.cursor, selectedTimeline.events, state.sessions.rows])
+  const plansByTurn = useMemo(() => {
+    const groups = new Map<number, SubmittedPlan[]>()
+    for (const plan of submittedPlans) {
+      const list = groups.get(plan.turn) ?? []
+      list.push(plan)
+      groups.set(plan.turn, list)
+    }
+    return groups
+  }, [submittedPlans])
+  const openPlan = useCallback((callId: string) => {
+    setDockOpen(true)
+    setPendingDockTab({ kind: PLAN_KIND, contentId: `plan:${callId}`, title: '计划' })
+  }, [])
   const turnFoot = useCallback((turn: number): JSX.Element | null => {
     if (selectedId === undefined) return null
     const deliverables = turnDeliverables.get(turn)
-    return deliverables === undefined
-      ? null
-      : <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />
-  }, [selectedId, turnDeliverables])
+    const plans = plansByTurn.get(turn)
+    if (deliverables === undefined && plans === undefined) return null
+    return (
+      <>
+        {plans === undefined ? null : <PlanCards plans={plans} openPlan={openPlan} />}
+        {deliverables === undefined ? null : <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />}
+      </>
+    )
+  }, [selectedId, turnDeliverables, plansByTurn, openPlan])
   // The message-feedback surface (W5-e-3): one controller per session binds
   // every assistant message's rating controls, and the surface owns the one
   // dialog. The rpc face is the same connection caller the other slices use.
@@ -869,10 +929,6 @@ export function App(): JSX.Element {
           />
         ),
   }), [feedbackController, feedback.openDialog])
-  const activeApproval = [...state.approvals].reverse().find((card) => card.settled === undefined)
-    ?? state.approvals[state.approvals.length - 1]
-  const activeQuestion = [...state.questions].reverse().find((card) => card.settled === undefined)
-    ?? state.questions[state.questions.length - 1]
   const selectedRow = state.sessions.rows.find((row) => row.sessionId === selectedId)
   const running = selectedRow?.running === true
   // The live folded title (the `title` projection's view half, a string). It
@@ -1093,7 +1149,7 @@ export function App(): JSX.Element {
                   <div className="body">
                     <div className="scrollBody" data-conversation-scroll="" id="convScroll">
                       {conversationTab === 'trajectory'
-                        ? <TrajectoryPaneEmpty />
+                        ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} />
                         : showHero
                           ? <HeroShell cwd={selectedRow?.cwd} modeLabel={headerMode} />
                           : (
@@ -1116,12 +1172,21 @@ export function App(): JSX.Element {
                             )}
                     </div>
                     <div className="composerSeat" data-composer-seat="">
-                      {activeApproval !== undefined
-                        ? <ApprovalCard card={activeApproval} onAnswer={answerApproval} />
-                        : null}
-                      {activeQuestion !== undefined
-                        ? <QuestionCard card={activeQuestion} onAnswer={answerQuestion} />
-                        : null}
+                      <ApprovalSeat
+                        cards={state.approvals}
+                        onAnswer={answerApproval}
+                        events={selectedTimeline.events}
+                      />
+                      <QuestionSeat
+                        cards={state.questions}
+                        onAnswer={answerQuestion}
+                        openPlan={openPlan}
+                        openTemporaryPlan={(document) => {
+                          setTemporaryPlan(document)
+                          setDockOpen(true)
+                          setPendingDockTab({ kind: PLAN_KIND, contentId: 'plan:review', title: document.title })
+                        }}
+                      />
                       <GoalBarSlot
                         sessionId={selectedId}
                         goal={goalLive.goal}
@@ -1166,11 +1231,25 @@ export function App(): JSX.Element {
                               }}
                             />
                           )}
-                      <ComposerStatus entries={composerBase.status} />
+                      <div className="composerStats" role="status" aria-label="会话状态">
+                        <SessionStatsPills
+                          sessionStats={composerBase.sessionStats}
+                          tokenUsage={composerBase.tokenUsage}
+                          fallbackStats={statsFallback}
+                          mode="standard"
+                        />
+                        <ContextMeter pressure={composerBase.contextPressure} breakdown={composerBase.contextBreakdown} />
+                      </div>
                     </div>
                   </div>
                 </div>
               )}
+        <WelcomeNotice open={welcomeOpen} onContinue={() => { setWelcomeOpen(false) }} />
+        <GetStartedDialog
+          open={!welcomeOpen && !getStartedDismissed && composerBase.modelOptions.length === 0}
+          onAddApiKey={() => { setGetStartedDismissed(true); settingsShell.openPanel('models') }}
+          onClose={() => { setGetStartedDismissed(true) }}
+        />
         <SettingsPage
           rpc={created ? scheduleRpc : undefined}
           open={settingsShell.open}
@@ -1189,6 +1268,10 @@ export function App(): JSX.Element {
                 sessionId={selectedId}
                 cwd={selectedRow?.cwd}
                 applicationOrigin={window.location.origin}
+                plans={submittedPlans}
+                temporaryPlan={temporaryPlan}
+                openTab={pendingDockTab}
+                onOpenTabConsumed={() => { setPendingDockTab(undefined) }}
                 onClose={() => { setDockOpen(false) }}
               />
             )
@@ -1323,4 +1406,26 @@ function usePlanProjection(sessionId: string | undefined): { active: boolean, pe
 function exitPlanModeFaceFactory(sessionId: string | undefined): (() => Promise<string | null>) | undefined {
   if (sessionId === undefined) return undefined
   return exitPlanModeFace(createInteractionApi(createWebConnectionRpc()), sessionId)
+}
+
+/** Adapt a session timeline to the stats fold's row shape (assistant steps
+ * carry their turn and usage; a settled tool row's result time follows its call
+ * inside the node, which fr's timeline does not time separately, so tool wall
+ * time stays 0 — the honest fold the dsh fallback also produces without a
+ * `callTime`). */
+function timelineFoldRows(timeline: TimelineState): FoldRow[] {
+  const rows: FoldRow[] = []
+  for (const row of deriveTimeline(timeline.events, timeline.assistant)) {
+    const node = row.node
+    if (node.kind === 'assistant-step') {
+      rows.push({
+        kind: 'assistant',
+        turn: node.turn,
+        ttftMs: null,
+        decodeMs: null,
+        outputTokens: node.usage?.outputTokens ?? null,
+      })
+    }
+  }
+  return rows
 }

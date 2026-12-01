@@ -17,7 +17,8 @@ import { SessionHeader } from '../../src/components/SessionHeader.tsx'
 import { SessionList } from '../../src/components/SessionList.tsx'
 import { AutomationPanel } from '../../src/components/automation/AutomationPanel.tsx'
 import { PluginsMainPanel } from '../../src/components/plugins/PluginsMainPanel.tsx'
-import { ComposerStatus } from '../../src/components/composer-base/ComposerBase.tsx'
+import { SessionStatsPills } from '../../src/components/stats/StatsPills.tsx'
+import { deriveStats } from '../../src/components/stats/stat-format.ts'
 import { permissionLabel, type PermissionCatalog } from '../../src/api/permissions.ts'
 import { displayTitleOf } from '../../src/components/presentation.ts'
 import type { ScheduleCatalogEntry } from '../../src/api/schedule.ts'
@@ -108,18 +109,35 @@ describe('permissionLabel (H1)', () => {
   })
 })
 
-describe('ComposerStatus (H7)', () => {
-  it('renders nothing for an empty strip (no fabricated zero)', () => {
-    expect(renderToStaticMarkup(createElement(ComposerStatus, { entries: [] }))).toBe('')
+describe('SessionStatsPills (H7, dsh StatsPills port)', () => {
+  const emptyStats = { turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0 }
+
+  it('renders nothing without token activity or steps (no fabricated zero)', () => {
+    const html = renderToStaticMarkup(createElement(SessionStatsPills, {
+      sessionStats: emptyStats, tokenUsage: undefined, fallbackStats: emptyStats, mode: 'standard',
+    }))
+    expect(html).toBe('')
   })
 
-  it('renders the real token counts it is given', () => {
-    const html = renderToStaticMarkup(createElement(ComposerStatus, {
-      entries: [{ label: 'Token', value: '88' }, { label: 'Cache', value: '0' }],
+  it('renders the real turn/step counts and usage it is given', () => {
+    const html = renderToStaticMarkup(createElement(SessionStatsPills, {
+      sessionStats: { ...emptyStats, turns: 1, steps: 2 },
+      tokenUsage: { uncachedInputTokens: 6, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 57 },
+      fallbackStats: emptyStats,
+      mode: 'standard',
     }))
-    expect(html).toContain('Token')
-    expect(html).toContain('88')
-    expect(html).toContain('Cache')
+    expect(html).toContain('1 轮 2 步')
+    expect(html).toContain('63')
+    expect(html).toContain('tok')
+  })
+
+  it('falls back to the window fold while the projection is unserved', () => {
+    const fold = deriveStats([
+      { kind: 'assistant', turn: 1 },
+      { kind: 'assistant', turn: 2 },
+    ])
+    expect(fold.turns).toBe(2)
+    expect(fold.steps).toBe(2)
   })
 })
 

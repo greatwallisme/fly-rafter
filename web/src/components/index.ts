@@ -10,7 +10,8 @@ export {
 export { SessionList, type SessionListProps } from './SessionList.tsx'
 export { ChatFlow, type ChatFlowProps } from './ChatFlow.tsx'
 export { Composer, type ComposerProps } from './Composer.tsx'
-export { ApprovalCard, QuestionCard } from './QuestionComposer.tsx'
+export { ApprovalSeat } from './approval/ApprovalSeat.tsx'
+export { QuestionSeat } from './questions/QuestionSeat.tsx'
 export { Toasts } from './Toasts.tsx'
 export {
   WATERMARK_BASE,

@@ -16,7 +16,7 @@
 
 import { useEffect, useRef, useState, type JSX, type RefObject } from 'react'
 import type { ConnectionState } from '../state/app-store.ts'
-import { PlanChip } from './PlanChip.tsx'
+import { PlanChip } from './plan/PlanModeControl.tsx'
 import { AttachmentRail } from './AttachmentRail.tsx'
 import type { DraftAttachment, DraftFileUpload, DraftRegistry } from '../api/drafts.ts'
 import type { ImageLimits } from '../api/prompt-attachments.ts'
@@ -320,7 +320,7 @@ export function Composer(props: ComposerProps): JSX.Element {
                     )
                   : null}
                 {props.plan !== undefined && props.onExitPlanMode !== undefined
-                  ? <PlanChip plan={props.plan} locked={props.prompting} onExitPlanMode={props.onExitPlanMode} />
+                  ? <PlanChip plan={props.plan} locked={props.prompting} exitPlanMode={props.onExitPlanMode} />
                   : null}
                 {props.base !== undefined
                   ? (

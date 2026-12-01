@@ -13,6 +13,7 @@
 
 import { Fragment, memo, useState, type JSX } from 'react'
 import { AssistantMarkdown, type ImageAttachment } from './AssistantMarkdown.tsx'
+import { UserText } from './secret/UserText.tsx'
 import { ToolCard } from './tool/ToolCard.tsx'
 import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
 import { JsonBlock } from './ui-primitives/markdown/JsonBlock.tsx'
@@ -188,7 +189,7 @@ function UserBubble({ text, time, variant }: { readonly text: string; readonly t
   return (
     <div className="flowItem flowUserRow" data-steering={variant === 'steering' || undefined}>
       <div className="flowUserStack">
-        <div className="userBubble">{text}</div>
+        <div className="userBubble"><UserText text={text} interactive /></div>
         <span className="userMeta">{formatMessageClock(time)}</span>
       </div>
     </div>

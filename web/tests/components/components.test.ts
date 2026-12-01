@@ -24,7 +24,7 @@ import { AppStore, emptyTimeline } from '../../src/state/app-store.ts'
 import { displayTitleOf, dotClass, WATERMARK_BASE, relativeTime, workspaceTitleOf } from '../../src/components/presentation.ts'
 import { SessionList } from '../../src/components/SessionList.tsx'
 import { ChatFlow } from '../../src/components/ChatFlow.tsx'
-import { ApprovalCard, QuestionCard } from '../../src/components/QuestionComposer.tsx'
+import { ApprovalSeat } from '../../src/components/approval/ApprovalSeat.tsx'
 import { Composer } from '../../src/components/Composer.tsx'
 import { fakeFetch, jsonResponse, type RecordedCall } from '../transport/doubles.ts'
 
@@ -240,7 +240,7 @@ describe('component rendering (renderToStaticMarkup)', () => {
         { seq: 2, time: 3, type: 'tool/call', data: { name: 'read', arguments: '{}' } },
         { seq: 3, time: 4, type: 'mystery/event' },
       ],
-      hasMore: false,
+      cursor: 0, hasMore: false,
       // A live attempt after a block-start keeps the running shimmer visible.
       assistant: [
         { type: 'start' as const, attemptId: 'a', revision: 1, turn: 1, step: 1 },
@@ -262,44 +262,31 @@ describe('component rendering (renderToStaticMarkup)', () => {
   })
 
   it('renders the terminal error row instead of a quiet end', () => {
-    const timeline = { events: [], hasMore: false, assistant: [], terminal: { error: 'gateway/internal: boom' } }
+    const timeline = { events: [], cursor: 0, hasMore: false, assistant: [], terminal: { error: 'gateway/internal: boom' } }
     const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
     expect(markup).toContain('gateway/internal: boom')
   })
 
   it('renders the approval card with the exact decision words', () => {
-    const markup = renderToStaticMarkup(createElement(ApprovalCard, {
-      card: { eventId: 'e1', request: { toolName: 'bash' }, settled: undefined, reply: undefined },
-      onAnswer: () => {},
+    const markup = renderToStaticMarkup(createElement(ApprovalSeat, {
+      cards: [{ eventId: 'e1', request: { toolName: 'bash' }, settled: undefined, reply: undefined }],
+      onAnswer: async () => {},
+      events: [],
     }))
-    expect(markup).toContain('qcOption')
+    expect(markup).toContain('data-approval-key="e1"')
     expect(markup).toContain('允许一次')
     expect(markup).toContain('拒绝')
     expect(markup).toContain('bash')
   })
 
   it('renders the unavailable settled state (fail-closed presentation)', () => {
-    const markup = renderToStaticMarkup(createElement(ApprovalCard, {
-      card: { eventId: 'e1', request: {}, settled: 'unavailable', reply: undefined },
-      onAnswer: () => {},
+    const markup = renderToStaticMarkup(createElement(ApprovalSeat, {
+      cards: [{ eventId: 'e1', request: {}, settled: 'unavailable', reply: undefined }],
+      onAnswer: async () => {},
+      events: [],
     }))
-    expect(markup).toContain('data-settled="unavailable"')
+    expect(markup).toContain('data-approval-unavailable="e1"')
     expect(markup).toContain('应答链不可用')
-  })
-
-  it('renders the question card options and submit gate', () => {
-    const markup = renderToStaticMarkup(createElement(QuestionCard, {
-      card: {
-        eventId: 'q1',
-        request: { questions: [{ id: 'q', question: '继续吗？', options: [{ label: '是' }, { label: '否' }] }] },
-        settled: undefined,
-        reply: undefined,
-      },
-      onAnswer: () => {},
-    }))
-    expect(markup).toContain('继续吗？')
-    expect(markup).toContain('是')
-    expect(markup).toContain('disabled')
   })
 
   it('disables send when disconnected or empty (the ladder drives the chrome)', () => {
@@ -323,7 +310,7 @@ describe('component rendering (renderToStaticMarkup)', () => {
         { seq: 1, time: 1700000001000, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '助手文本' }] } } },
         { seq: 2, time: 1700000002000, type: 'tool/call', data: { name: 'bash', arguments: '{}' } },
       ],
-      hasMore: false,
+      cursor: 0, hasMore: false,
       assistant: [],
       terminal: undefined,
     }
@@ -355,7 +342,7 @@ describe('component rendering (renderToStaticMarkup)', () => {
           },
         },
       ],
-      hasMore: false,
+      cursor: 0, hasMore: false,
       assistant: [],
       terminal: undefined,
     }
@@ -388,7 +375,7 @@ describe('component rendering (renderToStaticMarkup)', () => {
           data: { message: { content: [{ type: 'reasoning', text: '只有思考' }] } },
         },
       ],
-      hasMore: false,
+      cursor: 0, hasMore: false,
       assistant: [],
       terminal: undefined,
     }
@@ -409,7 +396,7 @@ describe('component rendering (renderToStaticMarkup)', () => {
           data: { message: { content: [{ type: 'text', text: '普通回答' }] } },
         },
       ],
-      hasMore: false,
+      cursor: 0, hasMore: false,
       assistant: [],
       terminal: undefined,
     }

@@ -25,10 +25,12 @@
   },
   "dependencies": {
     "@shikijs/langs": "^4.6.0",
+    "@tanstack/react-virtual": "^3.14.31",
     "@types/diff": "^7.0.2",
     "anser": "^2.3.5",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
+    "immer": "^10.2.0",
     "katex": "^0.18.10",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
@@ -43,7 +45,8 @@
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.3",
     "shiki": "^4.6.0",
-    "simple-icons": "^16.39.0"
+    "simple-icons": "^16.39.0",
+    "zustand": "^5.1.0"
   },
   "overrides": {
     "katex": "^0.18.10"

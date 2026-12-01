@@ -29,7 +29,7 @@ function kinds(events: readonly SessionEventLike[], frames: readonly AssistantSt
 function render(events: readonly SessionEventLike[], frames: readonly AssistantStreamFrame[] = [], extra: Record<string, unknown> = {}): string {
   return renderToStaticMarkup(createElement(ChatFlow, {
     sessionId: 's1',
-    timeline: { events, hasMore: false, assistant: frames, terminal: undefined },
+    timeline: { events, cursor: 0, hasMore: false, assistant: frames, terminal: undefined },
     ...extra,
   }))
 }

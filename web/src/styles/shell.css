@@ -1057,3 +1057,13 @@
 .cbStatusValue {
   color: var(--dsw-alias-label-secondary);
 }
+
+/* The composer stats row (H7): the Activity/Usage pills plus the
+   context-occupancy ring, centered under the card. */
+.composerStats {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 4px;
+}

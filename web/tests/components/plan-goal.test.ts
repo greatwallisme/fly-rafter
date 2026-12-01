@@ -18,8 +18,11 @@ import {
   type GoalViewValue,
 } from '../../src/api/index.ts'
 import { ProjectionValueStore } from '../../src/state/projections.ts'
-import { PlanChip, exitPlanModeFace } from '../../src/components/PlanChip.tsx'
-import { GoalBar } from '../../src/components/GoalBar.tsx'
+import { PlanChip } from '../../src/components/plan/PlanModeControl.tsx'
+import { exitPlanModeFace } from '../../src/components/plan/PlanChip.tsx'
+import { PlanCards, submittedPlansOf } from '../../src/components/plan/PlanCards.tsx'
+import { PlanPreview } from '../../src/components/plan/PlanPreview.tsx'
+import { GoalBar, goalActionsFor } from '../../src/components/goal/GoalBar.tsx'
 
 /** One FLAT goal view (the dsh `GoalView`; the `goals.get` wire answer). */
 const GOAL: GoalViewValue = {
@@ -87,17 +90,15 @@ describe('projection value store (the dsh ProjectionValueStore semantics)', () =
 describe('plan chip (the dsh PlanModeControl)', () => {
   it('renders_only_while_the_effective_target_is_plan_mode', () => {
     const exit = (): Promise<string | null> => Promise.resolve(null)
-    expect(renderToStaticMarkup(createElement(PlanChip, { plan: undefined, onExitPlanMode: exit }))).toBe('')
-    expect(renderToStaticMarkup(createElement(PlanChip, { plan: { active: false, pending: false }, onExitPlanMode: exit }))).toBe('')
-    const on = renderToStaticMarkup(createElement(PlanChip, { plan: { active: true, pending: false }, onExitPlanMode: exit }))
-    expect(on).toContain('planChip')
+    expect(renderToStaticMarkup(createElement(PlanChip, { plan: undefined, exitPlanMode: exit }))).toBe('')
+    expect(renderToStaticMarkup(createElement(PlanChip, { plan: { active: false, pending: false }, exitPlanMode: exit }))).toBe('')
+    const on = renderToStaticMarkup(createElement(PlanChip, { plan: { active: true, pending: false }, exitPlanMode: exit }))
     expect(on).toContain('计划')
-    expect(on).toContain('planRest')
-    expect(on).toContain('planExit')
+    expect(on).toContain('计划模式已开启')
     // A pending off-selection targets plan mode (`pending ? !active : active`).
-    expect(renderToStaticMarkup(createElement(PlanChip, { plan: { active: false, pending: true }, onExitPlanMode: exit }))).toContain('planChip')
+    expect(renderToStaticMarkup(createElement(PlanChip, { plan: { active: false, pending: true }, exitPlanMode: exit }))).toContain('计划模式已开启')
     // A pending on-selection targets default mode: no chip.
-    expect(renderToStaticMarkup(createElement(PlanChip, { plan: { active: true, pending: true }, onExitPlanMode: exit }))).toBe('')
+    expect(renderToStaticMarkup(createElement(PlanChip, { plan: { active: true, pending: true }, exitPlanMode: exit }))).toBe('')
   })
 
   it('exit_face_runs_the_command_and_classifies_the_outcomes', async () => {
@@ -132,7 +133,7 @@ describe('plan chip (the dsh PlanModeControl)', () => {
   })
 })
 
-describe('goal bar (the dsh GoalDock/GoalBar + sample geometry)', () => {
+describe('goal bar (the dsh GoalBar port)', () => {
   const interactions = {
     commandsExecute: () => Promise.resolve(null),
     goalsGet: () => Promise.resolve({ goal: null }),
@@ -146,31 +147,29 @@ describe('goal bar (the dsh GoalDock/GoalBar + sample geometry)', () => {
     goalsClear: () => Promise.resolve({}),
   }
 
+  const actions = (onRefresh: (goal: GoalViewValue | null) => void) => goalActionsFor(interactions, 's1', GOAL, onRefresh)
+
   it('complete_and_absent_goals_render_nothing', () => {
-    expect(renderToStaticMarkup(createElement(GoalBar, { goal: undefined, interactions, sessionId: 's1' }))).toBe('')
-    expect(renderToStaticMarkup(createElement(GoalBar, { goal: null, interactions, sessionId: 's1' }))).toBe('')
+    const noop = (): void => {}
+    expect(renderToStaticMarkup(createElement(GoalBar, { goal: undefined, ...actions(noop) }))).toBe('')
+    expect(renderToStaticMarkup(createElement(GoalBar, { goal: null, ...actions(noop) }))).toBe('')
     const complete: GoalViewValue = { ...GOAL, phase: 'complete' }
-    expect(renderToStaticMarkup(createElement(GoalBar, { goal: complete, interactions, sessionId: 's1' }))).toBe('')
+    expect(renderToStaticMarkup(createElement(GoalBar, { goal: complete, ...actions(noop) }))).toBe('')
   })
 
-  it('armed_shows_pause_disarmed_shows_resume_and_the_sample_anchors_hold', () => {
-    const armed = renderToStaticMarkup(createElement(GoalBar, { goal: GOAL, activation: 'armed', interactions, sessionId: 's1' }))
-    expect(armed).toContain('goalDock')
-    expect(armed).toContain('goalBar')
-    expect(armed).toContain('goalGlyph')
-    expect(armed).toContain('goalLabel')
-    expect(armed).toContain('goalObjective')
-    expect(armed).toContain('goalActions')
-    expect(armed).toContain('goalIconBtn')
+  it('armed_shows_pause_disarmed_shows_resume', () => {
+    const noop = (): void => {}
+    const armed = renderToStaticMarkup(createElement(GoalBar, { goal: GOAL, activation: 'armed', ...actions(noop) }))
+    expect(armed).toContain('data-goal-bar')
     expect(armed).toContain('实现 M5 Web 入口')
     expect(armed).toContain('进行中的目标')
     expect(armed).toContain('暂停目标')
     expect(armed).not.toContain('恢复目标')
-    const disarmed = renderToStaticMarkup(createElement(GoalBar, { goal: GOAL, activation: 'disarmed', interactions, sessionId: 's1' }))
+    const disarmed = renderToStaticMarkup(createElement(GoalBar, { goal: GOAL, activation: 'disarmed', ...actions(noop) }))
     expect(disarmed).toContain('恢复目标')
     expect(disarmed).not.toContain('暂停目标')
     const paused: GoalViewValue = { ...GOAL, phase: 'paused' }
-    const pausedBar = renderToStaticMarkup(createElement(GoalBar, { goal: paused, interactions, sessionId: 's1' }))
+    const pausedBar = renderToStaticMarkup(createElement(GoalBar, { goal: paused, ...actions(noop) }))
     expect(pausedBar).toContain('已暂停的目标')
     expect(pausedBar).toContain('恢复目标')
   })
@@ -181,39 +180,29 @@ describe('goal bar (the dsh GoalDock/GoalBar + sample geometry)', () => {
       phase: 'blocked',
       blockedReason: { code: 'policy', message: '等待审批' },
     }
-    const markup = renderToStaticMarkup(createElement(GoalBar, { goal: blocked, interactions, sessionId: 's1' }))
+    const markup = renderToStaticMarkup(createElement(GoalBar, { goal: blocked, ...actions(() => {}) }))
     expect(markup).toContain('受阻的目标')
     expect(markup).toContain('title="等待审批"')
   })
 
   it('a_mutation_reply_refreshes_the_durable_value', async () => {
-    // The component consumes the reply's goal through onGoalRefreshed;
-    // exercise the runAction semantics via a goal view whose type requires
-    // the reply goal (the same contract the bar's handlers compose).
     const refreshed: (GoalViewValue | null)[] = []
-    const fresh = { ...GOAL, revision: GOAL.revision + 1 }
-    const interactions2 = {
-      commandsExecute: () => Promise.resolve(null),
-      goalsGet: () => Promise.resolve({ goal: GOAL }),
-      goalsEdit: () => Promise.resolve({ goal: fresh }),
-      goalsPause: () => Promise.resolve({ goal: fresh }),
-      goalsResume: () => Promise.resolve({ goal: fresh }),
-      goalsClear: () => Promise.resolve({}),
+    const bound = actions((goal) => { refreshed.push(goal) })
+    const result = await bound.onPause()
+    expect(result.ok).toBe(true)
+    expect(refreshed[0]?.revision).toBe(GOAL.revision + 1)
+  })
+
+  it('a_failed_mutation_reports_the_inline_error', async () => {
+    const failing = {
+      ...interactions,
+      goalsPause: () => Promise.reject(Object.assign(new Error('revision conflict'), { code: 'goals/conflict' })),
     }
-    const onGoalRefreshed = (goal: GoalViewValue | null): void => { refreshed.push(goal) }
-    const markup = renderToStaticMarkup(createElement(GoalBar, {
-      goal: GOAL,
-      activation: 'armed',
-      interactions: interactions2,
-      sessionId: 's1',
-      onGoalRefreshed,
-    }))
-    expect(markup).toContain('goalBar')
-    // The reply contract: a pause answer carries the fresh revision the
-    // refresh face forwards.
-    const reply = await interactions2.goalsPause()
-    expect(reply.goal.revision).toBe(GOAL.revision + 1)
-    expect(refreshed).toHaveLength(0)
+    const bound = goalActionsFor(failing, 's1', GOAL, () => {})
+    const result = await bound.onPause()
+    expect(result.ok).toBe(false)
+    expect(result.error?.code).toBe('goals/conflict')
+    expect(result.error?.message).toBe('revision conflict')
   })
 })
 
@@ -283,5 +272,48 @@ describe('the goal activation subscription (the registry route)', () => {
     expect(subscribed.filter((event) => event === 'goal/activation-changed')).toHaveLength(1)
     expect(subscribed.length).toBe(13)
     registry.dispose()
+  })
+})
+
+describe('plan artifacts (K4: submitted plans + right-dock preview)', () => {
+  it('derives submitted plans from exit_plan_mode tool calls', () => {
+    const events = [
+      { seq: 1, time: 0, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, time: 1, type: 'tool/call', data: { callId: 'c1', name: 'exit_plan_mode', turn: 1, arguments: JSON.stringify({ plan: '# 计划标题\n\n第一步\n第二步' }) } },
+      { seq: 3, time: 2, type: 'tool/call', data: { callId: 'c2', name: 'bash', arguments: '{}' } },
+    ]
+    const plans = submittedPlansOf(events)
+    expect(plans).toHaveLength(1)
+    expect(plans[0].callId).toBe('c1')
+    expect(plans[0].title).toBe('计划标题')
+    expect(plans[0].turn).toBe(1)
+  })
+
+  it('ignores exit_plan_mode calls with no plan body', () => {
+    const events = [
+      { seq: 1, time: 1, type: 'tool/call', data: { callId: 'c1', name: 'exit_plan_mode', arguments: '{}' } },
+    ]
+    expect(submittedPlansOf(events)).toHaveLength(0)
+  })
+
+  it('renders a plan card that opens the logged plan', () => {
+    const opened: string[] = []
+    const markup = renderToStaticMarkup(createElement(PlanCards, {
+      plans: [{ callId: 'c1', title: '计划标题', markdown: '# 计划标题', turn: 1 }],
+      openPlan: (callId) => { opened.push(callId) },
+    }))
+    expect(markup).toContain('data-plan-card="c1"')
+    expect(markup).toContain('计划标题')
+    expect(markup).toContain('计划 · Markdown')
+  })
+
+  it('renders the plan preview Markdown, or the honest unavailable status', () => {
+    const shown = renderToStaticMarkup(createElement(PlanPreview, {
+      document: { callId: 'c1', title: '计划标题', markdown: '# 计划标题\n\n正文' },
+    }))
+    expect(shown).toContain('data-plan-preview="c1"')
+    expect(shown).toContain('正文')
+    const missing = renderToStaticMarkup(createElement(PlanPreview, { document: undefined }))
+    expect(missing).toContain('计划预览不可用')
   })
 })

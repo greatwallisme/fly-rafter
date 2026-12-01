@@ -52,6 +52,9 @@ export interface ToastLine {
 export interface TimelineState {
   /** Backend-ordered durable events (snapshot records then live frames). */
   readonly events: readonly SessionEventLike[]
+  /** The opening snapshot's log cursor (the `session/page` walk's fixed cut;
+   * 0 before the first snapshot lands). */
+  readonly cursor: number
   /** Whether an earlier page exists (from the snapshot or latest page walk). */
   readonly hasMore: boolean
   /** The live assistant frames consumed in order (start/chunk/end). */
@@ -88,7 +91,7 @@ export function initialAppState(): AppState {
 
 /** A timeline with no entries (an empty log renders empty, not fabricated). */
 export function emptyTimeline(): TimelineState {
-  return { events: [], hasMore: false, assistant: [], terminal: undefined }
+  return { events: [], cursor: 0, hasMore: false, assistant: [], terminal: undefined }
 }
 
 /** The plain observable store: replace-and-notify over copy-on-write updates. */
@@ -158,6 +161,15 @@ export class AppStore {
   appendEvent(sessionId: string, event: SessionEventLike): void {
     const current = this.timeline(sessionId)
     this.setTimeline(sessionId, { ...current, events: [...current.events, event] })
+  }
+
+  /** Prepend one earlier history page's records (the `session/page` walk back),
+   * dropping any record the live log already holds. */
+  prependEarlier(sessionId: string, events: readonly SessionEventLike[], hasMore: boolean): void {
+    const current = this.timeline(sessionId)
+    const seen = new Set(current.events.map((event) => event.seq))
+    const fresh = events.filter((event) => !seen.has(event.seq))
+    this.setTimeline(sessionId, { ...current, events: [...fresh, ...current.events], hasMore })
   }
 
   /** Append one assistant stream frame to one session's timeline. */
