@@ -1,17 +1,18 @@
-/** The conversation header (W5-e-0b; the `convHeader` DOM, geometry from
- * `conversation.css`).
+/** The conversation header (LEDGER J1-J4; the `dom/24-turn-settled.body.html`
+ * header: `# <title> · <permission mode>` with the `···`/collapse corner and a
+ * `Chat` / `Trajectory` tab strip).
  *
- * The header carries the lineage crumbs (the session display title), the
- * subagent badge when the addressed session is a child, the header utilities
- * the caller supplies (the job and schedule triggers live there per the
- * sample), and the view tabs. The tab strip renders exactly the views the
- * caller passes — this build never advertises a view it cannot draw (the
- * sample's trajectory/log panes belong to slices that have not landed).
+ * The header carries the auto-title (`# ` prefix over the session title), the
+ * subagent badge for a child, the running preset chip, the active permission
+ * mode (`Standard mode` or the configured preset name — the dsh header's mode
+ * label), the header utilities the caller supplies (job/schedule triggers), and
+ * the `Chat`/`Trajectory` tabs. The tab strip renders exactly the views the
+ * caller passes — this build never advertises a view it cannot draw.
  */
 
 import type { JSX, ReactNode } from 'react'
 
-/** One center-column view the header can switch to. */
+/** One conversation view the header can switch to. */
 export interface ConversationView {
   readonly id: string
   readonly label: string
@@ -38,6 +39,12 @@ export interface SessionHeaderProps {
   readonly onView: (view: string) => void
   /** The header utilities seat (the job/schedule triggers). */
   readonly utilities?: ReactNode
+  /** The permission-mode label (the dsh header's `Standard mode` / preset
+   * name). Absent keeps the plain `Standard mode` default. */
+  readonly modeLabel?: string
+  /** The `···` corner menu seat (the session header corner). Absent renders
+   * the corner trigger with no menu (a future slice owns its rows). */
+  readonly corner?: ReactNode
 }
 
 /** The conversation header. */
@@ -45,6 +52,7 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
   const badgeTitle = props.parentTitle === undefined
     ? '子会话'
     : `子会话 · 父会话：${props.parentTitle}`
+  const modeLabel = props.modeLabel ?? 'Standard mode'
   return (
     <header className="header" id="convHeader">
       <div className="headerLeading" />
@@ -55,7 +63,10 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
               ? props.lineage
               : (
                 <span className="crumbSeg">
-                  <span className="crumb crumbCurrent" id="crumbTitle">{props.title}</span>
+                  <span className="crumb crumbCurrent" id="crumbTitle">
+                    <span className="crumbHash" aria-hidden="true">#</span>
+                    {props.title}
+                  </span>
                 </span>
               )}
             {props.subagent === true
@@ -72,11 +83,14 @@ export function SessionHeader(props: SessionHeaderProps): JSX.Element {
                   </span>
                 )
               : null}
+            <span className="modeLabel" data-mode-label>{modeLabel}</span>
           </nav>
           <div className="headerActions" />
         </div>
         <div className="headerUtilities">{props.utilities}</div>
-        <div className="headerCorner" />
+        <div className="headerCorner">
+          {props.corner}
+        </div>
       </div>
       <div className="tabs" role="tablist" data-conversation-tabs="">
         {props.views.map((view) => {

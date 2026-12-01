@@ -1,17 +1,19 @@
-/** The settings page shell (W6-d; a `viewArea#viewSettings` + `pmPage`
- * shape, with the section nav rendered as the page's tab row).
+/** The floating settings overlay (LEDGER C1/C2; the dsh `SettingsRoot` modal
+ * in `dom/07-settings-general.body.html`).
  *
- * This build renders settings as a centered, scrolling `pmPage` with a
- * `pageHead` and one card column per section — NOT a modal overlay. dsh's
- * `SettingsRoot` is a portalled dialog opened from a sidebar-foot trigger;
- * fr's sidebar emits a center-view change (`data-panel="settings"`), so the
- * page renders in the conversation column. (This whole-page shape diverges
- * from dsh and is a next-slice alignment item.) The section list is this
- * module's registry projection: one entry per fr assembly row the page edits
- * (2026-11-27 user decision: build sections from fr row ids, not dsh entry ids).
+ * dsh opens Settings as a centered portalled dialog over the conversation
+ * column: a title with `Open configuration file` + `×`, and a left navigation
+ * (General / Models / Built-in plugins / Agent presets) beside the active
+ * section. This build renders the same modal shape — it is opened from the
+ * sidebar-foot `More → Settings`, closes on Escape / mask click / `×`, and
+ * navigates the four sections. The section set is this module's registry
+ * projection (one entry per fr assembly row the page edits); the page still
+ * lists any row the deployment does not serve with its unavailable line rather
+ * than hiding it.
  */
 
 import { useEffect, useState, type JSX, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 /** One registered section. */
 export interface SettingsSectionRow {
@@ -25,8 +27,8 @@ export interface SettingsSectionRow {
   readonly render: () => ReactNode
 }
 
-/** The shell's presentation inputs. */
-export interface SettingsRootProps {
+/** The overlay's presentation inputs. */
+export interface SettingsOverlayProps {
   readonly rows: readonly SettingsSectionRow[]
   readonly open: boolean
   readonly activeId: string | undefined
@@ -36,8 +38,8 @@ export interface SettingsRootProps {
   readonly actions?: ReactNode
 }
 
-/** Render the settings page inside the conversation column. */
-export function SettingsRoot(props: SettingsRootProps): JSX.Element | null {
+/** Render the settings modal in a body portal. */
+export function SettingsOverlay(props: SettingsOverlayProps): JSX.Element | null {
   const rows = [...props.rows].sort((left, right) => left.order - right.order)
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
@@ -47,8 +49,7 @@ export function SettingsRoot(props: SettingsRootProps): JSX.Element | null {
   useEffect(() => {
     if (!props.open) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      // Escape leaves the page, the same gesture the terminal view uses (the
-      // sample has no modal to dismiss).
+      // Escape closes the modal — the dsh dialog dismissal.
       if (event.key === 'Escape' && event.target instanceof HTMLElement
         && event.target.closest('input, textarea') === null) {
         props.onClose()
@@ -61,48 +62,64 @@ export function SettingsRoot(props: SettingsRootProps): JSX.Element | null {
   }, [props.open, props.onClose])
 
   if (!props.open) return null
-  return (
-    <div className="viewArea settingsView" id="viewSettings">
-      <div className="pmPage">
-        <div className="pageHead">
-          <div className="pageHeading">
-            <h1 className="pageTitle">设置</h1>
-            <p className="pageIntro">外观、模型与审批行为在此配置</p>
+  return createPortal(
+    <div className="settingsOverlayMask" onPointerDown={(event) => {
+      // Mask click closes; a press inside the dialog never bubbles here
+      // (the panel stops its own pointerdown).
+      if (event.target === event.currentTarget) props.onClose()
+    }}>
+      <div
+        className="settingsOverlayPanel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+        data-testid="settings-overlay"
+        onPointerDown={(event) => { event.stopPropagation() }}
+      >
+        <div className="settingsOverlayHead">
+          <h1 className="settingsOverlayTitle">设置</h1>
+          <div className="settingsOverlayHeadActions">
+            {props.actions}
+            <button type="button" className="settingsOverlayClose" aria-label="关闭设置" onClick={props.onClose}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" strokeLinecap="round" /></svg>
+            </button>
           </div>
-          {props.actions}
         </div>
-        <div className="settingsTabs" role="tablist" aria-label="设置分区">
-          {rows.map(row => {
-            const selected = row.id === active
-            return (
-              <button
-                key={row.id}
-                type="button"
-                role="tab"
-                id={`settings-tab-${row.id}`}
-                aria-selected={selected}
-                aria-controls={`settings-panel-${row.id}`}
-                data-active={selected ? 'true' : undefined}
-                className={selected ? 'settingsTab settingsTabActive' : 'settingsTab'}
-                onClick={() => {
-                  props.onSelect(row.id)
-                }}
-              >
-                {row.label}
-              </button>
-            )
-          })}
-        </div>
-        <div
-          className="settingsPanelBody"
-          role="tabpanel"
-          id={current === undefined ? undefined : `settings-panel-${current.id}`}
-          aria-labelledby={current === undefined ? undefined : `settings-tab-${current.id}`}
-        >
-          {current === undefined ? <p className="settingsEmpty">没有可编辑的设置节</p> : current.render()}
+        <div className="settingsOverlayBody">
+          <nav className="settingsOverlayNav" role="tablist" aria-label="设置分区" aria-orientation="vertical">
+            {rows.map(row => {
+              const selected = row.id === active
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${row.id}`}
+                  aria-selected={selected}
+                  aria-controls={`settings-panel-${row.id}`}
+                  data-active={selected ? 'true' : undefined}
+                  className={selected ? 'settingsNavItem settingsNavItemActive' : 'settingsNavItem'}
+                  onClick={() => {
+                    props.onSelect(row.id)
+                  }}
+                >
+                  {row.label}
+                </button>
+              )
+            })}
+          </nav>
+          <div
+            className="settingsOverlayContent"
+            role="tabpanel"
+            id={current === undefined ? undefined : `settings-panel-${current.id}`}
+            aria-labelledby={current === undefined ? undefined : `settings-tab-${current.id}`}
+          >
+            {current === undefined ? <p className="settingsEmpty">没有可编辑的设置节</p> : current.render()}
+          </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -113,8 +130,8 @@ export function isOwnerPage(): boolean {
   return snapshot?.owner === true
 }
 
-/** The section registry order: sections are ordered as the page presents them.
- * The list is data (fr row ids), not behavior, so a section whose row the
+/** The section registry order: sections are ordered as the overlay presents
+ * them. The list is data (fr row ids), not behavior, so a section whose row the
  * deployment does not compose is simply absent from the describe answer and
  * renders its unavailable line. */
 export const SECTION_ORDER = {
@@ -132,7 +149,7 @@ export const SECTION_ORDER = {
   plugins: 100,
 } as const
 
-/** The state the settings page keeps (open flag, active section). */
+/** The overlay's shell state (open flag, active section). */
 export function useSettingsShell(initial: string | undefined): {
   readonly open: boolean
   readonly activeId: string | undefined

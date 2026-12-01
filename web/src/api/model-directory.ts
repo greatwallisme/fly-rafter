@@ -288,3 +288,19 @@ function messageOf(error: unknown): string {
   if (error instanceof ApiError) return `${error.code}: ${error.message}`
   return error instanceof Error ? error.message : String(error)
 }
+
+/** Submit one model selection for a session (the `session.selectModel` call the
+ * composer's model chip uses; the durable `modelSelection` projection reaches
+ * the client on the control stream). */
+export async function selectSessionModel(
+  rpc: RpcCaller,
+  sessionId: string,
+  selection: { readonly provider: string, readonly model: string, readonly reasoningEffort?: string },
+): Promise<void> {
+  await callApi(rpc, 'session/selectModel', {
+    sessionId,
+    provider: selection.provider,
+    model: selection.model,
+    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+  })
+}

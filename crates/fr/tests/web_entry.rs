@@ -222,9 +222,9 @@ fn web_e2e_specs_cover_the_acceptance_surface() {
     );
     let roster = read("web/tests/e2e/roster.spec.ts");
     for needle in [
-        "#rightTerminal",
+        "#rightDock",
         ".schedMenu",
-        "#viewSettings",
+        "settings-overlay",
         "#sessionList",
         // W6-g: the roster RPC face (every unary namespace answers over /api)
         // and the fork/slash browser seats.

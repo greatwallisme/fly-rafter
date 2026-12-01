@@ -1,0 +1,745 @@
+/* Shell surfaces added by the web rebuild Phase 4 (LEDGER A9/B2-B5/C1-C2/
+ * D1/J1-J4/I dock). These supplement the existing sheets; class names are
+ * fr-owned (kebab/semantic) and map onto the dsh DOM shapes read from
+ * doc/dsh-web-reference/dom. Values follow the ported design tokens. */
+
+/* ---------- Sidebar: empty sessions + More account menu (A6/A9) ---------- */
+
+.emptySessions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 16px 24px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.emptySessionsGlyph {
+  color: var(--dsw-alias-label-caption);
+}
+
+.accountTrigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.accountTrigger:hover,
+.accountTrigger[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.accountDots {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.accountLabel {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* ---------- Center main panels (Plugins / Automation) ---------- */
+
+.mainPanel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 28px 40px;
+  scrollbar-gutter: stable;
+}
+
+.pluginsPage,
+.automationPage {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.pluginsHeadingTitle,
+.automationHeadingTitle {
+  margin: 0;
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pluginsHeadingDesc,
+.pluginsSectionTitle {
+  margin: 2px 0 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.pluginsSectionTitle {
+  margin: 0 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.pluginsCards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pluginsCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pluginsCard:hover:not([aria-disabled='true']) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.pluginsCard[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.pluginsGlyphBadge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.pluginsCardText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pluginsCardName {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pluginsCardDesc {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.pluginsBack {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 4px 8px 4px 4px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pluginsBack:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.pluginsCardHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.pluginsTitle {
+  margin: 0;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pluginsDesc {
+  margin: 2px 0 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.pluginsForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------- Automation panel (B4/B5) ---------- */
+
+.automationHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.automationNew {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary));
+  color: var(--dsw-alias-bg-base);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.automationFilters {
+  display: flex;
+  gap: 4px;
+}
+
+.automationFilter {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.automationFilter:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.automationFilterActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.automationSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-caption);
+}
+
+.automationSearch input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+}
+
+.automationError {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 13px;
+}
+
+.automationEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+
+.automationEmptyGlyph {
+  color: var(--dsw-alias-label-caption);
+}
+
+.automationEmptyAction {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.automationList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.automationRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+}
+
+.automationRowGlyph {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.automationRowMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.automationRowTitle {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.automationRowMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.automationTag {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* ---------- Settings floating overlay (C1/C2) ---------- */
+
+.settingsOverlayMask {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent);
+}
+
+.settingsOverlayPanel {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100%);
+  max-height: min(640px, calc(100vh - 48px));
+  border-radius: var(--dsw-radius-panel, 16px);
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-base));
+  box-shadow: var(--dsw-elevation-prominent, 0 20px 60px rgb(0 0 0 / 24%));
+  overflow: hidden;
+}
+
+.settingsOverlayHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.settingsOverlayTitle {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.settingsOverlayHeadActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settingsOverlayClose {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.settingsOverlayClose:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.settingsOverlayBody {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+
+.settingsOverlayNav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px;
+  border-right: 0.5px solid var(--dsw-alias-border-l3);
+  overflow-y: auto;
+}
+
+.settingsNavItem {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settingsNavItem:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.settingsNavItemActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.settingsOverlayContent {
+  min-height: 0;
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+/* ---------- Conversation header additions (J1/J2/J4) ---------- */
+
+.crumbHash {
+  margin-right: 4px;
+  color: var(--dsw-alias-label-caption);
+  font-weight: 400;
+}
+
+.modeLabel {
+  margin-left: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.headerCornerBtn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.headerCornerBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.headerCornerBtnActive {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* ---------- Right dock (I; Phase 4 hosts the terminal) ---------- */
+
+.rdRoot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-base);
+  border-left: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.rdStrip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 40px;
+  padding: 0 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.rdTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.rdTabActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.rdStripFill {
+  flex: 1;
+}
+
+.rdStripChrome {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rdIconBtn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.rdIconBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Trajectory empty pane (J3/K6 deferral) ---------- */
+
+.trajectoryEmpty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+
+/* ---------- Hero empty state (D1/D2) ---------- */
+
+.heroMark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--dsw-alias-label-primary);
+}
+
+.heroTitle {
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.heroOptionChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.heroOptionChip svg {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* The hero shell fills the scroll slot so the headline centers vertically. */
+.scrollBody > [data-hero] {
+  flex: 1;
+}
+
+/* ---------- Composer base chips (H1) ---------- */
+
+.cbChipWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.cbChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cbChip:hover,
+.cbChip[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.cbChip svg {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.cbChipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cbChipModel .cbChipLabel {
+  max-width: 200px;
+}
+
+.cbMenu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 160px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-specific-menu);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.cbMenuEnd {
+  left: auto;
+  right: 0;
+}
+
+.cbMenuItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cbMenuItem:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* ---------- Composer status strip (H7) ---------- */
+
+.cbStatus {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  justify-content: center;
+  padding: 4px 0 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cbStatusItem {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.cbStatusLabel {
+  color: var(--dsw-alias-label-caption);
+}
+
+.cbStatusValue {
+  color: var(--dsw-alias-label-secondary);
+}

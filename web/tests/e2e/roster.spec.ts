@@ -11,15 +11,17 @@ import { expect, test } from '@playwright/test'
 import { bootWebHost } from './fixtures/host'
 import { callApi } from './fixtures/api'
 
-test('item 7: the terminal panel mounts its seats', async ({ page }) => {
+test('item 7: the terminal mounts in the right dock', async ({ page }) => {
   const host = await bootWebHost()
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    await page.locator('[data-panel="terminal"]').click()
-    await expect(page.locator('#rightTerminal')).toBeVisible({ timeout: 30_000 })
+    // The terminal now lives in the right dock (LEDGER I6), not the center
+    // column: the session header's corner control toggles the dock open.
+    await page.getByRole('button', { name: '打开右侧栏' }).click()
+    await expect(page.locator('#rightDock')).toBeVisible({ timeout: 30_000 })
     // The terminal seat's own root (the sample `termRoot`) is mounted inside.
-    await expect(page.locator('#rightTerminal .termRoot')).toBeAttached({ timeout: 30_000 })
+    await expect(page.locator('#rightDock .termRoot')).toBeAttached({ timeout: 30_000 })
   } finally {
     await host.stop()
   }
@@ -47,15 +49,19 @@ test('item 7: the jobs and schedule utility menus open from the session header',
   }
 })
 
-test('item 7: the settings page is the roster settings seat', async ({ page }) => {
+test('item 7: the settings overlay is the roster settings seat', async ({ page }) => {
   const host = await bootWebHost()
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    await page.locator('[data-panel="settings"]').click()
-    await expect(page.locator('#viewSettings')).toBeVisible({ timeout: 30_000 })
-    // Every roster row the settings page mounts renders as a tab.
-    const tabs = page.locator('#viewSettings [role="tab"]')
+    // Settings is now a floating overlay (LEDGER C1) opened from the sidebar
+    // foot `More → 设置`, not a center page.
+    await page.getByRole('button', { name: '更多' }).click()
+    await page.getByRole('menuitem', { name: '设置' }).click()
+    const overlay = page.getByTestId('settings-overlay')
+    await expect(overlay).toBeVisible({ timeout: 30_000 })
+    // Every roster row the overlay mounts renders as a navigation tab.
+    const tabs = overlay.locator('[role="tab"]')
     expect(await tabs.count()).toBeGreaterThan(0)
   } finally {
     await host.stop()

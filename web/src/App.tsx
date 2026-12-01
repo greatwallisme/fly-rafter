@@ -30,7 +30,16 @@ import { RemoteStreamTerminalError } from './transport/index.ts'
 import { appStore } from './state/app-store.ts'
 import { ScheduleCatalog } from './components/ScheduleCatalog.tsx'
 import { JobMenu } from './components/JobMenu.tsx'
-import { TerminalPage } from './components/TerminalPage.tsx'
+import { PluginsMainPanel } from './components/plugins/PluginsMainPanel.tsx'
+import { AutomationPanel } from './components/automation/AutomationPanel.tsx'
+import { RightDock } from './components/rightdock/RightDock.tsx'
+import {
+  ComposerStatus,
+  useComposerBase,
+  useComposerBaseActions,
+} from './components/composer-base/ComposerBase.tsx'
+import { HeroShell } from './components/HeroShell.tsx'
+import { selectSessionModel } from './api/model-directory.ts'
 import type { JobListFrame, JobFollowFrame, JobStreams } from './api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from './api/terminal.ts'
 import { projectionStores } from './state/projections.ts'
@@ -90,11 +99,15 @@ import type { RowActions } from './components/session-actions/rows.tsx'
 import type { SessionSummaryRow } from './api/rpc.ts'
 import type { WaterfallDelivery } from './transport/index.ts'
 
-/** The center-column views this build can draw, in the sample tab order. */
+/** The conversation header tab pair (the dsh `conversation.session.view`
+ * tabs). `Trajectory` is the turn-aware ledger (dsh `ui-trajectory`, LEDGER
+ * J3/K6); fr has no trajectory projection yet, so its pane renders the honest
+ * empty state until that backend lands (Phase 6). The tabs sit in the header
+ * only while a conversation is open — the Plugins/Automation main panels
+ * replace the whole conversation face and show no tabs. */
 const CENTER_VIEWS: readonly ConversationView[] = [
   { id: 'chat', label: '对话' },
-  { id: 'terminal', label: '终端' },
-  { id: 'settings', label: '设置' },
+  { id: 'trajectory', label: '轨迹' },
 ]
 
 /** The goal bar slot (W3-c): renders the strip when the live goal snapshot
@@ -116,6 +129,26 @@ function GoalBarSlot(props: {
       sessionId={props.sessionId}
       onGoalRefreshed={props.onGoalRefreshed}
     />
+  )
+}
+
+/** The Trajectory tab's honest empty pane (LEDGER J3/K6).
+ *
+ * dsh's Trajectory view is a turn-aware ledger with an inspector and virtual
+ * list (`ui-trajectory`). fr has no trajectory projection yet — the data is a
+ * Phase 6 (K6) deliverable. Rather than fabricate a ledger from the chat
+ * events (a wrong model of a turn-aware ledger), this renders the empty state
+ * dsh shows before any turn is recorded, so the tab is honest: the feature is
+ * not yet backed, not silently blank. */
+function TrajectoryPaneEmpty(): JSX.Element {
+  return (
+    <div className="trajectoryEmpty" id="viewTrajectory" role="status">
+      <svg width="28" height="28" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+        <path d="M2.5 3.5h4.5M2.5 8h7M2.5 12.5h5" strokeLinecap="round" />
+        <circle cx="12.5" cy="3.5" r="1.2" />
+      </svg>
+      <p>轨迹视图尚未接入本版本。</p>
+    </div>
   )
 }
 
@@ -153,10 +186,17 @@ export function App(): JSX.Element {
   // alone never re-renders, which would leave the add button and rail absent
   // until some unrelated state change.
   const [registry, setRegistry] = useState<DraftRegistry | undefined>(undefined)
-  // The right-side face toggle (the sample's viewArea family: the
-  // terminal page replaces the chat frame; the schedule page keeps its
-  // own sample wiring).
+  // The center-column panel (the dsh sidebar top list): the conversation is
+  // the default face; Plugins and Automation tasks open as whole main panels
+  // that replace it. Settings is a modal overlay (not a panel), so it lives in
+  // `settingsShell` below.
   const [panel, setPanel] = useState<SidebarPanel>('chat')
+  // The conversation header tab (Chat / Trajectory; only meaningful while the
+  // conversation panel is the active face).
+  const [conversationTab, setConversationTab] = useState('chat')
+  // The right dock's open flag (the dsh right column hosting the terminal,
+  // LEDGER I). It renders only while a conversation is open.
+  const [dockOpen, setDockOpen] = useState(false)
   // The settings panel's own shell state (open flag, active section) and the
   // invalidation face its describe mirror subscribes to (W6-d).
   const settingsShell = useSettingsShell('web')
@@ -423,7 +463,7 @@ export function App(): JSX.Element {
       void forkSessionCall(
         scheduleRpc,
         { sessionId, allowMigration: false },
-        row === undefined ? undefined : displayTitleOf(undefined, row.cwd, row.sessionId),
+        row === undefined ? undefined : displayTitleOf(row.title, row.cwd, row.sessionId),
       ).then(() => {
         // The child arrives through the Host list beside its source; the
         // selection stays on the source (the dsh `forkSession` leaves the
@@ -771,6 +811,13 @@ export function App(): JSX.Element {
     assistant: [],
     terminal: undefined,
   }
+  // The hero empty state (LEDGER D1): a selected session with no recorded
+  // turns and no live assistant frames renders the centered hero above the
+  // composer instead of the bare scroll column.
+  const showHero = panel === 'chat'
+    && conversationTab === 'chat'
+    && selectedTimeline.events.length === 0
+    && selectedTimeline.assistant.length === 0
   // The turn-tail branch action (W6-c): fork at the turn/end seq, then open
   // the child. Failure leaves the source view unchanged and silent (the dsh
   // `apply.ts` branch comment: "Fork or child-title failure leaves the source
@@ -782,7 +829,7 @@ export function App(): JSX.Element {
     void forkSessionCall(
       scheduleRpc,
       { sessionId: sourceId, atSeq: endSeq, allowMigration: false },
-      row === undefined ? undefined : displayTitleOf(undefined, row.cwd, row.sessionId),
+      row === undefined ? undefined : displayTitleOf(row.title, row.cwd, row.sessionId),
     ).then((childId) => {
       void refreshSessions().then(() => { appStore.selectSession(childId) })
     }).catch(() => {})
@@ -828,17 +875,24 @@ export function App(): JSX.Element {
     ?? state.questions[state.questions.length - 1]
   const selectedRow = state.sessions.rows.find((row) => row.sessionId === selectedId)
   const running = selectedRow?.running === true
+  // The live folded title (the `title` projection's view half, a string). It
+  // outranks the list row's snapshot so an auto-titled session (the title
+  // service folds `session/title` after the first turn) updates the header and
+  // the row without a re-list; a session that has folded no title yet yields
+  // to the row's chain (which itself falls back to cwd, then id).
+  const titleProjection = useProjection(selectedId, 'title')
+  const liveTitle = typeof titleProjection === 'string' ? titleProjection : undefined
   // The header lineage (W5-e-0b): the display-title chain over the selected
   // row; a subagent child resolves its parent's title from the same list.
   const headerTitle = selectedRow === undefined || selectedId === undefined
     ? '新会话'
-    : displayTitleOf(undefined, selectedRow.cwd, selectedId)
+    : displayTitleOf(liveTitle ?? selectedRow.title, selectedRow.cwd, selectedId)
   const headerParent = selectedRow?.parentSessionId === undefined
     ? undefined
     : state.sessions.rows.find((row) => row.sessionId === selectedRow.parentSessionId)
   const headerParentTitle = headerParent === undefined
     ? undefined
-    : displayTitleOf(undefined, headerParent.cwd, headerParent.sessionId)
+    : displayTitleOf(headerParent.title, headerParent.cwd, headerParent.sessionId)
   // The composer owner for an addressed child (the dsh `selectReadOnlySubagent`):
   // a one-shot child is history only, an unknown-mode child must be read
   // before its continuation is known, and an offline parent owns nothing —
@@ -868,19 +922,40 @@ export function App(): JSX.Element {
   // `{lastUsed, next}` view) into the `/model` directory so the popup parks on
   // the value the host actually uses (dsh `ModelDirectory.syncInputs`).
   const modelSelection = useProjection(selectedId, 'modelSelection')
-  // The session's running preset id (the 9g header chip read; the dsh
-  // `AgentPresetLabel` projectionValues.agentPreset arm). Unconditional:
-  // same render-shape judgment as the plan projection above.
+  // The session's running agent preset (the 9g header chip read; the dsh
+  // `AgentPresetLabel` projectionValues.agentPreset arm).
   const sessionPresetValue = useProjection(selectedId, 'agentPreset')
   const sessionPreset = typeof sessionPresetValue === 'string' && sessionPresetValue !== ''
     ? sessionPresetValue
     : undefined
+  // The header's secondary label is the AGENT PRESET name (dsh
+  // `presetStandardName` = `Standard mode`), NOT the permission mode — the
+  // permission mode (Workspace Write) is the composer chip. A session running
+  // the default `standard` preset (or an absent preset projection) shows
+  // `Standard mode`; any other preset shows its display name.
+  const headerMode = sessionPreset === undefined || sessionPreset === 'standard'
+    ? 'Standard mode'
+    : sessionPreset
   // The plan projection feeds the composer's plan chip. It must be called
   // unconditionally at the component top: a hook inside the composer's JSX
   // would only run while the chat panel is mounted, so switching to settings
   // (or terminal) renders fewer hooks than the previous pass and React throws
   // `Rendered fewer hooks than expected` (the real defect this lane caught).
   const planProjection = usePlanProjection(selectedId)
+  // The composer base controls (LEDGER H1/H7): the permission + model chips and
+  // the token status strip, all read from live catalogues/projections.
+  const composerBase = useComposerBase({ rpc: scheduleRpc, sessionId: selectedId })
+  const selectModelInSession = useCallback((provider: string, model: string) => {
+    if (selectedId === undefined) return
+    void selectSessionModel(scheduleRpc, selectedId, { provider, model })
+      .catch((error: unknown) => {
+        appStore.toast(error instanceof Error ? error.message : String(error))
+      })
+  }, [scheduleRpc, selectedId])
+  const composerBaseActions = useComposerBaseActions({
+    executeCommandLine: (line) => { void executeCommandLine(line) },
+    selectModel: selectModelInSession,
+  })
   useEffect(() => {
     if (modelSelection !== undefined) slash.applyProjection(selectedId, modelSelection)
   }, [modelSelection, selectedId, slash.applyProjection])
@@ -905,7 +980,14 @@ export function App(): JSX.Element {
     },
   })
   return (
-    <div className="frame" id="frame">
+    <div
+      className="frame"
+      id="frame"
+      style={{ gridTemplateColumns: dockOpen && panel === 'chat'
+        ? '280px minmax(400px, 1fr) minmax(0px, 0.45fr)'
+        : '280px minmax(0px, 1fr) 0px' }}
+      data-rightbar-collapsed={!(dockOpen && panel === 'chat') || undefined}
+    >
       <Sidebar
         rows={state.sessions.rows}
         selectedId={selectedId}
@@ -916,143 +998,199 @@ export function App(): JSX.Element {
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
+        onOpenSettings={() => { settingsShell.openPanel('general') }}
+        onOpenFeedback={() => { appStore.toast('反馈：请通过 composer 的 /feedback 对具体回复评分') }}
         rowActions={rowActions}
         rowMenu={(row, membership) => rowMenu(row, membership)}
       />
       <div className="centerCol">
-        <div className="convRoot" id="convRoot" data-phase="active">
-          <SessionHeader
-            title={headerTitle}
-            parentTitle={headerParentTitle}
-            subagent={selectedRow?.origin === 'subagent'}
-            agentPreset={sessionPreset}
-            lineage={selectedId === undefined || selectedRow?.origin !== 'subagent'
-              ? undefined
-              : (
-                  <SubagentLineage
-                    sessionId={selectedId}
-                    displayTitle={headerTitle}
-                    parentSessionId={selectedRow.parentSessionId}
-                    rows={state.sessions.rows}
-                    onOpenChild={(childSessionId) => {
-                      void selectSession(childSessionId)
-                      setPanel('chat')
-                    }}
+        {panel === 'plugins'
+          ? (
+              <div className="mainPanel" data-panel-face="plugins">
+                <PluginsMainPanel
+                  rpc={created ? scheduleRpc : undefined}
+                  invalidations={settingsInvalidations}
+                />
+              </div>
+            )
+          : panel === 'automation'
+            ? (
+                <div className="mainPanel" data-panel-face="automation">
+                  <AutomationPanel
+                    rpc={scheduleRpc}
+                    events={created && clientRef.current !== undefined
+                      ? {
+                          subscribeChanged: (listener) => {
+                            const client = clientRef.current
+                            if (client === undefined) return () => {}
+                            return client.events.subscribe('schedule/changed', listener)
+                          },
+                        }
+                      : undefined}
+                    onNewTask={() => { setPanel('chat'); void newSession() }}
                   />
-                )}
-            views={CENTER_VIEWS}
-            view={panel}
-            onView={(view) => { setPanel(view === 'terminal' || view === 'settings' ? view : 'chat') }}
-            utilities={(
-              <>
-                <JobMenu
-                  rpc={scheduleRpc}
-                  streams={jobStreams}
-                  sessionId={selectedId}
-                />
-                <ScheduleCatalog
-                  rpc={scheduleRpc}
-                  events={created && clientRef.current !== undefined
-                    ? {
-                        subscribeChanged: (listener) => {
-                          const client = clientRef.current
-                          if (client === undefined) return () => {}
-                          return client.events.subscribe('schedule/changed', listener)
-                        },
-                      }
-                    : undefined}
-                />
-              </>
-            )}
-          />
-          <div className="body">
-            <div className="scrollBody" data-conversation-scroll="" id="convScroll">
-              {panel === 'settings'
-                ? (
-                    <SettingsPage
-                      rpc={created ? scheduleRpc : undefined}
-                      open
-                      activeId={settingsShell.activeId}
-                      onSelect={settingsShell.select}
-                      onClose={() => { setPanel('chat') }}
-                      invalidations={settingsInvalidations}
-                    />
-                  )
-                : panel === 'terminal'
-                  ? (
-                      <div className="viewArea" id="rightTerminal">
-                        <TerminalPage rpc={scheduleRpc} streams={terminalStreams} sessionId={selectedId} />
-                      </div>
-                    )
-                  : (
-                      <div className="viewArea chatFrame" id="viewChat">
-                        <ChatFlow
+                </div>
+              )
+            : (
+                <div className="convRoot" id="convRoot" data-phase="active">
+                  <SessionHeader
+                    title={headerTitle}
+                    parentTitle={headerParentTitle}
+                    subagent={selectedRow?.origin === 'subagent'}
+                    agentPreset={sessionPreset}
+                    lineage={selectedId === undefined || selectedRow?.origin !== 'subagent'
+                      ? undefined
+                      : (
+                          <SubagentLineage
+                            sessionId={selectedId}
+                            displayTitle={headerTitle}
+                            parentSessionId={selectedRow.parentSessionId}
+                            rows={state.sessions.rows}
+                            onOpenChild={(childSessionId) => {
+                              void selectSession(childSessionId)
+                              setPanel('chat')
+                            }}
+                          />
+                        )}
+                    views={CENTER_VIEWS}
+                    view={conversationTab}
+                    onView={setConversationTab}
+                    modeLabel={headerMode}
+                    utilities={(
+                      <>
+                        <JobMenu
+                          rpc={scheduleRpc}
+                          streams={jobStreams}
                           sessionId={selectedId}
-                          timeline={selectedTimeline}
-                          cwd={selectedRow?.cwd}
-                          onBranch={branchAt}
-                          actions={messageActions}
-                          loadImage={imageResolver.loadImage}
-                          turnFoot={turnFoot}
                         />
-                  <div className="toBottomSlot" id="toBottomSlot" hidden>
-                    <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
-                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </button>
-                  </div>
-                      </div>
+                        <ScheduleCatalog
+                          rpc={scheduleRpc}
+                          events={created && clientRef.current !== undefined
+                            ? {
+                                subscribeChanged: (listener) => {
+                                  const client = clientRef.current
+                                  if (client === undefined) return () => {}
+                                  return client.events.subscribe('schedule/changed', listener)
+                                },
+                              }
+                            : undefined}
+                        />
+                      </>
                     )}
-            </div>
-            {panel === 'settings'
-              ? null
-              : (
-            <div className="composerSeat" data-composer-seat="">
-              {activeApproval !== undefined
-                ? <ApprovalCard card={activeApproval} onAnswer={answerApproval} />
-                : null}
-              {activeQuestion !== undefined
-                ? <QuestionCard card={activeQuestion} onAnswer={answerQuestion} />
-                : null}
-              <GoalBarSlot
-                sessionId={selectedId}
-                goal={goalLive.goal}
-                activation={goalLive.activation}
-                onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
-              />
-              {readOnlyReason !== undefined
-                ? <SubagentReadOnlyComposer reason={readOnlyReason} />
-                : (
-                  <Composer
-                    sessionId={selectedId}
-                    connection={state.connection}
-                    busyError={busyError}
-                    prompting={prompting}
-                    running={running}
-                    plan={planProjection}
-                    onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
-                    onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
-                    onPrompt={(text) => { void submitPrompt(text) }}
-                    onCancel={() => { void cancelRun() }}
-                    attachments={attachmentSeat}
-                    inputRef={composerInputRef}
-                    menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
-                      ? undefined
-                      : {
-                          session: slash.menuSession,
-                          snapshot: slash.menuSnapshot,
-                          onRefused: (message) => { appStore.toast(message) },
-                          bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
-                          bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
-                        }}
-                    popup={slash.popupState === undefined || slash.popupController === undefined
-                      ? undefined
-                      : { controller: slash.popupController, state: slash.popupState }}
+                    corner={(
+                      <button
+                        type="button"
+                        className={dockOpen ? 'headerCornerBtn headerCornerBtnActive' : 'headerCornerBtn'}
+                        aria-label={dockOpen ? '收起右侧栏' : '打开右侧栏'}
+                        aria-pressed={dockOpen}
+                        title={dockOpen ? '收起右侧栏' : '打开右侧栏'}
+                        onClick={() => { setDockOpen((value) => !value) }}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M10 2.5v11" /></svg>
+                      </button>
+                    )}
                   />
-                )}
-            </div>
-                )}
-          </div>
-        </div>
+                  <div className="body">
+                    <div className="scrollBody" data-conversation-scroll="" id="convScroll">
+                      {conversationTab === 'trajectory'
+                        ? <TrajectoryPaneEmpty />
+                        : showHero
+                          ? <HeroShell cwd={selectedRow?.cwd} modeLabel={headerMode} />
+                          : (
+                              <div className="viewArea chatFrame" id="viewChat">
+                                <ChatFlow
+                                  sessionId={selectedId}
+                                  timeline={selectedTimeline}
+                                  cwd={selectedRow?.cwd}
+                                  onBranch={branchAt}
+                                  actions={messageActions}
+                                  loadImage={imageResolver.loadImage}
+                                  turnFoot={turnFoot}
+                                />
+                                <div className="toBottomSlot" id="toBottomSlot" hidden>
+                                  <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
+                                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                    </div>
+                    <div className="composerSeat" data-composer-seat="">
+                      {activeApproval !== undefined
+                        ? <ApprovalCard card={activeApproval} onAnswer={answerApproval} />
+                        : null}
+                      {activeQuestion !== undefined
+                        ? <QuestionCard card={activeQuestion} onAnswer={answerQuestion} />
+                        : null}
+                      <GoalBarSlot
+                        sessionId={selectedId}
+                        goal={goalLive.goal}
+                        activation={goalLive.activation}
+                        onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
+                      />
+                      {readOnlyReason !== undefined
+                        ? <SubagentReadOnlyComposer reason={readOnlyReason} />
+                        : (
+                            <Composer
+                              sessionId={selectedId}
+                              connection={state.connection}
+                              busyError={busyError}
+                              prompting={prompting}
+                              running={running}
+                              plan={planProjection}
+                              onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
+                              onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
+                              onPrompt={(text) => { void submitPrompt(text) }}
+                              onCancel={() => { void cancelRun() }}
+                              attachments={attachmentSeat}
+                              inputRef={composerInputRef}
+                              menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
+                                ? undefined
+                                : {
+                                    session: slash.menuSession,
+                                    snapshot: slash.menuSnapshot,
+                                    onRefused: (message) => { appStore.toast(message) },
+                                    bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
+                                    bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
+                                  }}
+                              popup={slash.popupState === undefined || slash.popupController === undefined
+                                ? undefined
+                                : { controller: slash.popupController, state: slash.popupState }}
+                              base={{
+                                permissionLabel: composerBase.permissionLabelText,
+                                permissionOptions: composerBase.permissionOptions,
+                                modelLabel: composerBase.modelLabelText,
+                                modelOptions: composerBase.modelOptions,
+                                onPickPermission: composerBaseActions.onPickPermission,
+                                onPickModel: composerBaseActions.onPickModel,
+                              }}
+                            />
+                          )}
+                      <ComposerStatus entries={composerBase.status} />
+                    </div>
+                  </div>
+                </div>
+              )}
+        <SettingsPage
+          rpc={created ? scheduleRpc : undefined}
+          open={settingsShell.open}
+          activeId={settingsShell.activeId}
+          onSelect={settingsShell.select}
+          onClose={settingsShell.close}
+          invalidations={settingsInvalidations}
+        />
+      </div>
+      <div className="rightbarCol">
+        {dockOpen && panel === 'chat'
+          ? (
+              <RightDock
+                rpc={scheduleRpc}
+                streams={terminalStreams}
+                sessionId={selectedId}
+                onClose={() => { setDockOpen(false) }}
+              />
+            )
+          : null}
       </div>
       <FeedbackDialog
         controller={feedbackController}

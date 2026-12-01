@@ -204,6 +204,7 @@ fn list(services: &dyn Services) -> RpcResult {
             updated_at,
             available,
             available && session_running(services, session_id),
+            session_title_of(services, session_id),
         ));
     }
     items.sort_by(|left, right| {
@@ -249,6 +250,7 @@ fn session_summary(
     updated_at: i64,
     agent_available: bool,
     running: bool,
+    title: Option<String>,
 ) -> Value {
     let mut summary = serde_json::Map::new();
     summary.insert("sessionId".to_owned(), json!(session_id));
@@ -256,6 +258,13 @@ fn session_summary(
     summary.insert("agentAvailable".to_owned(), json!(agent_available));
     summary.insert("running".to_owned(), json!(running));
     summary.insert("blank".to_owned(), json!(false));
+    // The durable `session/title` fold (the dsh `summarizeCold` title field):
+    // a session that has folded no title yet omits the field so the client's
+    // `displayTitleOf` chain falls back to the cwd basename, then the id —
+    // never a fabricated title.
+    if let Some(title) = title {
+        summary.insert("title".to_owned(), json!(title));
+    }
     for (wire, key) in [
         ("parentSessionId", "parentSession"),
         ("origin", "origin"),
@@ -268,7 +277,28 @@ fn session_summary(
     Value::Object(summary)
 }
 
-/// Searches session message content (the dsh `listState.search`).
+/// Reads one session's folded title through the title service (the dsh
+/// `sessionTitle.get`; the `session/title` log fold). A session that has
+/// folded no title yet answers `None`.
+///
+/// The read is best-effort for the listing: a title-service refusal never
+/// fails the whole list — the row simply carries no title and the client
+/// falls back through `displayTitleOf`. This mirrors the dsh listing, where
+/// a session without a folded title renders the cwd basename.
+fn session_title_of(services: &dyn Services, session_id: &str) -> Option<String> {
+    let reply = services
+        .call(
+            session_title::SERVICE_NAME,
+            session_title::METHOD_GET,
+            &json!({ "id": session_id }),
+        )
+        .ok()?;
+    reply
+        .get("snapshot")
+        .and_then(|snapshot| snapshot.get("title"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
 ///
 /// The fr `session-query` engine mounts with the search-disabled terminal
 /// state (`SESSION_QUERY_SEARCH_DISABLED`); the dsh "provider absent" branch

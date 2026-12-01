@@ -177,13 +177,15 @@ test('item 2: no phantom approval card mounts before any turn asks', async ({ pa
   }
 })
 
-test('item 5: the settings page reads the live describe namespaces', async ({ page }) => {
+test('item 5: the settings overlay reads the live describe namespaces', async ({ page }) => {
   const host = await bootWebHost()
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    await page.locator('[data-panel="settings"]').click()
-    const view = page.locator('#viewSettings')
+    // Settings is a floating overlay (LEDGER C1) opened from `More → 设置`.
+    await page.getByRole('button', { name: '更多' }).click()
+    await page.getByRole('menuitem', { name: '设置' }).click()
+    const view = page.getByTestId('settings-overlay')
     await expect(view).toBeVisible({ timeout: 30_000 })
     // Every composed configurable row renders a card; the web-entry card's
     // host/port fields are schema driven.

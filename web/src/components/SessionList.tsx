@@ -45,51 +45,65 @@ export function SessionList(props: SessionListProps): JSX.Element {
   const visibleRows = trimmed === ''
     ? props.rows
     : props.rows.filter((row) =>
-      displayTitleOf(undefined, row.cwd, row.sessionId).toLowerCase().includes(trimmed))
+      displayTitleOf(row.title, row.cwd, row.sessionId).toLowerCase().includes(trimmed))
   const shown = visibleRows.slice(0, Math.max(watermark, 0))
   const hidden = visibleRows.length - shown.length
   return (
     <div className="list" id="sessionList">
       {props.workspaceGroups}
-      <div className="groupSection">
-        <button type="button" className="projectRow">
-          <span className="slot">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
-          </span>
-          <span className="rowTitle">fly-rafter</span>
-        </button>
-        {props.error !== undefined
-          ? <div className="searchStatus">{props.error}</div>
-          : null}
-        {shown.map((row) => {
-          const state = rowStateOf(row)
-          return (
-            <SessionRow
-              key={row.sessionId}
-              row={row}
-              state={state}
-              selected={row.sessionId === props.selectedId}
-              time={relativeTime(row.updatedAt, now())}
-              onSelect={props.onSelect}
-              rowMenu={props.rowMenu}
-            />
+      {props.rows.length === 0 && props.error === undefined
+        ? (
+            <div className="emptySessions" role="status">
+              <svg className="emptySessionsGlyph" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+                <path d="M14 9.2c0 2.7-2.69 4.8-6 4.8-.68 0-1.34-.09-1.96-.26L2 15l.74-2.3C1.66 11.6 1 10.5 1 9.2 1 6.5 3.69 4.4 7 4.4s7 2.1 7 4.8Z" strokeLinejoin="round" />
+              </svg>
+              <span>尚无会话</span>
+            </div>
           )
-        })}
-        {hidden > 0
-          ? (
-              <button
-                type="button"
-                className="sessionOverflowButton"
-                onClick={() => { setWatermark(visibleRows.length) }}
-              >
-                展开其余 {String(hidden)} 个会话
+        : null}
+      {props.rows.length === 0 && props.error === undefined
+        ? null
+        : (
+            <div className="groupSection">
+              <button type="button" className="projectRow">
+                <span className="slot">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
+                </span>
+                <span className="rowTitle">fly-rafter</span>
               </button>
-            )
-          : null}
-        {trimmed !== '' && visibleRows.length === 0
-          ? <div className="searchStatus">无匹配会话</div>
-          : null}
-      </div>
+              {props.error !== undefined
+                ? <div className="searchStatus">{props.error}</div>
+                : null}
+              {shown.map((row) => {
+                const state = rowStateOf(row)
+                return (
+                  <SessionRow
+                    key={row.sessionId}
+                    row={row}
+                    state={state}
+                    selected={row.sessionId === props.selectedId}
+                    time={relativeTime(row.updatedAt, now())}
+                    onSelect={props.onSelect}
+                    rowMenu={props.rowMenu}
+                  />
+                )
+              })}
+              {hidden > 0
+                ? (
+                    <button
+                      type="button"
+                      className="sessionOverflowButton"
+                      onClick={() => { setWatermark(visibleRows.length) }}
+                    >
+                      展开其余 {String(hidden)} 个会话
+                    </button>
+                  )
+                : null}
+              {trimmed !== '' && visibleRows.length === 0
+                ? <div className="searchStatus">无匹配会话</div>
+                : null}
+            </div>
+          )}
       <input
         className="searchInput"
         id="sessionSearch"
@@ -116,7 +130,7 @@ function SessionRow(props: {
   readonly onSelect: (sessionId: string) => void
   readonly rowMenu: ((row: SessionSummaryRow) => ReactNode) | undefined
 }): JSX.Element {
-  const title = displayTitleOf(undefined, props.row.cwd, props.row.sessionId)
+  const title = displayTitleOf(props.row.title, props.row.cwd, props.row.sessionId)
   return (
     <div
       className={`sessionRowWrap${props.selected ? ' selected' : ''}`}

@@ -2506,7 +2506,14 @@ fn the_settings_shell_gates_the_document_action_on_owner() {
         "export function isOwnerPage(): boolean",
         "snapshot?.owner === true",
         "if (event.key === 'Escape'",
-        "className=\"viewArea settingsView\" id=\"viewSettings\"",
+        // The modal overlay (LEDGER C1): a portalled dialog with a mask, a
+        // left navigation tablist and a close control — no longer a center
+        // page (`viewArea settingsView`).
+        "export function SettingsOverlay",
+        "createPortal(",
+        "role=\"dialog\"",
+        "aria-modal=\"true\"",
+        "settingsOverlayMask",
         "role=\"tablist\" aria-label=\"设置分区\"",
         "aria-selected={selected}",
     ] {
@@ -2515,14 +2522,14 @@ fn the_settings_shell_gates_the_document_action_on_owner() {
             "the settings shell carries {anchor:?}"
         );
     }
-    assert!(
-        !root.contains("createPortal"),
-        "the settings page is a view, not a portalled modal (the sample shape)"
-    );
     let page = read_web("src/components/settings/SettingsPage.tsx");
     assert!(
         page.contains("const actions = owner && rpc !== undefined"),
         "the document action is owner-gated"
+    );
+    assert!(
+        page.contains("<SettingsOverlay"),
+        "the page composes the overlay shell"
     );
 }
 
@@ -2576,7 +2583,7 @@ fn the_settings_modules_export_through_the_barrel_files() {
     );
     let components = read_web("src/components/index.ts");
     assert!(
-        components.contains("SettingsRoot"),
+        components.contains("SettingsOverlay"),
         "the components barrel re-exports the shell"
     );
     assert!(

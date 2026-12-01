@@ -23,6 +23,7 @@ import type { ImageLimits } from '../api/prompt-attachments.ts'
 import { readClipboard } from './attachment-intake.ts'
 import { SlashMenu } from './SlashMenu.tsx'
 import { ModelSelect } from './ModelSelect.tsx'
+import { ModelChip, PermissionChip } from './composer-base/ComposerBase.tsx'
 import type { MenuSession, MenuSnapshot } from './slash/session.ts'
 import type { PopupController, PopupState } from './slash/popup.ts'
 
@@ -80,6 +81,15 @@ export interface ComposerProps {
   readonly popup?: {
     readonly controller: PopupController
     readonly state: PopupState
+  }
+  /** The composer base controls (LEDGER H1: the permission + model chips). */
+  readonly base?: {
+    readonly permissionLabel: string
+    readonly permissionOptions: readonly { readonly value: string, readonly name: string }[]
+    readonly modelLabel: string | undefined
+    readonly modelOptions: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
+    readonly onPickPermission: (value: string) => void
+    readonly onPickModel: (provider: string, model: string) => void
   }
 }
 
@@ -312,6 +322,15 @@ export function Composer(props: ComposerProps): JSX.Element {
                 {props.plan !== undefined && props.onExitPlanMode !== undefined
                   ? <PlanChip plan={props.plan} locked={props.prompting} onExitPlanMode={props.onExitPlanMode} />
                   : null}
+                {props.base !== undefined
+                  ? (
+                      <PermissionChip
+                        labelText={props.base.permissionLabel}
+                        options={props.base.permissionOptions}
+                        onPick={props.base.onPickPermission}
+                      />
+                    )
+                  : null}
                 {props.onExport !== undefined && (
                   <button type="button" className="chip" aria-label="导出会话" title="导出会话" onClick={() => { props.onExport?.() }}>
                     导出
@@ -319,6 +338,15 @@ export function Composer(props: ComposerProps): JSX.Element {
                 )}
               </div>
               <div className="trailing">
+                {props.base !== undefined && props.base.modelLabel !== undefined
+                  ? (
+                      <ModelChip
+                        labelText={props.base.modelLabel}
+                        options={props.base.modelOptions}
+                        onPick={props.base.onPickModel}
+                      />
+                    )
+                  : null}
                 {props.running
                   ? (
                       <button type="button" className="button buttonOutline qcBtn" onClick={() => { props.onCancel() }}>

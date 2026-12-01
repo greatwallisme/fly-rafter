@@ -23,8 +23,11 @@ export {
 export { JobMenu, jobDuration, type JobMenuProps } from './JobMenu.tsx'
 export { TerminalPage, type TerminalPageProps } from './TerminalPage.tsx'
 
-export { SettingsRoot, isOwnerPage, useSettingsShell, SECTION_ORDER, type SettingsRootProps, type SettingsSectionRow } from './settings/SettingsRoot.tsx'
+export { SettingsOverlay, isOwnerPage, useSettingsShell, SECTION_ORDER, type SettingsOverlayProps, type SettingsSectionRow } from './settings/SettingsRoot.tsx'
 export { SettingsPage, SETTINGS_INVALIDATION_EVENTS, type SettingsInvalidations, type SettingsPageProps } from './settings/SettingsPage.tsx'
+export { PluginsMainPanel, type PluginsMainPanelProps, type PluginsInvalidations } from './plugins/PluginsMainPanel.tsx'
+export { AutomationPanel, type AutomationPanelProps } from './automation/AutomationPanel.tsx'
+export { AccountMenu, type AccountMenuProps } from './account/AccountMenu.tsx'
 export {
   applyAppearance,
   bootAppearance,

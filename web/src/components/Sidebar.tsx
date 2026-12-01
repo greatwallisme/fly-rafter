@@ -12,11 +12,16 @@ import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
 import { createWebConnectionRpc } from '../api/index.ts'
+import { AccountMenu } from './account/AccountMenu.tsx'
 import type { RowActions } from './session-actions/rows.tsx'
 import type { RowMembership } from '../api/session-row-menu.tsx'
 
-/** The center-column faces the sidebar can select. */
-export type SidebarPanel = 'chat' | 'terminal' | 'settings'
+/** The center-column faces the sidebar can select (the dsh top panel list:
+ * Plugins and Automation tasks open as main panels; the conversation is the
+ * default face). Settings is NOT a panel — it is the `More` account menu's
+ * floating overlay (LEDGER C1/A9); the terminal lives in the right dock
+ * (Phase 5), not in the sidebar. */
+export type SidebarPanel = 'chat' | 'plugins' | 'automation'
 
 /** The sidebar's presentation inputs. */
 export interface SidebarProps {
@@ -32,10 +37,15 @@ export interface SidebarProps {
    * the plain new-session button without a preset menu). */
   readonly presetOptions?: readonly { readonly id: string, readonly name?: string }[]
   readonly onSearch: ((query: string) => void) | undefined
-  /** The right-side face toggle (W4-c terminal page row; W5-e-0c settings
-   * page row; absent keeps the chat-only nav). */
+  /** The right-side face toggle (Plugins / Automation main panels; absent
+   * keeps the chat-only nav). */
   readonly panel?: SidebarPanel
   readonly onPanel?: (panel: SidebarPanel) => void
+  /** Opens the floating settings overlay (the `More` account menu's Settings
+   * row; the overlay owns the open flag, this only raises the intent). */
+  readonly onOpenSettings: () => void
+  /** Opens the feedback surface (the `More` account menu's Feedback row). */
+  readonly onOpenFeedback: () => void
   /** The row action callbacks (W6-c). Absent keeps the plain rows. */
   readonly rowActions?: RowActions
   /** The per-row menu renderer (built by the app from the baseline facts). */
@@ -111,27 +121,27 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         <nav className="panelList" aria-label="全局面板">
           <button
             type="button"
-            className={`panelRow${(props.panel ?? 'chat') === 'chat' ? ' panelActive' : ''}`}
-            data-panel="chat"
-            aria-current={(props.panel ?? 'chat') === 'chat' ? 'page' : undefined}
-            onClick={() => props.onPanel?.('chat')}
+            className={`panelRow${props.panel === 'plugins' ? ' panelActive' : ''}`}
+            data-panel="plugins"
+            aria-current={props.panel === 'plugins' ? 'page' : undefined}
+            onClick={() => props.onPanel?.('plugins')}
           >
             <span className="panelGlyph" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M13.5 8.2c0 2.7-2.46 4.8-5.5 4.8-.62 0-1.22-.09-1.78-.26L3 14l.62-2.1C2.6 11.05 2 9.7 2 8.2 2 5.5 4.46 3.4 7.5 3.4s6 2.1 6 4.8Z" strokeLinejoin="round" /></svg>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M8 2.2 3.3 4.9v6.2L8 13.8l4.7-2.7V4.9L8 2.2Z" strokeLinejoin="round" /><path d="M8 8.2v5.4M3.5 5l4.5 2.6L12.5 5" strokeLinejoin="round" /></svg>
             </span>
-            <span className="panelTitle wide">对话</span>
+            <span className="panelTitle wide">插件</span>
           </button>
           <button
             type="button"
-            className={`panelRow${props.panel === 'terminal' ? ' panelActive' : ''}`}
-            data-panel="terminal"
-            aria-current={props.panel === 'terminal' ? 'page' : undefined}
-            onClick={() => props.onPanel?.('terminal')}
+            className={`panelRow${props.panel === 'automation' ? ' panelActive' : ''}`}
+            data-panel="automation"
+            aria-current={props.panel === 'automation' ? 'page' : undefined}
+            onClick={() => props.onPanel?.('automation')}
           >
             <span className="panelGlyph" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v8A1.5 1.5 0 0 1 12 13.5H4A1.5 1.5 0 0 1 2.5 12Z" strokeLinejoin="round" /><path d="m4.5 6 2 2-2 2M8 10.5h3.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="8" cy="8" r="5.8" /><path d="M8 5v3.2l2.2 1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </span>
-            <span className="panelTitle wide">终端</span>
+            <span className="panelTitle wide">自动化任务</span>
           </button>
         </nav>
 
@@ -180,19 +190,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         <div className="footArea">
           <div className="footerActions" />
           <div className="settingsArea">
-            <button
-              type="button"
-              className={`panelRow${props.panel === 'settings' ? ' panelActive' : ''}`}
-              data-panel="settings"
-              aria-current={props.panel === 'settings' ? 'page' : undefined}
-              style={{ width: '100%' }}
-              onClick={() => props.onPanel?.('settings')}
-            >
-              <span className="panelGlyph" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" strokeLinecap="round" /></svg>
-              </span>
-              <span className="panelTitle wide">设置</span>
-            </button>
+            <AccountMenu
+              onSettings={props.onOpenSettings}
+              onFeedback={props.onOpenFeedback}
+            />
           </div>
         </div>
       </div>

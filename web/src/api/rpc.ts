@@ -53,6 +53,10 @@ export interface SessionSummaryRow {
   readonly agentAvailable: boolean
   readonly running: boolean
   readonly blank: boolean
+  /** The durable `session/title` fold; absent until the title service has
+   * folded one, in which case `displayTitleOf` falls back to the cwd basename
+   * and then the id. */
+  readonly title?: string
   readonly parentSessionId?: string
   readonly origin?: 'subagent'
   readonly cwd?: string
