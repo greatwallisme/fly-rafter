@@ -87,3 +87,23 @@ export {
   type SettingsPathOp,
   type SettingsSecretSlot,
 } from './settings.ts'
+
+export {
+  workspaceArchiveSession,
+  workspaceBaseline,
+  workspaceCreate,
+  workspaceFileList,
+  workspaceFileRead,
+  workspaceFileReadBytes,
+  workspacePinSession,
+  workspaceUnarchiveSession,
+  workspaceUnpinSession,
+  type WorkspaceBaseline,
+  type WorkspaceDirectoryEntry,
+  type WorkspaceDirectoryListing,
+  type WorkspaceFileBytes,
+  type WorkspaceFileText,
+  type WorkspaceView,
+} from './workspace.ts'
+
+export { officeRender, type OfficeRenderResult } from './office.ts'

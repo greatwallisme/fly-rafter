@@ -504,7 +504,7 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* ---------- Right dock (I; Phase 4 hosts the terminal) ---------- */
+/* ---------- Right dock (I; the ported dockkit + tab families) ---------- */
 
 .rdRoot {
   position: absolute;
@@ -518,46 +518,24 @@
   border-left: 0.5px solid var(--dsw-alias-border-l3);
 }
 
-.rdStrip {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  height: 40px;
-  padding: 0 8px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+.rdRootFullscreen {
+  width: 100vw;
+  z-index: 40;
 }
 
-.rdTab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.rdTabActive {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.rdStripFill {
+.rdSurface {
   flex: 1;
-}
-
-.rdStripChrome {
+  min-height: 0;
   display: flex;
-  align-items: center;
-  gap: 2px;
+  flex-direction: column;
 }
 
-.rdIconBtn {
+.rdSurface > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.rdChromeBtn {
   display: grid;
   place-items: center;
   width: 28px;
@@ -569,15 +547,351 @@
   cursor: pointer;
 }
 
-.rdIconBtn:hover {
+.rdChromeBtn:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.rdBody {
-  flex: 1;
-  min-height: 0;
+.rdCollapseGlyph {
+  transform: scaleX(-1);
+}
+
+.rdStatusNote {
+  padding: 24px 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+
+/* ---------- Right dock guide (start page) ---------- */
+
+.rdGuide {
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  flex: 1;
+  min-height: 0;
+  padding: 32px 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rdGuideHero {
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.6;
+}
+
+.rdGuideEntries {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 320px;
+}
+
+.rdGuideEntry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rdGuideEntry:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdGuideEntryIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.rdGuideEntryText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rdGuideEntryTitle {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.rdGuideEntryDescription {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ---------- Right dock files ---------- */
+
+.rdFiles {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  font-size: 13px;
+}
+
+.rdFilesHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px 0 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  flex: none;
+}
+
+.rdFilesRoot {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.rdFilesRefresh {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.rdFilesRefresh:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdFilesList {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.rdFilesRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rdFilesRow:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdFilesIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rdFilesName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rdFilesStatus,
+.rdFilesEmpty,
+.rdFilesTruncated {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 26px;
+}
+
+.rdFilesError {
+  color: var(--dsw-alias-danger, #d9534f);
+  font-size: 12px;
+  line-height: 26px;
+}
+
+/* ---------- Right dock document preview ---------- */
+
+.rdDoc {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.rdDocHeader {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rdDocBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.rdDocStatus,
+.rdDocError {
+  padding: 16px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rdDocError {
+  color: var(--dsw-alias-danger, #d9534f);
+}
+
+.rdDocMarkdown {
+  padding: 12px 16px;
+}
+
+.rdDocImage {
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.rdDocImage img {
+  max-width: 100%;
+  height: auto;
+}
+
+.rdDocFrame,
+.rdDocFrame iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}
+
+.rdDocText {
+  font-family: var(--dsw-font-code, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.rdDocTextTable {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.rdDocLineNo {
+  width: 1%;
+  padding: 0 10px 0 12px;
+  text-align: right;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.rdDocLineText {
+  padding: 0 12px 0 0;
+  white-space: pre;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ---------- Right dock browser ---------- */
+
+.rdBrowser {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.rdBrowserBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 38px;
+  padding: 0 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.rdBrowserNav {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.rdBrowserNav:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.rdBrowserNav:not(:disabled):hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.rdBrowserAddress {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+}
+
+.rdBrowserError {
+  flex: none;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--dsw-alias-danger, #d9534f);
+}
+
+.rdBrowserEmpty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+
+.rdBrowserFrame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: none;
+  background: var(--dsw-alias-bg-base);
 }
 
 /* ---------- Trajectory empty pane (J3/K6 deferral) ---------- */

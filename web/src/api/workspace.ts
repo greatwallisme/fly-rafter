@@ -61,6 +61,17 @@ export interface WorkspaceFileText {
   readonly eof: boolean
 }
 
+/** One byte page (the dsh `WorkspaceFileBytes`: `data` is base64 of the
+ * window `[offset, eof)`). */
+export interface WorkspaceFileBytes {
+  readonly absolutePath: string
+  readonly version: string
+  readonly bytes?: number
+  readonly offset: number
+  readonly data: string
+  readonly eof: boolean
+}
+
 /** The unary call helper (the `{args}` wire wrapper; failures raise). */
 async function call(
   rpc: RpcCaller,
@@ -112,6 +123,22 @@ export async function workspaceFileRead(
     path,
     ...(range === undefined ? {} : { range }),
   }) as WorkspaceFileText
+  return value
+}
+
+/** Reads one workspace byte page (the image/document preview face; `data`
+ * is base64 of the window `[offset, eof)`). */
+export async function workspaceFileReadBytes(
+  rpc: RpcCaller,
+  sessionId: string,
+  path: string,
+  range?: { offset?: number, limit?: number },
+): Promise<WorkspaceFileBytes> {
+  const value = await call(rpc, 'workspaceFiles/readBytes', {
+    workspaceFileScope: { sessionId },
+    path,
+    ...(range === undefined ? {} : { options: { range } }),
+  }) as WorkspaceFileBytes
   return value
 }
 

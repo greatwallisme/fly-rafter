@@ -1,0 +1,74 @@
+/**
+ * The right dock's tab families through a real browser (LEDGER I: I3 start
+ * page, I4 chrome, I5 files tree, I8 document preview, I2 split). The dockkit
+ * engine and the bodies' pure decisions are covered in vitest; this proves the
+ * wiring only a browser sees: opening the column, the start page's doors,
+ * listing the session's real workspace tree, opening a file into a document tab,
+ * splitting into a second pane, and collapsing the column.
+ */
+
+import { expect, test } from '@playwright/test'
+import { bootWebHost } from './fixtures/host'
+
+test('right dock: start page doors, files tree, document tab, split, collapse', async ({ page }) => {
+  // A wide viewport so the dock has room for two working halves (the kit's
+  // room rule blocks a split below ~2× the strip's fixed width).
+  await page.setViewportSize({ width: 1800, height: 900 })
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('#composerInput')).toBeVisible()
+
+    // Open a fresh session so the dock has a workspace root (its cwd).
+    await page.locator('#brandNewSession').click()
+    await expect(page.locator('#sendBtn')).toBeVisible()
+
+    // Open the column: the header corner control toggles it open onto the
+    // start page.
+    await page.getByRole('button', { name: '打开右侧栏' }).click()
+    const dock = page.locator('#rightDock')
+    await expect(dock).toBeVisible({ timeout: 30_000 })
+    await expect(dock.locator('[data-right-dock-guide]')).toBeVisible()
+
+    // The files door opens the workspace tree in place (the guide tab is
+    // replaced), listing the session's real cwd.
+    await dock.locator('[data-right-dock-guide-entry="files"]').click()
+    const files = dock.locator('[data-right-dock-files]')
+    await expect(files).toBeVisible({ timeout: 30_000 })
+    // The workspace root is never empty (the repo itself): a real entry row
+    // must appear, and there is always at least one regular file in it.
+    await expect(files.locator('[data-files-entry]').first()).toBeVisible({ timeout: 30_000 })
+    const firstFile = files.locator('[data-files-entry="file"]').first()
+    await expect(firstFile).toBeVisible({ timeout: 30_000 })
+
+    // Open that file into a document tab: the header names it and the body
+    // resolves a real arm (a text page for a source file).
+    const fileName = (await firstFile.locator('.rdFilesName').innerText()).trim()
+    await firstFile.locator('.rdFilesRow').click()
+    const doc = dock.locator('[data-right-dock-document]')
+    await expect(doc).toBeVisible({ timeout: 30_000 })
+    await expect(doc.locator('.rdDocHeader')).toHaveText(fileName)
+    await expect(doc.locator('[data-doc-arm]').first()).toBeVisible({ timeout: 30_000 })
+
+    // Split the dock into a second pane. The dock column is ~0.45fr, too narrow
+    // for two working halves (the kit's room rule disables the control with the
+    // "width" block); fullscreen widens it to the whole viewport so the split
+    // becomes available, then clicking it yields a second empty pane.
+    await expect(dock.locator('[data-dockkit-split-button]').first()).toBeDisabled()
+    await dock.locator('[data-right-dock-mode="fullscreen"]').click()
+    await expect(dock).toHaveAttribute('data-dock-mode', 'fullscreen')
+    const splitButton = dock.locator('[data-dockkit-split-button]').first()
+    await expect(splitButton).toBeEnabled({ timeout: 15_000 })
+    await splitButton.click()
+    // Two panes now: the surface draws one tab strip per docked pane.
+    await expect(dock.locator('[data-dockkit-strip]')).toHaveCount(2, { timeout: 15_000 })
+
+    // Collapse the column from its chrome; the header reopen control returns.
+    await dock.locator('[data-right-dock-toggle]').click()
+    await expect(dock).toBeHidden()
+    await expect(page.getByRole('button', { name: '打开右侧栏' })).toBeVisible()
+  } finally {
+    await host.stop()
+  }
+})

@@ -1187,6 +1187,8 @@ export function App(): JSX.Element {
                 rpc={scheduleRpc}
                 streams={terminalStreams}
                 sessionId={selectedId}
+                cwd={selectedRow?.cwd}
+                applicationOrigin={window.location.origin}
                 onClose={() => { setDockOpen(false) }}
               />
             )

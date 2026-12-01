@@ -17,9 +17,12 @@ test('item 7: the terminal mounts in the right dock', async ({ page }) => {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     // The terminal now lives in the right dock (LEDGER I6), not the center
-    // column: the session header's corner control toggles the dock open.
+    // column: the session header's corner control toggles the dock open onto
+    // its start page, whose "新终端" capsule opens a terminal tab.
     await page.getByRole('button', { name: '打开右侧栏' }).click()
     await expect(page.locator('#rightDock')).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('#rightDock [data-right-dock-guide]')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#rightDock [data-right-dock-guide-entry="terminal"]').click()
     // The terminal seat's own root (the sample `termRoot`) is mounted inside.
     await expect(page.locator('#rightDock .termRoot')).toBeAttached({ timeout: 30_000 })
   } finally {

@@ -1,60 +1,202 @@
 /** The right dock (LEDGER I: the dsh `ui-sidebar-right` column).
  *
- * dsh attaches a right column to the conversation: a tab strip with dockkit
- * chrome (Split / Fullscreen / Collapse), and panes such as Workspace files /
- * terminal / browser / document preview. Phase 4 lands the minimum shell needed
- * to host the terminal that used to occupy the conversation's center tab: one
- * `terminal` pane plus the close control. The rest of the dock suite
- * (files/browser/documentpreview tabs, real split, fullscreen, drag) is Phase 5
- * (LEDGER I2/I5-I9) — this shell renders only the pane it can drive, so it
- * never advertises an empty tab.
+ * The chrome is the ported docking kit's `DockLayout` over a `DockController`
+ * (the verbatim `web/src/components/dockkit`), seeded with a start-page tab and
+ * capped at two panes the way dsh caps its right bar. Each tab is one page type
+ * dispatched by its opaque `kind`: the guide (start), the workspace file tree,
+ * a terminal, a document preview, and a sandboxed browser. The header's corner
+ * control opens and collapses the whole column; inside, the kit's own
+ * split/fullscreen/close controls drive the layout.
  */
 
-import type { JSX } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { JSX, ReactNode } from 'react'
+import { DockLayout } from '../dockkit/components/DockSurface.tsx'
+import type { DockLabels } from '../dockkit/contract/adapter.ts'
+import type { PaneId, TabId, TabRecord } from '../dockkit/contract/types.ts'
+import { DockController } from '../dockkit/engine/controller.ts'
+import { canSplit } from '../dockkit/engine/constraints.ts'
+import { dockPaneIds, getPane, getTab } from '../dockkit/engine/tree.ts'
+import type { TabFactory } from '../dockkit/engine/initial.ts'
+import { Tooltip } from '../ui-primitives/Tooltip.tsx'
+import { IconPanelLeftOutlineRegular } from '../ui-primitives/icons/index.tsx'
 import { TerminalPage } from '../TerminalPage.tsx'
-import type { RpcCaller } from '../../transport/rpc.ts'
 import type { TerminalStreams } from '../../api/terminal.ts'
+import type { RpcCaller } from '../../transport/rpc.ts'
+import { GuideBody } from './guide-body.tsx'
+import { FilesBody } from './files-body.tsx'
+import { DocumentBody } from './document-body.tsx'
+import { BrowserBody } from './browser-body.tsx'
+import { dockZh, pageTitles } from './dock-labels.ts'
+
+/** The kind strings the dock dispatches on (opaque to the kit). */
+export const GUIDE_KIND = 'guide'
+export const FILES_KIND = 'files'
+export const TERMINAL_KIND = 'terminal'
+export const DOCUMENT_KIND = 'document'
+export const BROWSER_KIND = 'browser'
+
+/** The kit's label contract from the product dictionary. */
+const DOCK_LABELS: DockLabels = {
+  emptyPane: dockZh['dock.emptyPane'],
+  splitPane: dockZh['dock.splitPane'],
+  splitPaneDisabled: dockZh['dock.splitPaneDisabled'],
+  splitPaneNarrow: dockZh['dock.splitPaneNarrow'],
+  closeTab: dockZh['dock.closeTab'],
+  addTab: dockZh['dock.addTab'],
+  dockFloat: dockZh['dock.dockFloat'],
+  closeFloat: dockZh['dock.closeFloat'],
+  dropZone: {
+    center: dockZh['dock.drop.center'],
+    left: dockZh['dock.drop.left'],
+    right: dockZh['dock.drop.right'],
+    top: dockZh['dock.drop.top'],
+    bottom: dockZh['dock.drop.bottom'],
+  },
+}
+
+/** A tab factory seeding a start-page tab (the initial pane and every split). */
+const guideTab: TabFactory = (id: TabId): TabRecord =>
+  ({ id, kind: GUIDE_KIND, contentId: 'sidebar://guide', title: pageTitles.guide })
+
+/** The basename of one path, for a document tab's title. */
+function baseName(path: string): string {
+  return path.split('/').filter((part) => part !== '').at(-1) ?? path
+}
+
+/** Whether the viewport is narrow enough that dsh opens the panel fullscreen. */
+function viewportIsNarrow(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 768
+}
 
 /** Props for the right dock. */
 export interface RightDockProps {
   readonly rpc: RpcCaller
   readonly streams: TerminalStreams | undefined
   readonly sessionId: string | undefined
-  /** Collapses the dock back to its closed state (the strip Close raises this;
-   * the header `···` toggle also drives the open flag). */
+  /** The session's working directory; the file tree's root. */
+  readonly cwd: string | undefined
+  /** The application's own origin, blocked by the browser allowlist. */
+  readonly applicationOrigin?: string
+  /** Collapses the column back to its closed state. */
   readonly onClose: () => void
 }
 
-/** The right-dock chrome + the terminal pane. */
+/** The right-dock chrome + the docked surface. */
 export function RightDock(props: RightDockProps): JSX.Element {
+  const { rpc, streams, sessionId, cwd, applicationOrigin, onClose } = props
+
+  // One surface per session: a session switch gets a fresh layout (dsh's
+  // per-session store).
+  const dock = useMemo(
+    () => new DockController({ makeInitialTab: guideTab, makePaneTab: guideTab }),
+    [sessionId],
+  )
+  const snapshot = useSyncExternalStore(dock.subscribe, dock.getSnapshot)
+  const state = snapshot.state
+
+  // The column is open while this component is mounted; mark it expanded so the
+  // kit draws its docked tree (the closed state is App not rendering us).
+  useEffect(() => { if (!state.expanded) dock.setExpanded(true) }, [dock, state.expanded])
+
+  const autoFullscreen = viewportIsNarrow()
+  const fullscreen = autoFullscreen || state.mode === 'fullscreen'
+  const toggleFullscreen = (): void => {
+    if (autoFullscreen) { onClose(); return }
+    dock.setMode(state.mode === 'fullscreen' ? 'push' : 'fullscreen')
+  }
+
+  const openPage = (kind: string, contentId: string, title: string): void => {
+    dock.openContent({ kind, contentId, title })
+  }
+
+  // The add control seeds a start page; hide it in a pane that already shows one.
+  const canAddTab = (paneId: PaneId): boolean =>
+    !getPane(state, paneId).tabs.some((tabId) => getTab(state, tabId).kind === GUIDE_KIND)
+
+  const renderTab = (tab: TabRecord): ReactNode => {
+    switch (tab.kind) {
+      case GUIDE_KIND:
+        return (
+          <GuideBody
+            onPick={(kind) => {
+              if (kind === 'files') openPage(FILES_KIND, 'sidebar://files', pageTitles.files)
+              else openPage(TERMINAL_KIND, 'sidebar://terminal', pageTitles.terminal)
+              dock.closeTab(tab.id)
+            }}
+          />
+        )
+      case FILES_KIND:
+        return sessionId === undefined || cwd === undefined
+          ? <div className="rdStatusNote">请先选择会话。</div>
+          : (
+              <FilesBody
+                rpc={rpc}
+                sessionId={sessionId}
+                root={cwd}
+                onOpen={(path) => { openPage(DOCUMENT_KIND, `file:${path}`, baseName(path)) }}
+              />
+            )
+      case TERMINAL_KIND:
+        return <TerminalPage rpc={rpc} streams={streams} sessionId={sessionId} />
+      case DOCUMENT_KIND:
+        return sessionId === undefined
+          ? <div className="rdStatusNote">请先选择会话。</div>
+          : <DocumentBody rpc={rpc} sessionId={sessionId} path={tab.contentId.replace(/^file:/, '')} />
+      case BROWSER_KIND:
+        return <BrowserBody applicationOrigin={applicationOrigin} />
+      default:
+        return <div className="rdStatusNote">{dockZh['tab.unavailable']}</div>
+    }
+  }
+
   return (
-    <div className="rdRoot" id="rightDock" data-testid="right-dock">
-      <div className="rdStrip" role="tablist" aria-label="右侧栏">
-        <button
-          type="button"
-          className="rdTab rdTabActive"
-          role="tab"
-          aria-selected
-          data-dock-tab="terminal"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="m3 5 3 3-3 3M8 11.5h5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          <span className="rdTabTitle">终端</span>
-        </button>
-        <span className="rdStripFill" />
-        <div className="rdStripChrome">
-          <button
-            type="button"
-            className="rdIconBtn"
-            aria-label="收起右侧栏"
-            title="收起右侧栏"
-            onClick={props.onClose}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M10 2.5v11" /></svg>
-          </button>
-        </div>
-      </div>
-      <div className="rdBody">
-        <TerminalPage rpc={props.rpc} streams={props.streams} sessionId={props.sessionId} />
+    <div
+      className={fullscreen ? 'rdRoot rdRootFullscreen' : 'rdRoot'}
+      id="rightDock"
+      data-testid="right-dock"
+      data-dock-mode={fullscreen ? 'fullscreen' : 'push'}
+    >
+      <div className="rdSurface">
+        <DockLayout
+          state={state}
+          canSplit={canSplit(state) && dockPaneIds(state).length < 2}
+          dropZones="horizontal"
+          minPaneFraction={0.2}
+          canAddTab={canAddTab}
+          intents={dock}
+          labels={DOCK_LABELS}
+          renderTab={renderTab}
+          active
+          chrome={(
+            <>
+              <Tooltip label={fullscreen ? dockZh['chrome.exitFullscreen'] : dockZh['chrome.toFullscreen']} side="bottom" delayMs={500}>
+                <button
+                  type="button"
+                  className="rdChromeBtn"
+                  aria-label={fullscreen ? dockZh['chrome.exitFullscreen'] : dockZh['chrome.toFullscreen']}
+                  data-right-dock-mode={fullscreen ? 'push' : 'fullscreen'}
+                  onClick={toggleFullscreen}
+                >
+                  {fullscreen
+                    ? <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M6 2v4H2M10 14v-4h4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    : <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M2 6V2h4M14 10v4h-4" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+                </button>
+              </Tooltip>
+              <Tooltip label={dockZh['chrome.collapse']} side="bottom" delayMs={500}>
+                <button
+                  type="button"
+                  className="rdChromeBtn"
+                  aria-label={dockZh['chrome.collapseAria']}
+                  data-right-dock-toggle
+                  onClick={onClose}
+                >
+                  <IconPanelLeftOutlineRegular size={16} className="rdCollapseGlyph" />
+                </button>
+              </Tooltip>
+            </>
+          )}
+        />
       </div>
     </div>
   )
