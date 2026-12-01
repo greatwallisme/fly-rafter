@@ -1211,6 +1211,12 @@ impl BrowserTerminals {
             }
             let committed_sequence = input_sequence;
             let committed_finished = finished;
+            // The adapter-poll watermark advances by the frames this
+            // drain produced (the poll reply's cursor is the position
+            // the next poll resumes from; the gateway's stale-reply gate
+            // drops any reply whose cursor has not moved past the
+            // subscription slot).
+            let committed_cursor = cursor + frames.len() as u64;
             drop(owners);
             let mut streams = self
                 .streams
@@ -1221,11 +1227,10 @@ impl BrowserTerminals {
                 generation.finished = committed_finished;
                 if committed_finished {
                     streams.remove(stream_id);
-                    return Ok((frames, cursor, true));
                 }
             }
+            Ok((frames, committed_cursor, committed_finished))
         }
-        Ok((frames, cursor, finished))
     }
 
     /// Renames one terminal (the dsh `rename` validation verbatim).

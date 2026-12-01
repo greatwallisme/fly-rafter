@@ -1254,6 +1254,10 @@ impl ShellService {
     /// beyond the tool band). Value-shaped refusals ride the OK channel
     /// as `{error: BrowserFailure}` documents; transport faults stay
     /// the `Err` face.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the band mirrors the dsh browser face one arm per method (10 wire selectors); splitting the match would scatter the one-face-per-method correspondence"
+    )]
     fn serve_terminal_browser(&self, method: u32, request: &Value) -> Result<Value, String> {
         use fr_wire::services::terminals_browser as wire;
         // One refusal projection: the domain's typed failure onto the
@@ -1328,10 +1332,26 @@ impl ShellService {
             }
             wire::METHOD_ATTACH_POLL => {
                 let stream_id = require_str(request, "streamId", "terminals attach poll")?;
-                let cursor = request.get("cursor").and_then(Value::as_u64).unwrap_or(0);
                 // The gateway's uplink deposit rides the poll face: the
-                // deposit command lands on the generation's input queue
-                // before the drain runs (one wire call, one delivery).
+                // deposit command lands on the generation's input queue.
+                // A deposit-only call (no cursor — the uplink reply is
+                // fire-and-forget) stops there: draining now would burn
+                // the ack/echo frames on a reply nobody reads and advance
+                // the observed watermark past output the next real poll
+                // can never re-read. The carrier's next poll delivers the
+                // queued input's effects (the dsh poll rhythm).
+                if let Some(item) = request.get("deposit").filter(|item| !item.is_null())
+                    && request.get("cursor").is_none()
+                {
+                    self.browser()
+                        .deposit_input(&stream_id, item)
+                        .map_err(|error| format!("terminals attach deposit: {error}"))?;
+                    return Ok(json!({ "frames": [], "cursor": 0, "closed": false }));
+                }
+                let cursor = request.get("cursor").and_then(Value::as_u64).unwrap_or(0);
+                // A poll-borne deposit lands on the generation's input
+                // queue before the drain runs (one wire call, one
+                // delivery); the drain's ack answers it.
                 if let Some(item) = request.get("deposit").filter(|item| !item.is_null()) {
                     self.browser()
                         .deposit_input(&stream_id, item)
@@ -2949,6 +2969,103 @@ mod tests {
         // repeated-close arm).
         let reply = terminals_call(&service, 4009, &json!({ "sessionId": "s1", "id": "ghost" }));
         assert_eq!(reply["closed"], true, "{reply}");
+    }
+
+    /// The D8-③ pin (the live walk-through defect): the adapter-poll
+    /// cursor must advance with the frames a drain produced and the
+    /// deposit-only uplink call must not burn them. Over a real bash
+    /// session: attach answers cursor-bearing frames, a deposit-only
+    /// call drains nothing, the next poll delivers the queued write's
+    /// echo and moves the cursor past the delivered batch.
+    #[test]
+    fn the_web_band_attach_cursor_advances_and_a_deposit_only_call_drains_nothing() {
+        let service = terminal_service();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let create = terminals_call(
+            &service,
+            4003,
+            &json!({
+                "sessionId": "s-web",
+                "cwd": cwd,
+                "request": { "id": "t1", "cols": 80, "rows": 24 },
+            }),
+        );
+        assert_eq!(create["terminal"]["state"], "running", "{create}");
+        let open = terminals_call(&service, 4006, &json!({ "sessionId": "s-web", "id": "t1" }));
+        let stream_id = open["stream"]["streamId"]
+            .as_str()
+            .expect("the attach stream id")
+            .to_owned();
+        assert!(stream_id.starts_with("term-attach-"), "{open}");
+        // The opening frames ride the open reply, so the first poll can be
+        // quiet: the reply cursor still moves past zero once frames land.
+        let first = terminals_call(
+            &service,
+            4007,
+            &json!({ "streamId": stream_id, "cursor": 0 }),
+        );
+        let cursor = first["cursor"].as_u64().expect("the poll cursor");
+        assert!(
+            first["closed"] == json!(false),
+            "a live terminal keeps its generation open: {first}"
+        );
+        // The deposit-only uplink call (no cursor field — the gateway's
+        // fire-and-forget uplink face) queues the write and drains
+        // nothing: the reply carries no frames and the observed watermark
+        // stays put for the carrier's next poll.
+        let deposit = terminals_call(
+            &service,
+            4007,
+            &json!({
+                "streamId": stream_id,
+                "deposit": { "type": "write", "sequence": 1, "data": "echo fr-d8-echo\n" },
+            }),
+        );
+        assert_eq!(
+            deposit["frames"].as_array().map(Vec::len),
+            Some(0),
+            "{deposit}"
+        );
+        assert_eq!(deposit["cursor"], 0, "{deposit}");
+        // The next real poll delivers the write's effects and advances
+        // the cursor past the delivered batch.
+        let mut polled = first["cursor"].as_u64().unwrap_or(0);
+        let mut echo_seen = false;
+        for _ in 0..50 {
+            let reply = terminals_call(
+                &service,
+                4007,
+                &json!({ "streamId": stream_id, "cursor": polled }),
+            );
+            let frames = reply["frames"].as_array().cloned().unwrap_or_default();
+            for frame in &frames {
+                if frame["type"] == "output"
+                    && frame["data"]
+                        .as_str()
+                        .is_some_and(|data| data.contains("fr-d8-echo"))
+                {
+                    echo_seen = true;
+                }
+            }
+            polled = reply["cursor"].as_u64().unwrap_or(polled);
+            if echo_seen {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            echo_seen,
+            "the typed echo never reached a poll: cursor={polled}"
+        );
+        // The cursor strictly advanced past the pre-write position (the
+        // stale-reply gate never sees a repeated watermark).
+        assert!(
+            polled > cursor,
+            "cursor {polled} must pass the pre-write {cursor}"
+        );
+        let close = terminals_call(&service, 4009, &json!({ "sessionId": "s-web", "id": "t1" }));
+        assert_eq!(close["closed"], true, "{close}");
+        service.dispose();
     }
 
     #[test]

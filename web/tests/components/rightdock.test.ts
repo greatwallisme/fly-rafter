@@ -19,6 +19,9 @@ import { GuideBody, GUIDE_ENTRIES } from '../../src/components/rightdock/guide-b
 import { BrowserBody, parseBrowserAddress } from '../../src/components/rightdock/browser-body.tsx'
 import { orderEntries, childPath, FilesBody } from '../../src/components/rightdock/files-body.tsx'
 import { loadDocument, DocumentBody } from '../../src/components/rightdock/document-body.tsx'
+import { TabLifetime } from '../../src/components/documentpreview/tab-lifetime.ts'
+import { createPdfStore } from '../../src/components/documentpreview/pdf/store.ts'
+import { createIdMinter } from '../../src/components/dockkit/engine/initial.ts'
 import type { RpcCaller } from '../../src/transport/rpc.ts'
 import type { WorkspaceDirectoryEntry } from '../../src/api/workspace.ts'
 
@@ -161,7 +164,10 @@ describe('right dock bodies compose (I5/I8)', () => {
 
   it('DocumentBody mounts the loading state before the read resolves', () => {
     const rpc: RpcCaller = { call: () => Promise.resolve({ ok: true, value: { text: 'x', lines: 1, offset: 0, eof: true, version: '1', absolutePath: '/x' } }) }
-    const html = renderToStaticMarkup(createElement(DocumentBody, { rpc, sessionId: 's', path: '/dir/notes.md' }))
+    const html = renderToStaticMarkup(createElement(DocumentBody, {
+      rpc, sessionId: 's', path: '/dir/notes.md',
+      tabId: createIdMinter().next('tab'), lifetime: new TabLifetime(), pdfStore: createPdfStore().create(),
+    }))
     expect(html).toContain('data-right-dock-document')
     expect(html).toContain('notes.md')
     expect(html).toContain('data-doc-status="loading"')

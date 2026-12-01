@@ -21,12 +21,13 @@ export const welcomeZh = {
 /** The current notice copy version (bump to re-show after copy changes). */
 export const WELCOME_NOTICE_VERSION = '1'
 
-const STORAGE_KEY = `fr.welcome-notice.acknowledged.${WELCOME_NOTICE_VERSION}`
+/** The persisted acknowledgement key (exported for the e2e lane's seeding). */
+export const WELCOME_NOTICE_STORAGE_KEY = `fr.welcome-notice.acknowledged.${WELCOME_NOTICE_VERSION}`
 
 /** Whether the current notice version was acknowledged. */
 export function welcomeAcknowledged(): boolean {
   try {
-    return localStorage.getItem(STORAGE_KEY) === '1'
+    return localStorage.getItem(WELCOME_NOTICE_STORAGE_KEY) === '1'
   } catch {
     return false
   }
@@ -35,7 +36,7 @@ export function welcomeAcknowledged(): boolean {
 /** Persist the acknowledgement for the current version. */
 export function acknowledgeWelcome(): void {
   try {
-    localStorage.setItem(STORAGE_KEY, '1')
+    localStorage.setItem(WELCOME_NOTICE_STORAGE_KEY, '1')
   } catch {
     // Storage failures only skip persistence; the notice stays shown next boot.
   }

@@ -9,7 +9,7 @@
  * mux socket, and the React tree together.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures/shell'
 import { bootWebHost } from './fixtures/host'
 import { SKILL_USE_SSE, startMockProvider, TOOL_ANSWER_SSE, turnSseOf } from './fixtures/provider'
 

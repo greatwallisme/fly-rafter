@@ -364,7 +364,17 @@ fn mux_poll(state: &ShellState, payload: &[u8]) -> Result<Vec<u8>, String> {
         Vec::with_capacity(adapter_claims.len());
     for (id, stream_id, cursor) in &adapter_claims {
         match adapter_stream_poll(state.host.as_ref(), stream_id, *cursor) {
-            Ok((frames, next)) => adapter_frames.push((id.clone(), frames, next)),
+            Ok((frames, next, closed_now)) => {
+                adapter_frames.push((id.clone(), frames, next));
+                // A closed domain generation ends the stream cleanly: the
+                // terminal `end` rides the same poll as the closing
+                // frames (the W2-c contract — the poll that delivers the
+                // terminal frame reports the id closed), never the
+                // generic "the adapter poll failed" refusal.
+                if closed_now {
+                    adapter_failures.push(id.clone());
+                }
+            }
             Err(error) => {
                 use std::io::Write as _;
                 let _ = writeln!(
@@ -511,12 +521,13 @@ fn open_stream_endpoint(
 }
 
 /// One adapter-tail increment batch (`webApi#stream-poll`): the frames
-/// queued since `cursor` plus the new watermark.
+/// queued since `cursor`, the new watermark, and whether the domain
+/// generation closed (the terminal ended, the job finished).
 fn adapter_stream_poll(
     host: Option<&HostExports>,
     stream_id: &str,
     cursor: u64,
-) -> Result<(Vec<Value>, u64), String> {
+) -> Result<(Vec<Value>, u64, bool), String> {
     let Some(host) = host else {
         return Err("no host vtable".to_owned());
     };
@@ -539,7 +550,11 @@ fn adapter_stream_poll(
         .get("cursor")
         .and_then(Value::as_u64)
         .ok_or_else(|| "the poll reply carries no cursor".to_owned())?;
-    Ok((frames, next))
+    let closed = document
+        .get("closed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok((frames, next, closed))
 }
 
 /// Whether one attach-wait claim has settled (the gateway's poll face over
@@ -1041,8 +1056,17 @@ fn forward_adapter_uplink(
     let Some(host) = state.host else {
         return Err("no host vtable".to_owned());
     };
+    // The deposit addresses the domain's own stream identity, not the mux
+    // uuid: the browser mints the mux stream id, while the uplink face
+    // validates the adapter tail (`term-attach-…`) that the open's tail
+    // bound this stream to.
+    let tail_stream_id = state
+        .gateway()
+        .streams
+        .adapter_tail_stream_id(stream_id)
+        .unwrap_or_else(|| stream_id.to_owned());
     let request = serde_json::to_vec(&json!({
-        "streamId": stream_id,
+        "streamId": tail_stream_id,
         "item": value.cloned().unwrap_or(Value::Null),
     }))
     .map_err(|error| format!("uplink encode: {error}"))?;

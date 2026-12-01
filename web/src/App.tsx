@@ -46,7 +46,7 @@ import { deriveStats, type FoldRow } from './components/stats/stat-format.ts'
 import { deriveTimeline } from './components/timeline.ts'
 import { TrajectoryPane } from './components/trajectory/TrajectoryPane.tsx'
 import { WelcomeNotice, welcomeAcknowledged } from './components/firstrun/WelcomeNotice.tsx'
-import { GetStartedDialog } from './components/firstrun/GetStartedDialog.tsx'
+import { GetStartedDialog, dismissGetStarted, getStartedDismissedPersisted } from './components/firstrun/GetStartedDialog.tsx'
 import type { TimelineState } from './state/app-store.ts'
 import type { SessionEventLike } from './api/stream.ts'
 import { attachWaitRemainingMs } from './api/user-questions.ts'
@@ -167,12 +167,18 @@ export function App(): JSX.Element {
     }
     // The client lands once at assembly; the mux face is stable.
   }, [])
-  const terminalStreams = useMemo<TerminalStreams | undefined>(() => {
-    const client = clientRef.current
-    if (client === undefined) return undefined
+  // The mux-backed terminal/job stream faces. `clientRef.current` is set in
+  // the mount effect, so a `useMemo([])` here would capture `undefined`
+  // forever (the terminal tab's create guard then silently no-ops). The faces
+  // read the ref lazily at call time — the ref is stable, the client behind
+  // it lands once at assembly.
+  const terminalStreams = useMemo<TerminalStreams>(() => {
     return {
-      openTerminalStream: (endpoint, args, signal, uplink) =>
-        client.mux.open(endpoint, { args }, signal, uplink) as AsyncIterable<TerminalFrame>,
+      openTerminalStream: (endpoint, args, signal, uplink) => {
+        const client = clientRef.current
+        if (client === undefined) throw new Error('连接尚未建立')
+        return client.mux.open(endpoint, { args }, signal, uplink) as AsyncIterable<TerminalFrame>
+      },
     }
   }, [])
   const [created, setCreated] = useState(false)
@@ -203,6 +209,26 @@ export function App(): JSX.Element {
   // The right dock's open flag (the dsh right column hosting the terminal,
   // LEDGER I). It renders only while a conversation is open.
   const [dockOpen, setDockOpen] = useState(false)
+  // Sessions whose dock was opened, in open order: each keeps its RightDock
+  // mounted (hidden) across session switches — the dsh off-screen retention.
+  const [dockSessions, setDockSessions] = useState<readonly string[]>([])
+  // Opening the dock enrolls the session in the off-screen retention list;
+  // closing the dock removes it (its surface and terminals end with it).
+  const openDock = (): void => {
+    if (selectedId === undefined) {
+      // The dock is a per-session surface (the dsh Session views): with no
+      // session selected there is nothing to host, so say so instead of
+      // flipping the corner silently.
+      appStore.toast('请先选择一个会话')
+      return
+    }
+    setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
+    setDockOpen(true)
+  }
+  const closeDock = (): void => {
+    setDockOpen(false)
+    setDockSessions((sessions) => sessions.filter((id) => id !== selectedId))
+  }
   // A tab a caller asks the right dock to claim (the plan card / review opener);
   // the dock consumes it on mount.
   const [pendingDockTab, setPendingDockTab] = useState<{ kind: string; contentId: string; title: string } | undefined>(undefined)
@@ -215,8 +241,11 @@ export function App(): JSX.Element {
   // First-run surfaces (L1/L2): the versioned Preview Notice shows once until
   // acknowledged; the Get started dialog shows once when no model provider is
   // configured (fr keeps everything local, so it offers Add API Key → settings).
+  // Its dismissal persists (the dsh onboarding state): a reader who closed the
+  // dialog once has seen it; only a provider-less config with no dismissal on
+  // record opens it again.
   const [welcomeOpen, setWelcomeOpen] = useState(() => !welcomeAcknowledged())
-  const [getStartedDismissed, setGetStartedDismissed] = useState(false)
+  const [getStartedDismissed, setGetStartedDismissed] = useState(() => getStartedDismissedPersisted())
   const settingsInvalidations = useMemo<SettingsInvalidations | undefined>(() => {
     if (clientRef.current === undefined) return undefined
     return {
@@ -933,9 +962,12 @@ export function App(): JSX.Element {
     return groups
   }, [submittedPlans])
   const openPlan = useCallback((callId: string) => {
+    if (selectedId !== undefined) {
+      setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
+    }
     setDockOpen(true)
     setPendingDockTab({ kind: PLAN_KIND, contentId: `plan:${callId}`, title: '计划' })
-  }, [])
+  }, [selectedId])
   const turnFoot = useCallback((turn: number): JSX.Element | null => {
     if (selectedId === undefined) return null
     const deliverables = turnDeliverables.get(turn)
@@ -1177,7 +1209,7 @@ export function App(): JSX.Element {
                         aria-label={dockOpen ? '收起右侧栏' : '打开右侧栏'}
                         aria-pressed={dockOpen}
                         title={dockOpen ? '收起右侧栏' : '打开右侧栏'}
-                        onClick={() => { setDockOpen((value) => !value) }}
+                        onClick={() => { if (dockOpen) closeDock(); else openDock() }}
                       >
                         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M10 2.5v11" /></svg>
                       </button>
@@ -1223,6 +1255,9 @@ export function App(): JSX.Element {
                         attachWait={attachQuestionWait}
                         openTemporaryPlan={(document) => {
                           setTemporaryPlan(document)
+                          if (selectedId !== undefined) {
+                            setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
+                          }
                           setDockOpen(true)
                           setPendingDockTab({ kind: PLAN_KIND, contentId: 'plan:review', title: document.title })
                         }}
@@ -1287,8 +1322,8 @@ export function App(): JSX.Element {
         <WelcomeNotice open={welcomeOpen} onContinue={() => { setWelcomeOpen(false) }} />
         <GetStartedDialog
           open={!welcomeOpen && !getStartedDismissed && composerBase.modelOptions.length === 0}
-          onAddApiKey={() => { setGetStartedDismissed(true); settingsShell.openPanel('models') }}
-          onClose={() => { setGetStartedDismissed(true) }}
+          onAddApiKey={() => { setGetStartedDismissed(true); dismissGetStarted(); settingsShell.openPanel('models') }}
+          onClose={() => { setGetStartedDismissed(true); dismissGetStarted() }}
         />
         <SettingsPage
           rpc={created ? scheduleRpc : undefined}
@@ -1300,21 +1335,41 @@ export function App(): JSX.Element {
         />
       </div>
       <div className="rightbarCol">
-        {dockOpen && panel === 'chat'
-          ? (
-              <RightDock
-                rpc={scheduleRpc}
-                streams={terminalStreams}
-                sessionId={selectedId}
-                cwd={selectedRow?.cwd}
-                applicationOrigin={window.location.origin}
-                plans={submittedPlans}
-                temporaryPlan={temporaryPlan}
-                openTab={pendingDockTab}
-                onOpenTabConsumed={() => { setPendingDockTab(undefined) }}
-                onClose={() => { setDockOpen(false) }}
-              />
-            )
+        {/* Off-screen keepalive (dsh RightbarRoot semantics): every session
+         * whose dock was opened stays mounted and hidden (`active=false`),
+         * so its surface, terminal and view state survive session switches;
+         * only the selected view renders live. */}
+        {panel === 'chat'
+          ? dockSessions.map((dockSessionId) => {
+              const active = dockSessionId === selectedId
+              const row = state.sessions.rows.find((candidate) => candidate.sessionId === dockSessionId)
+              return (
+                <div
+                  key={dockSessionId}
+                  className="rightbarSessionHost"
+                  data-right-dock-session={dockSessionId}
+                  hidden={active ? undefined : true}
+                  style={active ? undefined : { display: 'none' }}
+                >
+                  {active || dockOpen
+                    ? (
+                        <RightDock
+                          rpc={scheduleRpc}
+                          streams={terminalStreams}
+                          sessionId={dockSessionId}
+                          cwd={active ? selectedRow?.cwd : row?.cwd}
+                          applicationOrigin={window.location.origin}
+                          plans={active ? submittedPlans : undefined}
+                          temporaryPlan={active ? temporaryPlan : undefined}
+                          openTab={active ? pendingDockTab : undefined}
+                          onOpenTabConsumed={() => { setPendingDockTab(undefined) }}
+                          onClose={closeDock}
+                        />
+                      )
+                    : null}
+                </div>
+              )
+            })
           : null}
       </div>
       <FeedbackDialog

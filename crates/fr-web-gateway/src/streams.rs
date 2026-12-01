@@ -300,6 +300,19 @@ impl StreamTable {
             .is_some_and(|stream| matches!(stream.subscription, Some(Subscription::Adapter { .. })))
     }
 
+    /// The adapter-tail stream id one mux stream's uplink deposits address
+    /// (the domain's own `term-attach-…` identity, which the uplink face
+    /// validates against) — `None` for a plain mux stream or an unknown id.
+    #[must_use]
+    pub fn adapter_tail_stream_id(&self, stream_id: &str) -> Option<String> {
+        self.streams
+            .get(stream_id)
+            .and_then(|stream| match stream.subscription.as_ref()? {
+                Subscription::Adapter { stream_id, .. } => Some(stream_id.clone()),
+                _ => None,
+            })
+    }
+
     /// Queues one adapter poll's frames and advances the cursor. The
     /// generation has no natural end (`closed: false` in the reply), so
     /// no terminal frame rides here — the carrier cancels the stream.

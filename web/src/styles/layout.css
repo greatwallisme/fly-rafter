@@ -68,6 +68,16 @@
   overflow: visible;
 }
 
+/* One host per retained session (the dsh off-screen Session views): the
+   selected session's dock fills the column; background hosts display:none so
+   they hold their subtree without occupying the fixed-position flow. */
+.rightbarSessionHost {
+  display: contents;
+}
+.rightbarSessionHost[hidden] {
+  display: none;
+}
+
 .bottomRow {
   grid-column: 1 / -1;
   min-width: 0;

@@ -1031,6 +1031,13 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.cbMenuEmpty {
+  padding: 7px 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 /* ---------- Composer status strip (H7) ---------- */
 
 .cbStatus {

@@ -897,6 +897,7 @@ const QUIET_TYPES: ReadonlySet<string> = new Set([
   'permission/preset', 'sandbox/mode', 'approval/policy', 'compaction/prune',
   'compaction/summary-error', 'feedback/message-put', 'feedback/message-delete',
   'subagent/catalog', 'agent/inbox/spliced', 'turn/start', 'turn/end',
+  'agent-preset/selected',
 ])
 
 /** Walk one turn's staged rows for the answer step and process boundaries. */

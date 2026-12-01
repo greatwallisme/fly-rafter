@@ -344,8 +344,11 @@ export class RemoteStreamMuxClient {
       const stream = this.streams.get(frame.streamId)
       if (stream === undefined) return
       stream.inbox.push(frame)
-      // A terminal frame ends the uplink now, not on the consumer's next read.
-      if (frame.type !== 'item') stream.pump?.stop()
+      // A stream-TERMINAL frame (`end`/`error`) ends the uplink now, not on
+      // the consumer's next read. The terminal adapters' snapshot/output/
+      // state/ack frames are mid-stream traffic: their uplink must keep
+      // pumping (a stopped pump silently drops every later keystroke).
+      if (frame.type === 'end' || frame.type === 'error') stream.pump?.stop()
     } catch (error) {
       const failure = new RemoteStreamCarrierError('api gateway: invalid Remote stream frame', { cause: error })
       this.failAll(failure)

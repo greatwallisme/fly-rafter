@@ -434,3 +434,66 @@ fn a_control_queue_over_its_cap_is_ended() {
     assert_eq!(frames.len(), 1, "only the terminal end frame");
     assert_eq!(frames[0]["type"], "end", "a stalled consumer is ended");
 }
+
+#[test]
+fn an_adapter_poll_at_or_below_the_slot_is_dropped() {
+    // The stale-reply gate: a domain poll reply whose cursor has not moved
+    // past the subscription slot queues nothing (a repeated watermark would
+    // otherwise deliver the same batch every tick). The first reply past the
+    // slot lands and moves it.
+    let mut table = StreamTable::new();
+    table.open(
+        "m1",
+        vec![],
+        Some(Subscription::Adapter {
+            stream_id: "term-attach-1".to_owned(),
+            cursor: 0,
+        }),
+        0,
+        None,
+    );
+    table.queue_adapter_frames("m1", vec![json!({"type":"snapshot"})], 0);
+    assert_eq!(
+        decode(&table.poll(&["m1".to_owned()])).len(),
+        0,
+        "a reply at the slot is stale"
+    );
+    table.queue_adapter_frames("m1", vec![json!({"type":"snapshot"})], 0);
+    assert_eq!(
+        table.adapter_poll_frames("m1").map(|frames| frames.len()),
+        Some(0),
+        "the stale batch was not queued"
+    );
+    // A reply past the slot queues and advances the slot.
+    table.queue_adapter_frames("m1", vec![json!({"type":"output"})], 2);
+    let frames = decode(&table.poll(&["m1".to_owned()]));
+    assert_eq!(frames.len(), 1, "the fresh batch lands");
+    assert_eq!(frames[0]["value"]["type"], "output");
+    // And a later reply at the old watermark is stale again.
+    table.queue_adapter_frames("m1", vec![json!({"type":"output"})], 2);
+    assert_eq!(decode(&table.poll(&["m1".to_owned()])).len(), 0);
+}
+
+#[test]
+fn an_adapter_stream_ending_is_terminated_and_the_uplink_uses_the_tail_id() {
+    // The uplink probe answers the domain tail (`term-attach-…`), never the
+    // mux uuid the browser minted; the adapter tail's identity is what the
+    // deposit face validates against.
+    let mut table = StreamTable::new();
+    table.open(
+        "m2",
+        vec![],
+        Some(Subscription::Adapter {
+            stream_id: "term-attach-9".to_owned(),
+            cursor: 0,
+        }),
+        0,
+        None,
+    );
+    assert!(table.is_adapter_stream("m2"));
+    assert_eq!(
+        table.adapter_tail_stream_id("m2").as_deref(),
+        Some("term-attach-9")
+    );
+    assert_eq!(table.adapter_tail_stream_id("ghost"), None);
+}

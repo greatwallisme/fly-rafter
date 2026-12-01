@@ -24,12 +24,18 @@
     "vitest": "^4.1.11"
   },
   "dependencies": {
+    "@fortune-sheet/core": "1.0.4",
+    "@fortune-sheet/react": "1.0.4",
     "@shikijs/langs": "^4.6.0",
     "@tanstack/react-virtual": "^3.14.31",
     "@types/diff": "^7.0.2",
+    "@types/papaparse": "^5.5.2",
     "anser": "^2.3.5",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
+    "exceljs": "4.4.0",
+    "fast-xml-parser": "5.11.1",
+    "fflate": "^0.8.3",
     "immer": "^10.2.0",
     "katex": "^0.18.10",
     "mdast-util-from-markdown": "^2.1.0",
@@ -44,8 +50,11 @@
     "micromark-util-sanitize-uri": "^2.0.1",
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.3",
+    "papaparse": "5.7.0",
+    "pdfjs-dist": "6.3.289",
     "shiki": "^4.6.0",
     "simple-icons": "^16.39.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zustand": "^5.1.0"
   },
   "overrides": {

@@ -122,11 +122,17 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
   }), [])
 
   // The attach generation loop: reopen on flip, recover from the list
-  // (never a duplicate create).
+  // (never a duplicate create). The attach binds to the tab's IDENTITY: its
+  // deps carry the tab id, not the `activeTab` object — `consumeFrame` folds
+  // every info update into `tabs`, and an object dep here would abort and
+  // reopen the stream on each of those (a self-abort loop that outran the
+  // snapshot on every generation).
+  const activeTabId = activeTab?.id
+  const activeInfo = activeTab?.info
   useEffect(() => {
-    if (streams === undefined || activeTab === undefined || activeTab.info === undefined) return
+    if (streams === undefined || activeTabId === undefined || activeInfo === undefined) return
     const controller = new AbortController()
-    const info = activeTab.info
+    const info = activeInfo
     setScreen('')
     setDisconnected(false)
     setStateLine(zh.connecting)
@@ -140,7 +146,11 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
         )) {
           consumeFrame(frame)
         }
-      } catch {
+      } catch (error) {
+        // The reconnect arm: the screen snapshot recovers the state (the list
+        // → attach discipline), so the error text goes to the console only —
+        // never a fabricated closed state.
+        console.error('[terminal] attach failed:', error)
         setDisconnected(true)
         setStateLine(zh.disconnected)
       }
@@ -170,7 +180,7 @@ export function TerminalPage({ rpc, streams, sessionId }: TerminalPageProps): Re
           break
       }
     }
-  }, [streams, activeTab, sessionId, uplink])
+  }, [streams, activeTabId, sessionId, uplink])
 
   // Autoscroll the plain-text screen on append.
   useEffect(() => {

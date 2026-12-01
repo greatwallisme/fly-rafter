@@ -44,3 +44,24 @@ export function GetStartedDialog(props: {
     </OnboardingModal>
   )
 }
+
+/** The persisted dismissal key (the dsh onboarding-state equivalent). */
+export const GET_STARTED_DISMISSED_KEY = 'fr.get-started.dismissed'
+
+/** Whether the reader already dismissed the dialog in any earlier session. */
+export function getStartedDismissedPersisted(): boolean {
+  try {
+    return localStorage.getItem(GET_STARTED_DISMISSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Persist a dismissal (both arms: Add API Key and close). */
+export function dismissGetStarted(): void {
+  try {
+    localStorage.setItem(GET_STARTED_DISMISSED_KEY, '1')
+  } catch {
+    // Storage failures only skip persistence; the dialog stays shown next boot.
+  }
+}

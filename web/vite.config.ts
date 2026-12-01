@@ -1,5 +1,34 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { readFileSync, readdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+
+// The PDF.js runtime's binary resources (cmaps, standard fonts, image-decoder
+// wasm) inlined as base64 at build time — the dsh ui-sidebar-documentpreview
+// strategy: BinaryDataFactory resolves every resource from this map, so a
+// preview never touches the network. The map is only read when a PDF opens.
+function pdfAssets(): string {
+  const require = createRequire(import.meta.url)
+  const root = dirname(require.resolve('pdfjs-dist/package.json'))
+  return JSON.stringify(Object.fromEntries([
+    ['cMapUrl', 'cmaps'], ['standardFontDataUrl', 'standard_fonts'], ['wasmUrl', 'wasm'],
+  ].map(([kind, directory]) => [kind, Object.fromEntries(
+    readdirSync(join(root, directory)).filter(name => !name.startsWith('LICENSE')).sort()
+      .map(name => [name, readFileSync(join(root, directory, name)).toString('base64')]),
+  )])))
+}
+
+// The excel parser Worker and the pdf.js worker ship as plain text via `?raw`
+// imports, matching the dsh bundle's explicit-worker strategy (no loader-module
+// dependency, one disposable Worker per document). A dev-only guard keeps the
+// base64 map out of `vite dev` startup cost.
+const pdfAssetDefine = (): Plugin => ({
+  name: 'fr-pdfjs-assets',
+  config() {
+    return { define: { __DSH_PDFJS_ASSETS__: pdfAssets() } }
+  },
+})
 
 // Vendor packages split into their own chunk (the dsh apps/web strategy): the
 // markdown parse pipeline, the math renderer, and the syntax highlighter are
@@ -53,7 +82,13 @@ function npmPackageOf(id: string): string | undefined {
 // (dsh apps/web base './' judgement, appendix v3 §10).
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), pdfAssetDefine()],
+  worker: {
+    // The documentpreview parser worker ships as its own classic bundle (the
+    // dsh tsdown shape: one IIFE per worker, no ESM import resolution needed
+    // inside the worker scope).
+    format: 'iife',
+  },
   build: {
     // The worker-free client targets es2022 like dsh apps/web.
     target: 'es2022',

@@ -42,11 +42,19 @@ export interface RemoteStreamFailure {
   readonly details: Record<string, unknown>
 }
 
-/** One logical stream frame sent from the host. */
+/** One logical stream frame sent from the host. The terminal frames
+ * (`snapshot`/`output`/`state`/`ack`/`retained`) ride the W4-c attach and
+ * retain adapters verbatim (dsh terminal-frames); `item`/`error`/`end`
+ * cover every other stream. */
 export type RemoteStreamServerMessage =
   | { readonly type: 'item', readonly streamId: string, readonly value?: unknown }
   | { readonly type: 'error', readonly streamId: string, readonly error: RemoteStreamFailure }
   | { readonly type: 'end', readonly streamId: string }
+  | { readonly type: 'snapshot', readonly streamId: string, readonly sequence: number, readonly screen: string, readonly info: unknown, readonly writable: boolean }
+  | { readonly type: 'output', readonly streamId: string, readonly sequence: number, readonly data: string }
+  | { readonly type: 'state', readonly streamId: string, readonly info: unknown, readonly writable: boolean }
+  | { readonly type: 'ack', readonly streamId: string, readonly sequence: number, readonly refusal?: 'read-only' | 'not-running' }
+  | { readonly type: 'retained', readonly streamId: string }
 
 /**
  * Parse and validate one browser-to-host text message.
@@ -100,6 +108,25 @@ export function parseRemoteStreamServerMessage(text: string): RemoteStreamServer
       && typeof value.error.code === 'string'
       && typeof value.error.message === 'string'
       && isRecord(value.error.details)) {
+      return value as unknown as RemoteStreamServerMessage
+    }
+    // The W4-c terminal frames (the attach/retain adapters' wire; the
+    // `info`/`writable` fields are the dsh `WebTerminalInfo` view — the
+    // terminal page re-validates what it consumes).
+    if ((value.type === 'snapshot' || value.type === 'state')
+      && validId(value.streamId)
+      && typeof value.sequence === 'number'
+      && typeof value.screen === 'string'
+      && typeof value.writable === 'boolean') {
+      return value as unknown as RemoteStreamServerMessage
+    }
+    if (value.type === 'output' && validId(value.streamId) && typeof value.sequence === 'number' && typeof value.data === 'string') {
+      return value as unknown as RemoteStreamServerMessage
+    }
+    if (value.type === 'ack' && validId(value.streamId) && typeof value.sequence === 'number') {
+      return value as unknown as RemoteStreamServerMessage
+    }
+    if (value.type === 'retained' && validId(value.streamId)) {
       return value as unknown as RemoteStreamServerMessage
     }
     throw new Error('api gateway: invalid Remote stream server message')

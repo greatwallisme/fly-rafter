@@ -7,7 +7,7 @@
  * halves that only meet in a browser.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures/shell'
 import { bootWebHost } from './fixtures/host'
 import { callApi } from './fixtures/api'
 
@@ -16,6 +16,10 @@ test('item 7: the terminal mounts in the right dock', async ({ page }) => {
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    // The roster lists one created session; select it so the dock gate (a
+    // selected session) passes on the corner press.
+    await page.locator('#brandNewSession').click()
+    await expect(page.locator('button.add')).toBeVisible({ timeout: 30_000 })
     // The terminal now lives in the right dock (LEDGER I6), not the center
     // column: the session header's corner control toggles the dock open onto
     // its start page, whose "新终端" capsule opens a terminal tab.

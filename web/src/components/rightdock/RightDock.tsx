@@ -9,7 +9,7 @@
  * split/fullscreen/close controls drive the layout.
  */
 
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { JSX, ReactNode } from 'react'
 import { DockLayout } from '../dockkit/components/DockSurface.tsx'
 import type { DockLabels } from '../dockkit/contract/adapter.ts'
@@ -25,7 +25,8 @@ import type { TerminalStreams } from '../../api/terminal.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
 import { GuideBody } from './guide-body.tsx'
 import { FilesBody } from './files-body.tsx'
-import { DocumentBody } from './document-body.tsx'
+import { DocumentBody, newPdfStoreInstance } from './document-body.tsx'
+import { TabLifetime } from '../documentpreview/tab-lifetime.ts'
 import { PlanPreview, type PlanPreviewDocument } from '../plan/PlanPreview.tsx'
 import { BrowserBody } from './browser-body.tsx'
 import { dockZh, pageTitles } from './dock-labels.ts'
@@ -104,8 +105,35 @@ export function RightDock(props: RightDockProps): JSX.Element {
     () => new DockController({ makeInitialTab: guideTab, makePaneTab: guideTab }),
     [sessionId],
   )
+  // The live PDF view-state store (dsh's per-session PdfStore instance).
+  const pdfStore = useMemo(() => newPdfStoreInstance(), [])
   const snapshot = useSyncExternalStore(dock.subscribe, dock.getSnapshot)
   const state = snapshot.state
+  // Tab-record lifetimes: opened tabs get a signal; closed tabs release theirs
+  // (the dsh occurrence signal contract reduced to fr's tab registry).
+  const tabLifetimes = useRef(new Map<TabId, TabLifetime>())
+  const seenTabIds = useRef(new Set<TabId>())
+  for (const tabId of Object.keys(state.tabs) as TabId[]) {
+    if (!seenTabIds.current.has(tabId)) {
+      seenTabIds.current.add(tabId)
+      tabLifetimes.current.set(tabId, new TabLifetime())
+    }
+  }
+  const tabLifetime = (tabId: TabId): TabLifetime => {
+    const existing = tabLifetimes.current.get(tabId)
+    if (existing !== undefined) return existing
+    const created = new TabLifetime()
+    tabLifetimes.current.set(tabId, created)
+    seenTabIds.current.add(tabId)
+    return created
+  }
+  // A closed tab's lifetime ends (releases PDF page/zoom and any other
+  // retained view state); undo of the close mints a fresh tab id.
+  useEffect(() => {
+    for (const [tabId, lifetime] of tabLifetimes.current) {
+      if (!(tabId in state.tabs) && !lifetime.aborted) lifetime.close()
+    }
+  }, [state.tabs])
 
   // The column is open while this component is mounted; mark it expanded so the
   // kit draws its docked tree (the closed state is App not rendering us).
@@ -166,7 +194,8 @@ export function RightDock(props: RightDockProps): JSX.Element {
       case DOCUMENT_KIND:
         return sessionId === undefined
           ? <div className="rdStatusNote">请先选择会话。</div>
-          : <DocumentBody rpc={rpc} sessionId={sessionId} path={tab.contentId.replace(/^file:/, '')} />
+          : <DocumentBody rpc={rpc} sessionId={sessionId} path={tab.contentId.replace(/^file:/, '')}
+            tabId={tab.id} lifetime={tabLifetime(tab.id)} pdfStore={pdfStore} />
       case PLAN_KIND:
         return <PlanPreview document={planOf(tab.contentId)} />
       case BROWSER_KIND:

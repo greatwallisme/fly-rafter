@@ -7,7 +7,7 @@
  * splitting into a second pane, and collapsing the column.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures/shell'
 import { bootWebHost } from './fixtures/host'
 
 test('right dock: start page doors, files tree, document tab, split, collapse', async ({ page }) => {
@@ -20,9 +20,13 @@ test('right dock: start page doors, files tree, document tab, split, collapse', 
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('#composerInput')).toBeVisible()
 
-    // Open a fresh session so the dock has a workspace root (its cwd).
+    // Open a fresh session so the dock has a workspace root (its cwd). The
+    // attachment add-button only renders once the composer carries a real
+    // sessionId (`attachmentSeat` is undefined on the hero), so it — not the
+    // always-present send button — is the observable that the selection
+    // landed (the race the dock-from-fresh-session flake bit on).
     await page.locator('#brandNewSession').click()
-    await expect(page.locator('#sendBtn')).toBeVisible()
+    await expect(page.locator('button.add')).toBeVisible({ timeout: 30_000 })
 
     // Open the column: the header corner control toggles it open onto the
     // start page.

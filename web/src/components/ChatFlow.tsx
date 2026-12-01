@@ -407,6 +407,7 @@ function TurnErrorRow({ node }: { readonly node: Extract<TimelineNode, { kind: '
   })()
   return (
     <div className="flowItem turnErrorRow" role="status">
+      <span className="stateDot stateDotError turnErrorDot" aria-hidden="true" />
       <div className="turnErrorCopy">
         <span className="turnErrorTitle">{title}</span>
         <span className="turnErrorMessage">{message}</span>
@@ -420,6 +421,7 @@ function TurnErrorRow({ node }: { readonly node: Extract<TimelineNode, { kind: '
 function TurnMaxTokensRow(): JSX.Element {
   return (
     <div className="flowItem turnErrorRow" role="status">
+      <span className="stateDot stateDotWarning turnErrorDot" aria-hidden="true" />
       <div className="turnErrorCopy">
         <span className="turnErrorTitle">{CHAT_LABELS.maxTokens}</span>
         <span className="turnErrorMessage">{CHAT_LABELS.maxTokensHint}</span>

@@ -108,7 +108,9 @@ export function useComposerBase(params: {
   const pressureValue = useProjection(params.sessionId, 'contextPressure')
   const breakdownValue = useProjection(params.sessionId, 'contextBreakdown')
 
-  const permCatalog = usePermissionCatalog(params.rpc, params.sessionId !== undefined)
+  // The permission catalogue is a process-level read (no session needed) and
+  // the chip must open in the hero state too, before any session exists.
+  const permCatalog = usePermissionCatalog(params.rpc, true)
   const modelCatalog = useModelCatalog(params.rpc, params.sessionId)
 
   const permissionOptions = useMemo(
@@ -176,7 +178,9 @@ export function PermissionChip(props: {
   )
 }
 
-/** The model chip + its menu. */
+/** The model chip + its menu. The menu opens on every press and renders an
+ * honest empty row over an empty catalog (the dsh ModelSelect model pane's
+ * `empty.models` face) — a silent no-op would make the chip a dead control. */
 export function ModelChip(props: {
   readonly labelText: string
   readonly options: readonly { readonly provider: string, readonly model: string, readonly name: string }[]
@@ -195,7 +199,7 @@ export function ModelChip(props: {
         <span className="cbChipLabel">{props.labelText}</span>
         <svg className="cbChipChevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-      {open && props.options.length > 0
+      {open
         ? (
             <div className="cbMenu cbMenuEnd" role="menu" aria-label="选择模型">
               {props.options.map((option) => (
@@ -209,6 +213,9 @@ export function ModelChip(props: {
                   {option.name}
                 </button>
               ))}
+              {props.options.length === 0 && (
+                <div className="cbMenuEmpty" role="status">暂无可用模型</div>
+              )}
             </div>
           )
         : null}

@@ -1,27 +1,42 @@
-/** The right dock's document preview (dsh `ui-sidebar-documentpreview`). One
- * file, rendered by the arm its suffix selects: Markdown through the shared
- * `MarkdownText`, an image through `workspaceFiles/readBytes` (base64), an
- * office document through `officeToPdf/render` (a converter-absent deployment
- * answers its structured failure, rendered honestly), everything else as a
- * line-numbered text page through `workspaceFiles/read`. The excel/PDF-direct
- * arms dsh renders with pdfjs/fortune-sheet are Phase 7 reconciliation (the
- * office arm here is the office-to-pdf service, fr's real converter face).
+/** The right dock's document preview (dsh `ui-sidebar-documentpreview`).
+ *
+ * One file, rendered by the arm its suffix selects. The heavy renderers are
+ * the verbatim ports: spreadsheets (xlsx/xls/csv/tsv) parse in a disposable
+ * Worker and render through FortuneSheet; PDFs (including the office-to-pdf
+ * service's output) render through pdf.js with the zoom viewport. A converter
+ * absent deployment still answers the office arm's structured failure
+ * honestly. Everything else is a line-numbered text page; Markdown through the
+ * shared `MarkdownText`; images through `workspaceFiles/readBytes`.
  */
-
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { JSX, ReactNode } from 'react'
 import { MarkdownText } from '../ui-primitives/markdown/MarkdownText.tsx'
 import { MARKDOWN_LABELS } from '../markdown-labels.ts'
 import { workspaceFileRead, workspaceFileReadBytes } from '../../api/workspace.ts'
 import { officeRender } from '../../api/office.ts'
 import type { RpcCaller } from '../../transport/rpc.ts'
+import { LazyExcelBody } from '../documentpreview/excel/LazyExcelBody.tsx'
+import { LazyPdfBody } from '../documentpreview/pdf/LazyPdfBody.tsx'
+import { createPdfStore, type PdfStoreInstance } from '../documentpreview/pdf/store.ts'
+import { retainDocumentTabs, TabLifetime } from '../documentpreview/tab-lifetime.ts'
+import type { TabId } from '../dockkit/contract/types.ts'
 
-/** The document suffixes the office converter renders (fr-office-to-pdf gate). */
-const OFFICE_SUFFIXES = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'])
+/** One live PDF store instance per mount site (the document owner calls create()). */
+export function newPdfStoreInstance(): PdfStoreInstance {
+  return createPdfStore().create()
+}
+
+/** Parser limits (dsh Config.excel defaults). */
+export const EXCEL_LIMITS = { maxBytes: 16 * 1024 * 1024, maxCells: 250_000, timeoutMs: 15_000 } as const
+
+/** Spreadsheet suffixes parsed in the browser (binary workbooks and delimited text). */
+const EXCEL_SUFFIXES = new Set(['xlsx', 'xls', 'csv', 'tsv'])
 /** Image suffixes rendered through the byte-reader. */
 const IMAGE_SUFFIXES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'])
 /** Text/Markdown suffixes highlighted as Markdown. */
 const MARKDOWN_SUFFIXES = new Set(['md', 'markdown', 'mdx'])
+/** Suffixes the office converter renders (the service arm ahead of pdf.js). */
+const OFFICE_SUFFIXES = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'])
 
 /** The lowercased suffix of one path (no dot), or the empty string. */
 function suffixOf(path: string): string {
@@ -44,7 +59,8 @@ type BodyState =
   | { readonly kind: 'markdown', readonly text: string }
   | { readonly kind: 'image', readonly url: string }
   | { readonly kind: 'text', readonly text: string }
-  | { readonly kind: 'office-pdf', readonly url: string }
+  | { readonly kind: 'excel', readonly data: Uint8Array<ArrayBuffer> }
+  | { readonly kind: 'pdf', readonly data: Uint8Array<ArrayBuffer> }
   | { readonly kind: 'failed', readonly message: string }
 
 /** One document preview's props. */
@@ -52,27 +68,42 @@ export interface DocumentBodyProps {
   readonly rpc: RpcCaller
   readonly sessionId: string
   readonly path: string
+  /** The owning dock tab; view state (PDF page/zoom) keys on it. */
+  readonly tabId: TabId
+  /** Ends when the tab closes or the surface tears down. */
+  readonly lifetime: TabLifetime
+  /** The per-session live PDF store instance (one create() per RightDock mount). */
+  readonly pdfStore: PdfStoreInstance
 }
 
-/** Load one document by its suffix arm. */
 /** Load one document by its suffix arm. Exported for the dispatch test. */
 export async function loadDocument(rpc: RpcCaller, sessionId: string, path: string): Promise<BodyState> {
   const suffix = suffixOf(path)
   try {
-    if (IMAGE_SUFFIXES.has(suffix)) {
+    if (EXCEL_SUFFIXES.has(suffix)) {
       const bytes = await workspaceFileReadBytes(rpc, sessionId, path)
-      return { kind: 'image', url: `data:${imageMediaType(suffix)};base64,${bytes.data}` }
+      return { kind: 'excel', data: base64ToBytes(bytes.data) }
+    }
+    if (suffix === 'pdf') {
+      const bytes = await workspaceFileReadBytes(rpc, sessionId, path)
+      return { kind: 'pdf', data: base64ToBytes(bytes.data) }
     }
     if (OFFICE_SUFFIXES.has(suffix)) {
       const result = await officeRender(rpc, sessionId, path)
       if (result.ok) {
-        if (typeof result.url === 'string') return { kind: 'office-pdf', url: result.url }
-        if (typeof result.data === 'string') {
-          return { kind: 'office-pdf', url: `data:application/pdf;base64,${result.data}` }
+        if (typeof result.url === 'string') {
+          const response = await fetch(result.url)
+          if (!response.ok) return { kind: 'failed', message: `Office rendering fetch failed: ${String(response.status)}` }
+          return { kind: 'pdf', data: new Uint8Array(await response.arrayBuffer()) }
         }
+        if (typeof result.data === 'string') return { kind: 'pdf', data: base64ToBytes(result.data) }
         return { kind: 'failed', message: 'Office rendering returned no document.' }
       }
       return { kind: 'failed', message: result.error.message }
+    }
+    if (IMAGE_SUFFIXES.has(suffix)) {
+      const bytes = await workspaceFileReadBytes(rpc, sessionId, path)
+      return { kind: 'image', url: `data:${imageMediaType(suffix)};base64,${bytes.data}` }
     }
     const text = await workspaceFileRead(rpc, sessionId, path)
     return MARKDOWN_SUFFIXES.has(suffix)
@@ -81,6 +112,14 @@ export async function loadDocument(rpc: RpcCaller, sessionId: string, path: stri
   } catch (error) {
     return { kind: 'failed', message: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/** Decode one base64 payload into its bytes (workspaceFileReadBytes' wire form). */
+function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(data)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
 }
 
 /** The line-numbered text page (the dsh text arm's reading discipline). */
@@ -103,8 +142,15 @@ function TextPage({ text }: { readonly text: string }): JSX.Element {
 }
 
 /** The document preview body. */
-export function DocumentBody({ rpc, sessionId, path }: DocumentBodyProps): JSX.Element {
+export function DocumentBody({ rpc, sessionId, path, tabId, lifetime, pdfStore }: DocumentBodyProps): JSX.Element {
   const [state, setState] = useState<BodyState>({ kind: 'loading' })
+  const scrollportRef = useRef<HTMLElement | null>(null)
+  const retainTab = useMemo(() => {
+    const retain = retainDocumentTabs()
+    return (id: TabId, signal: AbortSignal): void => {
+      retain(id, signal, () => { pdfStore.actions.forget(id) })
+    }
+  }, [pdfStore])
   useEffect(() => {
     let live = true
     setState({ kind: 'loading' })
@@ -127,10 +173,17 @@ export function DocumentBody({ rpc, sessionId, path }: DocumentBodyProps): JSX.E
     case 'image':
       body = <div className="rdDocImage" data-doc-arm="image"><img src={state.url} alt={name} /></div>
       break
-    case 'office-pdf':
-      body = <div className="rdDocFrame" data-doc-arm="pdf"><iframe title={name} src={state.url} /></div>
+    case 'excel':
+      body = <LazyExcelBody data={state.data} path={path} limits={EXCEL_LIMITS} />
+      break
+    case 'pdf':
+      body = <LazyPdfBody
+        data={state.data} tabId={tabId} signal={lifetime.signal}
+        store={pdfStore} retainTab={retainTab}
+        scrollportRef={(node: HTMLElement | null) => { scrollportRef.current = node }} />
       break
     case 'text':
+
       body = <TextPage text={state.text} />
       break
   }
