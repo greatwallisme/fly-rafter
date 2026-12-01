@@ -13,6 +13,7 @@ import type { QuestionCardState } from '../../state/app-store.ts'
 import { QuestionComposer } from './QuestionComposer.tsx'
 import {
   PendingQuestion,
+  createWaterfallRequest,
   type QuestionDraftActionFace,
   type QuestionTranslator,
 } from './contract/slots.ts'
@@ -64,6 +65,12 @@ export function QuestionSeat(props: {
   readonly openPlan: (callId: string) => void
   /** Open a temporary review document (a review with no logged call). */
   readonly openTemporaryPlan: (document: { title: string; markdown: string }) => void
+  /** Resolve the callId of this request from the `userQuestions` projection
+   * (the active row whose questions match); undefined for a blocking request. */
+  readonly resolveCallId: (questions: readonly AskUserQuestionItem[]) => string | undefined
+  /** Open one foreground wait and resolve its `remainingMs` (undefined when the
+   * wait is not live — a blocking call). */
+  readonly attachWait: (callId: string) => Promise<number | undefined>
 }): ReactNode {
   const card = [...props.cards].reverse().find((row) => row.settled === undefined)
   const eventId = card?.eventId
@@ -92,6 +99,8 @@ export function QuestionSeat(props: {
         onAnswer={props.onAnswer}
         openPlan={props.openPlan}
         openTemporaryPlan={props.openTemporaryPlan}
+        resolveCallId={props.resolveCallId}
+        attachWait={props.attachWait}
       />
 }
 
@@ -104,6 +113,8 @@ function QuestionComposerSeat(props: {
   readonly eventId: string | undefined
   readonly openPlan: (callId: string) => void
   readonly openTemporaryPlan: (document: { title: string; markdown: string }) => void
+  readonly resolveCallId: (questions: readonly AskUserQuestionItem[]) => string | undefined
+  readonly attachWait: (callId: string) => Promise<number | undefined>
 }): ReactNode {
   const snapshot = useSyncExternalStore(props.carrier.subscribe, props.carrier.snapshot)
   const card = props.carrier
@@ -114,6 +125,23 @@ function QuestionComposerSeat(props: {
     if (eventId === undefined) return
     card.attachSubmit((answer) => onAnswer(eventId, answer.answers))
   }, [card, eventId, onAnswer])
+  const { resolveCallId, attachWait } = props
+  // The foreground wait (the dsh `attachWait` claim): resolve this card's call
+  // from the `userQuestions` projection, then open its wait to seed the
+  // countdown deadline. A blocking request has no call and keeps the silent
+  // wait the composer already renders.
+  useEffect(() => {
+    const callId = resolveCallId(card.questions)
+    if (callId === undefined) return
+    const controller = new AbortController()
+    let settled = false
+    void attachWait(callId).then((remainingMs) => {
+      if (settled || controller.signal.aborted || remainingMs === undefined) return
+      const channel = createWaterfallRequest(Date.now() + remainingMs, controller.signal, () => {}).channel
+      card.attachWaterfall(channel)
+    })
+    return () => { settled = true; controller.abort() }
+  }, [card, resolveCallId, attachWait])
   const t: QuestionTranslator = questionT
   // A plan-review request opens its plan in the right dock automatically (the
   // dsh `PlanReviewOpen` auto-open arm); the panel's action slot carries the

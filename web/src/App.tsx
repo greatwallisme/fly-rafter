@@ -49,6 +49,7 @@ import { WelcomeNotice, welcomeAcknowledged } from './components/firstrun/Welcom
 import { GetStartedDialog } from './components/firstrun/GetStartedDialog.tsx'
 import type { TimelineState } from './state/app-store.ts'
 import type { SessionEventLike } from './api/stream.ts'
+import { attachWaitRemainingMs } from './api/user-questions.ts'
 import type { JobListFrame, JobFollowFrame, JobStreams } from './api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from './api/terminal.ts'
 import { projectionStores } from './state/projections.ts'
@@ -192,6 +193,13 @@ export function App(): JSX.Element {
   // The conversation header tab (Chat / Trajectory; only meaningful while the
   // conversation panel is the active face).
   const [conversationTab, setConversationTab] = useState('chat')
+  // A one-shot trajectory focus request from a tool card's inspect action (the
+  // dsh `openView('trajectory', callId)`).
+  const [trajectoryFocus, setTrajectoryFocus] = useState<string | null>(null)
+  const onInspectCall = useCallback((callId: string) => {
+    setTrajectoryFocus(callId)
+    setConversationTab('trajectory')
+  }, [])
   // The right dock's open flag (the dsh right column hosting the terminal,
   // LEDGER I). It renders only while a conversation is open.
   const [dockOpen, setDockOpen] = useState(false)
@@ -797,6 +805,35 @@ export function App(): JSX.Element {
     }
   }, [])
 
+  // The question card's foreground-wait face (dsh `attachWait`): resolve this
+  // request's call from the `userQuestions` projection (active row whose
+  // questions match) and open its wait for the remaining deadline.
+  const questionProjection = useProjection(selectedId, 'userQuestions')
+  const resolveQuestionCallId = useCallback((questions: readonly { id: string; question: string }[]): string | undefined => {
+    if (typeof questionProjection !== 'object' || questionProjection === null) return undefined
+    const active = (questionProjection as { active?: unknown }).active
+    if (!Array.isArray(active)) return undefined
+    const signature = questions.map((item) => item.id).join('\u0000')
+    for (const row of active) {
+      if (typeof row !== 'object' || row === null) continue
+      const candidate = row as { callId?: unknown; questions?: unknown }
+      if (typeof candidate.callId !== 'string' || !Array.isArray(candidate.questions)) continue
+      const ids = candidate.questions.map((q) => (typeof q === 'object' && q !== null ? String((q as { id?: unknown }).id ?? '') : '')).join('\u0000')
+      if (ids === signature) return candidate.callId
+    }
+    return undefined
+  }, [questionProjection])
+  const attachQuestionWait = useCallback(async (callId: string): Promise<number | undefined> => {
+    const client = clientRef.current
+    if (client === undefined || selectedId === undefined) return undefined
+    const controller = new AbortController()
+    try {
+      return await attachWaitRemainingMs(client.mux, selectedId, callId, controller.signal)
+    } finally {
+      controller.abort()
+    }
+  }, [selectedId])
+
   const attachmentSeat = selectedId === undefined || registry === undefined
     ? undefined
     : {
@@ -1149,7 +1186,7 @@ export function App(): JSX.Element {
                   <div className="body">
                     <div className="scrollBody" data-conversation-scroll="" id="convScroll">
                       {conversationTab === 'trajectory'
-                        ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} />
+                        ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} viewRequest={trajectoryFocus === null ? null : { view: 'trajectory', focus: trajectoryFocus }} onViewRequestConsumed={() => { setTrajectoryFocus(null) }} />
                         : showHero
                           ? <HeroShell cwd={selectedRow?.cwd} modeLabel={headerMode} />
                           : (
@@ -1162,6 +1199,7 @@ export function App(): JSX.Element {
                                   actions={messageActions}
                                   loadImage={imageResolver.loadImage}
                                   turnFoot={turnFoot}
+                                  onInspectCall={onInspectCall}
                                 />
                                 <div className="toBottomSlot" id="toBottomSlot" hidden>
                                   <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
@@ -1181,6 +1219,8 @@ export function App(): JSX.Element {
                         cards={state.questions}
                         onAnswer={answerQuestion}
                         openPlan={openPlan}
+                        resolveCallId={resolveQuestionCallId}
+                        attachWait={attachQuestionWait}
                         openTemporaryPlan={(document) => {
                           setTemporaryPlan(document)
                           setDockOpen(true)

@@ -34,6 +34,11 @@ export interface TrajectoryPaneProps {
   readonly imageResolver: ImageResolver
   /** Loads one older history page (the `session/page` walk back). */
   readonly loadOlder: () => Promise<boolean>
+  /** A one-shot trajectory focus request from the Chat inspect action (the dsh
+   * `openView('trajectory', callId)`); null when none is pending. */
+  readonly viewRequest: { readonly view: string; readonly focus: string } | null
+  /** Acknowledge a consumed focus request. */
+  readonly onViewRequestConsumed: () => void
 }
 
 /** Bridge fr's sync image resolver to the dsh async + cache-peek loader. */
@@ -65,13 +70,10 @@ function renderImages(resolver: ImageResolver, owner: MessageImagesOwnerProps): 
 }
 
 /** The Trajectory pane: the ported dsh view over fr's session data. */
-export function TrajectoryPane({ events, frames, hasMore, imageResolver, loadOlder }: TrajectoryPaneProps): JSX.Element {
+export function TrajectoryPane({ events, frames, hasMore, imageResolver, loadOlder, viewRequest, onViewRequestConsumed }: TrajectoryPaneProps): JSX.Element {
   const durationStore = useMemo(() => createTrajectoryDurationStore(), [])
   const actualDuration = useSyncExternalStore(durationStore.subscribe, durationStore.getSnapshot)
-  // fr has no cross-view inspect entry point into the trajectory, so no focus
-  // request is ever addressed here; the arm stays honest (null) rather than
-  // wiring a dead inspection path.
-  const [viewRequest, setViewRequest] = useState<{ readonly view: string; readonly focus: string } | null>(null)
+
   const [loadingOlder, setLoadingOlder] = useState(false)
   const snapshot = useMemo<TrajectorySnapshot>(() => buildTrajectorySnapshot(events, frames), [events, frames])
   const snapshotRef = useRef(snapshot)
@@ -102,7 +104,7 @@ export function TrajectoryPane({ events, frames, hasMore, imageResolver, loadOld
       loadImage={loader}
       setActualDuration={(next) => { durationStore.set(next) }}
       viewRequest={viewRequest}
-      completeViewRequest={() => { setViewRequest(null) }}
+      completeViewRequest={onViewRequestConsumed}
       renderSlot={(name, owner) => (name === 'conversation.trajectory.images' ? renderImages(imageResolver, owner) : null)}
       t={trajectoryT}
     />

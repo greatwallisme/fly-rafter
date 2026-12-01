@@ -48,6 +48,8 @@ export interface ChatFlowProps {
   /** Domain footer cards for a turn's foot (the delivered-files seat). Rendered
    * right after the turn-tail row; absent turns render nothing. */
   readonly turnFoot?: ((turn: number) => JSX.Element | null) | undefined
+  /** Open the trajectory viewing one tool call's record (the dsh `inspectCall`). */
+  readonly onInspectCall?: ((callId: string) => void) | undefined
 }
 
 /** The first non-empty line of a text (the collapsed reasoning summary). */
@@ -464,10 +466,11 @@ function TurnTailRow({ node, onBranch, branchUnavailable }: {
 
 /** One tool-call card (the dsh `ToolCallTree` port): the keyed toolview for the
  * call's wire name, with its dispatched child calls nested underneath. */
-function ToolNodeRow({ node, cwd, loadImage }: {
+function ToolNodeRow({ node, cwd, loadImage, inspectCall }: {
   readonly node: Extract<TimelineNode, { kind: 'tool' }>
   readonly cwd: string | undefined
   readonly loadImage: ChatFlowProps['loadImage']
+  readonly inspectCall: ChatFlowProps['onInspectCall']
 }): JSX.Element {
   return (
     <div className="flowItem toolRoot">
@@ -475,6 +478,7 @@ function ToolNodeRow({ node, cwd, loadImage }: {
         block={node.block}
         chrome={{
           cwd,
+          inspectCall,
           resolveImage: loadImage === undefined
             ? undefined
             : (attachment) => loadImage(attachment),
@@ -499,6 +503,7 @@ function renderNode(node: TimelineNode, ctx: {
   readonly loadImage: ChatFlowProps['loadImage']
   readonly cwd: ChatFlowProps['cwd']
   readonly onBranch: ChatFlowProps['onBranch']
+  readonly onInspectCall: ChatFlowProps['onInspectCall']
   readonly isClosingAnswer: boolean
   readonly hideReasoning: boolean
   readonly branchUnavailable: boolean
@@ -513,7 +518,7 @@ function renderNode(node: TimelineNode, ctx: {
     case 'system-prompt': return <SystemPromptRow node={node} />
     case 'assistant-step':
       return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} />
-    case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} />
+    case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} inspectCall={ctx.onInspectCall} />
     case 'command': return <CommandRow node={node} />
     case 'manual-compaction': return <CompactionRow node={node} />
     case 'compaction': return <CompactionRow node={node} />
@@ -617,6 +622,7 @@ export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Elemen
                   loadImage: props.loadImage,
                   cwd: props.cwd,
                   onBranch: props.onBranch,
+                  onInspectCall: props.onInspectCall,
                   isClosingAnswer: closingAnswers.has(node.key),
                   hideReasoning: row.turn !== undefined && foldableTurns.has(row.turn)
                     && !openTurns.has(row.turn) && closingAnswers.has(node.key),
