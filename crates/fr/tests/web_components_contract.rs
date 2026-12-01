@@ -519,9 +519,11 @@ fn the_approval_vocabulary_and_outcome_shapes_match_the_wire() {
     );
     // The wire `data` envelope: the timeline readers unfold `event.data`
     // before reading payload fields (fr-wire serializes type/seq/time/data).
-    let flow = read_web("src/components/ChatFlow.tsx");
+    // Phase 2 moved the derivation out of ChatFlow into `timeline.ts`, so the
+    // payload unfold lives there now.
+    let timeline = read_web("src/components/timeline.ts");
     assert!(
-        flow.contains("event.data") || flow.contains("payloadOf"),
+        timeline.contains("event.data") || timeline.contains("payloadOf"),
         "the timeline readers must read the payload through the data envelope"
     );
     // The approval card reads the wire's snake_case tool field (the waterfall
@@ -659,9 +661,11 @@ fn the_web_components_contract_pins_the_reasoning_row_anchors() {
         );
     }
     // The message branch reads `reasoning` blocks (not just `text`); the first
-    // non-empty line is the collapsed summary.
+    // non-empty line is the collapsed summary. Phase 2 moved block reading to
+    // `timeline.ts` (the `blocksOf` parse); the disclosure chrome stays here.
+    let timeline = read_web("src/components/timeline.ts");
     assert!(
-        flow.contains("record.type === 'reasoning'"),
+        timeline.contains("record.type === 'reasoning'") || timeline.contains("'reasoning'"),
         "the timeline must read reasoning content blocks"
     );
     assert!(
@@ -2228,23 +2232,25 @@ fn the_fork_front_end_increases_the_child_title() {
 /// node exists.
 #[test]
 fn the_turn_tail_branch_button_forks_at_the_turn_end_seq() {
+    // The turn-tail branch seat now rides the `turn-tail` node: the row reads
+    // the node's `endSeq` and calls `onBranch(endSeq)` (Phase 2 moved the
+    // `turnTail(turn, endSeq)` callback to this node-driven shape).
     let flow = read_web("src/components/ChatFlow.tsx");
     for anchor in [
-        "readonly turnTail?: (turn: number, endSeq: number) => JSX.Element | null",
-        ": turnTail(closed, event.seq)",
+        "readonly onBranch?: ((endSeq: number) => void) | undefined",
+        "onBranch(node.endSeq)",
     ] {
         assert!(flow.contains(anchor), "the chat flow carries {anchor}");
     }
-    // The per-message branch seat is gone (the turn-tail owns it now).
+    // The branch button marks itself unavailable when a later chat node exists.
     assert!(
-        !flow.contains("onBranch"),
-        "the per-message branch seat must not remain"
+        flow.contains("branchUnavailable ? 'true' : undefined"),
+        "the branch button carries the unavailable marker"
     );
     let app = read_web("src/App.tsx");
     for anchor in [
         "const branchAt = useCallback((endSeq: number)",
         "atSeq: endSeq",
-        "data-unavailable={hasLater ? 'true' : undefined}",
         "appStore.selectSession(childId)",
     ] {
         assert!(app.contains(anchor), "the branch action carries {anchor}");

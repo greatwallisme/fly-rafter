@@ -47,6 +47,89 @@ export const TURN_SSE = [
 export const TITLE_REJECTION = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
 /**
+ * The first turn of a tool round: one `tool_use` block naming `bash` with a
+ * description the Tool card renders as its summary, and stop_reason `tool_use`.
+ */
+export const TOOL_USE_SSE = [
+  ': ping',
+  '',
+  'event: message_start',
+  'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}',
+  '',
+  'event: content_block_start',
+  'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_e2e_bash","name":"bash","input":{}}}',
+  '',
+  'event: content_block_delta',
+  'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"command\\":\\"echo E2E_TOOL_CARD\\",\\"description\\":\\"Render the bash tool card\\"}"}}',
+  '',
+  'event: content_block_stop',
+  'data: {"type":"content_block_stop","index":0}',
+  '',
+  'event: message_delta',
+  'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}',
+  '',
+  'event: message_stop',
+  'data: {"type":"message_stop"}',
+  '',
+  '',
+].join('\n')
+
+/** The answer turn that closes a tool round (served after the tool result). */
+export const TOOL_ANSWER_SSE = [
+  ': ping',
+  '',
+  'event: message_start',
+  'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}',
+  '',
+  'event: content_block_start',
+  'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+  '',
+  'event: content_block_delta',
+  'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"tool round complete"}}',
+  '',
+  'event: content_block_stop',
+  'data: {"type":"content_block_stop","index":0}',
+  '',
+  'event: message_delta',
+  'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}',
+  '',
+  'event: message_stop',
+  'data: {"type":"message_stop"}',
+  '',
+  '',
+].join('\n')
+
+/**
+ * The first turn of a skill round: one `tool_use` naming `skill` with its name
+ * argument. A skill load needs no approval (it reads skill files), so the call
+ * executes and settles under the web default preset, exercising the real
+ * dispatch → keyed-row → rendered-card path end to end.
+ */
+export const SKILL_USE_SSE = [
+  ': ping',
+  '',
+  'event: message_start',
+  'data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}',
+  '',
+  'event: content_block_start',
+  'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_e2e_skill","name":"skill","input":{}}}',
+  '',
+  'event: content_block_delta',
+  'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"name\\":\\"pdf-export\\"}"}}',
+  '',
+  'event: content_block_stop',
+  'data: {"type":"content_block_stop","index":0}',
+  '',
+  'event: message_delta',
+  'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}',
+  '',
+  'event: message_stop',
+  'data: {"type":"message_stop"}',
+  '',
+  '',
+].join('\n')
+
+/**
  * A one-text-block turn whose answer is `answer` (so a test can stream Markdown
  * and assert the rendered elements). The reasoning block is omitted so the
  * assertion targets the answer body alone.
@@ -93,6 +176,12 @@ export interface MockProvider {
 export interface MockProviderOptions {
   /** The turn SSE body to serve; defaults to the built-in script. */
   readonly sse?: string
+  /**
+   * A per-turn SSE sequence: request N serves `turnSses[N]` (the last entry
+   * repeats). Overrides `sse`. Used to script a tool round — a first turn that
+   * emits a `tool_use` block, then a turn that answers the tool result.
+   */
+  readonly turnSses?: readonly string[]
 }
 
 /** Whether one captured request head is the auxiliary title request. */
@@ -110,6 +199,7 @@ function isTitleRequest(head: string): boolean {
  */
 export function startMockProvider(options: MockProviderOptions = {}): Promise<MockProvider> {
   const sse = options.sse ?? TURN_SSE
+  const turnSses = options.turnSses
   let turns = 0
   const server: Server = createServer((request, response: ServerResponse) => {
     let buffered = ''
@@ -123,12 +213,15 @@ export function startMockProvider(options: MockProviderOptions = {}): Promise<Mo
         response.end()
         return
       }
+      const body = turnSses === undefined
+        ? sse
+        : turnSses[Math.min(turns, turnSses.length - 1)] ?? sse
       turns += 1
       response.writeHead(200, {
         'content-type': 'text/event-stream',
         connection: 'close',
       })
-      response.end(sse)
+      response.end(body)
     })
   })
   return new Promise((resolve, reject) => {

@@ -875,3 +875,197 @@ body[data-ds-dark-theme] .planCardIcon {
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
 }
+
+/* ---------- 时间线 15 类节点（LEDGER E） ---------- */
+/* 逐值来源：ui-chat/src/client/chat/{TurnProcessNodeView,TurnTriggerNodeView,SystemPromptRow,
+   MessageItem,CompactionItem,ModelRetryItem}.tsx 与对应 *.module.css。 */
+
+/* turn-process 折叠控制行（Completed in Ns ⌄） */
+.turnProcessRow {
+  display: flex;
+  align-items: center;
+}
+
+.turnProcessControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: calc(24px + var(--dsh-content-font-delta, 0px));
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  cursor: pointer;
+}
+
+.turnProcessControl:disabled {
+  cursor: default;
+}
+
+.turnProcessControl:hover:not(:disabled) {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.turnProcessLabel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.turnProcessNumber {
+  font: var(--dsw-font-markdown-code-block-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.turnProcessChevron {
+  width: 14px;
+  height: 14px;
+  transition: transform 120ms ease;
+}
+
+.turnProcessControl[data-open] .turnProcessChevron {
+  transform: rotate(180deg);
+}
+
+/* context 注入 / system prompt / turn trigger / compaction / retry / error */
+.contextRow,
+.systemPromptRow,
+.turnTriggerRow,
+.compactionRow,
+.modelRetryRow,
+.commandRow {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.contextSource {
+  margin-left: 6px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.contextBodyFrame,
+.systemPromptBody {
+  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+  min-width: 0;
+}
+
+.opaqueBody {
+  margin: 0;
+  max-height: 141px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-fill-tertiary, rgba(127, 127, 127, 0.08));
+  font: var(--dsw-font-markdown-code-block-small);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turnTriggerHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.turnTriggerTime {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.turnTriggerBody {
+  padding: 4px 0 4px 2px;
+}
+
+.turnTriggerExplanation {
+  margin: 0 0 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
+.commandCard {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-fill-tertiary, rgba(127, 127, 127, 0.08));
+  font: var(--dsw-font-markdown-code-block-small);
+}
+
+.commandArgs {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.commandOutcome {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.compactionButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: calc(24px + var(--dsh-content-font-delta, 0px));
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  cursor: pointer;
+}
+
+.compactionButton:disabled {
+  cursor: default;
+}
+
+.compactionTitle {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.compactionSummary {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.compactionBody {
+  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modelRetryRow {
+  gap: 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
+.modelRetryStatus {
+  font-variant-numeric: tabular-nums;
+}
+
+.modelRetryRow[data-active] .modelRetryStatus {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modelRetryDetailLabel {
+  margin-right: 4px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.turnUsagePill {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  white-space: nowrap;
+}
+
+.turnTriggerContent {
+  margin-top: 4px;
+}

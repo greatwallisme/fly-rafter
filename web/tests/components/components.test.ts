@@ -241,7 +241,11 @@ describe('component rendering (renderToStaticMarkup)', () => {
         { seq: 3, time: 4, type: 'mystery/event' },
       ],
       hasMore: false,
-      assistant: [{ type: 'start' as const, attemptId: 'a' }],
+      // A live attempt after a block-start keeps the running shimmer visible.
+      assistant: [
+        { type: 'start' as const, attemptId: 'a', revision: 1, turn: 1, step: 1 },
+        { type: 'chunk' as const, attemptId: 'a', revision: 2, index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+      ],
       terminal: undefined,
     }
     const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
@@ -251,7 +255,9 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(markup).toContain('hello')
     expect(markup).toContain('toolRoot')
     expect(markup).toContain('read')
-    expect(markup).toContain('data-skipped-type="mystery/event"')
+    // An unknown event type renders an explicit unknown-surface row, never a
+    // silent skip and never a fabricated card.
+    expect(markup).toContain('未知 surface 事件：mystery/event')
     expect(markup).toContain('shimmer')
   })
 

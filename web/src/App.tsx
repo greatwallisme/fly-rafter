@@ -788,47 +788,22 @@ export function App(): JSX.Element {
     }).catch(() => {})
   }, [scheduleRpc, refreshSessions])
 
-  // The turn-tail deliverable lookup (W5-e-3): the timeline's presented and
-  // changed-files events grouped by turn, so the seat under a `turn/end` row
-  // renders that turn's deliveries. Recomputed only when the event list
-  // changes; a session without a deliveries event yields no tail.
+  // The turn-footer deliverable seat (W5-e-3): the timeline's presented and
+  // changed-files events grouped by turn, so each turn's tail renders that
+  // turn's deliveries under its answer. The branch action and usage pill are
+  // owned by the ChatFlow turn-tail row; this seat carries only the domain
+  // cards the timeline node set does not.
   const turnDeliverables = useMemo(
     () => new Map(turnDeliverablesOf(selectedTimeline.events).map((row) => [row.turn, row])),
     [selectedTimeline.events],
   )
-  const turnTail = useCallback((turn: number, endSeq: number): JSX.Element | null => {
+  const turnFoot = useCallback((turn: number): JSX.Element | null => {
     if (selectedId === undefined) return null
     const deliverables = turnDeliverables.get(turn)
-    // The branch action sits at the turn's foot and forks at the turn/end seq
-    // (the dsh `forkAt(seq)`); a turn with a later chat node cannot be a fork
-    // point, so it is marked unavailable (the sample's
-    // `.iconAction[data-unavailable='true']`).
-    const hasLater = selectedTimeline.events.some((event) => event.seq > endSeq)
-    return (
-      <>
-        <div className="turnTail">
-          <div className="turnTailActions">
-            <div className="iconActions">
-              <button
-                type="button"
-                className="iconAction"
-                aria-label="在新对话中分支"
-                title="在新对话中分支"
-                data-unavailable={hasLater ? 'true' : undefined}
-                disabled={hasLater}
-                onClick={() => { branchAt(endSeq) }}
-              >
-                <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="4" cy="3.5" r="1.6" /><circle cx="4" cy="11.5" r="1.6" /><circle cx="11" cy="7.5" r="1.6" /><path d="M4 5.1v4.8M5.6 3.6c3 .3 4 1.3 4 3.9" strokeLinecap="round" /></svg>
-              </button>
-            </div>
-          </div>
-        </div>
-        {deliverables === undefined
-          ? null
-          : <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />}
-      </>
-    )
-  }, [selectedId, turnDeliverables, selectedTimeline.events, branchAt])
+    return deliverables === undefined
+      ? null
+      : <TurnDeliverablesCards sessionId={selectedId} deliverables={deliverables} />
+  }, [selectedId, turnDeliverables])
   // The message-feedback surface (W5-e-3): one controller per session binds
   // every assistant message's rating controls, and the surface owns the one
   // dialog. The rpc face is the same connection caller the other slices use.
@@ -1014,9 +989,11 @@ export function App(): JSX.Element {
                         <ChatFlow
                           sessionId={selectedId}
                           timeline={selectedTimeline}
-                          turnTail={turnTail}
+                          cwd={selectedRow?.cwd}
+                          onBranch={branchAt}
                           actions={messageActions}
                           loadImage={imageResolver.loadImage}
+                          turnFoot={turnFoot}
                         />
                   <div className="toBottomSlot" id="toBottomSlot" hidden>
                     <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">

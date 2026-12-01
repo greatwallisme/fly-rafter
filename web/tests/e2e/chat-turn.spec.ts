@@ -11,7 +11,7 @@
 
 import { expect, test } from '@playwright/test'
 import { bootWebHost } from './fixtures/host'
-import { startMockProvider, turnSseOf } from './fixtures/provider'
+import { SKILL_USE_SSE, startMockProvider, TOOL_ANSWER_SSE, turnSseOf } from './fixtures/provider'
 
 // The full turn ran nowhere under `fr --profile web` before W6-f: the web
 // `session.create` carried no route, so the driver died on its own
@@ -44,11 +44,14 @@ test('item 1: a full turn streams in the browser', async ({ page }) => {
     // surface's end state; per-frame assertions belong to the Rust mux
     // probes). The wait budget covers the session create + prompt + stream.
     await expect(page.locator('#convScroll')).toContainText('mocked answer', { timeout: 90_000 })
-    // The scripted SSE carries a thinking block before the answer text; the
-    // timeline must render it as a reasoning disclosure (PRD 18.5 item 3). The
-    // title is the fixed `思考` label; the collapsed summary is the reasoning
-    // text's first line (the scripted `pondering`).
-    await expect(page.locator('#convScroll .reasoningRoot')).toBeVisible({ timeout: 30_000 })
+    // The scripted SSE carries a thinking block before the answer text. The
+    // turn-process fold hides reasoning by default (item 3b opens it), so here
+    // the turn renders a "Completed in" control and the answer body. Opening
+    // the control reveals the reasoning disclosure (title `思考`, summary
+    // `pondering`).
+    await expect(page.locator('#convScroll .turnProcessControl')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#convScroll .turnProcessControl').click()
+    await expect(page.locator('#convScroll .reasoningRoot')).toBeVisible({ timeout: 10_000 })
     await expect(page.locator('#convScroll .reasoningTitle')).toContainText('思考')
     await expect(page.locator('#convScroll .reasoningSummary')).toContainText('pondering')
     expect(provider.turnCount()).toBeGreaterThan(0)
@@ -58,12 +61,46 @@ test('item 1: a full turn streams in the browser', async ({ page }) => {
   }
 })
 
+test('item 3b: the turn-process fold shows Completed in and hides reasoning by default', async ({ page }) => {
+  // A real turn with a reasoning block streams a settled assistant message and
+  // a completed turn/end. The timeline must fold the reasoning into the
+  // turn-process disclosure: a `Completed in Ns` control is present, the answer
+  // text is visible, and the reasoning body is NOT (folded away until the reader
+  // opens the control). This bites the "single bubble, no fold" defect class the
+  // derivation unit tests only model in isolation.
+  const provider = await startMockProvider() // built-in script: a thinking block + a text answer
+  const host = await bootWebHost({
+    env: { DEEPSEEK_API_KEY: 'e2e-key', DEEPSEEK_BASE_URL: provider.baseUrl },
+  })
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#brandNewSession').click()
+    await page.locator('#composerInput').fill('do a folded turn')
+    await page.locator('#sendBtn').click()
+
+    const scroll = page.locator('#convScroll')
+    // The settled answer is visible.
+    await expect(scroll).toContainText('mocked answer', { timeout: 90_000 })
+    // A real turn/end produced the turn-process control.
+    const control = scroll.locator('.turnProcessControl')
+    await expect(control).toBeVisible({ timeout: 30_000 })
+    // The control's label names the work (worked/took), and the turn is
+    // collapsed by default: the reasoning body is NOT rendered.
+    await expect(control).toContainText('已完成')
+    await expect(scroll.locator('.reasoningRoot')).toHaveCount(0)
+
+    // Clicking the control reveals the folded reasoning (the real disclosure).
+    await control.click()
+    await expect(scroll.locator('.reasoningRoot')).toBeVisible({ timeout: 10_000 })
+    await expect(scroll.locator('.reasoningTitle')).toContainText('思考')
+  } finally {
+    await host.stop()
+    await provider.stop()
+  }
+})
+
 test('item 3a: the assistant answer renders as Markdown, not plain text', async ({ page }) => {
-  // The scripted answer carries a heading, bold, a list, and a fenced code
-  // block. The browser must render real elements — an <h1>, a <strong>, a
-  // <ul> with <li>, and a <pre> carrying the code — which a plain-text body
-  // (the pre-Phase-1 state) could never produce. This is the F1/F2 bite the
-  // Rust contract probes cannot see.
   const answer = [
     '# Rendered Heading',
     '',
@@ -88,14 +125,17 @@ test('item 3a: the assistant answer renders as Markdown, not plain text', async 
     await page.locator('#sendBtn').click()
 
     const scroll = page.locator('#convScroll')
-    // A real heading element with the heading text, not a literal `# ...`.
-    await expect(scroll.locator('h1')).toHaveText('Rendered Heading', { timeout: 90_000 })
+    // A real heading element with the heading text, not a literal `# ...`. The
+    // answer body is scoped to `.assistantBody` so the system-prompt disclosure
+    // pre/heading rows never collide with the answer's own markdown.
+    const answer = scroll.locator('.assistantBody')
+    await expect(answer.locator('h1')).toHaveText('Rendered Heading', { timeout: 90_000 })
     // Bold became a <strong>, the list a <ul> with two items.
-    await expect(scroll.locator('strong')).toContainText('strong words')
-    await expect(scroll.locator('ul li')).toHaveCount(2)
+    await expect(answer.locator('strong')).toContainText('strong words')
+    await expect(answer.locator('ul li')).toHaveCount(2)
     // The fenced block became a <pre>/<code> carrying the verbatim source,
     // and the fence markers never reach the text.
-    await expect(scroll.locator('pre')).toContainText('fn main()')
+    await expect(answer.locator('pre')).toContainText('fn main()')
     await expect(scroll).not.toContainText('```rust')
     expect(provider.turnCount()).toBeGreaterThan(0)
   } finally {
@@ -167,5 +207,44 @@ test('item 6: the attachment seat is present and the composer accepts a draft', 
     await expect(page.locator('#composerPlaceholder')).toBeAttached()
   } finally {
     await host.stop()
+  }
+})
+
+test('item 3c: a real tool round renders the dispatched skill card', async ({ page }) => {
+  // The scripted provider emits a `tool_use` block naming `skill` (a load that
+  // needs no approval) on the first turn and the closing answer on the next.
+  // The call settles for real and the browser renders the skill toolview: the
+  // dedicated card (`data-tool="skill"`) with the localized title (加载技能) and
+  // the skill name as the summary. This asserts the tool-card system — the wire
+  // call → ToolCallBlock → keyed row → DOM path — not just that a node exists.
+  const provider = await startMockProvider({ turnSses: [SKILL_USE_SSE, TOOL_ANSWER_SSE] })
+  const host = await bootWebHost({
+    env: { DEEPSEEK_API_KEY: 'e2e-key', DEEPSEEK_BASE_URL: provider.baseUrl },
+  })
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#brandNewSession').click()
+    await page.locator('#composerInput').fill('load a skill')
+    await page.locator('#sendBtn').click()
+
+    const scroll = page.locator('#convScroll')
+    // The skill card is the real dispatched row (`data-tool="skill"`) with its
+    // localized title (加载技能). The web composition does not register the
+    // `skill` tool, so the settled call is the error path: the card takes its
+    // error tone (data-state="error") and shows the localized failure summary
+    // plus the tool's own error detail — real result data, rendered through
+    // the keyed row, not a fabricated card.
+    const skillCard = scroll.locator('[data-tool="skill"]')
+    await expect(skillCard).toBeVisible({ timeout: 90_000 })
+    await expect(skillCard).toContainText('加载技能')
+    await expect(skillCard).toHaveAttribute('data-state', 'error')
+    await expect(skillCard).toContainText('skill 加载失败')
+    await expect(skillCard).toContainText('unknown tool')
+    // The follow-up answer closes the round (the tool result fed back to the model).
+    await expect(scroll).toContainText('tool round complete', { timeout: 30_000 })
+  } finally {
+    await host.stop()
+    await provider.stop()
   }
 })

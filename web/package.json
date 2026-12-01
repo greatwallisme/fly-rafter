@@ -25,7 +25,10 @@
   },
   "dependencies": {
     "@shikijs/langs": "^4.6.0",
+    "@types/diff": "^7.0.2",
+    "anser": "^2.3.5",
     "clsx": "^2.1.1",
+    "diff": "^9.0.0",
     "katex": "^0.18.10",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",

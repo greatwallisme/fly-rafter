@@ -1,112 +1,55 @@
-/** The chat timeline (W1-e-3; sample chat DOM transcribed).
+/** The chat timeline: the durable session log projected into dsh's 15
+ * conversation node kinds (LEDGER E) and rendered row by row.
  *
- * Rows derive from the durable session events the follow snapshot carried and
- * live frames appended. A wire event is the envelope `{type, seq, time, data}`:
- * the payload document (the message object, the tool call fields, the turn
- * bounds) lives under `data` (fr-wire `SessionEvent` serialization), so the
- * readers here unfold `data` before reading payload fields. Unknown event
- * types render as a quiet skipped row — never a fabricated card.
+ * The derivation lives in `timeline.ts` (`deriveTimeline`): it collapses the
+ * flat event log + live assistant stream into ordered {@link TimelineRow}s, each
+ * tagged with its turn and how whole-turn folding treats it. This component owns
+ * only presentation: the per-turn process open/closed state and the DOM.
+ *
+ * A wire event is the envelope `{type, seq, time, data}`; the derivation unfolds
+ * `data` before reading fields. Unknown event types render an explicit unknown
+ * surface (a quiet JsonBlock), never a fabricated card.
  */
 
-import { Fragment, useState, type JSX } from 'react'
-import type { SessionEventLike, AssistantStreamFrame } from '../api/stream.ts'
+import { Fragment, memo, useState, type JSX } from 'react'
+import { AssistantMarkdown, type ImageAttachment } from './AssistantMarkdown.tsx'
+import { ToolCard } from './tool/ToolCard.tsx'
+import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
+import { JsonBlock } from './ui-primitives/markdown/JsonBlock.tsx'
+import { MARKDOWN_LABELS } from './markdown-labels.ts'
+import { CHAT_LABELS, label } from './chat-labels.ts'
+import { formatExactTokens, formatMessageClock, formatRunDuration } from './timeline-format.ts'
+import { deriveTimeline, type TimelineNode, type TimelineRow, type UsageTotals } from './timeline.ts'
 import type { TimelineState } from '../state/app-store.ts'
 import { IconThinkOutlineRegular } from './icons.tsx'
-import { AssistantMarkdown, assistantContentOf, blocksOf, type ImageAttachment } from './AssistantMarkdown.tsx'
-import { MarkdownText } from './ui-primitives/markdown/MarkdownText.tsx'
-import { MARKDOWN_LABELS } from './markdown-labels.ts'
+
+/** The per-message action seat (copy plus the feedback controls). */
+export interface MessageActions {
+  readonly onCopy?: (text: string) => void
+  /** The feedback controls seat (rendered after copy). */
+  readonly feedback?: (messageId: string) => JSX.Element | null
+}
 
 /** The chat flow column's presentation inputs. */
 export interface ChatFlowProps {
   readonly sessionId: string | undefined
   readonly timeline: TimelineState
-  /** The per-message action row seat (W5-e-0b): copy/branch plus the
-   * feedback controls. Absent renders no action row at all. */
+  /** The per-message action seat: copy plus the feedback controls. Absent
+   * renders no action row. */
   readonly actions?: MessageActions
-  /** The turn-tail seat (W5-e-3; the dsh `conversation.chat.turnTail`):
-   * rendered right after a `turn/end` event closes its turn, so a turn's
-   * deliverables (presented files, changed files) and the branch action sit at
-   * that turn's foot exactly as the dsh slot does. The `endSeq` is the
-   * `turn/end` event's seq — the fork boundary the branch action sends (dsh
-   * `forkAt(seq)`). Absent renders no turn tail. */
-  readonly turnTail?: (turn: number, endSeq: number) => JSX.Element | null
-  /** Resolve one image attachment reference to a displayable URL for the
-   * assistant image gallery (the dsh `loadImage`). Absent renders no picture. */
+  /** Resolve one image attachment reference to a displayable URL. */
   readonly loadImage?: ((attachment: ImageAttachment) => string | undefined) | undefined
+  /** The session workspace root: file-tool summaries show paths relative to it
+   * and the tool cards resolve relative workdirs against it. */
+  readonly cwd?: string | undefined
+  /** Fork the session at a turn/end seq (the turn-tail branch action). */
+  readonly onBranch?: ((endSeq: number) => void) | undefined
+  /** Domain footer cards for a turn's foot (the delivered-files seat). Rendered
+   * right after the turn-tail row; absent turns render nothing. */
+  readonly turnFoot?: ((turn: number) => JSX.Element | null) | undefined
 }
 
-/** The payload document of one wire event (the `data` member). */
-function payloadOf(event: SessionEventLike): Record<string, unknown> {
-  const data = event.data
-  return typeof data === 'object' && data !== null && !Array.isArray(data)
-    ? data as Record<string, unknown>
-    : {}
-}
-
-/** Extract the plain text of one message payload's content (the user message
- * IS the content carrier; the assistant message nests it under `message`).
- * The rendered text is exactly the stored content, never paraphrased. */
-function messageTextOf(event: SessionEventLike): string {
-  const payload = payloadOf(event)
-  const direct = contentText(payload.content)
-  if (direct !== undefined) return direct
-  const message = payload.message
-  if (typeof message === 'object' && message !== null) {
-    const nested = contentText((message as Record<string, unknown>).content)
-    if (nested !== undefined) return nested
-  }
-  return ''
-}
-
-/** Join one content array's text parts; `undefined` when the shape is not a
- * content array (so the caller can try the nested carrier). */
-function contentText(content: unknown): string | undefined {
-  if (!Array.isArray(content)) return undefined
-  return content.map((block) => {
-    if (typeof block === 'object' && block !== null) {
-      const record = block as Record<string, unknown>
-      if (record.type === 'text' && typeof record.text === 'string') return record.text
-    }
-    return ''
-  }).join('')
-}
-
-/** Join one content array's `reasoning` parts into one block, `undefined` when
- * the array carries none (PRD 18.5: the timeline renders reasoning alongside
- * text; the dsh `ReasoningRow` folds every reasoning block of one message into
- * a single disclosure). */
-function reasoningTextOf(content: unknown): string | undefined {
-  if (!Array.isArray(content)) return undefined
-  let found = false
-  const joined = content.map((block) => {
-    if (typeof block === 'object' && block !== null) {
-      const record = block as Record<string, unknown>
-      if (record.type === 'reasoning' && typeof record.text === 'string') {
-        found = true
-        return record.text
-      }
-    }
-    return ''
-  }).join('')
-  return found ? joined : undefined
-}
-
-/** The reasoning text of one message payload (the direct content carrier, then
- * the assistant message's nested one). */
-function reasoningTextOfEvent(event: SessionEventLike): string | undefined {
-  const payload = payloadOf(event)
-  const direct = reasoningTextOf(payload.content)
-  if (direct !== undefined) return direct
-  const message = payload.message
-  if (typeof message === 'object' && message !== null) {
-    return reasoningTextOf((message as Record<string, unknown>).content)
-  }
-  return undefined
-}
-
-/** The first line of a reasoning text (the collapsed summary the sample's
- * `thinkRow` shows; a blank leading line is skipped so the summary is the
- * first non-empty line). */
+/** The first non-empty line of a text (the collapsed reasoning summary). */
 function firstLineOf(text: string): string {
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
@@ -115,36 +58,62 @@ function firstLineOf(text: string): string {
   return ''
 }
 
-/** The tool name of one `tool/call` event's payload. */
-function toolNameOf(event: SessionEventLike): string {
-  const name = payloadOf(event).name
-  return typeof name === 'string' ? name : ''
+/** The stopped/failed/worked/took label of a turn-process disclosure. */
+function processLabel(node: Extract<TimelineNode, { kind: 'turn-process' }>): string {
+  if (node.stopped) return CHAT_LABELS.stopped
+  if (node.failed) return CHAT_LABELS.turnProcessFailed
+  return CHAT_LABELS.turnProcessWorked
 }
 
-/** One message id, carried by an `assistant/message` payload's `message.id`. */
-function messageIdOf(event: SessionEventLike): string | undefined {
-  const message = payloadOf(event).message
-  if (typeof message !== 'object' || message === null) return undefined
-  const id = (message as Record<string, unknown>).id
-  return typeof id === 'string' && id !== '' ? id : undefined
+/** The turn-process disclosure (the dsh `TurnProcessNodeView`): the duration /
+ * status control above the turn's folded process content. The duration digits
+ * use a code font; only a normal completion with both bounds shows one. */
+function TurnProcessRow({ node, open, setOpen }: {
+  readonly node: Extract<TimelineNode, { kind: 'turn-process' }>
+  readonly open: boolean
+  readonly setOpen: (open: boolean) => void
+}): JSX.Element {
+  const canCollapse = node.collapseable
+  const duration = node.elapsedMs === undefined ? undefined : formatRunDuration(node.elapsedMs)
+  return (
+    <div className="flowItem turnProcessRow">
+      <button
+        type="button"
+        className="turnProcessControl"
+        data-open={open || undefined}
+        data-turn-process={node.turn}
+        disabled={!canCollapse}
+        aria-expanded={canCollapse ? open : undefined}
+        onClick={(event) => {
+          event.currentTarget.focus()
+          setOpen(!open)
+        }}
+      >
+        <span className="turnProcessLabel">
+          {processLabel(node)}
+          {node.stopped || node.failed || duration === undefined
+            ? null
+            : (
+                <>
+                  {duration.map((part, index) => (
+                    <span key={index} className={part.numeric ? 'turnProcessNumber' : undefined}>{part.text}</span>
+                  ))}
+                </>
+              )}
+        </span>
+        {canCollapse
+          ? (
+              <svg className="turnProcessChevron" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3.5 5 3.5 3.5L10.5 5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            )
+          : null}
+      </button>
+    </div>
+  )
 }
 
-/** The per-message action row (sample `turnTail` + `iconActions`): copy and
- * branch, plus the feedback seat the caller fills. Actions the backend does
- * not expose stay out — the row never advertises a dead affordance. */
-export interface MessageActions {
-  readonly onCopy?: (text: string) => void
-  /** The feedback controls seat (rendered after copy). */
-  readonly feedback?: (messageId: string) => JSX.Element | null
-}
-
-/** The reasoning disclosure (the sample `thinkRow`, transcribed: the
- * `disclosureRoot reasoningRoot` root, the `disclosureRow` button with the think
- * glyph + hover chevron, the `reasoningTitle`, the `toolSep` decoration, the
- * `reasoningSummary` first-line, and the `thinkBody` full text). The text is
- * React-escaped verbatim — the sample's `escapeHtml` equivalent, never a rich
- * render. Collapsed shows the summary; opening mirrors the sample
- * `bindDisclosures` toggle (`data-expanded` + `hidden`). */
+/** The reasoning disclosure (the dsh `ReasoningRow`): the think glyph, the
+ * `思考` title, the shimmer separator, and the first-line summary; opening
+ * renders the full reasoning Markdown in compact typography. */
 function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
   const [open, setOpen] = useState(false)
   return (
@@ -159,11 +128,8 @@ function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
         >
           <span className="disclosureLeading" aria-hidden="true">
             <span className="disclosureIconIdle"><IconThinkOutlineRegular /></span>
-            <span className="disclosureChevronHover">
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="m4 6 3-3 3 3M4 8l3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            </span>
           </span>
-          <span className="disclosureTitle reasoningTitle">思考</span>
+          <span className="disclosureTitle reasoningTitle">{CHAT_LABELS.think}</span>
           <span className="toolSep" data-shimmer-decoration aria-hidden="true" />
           <span className="reasoningSummary" data-streaming="false">
             <span className="reasoningSummaryText">{firstLineOf(text)}</span>
@@ -179,111 +145,405 @@ function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
   )
 }
 
-/** One timeline row. */
-function TimelineRow(props: {
-  readonly event: SessionEventLike
-  readonly actions?: MessageActions
-  readonly loadImage?: ((attachment: ImageAttachment) => string | undefined) | undefined
-}): JSX.Element {
-  const { event } = props
-  const type = event.type
-  if (type === 'user/message') {
-    return (
-      <div className="flowItem flowUserRow">
-        <div className="flowUserStack">
-          <div className="userBubble">{messageTextOf(event)}</div>
-          <span className="userMeta">{formatTime(event.time)}</span>
-        </div>
-      </div>
-    )
-  }
-  if (type === 'assistant/message') {
-    const content = assistantContentOf(payloadOf(event))
-    // Reasoning is owned by the ReasoningRow disclosure above (the dsh
-    // ReasoningRow; the turn-process fold is a Phase 2 concern), so the
-    // AssistantMarkdown body receives every other block — text, image, and the
-    // JsonBlock fallback — and never double-renders the reasoning.
-    const blocks = blocksOf(content).filter((block) => block.kind !== 'reasoning')
-    const messageId = messageIdOf(event)
-    const text = messageTextOf(event)
-    const reasoning = reasoningTextOfEvent(event)
-    const actions = props.actions
-    const showActions = actions !== undefined
-      && (actions.onCopy !== undefined
-        || (actions.feedback !== undefined && messageId !== undefined))
-    return (
-      <div className="flowItem flowItemResponse" data-chat-group-part="response">
-        {reasoning === undefined || reasoning.trim() === ''
-          ? null
-          : <ReasoningRow text={reasoning} />}
-        <AssistantMarkdown blocks={blocks} streaming={false} loadImage={props.loadImage} />
-        {showActions
-          ? (
-              <div className="turnTail">
-                <div className="turnTailActions">
-                  <div className="iconActions">
-                    {actions.onCopy !== undefined
-                      ? (
-                          <button
-                            type="button"
-                            className="iconAction"
-                            aria-label="复制"
-                            title="复制"
-                            onClick={() => { actions.onCopy?.(text) }}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><rect x="5" y="5" width="7.5" height="7.5" rx="1.5" /><path d="M9.5 5V3.5A1.5 1.5 0 0 0 8 2H3.5A1.5 1.5 0 0 0 2 3.5V8a1.5 1.5 0 0 0 1.5 1.5H5" strokeLinejoin="round" /></svg>
-                          </button>
-                        )
-                      : null}
-                    {actions.feedback !== undefined && messageId !== undefined
-                      ? actions.feedback(messageId)
-                      : null}
-                    <span className="iconActionTime">{formatTime(event.time)}</span>
-                  </div>
-                </div>
-              </div>
-            )
-          : null}
-      </div>
-    )
-  }
-  if (type === 'tool/call') {
-    return (
-      <div className="flowItem toolRoot">
-        <div className="disclosureRoot">
-          <div className="disclosureHeader">
-            <button type="button" className="disclosureRow" data-expandable="true">
-              <span className="disclosureLeading" aria-hidden="true"><span className="disclosureIconIdle" /></span>
-              <span className="disclosureTitle toolTitle">{toolNameOf(event)}</span>
-              <span className="toolSep" data-shimmer-decoration aria-hidden="true" />
-              <span className="toolSummary">{messageTextOf(event)}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    )
-  }
+/** The action row (the dsh `MessageIconActions`): copy plus the feedback seat,
+ * and a clock. */
+function IconActions({ text, time, actions, messageId }: {
+  readonly text: string
+  readonly time: number
+  readonly actions: MessageActions | undefined
+  readonly messageId: string | undefined
+}): JSX.Element | null {
+  if (actions === undefined) return null
+  const showCopy = actions.onCopy !== undefined
+  const showFeedback = actions.feedback !== undefined && messageId !== undefined
+  if (!showCopy && !showFeedback) return null
   return (
-    <div className="flowItem" data-skipped-type={type} />
+    <div className="iconActions">
+      {showCopy
+        ? (
+            <button type="button" className="iconAction" aria-label={CHAT_LABELS.copy} title={CHAT_LABELS.copy} onClick={() => { actions.onCopy?.(text) }}>
+              <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><rect x="5" y="5" width="7.5" height="7.5" rx="1.5" /><path d="M9.5 5V3.5A1.5 1.5 0 0 0 8 2H3.5A1.5 1.5 0 0 0 2 3.5V8a1.5 1.5 0 0 0 1.5 1.5H5" strokeLinejoin="round" /></svg>
+            </button>
+          )
+        : null}
+      {showFeedback ? actions.feedback?.(messageId) : null}
+      <span className="iconActionTime">{formatMessageClock(time)}</span>
+    </div>
   )
 }
 
-/** The wall-clock label of one event's epoch-ms time (`HH:MM`, the sample's
- * user-meta form; an absent time renders no meta). */
-function formatTime(time: unknown): string {
-  if (typeof time !== 'number' || !Number.isFinite(time) || time <= 0) return ''
-  const date = new Date(time)
-  const hh = String(date.getHours()).padStart(2, '0')
-  const mm = String(date.getMinutes()).padStart(2, '0')
-  return `${hh}:${mm}`
+/** The usage pill (the dsh `TurnUsagePanel` trigger): the consumed total; the
+ * full breakdown is a shell detail dialog (Phase 6). */
+function UsagePill({ usage }: { readonly usage: UsageTotals | undefined }): JSX.Element | null {
+  if (usage === undefined) return null
+  return (
+    <span className="turnUsagePill" title={CHAT_LABELS.usageTitle}>
+      {label(CHAT_LABELS.usageConsumed, { total: `${formatExactTokens(usage.totalTokens)} tok` })}
+    </span>
+  )
 }
 
-/** The streaming shimmer line (sample `chatRunning` row geometry; the copy
- * and the model-pulse structure are the sample's). */
-function ShimmerRow({ frames }: { readonly frames: readonly AssistantStreamFrame[] }): JSX.Element | null {
+/** One user or steering bubble. */
+function UserBubble({ text, time, variant }: { readonly text: string; readonly time: number; readonly variant: 'user' | 'steering' }): JSX.Element {
+  return (
+    <div className="flowItem flowUserRow" data-steering={variant === 'steering' || undefined}>
+      <div className="flowUserStack">
+        <div className="userBubble">{text}</div>
+        <span className="userMeta">{formatMessageClock(time)}</span>
+      </div>
+    </div>
+  )
+}
+
+/** The collapsed context-injection / recall row (the dsh `ContextInjectionRow`):
+ * a disclosure whose title names the role, the readable producer as the source,
+ * and the body as the opaque content. */
+function ContextRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'context' }> }): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const role = typeof node.source.role === 'string' ? node.source.role : undefined
+  const kind = typeof node.source.kind === 'string' ? node.source.kind : ''
+  const title = role === 'recall' ? CHAT_LABELS.contextRecall : CHAT_LABELS.contextInjection
+  return (
+    <div className="flowItem contextRow">
+      <div className="disclosureRoot" data-expanded={open ? '' : undefined}>
+        <div className="disclosureHeader">
+          <button
+            type="button"
+            className="disclosureRow"
+            data-expandable="true"
+            aria-expanded={open}
+            onClick={() => { setOpen(!open) }}
+          >
+            <span className="disclosureTitle">{title}</span>
+            {kind === '' ? null : <><span className="toolSep" aria-hidden="true" /><span className="contextSource">{kind}</span></>}
+          </button>
+        </div>
+        <div className="disclosureBody" hidden={!open}>
+          <div className="contextBodyFrame">
+            <JsonBlock label={CHAT_LABELS.contextInjection} payload={node.content} truncatedLabel={(total) => label(CHAT_LABELS.jsonTruncated, { total })} />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The turn-trigger notice (the dsh `TurnTriggerNodeView`): the recorded source
+ * names the title; expanding shows the recorded body. */
+function TurnTriggerRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'turn-trigger' }> }): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const kind = typeof node.source.kind === 'string' ? node.source.kind : ''
+  const title = (() => {
+    switch (kind) {
+      case 'goal': return CHAT_LABELS.triggerGoal
+      case 'agent-message': return CHAT_LABELS.triggerAgent
+      case 'team-message': return CHAT_LABELS.triggerTeam
+      case 'subagent-settled': return CHAT_LABELS.triggerSubagent
+      case 'webhook': return typeof node.source.provider === 'string' && node.source.provider === 'github' ? CHAT_LABELS.triggerGithub : CHAT_LABELS.triggerWebhook
+      case 'schedule': return CHAT_LABELS.triggerSchedule
+      case 'tool-jobs': return CHAT_LABELS.triggerJob
+      case 'cordis-host-runner': return CHAT_LABELS.triggerPlugin
+      default: return CHAT_LABELS.triggerRequest
+    }
+  })()
+  return (
+    <section className="flowItem turnTriggerRow" data-turn-trigger>
+      <button className="turnTriggerHeader" type="button" aria-expanded={open} onClick={() => { setOpen(!open) }}>
+        <span className="turnTriggerTitle">{title}</span>
+        <span className="turnTriggerTime">{formatMessageClock(node.time)}</span>
+      </button>
+      {open
+        ? (
+            <div className="turnTriggerBody">
+              <p className="turnTriggerExplanation">{CHAT_LABELS.triggerExplanation}</p>
+              <div className="turnTriggerContent">
+                <JsonBlock label={CHAT_LABELS.triggerRequest} payload={node.content} truncatedLabel={(total) => label(CHAT_LABELS.jsonTruncated, { total })} />
+              </div>
+            </div>
+          )
+        : null}
+    </section>
+  )
+}
+
+/** The system-prompt disclosure (the dsh `SystemPromptRow`): a collapsed row
+ * whose expanded body is the complete model-facing prompt text. */
+function SystemPromptRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'system-prompt' }> }): JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="flowItem systemPromptRow">
+      <div className="disclosureRoot" data-expanded={open ? '' : undefined}>
+        <div className="disclosureHeader">
+          <button
+            type="button"
+            className="disclosureRow"
+            data-expandable="true"
+            aria-expanded={open}
+            onClick={() => { setOpen(!open) }}
+          >
+            <span className="disclosureTitle">{node.update ? CHAT_LABELS.systemPromptUpdate : CHAT_LABELS.systemPrompt}</span>
+          </button>
+        </div>
+        <div className="disclosureBody" hidden={!open}>
+          <div className="systemPromptBody" data-system-prompt-body>
+            <pre className="opaqueBody">{node.text}</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** One assistant step: reasoning disclosures, then the Markdown body, then the
+ * action row (when it is the closing answer and the seat is wired). The
+ * reasoning of a closing answer is process content, so it hides when its turn is
+ * folded (the answer text stays visible). */
+function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning }: {
+  readonly node: Extract<TimelineNode, { kind: 'assistant-step' }>
+  readonly actions: MessageActions | undefined
+  readonly loadImage: ChatFlowProps['loadImage']
+  readonly showActions: boolean
+  readonly hideReasoning: boolean
+}): JSX.Element {
+  const reasoning = node.blocks.flatMap((block) => block.kind === 'reasoning' ? [block.text] : []).join('')
+  const bodyBlocks = node.blocks.filter((block) => block.kind !== 'reasoning')
+  const text = node.blocks.flatMap((block) => block.kind === 'text' ? [block.text] : []).join('')
+  return (
+    <div className="flowItem flowItemResponse" data-chat-group-part="response">
+      {reasoning.trim() === '' || hideReasoning ? null : <ReasoningRow text={reasoning} />}
+      <AssistantMarkdown blocks={bodyBlocks} streaming={node.streaming} loadImage={loadImage} />
+      {showActions
+        ? (
+            <div className="turnTail">
+              <div className="turnTailActions">
+                <IconActions text={text} time={node.time} actions={actions} messageId={node.messageId} />
+              </div>
+            </div>
+          )
+        : null}
+    </div>
+  )
+}
+
+/** One generic command card (the dsh `GenericCommandCard`): the `/name args`
+ * and its outcome, when recorded. */
+function CommandRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'command' }> }): JSX.Element {
+  return (
+    <div className="flowItem commandRow">
+      <div className="commandCard">
+        <span className="commandName">/{node.name}</span>
+        {node.args === '' ? null : <span className="commandArgs">{node.args}</span>}
+        {node.outcome === undefined ? null : <span className="commandOutcome">{node.outcome}</span>}
+      </div>
+    </div>
+  )
+}
+
+/** The compaction marker (the dsh `CompactionItem` / `CompactionCommandCard`):
+ * a disclosure whose summary cites the shadowed counts and whose body is the
+ * Markdown compaction summary. */
+function CompactionRow({ node }: {
+  readonly node: Extract<TimelineNode, { kind: 'compaction' | 'manual-compaction' }>
+}): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const manual = node.kind === 'manual-compaction'
+  const shadowedItemCount = node.kind === 'compaction' ? node.shadowedItemCount : null
+  const shadowedTokenCount = node.kind === 'compaction' ? node.shadowedTokenCount : null
+  const expandable = node.summary !== null
+  const isOpen = expandable && open
+  const title = manual ? CHAT_LABELS.compactionCommandTitle : CHAT_LABELS.compaction
+  const summary = shadowedItemCount !== null && shadowedTokenCount !== null
+    ? label(CHAT_LABELS.compactionCompleted, { items: shadowedItemCount, tokens: shadowedTokenCount })
+    : expandable ? CHAT_LABELS.compactionExpand : CHAT_LABELS.compactionUnavailable
+  return (
+    <div className="flowItem compactionRow">
+      <button type="button" className="compactionButton" disabled={!expandable} aria-expanded={expandable ? isOpen : undefined} onClick={() => { setOpen((value) => !value) }}>
+        <span className="compactionTitle">{title}</span>
+        <span className="compactionSep" aria-hidden="true" />
+        <span className="compactionSummary">{summary}</span>
+      </button>
+      {isOpen && node.summary !== null
+        ? <div className="compactionBody"><MarkdownText text={node.summary} labels={MARKDOWN_LABELS} /></div>
+        : null}
+    </div>
+  )
+}
+
+/** The model-retry row (the dsh `ModelRetryItem`): the scheduled/started/
+ * cancelled status with the retry count, plus the delay and failure detail. */
+function ModelRetryRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'model-retry' }> }): JSX.Element {
+  const active = node.retryState === 'scheduled'
+  const statusLabel = active
+    ? CHAT_LABELS.retryActive
+    : node.retryState === 'cancelled' ? CHAT_LABELS.retryCancelled : CHAT_LABELS.retryStarted
+  const maximum = node.maximum === '∞' ? '∞' : node.maximum
+  const status = `${statusLabel}（${String(node.retry)}/${String(maximum)}） · ${String(Math.max(1, Math.ceil(node.delayMs / 1000)))}s`
+  return (
+    <div className="flowItem modelRetryRow" data-active={active || undefined}>
+      <div className="modelRetryStatus" role="status">{status}</div>
+      <div className="modelRetryDetails">
+        <div><span className="modelRetryDetailLabel">{CHAT_LABELS.retryDelay}</span>{`${String(Math.round(node.delayMs))}ms`}</div>
+        <div><span className="modelRetryDetailLabel">{CHAT_LABELS.retryFailure}</span>{node.failure}</div>
+      </div>
+    </div>
+  )
+}
+
+/** The turn-error row (the dsh `TurnErrorItem`): a stopped/error title, the
+ * failure message, and the code badge. */
+function TurnErrorRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'turn-error' }> }): JSX.Element {
+  const title = node.code === 'ACCOUNT_SIGNED_OUT' || node.code === 'INTERRUPTED' ? CHAT_LABELS.taskStopped : CHAT_LABELS.turnError
+  const message = (() => {
+    switch (node.code) {
+      case 'ACCOUNT_SIGNED_OUT': return CHAT_LABELS.failureAccountSignedOut
+      case 'INTERRUPTED': return CHAT_LABELS.failureInterrupted
+      case 'AUTH': return CHAT_LABELS.failureAuth
+      case 'QUOTA': case 'ACCOUNT_QUOTA': return CHAT_LABELS.failureQuota
+      default: return node.message
+    }
+  })()
+  return (
+    <div className="flowItem turnErrorRow" role="status">
+      <div className="turnErrorCopy">
+        <span className="turnErrorTitle">{title}</span>
+        <span className="turnErrorMessage">{message}</span>
+      </div>
+      {node.code !== undefined && node.code !== 'INTERRUPTED' ? <code className="turnErrorCode">{node.code}</code> : null}
+    </div>
+  )
+}
+
+/** The max-tokens notice (the dsh `TurnMaxTokensItem`). */
+function TurnMaxTokensRow(): JSX.Element {
+  return (
+    <div className="flowItem turnErrorRow" role="status">
+      <div className="turnErrorCopy">
+        <span className="turnErrorTitle">{CHAT_LABELS.maxTokens}</span>
+        <span className="turnErrorMessage">{CHAT_LABELS.maxTokensHint}</span>
+      </div>
+    </div>
+  )
+}
+
+/** The turn footer (the dsh `TurnTailNodeView`): the branch action and the
+ * usage pill. Rendered after a completed turn's answer. The branch action is
+ * unavailable (the dsh `branchUnavailable`) when a later chat node exists, so a
+ * mid-history turn cannot be mistaken for the fork tail. */
+function TurnTailRow({ node, onBranch, branchUnavailable }: {
+  readonly node: Extract<TimelineNode, { kind: 'turn-tail' }>
+  readonly onBranch: ChatFlowProps['onBranch']
+  readonly branchUnavailable: boolean
+}): JSX.Element {
+  return (
+    <div className="flowItem turnTail" data-turn-tail={node.turn}>
+      <div className="turnTailActions">
+        <div className="iconActions">
+          {onBranch === undefined
+            ? null
+            : (
+                <button
+                  type="button"
+                  className="iconAction"
+                  aria-label={CHAT_LABELS.branch}
+                  title={branchUnavailable ? CHAT_LABELS.branchUnavailable : CHAT_LABELS.branch}
+                  data-unavailable={branchUnavailable ? 'true' : undefined}
+                  disabled={branchUnavailable}
+                  onClick={branchUnavailable ? undefined : () => { onBranch(node.endSeq) }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="4" cy="3.5" r="1.6" /><circle cx="4" cy="11.5" r="1.6" /><circle cx="11" cy="7.5" r="1.6" /><path d="M4 5.1v4.8M5.6 3.6c3 .3 4 1.3 4 3.9" strokeLinecap="round" /></svg>
+                </button>
+              )}
+          <UsagePill usage={node.usage} />
+          <span className="iconActionTime">{formatMessageClock(node.time)}</span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** One tool-call card (the dsh `ToolCallTree` port): the keyed toolview for the
+ * call's wire name, with its dispatched child calls nested underneath. */
+function ToolNodeRow({ node, cwd, loadImage }: {
+  readonly node: Extract<TimelineNode, { kind: 'tool' }>
+  readonly cwd: string | undefined
+  readonly loadImage: ChatFlowProps['loadImage']
+}): JSX.Element {
+  return (
+    <div className="flowItem toolRoot">
+      <ToolCard
+        block={node.block}
+        chrome={{
+          cwd,
+          resolveImage: loadImage === undefined
+            ? undefined
+            : (attachment) => loadImage(attachment),
+        }}
+      />
+    </div>
+  )
+}
+
+/** The unknown-surface row (the dsh `UnknownNodeView`). */
+function UnknownRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'unknown' }> }): JSX.Element {
+  return (
+    <div className="flowItem contextRow">
+      <JsonBlock label={label(CHAT_LABELS.unknownSurface, { type: node.typeName })} payload={node.payload} truncatedLabel={(total) => label(CHAT_LABELS.jsonTruncated, { total })} />
+    </div>
+  )
+}
+
+/** Render one node to its row body. */
+function renderNode(node: TimelineNode, ctx: {
+  readonly actions: MessageActions | undefined
+  readonly loadImage: ChatFlowProps['loadImage']
+  readonly cwd: ChatFlowProps['cwd']
+  readonly onBranch: ChatFlowProps['onBranch']
+  readonly isClosingAnswer: boolean
+  readonly hideReasoning: boolean
+  readonly branchUnavailable: boolean
+  readonly processOpen: boolean
+  readonly setProcessOpen: (open: boolean) => void
+}): JSX.Element {
+  switch (node.kind) {
+    case 'user': return <UserBubble text={node.text} time={node.time} variant="user" />
+    case 'steering': return <UserBubble text={node.text} time={node.time} variant="steering" />
+    case 'context': return <ContextRow node={node} />
+    case 'turn-trigger': return <TurnTriggerRow node={node} />
+    case 'system-prompt': return <SystemPromptRow node={node} />
+    case 'assistant-step':
+      return <AssistantStepRow node={node} actions={ctx.actions} loadImage={ctx.loadImage} showActions={ctx.isClosingAnswer} hideReasoning={ctx.hideReasoning} />
+    case 'tool': return <ToolNodeRow node={node} cwd={ctx.cwd} loadImage={ctx.loadImage} />
+    case 'command': return <CommandRow node={node} />
+    case 'manual-compaction': return <CompactionRow node={node} />
+    case 'compaction': return <CompactionRow node={node} />
+    case 'model-retry': return <ModelRetryRow node={node} />
+    case 'turn-error': return <TurnErrorRow node={node} />
+    case 'turn-max-tokens': return <TurnMaxTokensRow />
+    case 'turn-process': return <TurnProcessRow node={node} open={ctx.processOpen} setOpen={ctx.setProcessOpen} />
+    case 'turn-tail': return <TurnTailRow node={node} onBranch={ctx.onBranch} branchUnavailable={ctx.branchUnavailable} />
+    case 'unknown': return <UnknownRow node={node} />
+  }
+}
+
+/** The streaming shimmer line: shown while an attempt is live and has no
+ * renderable text yet (the dsh RunningStatus; an assistant step that is already
+ * painting text stands in for it). */
+function RunningRow({ frames }: { readonly frames: ChatFlowProps['timeline']['assistant'] }): JSX.Element | null {
   if (frames.length === 0) return null
   const last = frames[frames.length - 1]
-  if (last.type === 'end') return null
+  // The attempt ended (or never started): no running indicator.
+  if (last.type === 'end' || last.attemptId === undefined) return null
+  // A text/reasoning delta means the running assistant step is already painting
+  // content, so the shimmer would be redundant. A `start` frame (model latency)
+  // or a non-content chunk keeps it.
+  if (last.type === 'chunk') {
+    const chunk = last.chunk
+    const kind = typeof chunk === 'object' && chunk !== null && !Array.isArray(chunk)
+      && typeof (chunk as Record<string, unknown>).type === 'string'
+      ? (chunk as Record<string, unknown>).type as string
+      : ''
+    if (kind === 'text-delta' || kind === 'reasoning-delta') return null
+  }
   return (
     <div className="flowItem chatRunning">
       <span className="runningDivider" aria-hidden="true" />
@@ -297,9 +557,8 @@ function ShimmerRow({ frames }: { readonly frames: readonly AssistantStreamFrame
 }
 
 /** The terminal error row (the stream's failure, rendered verbatim). */
-function TerminalRow({ terminal }: { readonly terminal: TimelineState['terminal'] }): JSX.Element | null {
-  if (terminal === undefined) return null
-  if (terminal.error === undefined) return null
+function TerminalRow({ terminal }: { readonly terminal: ChatFlowProps['timeline']['terminal'] }): JSX.Element | null {
+  if (terminal === undefined || terminal.error === undefined) return null
   return (
     <div className="flowItem">
       <div className="searchStatus">{terminal.error}</div>
@@ -307,39 +566,74 @@ function TerminalRow({ terminal }: { readonly terminal: TimelineState['terminal'
   )
 }
 
-/** The turn ordinal one `turn/end` event closes (its payload `turn`), or
- * `undefined` for any other event. */
-function closedTurnOf(event: SessionEventLike): number | undefined {
-  if (event.type !== 'turn/end') return undefined
-  const turn = payloadOf(event).turn
-  return typeof turn === 'number' && Number.isSafeInteger(turn) ? turn : undefined
-}
+/** The chat flow column. */
+export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Element {
+  const rows = deriveTimeline(props.timeline.events, props.timeline.assistant)
+  // Per-turn process open state. A foldable turn starts collapsed (absent from
+  // the set); the controller toggles it. A stopped/failed/open-conflict turn is
+  // not collapseable, so its state is never consulted.
+  const [openTurns, setOpenTurns] = useState<ReadonlySet<number>>(new Set())
+  const setProcessOpen = (turn: number, open: boolean): void => {
+    setOpenTurns((current) => {
+      const next = new Set(current)
+      if (open) next.add(turn)
+      else next.delete(turn)
+      return next
+    })
+  }
+  // The foldable turns in this list (those whose controller may hide members).
+  const foldableTurns = new Set<number>()
+  // The closing answer step of each turn owns the per-message action row.
+  const closingAnswers = new Set<string>()
+  const lastAssistantByTurn = new Map<number, string>()
+  for (const row of rows) {
+    if (row.node.kind === 'turn-process' && row.node.collapseable && row.turn !== undefined) {
+      foldableTurns.add(row.turn)
+    }
+    // The closing answer is the derivation's non-process assistant step of the
+    // turn (it excluded tool-bearing steps), not merely the last step.
+    if (row.node.kind === 'assistant-step' && row.turn !== undefined && row.fold === 'none') {
+      lastAssistantByTurn.set(row.turn, row.node.key)
+    }
+  }
+  for (const key of lastAssistantByTurn.values()) closingAnswers.add(key)
 
-/** The chat flow column (W5-e-0b adds the per-message action row seat; W5-e-3
- * adds the turn-tail seat). */
-export function ChatFlow(props: ChatFlowProps): JSX.Element {
-  const timeline = props.timeline
   return (
     <div className="chatRoot">
       <div className="chatScroll">
         <div className="chatColumn" data-chat-flow="">
-          {timeline.events.map((event) => {
-            const turnTail = props.turnTail
-            const closed = turnTail === undefined ? undefined : closedTurnOf(event)
+          {rows.map((row) => {
+            const node = row.node
+            // A foldable, collapsed turn hides its `process` rows.
+            if (row.fold === 'process' && row.turn !== undefined
+              && foldableTurns.has(row.turn) && !openTurns.has(row.turn)) {
+              return <Fragment key={node.key} />
+            }
             return (
-              <Fragment key={`${String(event.seq)}`}>
-                <TimelineRow event={event} actions={props.actions} loadImage={props.loadImage} />
-                {closed === undefined || turnTail === undefined
-                  ? null
-                  : turnTail(closed, event.seq)}
+              <Fragment key={node.key}>
+                {renderNode(node, {
+                  actions: props.actions,
+                  loadImage: props.loadImage,
+                  cwd: props.cwd,
+                  onBranch: props.onBranch,
+                  isClosingAnswer: closingAnswers.has(node.key),
+                  hideReasoning: row.turn !== undefined && foldableTurns.has(row.turn)
+                    && !openTurns.has(row.turn) && closingAnswers.has(node.key),
+                  branchUnavailable: rows.some((later) => later.node.seq > node.seq),
+                  processOpen: row.turn !== undefined && openTurns.has(row.turn),
+                  setProcessOpen: (open) => { if (row.turn !== undefined) setProcessOpen(row.turn, open) },
+                })}
+                {node.kind === 'turn-tail' && props.turnFoot !== undefined
+                  ? props.turnFoot(node.turn)
+                  : null}
               </Fragment>
             )
           })}
-          <ShimmerRow frames={timeline.assistant} />
-          <TerminalRow terminal={timeline.terminal} />
+          <RunningRow frames={props.timeline.assistant} />
+          <TerminalRow terminal={props.timeline.terminal} />
         </div>
         <div className="turnSpacer" data-chat-turn-spacer aria-hidden="true" />
       </div>
     </div>
   )
-}
+})
