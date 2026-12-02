@@ -6,13 +6,25 @@
  * any page script runs) instead of clicking through the modal, so a copy
  * change cannot silently break unrelated surfaces. Cases that exercise the
  * notice itself use plain `@playwright/test`'s `test`.
+ *
+ * Every case also runs under the failure floor (fixtures/observers.ts): the
+ * `obs` fixture records console error/warn, uncaught exceptions, failed
+ * requests, and 5xx `/api` answers for the page's whole life, and the floor
+ * fails the case if any fired — a case cannot go green while the page itself
+ * is breaking.
  */
 import { test as base, expect } from '@playwright/test'
 import { WELCOME_NOTICE_STORAGE_KEY } from '../../../src/components/firstrun/WelcomeNotice.tsx'
 import { GET_STARTED_DISMISSED_KEY } from '../../../src/components/firstrun/GetStartedDialog.tsx'
+import { expectNoFailures, observeFailures, type Observers } from './observers'
 
-export const test = base.extend<{ readonly seedWelcome: boolean }>({
+export const test = base.extend<{ readonly seedWelcome: boolean, readonly obs: Observers }>({
   seedWelcome: [true, { option: true }],
+  obs: async ({ page }, use) => {
+    const o = observeFailures(page)
+    await use(o)
+    expectNoFailures(o)
+  },
   context: async ({ context, seedWelcome }, use) => {
     if (seedWelcome) {
       await context.addInitScript(

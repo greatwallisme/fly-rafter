@@ -75,15 +75,27 @@ test('item 7: the settings overlay is the roster settings seat', async ({ page }
   }
 })
 
-test('item 7: the session list renders the workspace seat', async ({ page }) => {
+test('item 7: the session list seat renders and lists a created session', async ({ page }) => {
   const host = await bootWebHost()
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    // The workspace browser seat and the session list are both mounted (an
-    // empty deployment shows the empty list, never a missing seat).
+    // The workspace seat claim with behavior, not existence: creating a
+    // session mounts its row inside the list (the empty deployment renders an
+    // empty list — the seat being attached proves nothing on its own).
     await expect(page.locator('#sessionList')).toBeAttached({ timeout: 30_000 })
     await expect(page.locator('#brandNewSession')).toBeVisible()
+    await page.locator('#brandNewSession').click()
+    const row = page.locator('#sessionList .sessionRow').first()
+    await expect(row).toBeVisible({ timeout: 30_000 })
+    // The row is the created session, not a skeleton: it carries a menu
+    // trigger (the row's overflow control mounts with real content). The
+    // trigger lives in `.rowActions` — the button's SIBLING (a menu trigger
+    // nested inside the row button would be invalid control nesting), so the
+    // lookup goes through the row wrap, not the button.
+    await expect(
+      page.locator('#sessionList .sessionRowWrap').first().locator('.sessionRowMenuTrigger'),
+    ).toBeAttached()
   } finally {
     await host.stop()
   }
@@ -216,10 +228,15 @@ test('item 8: the slash menu opens from the composer with its command rows', asy
     await page.locator('#brandNewSession').click()
     await expect(page.locator('#composerInput')).toBeVisible({ timeout: 30_000 })
     // The slash menu is item 6 of 18.5 (斜杠命令): typing `/` opens it over the
-    // composer. The command rows load from commands.list; the menu root mounts
-    // regardless of load timing.
+    // composer. The menu is not just mounted — the composer's own contribution
+    // rows (文件/模型, which do not depend on the host commands catalog) render
+    // as real option rows (the D4 walkthrough lesson: a mounted menu with no
+    // rows is indistinguishable from a broken one).
     await page.locator('#composerInput').fill('/')
-    await expect(page.locator('.slashMenu')).toBeAttached({ timeout: 15_000 })
+    const viewport = page.locator('.slashViewport')
+    await expect(viewport).toBeVisible({ timeout: 15_000 })
+    await expect(viewport.locator('[role="option"][data-row-name="file"]')).toBeVisible({ timeout: 15_000 })
+    await expect(viewport.locator('[role="option"][data-row-name="model"]')).toBeVisible()
   } finally {
     await host.stop()
   }

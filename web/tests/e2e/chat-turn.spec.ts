@@ -196,17 +196,23 @@ test('item 5: the settings overlay reads the live describe namespaces', async ({
   }
 })
 
-test('item 6: the attachment seat is present and the composer accepts a draft', async ({ page }) => {
+test('item 6: the attachment handle appears when a session is selected', async ({ page }) => {
   const host = await bootWebHost()
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    // With no session selected the composer mounts read-only-ish: the input is
-    // present and the attach button appears once a session gives the composer
-    // its attachment handle. Assert the input and its placeholder copy, which
-    // the shell always renders.
+    // Pre-state gate (the causal wait-target discipline): on the hero — no
+    // session selected — the composer renders its input and placeholder, and
+    // the attachment handle (`attachmentSeat`) is undefined, so the button is
+    // not mounted.
     await expect(page.locator('#composerInput')).toBeVisible()
     await expect(page.locator('#composerPlaceholder')).toBeAttached()
+    await expect(page.getByRole('button', { name: '添加文件或调用指令' })).toHaveCount(0)
+    // Creating a session flips the handle on: the button mounts because the
+    // composer now carries a real sessionId. The flip — handle absent, then
+    // present after the action — is the behavioral claim.
+    await page.locator('#brandNewSession').click()
+    await expect(page.getByRole('button', { name: '添加文件或调用指令' })).toBeVisible({ timeout: 30_000 })
   } finally {
     await host.stop()
   }
