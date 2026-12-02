@@ -369,7 +369,9 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent);
+  /* Same prominent mask grade as the Modal primitive (mask-3): the 24%
+   * wash let the hero headline print through the settings panel body. */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 48%, transparent);
 }
 
 .settingsOverlayPanel {
@@ -378,7 +380,10 @@
   width: min(880px, 100%);
   max-height: min(640px, calc(100vh - 48px));
   border-radius: var(--dsw-radius-panel, 16px);
-  background: var(--dsw-specific-menu, var(--dsw-alias-bg-base));
+  /* Opaque dialog surface, never --dsw-specific-menu: that token is the
+   * translucent dropdown fill (0.58 light / 0.45 dark) meant for a blur
+   * backdrop the dialog does not get, so hero content bleeds through. */
+  background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-elevation-prominent, 0 20px 60px rgb(0 0 0 / 24%));
   overflow: hidden;
 }

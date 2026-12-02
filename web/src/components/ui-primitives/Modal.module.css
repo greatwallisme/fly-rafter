@@ -18,14 +18,21 @@
 .mask {
   position: absolute;
   inset: var(--dsh-frame-chrome-top, 0px) 0 0;
-  backdrop-filter: var(--dsw-mask-blur);
+  /* The published overlay grade is a dimming mask, not a blur: the blur
+   * token resolves to `none` in this theme and mask-1 (0.24) let the hero
+   * headline and hero chips print through the dialog body — the first-run
+   * screenshots show headline text crossing the notice paragraphs. */
+  backdrop-filter: none;
 }
 
 .mask::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: var(--dsw-alias-bg-mask-1);
+  /* The prominent overlay mask (mask-3, 0.48 light / 0.5 dark): mask-1
+   * (0.24) let the hero headline/hero chips print through the dialog body —
+   * the first-run screenshots show headline text crossing the paragraphs. */
+  background: var(--dsw-alias-bg-mask-3);
   animation: modalEnter var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 

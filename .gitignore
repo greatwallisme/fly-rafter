@@ -21,3 +21,5 @@ web/.fr-gate.lock
 web/.fr-e2e.lock
 web/test-results/
 web/playwright-report/
+
+tmp/
