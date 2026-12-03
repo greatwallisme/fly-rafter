@@ -1875,6 +1875,25 @@ fn draw_survives_degenerate_frames() {
     }
 }
 
+/// The approval card floats with a preferred floor (8 rows / 20 columns);
+/// on a frame smaller than that floor the rect must be clipped to the frame
+/// instead of handed to `Clear`/`Block`. The 2026-12-03 live crash: a pane
+/// resized to 158x2 while an approval was pending panicked in `Clear` at
+/// buffer index (34, 2) because the card kept its 8-row floor.
+#[test]
+fn approval_overlay_is_clipped_to_a_degenerate_frame() {
+    for (width, height) in [(158_u16, 2_u16), (40, 1), (10, 2), (1, 1), (0, 0)] {
+        let mut model = Model::new("session-degenerate", "/work");
+        model.approval = Some(approval("cargo test", 0));
+        let out = screen(&mut model, width, height, ColorMode::None, 0);
+        assert_eq!(
+            out.lines().count(),
+            usize::from(height),
+            "the approval card stays inside {width}x{height}"
+        );
+    }
+}
+
 /// Typing with the menu open must keep the menu on screen (marked stale)
 /// and keep every band in place: the menu is an overlay above the input,
 /// so its open/close cycle cannot resize the content band or bounce the

@@ -11,6 +11,8 @@
 //! inside a table block (a half table must never reach the screen —
 //! codex `table_holdback` semantics).
 
+use std::ops::Range;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -81,6 +83,45 @@ pub fn render_markdown_with(source: &str, colors: MdColors, width: u16) -> Markd
         }
     }
     result
+}
+
+/// The byte ranges of the top-level markdown blocks in `source`.
+///
+/// The last range may end at EOF while its block is still open (a paragraph,
+/// list, fence, or table still being streamed). The streaming renderer keeps
+/// that final range as its mutable tail and seals the preceding ranges.
+#[must_use]
+pub fn top_level_block_ranges(source: &str) -> Vec<Range<usize>> {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    let mut ranges = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    let mut open = false;
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        match event {
+            Event::Start(_) => {
+                if depth == 0 {
+                    start = range.start;
+                    open = true;
+                }
+                depth = depth.saturating_add(1);
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && open {
+                    ranges.push(start..range.end);
+                    open = false;
+                }
+            }
+            Event::Rule | Event::Html(_) if depth == 0 => ranges.push(range),
+            _ => {}
+        }
+    }
+    if open {
+        ranges.push(start..source.len());
+    }
+    ranges
 }
 
 /// True when `source` ends inside a table: the last non-blank line starts

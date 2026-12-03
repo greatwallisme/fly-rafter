@@ -18,7 +18,7 @@ use crate::model::{
     ApprovalDialog, Block as TimelineBlock, Level, Model, QuestionDialog, ToolStatus,
 };
 use crate::render::diff::{DiffLineKind, minimal_line_diff};
-use crate::render::markdown::{MdColors, render_markdown_with};
+use crate::render::markdown::{MdColors, render_markdown_with, top_level_block_ranges};
 use crate::theme::{Palette, tool_color};
 
 /// The maximum input editor rows.
@@ -439,7 +439,192 @@ fn refresh_timeline_cache(
     model.timeline_cache = cache;
 }
 
-/// Builds the timeline lines for one frame.
+/// Refreshes the live-stream cache incrementally.
+///
+/// The markdown parser has no resumable state, so a full re-parse of the
+/// whole tail on every token is quadratic in the answer length (a 500 KiB
+/// answer costs ~26 ms per frame, which saturates a core at the frame
+/// budget). Top-level markdown blocks are independent: everything except the
+/// final block is immutable once a later block starts. The cache therefore
+/// renders each sealed block once and re-parses only the current last block
+/// (the paragraph, list, fence, or table still receiving tokens).
+fn refresh_stream_cache(
+    model: &mut Model,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+    separator: bool,
+    key: crate::model::StreamKey,
+) {
+    let mut cache = std::mem::take(&mut model.stream_cache);
+    let context_changed = cache.key.as_ref().is_none_or(|cached| {
+        cached.attempt_id != key.attempt_id
+            || cached.width != key.width
+            || cached.mode != key.mode
+            || cached.show_reasoning != key.show_reasoning
+            || cached.separator != key.separator
+    });
+    if context_changed {
+        cache = crate::model::StreamCache::default();
+    }
+    cache.key = Some(key);
+
+    let text = model
+        .stream
+        .as_ref()
+        .map_or("", |stream| stream.text.as_str());
+    let reasoning = if model.show_reasoning {
+        model
+            .stream
+            .as_ref()
+            .map_or("", |stream| stream.reasoning.as_str())
+    } else {
+        ""
+    };
+    if text.len() < cache.text_len {
+        // A new attempt or a rewritten buffer: the sealed offsets no longer
+        // describe this text. The key normally catches this, but the reset
+        // keeps the invariant local and total.
+        cache.text_lines.clear();
+        cache.tail_start = 0;
+        cache.stable_len = 0;
+        cache.stable_height = 0;
+        cache.text_height = 0;
+        cache.text_len = 0;
+    }
+    if text.len() != cache.text_len {
+        let previous_len = cache.text_len;
+        refresh_stream_text(&mut cache, text, previous_len, width, palette, mode);
+        cache.text_len = text.len();
+    }
+    if reasoning.len() != cache.reasoning_len {
+        refresh_reasoning_cache(&mut cache, reasoning, width, palette, mode);
+    }
+
+    let between =
+        u16::from(!cache.text_lines.is_empty() && (!cache.reasoning_lines.is_empty() || separator));
+    cache.height = cache
+        .reasoning_height
+        .saturating_add(between)
+        .saturating_add(cache.text_height);
+    model.stream_cache = cache;
+}
+
+/// Advances the text half of the stream cache by sealing every completed
+/// top-level block except the final (still-mutable) one.
+fn refresh_stream_text(
+    cache: &mut crate::model::StreamCache,
+    text: &str,
+    previous_len: usize,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    let colors = md_colors(palette, mode);
+    if text.is_empty() {
+        cache.text_lines.clear();
+        cache.tail_start = 0;
+        cache.stable_len = 0;
+        cache.stable_height = 0;
+        cache.text_height = 0;
+        return;
+    }
+    if !cache.full_render {
+        // A definition line may have been split across the previous frame;
+        // rescan its whole line.
+        let scan_from = previous_len.min(text.len());
+        let line_start = text[..scan_from].rfind('\n').map_or(0, |at| at + 1);
+        if contains_reference_definition(&text[line_start..]) {
+            cache.full_render = true;
+        }
+    }
+    if cache.full_render {
+        let full = render_markdown_with(text, colors, width);
+        cache.text_lines = full.lines;
+        cache.tail_start = 0;
+        cache.stable_len = 0;
+        cache.stable_height = 0;
+        cache.text_height = wrapped_height(&cache.text_lines, width);
+        return;
+    }
+    if cache.tail_start > text.len() || cache.stable_len > cache.text_lines.len() {
+        cache.text_lines.clear();
+        cache.tail_start = 0;
+        cache.stable_len = 0;
+        cache.stable_height = 0;
+        cache.text_height = 0;
+    }
+    let base = cache.tail_start;
+    let ranges = top_level_block_ranges(&text[base..]);
+    if ranges.is_empty() {
+        cache.text_lines.truncate(cache.stable_len);
+        cache.text_height = cache.stable_height;
+        return;
+    }
+    // Every block but the last is complete: a later token can only extend
+    // the final block, never reopen an earlier one. Seal those once.
+    cache.text_lines.truncate(cache.stable_len);
+    for range in &ranges[..ranges.len() - 1] {
+        let start = base.saturating_add(range.start);
+        let end = base.saturating_add(range.end);
+        let rendered = render_markdown_with(&text[start..end], colors, width);
+        cache.stable_height = cache
+            .stable_height
+            .saturating_add(wrapped_height(&rendered.lines, width));
+        cache.text_lines.extend(rendered.lines);
+        cache.stable_len = cache.text_lines.len();
+    }
+    let last_start = base.saturating_add(ranges[ranges.len() - 1].start);
+    cache.tail_start = last_start;
+    cache.text_lines.truncate(cache.stable_len);
+    let rendered = render_markdown_with(&text[last_start..], colors, width);
+    if rendered.table_open {
+        // The table holdback is a source-level rule: while a half table is
+        // streaming, a full render may truncate from the last table it saw
+        // (including an earlier, completed one). Reproduce that exact view
+        // instead of splicing an incremental prefix; tables are short-lived,
+        // so this fallback stays bounded.
+        let full = render_markdown_with(text, colors, width);
+        cache.text_lines = full.lines;
+        cache.tail_start = 0;
+        cache.stable_len = 0;
+        cache.stable_height = 0;
+        cache.text_height = wrapped_height(&cache.text_lines, width);
+        return;
+    }
+    cache.text_lines.extend(rendered.lines);
+    let tail_height = wrapped_height(&cache.text_lines[cache.stable_len..], width);
+    cache.text_height = cache.stable_height.saturating_add(tail_height);
+}
+
+/// True when the text contains a markdown link reference definition
+/// (`[label]: target`). Definitions are cross-block state, so the streaming
+/// cache cannot seal blocks independently once one appears; the caller
+/// falls back to a full render for that answer.
+fn contains_reference_definition(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with('[') && trimmed.contains("]:")
+    })
+}
+
+/// The markdown color vocabulary for one color mode.
+fn md_colors(palette: &Palette, mode: ColorMode) -> MdColors {
+    if mode == ColorMode::None {
+        MdColors {
+            code: ratatui::style::Color::Reset,
+            quote: ratatui::style::Color::Reset,
+            accent: ratatui::style::Color::Reset,
+        }
+    } else {
+        MdColors {
+            code: palette.accent,
+            quote: palette.dim,
+            accent: palette.accent,
+        }
+    }
+}
+
 /// Renders the timeline band: the cached settled blocks plus the live
 /// stream tail. Only blocks intersecting the viewport are cloned into a
 /// Paragraph, so a frame costs one tail rebuild instead of a full
@@ -474,17 +659,9 @@ fn render_timeline(
         separator,
     };
     // Reuse the cached tail when the stream did not advance (the running-clock
-    // tick and scrolls do not touch it); otherwise rebuild once (bug.md R7).
-    if model.stream_cache.key.as_ref() != Some(&stream_key) {
-        let lines = stream_lines(model, area.width, palette, mode, separator);
-        let height = wrapped_height(&lines, area.width);
-        model.stream_cache = crate::model::StreamCache {
-            key: Some(stream_key),
-            lines,
-            height,
-        };
-    }
-    let stream = &model.stream_cache.lines;
+    // tick and scrolls do not touch it); otherwise extend it block by block
+    // (bug.md R7: the full-tail re-parse is quadratic in answer length).
+    refresh_stream_cache(model, area.width, palette, mode, separator, stream_key);
     let stream_height = model.stream_cache.height;
     let total = model
         .timeline_cache
@@ -499,12 +676,35 @@ fn render_timeline(
     let mut skip = usize::from(model.scroll);
     let mut y = area.y;
     let mut remaining = area.height;
+    // The stream is rendered as its three cached pieces (reasoning, the
+    // inter-block separator, and the text) instead of one concatenated
+    // vector, so an unchanged piece is never copied. In follow mode every
+    // rendered piece ends at (or above) the viewport bottom, so only its
+    // bottom rows need laying out — this keeps a 1 MiB answer or a long
+    // reasoning prefix from being re-wrapped on every frame.
+    let blank = Line::default();
+    let mut stream_parts: Vec<(&[Line<'static>], u16)> = Vec::with_capacity(3);
+    if !model.stream_cache.reasoning_lines.is_empty() {
+        stream_parts.push((
+            model.stream_cache.reasoning_lines.as_slice(),
+            model.stream_cache.reasoning_height,
+        ));
+    }
+    if !model.stream_cache.text_lines.is_empty() {
+        if !model.stream_cache.reasoning_lines.is_empty() || separator {
+            stream_parts.push((std::slice::from_ref(&blank), 1));
+        }
+        stream_parts.push((
+            model.stream_cache.text_lines.as_slice(),
+            model.stream_cache.text_height,
+        ));
+    }
     let settled = model
         .timeline_cache
         .blocks
         .iter()
         .map(|entry| (entry.lines.as_slice(), entry.height))
-        .chain(std::iter::once((stream.as_slice(), stream_height)));
+        .chain(stream_parts);
     for (lines, height) in settled {
         if remaining == 0 {
             break;
@@ -519,18 +719,20 @@ fn render_timeline(
             break;
         }
         let draw = u16::try_from(draw).unwrap_or(remaining);
-        let paragraph = Paragraph::new(lines.to_vec())
-            .wrap(Wrap { trim: false })
-            .scroll((u16::try_from(skip).unwrap_or(u16::MAX), 0));
-        frame.render_widget(
-            paragraph,
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: draw,
-            },
-        );
+        let target = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: draw,
+        };
+        if model.follow {
+            render_bottom_rows(frame, lines, draw, target, area.width);
+        } else {
+            let paragraph = Paragraph::new(lines.to_vec())
+                .wrap(Wrap { trim: false })
+                .scroll((u16::try_from(skip).unwrap_or(u16::MAX), 0));
+            frame.render_widget(paragraph, target);
+        }
         y = y.saturating_add(draw);
         remaining = remaining.saturating_sub(draw);
         skip = 0;
@@ -588,47 +790,6 @@ fn block_lines(
     }
 }
 
-/// The live streaming tail (reasoning first, then the holdback
-/// markdown); the inter-block separator is prepended when settled blocks
-/// precede it.
-fn stream_lines(
-    model: &Model,
-    width: u16,
-    palette: &Palette,
-    mode: ColorMode,
-    separator: bool,
-) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    if let Some(reasoning) = model.stream_reasoning()
-        && model.show_reasoning
-    {
-        push_stream_block(
-            &mut lines,
-            reasoning_lines(reasoning, palette, mode),
-            separator,
-        );
-    }
-    if let Some(text) = model.stream_text() {
-        push_stream_block(
-            &mut lines,
-            markdown_lines(text, width, palette, mode),
-            separator,
-        );
-    }
-    lines
-}
-
-/// Appends one stream part with the inter-block separator.
-fn push_stream_block(lines: &mut Vec<Line<'static>>, part: Vec<Line<'static>>, separator: bool) {
-    if part.is_empty() {
-        return;
-    }
-    if !lines.is_empty() || separator {
-        lines.push(Line::default());
-    }
-    lines.extend(part);
-}
-
 /// The wrapped height of one line set at `width` (the renderer's own
 /// wrap measure, so heights and rendering cannot drift).
 fn wrapped_height(lines: &[Line<'static>], width: u16) -> u16 {
@@ -639,6 +800,41 @@ fn wrapped_height(lines: &[Line<'static>], width: u16) -> u16 {
         .wrap(Wrap { trim: false })
         .line_count(width);
     u16::try_from(count).unwrap_or(u16::MAX)
+}
+
+/// Renders only the bottom `rows` rows of one line set (the follow-mode
+/// stream tail). Selecting from the end costs O(viewport) line measures;
+/// laying out the whole set with `Paragraph::scroll` costs O(transcript) per
+/// frame and is what made a long answer pin a core.
+fn render_bottom_rows(
+    frame: &mut Frame,
+    lines: &[Line<'static>],
+    rows: u16,
+    area: Rect,
+    width: u16,
+) {
+    if rows == 0 || lines.is_empty() {
+        return;
+    }
+    let mut selected: Vec<&Line<'static>> = Vec::new();
+    let mut height = 0_usize;
+    for line in lines.iter().rev() {
+        height = height.saturating_add(usize::from(wrapped_height(
+            std::slice::from_ref(line),
+            width,
+        )));
+        selected.push(line);
+        if height >= usize::from(rows) {
+            break;
+        }
+    }
+    selected.reverse();
+    let local_scroll = height.saturating_sub(usize::from(rows));
+    let visible: Vec<Line<'static>> = selected.into_iter().cloned().collect();
+    let paragraph = Paragraph::new(visible)
+        .wrap(Wrap { trim: false })
+        .scroll((u16::try_from(local_scroll).unwrap_or(u16::MAX), 0));
+    frame.render_widget(paragraph, area);
 }
 
 /// A user block (the user background).
@@ -688,31 +884,97 @@ fn markdown_lines(
     palette: &Palette,
     mode: ColorMode,
 ) -> Vec<Line<'static>> {
-    let colors = if mode == ColorMode::None {
-        MdColors {
-            code: ratatui::style::Color::Reset,
-            quote: ratatui::style::Color::Reset,
-            accent: ratatui::style::Color::Reset,
-        }
+    render_markdown_with(text, md_colors(palette, mode), width).lines
+}
+
+/// Refreshes the reasoning prefix incrementally.
+///
+/// Reasoning is plain text, so its source lines are immutable once a newline
+/// arrives: only the live trailing line has to be restyled per frame. The
+/// previous shape rebuilt every line (and re-measured the whole prefix) on
+/// every reasoning token, which made a long thinking stream O(n) per frame —
+/// the CPU hotspot the user sees while the model is thinking.
+fn refresh_reasoning_cache(
+    cache: &mut crate::model::StreamCache,
+    reasoning: &str,
+    width: u16,
+    palette: &Palette,
+    mode: ColorMode,
+) {
+    if reasoning.is_empty() {
+        cache.reasoning_lines.clear();
+        cache.reasoning_height = 0;
+        cache.reasoning_len = 0;
+        cache.reasoning_complete = 0;
+        cache.reasoning_tail_start = 0;
+        cache.reasoning_stable_height = 0;
+        return;
+    }
+    let style = reasoning_style(palette, mode);
+    // A shorter buffer is a new attempt or a rewrite, not an append. The
+    // first render and a stale tail offset rebuild from scratch as well.
+    let reset = reasoning.len() < cache.reasoning_len
+        || cache.reasoning_lines.is_empty()
+        || cache.reasoning_tail_start > reasoning.len();
+    let previous_complete = if reset { 0 } else { cache.reasoning_complete };
+    if reset {
+        cache.reasoning_lines.clear();
+        cache
+            .reasoning_lines
+            .push(Line::from(Span::styled("Reasoning", style)));
+        cache.reasoning_complete = reasoning.matches('\n').count();
+        cache.reasoning_tail_start = 0;
+        cache.reasoning_stable_height = wrapped_height(&cache.reasoning_lines, width);
     } else {
-        MdColors {
-            code: palette.accent,
-            quote: palette.dim,
-            accent: palette.accent,
+        // The buffer is append-only within an attempt: count the newlines in
+        // the appended suffix instead of rescanning the whole prefix.
+        cache.reasoning_complete += reasoning[cache.reasoning_len..].matches('\n').count();
+    }
+    let last_start = reasoning.rfind('\n').map_or(0, |at| at + 1);
+    // Drop the previous live tail before appending newly completed lines;
+    // otherwise the old tail would be sealed twice.
+    cache.reasoning_lines.truncate(1 + previous_complete);
+    if cache.reasoning_complete > previous_complete {
+        // The previous live line (and any lines appended after it) is now
+        // newline-terminated: style it once and seal its measured height.
+        for line in reasoning[cache.reasoning_tail_start..last_start].lines() {
+            let line = Line::from(Span::styled(line.to_owned(), style));
+            cache.reasoning_stable_height = cache
+                .reasoning_stable_height
+                .saturating_add(wrapped_height(std::slice::from_ref(&line), width));
+            cache.reasoning_lines.push(line);
         }
+        cache.reasoning_tail_start = last_start;
+    }
+    // Drop the previous live line and restyle the current one.
+    cache.reasoning_lines.truncate(1 + cache.reasoning_complete);
+    let tail = &reasoning[last_start..];
+    let tail_height = if tail.is_empty() {
+        0
+    } else {
+        let line = Line::from(Span::styled(tail.to_owned(), style));
+        let height = wrapped_height(std::slice::from_ref(&line), width);
+        cache.reasoning_lines.push(line);
+        height
     };
-    render_markdown_with(text, colors, width).lines
+    cache.reasoning_height = cache.reasoning_stable_height.saturating_add(tail_height);
+    cache.reasoning_len = reasoning.len();
+}
+
+/// The one style every reasoning line carries.
+fn reasoning_style(palette: &Palette, mode: ColorMode) -> Style {
+    if mode == ColorMode::None {
+        Style::default().add_modifier(Modifier::ITALIC)
+    } else {
+        fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
+    }
 }
 
 /// Reasoning lines: one dim-italic `Reasoning` header followed by the
 /// dim-italic body (the dsh transcript section shape, `transcript.ts:210-213`;
 /// the old `… ` line prefix is retired).
 fn reasoning_lines(text: &str, palette: &Palette, mode: ColorMode) -> Vec<Line<'static>> {
-    let style = if mode == ColorMode::None {
-        Style::default().add_modifier(Modifier::ITALIC)
-    } else {
-        fg(palette.dim, mode).add_modifier(Modifier::ITALIC)
-    };
+    let style = reasoning_style(palette, mode);
     let mut lines = vec![Line::from(Span::styled("Reasoning", style))];
     lines.extend(
         text.lines()
@@ -1064,8 +1326,12 @@ fn draw_approval(
     palette: &Palette,
     mode: ColorMode,
 ) {
-    let width = area.width.saturating_sub(4).clamp(20, 90);
-    let height = area.height.saturating_sub(4).clamp(8, 20);
+    // The card prefers a readable floor, but a floor larger than the frame
+    // must be clipped: a 2-row terminal (a pane mid-resize) used to build a
+    // rect taller than the buffer, and `Clear`'s walk panicked at the first
+    // row past the frame.
+    let width = area.width.saturating_sub(4).clamp(20, 90).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(8, 20).min(area.height);
     let x = area.x + (area.width.saturating_sub(width)) / 2;
     let y = area.y + (area.height.saturating_sub(height)) / 2;
     let rect = Rect::new(x, y, width, height);
@@ -1338,22 +1604,320 @@ mod notice_render_tests {
             reasoning: "some reasoning".to_owned(),
         });
         draw_once(&mut model, 80, 24, 1_000);
-        let first = model.stream_cache.lines.as_ptr();
+        let first = model.stream_cache.text_lines.as_ptr();
         assert!(model.stream_cache.key.is_some(), "the tail is cached");
         // A second frame with the same stream and a different clock must reuse
         // the exact same lines allocation.
         draw_once(&mut model, 80, 24, 1_500);
-        let second = model.stream_cache.lines.as_ptr();
+        let second = model.stream_cache.text_lines.as_ptr();
         assert_eq!(first, second, "an unchanged stream reuses its cached lines");
-        // Growing the stream invalidates and rebuilds the tail.
+        // Growing the stream must refresh the tail content. The incremental
+        // cache mutates its line buffer in place, so pointer identity is no
+        // longer the invariant here; the rendered text is.
         if let Some(stream) = model.stream.as_mut() {
             stream.text.push_str(" more");
         }
         draw_once(&mut model, 80, 24, 2_000);
-        assert_ne!(
-            first,
-            model.stream_cache.lines.as_ptr(),
-            "a grown stream rebuilds the tail"
+        let rendered: String = model
+            .stream_cache
+            .text_lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            rendered.contains("more"),
+            "a grown stream refreshes the tail: {rendered:?}"
+        );
+    }
+
+    /// The incremental stream cache must be byte-for-byte equivalent to a
+    /// full re-render at every growth step: sealing a completed block must
+    /// never change its lines, and the live tail (including a half table's
+    /// holdback) must still render from the unsealed source.
+    #[test]
+    fn the_incremental_stream_cache_matches_a_full_render_while_growing() {
+        let chunks = [
+            "Intro paragraph ",
+            "with **bold** text.",
+            "\n\nSecond paragraph.",
+            "\n\n- one\n- two",
+            "\n\n```rust\nfn main() {}\n```",
+            "\n\n| a | b |\n| - | - |\n| 1 | 2 |",
+            "\n\nTail paragraph",
+            "\n| half | table",
+        ];
+        let mut model = Model::new("session-x", "/work");
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-1".to_owned(),
+            text: String::new(),
+            reasoning: "first thought".to_owned(),
+        });
+        let palette = Palette::default();
+        let mut text = String::new();
+        for chunk in chunks {
+            text.push_str(chunk);
+            if let Some(stream) = model.stream.as_mut() {
+                stream.text.clone_from(&text);
+            }
+            draw_once(&mut model, 80, 24, 0);
+            let expected =
+                render_markdown_with(&text, md_colors(&palette, ColorMode::None), 80).lines;
+            assert_eq!(
+                model.stream_cache.text_lines, expected,
+                "incremental render diverged after {chunk:?}"
+            );
+            assert_eq!(
+                model.stream_cache.text_height,
+                wrapped_height(&expected, 80),
+                "incremental height diverged after {chunk:?}"
+            );
+        }
+        // A width change invalidates every sealed measurement, not just the
+        // live tail.
+        draw_once(&mut model, 40, 24, 0);
+        let expected = render_markdown_with(&text, md_colors(&palette, ColorMode::None), 40).lines;
+        assert_eq!(
+            model.stream_cache.text_lines, expected,
+            "width change re-renders"
+        );
+        assert_eq!(
+            model.stream_cache.text_height,
+            wrapped_height(&expected, 40),
+            "width change re-measures"
+        );
+    }
+
+    /// The reasoning prefix is plain text, so its completed lines are
+    /// immutable. The incremental cache must match a full rebuild at every
+    /// growth step, including newlines split across chunks.
+    #[test]
+    fn the_incremental_reasoning_cache_matches_a_full_render_while_growing() {
+        let palette = Palette::default();
+        let mut cache = crate::model::StreamCache::default();
+        let chunks = [
+            "first thought",
+            " continues",
+            "\nsecond line",
+            "\n\nthird",
+            " line\n",
+            "fourth",
+            "\n",
+        ];
+        let mut text = String::new();
+        for chunk in chunks {
+            text.push_str(chunk);
+            refresh_reasoning_cache(&mut cache, &text, 40, &palette, ColorMode::None);
+            assert_eq!(
+                cache.reasoning_lines,
+                reasoning_lines(&text, &palette, ColorMode::None),
+                "incremental reasoning diverged after {chunk:?}"
+            );
+            assert_eq!(
+                cache.reasoning_height,
+                wrapped_height(&cache.reasoning_lines, 40),
+                "incremental reasoning height diverged after {chunk:?}"
+            );
+        }
+    }
+
+    /// Sealing must be real, not just correct: growing the live last line may
+    /// not re-render a completed line. Mutation: rebuilding every reasoning
+    /// line per frame (the pre-fix shape) allocates fresh strings and breaks
+    /// the pointer identity.
+    #[test]
+    fn growing_the_reasoning_tail_reuses_the_sealed_lines() {
+        let palette = Palette::default();
+        let mut cache = crate::model::StreamCache::default();
+        refresh_reasoning_cache(
+            &mut cache,
+            "first line\nsecond",
+            80,
+            &palette,
+            ColorMode::None,
+        );
+        let sealed = cache.reasoning_lines[1].spans[0].content.as_ptr();
+        refresh_reasoning_cache(
+            &mut cache,
+            "first line\nsecond grows",
+            80,
+            &palette,
+            ColorMode::None,
+        );
+        assert_eq!(
+            cache.reasoning_lines[1].spans[0].content.as_ptr(),
+            sealed,
+            "the completed reasoning line keeps its allocation"
+        );
+    }
+
+    /// A shorter reasoning buffer is a new attempt or a rewrite: the cache
+    /// must drop every sealed line and rebuild from the new text.
+    #[test]
+    fn a_shorter_reasoning_buffer_rebuilds_the_cache() {
+        let palette = Palette::default();
+        let mut cache = crate::model::StreamCache::default();
+        refresh_reasoning_cache(&mut cache, "aaa\nbbb", 80, &palette, ColorMode::None);
+        refresh_reasoning_cache(&mut cache, "x", 80, &palette, ColorMode::None);
+        assert_eq!(
+            cache.reasoning_lines,
+            reasoning_lines("x", &palette, ColorMode::None)
+        );
+        assert_eq!(
+            cache.reasoning_height,
+            wrapped_height(&cache.reasoning_lines, 80)
+        );
+    }
+
+    /// In follow mode a long stream draws only its bottom viewport. The
+    /// backend assertion is the behavior the CPU fix preserves: content
+    /// above the viewport must not be laid out, but the newest lines must
+    /// still be on screen.
+    #[test]
+    fn follow_mode_draws_the_bottom_of_a_long_stream() {
+        let text = (0..100)
+            .map(|index| format!("stream line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut model = Model::new("session-x", "/work");
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-1".to_owned(),
+            text,
+            reasoning: String::new(),
+        });
+        let backend = ratatui::backend::TestBackend::new(40, 12);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains("stream line 99"),
+            "the newest line is visible: {screen:?}"
+        );
+        assert!(
+            !screen.contains("stream line 0"),
+            "the oldest line is above the viewport: {screen:?}"
+        );
+    }
+
+    /// The same bottom-viewport rule applies to the reasoning prefix: a long
+    /// thinking stream must not lay out its whole history per frame, and the
+    /// newest thought must stay visible.
+    #[test]
+    fn follow_mode_draws_the_bottom_of_a_long_reasoning_prefix() {
+        let reasoning = (0..100)
+            .map(|index| format!("thought {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut model = Model::new("session-x", "/work");
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-1".to_owned(),
+            text: String::new(),
+            reasoning,
+        });
+        let backend = ratatui::backend::TestBackend::new(40, 12);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut model, &Palette::default(), ColorMode::None, 0))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains("thought 99"),
+            "the newest thought is visible: {screen:?}"
+        );
+        assert!(
+            !screen.contains("thought 0"),
+            "the oldest thought is above the viewport: {screen:?}"
+        );
+    }
+
+    /// Sealing must be real, not just correct: growing the final paragraph
+    /// may not re-render an earlier block. Mutation: rebuilding the whole
+    /// tail on every growth (the pre-fix shape) allocates new span strings
+    /// for the sealed block, breaking the pointer identity.
+    #[test]
+    fn growing_the_tail_reuses_sealed_block_allocations() {
+        let mut model = Model::new("session-x", "/work");
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-1".to_owned(),
+            text: "first paragraph with **bold**\n\nsecond paragraph".to_owned(),
+            reasoning: String::new(),
+        });
+        draw_once(&mut model, 80, 24, 0);
+        assert!(
+            model.stream_cache.stable_len > 0,
+            "the first block is sealed once a second block starts"
+        );
+        let sealed = model.stream_cache.text_lines[0].spans[0].content.as_ptr();
+        if let Some(stream) = model.stream.as_mut() {
+            stream.text.push_str(" grows");
+        }
+        draw_once(&mut model, 80, 24, 1_000);
+        assert_eq!(
+            model.stream_cache.text_lines[0].spans[0].content.as_ptr(),
+            sealed,
+            "the sealed block keeps its rendered allocation across tail growth"
+        );
+    }
+
+    /// Link reference definitions are cross-block state: sealing the block
+    /// that carries `[a]: url` would leave a later `[a]` unresolved. The
+    /// cache must detect one (even when split across chunks) and fall back to
+    /// the full render.
+    #[test]
+    fn a_link_reference_definition_forces_a_full_stream_render() {
+        let mut model = Model::new("session-x", "/work");
+        model.stream = Some(crate::model::StreamBuffer {
+            attempt_id: "attempt-1".to_owned(),
+            text: String::new(),
+            reasoning: String::new(),
+        });
+        let palette = Palette::default();
+        let mut text = String::new();
+        for chunk in ["[a]:", " https://example.com\n\nsee [a]"] {
+            text.push_str(chunk);
+            if let Some(stream) = model.stream.as_mut() {
+                stream.text.clone_from(&text);
+            }
+            draw_once(&mut model, 80, 24, 0);
+            let expected =
+                render_markdown_with(&text, md_colors(&palette, ColorMode::None), 80).lines;
+            assert_eq!(
+                model.stream_cache.text_lines, expected,
+                "reference definition falls back to the full render"
+            );
+        }
+        let rendered: String = model
+            .stream_cache
+            .text_lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            rendered.contains("see a") && !rendered.contains("https://example.com"),
+            "the definition resolves and is not printed as prose: {rendered:?}"
         );
     }
 

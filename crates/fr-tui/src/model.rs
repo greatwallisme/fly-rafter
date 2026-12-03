@@ -426,10 +426,40 @@ impl Default for TimelineCache {
 pub(crate) struct StreamCache {
     /// The key the cached lines were rendered under (`None` = invalid).
     pub(crate) key: Option<StreamKey>,
-    /// The cached styled lines.
-    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
-    /// The cached wrapped height.
+    /// The cached wrapped height of the whole stream tail (reasoning prefix,
+    /// separator, and text), used for the scroll extent.
     pub(crate) height: u16,
+    /// The stream text byte length the cache was built from.
+    pub(crate) text_len: usize,
+    /// The byte offset where the current (last, still-mutable) markdown block
+    /// starts. Everything before it has been sealed into `stable_len`.
+    pub(crate) tail_start: usize,
+    /// The number of entries in `text_lines` that belong to sealed blocks.
+    pub(crate) stable_len: usize,
+    /// The wrapped height of the sealed block lines at the cached width.
+    pub(crate) stable_height: u16,
+    /// The rendered text lines: sealed blocks followed by the live tail.
+    pub(crate) text_lines: Vec<ratatui::text::Line<'static>>,
+    /// The wrapped height of `text_lines`.
+    pub(crate) text_height: u16,
+    /// The reasoning byte length the prefix was rendered from.
+    pub(crate) reasoning_len: usize,
+    /// The number of newline-terminated reasoning source lines already
+    /// rendered into `reasoning_lines` (excluding the header and the live
+    /// trailing line).
+    pub(crate) reasoning_complete: usize,
+    /// The byte offset where the current unterminated reasoning line starts.
+    pub(crate) reasoning_tail_start: usize,
+    /// The wrapped height of the header plus the completed reasoning lines.
+    pub(crate) reasoning_stable_height: u16,
+    /// The rendered reasoning prefix (the `Reasoning` header plus body).
+    pub(crate) reasoning_lines: Vec<ratatui::text::Line<'static>>,
+    /// The wrapped height of the reasoning prefix.
+    pub(crate) reasoning_height: u16,
+    /// Disable block sealing for this stream. Link reference definitions are
+    /// cross-block state (`[a]: url` in one block resolves `[a]` in a later
+    /// one), so a stream carrying them falls back to a full render.
+    pub(crate) full_render: bool,
 }
 
 /// The stream-tail cache validity key.

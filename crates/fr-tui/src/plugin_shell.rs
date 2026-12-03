@@ -67,8 +67,19 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// The frame budget: a burst of bus events (a token stream arrives as
 /// one event per chunk) coalesces into at most one draw per budget, so
-/// the terminal work tracks wall time instead of chunk count.
-const FRAME: Duration = Duration::from_millis(33);
+/// the terminal work tracks wall time instead of chunk count. Streaming
+/// repaints ride the same 100ms cadence as the idle ticker (the shadow
+/// contract 176 `MarkDirty` discipline); keystrokes, asks, and command
+/// replies reset the deadline to paint immediately (`DrawNow`).
+const FRAME: Duration = Duration::from_millis(100);
+
+/// The minimum quiet time after a frame, as a multiple of the frame's own
+/// render cost. A normal frame is governed by [`FRAME`]; an expensive one
+/// (a huge markdown block) yields a duty cycle at or below 6.7%, so
+/// token-stream rendering cannot pin a core.
+fn frame_spacing(draw_cost: Duration) -> Duration {
+    FRAME.max(draw_cost.saturating_mul(15))
+}
 
 /// The idle double-Ctrl+C window (PRD 18.2: three seconds).
 const EXIT_WINDOW_MS: i64 = 3000;
@@ -2236,11 +2247,15 @@ async fn ui_loop(
                 dirty = true;
                 match event {
                     UiEvent::Paste(text) => {
+                        // Input paints immediately (DrawNow); streaming
+                        // events stay on the 100ms tick cadence.
+                        next_frame = tokio::time::Instant::now();
                         let now = now_ms();
                         handle_paste(&mut core.model, &text, now);
                     }
                     UiEvent::Scroll(delta) => core.model.scroll_by(delta),
                     UiEvent::Key(key) => {
+                        next_frame = tokio::time::Instant::now();
                         let action = core.apply_key(key, now_ms());
                         match action {
                             KeyAction::None
@@ -2411,9 +2426,13 @@ async fn ui_loop(
             if let Some(pending) = core.try_apply_ask(ask) {
                 deferred.push(pending);
             }
+            // An approval question is an interaction surface: paint it
+            // immediately instead of waiting for the stream cadence.
+            next_frame = tokio::time::Instant::now();
             dirty = true;
         }
         while let Ok(reply) = cmd_rx.try_recv() {
+            next_frame = tokio::time::Instant::now();
             if let Some(line) = core.apply_command_reply(reply)
                 && let Err(message) = submit_prompt(&link, &mut core.model, &line, true)
             {
@@ -2430,10 +2449,17 @@ async fn ui_loop(
             continue;
         }
         dirty = false;
+        let draw_started = std::time::Instant::now();
         terminal
             .draw(|frame| ui::draw(frame, &mut core.model, &palette, color, now_ms()))
             .map_err(|error| format!("draw failed: {error}"))?;
-        next_frame = tokio::time::Instant::now() + FRAME;
+        // Keep the renderer's duty cycle bounded when a frame is expensive
+        // (a huge uninterrupted markdown block, a wide terminal). Normal
+        // frames stay at the 33ms budget; a frame costing N ms is followed
+        // by at least 10N ms of quiet (<=10% duty), so the UI thread cannot
+        // pin a core while the token stream is saturating the parser.
+        let spacing = frame_spacing(draw_started.elapsed());
+        next_frame = tokio::time::Instant::now() + spacing;
     }
     core.settle();
     Ok(exit_code)
@@ -2929,13 +2955,14 @@ fn allowlist_hit(model: &Model, command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, HostLink,
+        Args, Ask, AskKind, BusEvent, CommandReply, DESCRIPTOR, FRAME, HostLink,
         INTERACTION_METHOD_APPROVAL, INTERACTION_METHOD_QUESTION, INTERACTION_WAIT_SLICE,
         LOCAL_COMMANDS, ShellState, UiCore, adopt_session, clear_session, coalesce_bus,
         collect_project_paths, command_completion_items, create_session_with_preset, cycle_preset,
-        decode_event, export_session, file_completion_items, local_command_row, parse_args,
-        preset_roster, read_default_model, resolve_default_agent_preset, resolve_show_reasoning,
-        select_agent_preset, serve_interaction, setup, submit_prompt, teardown,
+        decode_event, export_session, file_completion_items, frame_spacing, local_command_row,
+        parse_args, preset_roster, read_default_model, resolve_default_agent_preset,
+        resolve_show_reasoning, select_agent_preset, serve_interaction, setup, submit_prompt,
+        teardown,
     };
     use crate::details::{CommandDisposition, settle_command_line};
     use crate::export::export_path_segment;
@@ -2951,6 +2978,20 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn frame_spacing_bounds_expensive_frames_and_keeps_normal_ones_at_budget() {
+        assert_eq!(
+            frame_spacing(std::time::Duration::from_millis(1)),
+            FRAME,
+            "a cheap frame keeps the normal 100ms stream budget"
+        );
+        assert_eq!(
+            frame_spacing(std::time::Duration::from_millis(20)),
+            std::time::Duration::from_millis(300),
+            "an expensive frame gets fifteen times its cost as quiet time (<=6.7% duty)"
+        );
+    }
 
     #[test]
     fn descriptor_declares_the_entry_and_interaction_faces() {

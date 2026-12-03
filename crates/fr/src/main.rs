@@ -21,7 +21,7 @@ use fr_config::{
 const USAGE: &str = "Usage:\n  fr --profile <name> [app args...]                  boot the entry composition selected by <name> (headless, tui, acp, sdk or web)\n  fr <profile> [app args...]                         profile shorthand (dsh args.ts:205-208 twin)\n  fr dump-config [--profile <name>] [--from-default-profile <name>] [--patch <path>]... [--default-only]\n  fr dump-config-schema [--profile <name>] [--from-default-profile <name>] [--patch <path>]...\n  fr -V, --version    output the version number\n  fr -h, --help       show this help";
 
 fn main() -> ExitCode {
-    cap_malloc_arenas();
+    tune_glibc_malloc();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(mode) = argv.first() else {
         return usage_error();
@@ -47,34 +47,45 @@ fn main() -> ExitCode {
 /// expand `fr headless ...` to `--profile headless ...`); everything the
 /// parser does not own belongs to the app verbatim (dsh args.ts:8-10 head
 /// comment).
-/// Caps the glibc arena count before any thread spawns. The host runs a
-/// multi-threaded runtime, kernel workers, and dylib lanes; the session
-/// read/adoption path allocates several multi-megabyte event trees in
-/// bursts, and each thread's arena otherwise retains its freed pages.
-/// Measured on a 432KB session: adoption held 167MB RSS across the
-/// default arenas versus 85MB with one arena (the same run streamed at
-/// the same CPU). The standard `MALLOC_ARENA_MAX` environment variable
-/// stays authoritative when set.
+/// Tunes the glibc allocator before any thread spawns.
+///
+/// The host runs a multi-threaded runtime, kernel workers, and dylib lanes;
+/// the session read/adoption path allocates several multi-megabyte event
+/// trees in bursts, and each thread's arena otherwise retains its freed
+/// pages. One arena cut a 432KB-session adoption from 167MB to 85MB RSS
+/// (same run, same CPU).
+///
+/// The arena cap alone still left the plugin bridge's 16MiB reply buffers
+/// (dougong's ABI ceiling) in that arena: after a turn they sat there as
+/// free spans, so `malloc_trim` could not return them and the TUI held
+/// ~204MB RSS. Pinning the mmap threshold at 1MiB routes every large block
+/// through mmap, which the kernel reclaims on free; the same two-file turn
+/// peaked at ~108MB instead (measured 2026-12-03, 120x40 TUI, release
+/// build). `MALLOC_ARENA_MAX` / `MALLOC_MMAP_THRESHOLD_` stay
+/// authoritative when set.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[expect(
     unsafe_code,
-    reason = "glibc exposes the arena cap only through mallopt; the call takes two \
-              integers and runs before any thread spawns"
+    reason = "glibc exposes both knobs only through mallopt; the calls take two \
+              integers and run before any thread spawns"
 )]
-fn cap_malloc_arenas() {
-    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-        // SAFETY: `mallopt` is a process-wide allocator tunable with no
-        // pointer arguments; calling it before the first thread spawns
-        // cannot race another allocator user.
-        unsafe {
+fn tune_glibc_malloc() {
+    // SAFETY: `mallopt` is a process-wide allocator tunable with integer
+    // arguments only; calling it before the first thread spawns cannot race
+    // another allocator user.
+    unsafe {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
             libc::mallopt(libc::M_ARENA_MAX, 1);
+        }
+        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 1024 * 1024);
         }
     }
 }
 
 /// Non-glibc targets keep the platform allocator defaults.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-const fn cap_malloc_arenas() {}
+const fn tune_glibc_malloc() {}
 
 fn run_boot(argv: &[String]) -> ExitCode {
     let expanded: Vec<String> = match argv.first().map(String::as_str) {
