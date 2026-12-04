@@ -1,6 +1,8 @@
-/** The workspace-grouped sidebar face and the file tree pane (W4-a; the
- * sample's `wbRoot`/`groupSection`/`projectRow`/`sessionRow` and
- * `filesHeader`/`filesBody`/`level`/`item`/`row` geometry transcribed).
+/** The workspace-grouped sidebar face and the file tree pane (W4-a; the dsh
+ * `dom/10-workspace-chosen.html`/`27-process-expanded.body.html` sidebar
+ * tree transcribed: `role=tree` > one `groupSection` per workspace with a
+ * `projectRow` treeitem (folder + chevron + title) and its `sessionRow`
+ * treeitem children (title + relative time).
  *
  * The grouping consumes `workspace.follow`'s baseline + increments; the
  * archived sessions leave the groups and pinned sessions float ahead (the
@@ -11,13 +13,14 @@
  * tree, no fabricated content.
  */
 
-import { useCallback, useEffect, useState, type JSX } from 'react'
+import { useCallback, useEffect, useState, type JSX, type ReactNode } from 'react'
 import {
   workspaceBaseline,
   type WorkspaceBaseline,
   type WorkspaceDirectoryListing,
   type WorkspaceFileText,
 } from '../api/workspace.ts'
+import { displayTitleOf, dotClass, relativeTime, rowStateOf } from './presentation.ts'
 
 import type { RpcCaller } from '../transport/rpc.ts'
 
@@ -56,10 +59,41 @@ export function useWorkspaceBaseline(rpc: WorkspaceCaller): {
   return { baseline, error }
 }
 
-/** The workspace-grouped session rows (the sample `groupSection`
- * geometry; one `projectRow` per workspace, its accounted sessions as
- * `sessionRow`s). A workspace with no visible sessions renders no group;
- * with no workspaces at all the caller renders the flat list. */
+/** One group's row inputs (the session rows the tree renders need the
+ * summary fields the flat list carries). */
+export interface WorkspaceGroupsRow {
+  readonly sessionId: string
+  readonly title?: string
+  readonly cwd?: string
+  readonly updatedAt: number
+  /** The live running fact (the dsh row's leading dot). */
+  readonly running?: boolean
+}
+
+/** The tree rows' shared ArrowUp/ArrowDown walker (the `role=tree`
+ * keyboard contract): focus moves to the adjacent visible tree row — the
+ * project row or a session row — in document order. */
+function treeArrowWalk(event: { key: string, currentTarget: EventTarget & Element, preventDefault: () => void }): void {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  const rows = Array.from(
+    document.querySelectorAll<HTMLElement>('#sessionList [role="treeitem"]'),
+  )
+  const index = rows.indexOf(event.currentTarget as HTMLElement)
+  if (index === -1) return
+  const next = event.key === 'ArrowDown' ? rows[index + 1] : rows[index - 1]
+  if (next !== undefined) {
+    next.focus()
+    event.preventDefault()
+  }
+}
+
+/** The workspace-grouped session tree (the dsh `role=tree` face: one
+ * `groupSection` per workspace, its `projectRow` a `treeitem` with
+ * folder + chevron + title, the accounted sessions as `sessionRow`
+ * `treeitem`s with title + relative time). A workspace with no visible
+ * sessions renders no group; with no workspaces at all the caller renders
+ * the flat list. Clicking the project row toggles its children (the dsh
+ * chevron semantics); clicking a session row selects it. */
 export function WorkspaceGroups(props: {
   baseline: WorkspaceBaseline
   selectedId: string | undefined
@@ -67,15 +101,48 @@ export function WorkspaceGroups(props: {
   /** The flat rows' id set (a session only renders in its group when the
    * backend session.list still carries it). */
   visibleSessionIds: ReadonlySet<string>
+  /** The flat rows (D18: the display title/time chain reads the same
+   * summary fields the flat list renders — a session's row is titled by
+   * its durable title, else its cwd basename, never a bare id). */
+  rows?: readonly WorkspaceGroupsRow[]
+  /** The workspace search capsule's query (D30): filters the tree rows by
+   * displayed title; a query matching nothing renders the honest empty line. */
+  searchQuery?: string
+  /** The per-row action menu (W6-c): rendered on every tree row so pin /
+   * archive / fork / rename / copy stay reachable while the tree face is
+   * active. Absent keeps the plain row. */
+  rowMenu?: (row: WorkspaceGroupsRow) => ReactNode
+  /** The wall clock (tests pin it; production defaults to `Date.now`). */
+  now?: () => number
 }): JSX.Element {
+  const clock = props.now ?? (() => Date.now())
+  const byId = new Map((props.rows ?? []).map((row) => [row.sessionId, row]))
   const pinned = new Set(props.baseline.pinnedSessionIds)
+  const archived = new Set(props.baseline.archivedSessionIds)
+  const trimmed = (props.searchQuery ?? '').trim().toLowerCase()
+  const matches = (sessionId: string): boolean => {
+    if (trimmed === '') return true
+    const row = byId.get(sessionId)
+    const title = row === undefined
+      ? sessionId
+      : displayTitleOf(row.title, row.cwd, sessionId)
+    return title.toLowerCase().includes(trimmed)
+  }
   const groups: WorkspaceGroup[] = props.baseline.items.map((item) => ({
     workspaceId: item.workspaceId,
     title: item.title,
-    sessionIds: item.sessionIds.filter((sessionId) => props.visibleSessionIds.has(sessionId)),
+    sessionIds: item.sessionIds.filter(
+      (sessionId) => props.visibleSessionIds.has(sessionId)
+        && !archived.has(sessionId)
+        && matches(sessionId),
+    ),
   }))
+  const anyRow = groups.some((group) => group.sessionIds.length > 0)
   return (
     <>
+      {trimmed !== '' && !anyRow
+        ? <div className="searchStatus">无匹配会话</div>
+        : null}
       {groups.map((group) => {
         const accounted = group.sessionIds
         if (accounted.length === 0) return null
@@ -86,29 +153,117 @@ export function WorkspaceGroups(props: {
           ...accounted.filter((sessionId) => !pinned.has(sessionId)),
         ]
         return (
-          <div className="groupSection" key={group.workspaceId}>
-            <button type="button" className="projectRow" title={group.title}>
-              <span className="slot">
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
-              </span>
-              <span className="rowTitle">{group.title}</span>
-            </button>
-            {ordered.map((sessionId) => (
-              <button
-                type="button"
-                key={sessionId}
-                className={sessionId === props.selectedId ? 'sessionRow selected' : 'sessionRow'}
-                data-id={sessionId}
-                onClick={() => props.onSelect(sessionId)}
-              >
-                <span className="slot" />
-                <span className="rowTitle">{sessionId}</span>
-              </button>
-            ))}
-          </div>
+          <WorkspaceGroupNode
+            key={group.workspaceId}
+            group={group}
+            ordered={ordered}
+            rows={byId}
+            selectedId={props.selectedId}
+            onSelect={props.onSelect}
+            rowMenu={props.rowMenu}
+            searchActive={trimmed !== ''}
+            now={clock}
+          />
         )
       })}
     </>
+  )
+}
+
+/** One workspace's subtree: the project row (a `treeitem` whose
+ * `aria-expanded` toggles the session children) and its session rows. */
+function WorkspaceGroupNode(props: {
+  readonly group: WorkspaceGroup
+  readonly ordered: readonly string[]
+  readonly rows: ReadonlyMap<string, WorkspaceGroupsRow | undefined>
+  readonly selectedId: string | undefined
+  readonly onSelect: (sessionId: string) => void
+  readonly rowMenu?: (row: WorkspaceGroupsRow) => ReactNode
+  /** A search is active: the node stays open so matches are never hidden
+   * inside a collapsed group (the silent no-feedback defect). */
+  readonly searchActive?: boolean
+  readonly now: () => number
+}): JSX.Element {
+  // The dsh default is expanded (both reference DOMs show
+  // `aria-expanded="true"` with the children rendered).
+  const [expandedState, setExpanded] = useState(true)
+  const expanded = props.searchActive === true || expandedState
+  return (
+    <div className="groupSection" style={{ ['--dsh-workspace-indent' as string]: '0px' }}>
+      <div
+        className="projectRow"
+        role="treeitem"
+        aria-expanded={expanded}
+        title={props.group.title}
+      >
+        <button
+          type="button"
+          className="projectRowMain"
+          aria-expanded={expanded}
+          tabIndex={0}
+          onClick={() => { setExpanded((value) => !value) }}
+          onKeyDown={(event) => {
+            // The dsh tree item keys: Right expands, Left collapses, Up/Down
+            // walk the rows.
+            if (event.key === 'ArrowRight') { setExpanded(true); event.preventDefault() }
+            else if (event.key === 'ArrowLeft') { setExpanded(false); event.preventDefault() }
+            else treeArrowWalk(event)
+          }}
+        >
+          <span className="slot slotFolder" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1" aria-hidden="true"><path d="M1.5 3.1c0-.55.45-1 1-1h2.93c.24 0 .48.09.66.25l1.62 1.43c.18.16.42.25.66.25h5.12c.55 0 1 .45 1 1v7.85c0 .55-.45 1-1 1H2.5c-.55 0-1-.45-1-1V4.04V3.1Z" /><path d="M3.64 7.67h8.73" /></svg>
+          </span>
+          <span className="slot slotChevron" aria-hidden="true">
+            <svg className={expanded ? 'arrow expanded' : 'arrow'} width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5.5 4.5c0-.09.03-.18.07-.26.05-.08.11-.14.2-.19.08-.04.18-.06.27-.05.09.01.18.04.25.1l4.67 3.5c.06.05.11.11.15.18.03.07.05.15.05.22 0 .08-.02.15-.05.22-.04.07-.09.13-.15.18l-4.67 3.5c-.07.06-.16.09-.25.1-.09.01-.19-.01-.27-.05-.09-.05-.15-.11-.2-.19a.44.44 0 0 1-.07-.26v-7Z" /></svg>
+          </span>
+          <span className="projectText"><span className="rowTitle">{props.group.title}</span></span>
+        </button>
+      </div>
+      {expanded
+        ? props.ordered.map((sessionId) => {
+            const row = props.rows.get(sessionId)
+            const title = row === undefined
+              ? sessionId
+              : displayTitleOf(row.title, row.cwd, sessionId)
+            const time = row === undefined ? undefined : relativeTime(row.updatedAt, props.now())
+            const state = row === undefined ? 'idle' : rowStateOf({ running: row.running === true })
+            return (
+              <div
+                className={`sessionRowWrap${sessionId === props.selectedId ? ' selected' : ''}`}
+                data-id={sessionId}
+              >
+                <button
+                  type="button"
+                  className={sessionId === props.selectedId ? 'sessionRow selected' : 'sessionRow'}
+                  role="treeitem"
+                  aria-selected={sessionId === props.selectedId}
+                  data-id={sessionId}
+                  tabIndex={0}
+                  onClick={() => props.onSelect(sessionId)}
+                  onKeyDown={treeArrowWalk}
+                >
+                  {state === 'idle'
+                    ? <span className="slot" />
+                    : (
+                        <span className="slot">
+                          <span className={`dot ${dotClass(state)}`} />
+                        </span>
+                      )}
+                  <span className="rowTitle">{title}</span>
+                  {time !== undefined ? <span className="time">{time}</span> : null}
+                </button>
+                {props.rowMenu !== undefined && row !== undefined
+                  ? (
+                      <span className="rowActions" onClick={(event) => { event.stopPropagation() }}>
+                        {props.rowMenu(row)}
+                      </span>
+                    )
+                  : null}
+              </div>
+            )
+          })
+        : null}
+    </div>
   )
 }
 

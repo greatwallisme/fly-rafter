@@ -483,6 +483,119 @@ fn create_rejects_workspace_and_cwd_together_and_forwards_a_create() {
 }
 
 #[test]
+fn create_resolves_the_workspace_path_and_attaches_the_session() {
+    // The dsh `commands.ts:120-147` arm: a named workspace supplies the cwd
+    // and accounts the created session; an unknown id refuses notch-found
+    // before anything is created.
+    let services = Scripted::default()
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_BASELINE,
+            Ok(json!({
+                "items": [{ "workspaceId": "w1", "path": "/work/ws", "sessionIds": [] }],
+                "archivedSessionIds": [],
+                "pinnedSessionIds": [],
+            })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-fixed" })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_ATTACH_SESSION,
+            Ok(json!({ "workspace": { "workspaceId": "w1" } })),
+        );
+    let created = value(run(
+        &services,
+        "create",
+        &json!({ "workspaceId": "w1", "sessionId": "session-fixed" }),
+    ));
+    assert_eq!(created["sessionId"], "session-fixed");
+    let create_payload = services
+        .calls()
+        .into_iter()
+        .find(|(service, method, _)| {
+            service == agent::SERVICE_NAME && *method == agent::METHOD_CREATE
+        })
+        .map(|(_, _, payload)| payload)
+        .expect("create forwarded");
+    assert_eq!(
+        create_payload["cwd"], "/work/ws",
+        "the workspace path is the session cwd"
+    );
+    let attach = services
+        .calls()
+        .into_iter()
+        .find(|(_, method, _)| *method == fr_wire::services::workspace::METHOD_ATTACH_SESSION)
+        .map(|(_, _, payload)| payload)
+        .expect("the session is attached");
+    assert_eq!(attach["workspaceId"], "w1");
+    assert_eq!(attach["sessionId"], "session-fixed");
+}
+
+#[test]
+fn create_refuses_an_unknown_workspace_before_creation() {
+    let services = Scripted::default().with(
+        fr_wire::services::workspace::SERVICE_NAME,
+        fr_wire::services::workspace::METHOD_BASELINE,
+        Ok(json!({
+            "items": [],
+            "archivedSessionIds": [],
+            "pinnedSessionIds": [],
+        })),
+    );
+    assert_eq!(
+        code(&run(
+            &services,
+            "create",
+            &json!({ "workspaceId": "missing" })
+        )),
+        "workspace/not-found"
+    );
+    assert!(
+        services
+            .calls()
+            .iter()
+            .all(|(service, _, _)| { service != agent::SERVICE_NAME }),
+        "no Agent is created for an unknown workspace"
+    );
+}
+
+#[test]
+fn create_answers_workspace_attach_failed_when_the_attach_refuses() {
+    let services = Scripted::default()
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_BASELINE,
+            Ok(json!({
+                "items": [{ "workspaceId": "w1", "path": "/work/ws", "sessionIds": [] }],
+                "archivedSessionIds": [],
+                "pinnedSessionIds": [],
+            })),
+        )
+        .with(
+            agent::SERVICE_NAME,
+            agent::METHOD_CREATE,
+            Ok(json!({ "sessionId": "session-fixed" })),
+        )
+        .with(
+            fr_wire::services::workspace::SERVICE_NAME,
+            fr_wire::services::workspace::METHOD_ATTACH_SESSION,
+            Err("cwd does not resolve".to_owned()),
+        );
+    assert_eq!(
+        code(&run(
+            &services,
+            "create",
+            &json!({ "workspaceId": "w1", "sessionId": "session-fixed" })
+        )),
+        "session/workspace-attach-failed"
+    );
+}
+
+#[test]
 fn rename_maps_the_title_snapshot_and_title_invalid() {
     let services = Scripted::default().with(
         session_title::SERVICE_NAME,

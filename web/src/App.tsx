@@ -54,7 +54,7 @@ import type { JobListFrame, JobFollowFrame, JobStreams } from './api/jobs.ts'
 import type { TerminalFrame, TerminalStreams } from './api/terminal.ts'
 import { projectionStores } from './state/projections.ts'
 import { useAppState, useProjection } from './state/hooks.ts'
-import { agentPresetRoster } from './api/agent-presets.ts'
+import { agentPresetRoster, agentPresetSelect } from './api/agent-presets.ts'
 import { ChatFlow } from './components/ChatFlow.tsx'
 import { useImageResolver } from './components/image-resolver.ts'
 import { Composer } from './components/Composer.tsx'
@@ -309,14 +309,26 @@ export function App(): JSX.Element {
   // plain new-session button keeps composing the backend default). It sits
   // after the ladder's own effect on purpose: the assembly contract pins
   // the first mount effect as the mux-carrier start.
-  const [presetOptions, setPresetOptions] = useState<readonly { readonly id: string, readonly name?: string }[] | undefined>(undefined)
+  const [presetOptions, setPresetOptions] = useState<readonly { readonly id: string, readonly name?: string, readonly description?: string, readonly isDefault?: boolean }[] | undefined>(undefined)
   useEffect(() => {
     if (!created) return
     let cancelled = false
     void agentPresetRoster(scheduleRpc)
       .then((roster) => {
         if (cancelled) return
-        setPresetOptions(roster.presets.map((preset) => ({ id: preset.id, name: preset.name })))
+        // Broken rows are not selectable compositions (the dsh
+        // presetOptions filter); the roster's isDefault rides through so the
+        // hero seat parks on the preset New Session will actually compose.
+        setPresetOptions(
+          roster.presets
+            .filter((preset) => preset.broken === undefined)
+            .map((preset) => ({
+              id: preset.id,
+              name: preset.name,
+              description: preset.description,
+              isDefault: preset.isDefault,
+            })),
+        )
       })
       .catch(() => {
         if (!cancelled) setPresetOptions(undefined)
@@ -426,13 +438,40 @@ export function App(): JSX.Element {
     appStore.selectSession(sessionId)
   }, [])
 
+  // The hero preset seat (D64): the staged composition the next New Session
+  // (or the composer send over no session) rides. Picking clears when a
+  // session composes with it (newSession consumed the staged value).
+  const [stagedPreset, setStagedPreset] = useState<string | undefined>(undefined)
+  const pickStagedPreset = useCallback((presetId: string) => {
+    // The dsh seat-store applies the pick to the selected blank session
+    // (agentPresets.select); with no session selected it stages the next
+    // New Session instead.
+    const selected = appStore.getSnapshot().sessions.selectedId
+    if (selected !== undefined) {
+      void agentPresetSelect(scheduleRpc, selected, presetId)
+        .then(() => { appStore.toast(`会话 preset 已切换：${presetId}`) })
+        .catch((error: unknown) => {
+          appStore.toast(error instanceof Error ? error.message : String(error))
+        })
+      return
+    }
+    setStagedPreset(presetId)
+    appStore.toast(`新会话将使用 preset：${presetId}`)
+  }, [scheduleRpc])
+
   const newSession = useCallback(async (agentPreset?: string) => {
     const client = clientRef.current
     if (client === undefined) return
+    // The hero seat's staged composition (D64) is the default the button
+    // consumes; an explicit argument (none left post-D64) still wins.
+    const composed = agentPreset ?? stagedPreset
     try {
       const createdSession = await client.sessions.create(
-        agentPreset === undefined ? {} : { agentPreset },
+        composed === undefined ? {} : { agentPreset: composed },
       )
+      // The pick is consumed only once the compose succeeded (a failed
+      // create keeps it for the retry).
+      setStagedPreset(undefined)
       const sessionId = typeof createdSession.sessionId === 'string'
         ? createdSession.sessionId
         : undefined
@@ -444,7 +483,7 @@ export function App(): JSX.Element {
       const reason = error instanceof ApiError ? `${error.code}: ${error.message}` : String(error)
       appStore.toast(reason)
     }
-  }, [refreshSessions])
+  }, [refreshSessions, stagedPreset])
 
   // ---- session row actions (W6-c) -------------------------------------
   // Every row verb raises through the row-notice hook so a refused or failed
@@ -1118,8 +1157,7 @@ export function App(): JSX.Element {
         selectedId={selectedId}
         error={state.sessions.error}
         onSelect={(sessionId) => { void selectSession(sessionId); setPanel('chat') }}
-        onNewSession={(agentPreset) => { void newSession(agentPreset) }}
-        presetOptions={presetOptions}
+        onNewSession={() => { void newSession() }}
         onSearch={undefined}
         panel={panel}
         onPanel={setPanel}
@@ -1220,7 +1258,7 @@ export function App(): JSX.Element {
                       {conversationTab === 'trajectory'
                         ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} viewRequest={trajectoryFocus === null ? null : { view: 'trajectory', focus: trajectoryFocus }} onViewRequestConsumed={() => { setTrajectoryFocus(null) }} />
                         : showHero
-                          ? <HeroShell cwd={selectedRow?.cwd} modeLabel={headerMode} />
+                          ? <HeroShell cwd={selectedRow?.cwd} modeLabel={headerMode} presetOptions={presetOptions} stagedPreset={stagedPreset} onPickPreset={pickStagedPreset} />
                           : (
                               <div className="viewArea chatFrame" id="viewChat">
                                 <ChatFlow

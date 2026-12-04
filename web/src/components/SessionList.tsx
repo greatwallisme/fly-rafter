@@ -1,11 +1,15 @@
-/** The session list (W1-e-3; sample sidebar DOM verbatim).
+/** The session list (W1-e-3; the dsh `dom/27-process-expanded.body.html`
+ * session tree rows transcribed).
  *
  * Rows render the backend's `session.list` rows in backend order — no client
  * re-ordering, no fabricated title: the display-title chain is the dsh
  * projection (title, cwd basename, id). The SHOW_MORE watermark starts at the
- * sample's base of 5 and expands to the full row count on click. Search
- * filters rows client-side over the displayed title; backend search errors
- * render as status lines verbatim.
+ * sample's base of 5 and expands to the full row count on click. The search
+ * input lives in the sidebar's workspace search capsule (D30) and arrives
+ * through `searchQuery`; backend search errors render as status lines
+ * verbatim. The session rows inside the workspace tree come from
+ * `WorkspaceGroups` (the dsh `role=tree` face); the flat group below is the
+ * failed-baseline fallback (capability absence never breaks the face).
  */
 
 import { useState, type JSX, type ReactNode } from 'react'
@@ -24,13 +28,23 @@ export interface SessionListProps {
   readonly selectedId: string | undefined
   readonly error: string | undefined
   readonly onSelect: (sessionId: string) => void
-  readonly onSearch: ((query: string) => void) | undefined
+  /** The workspace search capsule's query (D30; the sidebar owns the
+   * input). Empty clears the filter. */
+  readonly searchQuery?: string
   /** The wall clock (tests pin it; production defaults to `Date.now`). */
   readonly now?: () => number
   /** The workspace groups face (W4-a): when present, its groupSection
    * fragments render ahead of the flat group (the dsh sidebar shape:
    * grouped rows first). Absent keeps the W1-e-3 flat behavior. */
   readonly workspaceGroups?: JSX.Element
+  /** The session ids the tree face accounts (D18/P1: the flat group renders
+   * only the rows the tree does NOT show — the dsh Ungrouped arm — so a
+   * session created after the one-shot baseline read still gets a row and an
+   * archived/accounted row never renders twice). */
+  readonly accountedSessionIds?: ReadonlySet<string>
+  /** The fallback group's header text: the dsh `group.ungrouped` label
+   * (未分组) while the tree accounts rows, else the legacy flat heading. */
+  readonly unaccountedLabel?: string
   /** The row menu face (W6-c): the anchor plus dropdown for one row. Absent
    * keeps the plain row (no dead action button). */
   readonly rowMenu?: (row: SessionSummaryRow) => ReactNode
@@ -38,20 +52,33 @@ export interface SessionListProps {
 
 /** The workspace session browser (`.wbRoot` inner list face). */
 export function SessionList(props: SessionListProps): JSX.Element {
-  const [query, setQuery] = useState('')
   const [watermark, setWatermark] = useState(WATERMARK_BASE)
   const now = props.now ?? (() => Date.now())
-  const trimmed = query.trim().toLowerCase()
-  const visibleRows = trimmed === ''
+  const trimmed = (props.searchQuery ?? '').trim().toLowerCase()
+  const unaccounted = props.accountedSessionIds === undefined
     ? props.rows
-    : props.rows.filter((row) =>
+    : props.rows.filter((row) => !props.accountedSessionIds?.has(row.sessionId))
+  const visibleRows = trimmed === ''
+    ? unaccounted
+    : unaccounted.filter((row) =>
       displayTitleOf(row.title, row.cwd, row.sessionId).toLowerCase().includes(trimmed))
   const shown = visibleRows.slice(0, Math.max(watermark, 0))
   const hidden = visibleRows.length - shown.length
   return (
-    <div className="list" id="sessionList">
+    <div
+      className="list"
+      id="sessionList"
+      // D18: the workspace tree face is a real `tree` (the dsh
+      // `_5XhDoq_list role="tree"`); the flat fallback (failed/empty
+      // baseline) is a plain list, so the role rides the tree's presence.
+      role={props.workspaceGroups !== undefined ? 'tree' : undefined}
+      aria-label={props.workspaceGroups !== undefined ? 'Sessions' : undefined}
+    >
       {props.workspaceGroups}
-      {props.rows.length === 0 && props.error === undefined
+      {props.error !== undefined
+        ? <div className="searchStatus">{props.error}</div>
+        : null}
+      {props.rows.length === 0 && props.error === undefined && props.workspaceGroups === undefined
         ? (
             <div className="emptySessions" role="status">
               <svg className="emptySessionsGlyph" width="24" height="24" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
@@ -61,7 +88,7 @@ export function SessionList(props: SessionListProps): JSX.Element {
             </div>
           )
         : null}
-      {props.rows.length === 0 && props.error === undefined
+      {visibleRows.length === 0
         ? null
         : (
             <div className="groupSection">
@@ -69,11 +96,8 @@ export function SessionList(props: SessionListProps): JSX.Element {
                 <span className="slot">
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
                 </span>
-                <span className="rowTitle">fly-rafter</span>
+                <span className="rowTitle">{props.unaccountedLabel ?? 'fly-rafter'}</span>
               </button>
-              {props.error !== undefined
-                ? <div className="searchStatus">{props.error}</div>
-                : null}
               {shown.map((row) => {
                 const state = rowStateOf(row)
                 return (
@@ -104,17 +128,6 @@ export function SessionList(props: SessionListProps): JSX.Element {
                 : null}
             </div>
           )}
-      <input
-        className="searchInput"
-        id="sessionSearch"
-        type="text"
-        placeholder="搜索会话名称"
-        value={query}
-        onChange={(event) => {
-          setQuery(event.target.value)
-          props.onSearch?.(event.target.value)
-        }}
-      />
     </div>
   )
 }

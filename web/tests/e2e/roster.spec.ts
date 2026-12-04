@@ -233,6 +233,10 @@ test('item 8: the slash menu opens from the composer with its command rows', asy
     // as real option rows (the D4 walkthrough lesson: a mounted menu with no
     // rows is indistinguishable from a broken one).
     await page.locator('#composerInput').fill('/')
+    // The menu container mounts before its rows; the `.slashMenu` seat is the
+    // structural claim the contract pins, the `.slashViewport` the rows live
+    // in.
+    await expect(page.locator('.slashMenu')).toBeVisible({ timeout: 15_000 })
     const viewport = page.locator('.slashViewport')
     await expect(viewport).toBeVisible({ timeout: 15_000 })
     await expect(viewport.locator('[role="option"][data-row-name="file"]')).toBeVisible({ timeout: 15_000 })

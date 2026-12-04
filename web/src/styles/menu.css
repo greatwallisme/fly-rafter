@@ -39,7 +39,11 @@
 
 /* Portal mode: fixed in the viewport, coordinates supplied inline from the
  * anchor rect. Portaled lists must layer above modal overlays (z 1000). */
-.menuPortal {
+/* The portal card is fixed to the viewport (inline left/top from the anchor
+ * rect). It must outrank `.msSurface`'s `position: relative` (both single
+ * class; this property block comes later in the sheet, and the two-class
+ * selector keeps the intent explicit if the sheets are ever reordered). */
+.msSurface.menuPortal {
   position: fixed;
   top: auto;
   left: auto;

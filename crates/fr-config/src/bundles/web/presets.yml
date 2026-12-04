@@ -54,6 +54,8 @@
       name: fr-agent-preset
       config:
         id: standard
+        name: Standard mode
+        description: Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.
         order: 1
         plugins:
           - id: time-context
@@ -131,6 +133,8 @@
       name: fr-agent-preset
       config:
         id: ptc
+        name: PTC mode
+        description: Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.
         order: 2
         plugins:
           - id: time-context
@@ -215,6 +219,8 @@
       name: fr-agent-preset
       config:
         id: minimal
+        name: Minimal mode
+        description: The agent uses a terminal and image reading, with context compaction. Useful for testing and comparing its basic performance.
         order: 3
         plugins:
           - id: tool-fs
@@ -263,6 +269,8 @@
       name: fr-agent-preset
       config:
         id: cordis
+        name: Creator mode
+        description: Customize DSH through conversation. Let the agent write plugins that add features or UI, or combine tools and prompts to create your own mode.
         order: 4
         plugins:
           - id: time-context

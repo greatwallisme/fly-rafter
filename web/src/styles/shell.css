@@ -946,6 +946,49 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* The hero agent-preset seat (D64; the dsh `ZfgWmq_seat`): one menu button
+ * on the hero workspace row — never a permanent sidebar list. */
+.heroPresetSeat {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  font: inherit;
+}
+
+.heroPresetSeat:hover,
+.heroPresetSeat[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.heroPresetChevron {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.heroPresetItemHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.heroPresetItemName {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.heroPresetCheck {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+}
+
+.heroPresetItemDesc {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: normal;
+}
+
 /* The hero shell fills the scroll slot so the headline centers vertically. */
 .scrollBody > [data-hero] {
   flex: 1;

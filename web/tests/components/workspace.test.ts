@@ -39,23 +39,125 @@ const baseline: WorkspaceBaseline = {
 }
 
 describe('workspace sidebar groups', () => {
-  it('renders one projectRow per workspace with pinned sessions ahead', () => {
+  it('renders the dsh tree shape: projectRow treeitem + sessionRow treeitems with display titles', () => {
     const markup = renderToStaticMarkup(
       createElement(WorkspaceGroups, {
         baseline,
         selectedId: undefined,
         onSelect: () => {},
         visibleSessionIds: new Set(['s1', 's2', 's3']),
+        rows: [
+          { sessionId: 's1', title: 'First session', updatedAt: 1 },
+          { sessionId: 's2', title: undefined, cwd: '/work/project', updatedAt: 1 },
+        ],
       }) as JSX.Element,
     )
     expect(markup).toContain('groupSection')
-    expect(markup).toContain('projectRow')
+    // D18: the project row is a treeitem whose aria-expanded toggles the
+    // children; the folder + chevron slots carry the dsh glyphs.
+    expect(markup).toContain('role="treeitem"')
+    expect(markup).toContain('aria-expanded="true"')
+    expect(markup).toContain('slotFolder')
+    expect(markup).toContain('slotChevron')
     expect(markup).toContain('fly-rafter')
-    expect(markup).toContain('sessionRow')
+    // D18: session rows are treeitems titled by the display-title chain —
+    // never a bare id.
+    expect(markup).toContain('aria-selected="false"')
+    expect(markup).toContain('First session')
+    // The cwd-basename arm: s2's rowTitle is its cwd basename ('project'),
+    // asserted through a rowTitle span (a bare 'project' substring would also
+    // match the projectRow/projectText class names — the fake-assertion trap).
+    expect(markup).toMatch(/<span class="rowTitle">project<\/span>/)
+    expect(markup).not.toMatch(/<span class="rowTitle">s1<\/span>/)
     // The pinned session (s1) renders ahead of s2 despite the manual
     // order [s2, s1].
     expect(markup.indexOf('data-id="s1"')).toBeGreaterThan(-1)
     expect(markup.indexOf('data-id="s1"')).toBeLessThan(markup.indexOf('data-id="s2"'))
+  })
+
+  it('archived sessions leave the tree (the dsh archived-leaves-groups rule)', () => {
+    const markup = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline: { ...baseline, archivedSessionIds: ['s2'] },
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1', 's2']),
+        rows: [
+          { sessionId: 's1', title: 'Keep me', updatedAt: 1 },
+          { sessionId: 's2', title: 'Archived away', updatedAt: 1 },
+        ],
+      }) as JSX.Element,
+    )
+    expect(markup).toContain('Keep me')
+    expect(markup).not.toContain('Archived away')
+  })
+
+  it('the tree row renders the per-row action menu and the running dot', () => {
+    const markup = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1']),
+        rows: [{ sessionId: 's1', title: 'Running task', updatedAt: 1, running: true }],
+        // The row menu is the flat row's own renderer, threaded to the tree.
+        rowMenu: () => createElement('button', { type: 'button' }, 'row-menu'),
+      }) as JSX.Element,
+    )
+    expect(markup).toContain('dot dotRunning')
+    expect(markup).toContain('row-menu')
+    expect(markup).toContain('sessionRowWrap')
+  })
+
+  it('search-active keeps a collapsed-looking group expanded (matches never hide silently)', () => {
+    // The static render starts expanded; the search-active flag is the
+    // runtime guard that overrides a user's collapse. This pin asserts the
+    // node honours the flag by rendering children even with the fold state
+    // being expanded-by-default; the interactive override lives in the
+    // component state (the e2e drives it).
+    const withSearch = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1']),
+        rows: [{ sessionId: 's1', title: 'Needle task', updatedAt: 1 }],
+        searchQuery: 'needle',
+      }) as JSX.Element,
+    )
+    expect(withSearch).toContain('Needle task')
+    expect(withSearch).not.toContain('无匹配会话')
+  })
+
+  it('D30 search query filters the tree by display title and reports no-match honestly', () => {
+    const matching = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1', 's2']),
+        rows: [
+          { sessionId: 's1', title: 'Alpha task', updatedAt: 1 },
+          { sessionId: 's2', title: 'Beta task', updatedAt: 1 },
+        ],
+        searchQuery: 'alpha',
+      }) as JSX.Element,
+    )
+    expect(matching).toContain('Alpha task')
+    expect(matching).not.toContain('Beta task')
+
+    const noMatch = renderToStaticMarkup(
+      createElement(WorkspaceGroups, {
+        baseline,
+        selectedId: undefined,
+        onSelect: () => {},
+        visibleSessionIds: new Set(['s1', 's2']),
+        rows: [{ sessionId: 's1', title: 'Alpha task', updatedAt: 1 }],
+        searchQuery: 'zzz',
+      }) as JSX.Element,
+    )
+    expect(noMatch).toContain('无匹配会话')
+    expect(noMatch).not.toContain('sessionRow')
   })
 
   it('renders no group when the accounted sessions are absent from session.list', () => {

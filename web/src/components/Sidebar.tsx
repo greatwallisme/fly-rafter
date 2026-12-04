@@ -1,13 +1,17 @@
-/** The sidebar column (W1-e-3; sample `sidebarCol`/`sbRoot` DOM transcribed).
+/** The sidebar column (W1-e-3; the dsh `dom/22-typed.body.html`
+ * `_71hQWq_root` sidebar transcribed: logo row, New Session, the global
+ * panel list (Plugins / Automation tasks), the workspace region, and the
+ * account foot.
  *
- * The brand/new-session rows and the workspace browser seat are the sample's
- * geometry; the session rows inside come from `SessionList`. The panel list
- * renders the rows this build can draw: chat, terminal (W4-c), and settings
- * (W5-e-0c). The panel faces arrive slice by slice — an entry exists only
- * once its view does (the sample-fidelity rule: no invented entries).
+ * The session rows inside come from `SessionList`/`WorkspaceGroups` (the
+ * dsh session tree). There is NO preset list here (D64): the dsh sidebar
+ * never renders agent presets — the preset seat lives on the hero row
+ * (`HeroShell`), so the roster rides that seat instead of a fabricated
+ * sidebar group. An entry exists only once its view does (no invented
+ * entries).
  */
 
-import { useMemo, type JSX } from 'react'
+import { useMemo, useState, type JSX } from 'react'
 import type { SessionSummaryRow } from '../api/rpc.ts'
 import { SessionList } from './SessionList.tsx'
 import { WorkspaceGroups, useWorkspaceBaseline } from './WorkspaceGroups.tsx'
@@ -29,13 +33,9 @@ export interface SidebarProps {
   readonly selectedId: string | undefined
   readonly error: string | undefined
   readonly onSelect: (sessionId: string) => void
-  /** The new-session trigger; the argument is the preset to compose (the
-   * staged hero choice — the backend resolves the roster default when
-   * absent). */
-  readonly onNewSession: (agentPreset?: string) => void
-  /** The preset roster for the staged new-session seat (9g; absent keeps
-   * the plain new-session button without a preset menu). */
-  readonly presetOptions?: readonly { readonly id: string, readonly name?: string }[]
+  /** The new-session trigger (the dsh New Session button; the preset
+   * choice is the hero seat's, not this button's). */
+  readonly onNewSession: () => void
   readonly onSearch: ((query: string) => void) | undefined
   /** The right-side face toggle (Plugins / Automation main panels; absent
    * keeps the chat-only nav). */
@@ -62,11 +62,35 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   // lane caught when a prompt never started its turn).
   const rpc = useMemo(() => createWebConnectionRpc(), [])
   const { baseline } = useWorkspaceBaseline(rpc)
+  // The workspace search capsule (D30): collapsed to the lens button by
+  // default; expanding mounts the input (the dsh `_5XhDoq_searchSlot`
+  // geometry). The query filters the session rows through `onSearch`
+  // (SessionList's filter); collapsing clears it.
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   // A subagent child never becomes a sidebar row (the dsh `sessionVisible`):
   // the backend lists children so their parent titles resolve and so a child
   // can be addressed, and the catalogue's dropdown is the only way in.
   const ordinaryRows = props.rows.filter((row) => row.origin !== 'subagent')
   const visibleIds = new Set(ordinaryRows.map((row) => row.sessionId))
+  // The tree face renders only when the baseline actually accounts visible
+  // rows; otherwise the flat fallback carries them (a runtime-created session
+  // in an unaccounted directory has no workspace row to hang under, and a
+  // baseline with zero workspaces must not suppress the list — the defect the
+  // roster e2e caught).
+  const treeAccountsRows = baseline !== undefined
+    && baseline.items.some((item) => item.sessionIds.some((sessionId) => visibleIds.has(sessionId)))
+  // The ids the tree face accounts (visible rows only). The flat list renders
+  // the complement (the dsh Ungrouped arm) so a session created after the
+  // baseline snapshot — or one in an unaccounted directory — still gets a row.
+  const treeGrouped = treeAccountsRows
+  const accountedIds = treeGrouped && baseline !== undefined
+    ? new Set(baseline.items.flatMap((item) => item.sessionIds).filter((id) => visibleIds.has(id)))
+    : undefined
+  const membershipOf = (row: SessionSummaryRow): { pinned: boolean, archived: boolean } => ({
+    pinned: baseline?.pinnedSessionIds.includes(row.sessionId) ?? false,
+    archived: baseline?.archivedSessionIds.includes(row.sessionId) ?? false,
+  })
   return (
     <div className="sidebarCol">
       <div className="sbRoot" id="sidebarRoot">
@@ -100,24 +124,6 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           <span className="newSessionShortcut" aria-hidden="true"><kbd className="keyCap">⌘</kbd><kbd className="keyCap">N</kbd></span>
         </button>
 
-        {props.presetOptions !== undefined && props.presetOptions.length > 0
-          ? (
-              <div className="panelList" role="group" aria-label="新会话 preset（点击即以该 preset 创建）">
-                {props.presetOptions.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className="panelRow"
-                    data-agent-preset={preset.id}
-                    onClick={() => { props.onNewSession(preset.id) }}
-                  >
-                    <span className="panelLabel">{preset.name ?? preset.id}</span>
-                  </button>
-                ))}
-              </div>
-            )
-          : null}
-
         <nav className="panelList" aria-label="全局面板">
           <button
             type="button"
@@ -148,9 +154,44 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         <div className="regionArea">
           <div className="wbRoot" id="wbRoot">
             <div className="sectionHeader">
-              <span className="sectionLabel">工作区</span>
-              <div className="searchSlot searchSlotExpanded">
-                <div className="search searchExpanded" />
+              <span className={searchOpen ? 'sectionLabel sectionLabelHidden' : 'sectionLabel'}>工作区</span>
+              <div className={`searchSlot${searchOpen ? ' searchSlotExpanded' : ''}`}>
+                <div className={`search${searchOpen ? ' searchExpanded' : ''}`}>
+                  <button
+                    type="button"
+                    className="searchButton"
+                    aria-label="搜索会话"
+                    aria-expanded={searchOpen}
+                    onClick={() => {
+                      // Collapsing clears the query with the capsule: the
+                      // tree's filter reads this state, so leaving it set
+                      // would keep an invisible filter applied.
+                      if (searchOpen) {
+                        setSearchQuery('')
+                        props.onSearch?.('')
+                      }
+                      setSearchOpen((value) => !value)
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="m10.5 10.5 3 3" strokeLinecap="round" /></svg>
+                  </button>
+                  {searchOpen
+                    ? (
+                        <input
+                          className="searchInput"
+                          type="text"
+                          placeholder="搜索会话名称"
+                          maxLength={500}
+                          autoFocus
+                          value={searchQuery}
+                          onChange={(event) => {
+                            setSearchQuery(event.target.value)
+                            props.onSearch?.(event.target.value)
+                          }}
+                        />
+                      )
+                    : null}
+                </div>
               </div>
             </div>
             <div className="listArea">
@@ -160,23 +201,37 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   selectedId={props.selectedId}
                   error={props.error}
                   onSelect={props.onSelect}
-                  onSearch={props.onSearch}
+                  searchQuery={searchQuery}
+                  accountedSessionIds={accountedIds}
+                  unaccountedLabel={treeAccountsRows ? '未分组' : undefined}
                   rowMenu={props.rowMenu === undefined
                     ? undefined
-                    : (row) => props.rowMenu?.(
-                      row,
-                      {
-                        pinned: baseline?.pinnedSessionIds.includes(row.sessionId) ?? false,
-                        archived: baseline?.archivedSessionIds.includes(row.sessionId) ?? false,
-                      },
-                    )}
+                    : (row) => props.rowMenu?.(row, membershipOf(row))}
                   workspaceGroups={
-                    baseline === undefined ? undefined : (
+                    baseline === undefined || !treeAccountsRows ? undefined : (
                       <WorkspaceGroups
                         baseline={baseline}
                         selectedId={props.selectedId}
                         onSelect={props.onSelect}
                         visibleSessionIds={visibleIds}
+                        rows={ordinaryRows.map((row) => ({
+                          sessionId: row.sessionId,
+                          title: row.title,
+                          cwd: row.cwd,
+                          updatedAt: row.updatedAt,
+                          running: row.running,
+                        }))}
+                        searchQuery={searchQuery}
+                        rowMenu={props.rowMenu === undefined
+                          ? undefined
+                          : (row) => props.rowMenu?.(
+                            // WorkspaceGroupsRow is a structural subset of the
+                            // session summary the flat row menu renders (same
+                            // id/title/cwd/updatedAt), so the menu's display
+                            // title chain stays identical on both faces.
+                            row as unknown as SessionSummaryRow,
+                            membershipOf(row as unknown as SessionSummaryRow),
+                          )}
                       />
                     )
                   }

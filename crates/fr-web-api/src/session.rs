@@ -650,11 +650,15 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
     if args.get("workspaceId").is_some() && args.get("cwd").is_some() {
         return bad_request("session.create accepts workspaceId or cwd, not both");
     }
-    let cwd = args
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|cwd| !cwd.is_empty())
-        .map_or_else(default_cwd, str::to_owned);
+    let workspace_id = args.get("workspaceId").and_then(Value::as_str);
+    // The dsh `SessionCommandController.create` location arms
+    // (`commands.ts:120-123`): a named workspace resolves to its path and
+    // is the session's cwd; an unknown id refuses `workspace/not-found`
+    // before anything is created.
+    let cwd = match create_location(services, workspace_id, args) {
+        Ok(cwd) => cwd,
+        Err(refusal) => return *refusal,
+    };
     let session_id = args
         .get("sessionId")
         .and_then(Value::as_str)
@@ -768,15 +772,107 @@ fn create(services: &dyn Services, args: &Value) -> RpcResult {
                     "failed to record the session preset selection: the session append failed",
                 );
             }
-            let mut value = serde_json::Map::new();
-            value.insert("sessionId".to_owned(), json!(created));
-            if let Some(preset) = &resolved_preset {
-                value.insert("agentPreset".to_owned(), json!(preset));
-            }
-            RpcResult::value(Value::Object(value))
+            created_value(services, workspace_id, &created, resolved_preset.as_deref())
         }
         Err(error) => internal(format!("failed to create session: {error}")),
     }
+}
+
+/// The successful create reply, including the dsh attach arm (a named
+/// workspace accounts the session right after the Agent exists,
+/// `commands.ts:137-147`; a refused attach answers
+/// `session/workspace-attach-failed` while the created session stays
+/// published).
+fn created_value(
+    services: &dyn Services,
+    workspace_id: Option<&str>,
+    created: &str,
+    preset: Option<&str>,
+) -> RpcResult {
+    if let Some(id) = workspace_id
+        && let Err(error) = services.call(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_ATTACH_SESSION,
+            &json!({ "workspaceId": id, "sessionId": created }),
+        )
+    {
+        return failure(
+            "session/workspace-attach-failed",
+            format!(
+                "session \"{created}\" was created but could not attach to workspace \"{id}\": {error}"
+            ),
+            json!({ "sessionId": created, "workspaceId": id }),
+        );
+    }
+    let mut value = serde_json::Map::new();
+    value.insert("sessionId".to_owned(), json!(created));
+    if let Some(preset) = preset {
+        value.insert("agentPreset".to_owned(), json!(preset));
+    }
+    RpcResult::value(Value::Object(value))
+}
+
+/// The session's cwd for one create call (the dsh `commands.ts:120-123`
+/// location arms): a named workspace's path, else the explicit cwd, else
+/// the default directory.
+///
+/// # Errors
+///
+/// The workspace resolution refusing (`workspace/not-found` or the baseline
+/// read failure).
+fn create_location(
+    services: &dyn Services,
+    workspace_id: Option<&str>,
+    args: &Value,
+) -> Result<String, Box<RpcResult>> {
+    if let Some(id) = workspace_id {
+        return workspace_path_of(services, id);
+    }
+    Ok(args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .map_or_else(default_cwd, str::to_owned))
+}
+
+/// Resolves one workspace id to its canonical path (the dsh
+/// `workspaceRegistry.get(id)?.path`).
+///
+/// # Errors
+///
+/// The baseline read failing (`gateway/internal`), or the id naming no
+/// workspace (`workspace/not-found`).
+fn workspace_path_of(
+    services: &dyn Services,
+    workspace_id: &str,
+) -> Result<String, Box<RpcResult>> {
+    let baseline = services
+        .call(
+            workspace::SERVICE_NAME,
+            workspace::METHOD_BASELINE,
+            &json!({}),
+        )
+        .map_err(|error| {
+            Box::new(internal(format!(
+                "failed to resolve workspace \"{workspace_id}\": {error}"
+            )))
+        })?;
+    let items = baseline
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    items
+        .into_iter()
+        .find(|item| item.get("workspaceId").and_then(Value::as_str) == Some(workspace_id))
+        .and_then(|item| item.get("path").and_then(Value::as_str).map(str::to_owned))
+        .ok_or_else(|| {
+            Box::new(failure(
+                "workspace/not-found",
+                format!("workspace \"{workspace_id}\" not found"),
+                json!({ "workspaceId": workspace_id }),
+            ))
+        })
 }
 
 /// The dsh `composeAgent(undefined)` default resolve; three outcomes:

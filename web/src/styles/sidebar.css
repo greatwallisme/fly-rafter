@@ -294,7 +294,7 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   margin-bottom: 8px;
 }
 
@@ -305,8 +305,8 @@
   align-items: center;
   gap: 8px;
   margin: 0 2px;
-  min-height: 36px;
-  padding: 7px 8px;
+  height: 34px;
+  padding: 0 8px;
   box-sizing: border-box;
   border: none;
   border-radius: var(--dsw-radius-md);
@@ -492,6 +492,14 @@
 .searchSlotExpanded {
   max-width: 100%;
   padding-left: 0;
+}
+
+/* A search-expanded header gives the label's room to the input (the dsh
+ * section header's expanded shape). */
+.sectionLabel.sectionLabelHidden {
+  max-width: 0;
+  opacity: 0;
+  visibility: hidden;
 }
 
 .search {
@@ -705,19 +713,72 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* ---------- Rows (workspace group row + session row) ---------- */
+/* ---------- Rows (the dsh workspace tree: project row + session rows) ---- */
 
 .projectRow,
 .sessionRow {
   display: flex;
   align-items: center;
   gap: 6px;
+  border: none;
   border-radius: var(--dsw-radius-md);
   padding: 0 8px;
   padding-inline-start: calc(8px + var(--dsh-workspace-indent, 0px));
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
   cursor: pointer;
   user-select: none;
   color: var(--dsw-alias-label-primary);
+}
+
+/* The project row is a treeitem div wrapping the full-width toggle button
+ * (the dsh row-actions hover strip rides the row, so the clickable face is
+ * the row's main button, not the row itself). */
+.projectRowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.projectRow:hover,
+.projectRow:hover .projectRowMain {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Folder and chevron slots (the dsh `FCH4qG_folder`/`FCH4qG_chevron`). */
+.slotFolder,
+.slotChevron {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.slotFolder svg {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* The chevron turns with the expansion (the dsh arrow rotation). */
+.slotChevron .arrow {
+  transition: transform 120ms var(--ds-ease-in-out);
+}
+
+.slotChevron .arrow.expanded {
+  transform: rotate(90deg);
+}
+
+.projectText {
+  flex: 1;
+  min-width: 0;
 }
 
 .projectRow:hover,
@@ -729,11 +790,16 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Compact one-line Workspace row. */
+/* Compact one-line Workspace row (the dsh ~32px tree row). */
 .projectRow {
   height: 34px;
   align-items: center;
   box-sizing: border-box;
+}
+
+.projectRow .projectText {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Session cell: pad 8, a 16px status slot, then a 4px title gap. */
@@ -754,14 +820,6 @@
   align-items: center;
   justify-content: center;
   color: var(--dsw-alias-label-tertiary);
-}
-
-.projectText {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .rowTitle {

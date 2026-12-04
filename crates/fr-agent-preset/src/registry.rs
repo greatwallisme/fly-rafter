@@ -282,6 +282,11 @@ pub fn load_definitions(
         // carrying the conflict (the dsh broken semantics).
         let duplicate = claimed.contains_key(&id);
         claimed.insert(id.clone(), true);
+        // A preset that publishes no display name stays name-less: the dsh
+        // `presetDisplayText` falls back to the bare id for a non-shipped
+        // preset, and the `name === undefined` fact marks it as authored
+        // (the built-in-vs-authored display rule). The shipped presets
+        // declare their names in the bundle (`bundles/web/presets.yml`).
         let name = row
             .config
             .get("name")
