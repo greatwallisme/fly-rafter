@@ -227,3 +227,8 @@ literal_string_with_formatting_args = "allow"
 # pages across the 38-artifact assembly.
 [profile.release]
 strip = "symbols"
+# Thin LTO shrinks the per-plugin cdylib text (each plugin statically links
+# its dependency graph) and lets cross-crate calls inline. The plugin set is
+# ~50MB of resident text after boot, so size is a memory lever, not just a
+# build-time knob.
+lto = "thin"

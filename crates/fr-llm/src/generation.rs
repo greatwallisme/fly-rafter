@@ -6,10 +6,14 @@
 //! every live model call. `begin` freezes the request snapshot, starts
 //! the source's stream on a provider-owned worker thread, and returns a
 //! generation id immediately — zero network waits inside the service
-//! method. Every buffer append (terminal settlement included) emits one
-//! tiny [`CHUNK_READY_EVENT`] notification `{sessionId, generationId}`;
-//! order, duplication, and loss are all harmless because the semantic
-//! content is only "pull now". The consumer wakes and drains one batch
+//! method. Buffer appends coalesce onto at most one tiny
+//! [`CHUNK_READY_EVENT`] notification `{sessionId, generationId}` per
+//! `NOTIFY_COALESCE` window, and the terminal settlement always emits
+//! one; order, duplication, and loss are all harmless because the
+//! semantic content is only "pull now" (decision 46: the next append or
+//! the step boundary compensates a lost notification). Coalescing keeps
+//! the per-token cross-plugin round trips from dominating a fast stream:
+//! the consumer's `drain` still returns every buffered chunk in order. The consumer wakes and drains one batch
 //! non-blockingly through `drain`; `abort` flags the generation and the
 //! worker settles per the dsh caller-abort semantics (the adapters'
 //! existing signal mapping carries the settlement chunks).
@@ -809,6 +813,13 @@ impl EmitVtable {
     }
 }
 
+/// The minimum spacing between stream notifications. Appends inside the
+/// window are still buffered; the next append (or the terminal settlement,
+/// which always notifies) pulls them. One 30fps frame's worth of latency is
+/// invisible to the TUI's 100ms paint cadence and cuts the per-chunk bus
+/// round trips on a fast stream.
+const NOTIFY_COALESCE: std::time::Duration = std::time::Duration::from_millis(33);
+
 // ---------------------------------------------------------------------------
 // The per-generation FIFO and the worker-side stream bridge.
 // ---------------------------------------------------------------------------
@@ -1227,6 +1238,13 @@ impl GenerationHub {
         // leave the consumer parked on a `done` that never arrives.
         let panic_fifo = Arc::clone(&fifo);
         let panic_notify = Arc::clone(&notify);
+        // The worker coalesces chunk notifications; the terminal settlement
+        // below always notifies (decision 46: a lost wake is harmless).
+        let last_notify = std::cell::Cell::new(
+            std::time::Instant::now()
+                .checked_sub(NOTIFY_COALESCE)
+                .unwrap_or_else(std::time::Instant::now),
+        );
         let panic_id = notified_id.clone();
         let panic_session = notified_session.clone();
         let spawned = std::thread::Builder::new()
@@ -1238,7 +1256,11 @@ impl GenerationHub {
                         |chunk| {
                             let chunk = consume_fr_error(chunk);
                             push_fifo.push(chunk);
-                            notify(notified_session.as_deref(), &notified_id);
+                            let now = std::time::Instant::now();
+                            if now.duration_since(last_notify.get()) >= NOTIFY_COALESCE {
+                                last_notify.set(now);
+                                notify(notified_session.as_deref(), &notified_id);
+                            }
                         },
                         || {
                             finish_fifo.finish();
@@ -2326,10 +2348,11 @@ mod tests {
         );
     }
 
-    /// Every buffer append emits one notification, the terminal
-    /// settlement included (decision 46).
+    /// Appends inside the coalescing window share one notification; the
+    /// terminal settlement always emits its own (decision 46: loss is
+    /// harmless, the drain still returns every chunk in order).
     #[test]
-    fn notifications_fire_per_append_and_at_settlement() {
+    fn notifications_coalesce_and_the_settlement_always_fires() {
         let (notify, log) = recording_notify();
         let service = GenerationService::new(notify);
         let source = ScriptSource::new();
@@ -2348,7 +2371,10 @@ mod tests {
                 log.iter().all(|(_, generation)| generation == &id),
             )
         };
-        assert_eq!(count, 4, "one notification per append plus settlement");
+        assert_eq!(
+            count, 2,
+            "one leading notification for the burst plus the settlement"
+        );
         assert!(all_for_generation);
     }
 

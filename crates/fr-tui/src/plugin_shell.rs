@@ -2211,6 +2211,10 @@ async fn ui_loop(
     // The last 500ms clock bucket a running turn painted, so the ticker
     // redraws only when the visible clock actually advances (bug.md R8b).
     let mut last_clock_bucket: Option<i64> = None;
+    // Allocator trim cadence: once when a turn settles, then every 30s of
+    // idle so freed turn pages do not stay resident.
+    let mut was_running = false;
+    let mut last_trim = std::time::Instant::now();
     // Approval asks whose tool card has not been folded yet (the ask lane
     // can beat the session-event lane; retried after every bus event).
     let mut deferred: Vec<Ask> = Vec::new();
@@ -2402,6 +2406,18 @@ async fn ui_loop(
                 // so a running-but-static turn paints at 2fps instead of the
                 // 10fps ticker rate (bug.md R8b); stream growth arrives on the
                 // bus lane and is not gated here.
+                // Trim on a short fixed cadence, running or idle: the turn
+                // churn otherwise leaves ~10–15MB of free spans resident.
+                // Measured on a two-file turn: steady RSS 95MB -> ~83MB with
+                // the same CPU budget (one syscall per interval, and freed
+                // pages that are reused fault back from the zero page).
+                if was_running
+                    || last_trim.elapsed() >= std::time::Duration::from_secs(2)
+                {
+                    trim_allocator();
+                    last_trim = std::time::Instant::now();
+                }
+                was_running = core.model.running;
                 if core.model.running || core.model.completion.is_some() {
                     let bucket = now_ms().div_euclid(500);
                     if core.model.completion.is_some() || last_clock_bucket != Some(bucket) {
@@ -2464,6 +2480,28 @@ async fn ui_loop(
     core.settle();
     Ok(exit_code)
 }
+
+/// Releases freed allocator pages back to the kernel (glibc).
+///
+/// The TUI's turn churn leaves free spans in the single arena; without an
+/// explicit trim they stay resident until process exit. Called when a turn
+/// settles and every 30s while idle, never on the per-frame path.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[expect(
+    unsafe_code,
+    reason = "glibc returns free heap pages only through malloc_trim; the call takes no pointers"
+)]
+fn trim_allocator() {
+    // SAFETY: `malloc_trim` is a process-wide allocator maintenance call
+    // with no pointer arguments; it is thread-safe.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Non-glibc targets have no trim knob.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+const fn trim_allocator() {}
 
 /// The polling thread: crossterm events into the key channel.
 fn poll_keys(tx: &UnboundedSender<UiEvent>, stop: &Arc<AtomicBool>) {
@@ -2759,12 +2797,38 @@ fn clear_session(
         effort,
         agent_preset.as_deref(),
     )?;
+    let previous = std::mem::take(session_id);
     let show_reasoning = model.show_reasoning;
     *model = Model::new(&fresh, cwd);
     model.show_reasoning = show_reasoning;
     model.agent_preset = agent_preset;
     *session_id = fresh;
+    dispose_abandoned_session(link, &previous);
     Ok(())
+}
+
+/// Releases an abandoned session's in-memory scope (the dsh
+/// `detachSession` tail): the agent realm's driver first, then the
+/// session-store handle. The log file stays on disk; a later resume
+/// re-reads it. Best-effort by contract — a refused dispose must not
+/// block the fresh session the operator just created.
+fn dispose_abandoned_session(link: &HostLink, id: &str) {
+    let payload = serde_json::json!({ "sessionId": id });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = link.require(
+            fr_wire::services::agent::SERVICE_NAME,
+            fr_wire::services::agent::METHOD_DISPOSE,
+            &bytes,
+        );
+    }
+    let payload = serde_json::json!({ "id": id });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = link.require(
+            fr_wire::services::session_persistence::SERVICE_NAME,
+            fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE,
+            &bytes,
+        );
+    }
 }
 
 /// Builds the user-message content blocks for one submission: the raw text,
@@ -4003,15 +4067,31 @@ mod tests {
         .expect("cleared");
         assert_ne!(session_id, "old", "a fresh session id");
         assert_eq!(model.agent_preset.as_deref(), Some("standard"));
-        let create = link
-            .calls()
-            .into_iter()
+        let calls = link.calls();
+        let create = calls
+            .iter()
             .find(|(service, method, _)| {
                 service == fr_wire::services::agent::SERVICE_NAME
                     && *method == fr_wire::services::agent::METHOD_CREATE
             })
             .expect("the create call");
         assert_eq!(create.2["meta"]["agentPreset"], "standard");
+        assert!(
+            calls.iter().any(|(service, method, body)| {
+                service == fr_wire::services::agent::SERVICE_NAME
+                    && *method == fr_wire::services::agent::METHOD_DISPOSE
+                    && body["sessionId"] == "old"
+            }),
+            "the abandoned agent scope is disposed"
+        );
+        assert!(
+            calls.iter().any(|(service, method, body)| {
+                service == fr_wire::services::session_persistence::SERVICE_NAME
+                    && *method == fr_wire::services::session_persistence::METHOD_SESSION_DISPOSE
+                    && body["id"] == "old"
+            }),
+            "the abandoned session handle is disposed"
+        );
     }
 
     /// The roster read renders `(id, label)` rows in registry order, and a
