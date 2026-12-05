@@ -116,11 +116,17 @@ function TurnProcessRow({ node, open, setOpen }: {
 
 /** The reasoning disclosure (the dsh `ReasoningRow`): the think glyph, the
  * `思考` title, the shimmer separator, and the first-line summary; opening
- * renders the full reasoning Markdown in compact typography. */
+ * renders the full reasoning Markdown in compact typography. The collapsed
+ * summary and its separator appear only when there is something to preview
+ * (the dsh `data-preview` gate, the settled `settledReasoningPreview` policy):
+ * with an empty first line the row shows the title alone, never a dangling
+ * separator dot. */
 function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
   const [open, setOpen] = useState(false)
+  const summary = firstLineOf(text).replaceAll('**', '')
+  const preview = !open && summary !== ''
   return (
-    <div className="disclosureRoot reasoningRoot" data-expanded={open ? '' : undefined}>
+    <div className="disclosureRoot reasoningRoot" data-expanded={open ? '' : undefined} data-preview={preview ? '' : undefined}>
       <div className="disclosureHeader">
         <button
           type="button"
@@ -133,9 +139,9 @@ function ReasoningRow({ text }: { readonly text: string }): JSX.Element {
             <span className="disclosureIconIdle"><IconThinkOutlineRegular /></span>
           </span>
           <span className="disclosureTitle reasoningTitle">{CHAT_LABELS.think}</span>
-          <span className="toolSep" data-shimmer-decoration aria-hidden="true" />
+          <span className="toolSep reasoningSeparator" data-shimmer-decoration aria-hidden="true" />
           <span className="reasoningSummary" data-streaming="false">
-            <span className="reasoningSummaryText">{firstLineOf(text)}</span>
+            <span className="reasoningSummaryText">{summary}</span>
           </span>
         </button>
       </div>
@@ -198,14 +204,38 @@ function UserBubble({ text, time, variant }: { readonly text: string; readonly t
   )
 }
 
-/** The collapsed context-injection / recall row (the dsh `ContextInjectionRow`):
- * a disclosure whose title names the role, the readable producer as the source,
- * and the body as the opaque content. */
+/** The collapsed tool-set-change context row (the dsh `ContextInjectionRow`):
+ * the only context kind the Chat transcript keeps (see {@link visibleInChat}).
+ * When every block is a tool addition/removal the row names the change (one by
+ * name, or the batch counts) exactly as dsh does; a mixed row keeps the generic
+ * injected-context title and renders the opaque content, matching dsh's
+ * `toolBlocks !== undefined` split. Every other injected context stays in the
+ * Trajectory ledger alone. */
 function ContextRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'context' }> }): JSX.Element {
   const [open, setOpen] = useState(false)
-  const role = typeof node.source.role === 'string' ? node.source.role : undefined
-  const kind = typeof node.source.kind === 'string' ? node.source.kind : ''
-  const title = role === 'recall' ? CHAT_LABELS.contextRecall : CHAT_LABELS.contextInjection
+  const toolBlocks = node.content.filter((block) => {
+    const type = (block as { type?: unknown } | null)?.type
+    return type === 'tool-addition' || type === 'tool-removal'
+  })
+  const allToolBlocks = node.content.length > 0 && toolBlocks.length === node.content.length
+  const toolName = (block: unknown): string => {
+    const name = (block as { toolName?: unknown } | null)?.toolName
+    return typeof name === 'string' ? name : ''
+  }
+  const added = toolBlocks.flatMap((block) => (block as { type?: unknown }).type === 'tool-addition' ? [toolName(block)] : [])
+  const removed = toolBlocks.flatMap((block) => (block as { type?: unknown }).type === 'tool-removal' ? [toolName(block)] : [])
+  const single = toolBlocks.length === 1 ? toolBlocks[0] : undefined
+  // dsh picks the tool-change title only when EVERY block is a tool change; a
+  // mixed context (tool change beside recall text) is the generic injection.
+  const title = !allToolBlocks
+    ? CHAT_LABELS.contextInjection
+    : single !== undefined
+      ? label((single as { type?: unknown }).type === 'tool-addition' ? CHAT_LABELS.toolAdded : CHAT_LABELS.toolRemoved, { name: toolName(single) })
+      : added.length > 0 && removed.length > 0
+        ? label(CHAT_LABELS.toolsChanged, { added: added.length, removed: removed.length })
+        : added.length > 0
+          ? label(CHAT_LABELS.toolsAddedCount, { count: added.length })
+          : label(CHAT_LABELS.toolsRemovedCount, { count: removed.length })
   return (
     <div className="flowItem contextRow">
       <div className="disclosureRoot" data-expanded={open ? '' : undefined}>
@@ -218,12 +248,18 @@ function ContextRow({ node }: { readonly node: Extract<TimelineNode, { kind: 'co
             onClick={() => { setOpen(!open) }}
           >
             <span className="disclosureTitle">{title}</span>
-            {kind === '' ? null : <><span className="toolSep" aria-hidden="true" /><span className="contextSource">{kind}</span></>}
           </button>
         </div>
         <div className="disclosureBody" hidden={!open}>
           <div className="contextBodyFrame">
-            <JsonBlock label={CHAT_LABELS.contextInjection} payload={node.content} truncatedLabel={(total) => label(CHAT_LABELS.jsonTruncated, { total })} />
+            {allToolBlocks
+              ? (
+                  <>
+                    {added.length > 0 ? <div>{label(CHAT_LABELS.toolsAdded, { names: added.join(', ') })}</div> : null}
+                    {removed.length > 0 ? <div>{label(CHAT_LABELS.toolsRemoved, { names: removed.join(', ') })}</div> : null}
+                  </>
+                )
+              : <JsonBlock label={CHAT_LABELS.contextInjection} payload={node.content} truncatedLabel={(total) => label(CHAT_LABELS.jsonTruncated, { total })} />}
           </div>
         </div>
       </div>
@@ -311,9 +347,13 @@ function AssistantStepRow({ node, actions, loadImage, showActions, hideReasoning
   const reasoning = node.blocks.flatMap((block) => block.kind === 'reasoning' ? [block.text] : []).join('')
   const bodyBlocks = node.blocks.filter((block) => block.kind !== 'reasoning')
   const text = node.blocks.flatMap((block) => block.kind === 'text' ? [block.text] : []).join('')
+  // A reasoning block that carries no visible text (a synthetic `思考` label, a
+  // blank lead) paints no disclosure row: the answer body follows alone (the
+  // dsh ReasoningRow renders only non-empty reasoning).
+  const showReasoning = reasoning.trim() !== '' && !hideReasoning
   return (
     <div className="flowItem flowItemResponse" data-chat-group-part="response">
-      {reasoning.trim() === '' || hideReasoning ? null : <ReasoningRow text={reasoning} />}
+      {showReasoning ? <ReasoningRow text={reasoning} /> : null}
       <AssistantMarkdown blocks={bodyBlocks} streaming={node.streaming} loadImage={loadImage} />
       {showActions
         ? (
@@ -574,9 +614,33 @@ function TerminalRow({ terminal }: { readonly terminal: ChatFlowProps['timeline'
   )
 }
 
+/**
+ * Whether a node contributes a visible Chat row (the dsh `isVisibleChatNode`,
+ * `ui-chat/src/client/contract/chat-visibility.ts`). System prompts, ordinary
+ * injected context, and the `permission` command render no Chat row: they are
+ * model-facing material the reader does not follow turn by turn. Only a
+ * context whose blocks change the tool set (`tool-addition`/`tool-removal`)
+ * keeps its notice row. The Trajectory ledger still carries every one of these
+ * nodes, so nothing leaves the log — only the transcript.
+ * @param node - one derived transcript row's node.
+ * @returns whether the Chat flow renders it.
+ */
+function visibleInChat(node: TimelineNode): boolean {
+  if (node.kind === 'system-prompt') return false
+  if (node.kind === 'context') {
+    return node.content.some((block) => {
+      const type = (block as { type?: unknown } | null)?.type
+      return type === 'tool-addition' || type === 'tool-removal'
+    })
+  }
+  if (node.kind === 'command') return node.name !== 'permission'
+  return true
+}
+
 /** The chat flow column. */
 export const ChatFlow = memo(function ChatFlow(props: ChatFlowProps): JSX.Element {
   const rows = deriveTimeline(props.timeline.events, props.timeline.assistant)
+    .filter((row) => visibleInChat(row.node))
   // Per-turn process open state. A foldable turn starts collapsed (absent from
   // the set); the controller toggles it. A stopped/failed/open-conflict turn is
   // not collapseable, so its state is never consulted.

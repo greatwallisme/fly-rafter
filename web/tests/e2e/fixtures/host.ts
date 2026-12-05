@@ -103,13 +103,29 @@ function listeningPortOf(pid: number): number | undefined {
   return undefined
 }
 
-/** Reads one small procfs file (a plain sync read; the tables are kilobytes). */
+/**
+ * Reads one procfs table fully. The TCP tables are namespace-wide (the whole
+ * machine's connections on a busy runner), so they can exceed a single fixed
+ * buffer; a one-shot read would truncate before the child's own LISTEN row and
+ * the boot would time out with the socket plainly there.
+ * @param path - the procfs table to read.
+ * @returns the complete file text.
+ */
 function readSmallFile(path: string): string {
   const fd = openSync(path, 'r')
   try {
-    const buffer = Buffer.alloc(1 << 20)
-    const count = readSync(fd, buffer, 0, buffer.length, 0)
-    return buffer.subarray(0, count).toString('utf8')
+    const chunk = 1 << 18
+    const parts: Buffer[] = []
+    let offset = 0
+    for (;;) {
+      const buffer = Buffer.alloc(chunk)
+      const count = readSync(fd, buffer, 0, chunk, offset)
+      if (count === 0) break
+      parts.push(buffer.subarray(0, count))
+      offset += count
+      if (count < chunk) break
+    }
+    return Buffer.concat(parts).toString('utf8')
   } finally {
     closeSync(fd)
   }

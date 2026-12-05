@@ -268,13 +268,25 @@ describe('turn-error / turn-max-tokens / stopped turns', () => {
 describe('command / compaction / model-retry / system-prompt / unknown', () => {
   it('a non-compact command run+done folds into one command card with its outcome', () => {
     const events = [
-      ev(0, 'command/run', { commandId: 'c1', name: 'permission', args: 'write' }),
+      ev(0, 'command/run', { commandId: 'c1', name: 'status', args: '' }),
       ev(1, 'command/done', { commandId: 'c1', kind: 'success', text: 'permitted' }),
     ]
     const rows = deriveTimeline(events, [])
     expect(rows.filter((row) => row.node.kind === 'command')).toHaveLength(1)
     if (rows[0]?.node.kind === 'command') expect(rows[0].node.outcome).toBe('permitted')
-    expect(render(events)).toContain('/permission')
+    expect(render(events)).toContain('/status')
+  })
+
+  it('the permission command drives no visible Chat row (dsh isVisibleChatNode)', () => {
+    const events = [
+      ev(0, 'command/run', { commandId: 'p1', name: 'permission', args: 'write' }),
+      ev(1, 'command/done', { commandId: 'p1', kind: 'success', text: 'permitted' }),
+    ]
+    // It stays in the derived rows (the ledger carries it) but the Chat
+    // transcript filters it out (D25).
+    expect(deriveTimeline(events, []).some((row) => row.node.kind === 'command')).toBe(true)
+    expect(render(events)).not.toContain('commandRow')
+    expect(render(events)).not.toContain('/permission')
   })
 
   it('an automatic compaction summary is a compaction marker with shadowed counts', () => {
@@ -356,12 +368,57 @@ describe('command / compaction / model-retry / system-prompt / unknown', () => {
     }
   })
 
-  it('a system prompt renders a disclosure that carries the full prompt text', () => {
+  it('a system prompt drives no visible Chat row (dsh isVisibleChatNode)', () => {
+    // The system prompt is model-facing: it stays in the durable log and the
+    // Trajectory ledger, but the Chat transcript filters it out (the dsh
+    // contract/chat-visibility.ts rule). A row that paints here is the six
+    // grey-bar injection surface the walkthrough caught (D25).
     const events = [ev(0, 'system/message', { turn: 1, step: 1, message: { role: 'system', content: [{ type: 'text', text: 'FULL SYSTEM PROMPT' }] } })]
     const markup = render(events)
-    expect(markup).toContain('systemPromptRow')
-    expect(markup).toContain('系统提示词')
-    expect(markup).toContain('FULL SYSTEM PROMPT')
+    expect(markup).not.toContain('systemPromptRow')
+    expect(markup).not.toContain('系统提示词')
+    expect(markup).not.toContain('FULL SYSTEM PROMPT')
+  })
+
+  it('an ordinary injected context drives no Chat row; a tool-set change keeps its notice', () => {
+    // Ordinary context (runtime snapshot, time snapshot, skill catalog) is
+    // model-facing and filtered from the transcript; only a tool-addition /
+    // tool-removal context keeps a row (the dsh Tool-update notice).
+    const plain = [
+      ev(0, 'user/message', { id: 'c1', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'RUNTIME SNAPSHOT' }] }),
+    ]
+    const plainMarkup = render(plain)
+    expect(plainMarkup).not.toContain('contextRow')
+    expect(plainMarkup).not.toContain('RUNTIME SNAPSHOT')
+
+    const toolChange = [
+      ev(0, 'user/message', { id: 'c2', source: { kind: 'skill-catalog' }, content: [{ type: 'tool-addition', toolName: 'write' }] }),
+    ]
+    const toolMarkup = render(toolChange)
+    expect(toolMarkup).toContain('contextRow')
+    expect(toolMarkup).toContain('已添加工具：write')
+  })
+
+  it('a mixed tool-change context keeps the generic injection title (dsh split)', () => {
+    // dsh names the change only when EVERY block is a tool addition/removal; a
+    // tool change beside other content stays the generic injected-context row.
+    const events = [
+      ev(0, 'user/message', { id: 'mc1', source: { kind: 'skill-catalog' }, content: [
+        { type: 'tool-addition', toolName: 'write' },
+        { type: 'text', text: 'catalog note' },
+      ] }),
+    ]
+    const markup = render(events)
+    expect(markup).toContain('contextRow')
+    expect(markup).toContain('上下文注入')
+    expect(markup).not.toContain('已添加工具：write')
+  })
+
+  it('a permission command drives no visible Chat row', () => {
+    const events = [ev(0, 'command/run', { commandId: 'p1', name: 'permission', args: 'write' })]
+    const markup = render(events)
+    expect(markup).not.toContain('commandRow')
+    expect(markup).not.toContain('/permission')
   })
 
   it('an unknown event type renders an explicit unknown-surface row', () => {

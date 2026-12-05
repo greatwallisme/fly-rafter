@@ -101,6 +101,14 @@ test('item 3b: the turn-process fold shows Completed in and hides reasoning by d
     await control.click()
     await expect(scroll.locator('.reasoningRoot')).toBeVisible({ timeout: 10_000 })
     await expect(scroll.locator('.reasoningTitle')).toContainText('思考')
+    // D54: the revealed reasoning row carries the dsh data-preview marker and a
+    // non-empty first-line summary beside the title (not a dangling "思考 ·").
+    await expect(scroll.locator('.reasoningRoot')).toHaveAttribute('data-preview', '')
+    await expect(scroll.locator('.reasoningSummary')).toContainText('pondering')
+    // D25: the model-facing rows (injected context, the system prompt) never
+    // paint as Chat rows — only the Trajectory ledger carries them.
+    await expect(scroll.locator('.systemPromptRow')).toHaveCount(0)
+    await expect(scroll.locator('.contextRow')).toHaveCount(0)
   } finally {
     await host.stop()
     await provider.stop()
@@ -244,6 +252,17 @@ test('item 3c: a real tool round renders the dispatched skill card', async ({ pa
     await page.locator('#sendBtn').click()
 
     const scroll = page.locator('#convScroll')
+    // The tool row is process content of a foldable turn: once the turn settles
+    // the timeline folds it behind the turn-process control, and the control is
+    // only revealed by opening it. The round's own answer ("tool round
+    // complete") is the stable first signal that both turns settled; open the
+    // fold so the card is in view. Before this the card was asserted without
+    // opening the fold, which raced the fold-on-turn-end and flaked (the
+    // same shape this walkthrough batch hit in the full lane).
+    await expect(scroll).toContainText('tool round complete', { timeout: 90_000 })
+    const control = scroll.locator('.turnProcessControl')
+    if (await control.count()) { await control.first().click() }
+
     // The skill card is the real dispatched row (`data-tool="skill"`) with its
     // localized title (加载技能). The web composition does not register the
     // `skill` tool, so the settled call is the error path: the card takes its
@@ -251,13 +270,11 @@ test('item 3c: a real tool round renders the dispatched skill card', async ({ pa
     // plus the tool's own error detail — real result data, rendered through
     // the keyed row, not a fabricated card.
     const skillCard = scroll.locator('[data-tool="skill"]')
-    await expect(skillCard).toBeVisible({ timeout: 90_000 })
+    await expect(skillCard).toBeVisible({ timeout: 30_000 })
     await expect(skillCard).toContainText('加载技能')
     await expect(skillCard).toHaveAttribute('data-state', 'error')
     await expect(skillCard).toContainText('skill 加载失败')
     await expect(skillCard).toContainText('unknown tool')
-    // The follow-up answer closes the round (the tool result fed back to the model).
-    await expect(scroll).toContainText('tool round complete', { timeout: 30_000 })
   } finally {
     await host.stop()
     await provider.stop()

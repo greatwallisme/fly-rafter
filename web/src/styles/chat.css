@@ -533,6 +533,16 @@
   font-weight: 400;
 }
 
+/* dsh ReasoningRow.module.css .separator: the 2px dot between title and preview. */
+.reasoningSeparator {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-caption);
+}
+
 .reasoningSummary {
   min-width: 0;
   overflow: hidden;
@@ -938,12 +948,6 @@ body[data-ds-dark-theme] .planCardIcon {
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-.contextSource {
-  margin-left: 6px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-tertiary);
 }
 
 .contextBodyFrame,

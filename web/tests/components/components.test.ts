@@ -355,6 +355,12 @@ describe('component rendering (renderToStaticMarkup)', () => {
     expect(markup).toContain('思考')
     // The collapsed summary is the first non-empty line only.
     expect(markup).toContain('先确认形状。')
+    // A non-empty first line turns the preview on and gives the separator its
+    // dsh class so the dot renders between title and summary (D54). Without
+    // data-preview and the reasoningSeparator class a "思考 ·" dot dangles on
+    // an empty summary.
+    expect(markup).toContain('data-preview')
+    expect(markup).toContain('reasoningSeparator')
     // The answer body is still the text block, not the reasoning.
     expect(markup).toContain('答案正文')
     // The reasoning is rendered exactly once — by the ReasoningRow disclosure,
@@ -403,6 +409,40 @@ describe('component rendering (renderToStaticMarkup)', () => {
     const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
     expect(markup).not.toContain('reasoningRoot')
     expect(markup).toContain('普通回答')
+  })
+
+  // A reasoning block whose first line is empty (synthetic `思考` labels, blank
+  // leading whitespace) must render the title alone: the collapsed summary and
+  // its separator stay hidden (the dsh data-preview gate), never a "思考 ·" dot
+  // dangling into the turn body (D54).
+  it('hides the reasoning separator when the first line is empty', () => {
+    const timeline = {
+      events: [
+        {
+          seq: 0,
+          time: 1700000000000,
+          type: 'assistant/message',
+          data: {
+            message: {
+              content: [
+                { type: 'reasoning', text: '\n\n' },
+                { type: 'text', text: '答案' },
+              ],
+            },
+          },
+        },
+      ],
+      cursor: 0, hasMore: false,
+      assistant: [],
+      terminal: undefined,
+    }
+    const markup = renderToStaticMarkup(createElement(ChatFlow, { sessionId: 's1', timeline }))
+    // A whitespace-only reasoning block is dropped at the body (AssistantMarkdown
+    // omits blank reasoning) and at the row (AssistantStepRow guards the trimmed
+    // text), so no disclosure — and no dangling "思考 ·" dot — paints (D54).
+    expect(markup).not.toContain('reasoningRoot')
+    expect(markup).toContain('答案')
+    expect(markup).not.toContain('data-preview')
   })
 })
 
