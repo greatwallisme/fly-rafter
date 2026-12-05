@@ -323,11 +323,14 @@ button.crumb:hover {
   );
 }
 
-/* Hero phase: the composer stack is flex-centered in the column. */
+/* Hero phase: the hero chrome block (headline + workspace row) is its own
+   stack child above the composer card, sharing the card width. The 8px
+   bottom margin is dsh's `composerHero` stack rhythm between the workspace
+   row and the card; the group is centred by the scroll body (D35). */
 .composerHero {
   align-self: center;
   gap: 8px;
-  padding-bottom: 32px;
+  margin-bottom: 8px;
   width: min(calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)), 100%);
   z-index: 1;
 }
@@ -355,6 +358,9 @@ button.crumb:hover {
 }
 
 .convRoot[data-phase='hero'] .scrollBody {
+  /* Centre the hero chrome block and the composer seat as one group (D35):
+     without this the card stays pinned near the bottom while the chrome
+     floats above, splitting the stack by the whole viewport. */
   justify-content: center;
   overflow-y: auto;
 }
@@ -366,23 +372,15 @@ button.crumb:hover {
 
 /* ---------- HeroShell ---------- */
 
+/* The hero chrome row (headline only). It sits inside the shared the hero
+   `composerStack.composerHero`; the workspace row and the composer card are
+   sibling stack children (D35/D41), one 8px rhythm, no separate anchoring. */
 .heroShellRoot {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 100%;
   min-width: 0;
   padding: 0 24px;
-}
-
-.heroShellStack {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 12px;
-  width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
-  overflow: visible;
 }
 
 .headline {
@@ -569,11 +567,20 @@ button.crumb:hover {
   position: relative;
 }
 
-/* The contenteditable draft surface (grows with its content). */
+/* The draft surface. dsh's `.input` is a contenteditable div (block, full
+   width, no chrome); fr's is a native `<input>`, whose UA sheet supplies
+   `width:20ch`, `border:2px inset`, `inline-block` and an intrinsic floor.
+   Every UA default that would shrink or frame the field is reset here so the
+   control fills the card's text column exactly as the div does. */
 .input {
   box-sizing: border-box;
+  display: block;
+  width: 100%;
   min-height: 36px;
   padding: 4px 8px 0 14px;
+  border: 0;
+  appearance: none;
+  background: transparent;
   font-family: var(--dsw-font-family);
   font-size: inherit;
   line-height: inherit;
@@ -619,8 +626,9 @@ button.crumb:hover {
   line-clamp: 2;
 }
 
-/* Toolbar: attach + mode chips on the left; model + send on the right. */
-.inputRow {
+/* Toolbar: attach + mode chips on the left; model + send on the right
+   (the JSX row is `className="row"`, the dsh `InputBar.module.css .row`). */
+.row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

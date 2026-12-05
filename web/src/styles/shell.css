@@ -516,6 +516,10 @@
   top: 0;
   right: 0;
   bottom: 0;
+  /* border-box so the 0.5px divider does not widen the panel: fullscreen is
+     exactly 100vw (no bleed past the viewport) and push mode sits flush
+     against the centre column instead of overlapping it by the border. */
+  box-sizing: border-box;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -989,9 +993,12 @@
   white-space: normal;
 }
 
-/* The hero shell fills the scroll slot so the headline centers vertically. */
-.scrollBody > [data-hero] {
-  flex: 1;
+/* Hero phase: the hero chrome block and the composer seat are sibling flex
+   children, centred together by `.convRoot[data-phase='hero'] .scrollBody`;
+   the block collapses to zero height in active phase (it renders only hero
+   chrome) and keeps the seat adhering to its own layout there. */
+.scrollBody > .composerHero {
+  flex: 0 0 auto;
 }
 
 /* ---------- Composer base chips (H1) ---------- */

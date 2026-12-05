@@ -39,8 +39,6 @@ export interface HeroShellProps {
   readonly stagedPreset?: string
   /** Picks a preset for the staged new session (the seat menu's write). */
   readonly onPickPreset?: (presetId: string) => void
-  /** Optional seated content beneath the headline row (the hero composer). */
-  readonly children?: JSX.Element
 }
 
 /** A small brand mark (the hero headline glyph). */
@@ -68,12 +66,10 @@ function AgentPresetSeat(props: {
   const [open, setOpen] = useState(false)
   const labelOf = (preset: HeroPresetOption): string => preset.name ?? preset.id
   // The parked preset: the staged pick, else the roster default the host
-  // will actually compose (isDefault), else the first row. Parking on a
-  // hardcoded 'standard' would show a check for a preset New Session may
-  // not use (the default can be rewritten to any preset in settings).
+  // will actually compose (isDefault), else the first row (the dsh
+  // seat-store's `current = staged ?? presets.find(isDefault)?.id ?? presets[0]?.id`).
   const parkedId = props.staged
     ?? props.options.find((preset) => preset.isDefault === true)?.id
-    ?? props.options.find((preset) => preset.id === 'standard')?.id
     ?? props.options[0]?.id
   const parked = props.options.find((preset) => preset.id === parkedId)
   return (
@@ -130,8 +126,26 @@ function AgentPresetSeat(props: {
   )
 }
 
-/** The hero empty state. */
-export function HeroShell(props: HeroShellProps): JSX.Element {
+/** The hero chrome (dsh `HeroShell`): the centered fish + title + `Preview`
+ * badge. The workspace row and the composer card are separate stack children
+ * App composes below it (D35/D41: one 8px-rhythm stack, never anchored boxes). */
+export function HeroShell(): JSX.Element {
+  return (
+    <div className="heroShellRoot" data-hero="">
+      <div className="headline">
+        <HeroMark />
+        <span className="titleGroup">
+          <span className="heroTitle">Into the Unknown</span>
+          <span className="previewBadge">Preview</span>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/** The hero workspace row (dsh `heroWorkspaceRow`): the workspace chip and the
+ * agent-preset seat sharing one row above the composer card. */
+export function HeroWorkspaceRow(props: HeroShellProps): JSX.Element {
   const workspace = props.cwd === undefined || props.cwd === ''
     ? undefined
     : workspaceTitleOf(props.cwd)
@@ -151,24 +165,12 @@ export function HeroShell(props: HeroShellProps): JSX.Element {
         </span>
       )
   return (
-    <div className="heroShellRoot" data-hero="">
-      <div className="heroShellStack">
-        <div className="headline">
-          <HeroMark />
-          <span className="titleGroup">
-            <span className="heroTitle">Into the Unknown</span>
-            <span className="previewBadge">Preview</span>
-          </span>
-        </div>
-        <div className="heroWorkspaceRow">
-          <span className="heroOptionChip" data-hero-workspace={workspace ?? ''}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
-            <span>{workspace ?? '选择工作区'}</span>
-          </span>
-          {seat}
-        </div>
-        {props.children}
-      </div>
+    <div className="heroWorkspaceRow" data-hero-workspace-row="">
+      <span className="heroOptionChip" data-hero-workspace={workspace ?? ''}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h2.6l1.2 1.5H12A1.5 1.5 0 0 1 13.5 6v5A1.5 1.5 0 0 1 12 12.5H4A1.5 1.5 0 0 1 2.5 11v-6.5Z" strokeLinejoin="round" /></svg>
+        <span>{workspace ?? '选择工作区'}</span>
+      </span>
+      {seat}
     </div>
   )
 }

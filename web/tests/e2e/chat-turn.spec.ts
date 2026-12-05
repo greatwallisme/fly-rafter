@@ -40,6 +40,13 @@ test('item 1: a full turn streams in the browser', async ({ page }) => {
     await page.locator('#composerInput').fill('hello browser')
     await page.locator('#sendBtn').click()
 
+    // A sent prompt flips the conversation out of the hero phase (the stage
+    // rule): the first `turn/start` / live assistant frame resolves the phase
+    // to active and mounts the chat view. Without the live flip the empty hero
+    // would swallow the streamed answer.
+    await expect(page.locator('#convRoot')).toHaveAttribute('data-phase', 'active', { timeout: 60_000 })
+    await expect(page.locator('#viewChat')).toBeVisible({ timeout: 60_000 })
+
     // The scripted provider's answer reaches the timeline (the streaming
     // surface's end state; per-frame assertions belong to the Rust mux
     // probes). The wait budget covers the session create + prompt + stream.

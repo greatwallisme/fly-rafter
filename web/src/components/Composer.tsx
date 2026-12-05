@@ -82,6 +82,10 @@ export interface ComposerProps {
     readonly controller: PopupController
     readonly state: PopupState
   }
+  /** Whether the composer renders in the centered hero (the dsh `hero`
+   * variant: a 52px two-line floor and side clearance that differs from the
+   * docked bar). */
+  readonly hero?: boolean
   /** The composer base controls (LEDGER H1: the permission + model chips). */
   readonly base?: {
     readonly permissionLabel: string
@@ -160,219 +164,217 @@ export function Composer(props: ComposerProps): JSX.Element {
         onPreview: attachments.onPreview,
       }))
   return (
-    <div className="composerSeat" data-composer-seat="">
-      <div className="composerStack">
-        {attachments !== undefined
-          ? <AttachmentRail items={railItems} />
-          : null}
-        <div className="inputBarRoot">
-          <div className="inputCard" id="inputCard">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              data-attachment-input=""
-              onChange={(event) => {
-                const files = [...(event.target.files ?? [])]
-                if (files.length > 0) attachments?.onAddFiles(files)
-                // Re-arm the same selection: choosing the same file twice
-                // must still intake it.
-                event.target.value = ''
-              }}
-            />
-            <div className="overlayAnchor" data-overlay-anchor="">
-              {menu !== undefined
-                ? (
-                    <SlashMenu
-                      menu={menu.snapshot.menu}
-                      groupTitles={menu.snapshot.groupTitles}
-                      crumbs={menu.snapshot.crumbs}
-                      onPick={(source, index, action) => { menu.session.pick(source, index, action) }}
-                      onCrumb={(source, index) => { menu.session.pickCrumb(source, index) }}
-                      onHover={(source, index) => { menu.session.hover(source, index) }}
-                    />
-                  )
-                : null}
-              {popup !== undefined
-                ? (
-                    <ModelSelect
-                      state={popup.state}
-                      onSearch={(value) => { popup.controller.setSearch(value) }}
-                      onMove={(direction) => { popup.controller.move(direction) }}
-                      onHighlight={(index) => { popup.controller.highlight(index) }}
-                      onSelect={() => { void popup.controller.select() }}
-                      onDismiss={() => { popup.controller.close({ focusComposer: true }) }}
-                      onRetry={() => { popup.controller.retry() }}
-                      labels={{
-                        searchPlaceholder: '搜索模型…',
-                        searchAria: '筛选选项',
-                        loading: '正在加载选项…',
-                        applying: '正在应用…',
-                        empty: '无选项',
-                        retry: '重试',
-                      }}
-                    />
-                  )
-                : null}
-            </div>
-            <div className="inputScroll">
-              <div className="inputGrow">
-                <input
-                  ref={inputRef}
-                  className="input"
-                  id="composerInput"
-                  role="textbox"
-                  aria-multiline
-                  aria-label="消息输入"
-                  value={text}
-                  onChange={(event) => {
-                    setText(event.target.value)
-                    track(event.target.value, event.target.selectionStart ?? event.target.value.length)
-                  }}
-                  onCompositionStart={() => { setComposing(true) }}
-                  onCompositionEnd={() => { setComposing(false) }}
-                  onPaste={(event) => {
-                    // The composer's input is the one paste seat (no
-                    // document-level listener is installed), so this handler
-                    // owns the dsh keymap semantics: file items enter intake,
-                    // plain text keeps its native paste, and a file-only
-                    // clipboard is consumed.
-                    if (attachments === undefined) return
-                    const { files, text, directories } = readClipboard(event.clipboardData)
-                    const plain = files.filter((file) => !directories.has(file))
-                    if (plain.length > 0) attachments.onAddFiles(plain)
-                    // A directory-only clipboard is refused with the same line
-                    // the drop path uses (never a silent swallow).
-                    if (plain.length === 0 && directories.size > 0) attachments.onDirectoryRefused?.()
-                    if (text === '' && files.length > 0) event.preventDefault()
-                  }}
-                  onKeyDown={(event) => {
-                    // The sample's IME guard: a conversion-confirming Enter
-                    // commits the candidate, it never posts the prompt.
-                    if (composing || event.nativeEvent.isComposing) return
-                    const key = event.key
-                    const shift = event.shiftKey
-                    // The open surface owns the keyboard first: the menu's
-                    // arrows/Tab/Escape/Enter settle rows, the popup's own
-                    // handler owning its keys (it holds focus, so this only
-                    // matters for the menu).
-                    if (menu !== undefined && key !== 'Enter') {
-                      const verb = key === 'ArrowUp'
-                        ? 'up'
-                        : key === 'ArrowDown'
-                          ? 'down'
-                          : key === 'Escape'
-                            ? 'escape'
-                            : key === 'Tab' ? (shift ? 'tabBack' : 'tab') : undefined
-                      if (verb !== undefined && menu.session.arbitrate(verb, false)) {
-                        event.preventDefault()
-                        return
-                      }
-                    }
-                    if (key === 'Enter' && !shift) {
-                      event.preventDefault()
-                      if (disabled) return
-                      if (menu === undefined) {
-                        props.onPrompt(text)
-                        setText('')
-                        return
-                      }
-                      if (menu.session.arbitrate('enter', false)) return
-                      const attachmentsCount = attachments?.drafts.length ?? 0
-                      void menu.session.adjudicateEnter(text, attachmentsCount).then((consumed) => {
-                        if (consumed) {
-                          setText('')
-                          return
-                        }
-                        props.onPrompt(text)
-                        setText('')
-                      }, (error: unknown) => {
-                        // A refused submission (the attachment refusal) leaves
-                        // the draft and attachments intact.
-                        menu.onRefused(error instanceof Error ? error.message : String(error))
-                      })
-                    }
-                  }}
-                />
-                <div className="placeholder" id="composerPlaceholder" style={empty ? undefined : { display: 'none' }}>
-                  发消息或创建任务
-                </div>
-              </div>
-            </div>
-            {props.busyError !== undefined
-              ? <div className="searchStatus" data-error="true">{props.busyError}</div>
+    <div className="composerStack">
+      {attachments !== undefined
+        ? <AttachmentRail items={railItems} />
+        : null}
+      <div className={props.hero === true ? 'inputBarRoot hero' : 'inputBarRoot'}>
+        <div className="inputCard" id="inputCard">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            data-attachment-input=""
+            onChange={(event) => {
+              const files = [...(event.target.files ?? [])]
+              if (files.length > 0) attachments?.onAddFiles(files)
+              // Re-arm the same selection: choosing the same file twice
+              // must still intake it.
+              event.target.value = ''
+            }}
+          />
+          <div className="overlayAnchor" data-overlay-anchor="">
+            {menu !== undefined
+              ? (
+                  <SlashMenu
+                    menu={menu.snapshot.menu}
+                    groupTitles={menu.snapshot.groupTitles}
+                    crumbs={menu.snapshot.crumbs}
+                    onPick={(source, index, action) => { menu.session.pick(source, index, action) }}
+                    onCrumb={(source, index) => { menu.session.pickCrumb(source, index) }}
+                    onHover={(source, index) => { menu.session.hover(source, index) }}
+                  />
+                )
               : null}
-            <div className="row">
-              <div className="tools">
-                {attachments !== undefined
-                  ? (
-                      <button
-                        type="button"
-                        className="add"
-                        aria-label="添加文件或调用指令"
-                        onClick={() => { fileInputRef.current?.click() }}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                          <path d="M7 2.5v9M2.5 7h9" strokeLinecap="round" />
-                        </svg>
-                      </button>
-                    )
-                  : null}
-                {props.plan !== undefined && props.onExitPlanMode !== undefined
-                  ? <PlanChip plan={props.plan} locked={props.prompting} exitPlanMode={props.onExitPlanMode} />
-                  : null}
-                {props.base !== undefined
-                  ? (
-                      <PermissionChip
-                        labelText={props.base.permissionLabel}
-                        options={props.base.permissionOptions}
-                        onPick={props.base.onPickPermission}
-                      />
-                    )
-                  : null}
-                {props.onExport !== undefined && (
-                  <button type="button" className="chip" aria-label="导出会话" title="导出会话" onClick={() => { props.onExport?.() }}>
-                    导出
-                  </button>
-                )}
+            {popup !== undefined
+              ? (
+                  <ModelSelect
+                    state={popup.state}
+                    onSearch={(value) => { popup.controller.setSearch(value) }}
+                    onMove={(direction) => { popup.controller.move(direction) }}
+                    onHighlight={(index) => { popup.controller.highlight(index) }}
+                    onSelect={() => { void popup.controller.select() }}
+                    onDismiss={() => { popup.controller.close({ focusComposer: true }) }}
+                    onRetry={() => { popup.controller.retry() }}
+                    labels={{
+                      searchPlaceholder: '搜索模型…',
+                      searchAria: '筛选选项',
+                      loading: '正在加载选项…',
+                      applying: '正在应用…',
+                      empty: '无选项',
+                      retry: '重试',
+                    }}
+                  />
+                )
+              : null}
+          </div>
+          <div className="inputScroll">
+            <div className="inputGrow">
+              <input
+                ref={inputRef}
+                className="input"
+                id="composerInput"
+                role="textbox"
+                aria-multiline
+                aria-label="消息输入"
+                value={text}
+                onChange={(event) => {
+                  setText(event.target.value)
+                  track(event.target.value, event.target.selectionStart ?? event.target.value.length)
+                }}
+                onCompositionStart={() => { setComposing(true) }}
+                onCompositionEnd={() => { setComposing(false) }}
+                onPaste={(event) => {
+                  // The composer's input is the one paste seat (no
+                  // document-level listener is installed), so this handler
+                  // owns the dsh keymap semantics: file items enter intake,
+                  // plain text keeps its native paste, and a file-only
+                  // clipboard is consumed.
+                  if (attachments === undefined) return
+                  const { files, text, directories } = readClipboard(event.clipboardData)
+                  const plain = files.filter((file) => !directories.has(file))
+                  if (plain.length > 0) attachments.onAddFiles(plain)
+                  // A directory-only clipboard is refused with the same line
+                  // the drop path uses (never a silent swallow).
+                  if (plain.length === 0 && directories.size > 0) attachments.onDirectoryRefused?.()
+                  if (text === '' && files.length > 0) event.preventDefault()
+                }}
+                onKeyDown={(event) => {
+                  // The sample's IME guard: a conversion-confirming Enter
+                  // commits the candidate, it never posts the prompt.
+                  if (composing || event.nativeEvent.isComposing) return
+                  const key = event.key
+                  const shift = event.shiftKey
+                  // The open surface owns the keyboard first: the menu's
+                  // arrows/Tab/Escape/Enter settle rows, the popup's own
+                  // handler owning its keys (it holds focus, so this only
+                  // matters for the menu).
+                  if (menu !== undefined && key !== 'Enter') {
+                    const verb = key === 'ArrowUp'
+                      ? 'up'
+                      : key === 'ArrowDown'
+                        ? 'down'
+                        : key === 'Escape'
+                          ? 'escape'
+                          : key === 'Tab' ? (shift ? 'tabBack' : 'tab') : undefined
+                    if (verb !== undefined && menu.session.arbitrate(verb, false)) {
+                      event.preventDefault()
+                      return
+                    }
+                  }
+                  if (key === 'Enter' && !shift) {
+                    event.preventDefault()
+                    if (disabled) return
+                    if (menu === undefined) {
+                      props.onPrompt(text)
+                      setText('')
+                      return
+                    }
+                    if (menu.session.arbitrate('enter', false)) return
+                    const attachmentsCount = attachments?.drafts.length ?? 0
+                    void menu.session.adjudicateEnter(text, attachmentsCount).then((consumed) => {
+                      if (consumed) {
+                        setText('')
+                        return
+                      }
+                      props.onPrompt(text)
+                      setText('')
+                    }, (error: unknown) => {
+                      // A refused submission (the attachment refusal) leaves
+                      // the draft and attachments intact.
+                      menu.onRefused(error instanceof Error ? error.message : String(error))
+                    })
+                  }
+                }}
+              />
+              <div className="placeholder" id="composerPlaceholder" style={empty ? undefined : { display: 'none' }}>
+                发消息或创建任务
               </div>
-              <div className="trailing">
-                {props.base !== undefined && props.base.modelLabel !== undefined
-                  ? (
-                      <ModelChip
-                        labelText={props.base.modelLabel}
-                        options={props.base.modelOptions}
-                        onPick={props.base.onPickModel}
-                      />
-                    )
-                  : null}
-                {props.running
-                  ? (
-                      <button type="button" className="button buttonOutline qcBtn" onClick={() => { props.onCancel() }}>
-                        取消
-                      </button>
-                    )
-                  : null}
-                <button
-                  type="button"
-                  className="primary"
-                  id="sendBtn"
-                  aria-label="发送消息"
-                  disabled={disabled || props.prompting}
-                  onClick={() => {
-                    if (disabled || props.prompting) return
-                    props.onPrompt(text)
-                    setText('')
-                  }}
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 13V3.5M3.8 7.2 8 3l4.2 4.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </div>
+          </div>
+          {props.busyError !== undefined
+            ? <div className="searchStatus" data-error="true">{props.busyError}</div>
+            : null}
+          <div className="row">
+            <div className="tools">
+              {attachments !== undefined
+                ? (
+                    <button
+                      type="button"
+                      className="add"
+                      aria-label="添加文件或调用指令"
+                      onClick={() => { fileInputRef.current?.click() }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                        <path d="M7 2.5v9M2.5 7h9" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  )
+                : null}
+              {props.plan !== undefined && props.onExitPlanMode !== undefined
+                ? <PlanChip plan={props.plan} locked={props.prompting} exitPlanMode={props.onExitPlanMode} />
+                : null}
+              {props.base !== undefined
+                ? (
+                    <PermissionChip
+                      labelText={props.base.permissionLabel}
+                      options={props.base.permissionOptions}
+                      onPick={props.base.onPickPermission}
+                    />
+                  )
+                : null}
+              {props.onExport !== undefined && (
+                <button type="button" className="chip" aria-label="导出会话" title="导出会话" onClick={() => { props.onExport?.() }}>
+                  导出
                 </button>
-              </div>
+              )}
+            </div>
+            <div className="trailing">
+              {props.base !== undefined && props.base.modelLabel !== undefined
+                ? (
+                    <ModelChip
+                      labelText={props.base.modelLabel}
+                      options={props.base.modelOptions}
+                      onPick={props.base.onPickModel}
+                    />
+                  )
+                : null}
+              {props.running
+                ? (
+                    <button type="button" className="button buttonOutline qcBtn" onClick={() => { props.onCancel() }}>
+                      取消
+                    </button>
+                  )
+                : null}
+              <button
+                type="button"
+                className="primary"
+                id="sendBtn"
+                aria-label="发送消息"
+                disabled={disabled || props.prompting}
+                onClick={() => {
+                  if (disabled || props.prompting) return
+                  props.onPrompt(text)
+                  setText('')
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 13V3.5M3.8 7.2 8 3l4.2 4.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+      </div>
   )
 }

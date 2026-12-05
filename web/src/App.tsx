@@ -38,7 +38,7 @@ import {
   useComposerBase,
   useComposerBaseActions,
 } from './components/composer-base/ComposerBase.tsx'
-import { HeroShell } from './components/HeroShell.tsx'
+import { HeroShell, HeroWorkspaceRow } from './components/HeroShell.tsx'
 import { selectSessionModel } from './api/model-directory.ts'
 import { SessionStatsPills } from './components/stats/StatsPills.tsx'
 import { ContextMeter } from './components/stats/ContextMeter.tsx'
@@ -929,13 +929,25 @@ export function App(): JSX.Element {
     assistant: [],
     terminal: undefined,
   }
-  // The hero empty state (LEDGER D1): a selected session with no recorded
-  // turns and no live assistant frames renders the centered hero above the
-  // composer instead of the bare scroll column.
-  const showHero = panel === 'chat'
+  // The conversation phase (dsh `conversationPhase`, snapshot.ts): a session
+  // is `blank` until its first `turn/start`. fr's session summary lists
+  // config records (agent-preset/permission/sandbox/approval) that are NOT
+  // turns, so the old `events.length === 0` test never held for a fresh
+  // session and the hero group was skipped (D41). The hero renders while the
+  // selected session has no turn and nothing is running; a trajectory tab
+  // keeps its own view. The `blank` listSummary field is not consumed: fr's
+  // `session.list` hardcodes it (crates/fr-web-api session.rs), so the real
+  // evidence is the projection's `turn/start`.
+  const hasTurn = panel === 'chat'
     && conversationTab === 'chat'
-    && selectedTimeline.events.length === 0
-    && selectedTimeline.assistant.length === 0
+    && selectedTimeline.events.some((event) => event.type === 'turn/start')
+  const sessionRunning = state.sessions.rows.find((row) => row.sessionId === selectedId)?.running === true
+  // The hero renders for any blank conversation — selected or not (dsh shows
+  // it on a bare landing too) — while it has no turn and nothing is running.
+  const phase: 'hero' | 'active' = !hasTurn && !sessionRunning && selectedTimeline.assistant.length === 0
+    ? 'hero'
+    : 'active'
+  const hero = phase === 'hero'
   // The turn-tail branch action (W6-c): fork at the turn/end seq, then open
   // the child. Failure leaves the source view unchanged and silent (the dsh
   // `apply.ts` branch comment: "Fork or child-title failure leaves the source
@@ -1195,7 +1207,7 @@ export function App(): JSX.Element {
                 </div>
               )
             : (
-                <div className="convRoot" id="convRoot" data-phase="active">
+                <div className="convRoot" id="convRoot" data-phase={phase}>
                   <SessionHeader
                     title={headerTitle}
                     parentTitle={headerParentTitle}
@@ -1255,103 +1267,113 @@ export function App(): JSX.Element {
                   />
                   <div className="body">
                     <div className="scrollBody" data-conversation-scroll="" id="convScroll">
-                      {conversationTab === 'trajectory'
+                      {panel === 'chat' && conversationTab === 'trajectory'
                         ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} viewRequest={trajectoryFocus === null ? null : { view: 'trajectory', focus: trajectoryFocus }} onViewRequestConsumed={() => { setTrajectoryFocus(null) }} />
-                        : showHero
-                          ? <HeroShell cwd={selectedRow?.cwd} modeLabel={headerMode} presetOptions={presetOptions} stagedPreset={stagedPreset} onPickPreset={pickStagedPreset} />
-                          : (
-                              <div className="viewArea chatFrame" id="viewChat">
-                                <ChatFlow
-                                  sessionId={selectedId}
-                                  timeline={selectedTimeline}
-                                  cwd={selectedRow?.cwd}
-                                  onBranch={branchAt}
-                                  actions={messageActions}
-                                  loadImage={imageResolver.loadImage}
-                                  turnFoot={turnFoot}
-                                  onInspectCall={onInspectCall}
-                                />
-                                <div className="toBottomSlot" id="toBottomSlot" hidden>
-                                  <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
-                                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                                  </button>
-                                </div>
+                        : null}
+                      {hero
+                        ? (
+                            <div className="composerStack composerHero">
+                              <HeroShell />
+                              <HeroWorkspaceRow cwd={selectedRow?.cwd} modeLabel={headerMode} presetOptions={presetOptions} stagedPreset={stagedPreset} onPickPreset={pickStagedPreset} />
+                            </div>
+                          )
+                        : null}
+                      {!hero && panel === 'chat' && conversationTab === 'chat'
+                        ? (
+                            <div className="viewArea chatFrame" id="viewChat">
+                              <ChatFlow
+                                sessionId={selectedId}
+                                timeline={selectedTimeline}
+                                cwd={selectedRow?.cwd}
+                                onBranch={branchAt}
+                                actions={messageActions}
+                                loadImage={imageResolver.loadImage}
+                                turnFoot={turnFoot}
+                                onInspectCall={onInspectCall}
+                              />
+                              <div className="toBottomSlot" id="toBottomSlot" hidden>
+                                <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
+                                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                                </button>
                               </div>
-                            )}
-                    </div>
-                    <div className="composerSeat" data-composer-seat="">
-                      <ApprovalSeat
-                        cards={state.approvals}
-                        onAnswer={answerApproval}
-                        events={selectedTimeline.events}
-                      />
-                      <QuestionSeat
-                        cards={state.questions}
-                        onAnswer={answerQuestion}
-                        openPlan={openPlan}
-                        resolveCallId={resolveQuestionCallId}
-                        attachWait={attachQuestionWait}
-                        openTemporaryPlan={(document) => {
-                          setTemporaryPlan(document)
-                          if (selectedId !== undefined) {
-                            setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
-                          }
-                          setDockOpen(true)
-                          setPendingDockTab({ kind: PLAN_KIND, contentId: 'plan:review', title: document.title })
-                        }}
-                      />
-                      <GoalBarSlot
-                        sessionId={selectedId}
-                        goal={goalLive.goal}
-                        activation={goalLive.activation}
-                        onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
-                      />
-                      {readOnlyReason !== undefined
-                        ? <SubagentReadOnlyComposer reason={readOnlyReason} />
-                        : (
-                            <Composer
-                              sessionId={selectedId}
-                              connection={state.connection}
-                              busyError={busyError}
-                              prompting={prompting}
-                              running={running}
-                              plan={planProjection}
-                              onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
-                              onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
-                              onPrompt={(text) => { void submitPrompt(text) }}
-                              onCancel={() => { void cancelRun() }}
-                              attachments={attachmentSeat}
-                              inputRef={composerInputRef}
-                              menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
-                                ? undefined
-                                : {
-                                    session: slash.menuSession,
-                                    snapshot: slash.menuSnapshot,
-                                    onRefused: (message) => { appStore.toast(message) },
-                                    bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
-                                    bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
-                                  }}
-                              popup={slash.popupState === undefined || slash.popupController === undefined
-                                ? undefined
-                                : { controller: slash.popupController, state: slash.popupState }}
-                              base={{
-                                permissionLabel: composerBase.permissionLabelText,
-                                permissionOptions: composerBase.permissionOptions,
-                                modelLabel: composerBase.modelLabelText,
-                                modelOptions: composerBase.modelOptions,
-                                onPickPermission: composerBaseActions.onPickPermission,
-                                onPickModel: composerBaseActions.onPickModel,
-                              }}
-                            />
-                          )}
-                      <div className="composerStats" role="status" aria-label="会话状态">
-                        <SessionStatsPills
-                          sessionStats={composerBase.sessionStats}
-                          tokenUsage={composerBase.tokenUsage}
-                          fallbackStats={statsFallback}
-                          mode="standard"
+                            </div>
+                          )
+                        : null}
+                      <div className="composerSeat" data-composer-seat="" data-conversation-region="composer">
+                        <ApprovalSeat
+                          cards={state.approvals}
+                          onAnswer={answerApproval}
+                          events={selectedTimeline.events}
                         />
-                        <ContextMeter pressure={composerBase.contextPressure} breakdown={composerBase.contextBreakdown} />
+                        <QuestionSeat
+                          cards={state.questions}
+                          onAnswer={answerQuestion}
+                          openPlan={openPlan}
+                          resolveCallId={resolveQuestionCallId}
+                          attachWait={attachQuestionWait}
+                          openTemporaryPlan={(document) => {
+                            setTemporaryPlan(document)
+                            if (selectedId !== undefined) {
+                              setDockSessions((sessions) => sessions.includes(selectedId) ? sessions : [...sessions, selectedId])
+                            }
+                            setDockOpen(true)
+                            setPendingDockTab({ kind: PLAN_KIND, contentId: 'plan:review', title: document.title })
+                          }}
+                        />
+                        <GoalBarSlot
+                          sessionId={selectedId}
+                          goal={goalLive.goal}
+                          activation={goalLive.activation}
+                          onGoalRefreshed={(goal) => { setGoalLive({ goal, activation: goal?.activation }) }}
+                        />
+                        {readOnlyReason !== undefined
+                          ? <SubagentReadOnlyComposer reason={readOnlyReason} />
+                          : (
+                              <Composer
+                                hero={hero}
+                                sessionId={selectedId}
+                                connection={state.connection}
+                                busyError={busyError}
+                                prompting={prompting}
+                                running={running}
+                                plan={planProjection}
+                                onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
+                                onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
+                                onPrompt={(text) => { void submitPrompt(text) }}
+                                onCancel={() => { void cancelRun() }}
+                                attachments={attachmentSeat}
+                                inputRef={composerInputRef}
+                                menu={slash.menuSession === undefined || slash.menuSnapshot === undefined
+                                  ? undefined
+                                  : {
+                                      session: slash.menuSession,
+                                      snapshot: slash.menuSnapshot,
+                                      onRefused: (message) => { appStore.toast(message) },
+                                      bindReplaceSpan: (replace) => { slash.replaceDraftSpanRef.current = replace },
+                                      bindPickFiles: (pick) => { slash.pickFilesRef.current = pick },
+                                    }}
+                                popup={slash.popupState === undefined || slash.popupController === undefined
+                                  ? undefined
+                                  : { controller: slash.popupController, state: slash.popupState }}
+                                base={{
+                                  permissionLabel: composerBase.permissionLabelText,
+                                  permissionOptions: composerBase.permissionOptions,
+                                  modelLabel: composerBase.modelLabelText,
+                                  modelOptions: composerBase.modelOptions,
+                                  onPickPermission: composerBaseActions.onPickPermission,
+                                  onPickModel: composerBaseActions.onPickModel,
+                                }}
+                              />
+                            )}
+                        <div className="composerStats" role="status" aria-label="会话状态">
+                          <SessionStatsPills
+                            sessionStats={composerBase.sessionStats}
+                            tokenUsage={composerBase.tokenUsage}
+                            fallbackStats={statsFallback}
+                            mode="standard"
+                          />
+                          <ContextMeter pressure={composerBase.contextPressure} breakdown={composerBase.contextBreakdown} />
+                        </div>
                       </div>
                     </div>
                   </div>

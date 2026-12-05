@@ -62,11 +62,32 @@ test('right dock: start page doors, files tree, document tab, split, collapse', 
     await expect(dock.locator('[data-dockkit-split-button]').first()).toBeDisabled()
     await dock.locator('[data-right-dock-mode="fullscreen"]').click()
     await expect(dock).toHaveAttribute('data-dock-mode', 'fullscreen')
+    // D52: fullscreen is exactly the viewport — the bordered panel must not
+    // bleed past the frame by its 0.5px divider (box-sizing: border-box).
+    const viewport = page.viewportSize()
+    const fsBox = await dock.boundingBox()
+    expect(fsBox).not.toBeNull()
+    expect(Math.round(fsBox!.x)).toBe(0)
+    expect(Math.round(fsBox!.width)).toBe(viewport!.width)
     const splitButton = dock.locator('[data-dockkit-split-button]').first()
     await expect(splitButton).toBeEnabled({ timeout: 15_000 })
     await splitButton.click()
     // Two panes now: the surface draws one tab strip per docked pane.
     await expect(dock.locator('[data-dockkit-strip]')).toHaveCount(2, { timeout: 15_000 })
+
+    // Back to push mode: the bordered panel sits flush against the centre
+    // column instead of overlapping it by its 0.5px divider (D52).
+    await dock.locator('[data-right-dock-mode="push"]').click()
+    await expect(dock).toHaveAttribute('data-dock-mode', 'push')
+    const centreBox = await page.locator('.centerCol').boundingBox()
+    const pushBox = await dock.boundingBox()
+    expect(centreBox).not.toBeNull()
+    expect(pushBox).not.toBeNull()
+    const centreRight = centreBox!.x + centreBox!.width
+    // Flush: the dock's left edge meets the centre's right edge (no overlap
+    // beyond the 1px antialias allowance).
+    expect(pushBox!.x).toBeGreaterThanOrEqual(centreRight - 1)
+    expect(pushBox!.x).toBeLessThanOrEqual(centreRight + 1)
 
     // Collapse the column from its chrome; the header reopen control returns.
     await dock.locator('[data-right-dock-toggle]').click()
