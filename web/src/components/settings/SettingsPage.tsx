@@ -307,7 +307,7 @@ function DocumentAction(props: { readonly rpc: RpcCaller }): JSX.Element {
     <div className="settingsDocumentAction">
       <button
         type="button"
-        className="settingsReset"
+        className="settingsDocumentActionButton"
         onClick={() => {
           void (async () => {
             try {

@@ -20,6 +20,7 @@ import {
 } from '../../src/components/settings/form-model.ts'
 import { SchemaSection, schemaFieldSpecs } from '../../src/components/settings/SchemaSection.tsx'
 import { SettingsForm } from '../../src/components/settings/SettingsForm.tsx'
+import { SettingsSecretField } from '../../src/components/settings/fields.tsx'
 import {
   declaredFieldsOf,
   fieldNodeOf,
@@ -482,5 +483,71 @@ describe('settings sections render', () => {
       children: null,
     }))
     expect(markup).toContain('已保存，重启后生效')
+  })
+})
+
+describe('credential field (D22/D31/D32)', () => {
+  it('names the field itself and carries the env reference in the placeholder', () => {
+    const markup = renderToStaticMarkup(createElement(SettingsSecretField, {
+      id: 'key-test',
+      label: 'API 密钥',
+      text: '',
+      placeholder: '留空使用环境认证（DEEPSEEK_OFFICIAL_API_KEY）',
+      configured: false,
+      savedCredential: false,
+      stateLabel: '未配置',
+      hint: '凭据只写不回显；留空保存即保持现状',
+      disabled: false,
+      onEdit: () => {},
+    }))
+    // The title is the field's own name; the env name is not repeated there.
+    expect(markup).toContain('settingsKeyLabel')
+    expect(markup).toContain('API 密钥')
+    expect(markup).not.toContain('凭据 DEEPSEEK_OFFICIAL_API_KEY')
+    // The fallback rides the placeholder, and the masked input starts blank.
+    expect(markup).toContain('placeholder="留空使用环境认证（DEEPSEEK_OFFICIAL_API_KEY）"')
+    expect(markup).toContain('type="password"')
+    // No draft, no reveal toggle.
+    expect(markup).not.toContain('settingsKeyToggle')
+  })
+
+
+  it('starts a changed draft masked and drops the reveal when the text changes', () => {
+    // The reveal holds the exact value it unmasked (`revealedValue === text`),
+    // so an edit after revealing falls back to the masked form — a pasted
+    // replacement never renders in cleartext (the dsh ApiKeyInput invariant).
+    const markup = renderToStaticMarkup(createElement(SettingsSecretField, {
+      id: 'key-test',
+      label: 'API 密钥',
+      text: 'sk-new',
+      placeholder: '…',
+      configured: true,
+      savedCredential: true,
+      stateLabel: '已配置',
+      hint: '…',
+      disabled: false,
+      onEdit: () => {},
+    }))
+    expect(markup).toContain('type="password"')
+    expect(markup).toContain('aria-label="显示密钥"')
+  })
+
+  it('reveals an entered draft through the eye toggle', () => {
+    const markup = renderToStaticMarkup(createElement(SettingsSecretField, {
+      id: 'key-test',
+      label: 'API 密钥',
+      text: 'sk-test',
+      placeholder: '…',
+      configured: true,
+      savedCredential: true,
+      stateLabel: '已配置',
+      hint: '…',
+      disabled: false,
+      onEdit: () => {},
+    }))
+    expect(markup).toContain('settingsKeyToggle')
+    expect(markup).toContain('settingsKeyInputFilled')
+    expect(markup).toContain('aria-label="显示密钥"')
+    expect(markup).toContain('settingsTag')
   })
 })

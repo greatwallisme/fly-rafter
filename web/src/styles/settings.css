@@ -97,9 +97,20 @@
 }
 
 .settingsFieldLabel {
+  /* dsh `settings-form/fields.module.css .label`: 13px / 500 secondary tone. */
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.5;
   color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+/* The credential field's own name: a smaller secondary label so the env
+   reference can live in the placeholder and help instead (D31). */
+.settingsKeyLabel {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary, #4a5060);
 }
 
 .settingsFieldBadges {
@@ -108,33 +119,55 @@
   gap: 6px;
 }
 
-.settingsTag {
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-selected, rgb(0 0 0 / 8%));
+/* One capsule system for every state tag (the dsh `Tag`; D34): only the
+ * palette differs between a neutral fill and the quiet text tone. */
+.settingsTag,
+.settingsTagQuiet {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
   font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.settingsTag {
+  background: var(--dsw-alias-bg-module-platform, rgb(0 0 0 / 4%));
   color: var(--dsw-alias-label-secondary, #4a5060);
 }
 
 .settingsTagQuiet {
-  padding: 1px 6px;
-  border-radius: 6px;
   background: transparent;
-  border: 1px solid var(--dsw-alias-divider, rgb(0 0 0 / 12%));
-  font-size: 11px;
+  border: none;
   color: var(--dsw-alias-label-tertiary, #8a90a0);
 }
 
 .settingsInput {
+  /* dsh `settings-form/fields.module.css .input`: one bordered line, 34px
+   * tall. Without `border-box` the UA content-box sizing plus padding made the
+   * field stand 42px tall (D22) — the fix is the box model, not a smaller
+   * font. */
+  box-sizing: border-box;
+  display: block;
   width: 100%;
-  min-height: 30px;
-  padding: 5px 9px;
-  border: 1px solid var(--dsw-alias-input-border, rgb(0 0 0 / 14%));
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-base, #fff);
+  height: 34px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4, rgb(0 0 0 / 16%));
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-3, #fff);
   color: var(--dsw-alias-label-primary, #0f1115);
   font: inherit;
   font-size: 13px;
+  line-height: 1.5;
+}
+
+/* The env reference now rides the placeholder, so it must take the muted
+ * label palette (the dsh `fields.module.css`/`ModelsSection.module.css`
+ * `.input::placeholder`), not the UA default. */
+.settingsInput::placeholder {
+  color: var(--dsw-alias-label-dimmed, #81858c);
 }
 
 .settingsInput:disabled {
@@ -144,6 +177,40 @@
 
 .settingsInput[aria-invalid='true'] {
   border-color: var(--dsw-alias-danger, #d93a3a);
+}
+
+/* The credential row's input wraps the eye toggle (the dsh `ApiKeyInput`
+ * `.keyInput`); a filled draft reserves the toggle's 32px cell. */
+.settingsKeyInput {
+  position: relative;
+}
+
+.settingsKeyInputFilled {
+  padding-right: 40px;
+}
+
+.settingsKeyToggle {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: none;
+  color: var(--dsw-alias-label-secondary, #4a5060);
+  cursor: pointer;
+}
+
+.settingsKeyToggle:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.settingsKeyToggle:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .settingsHint {
@@ -203,6 +270,14 @@
   font-size: 10px;
   line-height: 1;
   cursor: pointer;
+}
+
+/* Custom disclosure and reveal controls share the dsh focus ring: without
+ * it a keyboard user cannot see where focus is (dsh helpButton/keyToggle). */
+.settingsHelpButton:focus-visible,
+.settingsKeyToggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, var(--dsw-alias-accent, #3b6cf0));
+  outline-offset: -2px;
 }
 
 .settingsHelp {
@@ -288,13 +363,14 @@
 }
 
 .settingsSave {
-  padding: 6px 14px;
+  padding: 0 14px;
   border: none;
-  border-radius: 8px;
-  background: var(--dsw-alias-accent, #3b6cf0);
-  color: #fff;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-accent, #3b6cf0));
+  color: var(--dsw-alias-label-primary-foreground, #fff);
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 22px;
   cursor: pointer;
 }
 
@@ -357,9 +433,51 @@
 }
 
 .settingsProviderActions {
+  /* dsh `EditorFooter .editorActions`: one line, secondary then primary,
+   * right-aligned with 8px between the two groups (D33). */
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  flex-wrap: wrap;
+}
+
+.settingsProviderActionsSecondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The dsh `secondaryButton` / `primaryButton` geometry for the provider-card
+ * action row (D33). The field-level `.settingsReset` stays a text link, as in
+ * the dsh `fields.module.css .reset`. */
+.settingsSave,
+.settingsSecondary {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--dsw-radius-md, 12px);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.settingsSecondary {
+  border: 0.5px solid var(--dsw-alias-border-l3, rgb(0 0 0 / 12%));
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #0f1115);
+}
+
+.settingsSecondary:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-solid, rgb(0 0 0 / 5%));
+}
+
+.settingsSecondary:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .settingsModelList {
@@ -386,6 +504,35 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.settingsDocumentAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The header's document opener: the dsh `SettingsDocumentAction` outline
+ * `size="sm"` button (28px capsule), not a text link. */
+.settingsDocumentActionButton {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3, rgb(0 0 0 / 12%));
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #0f1115);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.settingsDocumentActionButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(38 49 72 / 6%));
 }
 
 body[data-ds-dark-theme] .settingsInput,

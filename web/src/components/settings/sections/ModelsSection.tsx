@@ -168,6 +168,9 @@ function ProviderCard(props: {
 }): JSX.Element {
   const { row } = props
   const configured = row.credential?.configured === true
+  // The dsh `savedCredential = source === 'file'`: a stored-file key earns the
+  // "saved" wording and the removable action; an env-only fallback does not.
+  const savedCredential = row.credential?.source === 'file'
   return (
     <div className="settingsProviderCard">
       <div className="settingsProviderHead">
@@ -184,23 +187,30 @@ function ProviderCard(props: {
           <>
             <SettingsSecretField
               id={`settings-key-${row.entry.provider}`}
-              label={`凭据 ${row.apiKeyEnv}`}
+              label="API 密钥"
               text={props.draft}
+              placeholder={savedCredential
+                ? '留空使用已保存凭据'
+                : `留空使用环境认证（${row.apiKeyEnv}）`}
+              help={`优先使用已保存的凭据。环境后备按以下顺序读取：${row.apiKeyEnv}。`}
               configured={configured}
+              savedCredential={savedCredential}
               stateLabel={configured ? '已配置' : '未配置'}
               hint="凭据只写不回显；留空保存即保持现状"
               disabled={!props.writable}
               onEdit={props.onDraft}
             />
             <div className="settingsProviderActions">
+              <div className="settingsProviderActionsSecondary">
+                <button type="button" className="settingsSecondary" disabled={!props.writable || !savedCredential} onClick={props.onRemove}>
+                  移除凭据
+                </button>
+                <button type="button" className="settingsSecondary" disabled={!props.writable} onClick={props.onDiscover}>
+                  发现模型
+                </button>
+              </div>
               <button type="button" className="settingsSave" disabled={!props.writable || props.draft.trim() === ''} onClick={props.onStore}>
                 保存凭据
-              </button>
-              <button type="button" className="settingsReset" disabled={!props.writable || !configured} onClick={props.onRemove}>
-                移除凭据
-              </button>
-              <button type="button" className="settingsReset" disabled={!props.writable} onClick={props.onDiscover}>
-                发现模型
               </button>
             </div>
             {props.discovered === undefined ? null : (

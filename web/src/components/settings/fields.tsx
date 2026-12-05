@@ -126,35 +126,102 @@ function FieldHelp(props: { readonly id: string, readonly label: string, readonl
   )
 }
 
-/** A write-only credential control. The value never rides a response, so the
- * control reports only whether one is configured and starts blank; a blank
- * draft writes nothing, which keeps the stored key rather than clearing it. */
+/** A write-only credential control: one compact key row (the dsh
+ * `ApiKeyInput` inside `ProviderEditor`'s key field).
+ *
+ * The value never rides a response, so the control reports only whether one is
+ * configured and starts blank; a blank draft writes nothing, which keeps the
+ * stored key rather than clearing it. The visible label is the field's own
+ * name ("API 密钥"); the environment reference rides the placeholder and the
+ * help disclosure instead, so the title row never repeats the env name. An
+ * entered draft reveals through the trailing eye toggle (the dsh `keyToggle`).
+ */
 export function SettingsSecretField(props: Pick<SettingsFieldProps, 'id' | 'label' | 'text' | 'disabled' | 'onEdit'> & {
   readonly hint: string
+  /** Hint text shown while the draft is empty (the env fallback copy). */
+  readonly placeholder: string
+  /** Help disclosure copy beside the label (the credential fallback order). */
+  readonly help?: string
   /** Whether the host reports a configured credential for this reference. */
   readonly configured: boolean
+  /** The stored-file source the dsh copy keys its "saved" wording on (an
+   * env-only credential is configured but reads as a fallback, not saved). */
+  readonly savedCredential: boolean
   readonly stateLabel: string
 }): JSX.Element {
+  const [revealedValue, setRevealedValue] = useState<string | undefined>()
+  // A changed draft starts masked: the reveal stores the exact value it
+  // revealed, so any edit (including a cleared-and-retyped one) drops it
+  // (the dsh `ApiKeyInput` `revealedValue === value`).
+  const revealed = props.text.length > 0 && revealedValue === props.text
+  const helpId = `${props.id}-help`
+  const [helpOpen, setHelpOpen] = useState(false)
   return (
-    <div className="settingsField">
+    <div className="settingsField settingsSecretField">
       <div className="settingsFieldHead">
-        <label className="settingsFieldLabel" htmlFor={props.id}>{props.label}</label>
+        <div className="settingsFieldLabelGroup">
+          <label className="settingsFieldLabel settingsKeyLabel" htmlFor={props.id}>{props.label}</label>
+          {props.help === undefined
+            ? null
+            : (
+              <button
+                type="button"
+                className="settingsHelpButton"
+                aria-label="认证详情"
+                aria-expanded={helpOpen}
+                aria-controls={helpId}
+                onClick={() => {
+                  setHelpOpen(!helpOpen)
+                }}
+              >
+                ?
+              </button>
+            )}
+        </div>
         <span className="settingsFieldBadges">
           <span className={props.configured ? 'settingsTag' : 'settingsTagQuiet'}>{props.stateLabel}</span>
         </span>
       </div>
-      <input
-        id={props.id}
-        className="settingsInput"
-        type="password"
-        autoComplete="new-password"
-        value={props.text}
-        disabled={props.disabled}
-        onChange={(event) => {
-          props.onEdit(event.target.value)
-        }}
-      />
-      <p className="settingsHint">{props.hint}</p>
+      <div className="settingsKeyInput">
+        <input
+          id={props.id}
+          className={props.text.length > 0 ? 'settingsInput settingsKeyInputFilled' : 'settingsInput'}
+          type={revealed ? 'text' : 'password'}
+          autoComplete="new-password"
+          aria-describedby={`${props.id}-hint`}
+          value={props.text}
+          placeholder={props.placeholder}
+          disabled={props.disabled}
+          onChange={(event) => {
+            setRevealedValue(undefined)
+            props.onEdit(event.target.value)
+          }}
+        />
+        {props.text.length === 0
+          ? null
+          : (
+            <button
+              type="button"
+              className="settingsKeyToggle"
+              aria-label={revealed ? '隐藏密钥' : '显示密钥'}
+              aria-pressed={revealed}
+              disabled={props.disabled}
+              onClick={() => {
+                setRevealedValue(revealed ? undefined : props.text)
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+                <path d="M1.5 8C2.9 5.25 5.25 3.5 8 3.5C10.75 3.5 13.1 5.25 14.5 8C13.1 10.75 10.75 12.5 8 12.5C5.25 12.5 2.9 10.75 1.5 8Z" />
+                <path d="M10 8C10 9.1 9.1 10 8 10C6.9 10 6 9.1 6 8C6 6.9 6.9 6 8 6C9.1 6 10 6.9 10 8Z" />
+                {revealed ? <path d="M2.5 2.5L13.5 13.5" /> : null}
+              </svg>
+            </button>
+          )}
+      </div>
+      {helpOpen && props.help !== undefined
+        ? <div id={helpId} className="settingsHelp" role="region" aria-label="认证详情">{props.help}</div>
+        : null}
+      <p id={`${props.id}-hint`} className="settingsHint">{props.hint}</p>
     </div>
   )
 }
