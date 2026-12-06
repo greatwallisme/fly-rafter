@@ -56,28 +56,71 @@
 
 /* ---------- Center main panels (Plugins / Automation) ---------- */
 
+/* dsh `PluginManagerPage.module.css .page` / `TaskManagerPage.module.css
+   .pageContent`: a centred 960px column sharing one content frame, its insets
+   `0 clamp(24px,4vw,48px) 48px` (the 28px top inset belongs to each page's own
+   head row). */
 .mainPanel {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 28px 40px;
+  padding: 0 clamp(24px, 4vw, 48px) 48px;
   scrollbar-gutter: stable;
 }
 
 .pluginsPage,
 .automationPage {
-  max-width: 760px;
+  max-width: 960px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
 }
 
+/* The plugins drill-down view has no head row, so its first child (the `‹ 插件`
+   back link) needs the top inset the head rows carry (dsh `.detailTop`
+   `padding-top: 28px`). */
+.pluginsPage[data-testid='plugins-drilldown'] {
+  padding-top: 28px;
+}
+
+/* dsh PluginManagerPage `.page` gap (32px between its head, notices, cards). */
+.pluginsPage {
+  gap: 32px;
+}
+
+/* dsh `.pageHead`: a wrap row (title left, actions right) whose former top inset
+   the row owns (28px). The plugins page has no margin below the head — its flex
+   `gap: 32px` is the separation — while the automation page (no flex gap) carries
+   the TaskManagerPage `.pageHeading` `margin-bottom: 24px` instead. */
+.pluginsHeading,
+.automationHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 28px;
+}
+
+.automationHeading {
+  margin-bottom: 24px;
+}
+
+/* dsh `.filters` (14px) and `.searchField` (16px) below-margins. */
+.automationFilters {
+  margin-bottom: 14px;
+}
+
+.automationSearch {
+  margin-bottom: 16px;
+}
+
+/* dsh `.pageTitle` / `.pageHeading h1`: the first-level page step 20px/28px/500. */
 .pluginsHeadingTitle,
 .automationHeadingTitle {
   margin: 0;
-  font-size: 22px;
-  line-height: 30px;
+  font-size: 20px;
+  line-height: 28px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
@@ -99,18 +142,22 @@
 .pluginsCards {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
 }
 
+/* dsh `PluginManagerPage.module.css .card`/`.cardHead`: a row on the page
+   column with an 8px content inset, a 14px gap, and an 8px hover margin; the
+   card opens at the page frame's radius. */
 .pluginsCard {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   width: 100%;
-  padding: 12px 14px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-base);
+  margin: 0 -8px;
+  padding: 8px;
+  border: none;
+  border-radius: var(--dsw-radius-xl);
+  background: transparent;
   text-align: left;
   cursor: pointer;
 }
@@ -124,21 +171,25 @@
   opacity: 0.6;
 }
 
+/* dsh `.cardIcon`: a 48px rounded box with the neutral hairline frame. */
 .pluginsGlyphBadge {
-  display: grid;
+  display: inline-flex;
   flex: none;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .pluginsCardText {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -201,12 +252,6 @@
 }
 
 /* ---------- Automation panel (B4/B5) ---------- */
-
-.automationHeading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
 
 .automationNew {
   display: inline-flex;
@@ -275,6 +320,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  margin: 0 0 20px;
   padding: 12px;
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-interactive-bg-hover);
@@ -308,6 +354,8 @@
   cursor: pointer;
 }
 
+/* The list sits below the search field (which owns its own 16px margin); an
+   empty/error state above it keeps its own 20px. */
 .automationList {
   list-style: none;
   margin: 0;
