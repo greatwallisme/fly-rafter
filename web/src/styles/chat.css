@@ -123,9 +123,16 @@
 }
 
 .toBottomSlot {
-  position: absolute;
+  /* Sticky within the conversation scrollport (dsh ChatView.module.css:
+     `position: absolute` standalone, `position: sticky` under
+     `[data-conversation-scroll]`). fr's slot is always a descendant of the
+     scroll body, so the sticky form is the live one: the control rides the
+     visible bottom and clears the sticky composer stack. */
+  position: sticky;
+  /* Clears the sticky composer stack (input card + dock); dsh rides
+     --dsh-composer-height with a 152px fallback. */
+  bottom: calc(var(--dsh-composer-height, 152px) + 16px);
   right: 0;
-  bottom: 16px;
   left: 0;
   z-index: 8;
   height: 0;

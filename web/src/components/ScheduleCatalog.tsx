@@ -130,11 +130,13 @@ export function ScheduleCatalogView(props: ScheduleCatalogViewProps): JSX.Elemen
   const menuRef = useRef<HTMLUListElement | null>(null)
   const rows = useMemo(() => orderScheduleRecords(records, now), [records, now])
 
-  // The bare-root arm is loading-only: an errored catalog (records
-  // empty or a superseding re-read that failed over stale rows) must
-  // stay visible with its retry affordance (the code-review pin — the
-  // spec's error row is reachable from the cold-boot failure too).
-  if (records.length === 0 && status === 'loading') {
+  // The trigger renders only when the catalog holds a record or the read
+  // failed (dsh `ScheduleCatalogAction`: `if (records.length === 0 && status
+  // !== 'error') return null`). An empty host catalog draws no header control
+  // — never a permanent clock button; an errored read still surfaces its
+  // retry row (the spec's error row is reachable from the cold-boot failure
+  // too, where records are empty and status is 'error').
+  if (records.length === 0 && status !== 'error') {
     return <div ref={rootRef} className="schedRoot" />
   }
 

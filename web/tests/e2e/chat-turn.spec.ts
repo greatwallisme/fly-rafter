@@ -280,3 +280,65 @@ test('item 3c: a real tool round renders the dispatched skill card', async ({ pa
     await provider.stop()
   }
 })
+
+test('item 3c: the reader away from the tail gets the back-to-bottom control (D42)', async ({ page }) => {
+  // A turn long enough that the transcript overflows its scrollport, so the
+  // reader can leave the tail.
+  const answer = Array.from({ length: 120 }, (_, i) => `line ${String(i)} of the long answer body`).join('\n\n')
+  const provider = await startMockProvider({ sse: turnSseOf(answer) })
+  const host = await bootWebHost({
+    env: { DEEPSEEK_API_KEY: 'e2e-key', DEEPSEEK_BASE_URL: provider.baseUrl },
+  })
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#brandNewSession').click()
+    await page.locator('#composerInput').fill('a long answer please')
+    await page.locator('#sendBtn').click()
+    const scroll = page.locator('#convScroll')
+    await expect(scroll.locator('.assistantBody')).toContainText('line 119', { timeout: 90_000 })
+
+    // Following the tail (the just-arrived answer) draws no control.
+    await expect(page.locator('#toBottomBtn')).toHaveCount(0)
+
+    // Scroll away from the tail: the control appears (dsh
+    // `!scroll.followingTail`). The transcript is taller than the viewport.
+    await scroll.evaluate((node) => { node.scrollTop = 0 })
+    await expect(page.locator('#toBottomBtn')).toBeVisible({ timeout: 10_000 })
+
+    // Clicking it returns to the tail and the control disappears again.
+    await page.locator('#toBottomBtn').click()
+    await expect(page.locator('#toBottomBtn')).toHaveCount(0, { timeout: 10_000 })
+  } finally {
+    await host.stop()
+    await provider.stop()
+  }
+})
+
+test('item 3d: the composer toolbar carries no bare export chip (D43)', async ({ page }) => {
+  // dsh has no composer-row export control: export is the `/export` slash
+  // command (`label.export` = 下载日志). fr's invented bare "导出" chip rendered
+  // only once a session was selected (the old `onExport` was passed only when
+  // `selectedId` was set), so the claim must be asserted in the selected
+  // session state — in the hero state the chip never rendered and the test
+  // would pass vacuously.
+  const host = await bootWebHost()
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    await page.locator('#brandNewSession').click()
+    // Pre-state gate: wait on the causal "a session is now selected" marker
+    // (the sidebar row flips to `.sessionRow.selected`). The old chip rendered
+    // only in the selected state, so asserting in the hero state would pass
+    // vacuously and never bite a regression.
+    await expect(page.locator('.sessionRow.selected')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('#composerInput')).toBeVisible({ timeout: 30_000 })
+    // The selected-session composer carries no export chip (and no bare
+    // "导出" text): the surface is the `/export` command, reached by typing.
+    await expect(page.getByRole('button', { name: '导出会话' })).toHaveCount(0)
+    const composer = page.locator('.inputBarRoot')
+    await expect(composer.getByText('导出', { exact: true })).toHaveCount(0)
+  } finally {
+    await host.stop()
+  }
+})

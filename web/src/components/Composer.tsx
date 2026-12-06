@@ -41,8 +41,6 @@ export interface ComposerProps {
   readonly plan?: { readonly active: boolean, readonly pending: boolean } | undefined
   /** The `/plan off` exit face (the chip composes it). */
   readonly onExitPlanMode?: () => Promise<string | null>
-  /** The session-export action (the tools row's export entry; W3-c). */
-  readonly onExport?: () => void
   /** The draft attachment registry (W6-a). Absent hides the rail and the
    * add-file button, which is what every non-chat composer wants. */
   readonly attachments?: {
@@ -334,11 +332,6 @@ export function Composer(props: ComposerProps): JSX.Element {
                     />
                   )
                 : null}
-              {props.onExport !== undefined && (
-                <button type="button" className="chip" aria-label="导出会话" title="导出会话" onClick={() => { props.onExport?.() }}>
-                  导出
-                </button>
-              )}
             </div>
             <div className="trailing">
               {props.base !== undefined && props.base.modelLabel !== undefined

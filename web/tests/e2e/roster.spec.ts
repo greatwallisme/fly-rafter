@@ -8,7 +8,7 @@
  */
 
 import { expect, test } from './fixtures/shell'
-import { bootWebHost } from './fixtures/host'
+import { bootWebHost, seedOneSchedule } from './fixtures/host'
 import { callApi } from './fixtures/api'
 
 test('item 7: the terminal mounts in the right dock', async ({ page }) => {
@@ -34,23 +34,35 @@ test('item 7: the terminal mounts in the right dock', async ({ page }) => {
   }
 })
 
-test('item 7: the jobs and schedule utility menus open from the session header', async ({ page }) => {
+test('item 7: an empty host draws no jobs/schedule trigger (D19)', async ({ page }) => {
   const host = await bootWebHost()
   try {
     await page.goto(host.authenticatedUrl)
     await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
-    // Both utilities live in the header actions and open their own dialog.
-    // The triggers are the sample's own class names (`jobTrigger`,
-    // `schedTrigger`), not text: the schedule trigger label is locale-driven
-    // (an aria-label on a schedule count), so the class is the stable anchor.
-    const jobTrigger = page.locator('.jobTrigger').first()
+    // D19: an empty host has no jobs and an empty schedule catalog, so BOTH
+    // header triggers are absent (dsh `JobListAction`/`ScheduleCatalogAction`
+    // render null when their roster/catalog is empty) — never a permanent
+    // "0"/clock control.
+    await expect(page.locator('.jobTrigger')).toHaveCount(0)
+    await expect(page.locator('.schedTrigger')).toHaveCount(0)
+  } finally {
+    await host.stop()
+  }
+})
+
+test('item 7: a seeded schedule opens its catalog from the header clock', async ({ page }) => {
+  const host = await bootWebHost({ seedHome: seedOneSchedule })
+  try {
+    await page.goto(host.authenticatedUrl)
+    await expect(page.locator('#sidebarRoot')).toBeVisible({ timeout: 30_000 })
+    // With one schedule row the clock trigger appears (dsh renders it once
+    // records exist); its popover opens and lists the task — the seat is wired,
+    // not a dead control.
     const schedTrigger = page.locator('.schedTrigger').first()
-    await expect(jobTrigger).toBeAttached({ timeout: 30_000 })
-    await expect(schedTrigger).toBeAttached({ timeout: 30_000 })
-    // Opening the schedule catalog proves the roster row is wired, not a dead
-    // control: its menu dialog must appear.
+    await expect(schedTrigger).toBeVisible({ timeout: 30_000 })
     await schedTrigger.click()
     await expect(page.locator('.schedMenu')).toBeVisible({ timeout: 15_000 })
+    await expect(page.locator('.schedTitle')).toContainText('每晚检查')
   } finally {
     await host.stop()
   }

@@ -2159,6 +2159,33 @@ unsafe extern "C" fn descriptor(out: *mut u8, cap: usize, len: *mut usize) -> i3
     }
 }
 
+/// Declares the compaction plugin's durable event types at activation (the
+/// dsh `SessionEventMap` merge declares `compaction/start|summary|end|prune`).
+/// The session read-path vocabulary gate refuses a stored log carrying an
+/// undeclared required event type, so a compaction write that is never
+/// declared makes the whole session unreadable (D21). The idempotent ENSURE
+/// face tolerates a redundant re-activation declare.
+///
+/// # Errors
+///
+/// The declaration transport refusal (the caller aborts activation).
+fn declare_events(link: &HostLink) -> Result<(), String> {
+    let types = [
+        crate::types::event_type::START,
+        crate::types::event_type::SUMMARY,
+        crate::types::event_type::END,
+        crate::types::event_type::PRUNE,
+    ];
+    let payload = serde_json::to_vec(&serde_json::json!({ "types": types }))
+        .map_err(|error| format!("event declaration encode failed: {error}"))?;
+    link.require(
+        fr_wire::services::session_persistence::SERVICE_NAME,
+        fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE,
+        &payload,
+    )
+    .map(|_| ())
+}
+
 unsafe extern "C" fn setup(
     host: *const dougong_abi::HostExports,
     config: *const u8,
@@ -2189,11 +2216,16 @@ unsafe extern "C" fn setup(
     // SAFETY: the host exports pointer is valid for the duration of
     // `setup`; the vtable is copied by value (v3 contract).
     let exports = unsafe { *host };
-    Box::into_raw(Box::new(ShellState::assembled(
-        HostLink::new(exports),
-        resolved,
-    )))
-    .cast::<std::os::raw::c_void>()
+    let link = HostLink::new(exports);
+    if let Err(error) = declare_events(&link) {
+        // A session log carrying a compaction event must read back (D21):
+        // refuse activation rather than write an undeclared event type. The
+        // dougong ABI reports only "setup returned null", so the refusal
+        // reason goes to stderr here.
+        eprintln!("fr-compaction: activation refused: event-type declaration failed: {error}");
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(ShellState::assembled(link, resolved))).cast::<std::os::raw::c_void>()
 }
 
 unsafe extern "C" fn call(
@@ -2428,6 +2460,9 @@ mod tests {
         cancel_on_first_drain: AtomicBool,
         /// Every flush request id, in call order (the durability pin).
         flush_log: Mutex<Vec<String>>,
+        /// Every `session-persistence` event-type declaration payload, in
+        /// call order (the activation-declare pin, D21).
+        declared: Mutex<Vec<String>>,
         /// Arms a scripted flush refusal (the persistence face).
         flush_fails: AtomicBool,
         /// Every `'llm'` ABORT request body, in call order (the
@@ -2443,6 +2478,28 @@ mod tests {
         method: u32,
         payload: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        if method == fr_wire::services::session_persistence::METHOD_DECLARE_EVENT_TYPES_ENSURE {
+            // Record the activation-declared event types (the D21 pin). The
+            // service.rs `dispatch` the harness drives lacks this branch (the
+            // running plugin's shell dispatch owns it), so answer here.
+            let types = payload
+                .get("types")
+                .and_then(serde_json::Value::as_array)
+                .map(|types| {
+                    types
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            state
+                .declared
+                .lock()
+                .expect("host declared lock")
+                .extend(types.clone());
+            return Ok(serde_json::json!({ "declared": types.len() }));
+        }
         if method == fr_wire::services::session_persistence::METHOD_SESSION_FLUSH {
             state
                 .flush_log
@@ -2936,6 +2993,7 @@ mod tests {
             flush_log: Mutex::new(Vec::new()),
             flush_fails: AtomicBool::new(false),
             llm_aborts: Mutex::new(Vec::new()),
+            declared: Mutex::new(Vec::new()),
         });
         let exports = HostExports {
             grant: host_grant,
@@ -3786,6 +3844,7 @@ mod tests {
             flush_log: Mutex::new(Vec::new()),
             flush_fails: AtomicBool::new(false),
             llm_aborts: Mutex::new(Vec::new()),
+            declared: Mutex::new(Vec::new()),
         });
         let exports = HostExports {
             grant: host_grant,
@@ -4265,6 +4324,39 @@ mod tests {
         );
         let saved = std::fs::read_to_string(locator).expect("the artifact reads back");
         assert_eq!(saved, "hello spill");
+    }
+
+    /// The activation declares the four compaction event types (D21): a log
+    /// carrying `compaction/*` must read back, so the session vocabulary gate
+    /// must know them. Without the declare, a stored compaction event makes
+    /// the whole session unreadable.
+    #[test]
+    fn activation_declares_the_compaction_event_types() {
+        let (_sessions_root, _state, host) = harness("declare-events", Vec::new(), false);
+        let link = super::HostLink::new(HostExports {
+            grant: host_grant,
+            dispatch: host_dispatch,
+            host_handle: Arc::into_raw(Arc::clone(&host)).cast::<c_void>().cast_mut(),
+            require: host_require,
+            emit: host_emit,
+            realm_spawn: fr_wire::vtable::realm_stubs::spawn,
+            realm_retire: fr_wire::vtable::realm_stubs::retire,
+            realm_require: fr_wire::vtable::realm_stubs::require,
+            ..fr_wire::vtable::inert_host_exports()
+        });
+        super::declare_events(&link).expect("the declaration lands");
+        let declared = host.declared.lock().expect("declared lock").clone();
+        for expected in [
+            "compaction/start",
+            "compaction/summary",
+            "compaction/end",
+            "compaction/prune",
+        ] {
+            assert!(
+                declared.iter().any(|name| name == expected),
+                "the activation declares {expected} (got {declared:?})"
+            );
+        }
     }
 
     /// The endpoint registration: the grant plus the two tools calls in

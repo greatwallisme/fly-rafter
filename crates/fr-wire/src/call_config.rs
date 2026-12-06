@@ -197,7 +197,10 @@ pub struct AdapterDefaults {
 #[serde(rename_all = "camelCase")]
 pub enum SystemPromptUpdate {
     /// The model reads the latest system message at any position.
-    #[serde(rename = "in-history")]
+    /// `inHistory` is a retired fr spelling a pre-flat writer stamped into
+    /// stored logs; the alias keeps those logs readable (serialization stays
+    /// the canonical `in-history`).
+    #[serde(rename = "in-history", alias = "inHistory")]
     InHistory,
 }
 

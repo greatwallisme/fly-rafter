@@ -10,7 +10,7 @@
  * failure honestly; the settled section folds by default.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { jobKill, type JobView, type JobStreams } from '../api/jobs.ts'
 import type { RpcCaller } from '../transport/rpc.ts'
 
@@ -70,7 +70,121 @@ export interface JobMenuProps {
   readonly sessionId: string | undefined
 }
 
-/** The header trigger + popover (the sample's composerSeat top row). */
+/** The pure view's render inputs (the container's state snapshot plus the
+ * expanded/confirming/failed selections; the face the tests pin without a
+ * DOM environment). */
+export interface JobMenuViewProps {
+  readonly jobs: readonly JobView[]
+  readonly open: boolean
+  readonly confirming: string | undefined
+  readonly failed: string | undefined
+  readonly settledExpanded: boolean
+  readonly now: number
+  readonly rootRef: React.Ref<HTMLDivElement>
+  readonly onToggle: () => void
+  readonly onStop: (job: JobView) => void
+  readonly onToggleSettled: () => void
+}
+
+/** The header trigger + popover (the sample's composerSeat top row). Renders
+ * nothing while the roster is empty (dsh `JobListAction`:
+ * `if (visibleCount === 0) return null`) — an empty job list draws no header
+ * control, never a permanent "0" button. */
+export function JobMenuView(props: JobMenuViewProps): React.ReactNode {
+  const { jobs, open, confirming, failed, settledExpanded, now, rootRef, onToggle, onStop, onToggleSettled } = props
+  if (jobs.length === 0) return null
+  const live = jobs.filter((job) => job.status === 'running' || job.status === 'stopping')
+  const settled = jobs.filter((job) => job.status !== 'running' && job.status !== 'stopping')
+
+  return (
+    <div ref={rootRef} style={{ position: 'relative', display: 'inline-block' }}>
+      <button
+        type="button"
+        className="jobTrigger"
+        id="jobTrigger"
+        aria-expanded={open}
+        aria-label={live.length > 0 ? zh.countLive(live.length) : zh.countIdle(jobs.length)}
+        onClick={onToggle}
+      >
+        {live.length > 0 ? <span className="stateDot dotRunning jobTriggerDot" aria-hidden="true" /> : null}
+        <span className="jobCount">{jobs.length}</span>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {open
+        ? (
+            <div className="jobMenu" role="dialog" aria-label={zh.listAria}>
+              <ul className="jobMenuBody">
+                {live.length > 0 ? <li className="jobSectionHeader" aria-hidden="true">{zh.sectionLive}</li> : null}
+                {live.map((job) => (
+                  <li className="jobRowLine" key={job.id}>
+                    <div className="jobRow">
+                      <span className={dotClass(job.status)} aria-hidden="true" />
+                      <span className="jobMain">
+                        <span className="jobPrimary"><span className="jobLabel" title={job.label}>{job.label}</span></span>
+                        <span className="jobSecondary">
+                          <span className="jobKind">{job.kind}</span>
+                          <span className="jobStatus">{statusWord(job.status)}</span>
+                          <span className="jobDuration">{jobDuration(job, now)}</span>
+                        </span>
+                      </span>
+                      <span className="jobChevronBox" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
+                    </div>
+                    <button
+                      type="button"
+                      className="jobStop"
+                      aria-label={zh.killStop(job.label)}
+                      title={confirming === job.id ? zh.killConfirm : zh.killStop(job.label)}
+                      onClick={() => { onStop(job) }}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1" /></svg>
+                    </button>
+                    {failed === job.id ? <span className="jobStatus">{zh.killFailed}</span> : null}
+                  </li>
+                ))}
+                {settled.length > 0
+                  ? (
+                      <>
+                        <li className="jobSectionHeader">
+                          <button
+                            type="button"
+                            className="sectionToggle"
+                            aria-expanded={settledExpanded}
+                            onClick={onToggleSettled}
+                          >
+                            {zh.sectionSettled(settled.length)}
+                          </button>
+                        </li>
+                        {settledExpanded
+                          ? settled.map((job) => (
+                              <li className="jobRowLine" key={job.id}>
+                                <div className="jobRow jobRowSettled">
+                                  <span className={dotClass(job.status)} aria-hidden="true" />
+                                  <span className="jobMain">
+                                    <span className="jobPrimary"><span className="jobLabel" title={job.label}>{job.label}</span></span>
+                                    <span className="jobSecondary">
+                                      <span className="jobKind">{job.kind}</span>
+                                      <span className="jobStatus">{statusWord(job.status)}</span>
+                                      <span className="jobDuration">{jobDuration(job, now)}</span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </li>
+                            ))
+                          : null}
+                      </>
+                    )
+                  : null}
+              </ul>
+            </div>
+          )
+        : null}
+    </div>
+  )
+}
+
+/** The wired container: the roster stream, the open clock, outside-pointer
+ * dismissal, and the two-click stop confirm, delegating the pure render to
+ * {@link JobMenuView}. */
 export function JobMenu({ rpc, streams, sessionId }: JobMenuProps): React.ReactNode {
   const [jobs, setJobs] = useState<readonly JobView[]>([])
   const [open, setOpen] = useState(false)
@@ -106,9 +220,6 @@ export function JobMenu({ rpc, streams, sessionId }: JobMenuProps): React.ReactN
     return () => window.clearInterval(timer)
   }, [open])
 
-  const live = useMemo(() => jobs.filter((job) => job.status === 'running' || job.status === 'stopping'), [jobs])
-  const settled = useMemo(() => jobs.filter((job) => job.status !== 'running' && job.status !== 'stopping'), [jobs])
-
   // Dismiss on outside click (the schedule menu's rootRef judgment).
   useEffect(() => {
     if (!open) return
@@ -138,87 +249,17 @@ export function JobMenu({ rpc, streams, sessionId }: JobMenuProps): React.ReactN
   }
 
   return (
-    <div ref={rootRef} style={{ position: 'relative', display: 'inline-block' }}>
-      <button
-        type="button"
-        className="jobTrigger"
-        id="jobTrigger"
-        aria-expanded={open}
-        aria-label={live.length > 0 ? zh.countLive(live.length) : zh.countIdle(jobs.length)}
-        onClick={() => { setOpen((value) => !value); setConfirming(undefined) }}
-      >
-        {live.length > 0 ? <span className="stateDot dotRunning jobTriggerDot" aria-hidden="true" /> : null}
-        <span className="jobCount">{jobs.length}</span>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      </button>
-      {open
-        ? (
-            <div className="jobMenu" role="dialog" aria-label={zh.listAria}>
-              <ul className="jobMenuBody">
-                {live.length > 0 ? <li className="jobSectionHeader" aria-hidden="true">{zh.sectionLive}</li> : null}
-                {live.map((job) => (
-                  <li className="jobRowLine" key={job.id}>
-                    <div className="jobRow">
-                      <span className={dotClass(job.status)} aria-hidden="true" />
-                      <span className="jobMain">
-                        <span className="jobPrimary"><span className="jobLabel" title={job.label}>{job.label}</span></span>
-                        <span className="jobSecondary">
-                          <span className="jobKind">{job.kind}</span>
-                          <span className="jobStatus">{statusWord(job.status)}</span>
-                          <span className="jobDuration">{jobDuration(job, now)}</span>
-                        </span>
-                      </span>
-                      <span className="jobChevronBox" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="m3 4.5 3 3 3-3" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
-                    </div>
-                    <button
-                      type="button"
-                      className="jobStop"
-                      aria-label={zh.killStop(job.label)}
-                      title={confirming === job.id ? zh.killConfirm : zh.killStop(job.label)}
-                      onClick={() => { void stop(job) }}
-                    >
-                      <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1" /></svg>
-                    </button>
-                    {failed === job.id ? <span className="jobStatus">{zh.killFailed}</span> : null}
-                  </li>
-                ))}
-                {settled.length > 0
-                  ? (
-                      <>
-                        <li className="jobSectionHeader">
-                          <button
-                            type="button"
-                            className="sectionToggle"
-                            aria-expanded={settledExpanded}
-                            onClick={() => setSettledExpanded((value) => !value)}
-                          >
-                            {zh.sectionSettled(settled.length)}
-                          </button>
-                        </li>
-                        {settledExpanded
-                          ? settled.map((job) => (
-                              <li className="jobRowLine" key={job.id}>
-                                <div className="jobRow jobRowSettled">
-                                  <span className={dotClass(job.status)} aria-hidden="true" />
-                                  <span className="jobMain">
-                                    <span className="jobPrimary"><span className="jobLabel" title={job.label}>{job.label}</span></span>
-                                    <span className="jobSecondary">
-                                      <span className="jobKind">{job.kind}</span>
-                                      <span className="jobStatus">{statusWord(job.status)}</span>
-                                      <span className="jobDuration">{jobDuration(job, now)}</span>
-                                    </span>
-                                  </span>
-                                </div>
-                              </li>
-                            ))
-                          : null}
-                      </>
-                    )
-                  : null}
-              </ul>
-            </div>
-          )
-        : null}
-    </div>
+    <JobMenuView
+      jobs={jobs}
+      open={open}
+      confirming={confirming}
+      failed={failed}
+      settledExpanded={settledExpanded}
+      now={now}
+      rootRef={rootRef}
+      onToggle={() => { setOpen((value) => !value); setConfirming(undefined) }}
+      onStop={(job) => { void stop(job) }}
+      onToggleSettled={() => setSettledExpanded((value) => !value)}
+    />
   )
 }

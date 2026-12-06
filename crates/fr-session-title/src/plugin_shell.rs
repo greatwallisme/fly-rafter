@@ -160,17 +160,19 @@ impl TitleSeams for WireSeams {
     }
 
     fn read_events(&self, session: &str) -> Result<(Value, Vec<Value>), String> {
-        let reply = self.link.require(
+        // Live-first (the `session-query` `observe` idiomatic): a live session's
+        // read is authoritative — its in-memory log holds appends not yet
+        // flushed to disk, and the title fold must see the just-committed user
+        // message (a cold read would lag and skip the title). A session that
+        // is not live (a listing row never opened this process) refuses with
+        // "not live in this store"; that refusal falls back to the durable
+        // cold read (the D21 third arm).
+        let live = self.link.require(
             session_persistence::SERVICE_NAME,
             session_persistence::METHOD_SESSION_READ,
             &json!({ "id": session }),
-        )?;
-        let events = reply
-            .get("events")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or_else(|| "session read reply carries no events".to_owned())?;
-        Ok((reply.get("header").cloned().unwrap_or(Value::Null), events))
+        );
+        resolve_events(live, || cold_read(&self.link, session))
     }
 
     fn request_header(&self, session: &str) -> Result<Option<Value>, String> {
@@ -201,6 +203,44 @@ impl TitleSeams for WireSeams {
             &json!({ "workId": work_id }),
         )?;
         Ok(())
+    }
+}
+
+/// Reads one session's balanced log through the durable cold-read face
+/// (`{id}` → `{log: {header, events}}`); `None` when the row is absent or the
+/// read refuses. Only `WireSeams::read_events` consumes it.
+fn cold_read(link: &HostLink, session: &str) -> Option<(Value, Vec<Value>)> {
+    let reply = link
+        .require(
+            session_persistence::SERVICE_NAME,
+            session_persistence::METHOD_PERSISTED_COLD_READ,
+            &json!({ "id": session }),
+        )
+        .ok()?;
+    let log = reply.get("log")?;
+    let events = log.get("events").and_then(Value::as_array).cloned()?;
+    Some((log.get("header").cloned().unwrap_or(Value::Null), events))
+}
+
+/// Resolves a session read: the live reply, or — when the live face refused
+/// with "not live in this store" (a cold session) — the durable cold read. A
+/// non-liveness live failure propagates verbatim; a cold session whose cold
+/// read also fails surfaces the original liveness error.
+fn resolve_events(
+    live: Result<Value, String>,
+    cold: impl FnOnce() -> Option<(Value, Vec<Value>)>,
+) -> Result<(Value, Vec<Value>), String> {
+    match live {
+        Ok(reply) => {
+            let events = reply
+                .get("events")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| "session read reply carries no events".to_owned())?;
+            Ok((reply.get("header").cloned().unwrap_or(Value::Null), events))
+        }
+        Err(error) if error.contains("is not live in this store") => cold().ok_or(error),
+        Err(error) => Err(error),
     }
 }
 
@@ -568,4 +608,46 @@ pub(crate) unsafe extern "C" fn teardown(handle: *mut std::os::raw::c_void) {
     // SAFETY: the host hands back the pointer `setup` returned, once.
     let state = unsafe { Box::from_raw(handle.cast::<ShellState>()) };
     state.service.dispose();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_events;
+    use serde_json::json;
+
+    /// The liveness fallback (D21): a live reply is authoritative (it may hold
+    /// unflushed appends); a "not live" refusal reads the cold log; any other
+    /// refusal propagates; a cold miss surfaces the original liveness error.
+    #[test]
+    fn read_events_falls_back_to_cold_only_on_not_live() {
+        // Live reply wins; the cold reader is never consulted.
+        let live = resolve_events(
+            Ok(json!({ "header": {"id": "s1"}, "events": [{"type": "turn/start"}] })),
+            || panic!("cold reader must not run for a live reply"),
+        )
+        .expect("live read");
+        assert_eq!(live.0["id"], json!("s1"));
+        assert_eq!(live.1.len(), 1);
+
+        // The liveness refusal reads the cold log.
+        let cold = resolve_events(
+            Err("session \"s1\" is not live in this store".to_owned()),
+            || Some((json!({"id": "s1"}), vec![json!({"type": "turn/end"})])),
+        )
+        .expect("cold fallback");
+        assert_eq!(cold.1.len(), 1);
+
+        // A non-liveness refusal propagates verbatim.
+        let err =
+            resolve_events(Err("service unavailable".to_owned()), || None).expect_err("propagates");
+        assert_eq!(err, "service unavailable");
+
+        // A cold miss surfaces the original liveness error.
+        let miss = resolve_events(
+            Err("session \"s1\" is not live in this store".to_owned()),
+            || None,
+        )
+        .expect_err("cold miss");
+        assert!(miss.contains("not live in this store"));
+    }
 }

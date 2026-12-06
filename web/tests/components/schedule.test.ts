@@ -133,6 +133,46 @@ describe('schedule catalog component', () => {
     expect(markup).toContain('schedDeleteButton')
     expect(markup).toContain('每天早上检查切片进度')
   })
+
+  it('draws no trigger while the catalog is empty (D19: dsh hides the empty clock)', () => {
+    // dsh `ScheduleCatalogAction`: `if (records.length === 0 && status !==
+    // 'error') return null` — an empty host catalog shows no header control,
+    // never a permanent clock button.
+    const empty = renderToStaticMarkup(
+      createElement(ScheduleCatalogView, {
+        records: [],
+        status: 'ready',
+        error: undefined,
+        deleting: [],
+        now: data.now,
+        open: false,
+        rootRef: { current: null },
+        onToggle: () => {},
+        onRetry: () => {},
+        onDelete: () => {},
+      }) as JSX.Element,
+    )
+    expect(empty).not.toContain('schedTrigger')
+    expect(empty).toContain('schedRoot')
+    // An errored read with no rows still surfaces its retry affordance (the
+    // cold-boot failure reaches this arm; the trigger is not hidden).
+    const errored = renderToStaticMarkup(
+      createElement(ScheduleCatalogView, {
+        records: [],
+        status: 'error',
+        error: '读取失败',
+        deleting: [],
+        now: data.now,
+        open: true,
+        rootRef: { current: null },
+        onToggle: () => {},
+        onRetry: () => {},
+        onDelete: () => {},
+      }) as JSX.Element,
+    )
+    expect(errored).toContain('schedTrigger')
+    expect(errored).toContain('重试')
+  })
 })
 
 /** The scripted rpc double (the unary envelope the api layer unwraps):

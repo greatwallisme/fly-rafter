@@ -8,7 +8,7 @@
  */
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { closeSync, mkdtempSync, openSync, readSync, readdirSync, readlinkSync, rmSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -20,6 +20,40 @@ export const HOST_BINARY = join(REPO_ROOT, 'target', 'debug', 'fr')
 
 /** The built frontend dist served through `FR_WEB_DIST`. */
 export const WEB_DIST = join(REPO_ROOT, 'web', 'dist')
+
+/**
+ * Seeds one active schedule row into a fresh home's storage unit, so the
+ * header clock trigger (which dsh hides while the catalog is empty) renders.
+ * The row shape matches the durable form (`fr-schedule` `ScheduleTask::to_value`:
+ * the table key equals the record id, the record carries the camelCase fields).
+ *
+ * @param home - the freshly-minted `FR_HOME` directory.
+ */
+export function seedOneSchedule(home: string): void {
+  const storages = join(home, 'storages')
+  mkdirSync(storages, { recursive: true })
+  const unit = {
+    unit: { name: 'schedule', version: 1 },
+    global: null,
+    tables: {
+      tasks: {
+        'schedule-seed-1': {
+          sessionId: 'seed-session',
+          record: {
+            id: 'schedule-seed-1',
+            kind: 'after',
+            title: '每晚检查',
+            prompt: '检查夜间构建',
+            afterSeconds: 3600,
+            scheduledAt: '2030-01-01T00:00:00.000Z',
+          },
+          status: 'active',
+        },
+      },
+    },
+  }
+  writeFileSync(join(storages, 'schedule.json'), JSON.stringify(unit, null, 2))
+}
 
 /** One booted host: the child, its authenticated URL, and its stderr log. */
 export interface WebHost {
@@ -40,6 +74,11 @@ export interface BootOptions {
   budgetMs?: number
   /** The host process's working directory (a new session's default cwd). */
   cwd?: string
+  /**
+   * Seeds the freshly-minted `FR_HOME` before the host starts (so a case can
+   * pre-place durable state the host reads at boot — e.g. a schedule unit).
+   */
+  seedHome?: (home: string) => void
 }
 
 /** Runs `probe` until it answers or the budget runs out. */
@@ -141,6 +180,10 @@ function readSmallFile(path: string): string {
  */
 export async function bootWebHost(options: BootOptions = {}): Promise<WebHost> {
   const home = mkdtempSync(join(tmpdir(), 'fr-web-e2e-'))
+  // Seed durable state before the host opens its domains (the storage unit
+  // reader reads a missing file as empty and materializes on first write, so
+  // a pre-placed `storages/<domain>.json` is honored).
+  options.seedHome?.(home)
   let stderrText = ''
   const env: NodeJS.ProcessEnv = {
     ...process.env,

@@ -1081,6 +1081,51 @@ export function App(): JSX.Element {
   // The slash surfaces (W6-b): the trigger menu over the cached command
   // catalogue plus the `@` reference source, and the `/model` popupSelect.
   const composerInputRef = useRef<HTMLInputElement | null>(null)
+  // The chat scroll transcript (dsh ChatView `scroll.followingTail`): the
+  // "back to bottom" control renders only while the reader is scrolled away
+  // from the tail, and the transcript auto-follows the tail while following.
+  // `followingTail` mirrors dsh `ScrollFollow.nearBottom` with the reading
+  // threshold 25px (FOLLOW_THRESHOLD 24 + 1). The scroll box's own border box
+  // never changes as the transcript grows, so a MutationObserver on its subtree
+  // drives growth; a scroll listener settles reader moves and the
+  // programmatic pin.
+  const convScrollRef = useRef<HTMLDivElement | null>(null)
+  const followTailRef = useRef(true)
+  const [followingTail, setFollowingTail] = useState(true)
+  useEffect(() => {
+    if (hero || conversationTab !== 'chat' || panel !== 'chat') return
+    const node = convScrollRef.current
+    if (node === null) return
+    followTailRef.current = true
+    const atTail = (): boolean => {
+      const floor = Math.max(0, node.scrollHeight - node.clientHeight)
+      return Math.abs(floor - node.scrollTop) <= 25
+    }
+    const onScroll = (): void => {
+      followTailRef.current = atTail()
+      setFollowingTail(followTailRef.current)
+    }
+    // Growth keeps the tail pinned while following (the dsh follow arm); a
+    // reader who scrolled away is left where they are.
+    const onGrow = (): void => {
+      if (followTailRef.current) node.scrollTop = node.scrollHeight
+      onScroll()
+    }
+    onScroll()
+    node.addEventListener('scroll', onScroll, { passive: true })
+    const mutation = typeof MutationObserver === 'undefined'
+      ? undefined
+      : new MutationObserver(onGrow)
+    mutation?.observe(node, { childList: true, characterData: true, subtree: true })
+    return () => {
+      node.removeEventListener('scroll', onScroll)
+      mutation?.disconnect()
+    }
+  }, [hero, conversationTab, panel, selectedId])
+  const returnToBottom = useCallback((): void => {
+    const node = convScrollRef.current
+    if (node !== null) node.scrollTop = node.scrollHeight
+  }, [])
   const slash = useSlashSurfaces({
     created,
     inputRef: composerInputRef,
@@ -1266,7 +1311,7 @@ export function App(): JSX.Element {
                     )}
                   />
                   <div className="body">
-                    <div className="scrollBody" data-conversation-scroll="" id="convScroll">
+                    <div className="scrollBody" data-conversation-scroll="" id="convScroll" ref={convScrollRef}>
                       {panel === 'chat' && conversationTab === 'trajectory'
                         ? <TrajectoryPane events={selectedTimeline.events} frames={selectedTimeline.assistant} hasMore={selectedTimeline.hasMore} imageResolver={imageResolver} loadOlder={loadOlderTrajectory} viewRequest={trajectoryFocus === null ? null : { view: 'trajectory', focus: trajectoryFocus }} onViewRequestConsumed={() => { setTrajectoryFocus(null) }} />
                         : null}
@@ -1291,11 +1336,15 @@ export function App(): JSX.Element {
                                 turnFoot={turnFoot}
                                 onInspectCall={onInspectCall}
                               />
-                              <div className="toBottomSlot" id="toBottomSlot" hidden>
-                                <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn">
-                                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                                </button>
-                              </div>
+                              {!followingTail
+                                ? (
+                                    <div className="toBottomSlot" id="toBottomSlot">
+                                      <button type="button" className="toBottom" aria-label="回到底部" id="toBottomBtn" onClick={returnToBottom}>
+                                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                                      </button>
+                                    </div>
+                                  )
+                                : null}
                             </div>
                           )
                         : null}
@@ -1338,7 +1387,6 @@ export function App(): JSX.Element {
                                 running={running}
                                 plan={planProjection}
                                 onExitPlanMode={exitPlanModeFaceFactory(selectedId)}
-                                onExport={selectedId === undefined ? undefined : () => { void exportSession(selectedId) }}
                                 onPrompt={(text) => { void submitPrompt(text) }}
                                 onCancel={() => { void cancelRun() }}
                                 attachments={attachmentSeat}

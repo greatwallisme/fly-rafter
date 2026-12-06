@@ -249,7 +249,13 @@ pub struct EpochHeader {
 
 /// Route metadata for the next request, logged only when the route,
 /// capacity, or system prompt update mode changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The canonical stored shape is flat (`{provider, model, contextWindow?,
+/// systemPromptUpdate?}`; dsh `RequestContext`, `packages/core/session/src/
+/// types.ts`). A retired fr writer nested the same document under a `context`
+/// key; the hand-written `Deserialize` unwraps that legacy form for read-back
+/// compatibility (new writes stay flat).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestContextData {
     /// Registered provider route the metadata belongs to.
@@ -265,6 +271,49 @@ pub struct RequestContextData {
     /// Producer-added fields, retained verbatim.
     #[serde(flatten)]
     pub extra: RawObject,
+}
+
+impl<'de> Deserialize<'de> for RequestContextData {
+    /// Decodes the flat canonical document, or the retired form that nested it
+    /// under a `context` key (the pre-flat fr writer). A foreign document with
+    /// neither `provider` nor `context.provider` refuses through the inner
+    /// decoder's missing-field error.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        /// The canonical field set (the derive target the manual impl
+        /// delegates to; `from_value` must not re-enter this type's own impl).
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RequestContextFields {
+            provider: String,
+            model: String,
+            #[serde(default)]
+            context_window: Option<u64>,
+            #[serde(default)]
+            system_prompt_update: Option<SystemPromptUpdate>,
+            #[serde(flatten)]
+            extra: RawObject,
+        }
+
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let flat = value
+            .as_object()
+            .and_then(|object| object.get("context"))
+            .filter(|context| context.is_object())
+            .cloned()
+            .unwrap_or(value);
+        let fields: RequestContextFields =
+            serde_json::from_value(flat).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            provider: fields.provider,
+            model: fields.model,
+            context_window: fields.context_window,
+            system_prompt_update: fields.system_prompt_update,
+            extra: fields.extra,
+        })
+    }
 }
 
 /// Optional failure identity on a tool result; allowed only when the message
@@ -1076,6 +1125,35 @@ mod tests {
         let back: SessionEvent =
             serde_json::from_value(json).unwrap_or_else(|_| panic!("round trip"));
         assert_eq!(back, event);
+    }
+
+    #[test]
+    fn request_context_reads_flat_and_legacy_nested_shapes() {
+        // The canonical flat document (dsh `RequestContext`).
+        let flat: RequestContextData = serde_json::from_value(serde_json::json!({
+            "provider": "deepseek-official",
+            "model": "deepseek-flash",
+            "contextWindow": 1_000_000,
+            "systemPromptUpdate": "inHistory",
+        }))
+        .unwrap_or_else(|e| panic!("flat decode: {e}"));
+        assert_eq!(flat.provider, "deepseek-official");
+        assert_eq!(flat.context_window, Some(1_000_000));
+        // The retired writer nested the same document under `context`; the
+        // compat decode unwraps it so pre-flat logs still read back (D21).
+        let nested: RequestContextData = serde_json::from_value(serde_json::json!({
+            "context": {
+                "provider": "deepseek-official",
+                "model": "deepseek-flash",
+                "contextWindow": 1_000_000,
+                "systemPromptUpdate": "inHistory",
+            },
+        }))
+        .unwrap_or_else(|e| panic!("legacy decode: {e}"));
+        assert_eq!(nested, flat);
+        // A foreign document with neither shape still refuses.
+        serde_json::from_value::<RequestContextData>(serde_json::json!({"x": 1}))
+            .expect_err("a foreign document refuses");
     }
 
     #[test]

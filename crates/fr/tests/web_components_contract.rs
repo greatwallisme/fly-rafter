@@ -468,10 +468,11 @@ fn component_sources_carry_the_sample_geometry_anchors() {
             "the chat flow must carry the sample class {class}"
         );
     }
-    // Composer anchors.
+    // Composer anchors. The seat wrapper (`composerSeat`) is the App-level
+    // conversation region (dsh `ConversationContent` seat), distinct from the
+    // `InputBar` stack (`composerStack`/`inputCard`/…); both halves exist.
     let composer = read_web("src/components/Composer.tsx");
     for class in [
-        "composerSeat",
         "composerStack",
         "inputCard",
         "inputScroll",
@@ -483,6 +484,11 @@ fn component_sources_carry_the_sample_geometry_anchors() {
             "the composer must carry the sample class {class}"
         );
     }
+    let app_shell = read_web("src/App.tsx");
+    assert!(
+        app_shell.contains("composerSeat"),
+        "the conversation region must carry the sample class composerSeat"
+    );
     // Approval/question anchors (the dsh ui-approval / ui-user-questions port):
     // the composer carries the question-card frame/card/options/footer anchors,
     // the approval panel the warn strip + decision action row.
@@ -864,10 +870,22 @@ fn the_web_components_contract_pins_the_export_wiring() {
         app.contains("downloadSessionExport") && app.contains("saveExportBlob"),
         "the export action composes the fetch and the browser save faces"
     );
+    // The export surface is the `/export` slash command (dsh `label.export` =
+    // 下载日志), not a composer-row chip — the command catalogue carries the
+    // face and App's command dispatcher routes its token to `exportSession`.
+    let catalogue = read_web("src/components/slash/catalogue.ts");
+    assert!(
+        catalogue.contains("下载日志"),
+        "the slash catalogue carries the export command face"
+    );
+    assert!(
+        app.contains("exportSession"),
+        "the command dispatcher routes the export face to the export action"
+    );
     let composer = read_web("src/components/Composer.tsx");
     assert!(
-        composer.contains("导出会话"),
-        "the composer tools row carries the export entry"
+        !composer.contains("导出会话"),
+        "the composer tools row carries no bare export chip (dsh has none; export is a slash command)"
     );
 }
 
@@ -2398,7 +2416,7 @@ fn the_settings_form_frame_carries_the_dsh_gates() {
     }
     let fields = read_web("src/components/settings/fields.tsx");
     for anchor in [
-        "type=\"password\"",
+        "type={revealed ? 'text' : 'password'}",
         "autoComplete=\"new-password\"",
         "aria-invalid",
         "export function SettingsSecretField",
